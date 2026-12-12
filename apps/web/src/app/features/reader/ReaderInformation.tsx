@@ -291,8 +291,10 @@ export function ReaderInformation({
     [operation, setOperation] = useState<
       "archive" | "export" | "identity" | null
     >(null);
+  // Page specs “删除的文献”: a paper in 最近删除 is read, not changed.
+  const readOnly = !!detail.deleted_at;
   const assetId = detail.primary_pdf?.asset.asset_id ?? null,
-    maintenance = api.workspace.capabilities.maintenance;
+    maintenance = api.workspace.capabilities.maintenance && !readOnly;
   // Where the reading text came from; absent before a corrected text exists.
   const reading = useQuery({
     queryKey: ["document", "reading-status", assetId],
@@ -513,18 +515,24 @@ export function ReaderInformation({
               导出书目
             </Button>
           ) : null}
-          <Button
-            variant="text"
-            size="compact"
-            aria-expanded={editing === "metadata"}
-            onPress={() =>
-              setEditing((value) => (value === "metadata" ? null : "metadata"))
-            }
-          >
-            {editing === "metadata" ? "收起书目编辑" : "编辑书目"}
-          </Button>
+          {readOnly ? null : (
+            <Button
+              variant="text"
+              size="compact"
+              aria-expanded={editing === "metadata"}
+              onPress={() =>
+                setEditing((value) =>
+                  value === "metadata" ? null : "metadata",
+                )
+              }
+            >
+              {editing === "metadata" ? "收起书目编辑" : "编辑书目"}
+            </Button>
+          )}
         </div>
-        {editing === "metadata" ? <MetadataFields id={id} /> : null}
+        {editing === "metadata" && !readOnly ? (
+          <MetadataFields id={id} />
+        ) : null}
       </section>
       <section>
         <h3>摘要</h3>
@@ -543,9 +551,11 @@ export function ReaderInformation({
           </>
         ) : (
           <p className="reader-quiet">
-            {detail.literature.status === "READY"
-              ? "书目中无摘要，可在“编辑书目”中补充。"
-              : "书目中无摘要，解析全文时将从全文补充。"}
+            {readOnly
+              ? "书目中无摘要。"
+              : detail.literature.status === "READY"
+                ? "书目中无摘要，可在“编辑书目”中补充。"
+                : "书目中无摘要，解析全文时将从全文补充。"}
           </p>
         )}
       </section>
@@ -565,17 +575,21 @@ export function ReaderInformation({
             <span className="reader-quiet">尚无标签。</span>
           ) : null}
         </div>
-        <Button
-          variant="text"
-          size="compact"
-          aria-expanded={editing === "tags"}
-          onPress={() =>
-            setEditing((value) => (value === "tags" ? null : "tags"))
-          }
-        >
-          {editing === "tags" ? "收起标签编辑" : "编辑标签"}
-        </Button>
-        {editing === "tags" ? <Assignment id={id} /> : null}
+        {readOnly ? null : (
+          <>
+            <Button
+              variant="text"
+              size="compact"
+              aria-expanded={editing === "tags"}
+              onPress={() =>
+                setEditing((value) => (value === "tags" ? null : "tags"))
+              }
+            >
+              {editing === "tags" ? "收起标签编辑" : "编辑标签"}
+            </Button>
+            {editing === "tags" ? <Assignment id={id} /> : null}
+          </>
+        )}
       </section>
       {memberOf.length ? (
         <section>

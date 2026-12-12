@@ -2302,6 +2302,12 @@
     margin: 0 calc(-1 * var(--sheet-margin-right)) 0
       calc(-1 * var(--sheet-margin-left));
   }
+  /* Its one line below the rule (spec 1.2), as on the other sheets. */
+  .react-reader
+    .reader-bibliography-sheet
+    > .reader-page-header:has(> .reader-page-header-line) {
+    position: relative;
+  }
   .react-reader .reader-bibliography-column,
   .react-reader .reader-plain-sheet > * {
     box-sizing: border-box;

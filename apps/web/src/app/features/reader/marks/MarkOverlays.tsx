@@ -73,7 +73,8 @@ export function MarkBar({
   anchor: () => DOMRect | null;
   scroller: HTMLElement | null;
   current?: MarkColor;
-  onColor: (color: MarkColor) => void;
+  /** Absent where marks are not made or changed: no colours then. */
+  onColor?: (color: MarkColor) => void;
   onPreview?: (color: MarkColor | null) => void;
   children: ReactNode;
   label: string;
@@ -113,24 +114,28 @@ export function MarkBar({
       onPointerDown={(event) => event.preventDefault()}
       onPointerLeave={() => onPreview?.(null)}
     >
-      <span className="mark-bar-colors">
-        {MARK_COLORS.map((color, index) => (
-          <button
-            key={color}
-            type="button"
-            className="mark-swatch"
-            data-color={color}
-            data-current={current === color || undefined}
-            aria-label={`${MARK_COLOR_LABELS[color]}（${index + 1}）`}
-            data-tip={`${MARK_COLOR_LABELS[color]} · ${index + 1}`}
-            onPointerEnter={() => onPreview?.(color)}
-            onClick={() => onColor(color)}
-          >
-            <i />
-          </button>
-        ))}
-      </span>
-      <span className="mark-bar-sep" aria-hidden="true" />
+      {onColor ? (
+        <>
+          <span className="mark-bar-colors">
+            {MARK_COLORS.map((color, index) => (
+              <button
+                key={color}
+                type="button"
+                className="mark-swatch"
+                data-color={color}
+                data-current={current === color || undefined}
+                aria-label={`${MARK_COLOR_LABELS[color]}（${index + 1}）`}
+                data-tip={`${MARK_COLOR_LABELS[color]} · ${index + 1}`}
+                onPointerEnter={() => onPreview?.(color)}
+                onClick={() => onColor(color)}
+              >
+                <i />
+              </button>
+            ))}
+          </span>
+          <span className="mark-bar-sep" aria-hidden="true" />
+        </>
+      ) : null}
       {children}
     </div>,
     document.body,

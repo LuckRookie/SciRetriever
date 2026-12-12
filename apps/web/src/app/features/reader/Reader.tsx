@@ -80,6 +80,7 @@ import {
   errorMessage,
   fullTextStrings,
   layerStrings,
+  shortTime,
   translationUnavailable,
 } from "../../strings.js";
 import { ProofreadEditor } from "./ProofreadEditor.js";
@@ -99,6 +100,7 @@ import type {
 } from "@sciretriever/contracts";
 import { download, OperationDialog } from "../library/OperationDialog.js";
 import { useLibraryRemoval } from "../library/Uncollect.js";
+import { useRestore } from "../library/Trash.js";
 import { ReaderInformation, ReaderRelations } from "./ReaderInformation.js";
 import { RunOperatorDialog } from "../processing/RunOperator.js";
 import {
@@ -336,6 +338,13 @@ export default function Reader() {
     // task row, the Browser page) may predate its PDF or its full text.
     refetchOnMount: "always",
   });
+  /**
+   * Page specs “删除的文献”: a paper in 最近删除 reads as it is, and every
+   * control that would change it is left out, not disabled. One flag, read
+   * wherever such a control is drawn; restoring brings them back in place.
+   */
+  const readOnly = !!detail.data?.deleted_at;
+  const restoration = useRestore(() => "已恢复");
   // A reference added from the PDF's preview (spec 3.5): its prompt.
   const referenceAdded = useReferenceAdded(detail.data?.folder_ids ?? []);
   const referenceAddedRef = useRef(referenceAdded.added);
@@ -792,7 +801,7 @@ export default function Reader() {
   /** Notes just made here, not yet in the list read before them. */
   const madeNotes = useRef(new Set<string>());
   const leafNote =
-    leafNoteId === "new" ||
+    (leafNoteId === "new" && !readOnly) ||
     !!leafNoteSummary ||
     (!!leafNoteId && madeNotes.current.has(leafNoteId));
   const leafKindNow: LeafKind | "note" | null = leafFile
@@ -820,6 +829,7 @@ export default function Reader() {
     detail: detail.data,
     mode,
     enabled: api.kind === "workspace",
+    readOnly,
     load: painted,
     notify,
     translation,
@@ -1393,7 +1403,7 @@ export default function Reader() {
   // the way to make it where this deployment can.
   const withoutText =
     mode === "pdf" && !!sources.data?.material && !sources.data.document;
-  const canArchive = !!api.workspace.capabilities.maintenance;
+  const canArchive = !!api.workspace.capabilities.maintenance && !readOnly;
   // ADR 0072: the reader asked for a translation this paper lacks, in a
   // language it can be translated into.
   const missingLanguage =
@@ -1404,53 +1414,66 @@ export default function Reader() {
     (mode === "doc" || mode === "pdf")
       ? chosenLanguage
       : null;
+  const deletedAt = detail.data?.deleted_at ?? null;
+  const restoreRef = useRef(() => {});
+  restoreRef.current = () => {
+    if (!restoration.isPending) restoration.request([id]);
+  };
   const headerLine = useMemo(
     (): HeaderLine | null =>
-      note
-        ? { transient: true, text: note }
-        : update
-          ? {
-              transient: false,
-              text: "有新版本文本。",
-              action: { label: "切换", run: update.apply },
-            }
-          : fromWhere
+      // Page specs “删除的文献”: what most needs saying while it holds.
+      deletedAt
+        ? {
+            transient: false,
+            text: `这篇在最近删除里 · 删除于 ${shortTime(deletedAt)}`,
+            action: { label: "恢复", run: () => restoreRef.current() },
+          }
+        : note
+          ? { transient: true, text: note }
+          : update
             ? {
                 transient: false,
-                text: `正在查看固定来源，阅读不会修改材料。${evidenceNote ? `${evidenceNote}。` : ""}`,
-                action: { label: fromWhere, run: () => backRef.current() },
+                text: "有新版本文本。",
+                action: { label: "切换", run: update.apply },
               }
-            : missingLanguage
+            : fromWhere
               ? {
                   transient: false,
-                  text:
-                    translating === missingLanguage
-                      ? `正在翻译为${languageName(missingLanguage)}`
-                      : `本文献尚无${languageName(missingLanguage)}译文。`,
-                  ...(canArchive && translating !== missingLanguage
-                    ? {
-                        action: {
-                          label: "翻译本文献",
-                          run: () => setTranslateTo(missingLanguage),
-                        },
-                      }
-                    : {}),
+                  text: `正在查看固定来源，阅读不会修改材料。${evidenceNote ? `${evidenceNote}。` : ""}`,
+                  action: { label: fromWhere, run: () => backRef.current() },
                 }
-              : withoutText
+              : missingLanguage
                 ? {
                     transient: false,
-                    text: "尚无全文",
-                    ...(canArchive
+                    text:
+                      translating === missingLanguage
+                        ? `正在翻译为${languageName(missingLanguage)}`
+                        : `本文献尚无${languageName(missingLanguage)}译文。`,
+                    ...(canArchive && translating !== missingLanguage
                       ? {
                           action: {
-                            label: "解析全文",
-                            run: () => setOperation("archive"),
+                            label: "翻译本文献",
+                            run: () => setTranslateTo(missingLanguage),
                           },
                         }
                       : {}),
                   }
-                : null,
+                : withoutText
+                  ? {
+                      transient: false,
+                      text: "尚无全文",
+                      ...(canArchive
+                        ? {
+                            action: {
+                              label: "解析全文",
+                              run: () => setOperation("archive"),
+                            },
+                          }
+                        : {}),
+                    }
+                  : null,
     [
+      deletedAt,
       note,
       update,
       fromWhere,
@@ -1698,6 +1721,11 @@ export default function Reader() {
       ),
     );
   changeModeRef.current = (value: string) => changeMode(value);
+  // Page specs “删除的文献”: a paper in 最近删除 is not edited; an address
+  // asking for its editor shows the full text.
+  useEffect(() => {
+    if (readOnly && mode === "edit") changeModeRef.current("doc");
+  }, [readOnly, mode]);
   const changeMode = (value: string) => {
     // A reading layer is the full text's: the address keeps the paper and its source.
     if (value === "map" || value === "overview" || value === "outline") {
@@ -2469,8 +2497,7 @@ export default function Reader() {
     textLevel === "draft" ||
     (textLevel === null && detail.data.text_level === "draft");
   // The empty full text offers “建立文献档案”: one primary button per screen.
-  const archiveInText =
-    lacking === "text" && !!api.workspace.capabilities.maintenance;
+  const archiveInText = lacking === "text" && canArchive;
   const information = (
     <>
       <ReaderInformation
@@ -2480,7 +2507,9 @@ export default function Reader() {
         archivePrimaryElsewhere={archiveInText}
         load={painted}
       />
-      {detail.data.collected === false && api.kind === "workspace" ? (
+      {detail.data.collected === false &&
+      api.kind === "workspace" &&
+      !readOnly ? (
         <p className="reader-information-note">加入文献库后可添加附件与笔记</p>
       ) : null}
       {sources.data?.document && !draftText ? (
@@ -2581,6 +2610,7 @@ export default function Reader() {
     };
   const noteBall: ReaderBall[] =
     collected &&
+    !readOnly &&
     api.kind === "workspace" &&
     mode !== "know" &&
     mode !== "results" &&
@@ -2764,7 +2794,8 @@ export default function Reader() {
         : null;
   const scrollable = keyLeaf || mode === "doc" || pdfZoom;
   // A fixed source is read, never marked (spec 1.8.2 “资料可以批注时”).
-  const canMark = marks.active && !fromSummary && !route.parameters.has("from");
+  const canMark =
+    marks.active && !readOnly && !fromSummary && !route.parameters.has("from");
   // Reading-experience 9: the translation reading takes no marks; the
   // marking tools stay where they are, disabled (spec 1.8).
   const translationReading = mode === "doc" && readingText === "translation";
@@ -3146,10 +3177,10 @@ export default function Reader() {
     items.length
       ? [{ id: groupId, label, heading: true, onAction: () => {} }, ...items]
       : [];
-  const maintenance = !!api.workspace.capabilities.maintenance;
+  const maintenance = canArchive;
   // Reading-experience 3.4: a draft takes no edits; there is no proofread
   // text to edit until it is archived.
-  const editable = !!sources.data?.material && !draftText;
+  const editable = !!sources.data?.material && !draftText && !readOnly;
   // The marking tools (spec 1.3): the pen, the region (PDF) and its colour;
   // the keys V, H, R and 1–5 still choose them.
   const markingItems: MenuOption[] = [
@@ -3420,7 +3451,7 @@ export default function Reader() {
     ]),
     // “加工”, the last group of actions (page specs “整体信息架构”).
     ...group("processing", "加工", [
-      ...(api.kind === "workspace"
+      ...(api.kind === "workspace" && !readOnly
         ? [
             {
               id: "run",
@@ -3714,7 +3745,12 @@ export default function Reader() {
           onDesk={leafFile ? leafAsked : null}
           open={openOnDesk}
           besideReason={pairFits ? null : "窗口过窄，无法并排显示两页"}
-          onNewNote={() => navigate(leafParameters({ kind: "new" }, "click"))}
+          {...(readOnly
+            ? { readOnly }
+            : {
+                onNewNote: () =>
+                  navigate(leafParameters({ kind: "new" }, "click")),
+              })}
         />
       ) : tabShown === "relations" ? (
         <AnimatedPanel preset="panelContent">
@@ -4052,6 +4088,7 @@ export default function Reader() {
               <NoteSheet
                 key={noteSession}
                 literatureId={id}
+                readOnly={readOnly}
                 noteId={leafNoteId === "new" ? null : leafNoteId}
                 notes={attachmentList.data?.notes ?? []}
                 revision={leafNoteSummary?.revision ?? null}
@@ -4254,7 +4291,7 @@ export default function Reader() {
               <div className="reading-scroll reader-lacking">
                 <EmptyState
                   title="本文献尚无可读的文本。"
-                  {...(api.workspace.capabilities.maintenance
+                  {...(canArchive
                     ? {
                         action: (
                           <Button onPress={() => setOperation("archive")}>
@@ -4270,7 +4307,9 @@ export default function Reader() {
               <div className="reader-lacking">
                 <ReaderBibliography
                   item={detail.data}
-                  canAct={!!api.workspace.capabilities.maintenance}
+                  canAct={canArchive}
+                  // Only the deleted paper's line: the others are the text's.
+                  line={readOnly ? headerLine : null}
                   onAcquire={() => setOperation("acquire")}
                   onUpload={() => setOperation("upload")}
                 />
@@ -4303,6 +4342,7 @@ export default function Reader() {
                 <div className="reader-plain-sheet">
                   <SummaryView
                     id={id}
+                    readOnly={readOnly}
                     source={source.value}
                     search={search}
                     position={position}

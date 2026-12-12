@@ -203,8 +203,11 @@ export function SummaryView({
   source,
   search,
   position,
+  readOnly = false,
 }: {
   id: string;
+  /** The paper is in 最近删除 (page specs “删除的文献”): no generating. */
+  readOnly?: boolean;
   source: FixedSource | null;
   search: string;
   position: ReadingPosition;
@@ -389,9 +392,11 @@ export function SummaryView({
           已过时：本文的内容版本已变化。现有总结仍可阅读与核对。
         </p>
       ) : null}
-      <Button isDisabled={busy} onPress={() => void generate()}>
-        {busy ? "正在提交…" : saved ? "重新生成" : "生成总结"}
-      </Button>
+      {readOnly ? null : (
+        <Button isDisabled={busy} onPress={() => void generate()}>
+          {busy ? "正在提交…" : saved ? "重新生成" : "生成总结"}
+        </Button>
+      )}
       {saved && content?.kind === "report" ? (
         <>
           {content.claims.length ? (

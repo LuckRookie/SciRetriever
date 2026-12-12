@@ -295,27 +295,31 @@ export function ReaderPageHeader({
           {head?.page ? `第 ${head.page} 页` : ""}
         </span>
       ) : null}
-      {shown ? (
-        <p
-          className="reader-page-header-line"
-          role="status"
-          data-transient={shown.transient || undefined}
-        >
-          {/* One line: what does not fit is cut, and shows in full on hover. */}
-          <span className="reader-page-header-line-text" title={shown.text}>
-            {shown.text}
-          </span>
-          {shown.action ? (
-            <button
-              type="button"
-              className="reader-page-header-action"
-              onClick={shown.action.run}
-            >
-              {shown.action.label}
-            </button>
-          ) : null}
-        </p>
-      ) : null}
+      {shown ? <PageHeaderLine line={shown} /> : null}
     </>
+  );
+}
+/** The line below the page header's rule (spec 1.2), with its one action. */
+export function PageHeaderLine({ line }: { line: HeaderLine }) {
+  return (
+    <p
+      className="reader-page-header-line"
+      role="status"
+      data-transient={line.transient || undefined}
+    >
+      {/* One line: what does not fit is cut, and shows in full on hover. */}
+      <span className="reader-page-header-line-text" title={line.text}>
+        {line.text}
+      </span>
+      {line.action ? (
+        <button
+          type="button"
+          className="reader-page-header-action"
+          onClick={line.action.run}
+        >
+          {line.action.label}
+        </button>
+      ) : null}
+    </p>
   );
 }

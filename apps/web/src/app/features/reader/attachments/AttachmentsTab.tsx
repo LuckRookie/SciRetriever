@@ -50,8 +50,14 @@ export function AttachmentsTab({
   open,
   besideReason,
   onNewNote,
+  readOnly = false,
 }: {
   paper: { id: string; title: string };
+  /**
+   * The paper is in 最近删除 (page specs “删除的文献”): its notes, files
+   * and links open, and nothing is added, changed or removed.
+   */
+  readOnly?: boolean;
   /** “新建笔记”: a blank sheet on the desk (page specs “笔记”). */
   onNewNote?: () => void;
   /** The key of the child on the desk (`file:<id>`), if any. */
@@ -65,6 +71,7 @@ export function AttachmentsTab({
     list: list.data,
     open,
     besideReason,
+    readOnly,
   });
   const picker = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState<ContextMenuRequest | null>(null);
@@ -100,7 +107,9 @@ export function AttachmentsTab({
       ...(actions.full ? { disabled: true, description: LIMIT_REASON } : {}),
     },
   ];
-  const add = <Menu label="添加" indicator variant="text" items={addItems} />;
+  const add = readOnly ? null : (
+    <Menu label="添加" indicator variant="text" items={addItems} />
+  );
   const held = (event: ReactDragEvent) => {
     const items = [...event.dataTransfer.items].filter(
       (item) => item.kind === "file",
@@ -163,13 +172,18 @@ export function AttachmentsTab({
       data-own-drop=""
       data-dragging={dragging ? "" : undefined}
       onDragEnter={(event) => {
-        if (!carriesFiles(event)) return;
+        if (!carriesFiles(event) || readOnly) return;
         event.preventDefault();
         setDragging(held(event));
       }}
       onDragOver={(event) => {
         if (!carriesFiles(event)) return;
         event.preventDefault();
+        // Read only, the tab takes nothing, and the file opens nowhere.
+        if (readOnly) {
+          event.dataTransfer.dropEffect = "none";
+          return;
+        }
         const now = held(event);
         event.dataTransfer.dropEffect =
           now.folder || actions.full ? "none" : "copy";
@@ -187,6 +201,7 @@ export function AttachmentsTab({
       onDrop={(event) => {
         if (!carriesFiles(event)) return;
         event.preventDefault();
+        if (readOnly) return;
         const now = held(event);
         setDragging(null);
         if (now.folder || actions.full) return;

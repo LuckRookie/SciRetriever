@@ -51,6 +51,14 @@ import {
 } from "../../../data/shared-view.js";
 
 const PEN_KEY = "sciretriever:marks:pen:v1";
+/** The operations that change a mark: left out while the paper is read only. */
+const MARK_WRITES: ReadonlySet<string> = new Set([
+  "tool-pen",
+  "tool-region",
+  "mark-color",
+  "note",
+  "mark-delete",
+]);
 type Bar = { kind: "selection" } | { kind: "mark"; id: string } | null;
 /** “原文”（Chen 等，2025，第 5 页，doi:…）: a quote ready to paste with its source. */
 function citation(
@@ -92,10 +100,16 @@ export function useReaderMarks({
   attachmentPdfs = NO_ATTACHMENT_PDFS,
   leafPdf = null,
   load = true,
+  readOnly = false,
 }: {
   detail: LiteratureDetail | undefined;
   mode: string;
   enabled: boolean;
+  /**
+   * The paper is in 最近删除 (page specs “删除的文献”): its marks show and
+   * open, and nothing makes, changes or removes one.
+   */
+  readOnly?: boolean;
   /** False until the reader's first screen is drawn: the marks are read after it. */
   load?: boolean;
   notify: (message: string) => void;
@@ -251,8 +265,26 @@ export function useReaderMarks({
     // A PDF note dot hovered: its note shown read-only (spec 3.5).
     [peek, setPeek] = useState<{ id: string; anchor: DOMRect } | null>(null);
   const draft = useRef<SelectionDraft | null>(null);
-  const latest = useRef({ marks: store.marks, tool, pen, store, translation });
-  latest.current = { marks: store.marks, tool, pen, store, translation };
+  const latest = useRef({
+    marks: store.marks,
+    tool,
+    pen,
+    store,
+    translation,
+    readOnly,
+  });
+  latest.current = {
+    marks: store.marks,
+    tool,
+    pen,
+    store,
+    translation,
+    readOnly,
+  };
+  // Read only, the selecting tool is the only one.
+  useEffect(() => {
+    if (readOnly) setTool("select");
+  }, [readOnly]);
   const setPen = (color: MarkColor) => {
     setPenState(color);
     preferences.write(PEN_KEY, color);
@@ -359,15 +391,21 @@ export function useReaderMarks({
     () => ({
       hot: setHot,
       // User organization 9.4: found on another material, recorded once.
-      record: (markId, target, similarity) =>
-        latest.current.store.place(markId, target, similarity),
+      record: (markId, target, similarity) => {
+        if (!latest.current.readOnly)
+          latest.current.store.place(markId, target, similarity);
+      },
       // A mark whose part cannot be told is not looked for (9.4).
       samePart: (m) => samePart(m, shownPart.current, parts.current),
       peek: (markId, anchor) =>
         setPeek(markId && anchor ? { id: markId, anchor } : null),
       activate(markId, _anchor, viaMarker) {
         setCurrent(markId);
-        if (viaMarker && find(markId)?.note.trim()) {
+        if (
+          viaMarker &&
+          !latest.current.readOnly &&
+          find(markId)?.note.trim()
+        ) {
           setBar(null);
           setNote(markId);
         } else setBar({ kind: "mark", id: markId });
@@ -381,7 +419,8 @@ export function useReaderMarks({
           return;
         }
         setNote(null);
-        if (latest.current.tool === "pen") highlight(latest.current.pen, true);
+        if (latest.current.tool === "pen" && !latest.current.readOnly)
+          highlight(latest.current.pen, true);
         else {
           setBar({ kind: "selection" });
           // A selection on the translation is not translated (ADR 0076).
@@ -389,6 +428,7 @@ export function useReaderMarks({
         }
       },
       region(next) {
+        if (latest.current.readOnly) return;
         const mark = latest.current.store.create({
           kind: "region",
           color: latest.current.pen,
@@ -402,7 +442,8 @@ export function useReaderMarks({
         setBar({ kind: "mark", id: mark.mark_id });
       },
       place(markId, anchor) {
-        latest.current.store.update(markId, anchor);
+        if (!latest.current.readOnly)
+          latest.current.store.update(markId, anchor);
       },
       placed(all, near) {
         setPlaced({ all, near });
@@ -622,7 +663,7 @@ export function useReaderMarks({
     latest.current.store.update(markId, { color });
     setPen(color);
   };
-  const commands: ReaderCommand[] = active
+  const allCommands: ReaderCommand[] = active
     ? [
         {
           id: "tool-select",
@@ -700,6 +741,9 @@ export function useReaderMarks({
         },
       ]
     : [];
+  const commands = readOnly
+    ? allCommands.filter((command) => !MARK_WRITES.has(command.id))
+    : allCommands;
   /** Esc (spec 1.8.6): the note, the selection bar and the translation popup first. */
   const escape = () => {
     if (!(bar || note || translation?.popupOpen)) return false;
@@ -772,16 +816,20 @@ export function useReaderMarks({
         jump.current?.();
         open(markId);
       }}
-      onNote={(markId) => {
-        jump.current?.();
-        open(markId);
-        setNote(markId);
-      }}
+      {...(readOnly
+        ? {}
+        : {
+            onNote: (markId: string) => {
+              jump.current?.();
+              open(markId);
+              setNote(markId);
+            },
+            onDelete: remove,
+          })}
       onCite={(markId) => {
         const m = find(markId);
         if (m) cite(m.quote || "框选区域", m.pdf?.page ?? null);
       }}
-      onDelete={remove}
       onExport={() => {
         void store
           .exportText("markdown")
@@ -815,6 +863,10 @@ export function useReaderMarks({
           blockOf={(markId) => surface.current?.blockOf?.(markId) ?? null}
           onOpen={(markId) => {
             setCurrent(markId);
+            if (readOnly) {
+              setBar({ kind: "mark", id: markId });
+              return;
+            }
             setBar(null);
             setNote(markId);
           }}
@@ -830,20 +882,27 @@ export function useReaderMarks({
           label="选中文字"
           anchor={() => draft.current?.anchor ?? null}
           scroller={body.current}
-          onPreview={(color) => surface.current?.preview(color)}
-          onColor={(color) => highlight(color)}
+          {...(readOnly
+            ? {}
+            : {
+                onPreview: (color: MarkColor | null) =>
+                  surface.current?.preview(color),
+                onColor: (color: MarkColor) => highlight(color),
+              })}
         >
-          <MarkBarButton
-            icon="note"
-            label="写笔记"
-            shortcut="N"
-            onPress={() => {
-              const mark = highlight(pen, true);
-              if (mark) setNote(mark.mark_id);
-            }}
-          >
-            笔记
-          </MarkBarButton>
+          {readOnly ? null : (
+            <MarkBarButton
+              icon="note"
+              label="写笔记"
+              shortcut="N"
+              onPress={() => {
+                const mark = highlight(pen, true);
+                if (mark) setNote(mark.mark_id);
+              }}
+            >
+              笔记
+            </MarkBarButton>
+          )}
           {/* On an aligned translation (spec 3.4.1): marked and noted on
               the original, copied as it shows; never quoted or translated. */}
           {draft.current.translated ? (
@@ -916,22 +975,28 @@ export function useReaderMarks({
           anchor={anchorFor(barMark.mark_id)}
           scroller={body.current}
           current={barMark.color}
-          onColor={(color) => {
-            store.update(barMark.mark_id, { color });
-            setPen(color);
-          }}
+          {...(readOnly
+            ? {}
+            : {
+                onColor: (color: MarkColor) => {
+                  store.update(barMark.mark_id, { color });
+                  setPen(color);
+                },
+              })}
         >
-          <MarkBarButton
-            icon="note"
-            label={barMark.note.trim() ? "编辑笔记" : "写笔记"}
-            shortcut="N"
-            onPress={() => {
-              setNote(barMark.mark_id);
-              setBar(null);
-            }}
-          >
-            笔记
-          </MarkBarButton>
+          {readOnly ? null : (
+            <MarkBarButton
+              icon="note"
+              label={barMark.note.trim() ? "编辑笔记" : "写笔记"}
+              shortcut="N"
+              onPress={() => {
+                setNote(barMark.mark_id);
+                setBar(null);
+              }}
+            >
+              笔记
+            </MarkBarButton>
+          )}
           <MarkBarButton
             icon="copy"
             label="复制为引用"
@@ -939,16 +1004,18 @@ export function useReaderMarks({
               cite(barMark.quote || "框选区域", barMark.pdf?.page ?? null)
             }
           />
-          <MarkBarButton
-            icon="trash"
-            label="删除"
-            shortcut="⌫"
-            tone="danger"
-            onPress={() => remove(barMark.mark_id)}
-          />
+          {readOnly ? null : (
+            <MarkBarButton
+              icon="trash"
+              label="删除"
+              shortcut="⌫"
+              tone="danger"
+              onPress={() => remove(barMark.mark_id)}
+            />
+          )}
         </MarkBar>
       ) : null}
-      {noteMark ? (
+      {noteMark && !readOnly ? (
         <NotePopover
           key={noteMark.mark_id}
           anchor={() =>

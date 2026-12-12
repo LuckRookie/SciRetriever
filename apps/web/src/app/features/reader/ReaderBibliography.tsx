@@ -1,5 +1,6 @@
 import type { LiteratureSearchItem } from "@sciretriever/contracts";
 import { Button, Icon } from "../../components/index.js";
+import { PageHeaderLine, type HeaderLine } from "./ReaderPageHeader.js";
 import {
   BibliographyContent,
   paperKind,
@@ -35,8 +36,11 @@ export function ReaderBibliography({
   canAct,
   onAcquire,
   onUpload,
+  line = null,
 }: {
   item: LiteratureSearchItem;
+  /** The line below the header's rule, as the reader has it (spec 1.2). */
+  line?: HeaderLine | null;
   /** This deployment can fetch and take in a PDF. */
   canAct: boolean;
   onAcquire: () => void;
@@ -54,6 +58,7 @@ export function ReaderBibliography({
             {kind}
           </span>
           <span className="reader-page-header-view">书目</span>
+          {line && !line.transient ? <PageHeaderLine line={line} /> : null}
         </header>
         <div className="reader-bibliography-column">
           <BibliographyContent

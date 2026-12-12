@@ -70,8 +70,14 @@ export function NoteSheet({
   leading,
   onScroller,
   onOutline,
+  readOnly = false,
 }: {
   literatureId: string;
+  /**
+   * The paper is in 最近删除 (page specs “删除的文献”): the note is set
+   * for reading, with no title box, no writing and no new note.
+   */
+  readOnly?: boolean;
   /** The note shown; null for a blank sheet, made a note by its first word. */
   noteId: string | null;
   notes: readonly LiteratureNoteSummary[];
@@ -249,12 +255,16 @@ export function NoteSheet({
             onSwitch(note.note_id);
         },
       })),
-    {
-      id: "new",
-      label: "新建笔记",
-      divider: true,
-      onAction: () => onSwitch(null),
-    },
+    ...(readOnly
+      ? []
+      : [
+          {
+            id: "new",
+            label: "新建笔记",
+            divider: true,
+            onAction: () => onSwitch(null),
+          },
+        ]),
   ];
   const meta = [
     base
@@ -376,7 +386,20 @@ export function NoteSheet({
             ) : null}
           </header>
           <div className="reader-leaf-body reader-note-body">
-            {draft ? (
+            {draft && readOnly ? (
+              <>
+                {draft.title ? (
+                  <h1 className="reader-note-title">{draft.title}</h1>
+                ) : null}
+                <NoteEditor
+                  body={draft.body}
+                  readOnly
+                  onChange={() => {}}
+                  onSave={() => {}}
+                  notify={notify}
+                />
+              </>
+            ) : draft ? (
               <>
                 <input
                   className="reader-note-title"

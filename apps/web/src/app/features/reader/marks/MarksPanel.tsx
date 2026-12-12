@@ -73,9 +73,11 @@ export function MarksPanel({
   thumbnail: (id: string, target: HTMLCanvasElement) => boolean;
   onHot: (id: string | null) => void;
   onOpen: (id: string) => void;
-  onNote: (id: string) => void;
+  /** Absent while the paper is read only (page specs “删除的文献”). */
+  onNote?: (id: string) => void;
   onCite: (id: string) => void;
-  onDelete: (id: string) => void;
+  /** Absent while the paper is read only. */
+  onDelete?: (id: string) => void;
   onExport: () => void;
 }) {
   const [kind, setKind] = useState<Kind>("all"),
@@ -218,14 +220,16 @@ export function MarksPanel({
                         <span className="mark-card-where">{where}</span>
                       ) : null}
                       <span className="mark-card-tools">
-                        <IconButton
-                          aria-label="编辑笔记"
-                          size="inline"
-                          variant="text"
-                          onPress={() => onNote(m.mark_id)}
-                        >
-                          <Icon name="note" />
-                        </IconButton>
+                        {onNote ? (
+                          <IconButton
+                            aria-label="编辑笔记"
+                            size="inline"
+                            variant="text"
+                            onPress={() => onNote(m.mark_id)}
+                          >
+                            <Icon name="note" />
+                          </IconButton>
+                        ) : null}
                         <IconButton
                           aria-label="复制为引用"
                           size="inline"
@@ -234,14 +238,16 @@ export function MarksPanel({
                         >
                           <Icon name="copy" />
                         </IconButton>
-                        <IconButton
-                          aria-label="删除批注"
-                          size="inline"
-                          variant="text"
-                          onPress={() => onDelete(m.mark_id)}
-                        >
-                          <Icon name="trash" />
-                        </IconButton>
+                        {onDelete ? (
+                          <IconButton
+                            aria-label="删除批注"
+                            size="inline"
+                            variant="text"
+                            onPress={() => onDelete(m.mark_id)}
+                          >
+                            <Icon name="trash" />
+                          </IconButton>
+                        ) : null}
                       </span>
                     </header>
                     <button

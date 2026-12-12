@@ -46,8 +46,11 @@ export function NoteEditor({
   onSave,
   notify,
   label = "笔记正文",
+  readOnly = false,
 }: {
   body: string;
+  /** Set for reading only: no block takes the caret (page specs “删除的文献”). */
+  readOnly?: boolean;
   onChange: (body: string) => void;
   /** ⌘S: saved at once, nothing else. */
   onSave: () => void;
@@ -296,9 +299,10 @@ export function NoteEditor({
       className="note-editor"
       role="group"
       aria-label={label}
+      data-read-only={readOnly || undefined}
       // Below the last block: the caret at the end of it.
       onMouseDown={(event) => {
-        if (event.target !== event.currentTarget) return;
+        if (readOnly || event.target !== event.currentTarget) return;
         event.preventDefault();
         const last = note.blocks.length - 1;
         const length = note.blocks[last]!.text.length;
@@ -334,13 +338,13 @@ export function NoteEditor({
             key={`set-${index}`}
             className="note-block"
             data-kind={block.kind}
-            onMouseDown={(event) => press(index, event)}
+            onMouseDown={readOnly ? undefined : (event) => press(index, event)}
             // Raw markup is escaped, links kept to http(s) (markdown.ts).
             dangerouslySetInnerHTML={{
               __html: markdown.parse(block.text, { async: false }) as string,
             }}
           />
-        ) : (
+        ) : readOnly ? null : (
           <div
             key={`set-${index}`}
             className="note-block note-block-empty"

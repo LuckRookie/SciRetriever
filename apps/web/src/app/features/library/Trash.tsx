@@ -127,9 +127,13 @@ export function useDeletion() {
 /**
  * Restoring papers from 最近删除 (page specs “最近删除”): they go back to
  * their folders, leave the view, and every count is read again, the
- * sidebar's included.
+ * sidebar's included. `said` is the notice (the reader's “已恢复”, page
+ * specs “删除的文献”).
  */
-export function useRestore() {
+export function useRestore(
+  said: (restored: number) => string = (restored) =>
+    `已恢复 ${restored.toLocaleString()} 篇`,
+) {
   const api = useApi(),
     shell = useShell(),
     toast = useToast(),
@@ -142,7 +146,7 @@ export function useRestore() {
       for (const id of ids) left.delete(id);
       if (left.size !== shell.selected.size) shell.setSelected(left);
       invalidateMaterials(queries);
-      toast(`已恢复 ${restored.toLocaleString()} 篇`);
+      toast(said(restored));
     },
     onError: (error) => toast(`恢复失败：${errorMessage(error)}`),
   });

@@ -431,6 +431,10 @@
     padding-bottom: 6em;
     cursor: text;
   }
+  /* A deleted paper's note (page specs “删除的文献”): read, not written. */
+  .react-reader .note-editor[data-read-only] {
+    cursor: auto;
+  }
   .react-reader .note-block {
     margin: 0 0 0.9em;
     overflow-wrap: anywhere;

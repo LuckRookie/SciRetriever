@@ -59,6 +59,13 @@ type Editing =
   | { kind: "link"; child: Extract<PaperChild, { kind: "link" }> | null }
   | { kind: "primary"; child: Extract<PaperChild, { kind: "file" }> };
 
+/** The row menu's items that change the paper's contents. */
+const WRITES: ReadonlySet<string> = new Set([
+  "rename",
+  "address",
+  "primary",
+  "remove",
+]);
 /**
  * What can be done with a paper's contents (page specs “附件”): the rows'
  * menu — the same for a row of the attachments tab and a child of an
@@ -70,10 +77,16 @@ export function useAttachmentActions({
   list,
   open,
   besideReason,
+  readOnly = false,
 }: {
   paper: { id: string; title: string };
   list: AttachmentListResult | undefined;
   open: (child: PaperChild, how: OpenHow) => void;
+  /**
+   * The paper is in 最近删除 (page specs “删除的文献”): its contents open
+   * and download; renaming, changing and removing are left out.
+   */
+  readOnly?: boolean;
   /** Why “与正文并排” cannot be done now; null when it can, undefined where it is not offered. */
   besideReason?: string | null;
 }) {
@@ -157,6 +170,10 @@ export function useAttachmentActions({
   };
   /** The row menu, “打开” first (page specs “打开”, the right-hand column). */
   const items = (child: PaperChild): MenuOption[] => {
+    const all = menuOf(child);
+    return readOnly ? all.filter((item) => !WRITES.has(item.id)) : all;
+  };
+  const menuOf = (child: PaperChild): MenuOption[] => {
     const openItem: MenuOption = {
       id: "open",
       label: "打开",
