@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
+import { observeMarkWrites } from "./reader-mark-writes.js";
 
 /**
  * A mark round trip through a paragraph with inline math (reading-
@@ -15,21 +16,6 @@ import { nextWorkspace } from "./next-workspace-fixture.js";
  */
 const TEXT = "Synthetic $literature$ workbench";
 const sheet = ".reader-view:not([hidden])";
-/** The marks requests the page sends, with their bodies. */
-const writes = (page: Page) => {
-  const sent: { operation: string; request: Record<string, unknown> }[] = [];
-  page.on("request", (request) => {
-    if (!request.url().includes("/api/v1/maintenance/marks")) return;
-    const body = (
-      request.postDataJSON() as {
-        request?: { operation?: string; request?: Record<string, unknown> };
-      } | null
-    )?.request;
-    if (body?.operation && body.operation !== "list")
-      sent.push({ operation: body.operation, request: body.request ?? {} });
-  });
-  return sent;
-};
 /** The reply to the next marks create: the mark is kept before the page is left. */
 const created = (page: Page) =>
   page.waitForResponse(
@@ -55,6 +41,7 @@ it("keeps a mark's words clean across 全文 and the PDF through inline math (re
     ready: "body",
     setup: async (env) => env.setText(TEXT),
   });
+  const marks = observeMarkWrites(w.page);
   try {
     const page = w.page,
       paper = w.env.parseRequest.literature_id;
@@ -92,7 +79,7 @@ it("keeps a mark's words clean across 全文 and the PDF through inline math (re
     } finally {
       db.close();
     }
-    const sent = writes(page);
+    const sent = marks.sent;
 
     // 1. On the PDF the old mark is found by the clean words of its place;
     //    the place is saved, the words are not.
@@ -190,6 +177,7 @@ it("keeps a mark's words clean across 全文 and the PDF through inline math (re
     await expect.poll(() => drawnInText(page)).toBe(3);
     expect(w.errors).toEqual([]);
   } finally {
+    marks.stop();
     await w.close();
   }
 }, 180_000);

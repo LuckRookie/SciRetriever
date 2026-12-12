@@ -1,26 +1,14 @@
-import {
-  workbenchLogin,
-  workbenchTestAccess,
-} from "./workbench-auth-fixture.js";
-import {
-  latestBrowserObservationMessage,
-  browserModelToolCallId,
-} from "./browser-model-fixture.js";
+import { workbenchTestAccess } from "./workbench-auth-fixture.js";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import { createReadStream } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
   parseLiterature,
-  parseMetadataObservation,
-  parseWorkbenchView,
   type WorkbenchObservation,
-  type WorkbenchView,
 } from "@sciretriever/contracts";
 import {
   createApplication,
@@ -30,21 +18,22 @@ import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
 import { verifyInstalledCloakRuntime } from "../src/configuration/cloak-runtime.js";
 import { exportArtifact } from "../src/entry/artifact-export.js";
 import { BrowserArticleScheduler } from "../src/entry/browser-scheduler.js";
-import { NetworkBudgetCoordinator } from "../src/network/budget.js";
-import { BrowserNetworkProxy } from "../src/network/browser-proxy.js";
-import { resolveBrowserDestination } from "../src/network/policy.js";
 import {
   FIXTURE_LITERATURE,
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
-
-function gate() {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { promise, release };
-}
+import {
+  attachProductionWorkbenchClient,
+  browserActionCompletionBody,
+  closeLoopback,
+  createGate,
+  createLoopbackBrowserNetwork,
+  hashByteChunks,
+  listenLoopback,
+  readBrowserModelRequest,
+  seedLandingPageLiterature,
+  writeOfflineBrowserConfig,
+} from "./browser-production-fixture.js";
 
 it
   .runIf(Boolean(process.env.SCIRETRIEVER_CLOAK_BUNDLE))
@@ -54,10 +43,10 @@ it
     const home = await mkdtemp(
       join(tmpdir(), "sciretriever-control-production-"),
     );
-    const modelA = gate();
-    const downloadB = gate();
-    const acceptanceA = gate();
-    const acceptanceEntered = gate();
+    const modelA = createGate();
+    const downloadB = createGate();
+    const acceptanceA = createGate();
+    const acceptanceEntered = createGate();
     const papers = (["a", "b"] as const).map((name, index) => ({
       name,
       literature: parseLiterature({
@@ -120,25 +109,10 @@ it
         response.end();
       }
     });
-    origin.listen(0, "127.0.0.1");
-    await once(origin, "listening");
-    const port = (origin.address() as AddressInfo).port;
+    const port = await listenLoopback(origin);
     const model = createServer((request, response) => {
       void (async () => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of request)
-          chunks.push(Buffer.from(chunk as Uint8Array));
-        const wire = JSON.parse(Buffer.concat(chunks).toString()) as {
-          messages: { content: { type: string; text?: string }[] }[];
-        };
-        const observation = JSON.parse(
-          latestBrowserObservationMessage(wire).content.find(
-            (part) => part.type === "text",
-          )!.text!,
-        ) as Pick<
-          WorkbenchObservation,
-          "article_id" | "observation_revision" | "elements"
-        >;
+        const { observation } = await readBrowserModelRequest(request);
         const paper = papers.find(
           (item) => item.literature.literature_id === observation.article_id,
         )!;
@@ -170,57 +144,14 @@ it
         };
         if (response.destroyed) return;
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            model: "browser",
-            choices: [
-              {
-                finish_reason: "tool_calls",
-                message: {
-                  tool_calls: [
-                    {
-                      id: browserModelToolCallId(),
-                      type: "function",
-                      function: {
-                        name: "browser_action",
-                        arguments: JSON.stringify({ action }),
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-          }),
-        );
+        response.end(browserActionCompletionBody(action));
       })().catch((error: unknown) => {
         fixtureFailures.push(error instanceof Error ? error.name : "unknown");
         response.destroy();
       });
     });
-    model.listen(0, "127.0.0.1");
-    await once(model, "listening");
-    const modelPort = (model.address() as AddressInfo).port;
-    const resolver = () => ["127.0.0.1"];
-    const policy = {
-      allowed_schemes: ["http"] as const,
-      allowed_classes: ["loopback"] as const,
-      allowed_addresses: ["127.0.0.1"],
-      allowed_ports: [{ scheme: "http" as const, port }],
-    };
-    const budget = new NetworkBudgetCoordinator();
-    const proxy = new BrowserNetworkProxy({
-      resolver,
-      policy,
-      coordinator: budget,
-      limits: {
-        maxConcurrency: 8,
-        maxHostConcurrency: 8,
-        maxResponseBytes: Number.MAX_SAFE_INTEGER,
-        maxRedirects: 0,
-        maxRetries: 0,
-      },
-    });
+    const modelPort = await listenLoopback(model);
+    const network = createLoopbackBrowserNetwork({ port });
     let seed: Application | undefined;
     let workbench:
       | Awaited<ReturnType<typeof startProductionWorkbench>>
@@ -243,52 +174,21 @@ it
       budget_before_cancel: WorkbenchObservation["remaining"];
     } | null = null;
     try {
-      await mkdir(join(home, ".sciretriever"), { mode: 0o700 });
-      await writeFile(
-        join(home, ".sciretriever", "config.toml"),
-        `[paths]\ncatalog_path=${JSON.stringify(join(home, "catalog.sqlite"))}\nartifact_root=${JSON.stringify(join(home, "artifacts"))}\n` +
-          `[providers.fixture]\napi = "openai-chat-completions"\nbase_url = "http://127.0.0.1:${modelPort}/v1"\n[models."fixture/browser"]\nimage = true\nstream = false\n[browser]\nenabled = true\nmodel = "fixture/browser"\nprofile = "control-fixture"\n[sources.acquisition]\nmode = "custom"\nproviders = []\n`,
-        { mode: 0o600 },
-      );
+      await writeOfflineBrowserConfig(home, {
+        modelBaseUrl: `http://127.0.0.1:${modelPort}/v1`,
+        profile: "control-fixture",
+        includePaths: true,
+      });
       seed = await createApplication(home, {
         browserHost: () => null,
       });
       for (const [index, paper] of papers.entries()) {
-        await seed.database.putLiterature(paper.literature);
-        await seed.observations.publish({
-          ...parseMetadataObservation({
-            source_type: null,
-            source_type_mapping_version: null,
-            observation_id: `20000000-0000-0000-0000-00000000980${index}`,
-            provenance: {
-              provenance_id: `30000000-0000-0000-0000-00000000980${index}`,
-              source_kind: "metadata-provider",
-              source_name: "fixture",
-              source_record_id: paper.name,
-              observed_at: "2026-10-05T00:00:00Z",
-              input_sha256: "a".repeat(64),
-              parameters_sha256: null,
-            },
-            metadata: paper.literature.metadata,
-            version_role: "published",
-            version_links: [],
-            asset_hints: [
-              {
-                url: `http://${paper.name}-control.test:${port}/article`,
-                kind: "landing-page",
-                media_type: null,
-                asset_role: null,
-                version_role: "published",
-                access_status: "open",
-                license: null,
-              },
-            ],
-            reference_texts: [],
-            declared_keywords: [],
-            reference_count: 0,
-            cited_by_count: 0,
-          }),
-          literature_id: paper.literature.literature_id,
+        await seedLandingPageLiterature(seed, {
+          literature: paper.literature,
+          observationId: `20000000-0000-0000-0000-00000000980${index}`,
+          provenanceId: `30000000-0000-0000-0000-00000000980${index}`,
+          sourceRecordId: paper.name,
+          landingUrl: `http://${paper.name}-control.test:${port}/article`,
         });
       }
       await seed.close();
@@ -311,16 +211,7 @@ it
           browserRuntime: await verifyInstalledCloakRuntime(
             process.env.SCIRETRIEVER_CLOAK_BUNDLE!,
           ),
-          browserProxy: await proxy.start(),
-          browserAdmitNavigation: async (url) =>
-            (await resolveBrowserDestination(url, resolver, policy)).url.url,
-          acquisitionAssembly: {
-            doiLandingSource: {
-              source_name: "doi-landing",
-              ready: true,
-              discover: async () => [],
-            },
-          },
+          ...(await network.startApplicationNetworkOptions()),
         },
       });
       const app = workbench.application;
@@ -339,56 +230,9 @@ it
           },
         );
       }
-      const authCookie = await workbenchLogin(workbench.origin);
-      const homeResponse = await fetch(workbench.origin, {
-        headers: { Cookie: authCookie },
-      });
-      const cookie = `${authCookie}; ${homeResponse.headers.get("set-cookie")!.split(";")[0]!}`;
-      const clientResponse = await fetch(`${workbench.origin}/api/clients`, {
-        method: "POST",
-        headers: {
-          Cookie: cookie,
-          Origin: workbench.origin,
-          "Content-Type": "application/json",
-          "X-Workbench-Init": "1",
-        },
-        body: "{}",
-      });
-      const client = (await clientResponse.json()) as {
-        client_id: string;
-        csrf: string;
-      };
-      const view = async () =>
-        parseWorkbenchView(
-          await (
-            await fetch(
-              `${workbench!.origin}/api/view?client_id=${client.client_id}`,
-              { headers: { Cookie: cookie } },
-            )
-          ).json(),
-        );
-      const post = async (
-        path: string,
-        value: unknown,
-      ): Promise<WorkbenchView> => {
-        const response = await fetch(
-          `${workbench!.origin}${path}?client_id=${client.client_id}`,
-          {
-            method: "POST",
-            headers: {
-              Cookie: cookie,
-              Origin: workbench!.origin,
-              "Content-Type": "application/json",
-              "X-Workbench-CSRF": client.csrf,
-            },
-            body: JSON.stringify(value),
-          },
-        );
-        expect(response.status).toBe(200);
-        return parseWorkbenchView(
-          ((await response.json()) as { view: unknown }).view,
-        );
-      };
+      const { client, view, post } = await attachProductionWorkbenchClient(
+        workbench.origin,
+      );
       pending = app.databaseCompletion!.run(
         {
           selector: {
@@ -535,10 +379,9 @@ it
         factsB.primary_asset!,
         exportedPath,
       );
-      const exportedHash = createHash("sha256");
-      for await (const chunk of createReadStream(exportedPath))
-        exportedHash.update(chunk);
-      expect(exportedHash.digest("hex")).toBe(hashB);
+      expect(
+        (await hashByteChunks(createReadStream(exportedPath))).sha256,
+      ).toBe(hashB);
       expect(
         await app.database.hasAutomaticPdfExhaustion(
           papers[0]!.literature.literature_id,
@@ -591,15 +434,9 @@ it
       await workbench?.close();
       await pending?.catch(() => undefined);
       await seed?.close();
-      await proxy.close();
+      await network.close();
       deliverySpy.mockRestore();
-      budget.close();
-      origin.closeAllConnections();
-      model.closeAllConnections();
-      await Promise.all([
-        new Promise<void>((resolve) => origin.close(() => resolve())),
-        new Promise<void>((resolve) => model.close(() => resolve())),
-      ]);
+      await closeLoopback(origin, model);
       await rm(home, { recursive: true, force: true });
     }
   },

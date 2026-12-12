@@ -1,21 +1,11 @@
-import {
-  latestBrowserObservationMessage,
-  browserModelToolCallId,
-} from "./browser-model-fixture.js";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import { createReadStream } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import {
-  parseLiterature,
-  parseMetadataObservation,
-  type WorkbenchObservation,
-} from "@sciretriever/contracts";
+import { parseLiterature } from "@sciretriever/contracts";
 import {
   createApplication,
   type Application,
@@ -24,14 +14,22 @@ import { browserDecisionFixture } from "./browser-decision-fixture.js";
 import { exportArtifact } from "../src/entry/artifact-export.js";
 import { BrowserArticleScheduler } from "../src/entry/browser-scheduler.js";
 import { verifyInstalledCloakRuntime } from "../src/configuration/cloak-runtime.js";
-import { NetworkBudgetCoordinator } from "../src/network/budget.js";
-import { BrowserNetworkProxy } from "../src/network/browser-proxy.js";
-import { resolveBrowserDestination } from "../src/network/policy.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
   FIXTURE_LITERATURE,
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
+import {
+  browserActionCompletionBody,
+  closeLoopback,
+  createGate,
+  createLoopbackBrowserNetwork,
+  hashByteChunks,
+  listenLoopback,
+  readBrowserModelRequest,
+  seedLandingPageLiterature,
+  writeOfflineBrowserConfig,
+} from "./browser-production-fixture.js";
 
 type Scenario = "cooldown" | "retry-after" | "no-retry-after";
 const delay = (ms: number) =>
@@ -77,10 +75,7 @@ it
     const fixtureFailures: string[] = [];
     let throttleAt: number | undefined;
     let sourceEof: number | undefined;
-    let releaseSlow!: () => void;
-    const slow = new Promise<void>((resolve) => {
-      releaseSlow = resolve;
-    });
+    const slow = createGate();
     const origin = createServer((request, response) => {
       const path = request.url ?? "";
       const name = /^\/(?:article|paper)\/([abc])(?:\.pdf)?$/u.exec(path)?.[1];
@@ -120,32 +115,17 @@ it
       });
       if (scenario === "cooldown" && paper.name === "a") {
         response.write(paper.bytes.slice(0, 100));
-        void slow.then(() => {
+        void slow.promise.then(() => {
           if (response.destroyed) return;
           sourceEof = performance.now();
           response.end(paper.bytes.slice(100));
         });
       } else response.end(paper.bytes);
     });
-    origin.listen(0, "127.0.0.1");
-    await once(origin, "listening");
-    const port = (origin.address() as AddressInfo).port;
+    const port = await listenLoopback(origin);
     const model = createServer((request, response) => {
       void (async () => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of request)
-          chunks.push(Buffer.from(chunk as Uint8Array));
-        const wire = JSON.parse(Buffer.concat(chunks).toString()) as {
-          messages: { content: { type: string; text?: string }[] }[];
-        };
-        const observation = JSON.parse(
-          latestBrowserObservationMessage(wire).content.find(
-            (part) => part.type === "text",
-          )!.text!,
-        ) as Pick<
-          WorkbenchObservation,
-          "article_id" | "observation_revision" | "elements"
-        >;
+        const { observation } = await readBrowserModelRequest(request);
         const paper = papers.find(
           (item) => item.literature.literature_id === observation.article_id,
         )!;
@@ -161,57 +141,14 @@ it
             }
           : { kind: "stop", reason: "user" };
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            model: "browser",
-            choices: [
-              {
-                finish_reason: "tool_calls",
-                message: {
-                  tool_calls: [
-                    {
-                      id: browserModelToolCallId(),
-                      type: "function",
-                      function: {
-                        name: "browser_action",
-                        arguments: JSON.stringify({ action }),
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-          }),
-        );
+        response.end(browserActionCompletionBody(action));
       })().catch((error: unknown) => {
         fixtureFailures.push(error instanceof Error ? error.name : "unknown");
         response.destroy();
       });
     });
-    model.listen(0, "127.0.0.1");
-    await once(model, "listening");
-    const modelPort = (model.address() as AddressInfo).port;
-    const resolver = () => ["127.0.0.1"];
-    const policy = {
-      allowed_schemes: ["http"] as const,
-      allowed_classes: ["loopback"] as const,
-      allowed_addresses: ["127.0.0.1"],
-      allowed_ports: [{ scheme: "http" as const, port }],
-    };
-    const budget = new NetworkBudgetCoordinator();
-    const proxy = new BrowserNetworkProxy({
-      resolver,
-      policy,
-      coordinator: budget,
-      limits: {
-        maxConcurrency: 8,
-        maxHostConcurrency: 8,
-        maxResponseBytes: Number.MAX_SAFE_INTEGER,
-        maxRedirects: 0,
-        maxRetries: 0,
-      },
-    });
+    const modelPort = await listenLoopback(model);
+    const network = createLoopbackBrowserNetwork({ port });
     let app: Application | undefined;
     let pending:
       | ReturnType<NonNullable<Application["databaseCompletion"]>["run"]>
@@ -241,64 +178,24 @@ it
       return registered(execution, input);
     });
     try {
-      await mkdir(join(home, ".sciretriever"), { mode: 0o700 });
-      await writeFile(
-        join(home, ".sciretriever", "config.toml"),
-        `[providers.fixture]\napi = "openai-chat-completions"\nbase_url = "http://127.0.0.1:${modelPort}/v1"\n[models."fixture/browser"]\nimage = true\nstream = false\n[browser]\nenabled = true\nmodel = "fixture/browser"\nprofile = "policy-fixture"\n[sources.acquisition]\nmode = "custom"\nproviders = []\n`,
-        { mode: 0o600 },
-      );
+      await writeOfflineBrowserConfig(home, {
+        modelBaseUrl: `http://127.0.0.1:${modelPort}/v1`,
+        profile: "policy-fixture",
+      });
       app = await createApplication(home, {
         browserRuntime: await verifyInstalledCloakRuntime(
           process.env.SCIRETRIEVER_CLOAK_BUNDLE!,
         ),
-        browserProxy: await proxy.start(),
-        browserAdmitNavigation: async (url) =>
-          (await resolveBrowserDestination(url, resolver, policy)).url.url,
+        ...(await network.startApplicationNetworkOptions()),
         browserCollaboration: workbench,
-        acquisitionAssembly: {
-          doiLandingSource: {
-            source_name: "doi-landing",
-            ready: true,
-            discover: async () => [],
-          },
-        },
       });
       for (const [index, paper] of papers.entries()) {
-        await app.database.putLiterature(paper.literature);
-        await app.observations.publish({
-          ...parseMetadataObservation({
-            source_type: null,
-            source_type_mapping_version: null,
-            observation_id: `20000000-0000-0000-0000-00000000970${index}`,
-            provenance: {
-              provenance_id: `30000000-0000-0000-0000-00000000970${index}`,
-              source_kind: "metadata-provider",
-              source_name: "fixture",
-              source_record_id: paper.name,
-              observed_at: "2026-10-05T00:00:00Z",
-              input_sha256: "a".repeat(64),
-              parameters_sha256: null,
-            },
-            metadata: paper.literature.metadata,
-            version_role: "published",
-            version_links: [],
-            asset_hints: [
-              {
-                url: `http://${paper.host}:${port}/article/${paper.name}`,
-                kind: "landing-page",
-                media_type: null,
-                asset_role: null,
-                version_role: "published",
-                access_status: "open",
-                license: null,
-              },
-            ],
-            reference_texts: [],
-            declared_keywords: [],
-            reference_count: 0,
-            cited_by_count: 0,
-          }),
-          literature_id: paper.literature.literature_id,
+        await seedLandingPageLiterature(app, {
+          literature: paper.literature,
+          observationId: `20000000-0000-0000-0000-00000000970${index}`,
+          provenanceId: `30000000-0000-0000-0000-00000000970${index}`,
+          sourceRecordId: paper.name,
+          landingUrl: `http://${paper.host}:${port}/article/${paper.name}`,
         });
       }
       pending = app.databaseCompletion!.run(
@@ -332,7 +229,7 @@ it
         expect(nativeTerminals.has(papers[0]!.literature.literature_id)).toBe(
           false,
         );
-        releaseSlow();
+        slow.release();
         await expect
           .poll(
             () => nativeTerminals.has(papers[0]!.literature.literature_id),
@@ -397,10 +294,9 @@ it
         ).toBe("unverified");
         const target = join(home, "exports", `${paper.name}.pdf`);
         await exportArtifact(app.literatureArtifacts, primary, target);
-        const exported = createHash("sha256");
-        for await (const chunk of createReadStream(target))
-          exported.update(chunk);
-        expect(exported.digest("hex")).toBe(hash);
+        expect((await hashByteChunks(createReadStream(target))).sha256).toBe(
+          hash,
+        );
       }
       expect(
         app.execution!.transfers.resources.snapshot().temporary_bytes,
@@ -451,20 +347,14 @@ it
       );
       process.stdout.write(`Browser policy evidence: ${evidence}\n`);
     } finally {
-      releaseSlow();
+      slow.release();
       cancel.abort();
       await app?.close();
       await pending?.catch(() => undefined);
       await workbench.close();
       deliverySpy.mockRestore();
-      await proxy.close();
-      budget.close();
-      origin.closeAllConnections();
-      model.closeAllConnections();
-      await Promise.all([
-        new Promise<void>((resolve) => origin.close(() => resolve())),
-        new Promise<void>((resolve) => model.close(() => resolve())),
-      ]);
+      await network.close();
+      await closeLoopback(origin, model);
       await rm(home, { recursive: true, force: true });
     }
   },

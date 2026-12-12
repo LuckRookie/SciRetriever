@@ -1,7 +1,12 @@
+import { EventEmitter } from "node:events";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerView } from "./reader-controls.js";
+import {
+  observeMarkWrites,
+  type MarkWriteRequest,
+} from "./reader-mark-writes.js";
 
 /**
  * A highlight made on the PDF, under a heading, in a paragraph whose
@@ -13,20 +18,6 @@ import { readerView } from "./reader-controls.js";
 const TEXT =
   "# Results\n\nSynthetic $literatre$ workbench, measured twice under the same conditions.";
 const sheet = ".reader-view:not([hidden])";
-const writes = (page: Page) => {
-  const sent: { operation: string; request: Record<string, unknown> }[] = [];
-  page.on("request", (request) => {
-    if (!request.url().includes("/api/v1/maintenance/marks")) return;
-    const body = (
-      request.postDataJSON() as {
-        request?: { operation?: string; request?: Record<string, unknown> };
-      } | null
-    )?.request;
-    if (body?.operation && body.operation !== "list")
-      sent.push({ operation: body.operation, request: body.request ?? {} });
-  });
-  return sent;
-};
 const drawnOnPdf = (page: Page) =>
   page.locator('.reading-pdf-page[data-pdf-page="1"] .mark-highlight').count();
 
@@ -35,11 +26,12 @@ it("keeps a PDF highlight under a heading to its own words in 全文, and drawn 
     ready: "body",
     setup: async (env) => env.setText(TEXT),
   });
+  const marks = observeMarkWrites(w.page);
   try {
     const page = w.page,
       paper = w.env.parseRequest.literature_id;
     await page.setViewportSize({ width: 1440, height: 900 });
-    const sent = writes(page);
+    const sent = marks.sent;
     await page.goto(`${w.origin}/?literature=${paper}&reader=pdf`);
     await page
       .locator('.reading-pdf-page[data-rendered="true"] .textLayer span')
@@ -116,6 +108,48 @@ it("keeps a PDF highlight under a heading to its own words in 全文, and drawn 
     await expect.poll(() => drawnOnPdf(page)).toBeGreaterThan(0);
     expect(w.errors).toEqual([]);
   } finally {
+    marks.stop();
     await w.close();
   }
 }, 180_000);
+
+it("unbinds the mark-write observer on stop and isolates consecutive cases", () => {
+  const emitter = new EventEmitter();
+  const emit = (url: string, payload: unknown) => {
+    const request: MarkWriteRequest = {
+      url: () => url,
+      postDataJSON: () => payload,
+    };
+    emitter.emit("request", request);
+  };
+
+  const first = observeMarkWrites(emitter);
+  emit("/api/v1/maintenance/marks", {
+    request: { operation: "list", request: {} },
+  });
+  emit("/api/v1/maintenance/marks", {
+    request: { operation: "create", request: { mark_id: "m-1" } },
+  });
+  expect(first.sent).toEqual([
+    { operation: "create", request: { mark_id: "m-1" } },
+  ]);
+  expect(emitter.listenerCount("request")).toBe(1);
+
+  first.stop();
+  expect(emitter.listenerCount("request")).toBe(0);
+  emit("/api/v1/maintenance/marks", {
+    request: { operation: "update", request: { mark_id: "m-1" } },
+  });
+  expect(first.sent).toHaveLength(1);
+
+  const second = observeMarkWrites(emitter);
+  emit("/api/v1/maintenance/marks", {
+    request: { operation: "create", request: { mark_id: "m-2" } },
+  });
+  expect(second.sent).toEqual([
+    { operation: "create", request: { mark_id: "m-2" } },
+  ]);
+  expect(first.sent).toHaveLength(1);
+  second.stop();
+  expect(emitter.listenerCount("request")).toBe(0);
+});

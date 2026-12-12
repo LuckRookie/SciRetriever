@@ -3,6 +3,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerLanguage } from "./reader-controls.js";
+import { observeMarkWrites } from "./reader-mark-writes.js";
 import {
   layoutItem,
   layoutPage,
@@ -40,21 +41,6 @@ const span = (text: string, word: string, offset = 0) => {
     offset + bytes(text.slice(0, at)),
     offset + bytes(text.slice(0, at + word.length)),
   ] as const;
-};
-/** The marks requests the page sends, with their bodies. */
-const writes = (page: Page) => {
-  const sent: { operation: string; request: Record<string, unknown> }[] = [];
-  page.on("request", (request) => {
-    if (!request.url().includes("/api/v1/maintenance/marks")) return;
-    const body = (
-      request.postDataJSON() as {
-        request?: { operation?: string; request?: Record<string, unknown> };
-      } | null
-    )?.request;
-    if (body?.operation && body.operation !== "list")
-      sent.push({ operation: body.operation, request: body.request ?? {} });
-  });
-  return sent;
 };
 /** The words each range of a CSS highlight holds. */
 const highlighted = (page: Page, name: string) =>
@@ -129,11 +115,12 @@ it("pairs the reading copy's translation with its original, marks the original f
     translation: false,
     setup: async (env) => env.setText(TEXT),
   });
+  const marks = observeMarkWrites(w.page);
   try {
     const page = w.page,
       paper = w.env.parseRequest.literature_id;
     await page.setViewportSize({ width: 1440, height: 900 });
-    const sent = writes(page);
+    const sent = marks.sent;
     await storedTranslation(page, { state: "complete" });
     // The served text and its segments, to write the pairs in their bytes.
     let markdown = "";
@@ -363,6 +350,7 @@ it("pairs the reading copy's translation with its original, marks the original f
     expect(await highlighted(page, "align-pair")).toEqual([]);
     expect(w.errors).toEqual([]);
   } finally {
+    marks.stop();
     await w.close();
   }
 }, 240_000);
@@ -394,11 +382,12 @@ const regionOf = (page: Page, starts: string[]) =>
 
 it("pairs the PDF's translated page with the original page, marks the original from it and draws marks under its words (ADR 0076, reading-experience 3.5)", async () => {
   const w = await nextWorkspace({ ready: "body", translation: false });
+  const marks = observeMarkWrites(w.page);
   try {
     const page = w.page,
       id = w.env.parseRequest.literature_id;
     await page.setViewportSize({ width: 1440, height: 900 });
-    const sent = writes(page);
+    const sent = marks.sent;
     await storedTranslation(page, { state: "complete" });
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     await page.locator(spans).first().waitFor();
@@ -607,6 +596,7 @@ it("pairs the PDF's translated page with the original page, marks the original f
     expect(await highlighted(page, "align-pair")).toEqual([]);
     expect(w.errors).toEqual([]);
   } finally {
+    marks.stop();
     await w.close();
   }
 }, 240_000);

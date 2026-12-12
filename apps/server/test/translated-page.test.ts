@@ -144,6 +144,154 @@ function shaHex(s: string): string {
   return createHash("sha256").update(s, "utf8").digest("hex");
 }
 
+async function requireMupdfRuntime(): Promise<MupdfRuntime> {
+  const runtime = await resolveMupdfRuntime();
+  if (!runtime) throw new Error("bundled MuPDF runtime not found");
+  return runtime;
+}
+
+/** Generate a single-page synthetic PDF via bundled MuPDF with caller-supplied fonts and stream lines. */
+async function createSinglePagePdf(
+  runtime: MupdfRuntime,
+  options: {
+    readonly prefix: string;
+    readonly pdfName?: string;
+    readonly fonts?: Readonly<Record<string, string>>;
+    readonly content: readonly string[];
+    readonly pageBox?: readonly [number, number, number, number];
+  },
+): Promise<{
+  readonly dir: string;
+  readonly pdfPath: string;
+  readonly cleanPdfPath: string;
+}> {
+  const dir = await makeTempDir(options.prefix);
+  const pdfPath = join(dir, options.pdfName ?? "page.pdf");
+  const cleanPdfPath = join(dir, "clean.pdf");
+  const scriptPath = join(dir, "mk-page.js");
+  const fonts = options.fonts ?? { F1: "Helvetica" };
+  const fontDecls = Object.values(fonts)
+    .map(
+      (family, index) =>
+        `var font_${index} = doc.addSimpleFont(new Font(${JSON.stringify(family)}));`,
+    )
+    .join("\n");
+  const fontMap = Object.keys(fonts)
+    .map((alias, index) => `${JSON.stringify(alias)}: font_${index}`)
+    .join(", ");
+  const box = options.pageBox ?? [0, 0, 612, 792];
+  const script = [
+    "var doc = new PDFDocument();",
+    fontDecls,
+    `var resources = doc.addObject({ Font: { ${fontMap} } });`,
+    `var content = ${JSON.stringify(options.content)}.join("\\n");`,
+    `var page = doc.addPage(${JSON.stringify(box)}, 0, resources, content);`,
+    "doc.insertPage(-1, page);",
+    'doc.save(scriptArgs[0], "compress");',
+  ].join("\n");
+  await writeFile(scriptPath, script, "utf8");
+  await runMutool(runtime, ["run", scriptPath, pdfPath]);
+  return { dir, pdfPath, cleanPdfPath };
+}
+
+/** Build translated-page artifacts for a single-page PDF fixture. */
+function buildSinglePageArtifacts(options: {
+  readonly runtime: MupdfRuntime;
+  readonly pdfPath: string;
+  readonly cleanPdfPath: string;
+  readonly keyTag: string;
+  readonly blocks: readonly TranslatedPageSourceBlock[];
+}) {
+  return buildTranslatedPageArtifacts({
+    key: computeTranslatedPageKey(
+      shaHex(`${options.keyTag}-pdf`),
+      shaHex(`${options.keyTag}-tr`),
+    ),
+    pdfPath: options.pdfPath,
+    outPdfPath: options.cleanPdfPath,
+    blocksByPage: new Map([[0, options.blocks]]),
+    runtime: options.runtime,
+  });
+}
+
+/** Start an isolated workbench HTTP server and register one authenticated Web client. */
+async function openTranslatedPageClient(
+  translatedPage: TranslatedPageService,
+  sessionId: string,
+): Promise<{
+  readonly origin: string;
+  readonly cookie: string;
+  readonly clientId: string;
+  readonly close: () => Promise<void>;
+}> {
+  const session = new WorkbenchSession(
+    sessionId,
+    {
+      pageId: "p1",
+      url: () => "about:blank",
+      title: async () => "test",
+      start: async () => undefined,
+      snapshot: async () => ({
+        url: "about:blank",
+        title: "test",
+        html: "",
+        text: "",
+        links: [],
+      }),
+      navigate: async () => undefined,
+      click: async () => undefined,
+      type: async () => undefined,
+      scroll: async () => undefined,
+      screenshot: async () => Buffer.alloc(0),
+      close: async () => undefined,
+    } as never,
+    {
+      max_actions: 10,
+      max_model_calls: 1,
+      max_retries: 1,
+      max_bytes: 1024,
+      deadline_ms: 10_000,
+    },
+  );
+  const server = await startWorkbenchHttp({
+    access: workbenchTestAccess,
+    session,
+    translatedPage,
+    assets: new Map([
+      ["/", { contentType: "text/html", body: "<html></html>" }],
+    ]),
+  });
+  const close = async () => {
+    await server.close();
+    await session.close();
+  };
+  try {
+    const authCookie = await workbenchLogin(server.origin);
+    const root = await fetch(server.origin, {
+      headers: { Cookie: authCookie },
+    });
+    const cookie = `${authCookie}; ${root.headers.get("set-cookie")!.split(";")[0]!}`;
+    const clientRes = await fetch(`${server.origin}/api/clients`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: cookie,
+        Origin: server.origin,
+        "X-Workbench-Init": "1",
+      },
+      body: "{}",
+    });
+    expect(clientRes.status).toBe(201);
+    const { client_id: clientId } = (await clientRes.json()) as {
+      client_id: string;
+    };
+    return { origin: server.origin, cookie, clientId, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
 describe("translated-page (ADR 0083, spec 9.10)", () => {
   it("matches paragraph + 3-item shared-region list, preserves equation, marks scanned page no-text-layer, and narrows tight redaction rect", async () => {
     const runtime = await resolveMupdfRuntime();
@@ -544,74 +692,23 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
       },
     });
 
-    const session = new WorkbenchSession(
-      "00000000-0000-4000-8000-000000000001",
-      {
-        pageId: "p1",
-        url: () => "about:blank",
-        title: async () => "test",
-        snapshot: async () => ({
-          url: "about:blank",
-          title: "test",
-          html: "",
-          text: "",
-          links: [],
-        }),
-        navigate: async () => undefined,
-        click: async () => undefined,
-        type: async () => undefined,
-        scroll: async () => undefined,
-        screenshot: async () => Buffer.alloc(0),
-        close: async () => undefined,
-      } as never,
-      {
-        max_actions: 10,
-        max_model_calls: 1,
-        max_retries: 1,
-        max_bytes: 1024,
-        deadline_ms: 10_000,
-      },
-    );
-
-    const server = await startWorkbenchHttp({
-      access: workbenchTestAccess,
-      session,
+    const client = await openTranslatedPageClient(
       translatedPage,
-      assets: new Map([
-        ["/", { contentType: "text/html", body: "<html></html>" }],
-      ]),
-    });
+      "00000000-0000-4000-8000-000000000001",
+    );
     try {
-      // Login & register a Web client
-      const authCookie = await workbenchLogin(server.origin);
-      const root = await fetch(server.origin, {
-        headers: { Cookie: authCookie },
-      });
-      const cookie = `${authCookie}; ${root.headers.get("set-cookie")!.split(";")[0]!}`;
-
-      const clientRes = await fetch(`${server.origin}/api/clients`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Cookie: cookie,
-          Origin: server.origin,
-          "X-Workbench-Init": "1",
-        },
-        body: "{}",
-      });
-      expect(clientRes.status).toBe(201);
-      const { client_id } = (await clientRes.json()) as { client_id: string };
+      const { origin, cookie, clientId: client_id } = client;
 
       // Missing client_id rejected with 401
       const unauth = await fetch(
-        `${server.origin}/api/translation/fulltext/layout?document_version_id=doc-ver-1&target_language=zh-Hans`,
+        `${origin}/api/translation/fulltext/layout?document_version_id=doc-ver-1&target_language=zh-Hans`,
         { headers: { Cookie: cookie } },
       );
       expect(unauth.status).toBe(401);
 
       // Valid layout request
       const layoutRes = await fetch(
-        `${server.origin}/api/translation/fulltext/layout?document_version_id=doc-ver-1&target_language=zh-Hans&client_id=${encodeURIComponent(client_id)}`,
+        `${origin}/api/translation/fulltext/layout?document_version_id=doc-ver-1&target_language=zh-Hans&client_id=${encodeURIComponent(client_id)}`,
         { headers: { Cookie: cookie } },
       );
       expect(layoutRes.status).toBe(200);
@@ -623,7 +720,7 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
 
       // Fetch clean PDF with ETag
       const pdfRes = await fetch(
-        `${server.origin}/api/translation/fulltext/clean-pdf?layout_key=${layoutBody.key}&client_id=${encodeURIComponent(client_id)}`,
+        `${origin}/api/translation/fulltext/clean-pdf?layout_key=${layoutBody.key}&client_id=${encodeURIComponent(client_id)}`,
         { headers: { Cookie: cookie } },
       );
       expect(pdfRes.status).toBe(200);
@@ -634,7 +731,7 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
 
       // Conditional GET returns 304
       const notMod = await fetch(
-        `${server.origin}/api/translation/fulltext/clean-pdf?layout_key=${layoutBody.key}&client_id=${encodeURIComponent(client_id)}`,
+        `${origin}/api/translation/fulltext/clean-pdf?layout_key=${layoutBody.key}&client_id=${encodeURIComponent(client_id)}`,
         {
           headers: {
             Cookie: cookie,
@@ -646,7 +743,7 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
 
       // Missing translation returns 409 translated-page-unavailable
       const missingRes = await fetch(
-        `${server.origin}/api/translation/fulltext/layout?document_version_id=missing-ver&target_language=zh-Hans&client_id=${encodeURIComponent(client_id)}`,
+        `${origin}/api/translation/fulltext/layout?document_version_id=missing-ver&target_language=zh-Hans&client_id=${encodeURIComponent(client_id)}`,
         { headers: { Cookie: cookie } },
       );
       expect(missingRes.status).toBe(409);
@@ -657,7 +754,7 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
 
       // Unknown clean-pdf key returns 404 translated-page-unavailable
       const unknownPdf = await fetch(
-        `${server.origin}/api/translation/fulltext/clean-pdf?layout_key=${"0".repeat(64)}&client_id=${encodeURIComponent(client_id)}`,
+        `${origin}/api/translation/fulltext/clean-pdf?layout_key=${"0".repeat(64)}&client_id=${encodeURIComponent(client_id)}`,
         { headers: { Cookie: cookie } },
       );
       expect(unknownPdf.status).toBe(404);
@@ -668,71 +765,49 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
 
       // A credential-looking parameter is still refused on this route.
       const badKey = await fetch(
-        `${server.origin}/api/translation/fulltext/clean-pdf?key=${layoutBody.key}&client_id=${encodeURIComponent(client_id)}`,
+        `${origin}/api/translation/fulltext/clean-pdf?key=${layoutBody.key}&client_id=${encodeURIComponent(client_id)}`,
         { headers: { Cookie: cookie } },
       );
       expect(badKey.status).toBe(400);
       expect((await badKey.json()).code).toBe("credential-in-url");
     } finally {
-      await server.close();
-      await session.close();
+      await client.close();
     }
   });
 
   it("ignores vertical rotated watermarks when matching body text and preserves them in clean.pdf", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-rot-");
-    const pdfPath = join(dir, "rotated-watermark.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-rot.js");
-    const script = `
-var doc = new PDFDocument();
-var fontSans = doc.addSimpleFont(new Font("Helvetica"));
-var fontSerif = doc.addSimpleFont(new Font("Times-Roman"));
-var resources = doc.addObject({ Font: { F1: fontSerif, F2: fontSans } });
-var content = [
-  "BT",
-  // Rotated 90-degree vertical margin watermark along the left edge (dir = [0, -1])
-  "/F2 8 Tf 0 1 -1 0 18 180 Tm (Downloaded via Jilin University Library on 2026-12-09 for personal use only.) Tj",
-  // Horizontal body lines at the same y-range as the vertical watermark
-  "/F1 10 Tf",
-  "1 0 0 1 56 500 Tm (Vertical margin watermarks must never merge into horizontal prose lines.) Tj",
-  "1 0 0 1 56 486 Tm (Body paragraphs remain matched and the rotated watermark stays intact.) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
-
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-body-rot",
-            type: "text",
-            role: "body",
-            region: [80, 350, 900, 420],
-            source:
-              "Vertical margin watermarks must never merge into horizontal prose lines. Body paragraphs remain matched and the rotated watermark stays intact.",
-            translated: true,
-          },
-        ],
+    const runtime = await requireMupdfRuntime();
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-rot-",
+      pdfName: "rotated-watermark.pdf",
+      fonts: { F1: "Times-Roman", F2: "Helvetica" },
+      content: [
+        "BT",
+        // Rotated 90-degree vertical margin watermark along the left edge (dir = [0, -1])
+        "/F2 8 Tf 0 1 -1 0 18 180 Tm (Downloaded via Jilin University Library on 2026-12-09 for personal use only.) Tj",
+        // Horizontal body lines at the same y-range as the vertical watermark
+        "/F1 10 Tf",
+        "1 0 0 1 56 500 Tm (Vertical margin watermarks must never merge into horizontal prose lines.) Tj",
+        "1 0 0 1 56 486 Tm (Body paragraphs remain matched and the rotated watermark stays intact.) Tj",
+        "ET",
       ],
-    ]);
-
-    const key = computeTranslatedPageKey(shaHex("rot-pdf"), shaHex("rot-tr"));
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    });
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "rot",
+      blocks: [
+        {
+          leaf_id: "leaf-body-rot",
+          type: "text",
+          role: "body",
+          region: [80, 350, 900, 420],
+          source:
+            "Vertical margin watermarks must never merge into horizontal prose lines. Body paragraphs remain matched and the rotated watermark stays intact.",
+          translated: true,
+        },
+      ],
     });
 
     const p1 = result.layout.pages[0]!;
@@ -760,96 +835,74 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("detects two columns below a full-width spanning title/abstract and reports bold + serif per item", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-cols-");
-    const pdfPath = join(dir, "two-col.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-cols.js");
-    const script = `
-var doc = new PDFDocument();
-var fontSansBold = doc.addSimpleFont(new Font("Helvetica-Bold"));
-var fontSans = doc.addSimpleFont(new Font("Helvetica"));
-var fontSerif = doc.addSimpleFont(new Font("Times-Roman"));
-var resources = doc.addObject({ Font: { FB: fontSansBold, FS: fontSans, FR: fontSerif } });
-var content = [
-  "BT",
-  // Full-width spanning sans-serif bold title at top
-  "/FB 15 Tf",
-  "1 0 0 1 50 720 Tm (Photophysical Design Principles of Transition Metal Complexes) Tj",
-  // Full-width spanning abstract across the middle gutter
-  "/FS 10 Tf",
-  "1 0 0 1 50 692 Tm (This spanning abstract crosses the page center to verify that per-band column) Tj",
-  "1 0 0 1 50 678 Tm (detection keeps the two-column body section below cleanly split into columns.) Tj",
-  // Two-column serif body below (left col x=50..285, gutter 285..315, right col x=315..550)
-  "/FR 10 Tf",
-  "1 0 0 1 50 630 Tm (Left column first line introduces the model.) Tj",
-  "1 0 0 1 50 616 Tm (Left column second line extends the study.) Tj",
-  "1 0 0 1 50 602 Tm (Left column third line reports key yields.) Tj",
-  "1 0 0 1 315 630 Tm (Right column first line examines dynamics.) Tj",
-  "1 0 0 1 315 616 Tm (Right column second line discusses spectra.) Tj",
-  "1 0 0 1 315 602 Tm (Right column third line concludes results.) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
-
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-title",
-            type: "title",
-            role: "title",
-            region: [70, 70, 920, 115],
-            source:
-              "Photophysical Design Principles of Transition Metal Complexes",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-abstract",
-            type: "text",
-            role: "abstract",
-            region: [70, 115, 920, 165],
-            source:
-              "This spanning abstract crosses the page center to verify that per-band column detection keeps the two-column body section below cleanly split into columns.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-left-col",
-            type: "text",
-            role: "body",
-            region: [70, 195, 480, 260],
-            source:
-              "Left column first line introduces the model. Left column second line extends the study. Left column third line reports key yields.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-right-col",
-            type: "text",
-            role: "body",
-            region: [505, 195, 920, 260],
-            source:
-              "Right column first line examines dynamics. Right column second line discusses spectra. Right column third line concludes results.",
-            translated: true,
-          },
-        ],
+    const runtime = await requireMupdfRuntime();
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-cols-",
+      pdfName: "two-col.pdf",
+      fonts: { FB: "Helvetica-Bold", FS: "Helvetica", FR: "Times-Roman" },
+      content: [
+        "BT",
+        // Full-width spanning sans-serif bold title at top
+        "/FB 15 Tf",
+        "1 0 0 1 50 720 Tm (Photophysical Design Principles of Transition Metal Complexes) Tj",
+        // Full-width spanning abstract across the middle gutter
+        "/FS 10 Tf",
+        "1 0 0 1 50 692 Tm (This spanning abstract crosses the page center to verify that per-band column) Tj",
+        "1 0 0 1 50 678 Tm (detection keeps the two-column body section below cleanly split into columns.) Tj",
+        // Two-column serif body below (left col x=50..285, gutter 285..315, right col x=315..550)
+        "/FR 10 Tf",
+        "1 0 0 1 50 630 Tm (Left column first line introduces the model.) Tj",
+        "1 0 0 1 50 616 Tm (Left column second line extends the study.) Tj",
+        "1 0 0 1 50 602 Tm (Left column third line reports key yields.) Tj",
+        "1 0 0 1 315 630 Tm (Right column first line examines dynamics.) Tj",
+        "1 0 0 1 315 616 Tm (Right column second line discusses spectra.) Tj",
+        "1 0 0 1 315 602 Tm (Right column third line concludes results.) Tj",
+        "ET",
       ],
-    ]);
-
-    const key = computeTranslatedPageKey(shaHex("col-pdf"), shaHex("col-tr"));
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    });
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "col",
+      blocks: [
+        {
+          leaf_id: "leaf-title",
+          type: "title",
+          role: "title",
+          region: [70, 70, 920, 115],
+          source:
+            "Photophysical Design Principles of Transition Metal Complexes",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-abstract",
+          type: "text",
+          role: "abstract",
+          region: [70, 115, 920, 165],
+          source:
+            "This spanning abstract crosses the page center to verify that per-band column detection keeps the two-column body section below cleanly split into columns.",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-left-col",
+          type: "text",
+          role: "body",
+          region: [70, 195, 480, 260],
+          source:
+            "Left column first line introduces the model. Left column second line extends the study. Left column third line reports key yields.",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-right-col",
+          type: "text",
+          role: "body",
+          region: [505, 195, 920, 260],
+          source:
+            "Right column first line examines dynamics. Right column second line discusses spectra. Right column third line concludes results.",
+          translated: true,
+        },
+      ],
     });
 
     const p1 = result.layout.pages[0]!;
@@ -883,74 +936,51 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("classifies first-line-indented justified paragraphs as justify rather than right", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-align-");
-    const pdfPath = join(dir, "indent-justify.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-align.js");
+    const runtime = await requireMupdfRuntime();
     // Draw a 2-line and a 4-line first-line-indented justified paragraph (both
     // with continuation lines aligned at x=72 and non-last lines reaching x≈500).
-    const script = `
-var doc = new PDFDocument();
-var font = doc.addSimpleFont(new Font("Times-Roman"));
-var resources = doc.addObject({ Font: { F1: font } });
-var content = [
-  "BT /F1 10 Tf",
-  // 2-line paragraph with first-line indent (+18pt) and both lines flush at right margin (~495)
-  "1 0 0 1 90 700 Tm 0.9 Tw (All other d-electron configurations show clear ligand field effects across many complex) Tj",
-  "1 0 0 1 72 686 Tm 0.8 Tw (families, producing distinct excited-state lifetimes across coordination geometries in work.) Tj",
-  // 4-line paragraph with first-line indent (+18pt), first 3 lines flush right (~495), last line short
-  "1 0 0 1 90 656 Tm 0.9 Tw (Although extensive works have examined precious metal emitters for practical lighting,) Tj",
-  "1 0 0 1 72 642 Tm 0.6 Tw (earth-abundant manganese complexes offer a compelling sustainable alternative for optical) Tj",
-  "1 0 0 1 72 628 Tm 0.8 Tw (devices because their emission wavelengths can be tuned systematically by ligand design) Tj",
-  "1 0 0 1 72 614 Tm 0 Tw (across the visible spectrum.) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
-
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-two-line",
-            type: "text",
-            role: "body",
-            region: [100, 100, 860, 150],
-            source:
-              "All other d-electron configurations show clear ligand field effects across many complex families, producing distinct excited-state lifetimes across coordination geometries in work.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-four-line",
-            type: "text",
-            role: "body",
-            region: [100, 160, 860, 240],
-            source:
-              "Although extensive works have examined precious metal emitters for practical lighting, earth-abundant manganese complexes offer a compelling sustainable alternative for optical devices because their emission wavelengths can be tuned systematically by ligand design across the visible spectrum.",
-            translated: true,
-          },
-        ],
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-align-",
+      pdfName: "indent-justify.pdf",
+      fonts: { F1: "Times-Roman" },
+      content: [
+        "BT /F1 10 Tf",
+        // 2-line paragraph with first-line indent (+18pt) and both lines flush at right margin (~495)
+        "1 0 0 1 90 700 Tm 0.9 Tw (All other d-electron configurations show clear ligand field effects across many complex) Tj",
+        "1 0 0 1 72 686 Tm 0.8 Tw (families, producing distinct excited-state lifetimes across coordination geometries in work.) Tj",
+        // 4-line paragraph with first-line indent (+18pt), first 3 lines flush right (~495), last line short
+        "1 0 0 1 90 656 Tm 0.9 Tw (Although extensive works have examined precious metal emitters for practical lighting,) Tj",
+        "1 0 0 1 72 642 Tm 0.6 Tw (earth-abundant manganese complexes offer a compelling sustainable alternative for optical) Tj",
+        "1 0 0 1 72 628 Tm 0.8 Tw (devices because their emission wavelengths can be tuned systematically by ligand design) Tj",
+        "1 0 0 1 72 614 Tm 0 Tw (across the visible spectrum.) Tj",
+        "ET",
       ],
-    ]);
-
-    const key = computeTranslatedPageKey(
-      shaHex("align-pdf"),
-      shaHex("align-tr"),
-    );
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    });
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "align",
+      blocks: [
+        {
+          leaf_id: "leaf-two-line",
+          type: "text",
+          role: "body",
+          region: [100, 100, 860, 150],
+          source:
+            "All other d-electron configurations show clear ligand field effects across many complex families, producing distinct excited-state lifetimes across coordination geometries in work.",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-four-line",
+          type: "text",
+          role: "body",
+          region: [100, 160, 860, 240],
+          source:
+            "Although extensive works have examined precious metal emitters for practical lighting, earth-abundant manganese complexes offer a compelling sustainable alternative for optical devices because their emission wavelengths can be tuned systematically by ligand design across the visible spectrum.",
+          translated: true,
+        },
+      ],
     });
 
     const p1 = result.layout.pages[0]!;
@@ -967,60 +997,39 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("includes and redacts a very short trailing paragraph line beyond 90% coverage", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-tail-");
-    const pdfPath = join(dir, "short-tail.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-tail.js");
+    const runtime = await requireMupdfRuntime();
     // 3-line caption where lines 1-2 cover >91% of source text and the 3rd line
     // ("excited state.") is very short and sits just below the initial region bottom.
     // A kept line further below verifies redaction does not over-delete.
-    const script = `
-var doc = new PDFDocument();
-var font = doc.addSimpleFont(new Font("Helvetica"));
-var resources = doc.addObject({ Font: { F1: font } });
-var content = [
-  "BT /F1 9 Tf",
-  "1 0 0 1 72 700 Tm (Figure 1. Representative photophysical relaxation pathways that control the) Tj",
-  "1 0 0 1 72 689 Tm (lifetime and photochemical reactivity from an electronically) Tj",
-  "1 0 0 1 72 678 Tm (excited state.) Tj",
-  "1 0 0 1 72 640 Tm (Kept unrelated note below figure caption.) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
-
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-fig1",
-            type: "caption",
-            role: "caption",
-            // Tight MinerU box that stops right after line 2 (y≈108pt out of 792pt => 136/1000)
-            region: [110, 105, 860, 136],
-            source:
-              "Figure 1. Representative photophysical relaxation pathways that control the lifetime and photochemical reactivity from an electronically excited state.",
-            translated: true,
-          },
-        ],
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-tail-",
+      pdfName: "short-tail.pdf",
+      content: [
+        "BT /F1 9 Tf",
+        "1 0 0 1 72 700 Tm (Figure 1. Representative photophysical relaxation pathways that control the) Tj",
+        "1 0 0 1 72 689 Tm (lifetime and photochemical reactivity from an electronically) Tj",
+        "1 0 0 1 72 678 Tm (excited state.) Tj",
+        "1 0 0 1 72 640 Tm (Kept unrelated note below figure caption.) Tj",
+        "ET",
       ],
-    ]);
-
-    const key = computeTranslatedPageKey(shaHex("tail-pdf"), shaHex("tail-tr"));
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    });
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "tail",
+      blocks: [
+        {
+          leaf_id: "leaf-fig1",
+          type: "caption",
+          role: "caption",
+          // Tight MinerU box that stops right after line 2 (y≈108pt out of 792pt => 136/1000)
+          region: [110, 105, 860, 136],
+          source:
+            "Figure 1. Representative photophysical relaxation pathways that control the lifetime and photochemical reactivity from an electronically excited state.",
+          translated: true,
+        },
+      ],
     });
 
     const p1 = result.layout.pages[0]!;
@@ -1042,96 +1051,76 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("keeps a table wrapped beside body text intact and reports it as an obstacle", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-wrap-");
-    const pdfPath = join(dir, "wraptable.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-wrap.js");
+    const runtime = await requireMupdfRuntime();
     // Full-width lead paragraph, followed by 4 lines wrapped left of a kept
     // side table (gap ≈ 18pt > 1x font size and > 4x word space), followed by
     // a full-width continuation paragraph below the table.
-    const script = `
-var doc = new PDFDocument();
-var font = doc.addSimpleFont(new Font("Times-Roman"));
-var resources = doc.addObject({ Font: { F1: font } });
-var content = [
-  "BT /F1 10 Tf",
-  "1 0 0 1 72 700 Tm (We evaluate the proposed method across diverse synthetic benchmarks and complex molecular systems in this section.) Tj",
-  "1 0 0 1 72 684 Tm (Comparison with Neural TI. We report the results on) Tj",
-  "1 0 0 1 72 672 Tm (standard benchmarks. For accuracy it is crucial that) Tj",
-  "1 0 0 1 72 660 Tm (the learned energy matches the sample distribution) Tj",
-  "1 0 0 1 72 648 Tm (along the entire interpolant path with preconditioning.) Tj",
-  "1 0 0 1 72 632 Tm (Details of the preconditioning design, hyperparameters, and further ablations are provided in Appendix F of the paper.) Tj",
-  "ET",
-  // Side table at x=365..500, y_pdf=648..684 (top-down y ≈ 108..144)
-  "q 0.5 w 365 686 m 500 686 l S 365 646 m 500 646 l S Q",
-  "BT /F1 8 Tf",
-  "1 0 0 1 368 676 Tm (Table 1: Benchmark) Tj",
-  "1 0 0 1 368 662 Tm (GMM-40) Tj",
-  "1 0 0 1 428 662 Tm (0.1 +/- 0.2) Tj",
-  "1 0 0 1 368 651 Tm (LJ-79) Tj",
-  "1 0 0 1 428 651 Tm (356.9 +/- 1.8) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
-
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-lead",
-            type: "text",
-            role: "body",
-            region: [110, 105, 880, 130],
-            source:
-              "We evaluate the proposed method across diverse synthetic benchmarks and complex molecular systems in this section.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-wrapped",
-            type: "text",
-            role: "body",
-            region: [110, 130, 580, 195],
-            source:
-              "Comparison with Neural TI. We report the results on standard benchmarks. For accuracy it is crucial that the learned energy matches the sample distribution along the entire interpolant path with preconditioning.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-table",
-            type: "table",
-            role: "body",
-            region: [596, 130, 825, 195],
-            source: "Table 1: Benchmark GMM-40 0.1 +/- 0.2 LJ-79 356.9 +/- 1.8",
-            translated: false,
-          },
-          {
-            leaf_id: "leaf-after",
-            type: "text",
-            role: "body",
-            region: [110, 195, 880, 225],
-            source:
-              "Details of the preconditioning design, hyperparameters, and further ablations are provided in Appendix F of the paper.",
-            translated: true,
-          },
-        ],
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-wrap-",
+      pdfName: "wraptable.pdf",
+      fonts: { F1: "Times-Roman" },
+      content: [
+        "BT /F1 10 Tf",
+        "1 0 0 1 72 700 Tm (We evaluate the proposed method across diverse synthetic benchmarks and complex molecular systems in this section.) Tj",
+        "1 0 0 1 72 684 Tm (Comparison with Neural TI. We report the results on) Tj",
+        "1 0 0 1 72 672 Tm (standard benchmarks. For accuracy it is crucial that) Tj",
+        "1 0 0 1 72 660 Tm (the learned energy matches the sample distribution) Tj",
+        "1 0 0 1 72 648 Tm (along the entire interpolant path with preconditioning.) Tj",
+        "1 0 0 1 72 632 Tm (Details of the preconditioning design, hyperparameters, and further ablations are provided in Appendix F of the paper.) Tj",
+        "ET",
+        // Side table at x=365..500, y_pdf=648..684 (top-down y ≈ 108..144)
+        "q 0.5 w 365 686 m 500 686 l S 365 646 m 500 646 l S Q",
+        "BT /F1 8 Tf",
+        "1 0 0 1 368 676 Tm (Table 1: Benchmark) Tj",
+        "1 0 0 1 368 662 Tm (GMM-40) Tj",
+        "1 0 0 1 428 662 Tm (0.1 +/- 0.2) Tj",
+        "1 0 0 1 368 651 Tm (LJ-79) Tj",
+        "1 0 0 1 428 651 Tm (356.9 +/- 1.8) Tj",
+        "ET",
       ],
-    ]);
-
-    const key = computeTranslatedPageKey(shaHex("wrap-pdf"), shaHex("wrap-tr"));
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    });
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "wrap",
+      blocks: [
+        {
+          leaf_id: "leaf-lead",
+          type: "text",
+          role: "body",
+          region: [110, 105, 880, 130],
+          source:
+            "We evaluate the proposed method across diverse synthetic benchmarks and complex molecular systems in this section.",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-wrapped",
+          type: "text",
+          role: "body",
+          region: [110, 130, 580, 195],
+          source:
+            "Comparison with Neural TI. We report the results on standard benchmarks. For accuracy it is crucial that the learned energy matches the sample distribution along the entire interpolant path with preconditioning.",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-table",
+          type: "table",
+          role: "body",
+          region: [596, 130, 825, 195],
+          source: "Table 1: Benchmark GMM-40 0.1 +/- 0.2 LJ-79 356.9 +/- 1.8",
+          translated: false,
+        },
+        {
+          leaf_id: "leaf-after",
+          type: "text",
+          role: "body",
+          region: [110, 195, 880, 225],
+          source:
+            "Details of the preconditioning design, hyperparameters, and further ablations are provided in Appendix F of the paper.",
+          translated: true,
+        },
+      ],
     });
 
     const p1 = result.layout.pages[0]!;
@@ -1167,31 +1156,19 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("refuses to redact and moves a leaf to unplaced when a redaction box contains foreign words", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-own-");
-    const pdfPath = join(dir, "foreign.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-foreign.js");
+    const runtime = await requireMupdfRuntime();
     // A line whose redaction box inevitably contains foreign tokens ("FOREIGNTABLE 9994")
     // sitting right next to the leaf's prose with normal single-space gap.
-    const script = `
-var doc = new PDFDocument();
-var font = doc.addSimpleFont(new Font("Helvetica"));
-var resources = doc.addObject({ Font: { F1: font } });
-var content = [
-  "BT /F1 10 Tf",
-  "1 0 0 1 72 700 Tm (Adaptive transport improves free energy estimation across states in) Tj",
-  "1 0 0 1 72 686 Tm (many molecular benchmark systems and FOREIGNTABLE 9994) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-own-",
+      pdfName: "foreign.pdf",
+      content: [
+        "BT /F1 10 Tf",
+        "1 0 0 1 72 700 Tm (Adaptive transport improves free energy estimation across states in) Tj",
+        "1 0 0 1 72 686 Tm (many molecular benchmark systems and FOREIGNTABLE 9994) Tj",
+        "ET",
+      ],
+    });
 
     const sourceText =
       "Adaptive transport improves free energy estimation across states in many molecular benchmark systems and";
@@ -1201,35 +1178,29 @@ doc.save(scriptArgs[0], "compress");
       redactionBoxBelongsToLeaf(pg.lines[1]!.tight, pg.lines, sourceText),
     ).toBe(false);
 
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-foreign-1",
-            type: "text",
-            role: "body",
-            region: [100, 100, 900, 160],
-            source: sourceText,
-            translated: true,
-          },
-        ],
-      ],
-    ]);
+    const blocks: readonly TranslatedPageSourceBlock[] = [
+      {
+        leaf_id: "leaf-foreign-1",
+        type: "text",
+        role: "body",
+        region: [100, 100, 900, 160],
+        source: sourceText,
+        translated: true,
+      },
+    ];
 
-    const plan = planPageLayout(pg, blocksByPage.get(0)!);
+    const plan = planPageLayout(pg, blocks);
     expect(plan.ownership_rejected).toBe(1);
     expect(plan.matched_leaves).toBe(0);
     expect(plan.redact_rects).toEqual([]);
     expect(plan.unplaced).toEqual(["leaf-foreign-1"]);
 
-    const key = computeTranslatedPageKey(shaHex("own-pdf"), shaHex("own-tr"));
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "own",
+      blocks,
     });
     expect(result.layout.pages[0]!.unplaced).toEqual(["leaf-foreign-1"]);
 
@@ -1240,62 +1211,41 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("extracts color_runs for non-dominant colored citations and references", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-color-");
-    const pdfPath = join(dir, "colors.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-color.js");
+    const runtime = await requireMupdfRuntime();
     // Black paragraph with blue citation ("Zwanzig", "1954") and red section/eq refs ("Section 2", "34").
-    const script = `
-var doc = new PDFDocument();
-var font = doc.addSimpleFont(new Font("Helvetica"));
-var resources = doc.addObject({ Font: { F1: font } });
-var content = [
-  "BT /F1 10 Tf",
-  "0 0 0 rg 1 0 0 1 72 700 Tm (Free energy perturbation [FEP, ) Tj",
-  "0.478 0.471 0.722 rg (Zwanzig) Tj",
-  "0 0 0 rg (, ) Tj",
-  "0.478 0.471 0.722 rg (1954) Tj",
-  "0 0 0 rg (] is reviewed in ) Tj",
-  "0.753 0.314 0.094 rg (Section 2) Tj",
-  "0 0 0 rg ( and eq. \\\\() Tj",
-  "0.753 0.314 0.094 rg (34) Tj",
-  "0 0 0 rg (\\\\).) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
-
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-color-1",
-            type: "text",
-            role: "body",
-            region: [100, 100, 900, 140],
-            source:
-              "Free energy perturbation [FEP, Zwanzig, 1954] is reviewed in Section 2 and eq. (34).",
-            translated: true,
-          },
-        ],
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-color-",
+      pdfName: "colors.pdf",
+      content: [
+        "BT /F1 10 Tf",
+        "0 0 0 rg 1 0 0 1 72 700 Tm (Free energy perturbation [FEP, ) Tj",
+        "0.478 0.471 0.722 rg (Zwanzig) Tj",
+        "0 0 0 rg (, ) Tj",
+        "0.478 0.471 0.722 rg (1954) Tj",
+        "0 0 0 rg (] is reviewed in ) Tj",
+        "0.753 0.314 0.094 rg (Section 2) Tj",
+        "0 0 0 rg ( and eq. \\() Tj",
+        "0.753 0.314 0.094 rg (34) Tj",
+        "0 0 0 rg (\\).) Tj",
+        "ET",
       ],
-    ]);
-
-    const key = computeTranslatedPageKey(shaHex("col-pdf"), shaHex("col-tr"));
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    });
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "col",
+      blocks: [
+        {
+          leaf_id: "leaf-color-1",
+          type: "text",
+          role: "body",
+          region: [100, 100, 900, 140],
+          source:
+            "Free energy perturbation [FEP, Zwanzig, 1954] is reviewed in Section 2 and eq. (34).",
+          translated: true,
+        },
+      ],
     });
 
     const item = result.layout.pages[0]!.groups[0]!.items[0]!;
@@ -1394,55 +1344,16 @@ doc.save(scriptArgs[0], "compress");
     expect(l34.pages.map((p) => p.page)).toEqual([3, 4]);
 
     // Verify HTTP routes support `pages=a-b` and `page=n`, ETag/304, and 400/404 errors.
-    const session = new WorkbenchSession(
+    const client = await openTranslatedPageClient(
+      service,
       "00000000-0000-4000-8000-000000000002",
-      {
-        start: async () => undefined,
-        navigate: async () => ({ url: "about:blank", title: "" }),
-        snapshot: async () => ({ url: "about:blank", title: "", text: "" }),
-        screenshot: async () => Buffer.alloc(0),
-        close: async () => undefined,
-      } as never,
-      {
-        max_actions: 10,
-        max_model_calls: 1,
-        max_retries: 1,
-        max_bytes: 1024,
-        deadline_ms: 10_000,
-      },
     );
-    const server = await startWorkbenchHttp({
-      access: workbenchTestAccess,
-      session,
-      translatedPage: service,
-      assets: new Map([
-        ["/", { contentType: "text/html", body: "<html></html>" }],
-      ]),
-    });
     try {
-      const authCookie = await workbenchLogin(server.origin);
-      const root = await fetch(server.origin, {
-        headers: { Cookie: authCookie },
-      });
-      const cookie = `${authCookie}; ${root.headers.get("set-cookie")!.split(";")[0]!}`;
-      const clientRes = await fetch(`${server.origin}/api/clients`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Cookie: cookie,
-          Origin: server.origin,
-          "X-Workbench-Init": "1",
-        },
-        body: "{}",
-      });
-      expect(clientRes.status).toBe(201);
-      const { client_id: clientId } = (await clientRes.json()) as {
-        client_id: string;
-      };
+      const { origin, cookie, clientId } = client;
       const headers = { Cookie: cookie };
 
       const layoutRes = await fetch(
-        `${server.origin}/api/translation/fulltext/layout?client_id=${clientId}&document_version_id=doc-8p&target_language=zh-Hans&pages=1-2`,
+        `${origin}/api/translation/fulltext/layout?client_id=${clientId}&document_version_id=doc-8p&target_language=zh-Hans&pages=1-2`,
         { headers },
       );
       expect(layoutRes.status).toBe(200);
@@ -1451,7 +1362,7 @@ doc.save(scriptArgs[0], "compress");
       expect(loadCalls).toBe(1);
 
       const pdfRes = await fetch(
-        `${server.origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=1`,
+        `${origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=1`,
         { headers },
       );
       expect(pdfRes.status).toBe(200);
@@ -1466,156 +1377,133 @@ doc.save(scriptArgs[0], "compress");
 
       // 304 on matching ETag
       const notMod = await fetch(
-        `${server.origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=1`,
+        `${origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=1`,
         { headers: { ...headers, "If-None-Match": etag! } },
       );
       expect(notMod.status).toBe(304);
 
       // 404 for ungenerated page 6 clean-pdf
       const missingRes = await fetch(
-        `${server.origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=6`,
+        `${origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=6`,
         { headers },
       );
       expect(missingRes.status).toBe(404);
 
       // 400 for invalid pages/page query params
       const badPages = await fetch(
-        `${server.origin}/api/translation/fulltext/layout?client_id=${clientId}&document_version_id=doc-8p&target_language=zh-Hans&pages=5-2`,
+        `${origin}/api/translation/fulltext/layout?client_id=${clientId}&document_version_id=doc-8p&target_language=zh-Hans&pages=5-2`,
         { headers },
       );
       expect(badPages.status).toBe(400);
 
       const badPage = await fetch(
-        `${server.origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=0`,
+        `${origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=0`,
         { headers },
       );
       expect(badPage.status).toBe(400);
     } finally {
-      await server.close();
+      await client.close();
     }
   });
 
   it("places two side-by-side figure captions separately even with a narrow (~7.5pt) gutter and image-box regions", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-sidecaps-");
-    const pdfPath = join(dir, "side-by-side-captions.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-sidecaps.js");
+    const runtime = await requireMupdfRuntime();
     // Full-width body paragraph above and below; in the middle band two plots
     // sit side-by-side with a ~7.5pt horizontal gap between their captions:
     //   Left caption:  x ≈ 108..345.5, y ≈ 322..342 (2 lines)
     //   Right caption: x ≈ 353..504,   y ≈ 322..354 (3 lines, justified first line)
     // Both caption leaves carry the figure image bbox above (y ≈ 206..311) rather
     // than the caption text bbox, matching real MinerU output on side-by-side minipages.
-    const script = `
-var doc = new PDFDocument();
-var font = doc.addSimpleFont(new Font("Times-Roman"));
-var resources = doc.addObject({ Font: { F1: font } });
-var content = [
-  // Plot boxes and kept axis labels inside y=206..311 (PDF bottom-up y=481..586)
-  "0.5 w 110 481 232 105 re S 360 481 136 105 re S",
-  "BT",
-  // Full-width top intro line (PDF y=600 -> top-down y≈182)
-  "/F1 10 Tf",
-  "1 0 0 1 108 600 Tm (Figure 2: Overview of training dynamics and estimator comparison across the full page width.) Tj",
-  // Kept axis labels inside right plot (PDF y=540, 500 -> top-down y≈252, 292)
-  "/F1 6 Tf",
-  "1 0 0 1 368 540 Tm (density) Tj",
-  "1 0 0 1 405 486 Tm (magnetization) Tj",
-  // Side-by-side captions below the two figures (PDF y=462, 451, 440 -> top-down y≈322, 333, 344)
-  "/F1 10 Tf",
-  // Left caption line 1 ends near x=345.5; right caption starts at x=353 (~7.5pt gutter)
-  "1 0 0 1 108 462 Tm (Figure 3: Eight example lattice configurations. We can see) Tj",
-  "1 0 0 1 108 451 Tm (that the lattices are either mostly positive or negative.) Tj",
-  "1 0 0 1 353 462 Tm (Figure 4:) Tj",
-  "1 0 0 1 404 462 Tm (Umbrella samples and) Tj",
-  "1 0 0 1 353 451 Tm (reweighted histogram. We denote the) Tj",
-  "1 0 0 1 353 440 Tm (two umbrellas as ua and ub.) Tj",
-  // Full-width body paragraph below (PDF y=400 -> top-down y≈382)
-  "1 0 0 1 108 400 Tm (We evaluate the method on a wide range of systems from toy mixtures to molecular simulations.) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
-
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-fig2-cap",
-            type: "caption",
-            role: "methods",
-            region: [176, 225, 825, 252],
-            source:
-              "Figure 2: Overview of training dynamics and estimator comparison across the full page width.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-fig3-img",
-            type: "image",
-            role: "methods",
-            region: [179, 260, 560, 393],
-            source: "",
-            translated: false,
-          },
-          {
-            leaf_id: "leaf-fig3-cap",
-            type: "caption",
-            role: "methods",
-            // Image bbox above the caption text
-            region: [179, 260, 560, 393],
-            source:
-              "Figure 3: Eight example lattice configurations. We can see that the lattices are either mostly positive or negative.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-fig4-img",
-            type: "image",
-            role: "methods",
-            region: [588, 260, 810, 393],
-            source: "",
-            translated: false,
-          },
-          {
-            leaf_id: "leaf-fig4-cap",
-            type: "caption",
-            role: "methods",
-            // Image bbox above the caption text
-            region: [588, 260, 810, 393],
-            source:
-              "Figure 4: Umbrella samples and reweighted histogram. We denote the two umbrellas as ua and ub.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-body-below",
-            type: "text",
-            role: "results-discussion",
-            region: [176, 480, 825, 515],
-            source:
-              "We evaluate the method on a wide range of systems from toy mixtures to molecular simulations.",
-            translated: true,
-          },
-        ],
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-sidecaps-",
+      pdfName: "side-by-side-captions.pdf",
+      fonts: { F1: "Times-Roman" },
+      content: [
+        // Plot boxes and kept axis labels inside y=206..311 (PDF bottom-up y=481..586)
+        "0.5 w 110 481 232 105 re S 360 481 136 105 re S",
+        "BT",
+        // Full-width top intro line (PDF y=600 -> top-down y≈182)
+        "/F1 10 Tf",
+        "1 0 0 1 108 600 Tm (Figure 2: Overview of training dynamics and estimator comparison across the full page width.) Tj",
+        // Kept axis labels inside right plot (PDF y=540, 500 -> top-down y≈252, 292)
+        "/F1 6 Tf",
+        "1 0 0 1 368 540 Tm (density) Tj",
+        "1 0 0 1 405 486 Tm (magnetization) Tj",
+        // Side-by-side captions below the two figures (PDF y=462, 451, 440 -> top-down y≈322, 333, 344)
+        "/F1 10 Tf",
+        // Left caption line 1 ends near x=345.5; right caption starts at x=353 (~7.5pt gutter)
+        "1 0 0 1 108 462 Tm (Figure 3: Eight example lattice configurations. We can see) Tj",
+        "1 0 0 1 108 451 Tm (that the lattices are either mostly positive or negative.) Tj",
+        "1 0 0 1 353 462 Tm (Figure 4:) Tj",
+        "1 0 0 1 404 462 Tm (Umbrella samples and) Tj",
+        "1 0 0 1 353 451 Tm (reweighted histogram. We denote the) Tj",
+        "1 0 0 1 353 440 Tm (two umbrellas as ua and ub.) Tj",
+        // Full-width body paragraph below (PDF y=400 -> top-down y≈382)
+        "1 0 0 1 108 400 Tm (We evaluate the method on a wide range of systems from toy mixtures to molecular simulations.) Tj",
+        "ET",
       ],
-    ]);
-
-    const key = computeTranslatedPageKey(
-      shaHex("sidecaps-pdf"),
-      shaHex("sidecaps-tr"),
-    );
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    });
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "sidecaps",
+      blocks: [
+        {
+          leaf_id: "leaf-fig2-cap",
+          type: "caption",
+          role: "methods",
+          region: [176, 225, 825, 252],
+          source:
+            "Figure 2: Overview of training dynamics and estimator comparison across the full page width.",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-fig3-img",
+          type: "image",
+          role: "methods",
+          region: [179, 260, 560, 393],
+          source: "",
+          translated: false,
+        },
+        {
+          leaf_id: "leaf-fig3-cap",
+          type: "caption",
+          role: "methods",
+          // Image bbox above the caption text
+          region: [179, 260, 560, 393],
+          source:
+            "Figure 3: Eight example lattice configurations. We can see that the lattices are either mostly positive or negative.",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-fig4-img",
+          type: "image",
+          role: "methods",
+          region: [588, 260, 810, 393],
+          source: "",
+          translated: false,
+        },
+        {
+          leaf_id: "leaf-fig4-cap",
+          type: "caption",
+          role: "methods",
+          // Image bbox above the caption text
+          region: [588, 260, 810, 393],
+          source:
+            "Figure 4: Umbrella samples and reweighted histogram. We denote the two umbrellas as ua and ub.",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-body-below",
+          type: "text",
+          role: "results-discussion",
+          region: [176, 480, 825, 515],
+          source:
+            "We evaluate the method on a wide range of systems from toy mixtures to molecular simulations.",
+          translated: true,
+        },
+      ],
     });
 
     const p1 = result.layout.pages[0]!;
@@ -1646,69 +1534,46 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("keeps wide-word-space justified body lines flush with column margins intact and accepts publisher-encoded dashes", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-justified-");
-    const pdfPath = join(dir, "justified-wide-gap.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-justified.js");
+    const runtime = await requireMupdfRuntime();
     // Single 250pt column (x=40..290) with 8pt Times-Roman justified prose.
     // Line 2 has huge stretched inter-word spaces (~16-20pt, > 2x font size)
     // between long chemical names while its left (40) and right (290) edges
     // align with the neighboring justified lines in the column.
     // Line 3 contains Elsevier-style font-encoded en-dashes (`[1e4]`, `UVevis`).
-    const script = `
-var doc = new PDFDocument();
-var font = doc.addSimpleFont(new Font("Times-Roman"));
-var resources = doc.addObject({ Font: { F1: font } });
-var content = [
-  "BT /F1 8 Tf",
-  "1 0 0 1 40 700 Tm 2.3 Tw (Dye-sensitized solar cells have drawn tremendous interest across many) Tj",
-  "1 0 0 1 40 689 Tm 0 Tw (benzo[1,9]quinolizino) Tj",
-  "1 0 0 1 134 689 Tm (acridine) Tj",
-  "1 0 0 1 184 689 Tm (derivatives) Tj",
-  "1 0 0 1 240 689 Tm (were) Tj",
-  "1 0 0 1 273 689 Tm (used) Tj",
-  "1 0 0 1 40 678 Tm 1.5 Tw (as sensitizers [1e4] and studied by UVevis spectroscopy in solution with) Tj",
-  "1 0 0 1 40 667 Tm 3.4 Tw (high conversion efficiency and strong electron-donating capability in) Tj",
-  "1 0 0 1 40 656 Tm 0 Tw (practical photovoltaic devices.) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
-
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-justified-chem",
-            type: "text",
-            role: "body",
-            region: [60, 100, 490, 200],
-            source:
-              "Dye-sensitized solar cells have drawn tremendous interest across many benzo[1,9]quinolizino acridine derivatives were used as sensitizers [1-4] and studied by UV-vis spectroscopy in solution with high conversion efficiency and strong electron-donating capability in practical photovoltaic devices.",
-            translated: true,
-          },
-        ],
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-justified-",
+      pdfName: "justified-wide-gap.pdf",
+      fonts: { F1: "Times-Roman" },
+      content: [
+        "BT /F1 8 Tf",
+        "1 0 0 1 40 700 Tm 2.3 Tw (Dye-sensitized solar cells have drawn tremendous interest across many) Tj",
+        "1 0 0 1 40 689 Tm 0 Tw (benzo[1,9]quinolizino) Tj",
+        "1 0 0 1 134 689 Tm (acridine) Tj",
+        "1 0 0 1 184 689 Tm (derivatives) Tj",
+        "1 0 0 1 240 689 Tm (were) Tj",
+        "1 0 0 1 273 689 Tm (used) Tj",
+        "1 0 0 1 40 678 Tm 1.5 Tw (as sensitizers [1e4] and studied by UVevis spectroscopy in solution with) Tj",
+        "1 0 0 1 40 667 Tm 3.4 Tw (high conversion efficiency and strong electron-donating capability in) Tj",
+        "1 0 0 1 40 656 Tm 0 Tw (practical photovoltaic devices.) Tj",
+        "ET",
       ],
-    ]);
-
-    const key = computeTranslatedPageKey(
-      shaHex("justified-pdf"),
-      shaHex("justified-tr"),
-    );
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    });
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "justified",
+      blocks: [
+        {
+          leaf_id: "leaf-justified-chem",
+          type: "text",
+          role: "body",
+          region: [60, 100, 490, 200],
+          source:
+            "Dye-sensitized solar cells have drawn tremendous interest across many benzo[1,9]quinolizino acridine derivatives were used as sensitizers [1-4] and studied by UV-vis spectroscopy in solution with high conversion efficiency and strong electron-donating capability in practical photovoltaic devices.",
+          translated: true,
+        },
+      ],
     });
 
     const p1 = result.layout.pages[0]!;
@@ -1728,100 +1593,78 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("splits a single leaf separated by an intervening figure into two parts with label-cut translation and continues", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-splitcluster-");
-    const pdfPath = join(dir, "split-caption.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-split.js");
+    const runtime = await requireMupdfRuntime();
     // One merged caption leaf spans two separated vertical clusters:
     //   Cluster 0 (above Figure 3 image): y≈180..201 (Figure 2 caption, full width)
     //   Intervening Figure 3 image box + Figure 4 image box: y≈207..311
     //   Cluster 1 (below Figure 3 image): y≈322..342 (Figure 3 caption, left col)
     // Beside Cluster 1 sits Figure 4 caption on the right col (y≈322..354).
-    const script = `
-var doc = new PDFDocument();
-var font = doc.addSimpleFont(new Font("Times-Roman"));
-var resources = doc.addObject({ Font: { F1: font } });
-var content = [
-  "0.5 w 110 481 232 105 re S 360 481 136 105 re S",
-  "BT /F1 10 Tf",
-  "1 0 0 1 108 602 Tm (Figure 2: Two states of the reference molecule and their estimator dynamics along training in both) Tj",
-  "1 0 0 1 108 591 Tm (benchmark systems under standard equilibrium sampling conditions and comparisons.) Tj",
-  "1 0 0 1 108 462 Tm (Figure 3: Eight example lattice configurations. We can see) Tj",
-  "1 0 0 1 108 451 Tm (that the lattices are either mostly positive or negative.) Tj",
-  "1 0 0 1 353 462 Tm (Figure 4: Umbrella samples and) Tj",
-  "1 0 0 1 353 451 Tm (reweighted histogram. We denote the) Tj",
-  "1 0 0 1 353 440 Tm (two umbrella windows in equilibrium.) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-splitcluster-",
+      pdfName: "split-caption.pdf",
+      fonts: { F1: "Times-Roman" },
+      content: [
+        "0.5 w 110 481 232 105 re S 360 481 136 105 re S",
+        "BT /F1 10 Tf",
+        "1 0 0 1 108 602 Tm (Figure 2: Two states of the reference molecule and their estimator dynamics along training in both) Tj",
+        "1 0 0 1 108 591 Tm (benchmark systems under standard equilibrium sampling conditions and comparisons.) Tj",
+        "1 0 0 1 108 462 Tm (Figure 3: Eight example lattice configurations. We can see) Tj",
+        "1 0 0 1 108 451 Tm (that the lattices are either mostly positive or negative.) Tj",
+        "1 0 0 1 353 462 Tm (Figure 4: Umbrella samples and) Tj",
+        "1 0 0 1 353 451 Tm (reweighted histogram. We denote the) Tj",
+        "1 0 0 1 353 440 Tm (two umbrella windows in equilibrium.) Tj",
+        "ET",
+      ],
+    });
 
     const mergedId = "leaf-merged-fig23";
     const fig4Id = "leaf-fig4";
     const fullMergedTrans =
       "图 2: 参考分子的两个状态及其在两个测试体系中随迭代变化的训练动态。图 3: 八个晶格构型示例，展示了网格上大多为正或为负的自旋畴。";
 
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-fig3-img",
-            type: "image",
-            role: "methods",
-            region: [179, 261, 560, 393],
-            source: "",
-            translated: false,
-          },
-          {
-            leaf_id: mergedId,
-            type: "caption",
-            role: "methods",
-            region: [179, 261, 560, 393],
-            source:
-              "Figure 2: Two states of the reference molecule and their estimator dynamics along training in both benchmark systems under standard equilibrium sampling conditions and comparisons. Figure 3: Eight example lattice configurations. We can see that the lattices are either mostly positive or negative.",
-            translated: true,
-            translation: fullMergedTrans,
-          },
-          {
-            leaf_id: "leaf-fig4-img",
-            type: "image",
-            role: "methods",
-            region: [588, 261, 810, 393],
-            source: "",
-            translated: false,
-          },
-          {
-            leaf_id: fig4Id,
-            type: "caption",
-            role: "methods",
-            region: [588, 261, 810, 393],
-            source:
-              "Figure 4: Umbrella samples and reweighted histogram. We denote the two umbrella windows in equilibrium.",
-            translated: true,
-            translation: "图 4: 平衡态下两个伞形窗口的样本与重加权直方图。",
-          },
-        ],
-      ],
-    ]);
-
-    const key = computeTranslatedPageKey(
-      shaHex("splitcluster-pdf"),
-      shaHex("splitcluster-tr"),
-    );
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "splitcluster",
+      blocks: [
+        {
+          leaf_id: "leaf-fig3-img",
+          type: "image",
+          role: "methods",
+          region: [179, 261, 560, 393],
+          source: "",
+          translated: false,
+        },
+        {
+          leaf_id: mergedId,
+          type: "caption",
+          role: "methods",
+          region: [179, 261, 560, 393],
+          source:
+            "Figure 2: Two states of the reference molecule and their estimator dynamics along training in both benchmark systems under standard equilibrium sampling conditions and comparisons. Figure 3: Eight example lattice configurations. We can see that the lattices are either mostly positive or negative.",
+          translated: true,
+          translation: fullMergedTrans,
+        },
+        {
+          leaf_id: "leaf-fig4-img",
+          type: "image",
+          role: "methods",
+          region: [588, 261, 810, 393],
+          source: "",
+          translated: false,
+        },
+        {
+          leaf_id: fig4Id,
+          type: "caption",
+          role: "methods",
+          region: [588, 261, 810, 393],
+          source:
+            "Figure 4: Umbrella samples and reweighted histogram. We denote the two umbrella windows in equilibrium.",
+          translated: true,
+          translation: "图 4: 平衡态下两个伞形窗口的样本与重加权直方图。",
+        },
+      ],
     });
 
     const p1 = result.layout.pages[0]!;
@@ -1879,42 +1722,31 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("links cross-column paragraph continuations via unit_id and paragraph-break-v3 while keeping backward-compatible parsing", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-continues-");
-    const pdfPath = join(dir, "continues.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-continues.js");
+    const runtime = await requireMupdfRuntime();
     // Two columns:
     //   Left col:  leaf-u1 (bottom part 1 of shared unit), leaf-pb1 (part 1 merged only via paragraph-break-v3)
     //   Right col: leaf-u2 (continues leaf-u1 via unit_id), leaf-pb2 (continues leaf-pb1 via paragraph-break-v3),
     //              leaf-sep (explicit "keep" decision -> continues: null)
-    const script = `
-var doc = new PDFDocument();
-var font = doc.addSimpleFont(new Font("Times-Roman"));
-var resources = doc.addObject({ Font: { F1: font } });
-var content = [
-  "BT /F1 9 Tf",
-  // Left column (x=45..280)
-  "1 0 0 1 45 700 Tm (Dye-sensitized solar cells have drawn tremendous interest) Tj",
-  "1 0 0 1 45 688 Tm (in recent years due to their relatively low cost and easy) Tj",
-  "1 0 0 1 45 650 Tm (Electronically excited states can generally decay via two) Tj",
-  "1 0 0 1 45 638 Tm (competing relaxation channels inside molecular complexes) Tj",
-  // Right column (x=315..555)
-  "1 0 0 1 315 700 Tm (fabrication, environment-friendly features, and very high) Tj",
-  "1 0 0 1 315 688 Tm (photovoltaic conversion efficiency across solar devices.) Tj",
-  "1 0 0 1 315 650 Tm (namely nonradiative vibrational decay and direct radiative) Tj",
-  "1 0 0 1 315 638 Tm (luminescence emission observed across transition metals.) Tj",
-  "1 0 0 1 315 600 Tm (This separate paragraph starts a new topic independently.) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-continues-",
+      pdfName: "continues.pdf",
+      fonts: { F1: "Times-Roman" },
+      content: [
+        "BT /F1 9 Tf",
+        // Left column (x=45..280)
+        "1 0 0 1 45 700 Tm (Dye-sensitized solar cells have drawn tremendous interest) Tj",
+        "1 0 0 1 45 688 Tm (in recent years due to their relatively low cost and easy) Tj",
+        "1 0 0 1 45 650 Tm (Electronically excited states can generally decay via two) Tj",
+        "1 0 0 1 45 638 Tm (competing relaxation channels inside molecular complexes) Tj",
+        // Right column (x=315..555)
+        "1 0 0 1 315 700 Tm (fabrication, environment-friendly features, and very high) Tj",
+        "1 0 0 1 315 688 Tm (photovoltaic conversion efficiency across solar devices.) Tj",
+        "1 0 0 1 315 650 Tm (namely nonradiative vibrational decay and direct radiative) Tj",
+        "1 0 0 1 315 638 Tm (luminescence emission observed across transition metals.) Tj",
+        "1 0 0 1 315 600 Tm (This separate paragraph starts a new topic independently.) Tj",
+        "ET",
+      ],
+    });
 
     const rawBlocks = [
       {
@@ -2105,95 +1937,70 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("extracts hanging bullet and numbered markers from PDF even when omitted in parsed text, and ignores first-line-indented body paragraphs", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
-
-    const dir = await makeTempDir("sciretriever-tpage-marker-");
-    const pdfPath = join(dir, "markers.pdf");
-    const cleanPdfPath = join(dir, "clean.pdf");
-    const scriptPath = join(dir, "mk-markers.js");
+    const runtime = await requireMupdfRuntime();
     // 1) Bullet list item whose parsed source omits the bullet (`•` = WinAnsi \225)
     // 2) Multi-line numbered list item `1.` with hanging indent
     // 3) Single-line bracketed/parenthesized item `[3]`
     // 4) First-line-indented body paragraph (`first_x > hang_x`) — must have marker=null
-    const script = `
-var doc = new PDFDocument();
-var font = doc.addSimpleFont(new Font("Helvetica"));
-var resources = doc.addObject({ Font: { F1: font } });
-var content = [
-  "BT /F1 10 Tf",
-  "1 0 0 1 54 700 Tm <95> Tj",
-  "1 0 0 1 68 700 Tm (Streamlined synthesis of anabasine under mild visible light) Tj",
-  "1 0 0 1 54 676 Tm (1.) Tj",
-  "1 0 0 1 68 676 Tm (First enumerated requirement describing the catalytic cycle in) Tj",
-  "1 0 0 1 68 664 Tm (detail across multiple solvent systems.) Tj",
-  "1 0 0 1 54 644 Tm ([3]) Tj",
-  "1 0 0 1 74 644 Tm (Reference-style bracketed note with hanging indent.) Tj",
-  "1 0 0 1 72 612 Tm (This ordinary body paragraph starts with a first-line indent so) Tj",
-  "1 0 0 1 54 600 Tm (continuation lines sit further left than the opening line.) Tj",
-  "ET"
-].join("\\n");
-var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
-doc.insertPage(-1, page);
-doc.save(scriptArgs[0], "compress");
-`;
-    await writeFile(scriptPath, script, "utf8");
-    await runMutool(runtime, ["run", scriptPath, pdfPath]);
-
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-bullet-missing",
-            type: "list",
-            role: "body",
-            region: [80, 100, 620, 135],
-            // Parsed text omitted the leading bullet!
-            source:
-              "Streamlined synthesis of anabasine under mild visible light",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-num-hang",
-            type: "list",
-            role: "body",
-            region: [80, 138, 620, 175],
-            source:
-              "1. First enumerated requirement describing the catalytic cycle in detail across multiple solvent systems.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-bracket-hang",
-            type: "footnote",
-            role: "body",
-            region: [80, 178, 620, 205],
-            source: "[3] Reference-style bracketed note with hanging indent.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-body-indent",
-            type: "text",
-            role: "body",
-            region: [80, 215, 620, 260],
-            source:
-              "This ordinary body paragraph starts with a first-line indent so continuation lines sit further left than the opening line.",
-            translated: true,
-          },
-        ],
+    const { pdfPath, cleanPdfPath } = await createSinglePagePdf(runtime, {
+      prefix: "sciretriever-tpage-marker-",
+      pdfName: "markers.pdf",
+      content: [
+        "BT /F1 10 Tf",
+        "1 0 0 1 54 700 Tm <95> Tj",
+        "1 0 0 1 68 700 Tm (Streamlined synthesis of anabasine under mild visible light) Tj",
+        "1 0 0 1 54 676 Tm (1.) Tj",
+        "1 0 0 1 68 676 Tm (First enumerated requirement describing the catalytic cycle in) Tj",
+        "1 0 0 1 68 664 Tm (detail across multiple solvent systems.) Tj",
+        "1 0 0 1 54 644 Tm ([3]) Tj",
+        "1 0 0 1 74 644 Tm (Reference-style bracketed note with hanging indent.) Tj",
+        "1 0 0 1 72 612 Tm (This ordinary body paragraph starts with a first-line indent so) Tj",
+        "1 0 0 1 54 600 Tm (continuation lines sit further left than the opening line.) Tj",
+        "ET",
       ],
-    ]);
-
-    const key = computeTranslatedPageKey(
-      shaHex("marker-pdf"),
-      shaHex("marker-tr"),
-    );
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    });
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "marker",
+      blocks: [
+        {
+          leaf_id: "leaf-bullet-missing",
+          type: "list",
+          role: "body",
+          region: [80, 100, 620, 135],
+          // Parsed text omitted the leading bullet!
+          source: "Streamlined synthesis of anabasine under mild visible light",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-num-hang",
+          type: "list",
+          role: "body",
+          region: [80, 138, 620, 175],
+          source:
+            "1. First enumerated requirement describing the catalytic cycle in detail across multiple solvent systems.",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-bracket-hang",
+          type: "footnote",
+          role: "body",
+          region: [80, 178, 620, 205],
+          source: "[3] Reference-style bracketed note with hanging indent.",
+          translated: true,
+        },
+        {
+          leaf_id: "leaf-body-indent",
+          type: "text",
+          role: "body",
+          region: [80, 215, 620, 260],
+          source:
+            "This ordinary body paragraph starts with a first-line indent so continuation lines sit further left than the opening line.",
+          translated: true,
+        },
+      ],
     });
 
     const p1 = result.layout.pages[0]!;

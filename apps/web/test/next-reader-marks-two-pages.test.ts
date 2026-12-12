@@ -7,6 +7,7 @@ import {
 } from "../../server/src/workbench/synthetic-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerLanguage } from "./reader-controls.js";
+import { observeMarkWrites } from "./reader-mark-writes.js";
 import {
   layoutItem,
   layoutPage,
@@ -56,21 +57,6 @@ function twoPagePdf(): Uint8Array {
     )}\ntrailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return new Uint8Array(Buffer.from(body));
 }
-/** The marks requests the page sends, with their bodies. */
-const writes = (page: Page) => {
-  const sent: { operation: string; request: Record<string, unknown> }[] = [];
-  page.on("request", (request) => {
-    if (!request.url().includes("/api/v1/maintenance/marks")) return;
-    const body = (
-      request.postDataJSON() as {
-        request?: { operation?: string; request?: Record<string, unknown> };
-      } | null
-    )?.request;
-    if (body?.operation && body.operation !== "list")
-      sent.push({ operation: body.operation, request: body.request ?? {} });
-  });
-  return sent;
-};
 const drawnOn = (page: Page, n: number, color: string) =>
   page
     .locator(
@@ -110,11 +96,12 @@ it("keeps one highlight across a PDF page break: made on the PDF, found from 全
     setup: async (env) => env.setText(TEXT),
     core: { sourcePdf: twoPagePdf(), pageCount: 2 },
   });
+  const marks = observeMarkWrites(w.page);
   try {
     const page = w.page,
       paper = w.env.parseRequest.literature_id;
     await page.setViewportSize({ width: 1440, height: 900 });
-    const sent = writes(page);
+    const sent = marks.sent;
     await page.goto(`${w.origin}/?literature=${paper}&reader=pdf`);
     await atBreak(page);
 
@@ -247,6 +234,7 @@ it("keeps one highlight across a PDF page break: made on the PDF, found from 全
       await page.screenshot({ path: join(SHOTS, "two-pages-reload.png") });
     expect(w.errors).toEqual([]);
   } finally {
+    marks.stop();
     await w.close();
   }
 }, 240_000);
@@ -261,11 +249,12 @@ it("keeps the translated page out of a mark made across a page break beside it (
     setup: async (env) => env.setText(TEXT),
     core: { sourcePdf: twoPagePdf(), pageCount: 2 },
   });
+  const marks = observeMarkWrites(w.page);
   try {
     const page = w.page,
       paper = w.env.parseRequest.literature_id;
     await page.setViewportSize({ width: 1440, height: 900 });
-    const sent = writes(page);
+    const sent = marks.sent;
     // What the menu copies, read back without the system clipboard.
     await page.addInitScript(() => {
       const list: string[] = [];
@@ -473,6 +462,7 @@ it("keeps the translated page out of a mark made across a page break beside it (
     expect(byMenu).toBe(byKey);
     expect(w.errors).toEqual([]);
   } finally {
+    marks.stop();
     await w.close();
   }
 }, 240_000);

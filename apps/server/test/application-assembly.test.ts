@@ -73,6 +73,87 @@ const offlineLiterature = (literatureId: string, metaId: string) =>
     },
   });
 
+type BrowserRescueHost = NonNullable<
+  Parameters<typeof createApplication>[1]
+>["browserHost"];
+type AcquisitionRoute = ConstructorParameters<
+  typeof PublicAcquisitionRegistry
+>[0][number];
+
+async function createBrowserRescueApplication(
+  prefix: string,
+  browserHost: BrowserRescueHost,
+) {
+  const home = await mkdtemp(join(tmpdir(), prefix));
+  const directory = join(home, ".sciretriever");
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(
+    join(directory, "config.toml"),
+    ["[browser]", "enabled = true", 'profile = "synthetic"', ""].join("\n"),
+    { mode: 0o600 },
+  );
+  const application = await createApplication(home, {
+    browserAdmitNavigation: async (url: string) => url,
+    ...(browserHost ? { browserHost } : {}),
+  });
+  return {
+    home,
+    application,
+    async close() {
+      await application.close();
+      await rm(home, { recursive: true, force: true });
+    },
+  };
+}
+
+function createBrowserRescuePort(
+  application: Awaited<ReturnType<typeof createApplication>>,
+  routes: readonly AcquisitionRoute[],
+  options?: {
+    readonly assistance?: "pause";
+    readonly browserRouteError?: string;
+  },
+) {
+  const allRoutes: AcquisitionRoute[] = [
+    ...routes,
+    {
+      source_name: BROWSER_ROUTE_NAME,
+      ready: false,
+      discover: async () => {
+        throw new Error(
+          options?.browserRouteError ??
+            "the Browser source must never run inside the tiered batch",
+        );
+      },
+    },
+  ];
+  return new EntryPdfAcquisitionService({
+    registry: new PublicAcquisitionRegistry(
+      allRoutes,
+      allRoutes.map((route) => route.source_name),
+    ),
+    network_budget: application.networkBudget,
+    transfers: application.execution!.transfers,
+    acceptance: application.execution!.acceptance,
+    ...(options?.assistance ? { assistance: options.assistance } : {}),
+    browser_host: () => application.browserHost(),
+  });
+}
+
+function noCapabilityRoute(source_name = "route-a"): AcquisitionRoute {
+  return {
+    source_name,
+    ready: true,
+    discover: async () => {
+      throw new AcquisitionUnavailableError(
+        "download-unavailable",
+        "the route has no PDF capability for this target",
+        "no-capability",
+      );
+    },
+  };
+}
+
 describe("application composition", () => {
   it("constructs one shared offline object graph with stable ownership boundaries", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-assembly-"));
@@ -1877,21 +1958,10 @@ describe("browser intake end-to-end (offline)", () => {
   });
 
   it("tries Browser after source failures and applies assistance only after automatic routes", async () => {
-    const home = await mkdtemp(
-      join(tmpdir(), "sciretriever-assembly-fail-closed-"),
-    );
-    const directory = join(home, ".sciretriever");
-    await mkdir(directory, { mode: 0o700 });
-    await writeFile(
-      join(directory, "config.toml"),
-      ["[browser]", "enabled = true", 'profile = "synthetic"', ""].join("\n"),
-      { mode: 0o600 },
-    );
     let deliveries = 0;
-    const application = await createApplication(home, {
-      // A real Entry/Broker path with an offline Browser delivery boundary.
-      browserAdmitNavigation: async (url: string) => url,
-      browserHost: () => ({
+    const fixture = await createBrowserRescueApplication(
+      "sciretriever-assembly-fail-closed-",
+      () => ({
         deliverCandidate: async () => {
           deliveries += 1;
           return {
@@ -1903,7 +1973,8 @@ describe("browser intake end-to-end (offline)", () => {
         },
         close: async () => undefined,
       }),
-    });
+    );
+    const { application } = fixture;
     try {
       const id = browserFixtureId(1601);
       await application.database.putLiterature(
@@ -1921,35 +1992,23 @@ describe("browser intake end-to-end (offline)", () => {
         code: "source-discovery-failed" | "download-unavailable";
         retryable: boolean;
       }) =>
-        new EntryPdfAcquisitionService({
-          registry: new PublicAcquisitionRegistry(
-            [
-              {
-                source_name: "route-a",
-                ready: true,
-                discover: async () => {
-                  throw new AcquisitionRouteError(
-                    failure.code,
-                    "fixture route failure",
-                    failure.retryable,
-                  );
-                },
+        createBrowserRescuePort(
+          application,
+          [
+            {
+              source_name: "route-a",
+              ready: true,
+              discover: async () => {
+                throw new AcquisitionRouteError(
+                  failure.code,
+                  "fixture route failure",
+                  failure.retryable,
+                );
               },
-              {
-                source_name: BROWSER_ROUTE_NAME,
-                ready: false,
-                discover: async () => {
-                  throw new Error("never run");
-                },
-              },
-            ],
-            ["route-a", BROWSER_ROUTE_NAME],
-          ),
-          network_budget: application.networkBudget,
-          transfers: application.execution!.transfers,
-          acceptance: application.execution!.acceptance,
-          browser_host: () => application.browserHost(),
-        });
+            },
+          ],
+          { browserRouteError: "never run" },
+        );
 
       // Both retryable and non-retryable failures try Browser; an unsuccessful
       // Browser retains the source error rather than recording exhaustion.
@@ -1974,35 +2033,22 @@ describe("browser intake end-to-end (offline)", () => {
         false,
       );
       // A policy pause applies only after Browser has also tried.
-      const paused = new EntryPdfAcquisitionService({
-        registry: new PublicAcquisitionRegistry(
-          [
-            {
-              source_name: "route-a",
-              ready: true,
-              discover: async () => {
-                throw new AcquisitionRouteError(
-                  "source-discovery-failed",
-                  "temporary provider failure",
-                );
-              },
+      const paused = createBrowserRescuePort(
+        application,
+        [
+          {
+            source_name: "route-a",
+            ready: true,
+            discover: async () => {
+              throw new AcquisitionRouteError(
+                "source-discovery-failed",
+                "temporary provider failure",
+              );
             },
-            {
-              source_name: BROWSER_ROUTE_NAME,
-              ready: false,
-              discover: async () => {
-                throw new Error("never run");
-              },
-            },
-          ],
-          ["route-a", BROWSER_ROUTE_NAME],
-        ),
-        network_budget: application.networkBudget,
-        transfers: application.execution!.transfers,
-        acceptance: application.execution!.acceptance,
-        assistance: "pause",
-        browser_host: () => application.browserHost(),
-      });
+          },
+        ],
+        { assistance: "pause", browserRouteError: "never run" },
+      );
       await expect(paused.acquire(acquireRequest)).resolves.toMatchObject({
         kind: "assistance-required",
       });
@@ -2016,25 +2062,16 @@ describe("browser intake end-to-end (offline)", () => {
       ).resolves.toMatchObject({ kind: "cancelled" });
       expect(deliveries).toBe(3);
     } finally {
-      await application.close();
-      await rm(home, { recursive: true, force: true });
+      await fixture.close();
     }
   });
 
   it("rescues an explicitly declared low-risk unavailability through the admitted Browser", async () => {
-    const home = await mkdtemp(join(tmpdir(), "sciretriever-assembly-rescue-"));
-    const directory = join(home, ".sciretriever");
-    await mkdir(directory, { mode: 0o700 });
-    await writeFile(
-      join(directory, "config.toml"),
-      ["[browser]", "enabled = true", 'profile = "synthetic"', ""].join("\n"),
-      { mode: 0o600 },
-    );
     const deliveries: string[] = [];
     let pending: DurableCandidate | null = null;
-    const application = await createApplication(home, {
-      browserAdmitNavigation: async (url: string) => url,
-      browserHost: () => ({
+    const fixture = await createBrowserRescueApplication(
+      "sciretriever-assembly-rescue-",
+      () => ({
         deliverCandidate: async (request) => {
           deliveries.push(request.literature_id);
           if (pending === null) throw new Error("missing spooled candidate");
@@ -2046,7 +2083,8 @@ describe("browser intake end-to-end (offline)", () => {
         },
         close: async () => undefined,
       }),
-    });
+    );
+    const { application } = fixture;
     try {
       const id = browserFixtureId(1401);
       await application.database.putLiterature(
@@ -2077,40 +2115,10 @@ describe("browser intake end-to-end (offline)", () => {
       expect(pending).not.toBeNull();
 
       const facts = await application.database.currentFacts(id);
-      const port = new EntryPdfAcquisitionService({
-        registry: new PublicAcquisitionRegistry(
-          [
-            {
-              source_name: "route-a",
-              ready: true,
-              discover: async () => {
-                // The route declares an explicit low-risk unavailability: it has no PDF
-                // capability for this target. Only this declaration — never a failure code
-                // — lets Entry hand the target to the independently admitted Browser.
-                throw new AcquisitionUnavailableError(
-                  "download-unavailable",
-                  "the route has no PDF capability for this target",
-                  "no-capability",
-                );
-              },
-            },
-            {
-              source_name: BROWSER_ROUTE_NAME,
-              ready: false,
-              discover: async () => {
-                throw new Error(
-                  "the Browser source must never run inside the tiered batch",
-                );
-              },
-            },
-          ],
-          ["route-a", BROWSER_ROUTE_NAME],
-        ),
-        network_budget: application.networkBudget,
-        transfers: application.execution!.transfers,
-        acceptance: application.execution!.acceptance,
-        browser_host: () => application.browserHost(),
-      });
+      // The route declares an explicit low-risk unavailability: it has no PDF
+      // capability for this target. Only this declaration — never a failure code
+      // — lets Entry hand the target to the independently admitted Browser.
+      const port = createBrowserRescuePort(application, [noCapabilityRoute()]);
       await expect(
         port.acquire({
           literature_id: parseLiteratureId(id),
@@ -2124,26 +2132,15 @@ describe("browser intake end-to-end (offline)", () => {
       expect(deliveries).toEqual([id]);
       expect((await application.library.detail(id)).primary_pdf).not.toBeNull();
     } finally {
-      await application.close();
-      await rm(home, { recursive: true, force: true });
+      await fixture.close();
     }
   });
 
   it("reports Browser refusal instead of an earlier route's missing capability", async () => {
-    const home = await mkdtemp(
-      join(tmpdir(), "sciretriever-assembly-rescue-failed-"),
-    );
-    const directory = join(home, ".sciretriever");
-    await mkdir(directory, { mode: 0o700 });
-    await writeFile(
-      join(directory, "config.toml"),
-      ["[browser]", "enabled = true", 'profile = "synthetic"', ""].join("\n"),
-      { mode: 0o600 },
-    );
     let deliveries = 0;
-    const application = await createApplication(home, {
-      browserAdmitNavigation: async (url: string) => url,
-      browserHost: () => ({
+    const fixture = await createBrowserRescueApplication(
+      "sciretriever-assembly-rescue-failed-",
+      () => ({
         deliverCandidate: async () => {
           deliveries += 1;
           return {
@@ -2155,44 +2152,15 @@ describe("browser intake end-to-end (offline)", () => {
         },
         close: async () => undefined,
       }),
-    });
+    );
+    const { application } = fixture;
     try {
       const id = browserFixtureId(1402);
       await application.database.putLiterature(
         offlineLiterature(id, browserFixtureId(2402)),
       );
       const facts = await application.database.currentFacts(id);
-      const port = new EntryPdfAcquisitionService({
-        registry: new PublicAcquisitionRegistry(
-          [
-            {
-              source_name: "route-a",
-              ready: true,
-              discover: async () => {
-                throw new AcquisitionUnavailableError(
-                  "download-unavailable",
-                  "the route has no PDF capability for this target",
-                  "no-capability",
-                );
-              },
-            },
-            {
-              source_name: BROWSER_ROUTE_NAME,
-              ready: false,
-              discover: async () => {
-                throw new Error(
-                  "the Browser source must never run inside the tiered batch",
-                );
-              },
-            },
-          ],
-          ["route-a", BROWSER_ROUTE_NAME],
-        ),
-        network_budget: application.networkBudget,
-        transfers: application.execution!.transfers,
-        acceptance: application.execution!.acceptance,
-        browser_host: () => application.browserHost(),
-      });
+      const port = createBrowserRescuePort(application, [noCapabilityRoute()]);
       // Missing capability only led to the rescue. Its real refusal is the final
       // failure; neither outcome justifies writing an automatic exhaustion fact.
       await expect(
@@ -2212,26 +2180,15 @@ describe("browser intake end-to-end (offline)", () => {
         false,
       );
     } finally {
-      await application.close();
-      await rm(home, { recursive: true, force: true });
+      await fixture.close();
     }
   });
 
   it("tries Browser and retains the unresolved source failure when Browser also fails", async () => {
-    const home = await mkdtemp(
-      join(tmpdir(), "sciretriever-assembly-rescue-last-wins-"),
-    );
-    const directory = join(home, ".sciretriever");
-    await mkdir(directory, { mode: 0o700 });
-    await writeFile(
-      join(directory, "config.toml"),
-      ["[browser]", "enabled = true", 'profile = "synthetic"', ""].join("\n"),
-      { mode: 0o600 },
-    );
     let deliveries = 0;
-    const application = await createApplication(home, {
-      browserAdmitNavigation: async (url: string) => url,
-      browserHost: () => ({
+    const fixture = await createBrowserRescueApplication(
+      "sciretriever-assembly-rescue-last-wins-",
+      () => ({
         deliverCandidate: async () => {
           deliveries += 1;
           return {
@@ -2243,54 +2200,27 @@ describe("browser intake end-to-end (offline)", () => {
         },
         close: async () => undefined,
       }),
-    });
+    );
+    const { application } = fixture;
     try {
       const id = browserFixtureId(1403);
       await application.database.putLiterature(
         offlineLiterature(id, browserFixtureId(2403)),
       );
       const facts = await application.database.currentFacts(id);
-      const port = new EntryPdfAcquisitionService({
-        registry: new PublicAcquisitionRegistry(
-          [
-            {
-              source_name: "route-a",
-              ready: true,
-              discover: async () => {
-                throw new AcquisitionUnavailableError(
-                  "download-unavailable",
-                  "the route has no PDF capability for this target",
-                  "no-capability",
-                );
-              },
-            },
-            {
-              source_name: "route-b",
-              ready: true,
-              discover: async () => {
-                throw new AcquisitionRouteError(
-                  "source-discovery-failed",
-                  "temporary provider failure",
-                );
-              },
-            },
-            {
-              source_name: BROWSER_ROUTE_NAME,
-              ready: false,
-              discover: async () => {
-                throw new Error(
-                  "the Browser source must never run inside the tiered batch",
-                );
-              },
-            },
-          ],
-          ["route-a", "route-b", BROWSER_ROUTE_NAME],
-        ),
-        network_budget: application.networkBudget,
-        transfers: application.execution!.transfers,
-        acceptance: application.execution!.acceptance,
-        browser_host: () => application.browserHost(),
-      });
+      const port = createBrowserRescuePort(application, [
+        noCapabilityRoute(),
+        {
+          source_name: "route-b",
+          ready: true,
+          discover: async () => {
+            throw new AcquisitionRouteError(
+              "source-discovery-failed",
+              "temporary provider failure",
+            );
+          },
+        },
+      ]);
       // A later miss cannot erase the unresolved failure; Browser still gets a turn.
       await expect(
         port.acquire({
@@ -2312,8 +2242,7 @@ describe("browser intake end-to-end (offline)", () => {
         false,
       );
     } finally {
-      await application.close();
-      await rm(home, { recursive: true, force: true });
+      await fixture.close();
     }
   });
 

@@ -1,26 +1,12 @@
-import {
-  latestBrowserObservationMessage,
-  browserModelToolCallId,
-} from "./browser-model-fixture.js";
-import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   parseLiteratureId,
-  parseMetadataObservation,
   type WorkbenchObservation,
 } from "@sciretriever/contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -31,12 +17,22 @@ import {
 } from "../src/bootstrap/application.js";
 import { verifyInstalledCloakRuntime } from "../src/configuration/cloak-runtime.js";
 import { exportArtifact } from "../src/entry/artifact-export.js";
-import { BrowserNetworkProxy } from "../src/network/browser-proxy.js";
-import { NetworkBudgetCoordinator } from "../src/network/budget.js";
-import { resolveBrowserDestination } from "../src/network/policy.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
+import { latestBrowserObservationMessage } from "./browser-model-fixture.js";
+import {
+  BROWSER_FIXTURE_MIB as MIB,
+  browserActionCompletionBody,
+  closeLoopback,
+  createLoopbackBrowserNetwork,
+  hashByteChunks,
+  listenLoopback,
+  measureDirectoryBytes,
+  seedLandingPageLiterature,
+  startResourceSampler,
+  syntheticPdfChunks,
+  writeOfflineBrowserConfig,
+} from "./browser-production-fixture.js";
 
-const MIB = 1024 * 1024;
 type Scenario = "slow" | "interrupt-recover" | "cancel" | "fetch";
 const sampleCases: [Scenario, number][] = [
   ["slow", 17],
@@ -48,37 +44,22 @@ const sampleCases: [Scenario, number][] = [
 if (process.env.SCIRETRIEVER_BROWSER_513_MIB === "1")
   sampleCases.push(["slow", 513]);
 
-/** Generate every byte of a valid one-page PDF, including an unused uncompressed stream. */
-async function* pdfChunks(mib: number): AsyncIterable<Buffer> {
-  const streamBytes = mib * MIB;
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
-  ];
-  let head = "%PDF-1.7\n";
-  const offsets = [0];
-  for (const [index, object] of objects.entries()) {
-    offsets.push(Buffer.byteLength(head));
-    head += `${index + 1} 0 obj\n${object}\nendobj\n`;
-  }
-  offsets.push(Buffer.byteLength(head));
-  head += `4 0 obj\n<< /Length ${streamBytes} >>\nstream\n`;
-  const end = "\nendstream\nendobj\n";
-  const xref = Buffer.byteLength(head) + streamBytes + Buffer.byteLength(end);
-  yield Buffer.from(head);
-  const chunk = Buffer.alloc(MIB, 0x61);
-  for (let offset = 0; offset < streamBytes; offset += chunk.length)
-    yield chunk;
-  yield Buffer.from(
-    `${end}xref\n0 5\n0000000000 65535 f \n${offsets
-      .slice(1)
-      .map((offset) => `${String(offset).padStart(10, "0")} 00000 n `)
-      .join(
-        "\n",
-      )}\ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`,
+it("generates deterministic, structurally complete large synthetic PDF bytes matching streamed sha256", async () => {
+  const first = await hashByteChunks(syntheticPdfChunks(2));
+  const collected: Buffer[] = [];
+  for await (const chunk of syntheticPdfChunks(2)) collected.push(chunk);
+  const full = Buffer.concat(collected);
+  const second = await hashByteChunks(
+    (async function* () {
+      yield full;
+    })(),
   );
-}
+  expect(first).toEqual(second);
+  expect(first.byte_size).toBeGreaterThan(2 * MIB);
+  expect(full.subarray(0, 9).toString("utf8")).toBe("%PDF-1.7\n");
+  expect(full.subarray(full.length - 6).toString("utf8")).toBe("%%EOF\n");
+  expect(full.toString("latin1")).toContain(`/Length ${2 * MIB}`);
+});
 
 interface SourceTransfer {
   readonly path: string;
@@ -115,7 +96,7 @@ async function startFixture(scenario: Scenario, mib: number) {
     });
     try {
       let index = 0;
-      for await (const chunk of pdfChunks(mib)) {
+      for await (const chunk of syntheticPdfChunks(mib)) {
         if (signal.aborted) return;
         if (index > 0 && index <= mib) {
           await delay(
@@ -186,166 +167,16 @@ async function startFixture(scenario: Scenario, mib: number) {
     operations.add(operation);
     void operation.finally(() => operations.delete(operation));
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("fixture");
+  const port = await listenLoopback(server);
   return {
-    origin: `http://127.0.0.1:${address.port}`,
-    port: address.port,
+    origin: `http://127.0.0.1:${port}`,
+    port,
     transfers,
     requests,
     failures,
     close: async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await closeLoopback(server);
       await Promise.all(operations);
-    },
-  };
-}
-
-function vanished(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    (error.code === "ENOENT" || error.code === "ESRCH")
-  );
-}
-
-/** Read only numeric process relationships and RSS, never command lines or environments. */
-async function processTreeRss(): Promise<{ rss: number; descendants: number }> {
-  const pending = [process.pid];
-  const seen = new Set<number>();
-  let rss = 0;
-  for (let index = 0; index < pending.length; index++) {
-    const pid = pending[index]!;
-    if (seen.has(pid)) continue;
-    seen.add(pid);
-    try {
-      const status = await readFile(`/proc/${pid}/status`, "utf8");
-      rss += Number(/^VmRSS:\s+(\d+)\s+kB$/mu.exec(status)?.[1] ?? 0) * 1024;
-      const tasks = await readdir(`/proc/${pid}/task`);
-      for (const task of tasks) {
-        try {
-          const children = await readFile(
-            `/proc/${pid}/task/${task}/children`,
-            "utf8",
-          );
-          for (const child of children.trim().split(/\s+/u))
-            if (/^\d+$/u.test(child)) pending.push(Number(child));
-        } catch (error) {
-          if (!vanished(error)) throw error;
-        }
-      }
-    } catch (error) {
-      if (!vanished(error)) throw error;
-    }
-  }
-  return { rss, descendants: Math.max(0, seen.size - 1) };
-}
-
-/** Only fixture-owned directories are traversed; symlinks are never followed. */
-async function fileSizes(
-  directory: string,
-  include: (path: string) => boolean,
-): Promise<{ logical: number; allocated: number }> {
-  let logical = 0;
-  let allocated = 0;
-  try {
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        const nested = await fileSizes(path, include);
-        logical += nested.logical;
-        allocated += nested.allocated;
-      } else if (entry.isFile() && include(path)) {
-        try {
-          const status = await lstat(path);
-          if (status.isFile()) {
-            logical += status.size;
-            allocated += status.blocks * 512;
-          }
-        } catch (error) {
-          if (!vanished(error)) throw error;
-        }
-      }
-    }
-  } catch (error) {
-    if (!vanished(error)) throw error;
-  }
-  return { logical, allocated };
-}
-
-async function startSamples(app: Application, nativeDirectories: Set<string>) {
-  const initial = await processTreeRss();
-  const measurements = {
-    sample_interval_ms: 100,
-    sample_count: 0,
-    node_rss_initial: process.memoryUsage().rss,
-    node_rss_sampled_peak: process.memoryUsage().rss,
-    process_tree_rss_initial: initial.rss,
-    process_tree_rss_sampled_peak: initial.rss,
-    peak_descendant_count: initial.descendants,
-    temporary_logical_sampled_peak: 0,
-    temporary_allocated_sampled_peak: 0,
-  };
-  let running: Promise<void> | undefined;
-  let failure: unknown;
-  const sample = async () => {
-    const tree = await processTreeRss();
-    measurements.node_rss_sampled_peak = Math.max(
-      measurements.node_rss_sampled_peak,
-      process.memoryUsage().rss,
-    );
-    measurements.process_tree_rss_sampled_peak = Math.max(
-      measurements.process_tree_rss_sampled_peak,
-      tree.rss,
-    );
-    measurements.peak_descendant_count = Math.max(
-      measurements.peak_descendant_count,
-      tree.descendants,
-    );
-    const native = await Promise.all(
-      [...nativeDirectories].map((directory) =>
-        fileSizes(directory, () => true),
-      ),
-    );
-    const storage = await fileSizes(
-      app.files.root,
-      (path) =>
-        path.includes("/.staging/") ||
-        /\/.sciretriever-publication-[^/]+$/u.test(path),
-    );
-    const logical = native.reduce((sum, item) => sum + item.logical, 0);
-    const allocated = native.reduce((sum, item) => sum + item.allocated, 0);
-    measurements.temporary_logical_sampled_peak = Math.max(
-      measurements.temporary_logical_sampled_peak,
-      logical + storage.logical,
-    );
-    measurements.temporary_allocated_sampled_peak = Math.max(
-      measurements.temporary_allocated_sampled_peak,
-      allocated + storage.allocated,
-    );
-    measurements.sample_count++;
-  };
-  await sample();
-  const timer = setInterval(() => {
-    if (running) return;
-    running = sample()
-      .catch((error: unknown) => {
-        failure = error;
-      })
-      .finally(() => {
-        running = undefined;
-      });
-  }, measurements.sample_interval_ms);
-  return {
-    measurements,
-    stop: async () => {
-      clearInterval(timer);
-      await running;
-      if (failure !== undefined) throw failure;
-      await sample();
     },
   };
 }
@@ -366,25 +197,11 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
           process.env.SCIRETRIEVER_CLOAK_BUNDLE!,
         );
         const fixture = await startFixture(scenario, mib);
-        const budget = new NetworkBudgetCoordinator();
-        const resolver = () => ["127.0.0.1"];
-        const policy = {
-          allowed_schemes: ["http"] as const,
-          allowed_classes: ["loopback"] as const,
-          allowed_addresses: ["127.0.0.1"],
-          allowed_ports: [{ scheme: "http" as const, port: fixture.port }],
-        };
-        const proxy = new BrowserNetworkProxy({
-          resolver,
-          policy,
-          coordinator: budget,
-          limits: {
-            maxConcurrency: 4,
-            maxHostConcurrency: 4,
-            maxResponseBytes: Math.max(64, mib + 1) * MIB,
-            maxRedirects: 0,
-            maxRetries: 0,
-          },
+        const network = createLoopbackBrowserNetwork({
+          port: fixture.port,
+          maxConcurrency: 4,
+          maxHostConcurrency: 4,
+          maxResponseBytes: Math.max(64, mib + 1) * MIB,
         });
         const controller = new AbortController();
         const nativeDirectories = new Set<string>();
@@ -419,36 +236,23 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         let pending:
           | ReturnType<NonNullable<Application["databaseCompletion"]>["run"]>
           | undefined;
-        let samples: Awaited<ReturnType<typeof startSamples>> | undefined;
+        let samples:
+          | Awaited<ReturnType<typeof startResourceSampler>>
+          | undefined;
         let report: Awaited<NonNullable<typeof pending>> | undefined;
         let passed = false;
         const started = performance.now();
-        const inputHash = createHash("sha256");
-        let inputSize = 0;
-        for await (const chunk of pdfChunks(mib)) {
-          inputHash.update(chunk);
-          inputSize += chunk.length;
-        }
-        const expectedHash = inputHash.digest("hex");
+        const { byte_size: inputSize, sha256: expectedHash } =
+          await hashByteChunks(syntheticPdfChunks(mib));
         try {
-          await mkdir(join(home, ".sciretriever"), { mode: 0o700 });
-          await writeFile(
-            join(home, ".sciretriever", "config.toml"),
-            '[providers.fixture]\napi = "openai-chat-completions"\nbase_url = "http://127.0.0.1:9/v1"\n[models."fixture/browser-model"]\nimage = true\nstream = false\n[browser]\nenabled = true\nmodel = "fixture/browser-model"\nprofile = "synthetic"\n[sources.acquisition]\nmode = "custom"\nproviders = []\n',
-            { mode: 0o600 },
-          );
+          await writeOfflineBrowserConfig(home, {
+            modelBaseUrl: "http://127.0.0.1:9/v1",
+            modelName: "browser-model",
+            profile: "synthetic",
+          });
           app = await createApplication(home, {
             browserRuntime: runtime,
-            browserProxy: await proxy.start(),
-            browserAdmitNavigation: async (url) =>
-              (await resolveBrowserDestination(url, resolver, policy)).url.url,
-            acquisitionAssembly: {
-              doiLandingSource: {
-                source_name: "doi-landing",
-                ready: true,
-                discover: async () => [],
-              },
-            },
+            ...(await network.startApplicationNetworkOptions()),
             agentTransportFactory:
               () =>
               async ({ body, onDispatched }) => {
@@ -487,26 +291,8 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
                   status: 200,
                   headers: [],
                   body: Buffer.from(
-                    JSON.stringify({
+                    browserActionCompletionBody(action, {
                       model: "browser-model",
-                      choices: [
-                        {
-                          finish_reason: "tool_calls",
-                          message: {
-                            tool_calls: [
-                              {
-                                id: browserModelToolCallId(),
-                                type: "function",
-                                function: {
-                                  name: "browser_action",
-                                  arguments: JSON.stringify({ action }),
-                                },
-                              },
-                            ],
-                          },
-                        },
-                      ],
-                      usage: { prompt_tokens: 1, completion_tokens: 1 },
                     }),
                   ),
                 };
@@ -537,43 +323,17 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
             },
           );
           const receipts = vi.spyOn(app.database, "prepareReceipt");
-          await app.database.putLiterature(FIXTURE_LITERATURE);
-          await app.observations.publish({
-            ...parseMetadataObservation({
-              source_type: null,
-              source_type_mapping_version: null,
-              observation_id: "00000000-0000-0000-0000-000000000111",
-              provenance: {
-                provenance_id: "00000000-0000-0000-0000-000000000112",
-                source_kind: "metadata-provider",
-                source_name: "fixture",
-                source_record_id: "generated-large-article",
-                observed_at: "2026-10-05T00:00:00Z",
-                input_sha256: "a".repeat(64),
-                parameters_sha256: null,
-              },
-              metadata: FIXTURE_LITERATURE.metadata,
-              version_role: "published",
-              version_links: [],
-              asset_hints: [
-                {
-                  url: `${fixture.origin}/article`,
-                  kind: "landing-page",
-                  media_type: null,
-                  asset_role: null,
-                  version_role: "published",
-                  access_status: "open",
-                  license: null,
-                },
-              ],
-              reference_texts: [],
-              declared_keywords: [],
-              reference_count: 0,
-              cited_by_count: 0,
-            }),
-            literature_id: FIXTURE_LITERATURE.literature_id,
+          await seedLandingPageLiterature(app, {
+            literature: FIXTURE_LITERATURE,
+            observationId: "00000000-0000-0000-0000-000000000111",
+            provenanceId: "00000000-0000-0000-0000-000000000112",
+            sourceRecordId: "generated-large-article",
+            landingUrl: `${fixture.origin}/article`,
           });
-          samples = await startSamples(app, nativeDirectories);
+          samples = await startResourceSampler({
+            filesRoot: app.files.root,
+            nativeDirectories,
+          });
           pending = app.databaseCompletion!.run(
             {
               selector: {
@@ -658,16 +418,12 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
               facts.primary_asset,
               target,
             );
-            const hash = createHash("sha256");
-            let size = 0;
-            for await (const chunk of createReadStream(target, {
-              highWaterMark: MIB,
-            })) {
-              hash.update(chunk);
-              size += chunk.length;
-            }
-            expect({ size, sha256: hash.digest("hex") }).toEqual({
-              size: inputSize,
+            expect(
+              await hashByteChunks(
+                createReadStream(target, { highWaterMark: MIB }),
+              ),
+            ).toEqual({
+              byte_size: inputSize,
               sha256: expectedHash,
             });
             const completedSource = fixture.transfers.at(-1)!;
@@ -713,12 +469,12 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
             }
           }
           for (const directory of nativeDirectories)
-            expect(await fileSizes(directory, () => true)).toEqual({
+            expect(await measureDirectoryBytes(directory)).toEqual({
               logical: 0,
               allocated: 0,
             });
           expect(
-            await fileSizes(join(app.files.root, ".staging"), () => true),
+            await measureDirectoryBytes(join(app.files.root, ".staging")),
           ).toEqual({ logical: 0, allocated: 0 });
           expect(fixture.failures).toEqual([]);
           if (scenario === "fetch") expect(nativeDirectories.size).toBe(0);
@@ -731,8 +487,7 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
           await pending?.catch(() => undefined);
           await samples?.stop();
           reader.mockRestore();
-          await proxy.close();
-          budget.close();
+          await network.close();
           await fixture.close();
           await writeFile(
             join(evidenceDirectory, "evidence.json"),

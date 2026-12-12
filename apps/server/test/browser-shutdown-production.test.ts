@@ -1,7 +1,3 @@
-import {
-  latestBrowserObservationMessage,
-  browserModelToolCallId,
-} from "./browser-model-fixture.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -19,16 +15,10 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  parseArtifactRef,
-  parseLiterature,
-  parseMetadataObservation,
-  type WorkbenchObservation,
-} from "@sciretriever/contracts";
+import { parseArtifactRef, parseLiterature } from "@sciretriever/contracts";
 import { expect, it, vi } from "vitest";
 import { CandidateAcceptanceService } from "../src/acquisition/candidate-acceptance.js";
 import {
@@ -41,9 +31,6 @@ import type {
   BrowserArticleExecution,
 } from "../src/browser/article-session.js";
 import { verifyInstalledCloakRuntime } from "../src/configuration/cloak-runtime.js";
-import { BrowserNetworkProxy } from "../src/network/browser-proxy.js";
-import { NetworkBudgetCoordinator } from "../src/network/budget.js";
-import { resolveBrowserDestination } from "../src/network/policy.js";
 import { acquireFileLock } from "../src/storage/locking.js";
 import { FileStore } from "../src/storage/files/store.js";
 import { SqliteWorker } from "../src/storage/sqlite/worker.js";
@@ -51,6 +38,20 @@ import {
   FIXTURE_LITERATURE,
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
+import {
+  BROWSER_FIXTURE_MIB,
+  browserActionCompletionBody,
+  closeLoopback,
+  createGate,
+  createLoopbackBrowserNetwork,
+  hashByteChunks,
+  listenLoopback,
+  readBrowserModelRequest,
+  readChildPids,
+  seedLandingPageLiterature,
+  startResourceSampler,
+  writeOfflineBrowserConfig,
+} from "./browser-production-fixture.js";
 
 const readerFixture = vi.hoisted(() => ({
   enabled: false,
@@ -232,19 +233,17 @@ it("cancels an Entry PDF reader before Application.close returns after a durable
       expect(
         await database.hasAutomaticPdfExhaustion(literature.literature_id),
       ).toBe(false);
-      retainedCandidateHash = await files.withVerified(
-        candidate.reference,
-        parseArtifactRef({
-          sha256: candidate.sha256,
-          byte_size: candidate.size_bytes,
-          media_type: "application/pdf",
-        }),
-        async (chunks) => {
-          const hash = createHash("sha256");
-          for await (const chunk of chunks) hash.update(chunk);
-          return hash.digest("hex");
-        },
-      );
+      retainedCandidateHash = (
+        await files.withVerified(
+          candidate.reference,
+          parseArtifactRef({
+            sha256: candidate.sha256,
+            byte_size: candidate.size_bytes,
+            media_type: "application/pdf",
+          }),
+          hashByteChunks,
+        )
+      ).sha256;
       expect(retainedCandidateHash).toBe(candidate.sha256);
     } finally {
       await files.close();
@@ -332,22 +331,7 @@ async function descendants(): Promise<OwnedProcess[]> {
     const identity = await processIdentity(pid);
     if (!identity) continue;
     if (pid !== process.pid) result.push(identity);
-    try {
-      for (const task of await readdir(`/proc/${pid}/task`)) {
-        try {
-          const children = await readFile(
-            `/proc/${pid}/task/${task}/children`,
-            "utf8",
-          );
-          for (const child of children.trim().split(/\s+/u))
-            if (/^\d+$/u.test(child)) pending.push(Number(child));
-        } catch (error) {
-          if (!vanished(error)) throw error;
-        }
-      }
-    } catch (error) {
-      if (!vanished(error)) throw error;
-    }
+    pending.push(...(await readChildPids(pid)));
   }
   return result;
 }
@@ -360,6 +344,55 @@ async function stillRunning(identity: OwnedProcess): Promise<boolean> {
       !["Z", "X"].includes(current.state),
   );
 }
+
+it("cleans up loopback proxy, HTTP server, sampler timer, and temp home when a browser fixture aborts abnormally", async () => {
+  const home = await mkdtemp(
+    join(tmpdir(), "sciretriever-abnormal-cleanup-fixture-"),
+  );
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/plain" });
+    response.end("ok");
+  });
+  const port = await listenLoopback(server);
+  const network = createLoopbackBrowserNetwork({
+    port,
+    maxConcurrency: 2,
+    maxHostConcurrency: 2,
+    maxResponseBytes: 4 * BROWSER_FIXTURE_MIB,
+  });
+  let sampler: Awaited<ReturnType<typeof startResourceSampler>> | undefined;
+  let proxyEndpoint: string | undefined;
+  await expect(
+    (async () => {
+      try {
+        const started = await network.startApplicationNetworkOptions();
+        proxyEndpoint = started.browserProxy.server;
+        sampler = await startResourceSampler({
+          filesRoot: join(home, "artifacts"),
+          nativeDirectories: new Set(),
+          intervalMs: 25,
+        });
+        await delay(60);
+        throw new Error("simulated-abnormal-exit");
+      } finally {
+        await sampler?.stop();
+        await network.close();
+        await closeLoopback(server);
+        await rm(home, { recursive: true, force: true });
+      }
+    })(),
+  ).rejects.toThrow("simulated-abnormal-exit");
+
+  // Sampler timer is stopped (sample_count does not keep growing).
+  const settledSamples = sampler!.measurements.sample_count;
+  await delay(80);
+  expect(sampler!.measurements.sample_count).toBe(settledSamples);
+  // Loopback HTTP server, proxy listener, and temporary home are all gone.
+  expect(server.listening).toBe(false);
+  await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+  await expect(fetch(proxyEndpoint!)).rejects.toThrow();
+  await expect(readdir(home)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
   "closes the production Browser during native writing, model HTTP and WaitForChange without changing a published PDF",
@@ -376,10 +409,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         (identity) => `${identity.pid}:${identity.started}`,
       ),
     );
-    let releaseModel!: () => void;
-    const modelGate = new Promise<void>((resolve) => {
-      releaseModel = resolve;
-    });
+    const modelGate = createGate();
     const papers = (["published", "slow", "waiting", "model"] as const).map(
       (name, index) => ({
         name,
@@ -467,9 +497,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         response.end();
       }
     });
-    origin.listen(0, "127.0.0.1");
-    await once(origin, "listening");
-    const port = (origin.address() as AddressInfo).port;
+    const port = await listenLoopback(origin);
     const calls: {
       article: string;
       started_at_ms: number;
@@ -480,17 +508,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       request: IncomingMessage,
       response: ServerResponse,
     ) => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of request)
-        chunks.push(Buffer.from(chunk as Uint8Array));
-      const wire = JSON.parse(Buffer.concat(chunks).toString()) as {
-        messages: { content: { type: string; text?: string }[] }[];
-      };
-      const observation = JSON.parse(
-        latestBrowserObservationMessage(wire).content.find(
-          (part) => part.type === "text",
-        )!.text!,
-      ) as WorkbenchObservation;
+      const { observation } = await readBrowserModelRequest(request);
       const paper = papers.find(
         (item) => item.literature.literature_id === observation.article_id,
       )!;
@@ -504,7 +522,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       response.once("close", () => {
         call.closed_at_ms = performance.now();
       });
-      if (paper.name === "model") await modelGate;
+      if (paper.name === "model") await modelGate.promise;
       if (response.destroyed) return;
       const pdf = observation.elements.find(
         (element) => element.name === "Download PDF",
@@ -522,29 +540,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
               revision: observation.observation_revision,
             };
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(
-        JSON.stringify({
-          model: "browser",
-          choices: [
-            {
-              finish_reason: "tool_calls",
-              message: {
-                tool_calls: [
-                  {
-                    id: browserModelToolCallId(),
-                    type: "function",
-                    function: {
-                      name: "browser_action",
-                      arguments: JSON.stringify({ action }),
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-          usage: { prompt_tokens: 1, completion_tokens: 1 },
-        }),
-      );
+      response.end(browserActionCompletionBody(action));
       call.ended_at_ms = performance.now();
     };
     const model = createServer((request, response) => {
@@ -556,28 +552,12 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         response.destroy();
       });
     });
-    model.listen(0, "127.0.0.1");
-    await once(model, "listening");
-    const modelPort = (model.address() as AddressInfo).port;
-    const resolver = () => ["127.0.0.1"];
-    const policy = {
-      allowed_schemes: ["http"] as const,
-      allowed_classes: ["loopback"] as const,
-      allowed_addresses: ["127.0.0.1"],
-      allowed_ports: [{ scheme: "http" as const, port }],
-    };
-    const budget = new NetworkBudgetCoordinator();
-    const proxy = new BrowserNetworkProxy({
-      resolver,
-      policy,
-      coordinator: budget,
-      limits: {
-        maxConcurrency: 8,
-        maxHostConcurrency: 8,
-        maxResponseBytes: 64 * 1024 * 1024,
-        maxRedirects: 0,
-        maxRetries: 0,
-      },
+    const modelPort = await listenLoopback(model);
+    const network = createLoopbackBrowserNetwork({
+      port,
+      maxConcurrency: 8,
+      maxHostConcurrency: 8,
+      maxResponseBytes: 64 * BROWSER_FIXTURE_MIB,
     });
     const runtime = await verifyInstalledCloakRuntime(
       process.env.SCIRETRIEVER_CLOAK_BUNDLE!,
@@ -606,24 +586,13 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
     let runningAtReturn: number[] | undefined;
     let passed = false;
     try {
-      await mkdir(join(home, ".sciretriever"), { mode: 0o700 });
-      await writeFile(
-        join(home, ".sciretriever", "config.toml"),
-        `[providers.fixture]\napi = "openai-chat-completions"\nbase_url = "http://127.0.0.1:${modelPort}/v1"\n[models."fixture/browser"]\nimage = true\nstream = false\n[browser]\nenabled = true\nmodel = "fixture/browser"\nprofile = "shutdown-fixture"\n[sources.acquisition]\nmode = "custom"\nproviders = []\n`,
-        { mode: 0o600 },
-      );
+      await writeOfflineBrowserConfig(home, {
+        modelBaseUrl: `http://127.0.0.1:${modelPort}/v1`,
+        profile: "shutdown-fixture",
+      });
       app = await createApplication(home, {
         browserRuntime: runtime,
-        browserProxy: await proxy.start(),
-        browserAdmitNavigation: async (url) =>
-          (await resolveBrowserDestination(url, resolver, policy)).url.url,
-        acquisitionAssembly: {
-          doiLandingSource: {
-            source_name: "doi-landing",
-            ready: true,
-            discover: async () => [],
-          },
-        },
+        ...(await network.startApplicationNetworkOptions()),
         browserCollaboration: {
           registered: (execution) => {
             executions.set(execution.identity.literature_id, execution);
@@ -661,41 +630,12 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         },
       );
       for (const [index, paper] of papers.entries()) {
-        await app.database.putLiterature(paper.literature);
-        await app.observations.publish({
-          ...parseMetadataObservation({
-            source_type: null,
-            source_type_mapping_version: null,
-            observation_id: `00000000-0000-0000-0000-00000001000${index}`,
-            provenance: {
-              provenance_id: `00000000-0000-0000-0000-00000001010${index}`,
-              source_kind: "metadata-provider",
-              source_name: "fixture",
-              source_record_id: paper.name,
-              observed_at: "2026-10-05T00:00:00Z",
-              input_sha256: "a".repeat(64),
-              parameters_sha256: null,
-            },
-            metadata: paper.literature.metadata,
-            version_role: "published",
-            version_links: [],
-            asset_hints: [
-              {
-                url: `http://${paper.name}-publisher.test:${port}/article`,
-                kind: "landing-page",
-                media_type: null,
-                asset_role: null,
-                version_role: "published",
-                access_status: "open",
-                license: null,
-              },
-            ],
-            reference_texts: [],
-            declared_keywords: [],
-            reference_count: 0,
-            cited_by_count: 0,
-          }),
-          literature_id: paper.literature.literature_id,
+        await seedLandingPageLiterature(app, {
+          literature: paper.literature,
+          observationId: `00000000-0000-0000-0000-00000001000${index}`,
+          provenanceId: `00000000-0000-0000-0000-00000001010${index}`,
+          sourceRecordId: paper.name,
+          landingUrl: `http://${paper.name}-publisher.test:${port}/article`,
         });
       }
       const publishedReport = await app.databaseCompletion!.run({
@@ -831,13 +771,9 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
           papers[0]!.literature.literature_id,
         );
         expect(detail.primary_pdf).toEqual(publishedBefore);
-        const hash = await query.literatureArtifacts!.withArtifact(
+        const { sha256: hash } = await query.literatureArtifacts!.withArtifact(
           detail.primary_pdf!.asset,
-          async (chunks) => {
-            const value = createHash("sha256");
-            for await (const chunk of chunks) value.update(chunk);
-            return value.digest("hex");
-          },
+          hashByteChunks,
         );
         expect(hash).toBe(
           createHash("sha256").update(papers[0]!.bytes).digest("hex"),
@@ -854,18 +790,12 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       passed = true;
     } finally {
       controller.abort();
-      releaseModel();
+      modelGate.release();
       await app?.close();
       await pending?.catch(() => undefined);
       vi.restoreAllMocks();
-      await proxy.close();
-      budget.close();
-      origin.closeAllConnections();
-      model.closeAllConnections();
-      await Promise.all([
-        new Promise<void>((resolve) => origin.close(() => resolve())),
-        new Promise<void>((resolve) => model.close(() => resolve())),
-      ]);
+      await network.close();
+      await closeLoopback(origin, model);
       await Promise.allSettled([...pumps]);
       await writeFile(
         join(evidenceDirectory, "evidence.json"),
