@@ -443,7 +443,9 @@ export async function startMaintenanceWorkbench(options: {
     });
     void (async () => {
       const failures: unknown[] = [];
-      for (const resource of [http, query, application, readLane]) {
+      // Application closes the shared lane, then its writer, so the WAL is
+      // removed: only a writable last connection checkpoints and deletes it.
+      for (const resource of [http, query, application]) {
         try {
           await resource?.close();
         } catch (error) {
@@ -554,22 +556,24 @@ async function startProductionWorkbenchOwned(
     new TypeScriptConfigurationOwner(configHome);
   if (configurationOwner.home !== configHome)
     throw new Error("workbench configuration identity mismatch");
-  const readLane = new SqliteReadLane();
-  let application: Application | undefined;
   let query: Awaited<ReturnType<typeof createQueryApplication>> | undefined;
+  // The application closes this lane just before its writer. Closing the query
+  // reader first keeps the writer last, so SQLite removes the WAL. The close
+  // below reports a query failure; here it must not keep the lane open.
+  const readLane = new (class extends SqliteReadLane {
+    override async close() {
+      await query?.close().catch(() => undefined);
+      await super.close();
+    }
+  })();
+  let application: Application | undefined;
   const session = new ProductionWorkbenchSession(literatureId, undefined);
   let sharedView: SharedViewService | undefined;
   let http: Awaited<ReturnType<typeof startWorkbenchHttp>> | undefined;
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
-    if (closing) return closing;
-    let resolve!: () => void;
-    let reject!: (error: unknown) => void;
-    closing = new Promise<void>((done, fail) => {
-      resolve = done;
-      reject = fail;
-    });
-    void (async () => {
+    // Publish the shared result before a resource callback can reenter close.
+    closing ??= Promise.resolve().then(async () => {
       const failures: unknown[] = [];
       // Abort and drain foreground HTTP work while its owners and catalog remain open.
       // Detached durable tasks are cancelled by Application.close below.
@@ -589,17 +593,12 @@ async function startProductionWorkbenchOwned(
       ]);
       for (const result of settled)
         if (result.status === "rejected") failures.push(result.reason);
-      try {
-        await readLane.close();
-      } catch (error) {
-        failures.push(error);
-      }
       if (failures.length)
-        reject(
-          new AggregateError(failures, "production workbench shutdown failed"),
+        throw new AggregateError(
+          failures,
+          "production workbench shutdown failed",
         );
-      else resolve();
-    })();
+    });
     return closing;
   };
   try {
@@ -628,7 +627,6 @@ async function startProductionWorkbenchOwned(
       restoreRequestedTasks: true,
       importSessions: { maintain: true, ...applicationOptions.importSessions },
       configurationOwner,
-
       browserCollaboration: session,
     });
     const app = application;

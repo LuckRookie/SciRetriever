@@ -1042,7 +1042,6 @@ async function createApplicationOwned(
         () => rawParsing?.close(),
         () => regionRenderer?.close(),
         () => pageImages?.close(),
-
         async () => {
           clearInterval(walTimer);
           await walCheck;
@@ -1072,8 +1071,9 @@ async function createApplicationOwned(
         () => agentTraces?.close(),
         () => writes.close(),
         () => files?.close(),
+        // Writer closes last: only a writable last connection removes the WAL.
+        () => readLane.close(),
         () => database?.close(),
-        () => (options.readLane ? undefined : readLane.close()),
       ];
       for (const release of releases) {
         try {

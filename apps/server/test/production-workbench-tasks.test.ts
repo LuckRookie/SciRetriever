@@ -603,11 +603,11 @@ describe("production task workbench composition", () => {
           for (const task of tasks)
             expect(task).toEqual(expected.get(task.job_id));
           expect(writerCalls).toEqual([]);
-          // Commit 278eda87: paused jobs also read latest events via
-          // inspectJobPauseInfo for pause_reason/pause_category.
+          // Paused jobs read pause_reason/pause_category from the latest
+          // pause event, one indexed row (commit 959028fa).
           expect(readerCalls).toEqual(
             statuses.includes("paused")
-              ? ["execution_list_jobs", "execution_list_events"]
+              ? ["execution_list_jobs", "execution_latest_pause_event"]
               : ["execution_list_jobs"],
           );
         }

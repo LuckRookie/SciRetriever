@@ -151,6 +151,12 @@ describe("Web default storage", () => {
       await expect(
         stat(join(home, ".sciretriever", "catalog.sqlite")),
       ).rejects.toMatchObject({ code: "ENOENT" });
+      // A clean shutdown checkpoints and removes the WAL beside the catalog.
+      await web.application.database.putLiterature(FIXTURE_LITERATURE);
+      await web.close();
+      await expect(stat(`${paths.catalog_path}-wal`)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     } finally {
       await web?.close();
       await rm(home, { recursive: true, force: true });

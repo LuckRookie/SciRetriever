@@ -309,14 +309,23 @@ describe("application lifecycle", () => {
         cause: startupFailure,
         errors: [
           startupFailure,
-          { errors: [databaseFailure, fileFailure, databaseFailure] },
+          // Index worker, files, the long-read lane worker that startup
+          // receipt recovery opened, then the primary writer.
+          {
+            errors: [
+              databaseFailure,
+              fileFailure,
+              databaseFailure,
+              databaseFailure,
+            ],
+          },
         ],
       });
       expect(files).toHaveBeenCalledTimes(1);
-      expect(database).toHaveBeenCalledTimes(2);
+      expect(database).toHaveBeenCalledTimes(3);
       expect(closedFiles).toHaveLength(1);
-      expect(closedDatabases).toHaveLength(2);
-      expect(new Set(closedDatabases).size).toBe(2);
+      expect(closedDatabases).toHaveLength(3);
+      expect(new Set(closedDatabases).size).toBe(3);
       await expect(closedFiles[0]!.stage()).rejects.toMatchObject({
         code: "file-store",
       });
