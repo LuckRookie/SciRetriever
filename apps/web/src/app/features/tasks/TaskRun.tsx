@@ -170,8 +170,15 @@ function RunRow({
     (result?.reused === true ||
       (parts.length > 0 &&
         parts.every((p) => p.steps.every((s) => s.text === "复用"))));
+  // The step that stopped says why in its own words (“书目缺少出版形式”);
+  // the task-level code (“archive-failed”) only says that something did.
+  const stopped = parts.flatMap((p) => p.steps).find((s) => s.failed);
   const outcome = failed ? (
-    <span className="problem-label">{archiveReason(code)}</span>
+    <span className="problem-label">
+      {stopped
+        ? `${stopped.name} · ${stopped.text.replace(/^已停止：/u, "")}`
+        : archiveReason(code)}
+    </span>
   ) : typeof item.skipped_because === "string" ? (
     (skipReasons[item.skipped_because] ?? archiveReason(item.skipped_because))
   ) : reused ? (
