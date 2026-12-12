@@ -13,6 +13,7 @@
 | [package/](package/README.md) | 便携包构建         |
 | [vendor/](vendor/README.md)   | 随包第三方程序构建 |
 | [quality/](quality/README.md) | 棘轮门禁           |
+| [hooks/](hooks/README.md)     | Git 钩子           |
 
 ## 内容入口
 

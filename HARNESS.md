@@ -147,6 +147,7 @@ Owner 2026-12-12 确认。目标是防止代码继续变差，不要求一次还
 - 基线 `scripts/quality/ratchet-baseline.json` 带算法版本；算法或范围改变时重新量取，并在提交中列出数字变化。
 - 数字变好时，由合并负责人运行 `pnpm ratchet --update` 收紧基线；有任何一项变差时该命令拒绝写入。执行者不修改基线。
 - 放宽基线用 `pnpm ratchet --loosen`，须经 Owner 同意，并在提交信息中写明对象和原因。
+- 提交前钩子 [`scripts/hooks/pre-commit`](scripts/hooks/README.md) 对暂存的代码文件做格式检查并运行 `pnpm ratchet`（Owner 2026-12-13 同意安装）。不得用 `--no-verify` 跳过；钩子失败时修正代码，而不是绕过。
 
 ## 6. 测试、验证与语义审查
 
@@ -201,6 +202,7 @@ Owner 2026-12-12 确认。目标是防止代码继续变差，不要求一次还
 - 一个提交表达一个可独立理解、审查和回滚的意图；实现、直接测试和必要合同文档保持完整。
 - 提交信息使用英文 Conventional Commits：`<type>(<scope>): <imperative summary>`。
 - 只有用户明确要求时才 commit、amend、rebase、push、创建 PR 或发布。
+- 推送后核对该次 CI 的结果。CI 失败时先修复，再继续其他工作；不能修复时如实报告。
 - 不跳过 hook、不强推、不改写共享历史、不修改 Git 配置，除非用户明确授权且影响已知。
 
 ## 10. 通用完成标准
