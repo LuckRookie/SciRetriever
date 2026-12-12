@@ -10,7 +10,7 @@
 
 按当前任务范围渐进读取，不要求每次遍历全部文档：
 
-1. 先确认用户要求、授权范围和完成条件，并阅读 [HARNESS.md](HARNESS.md)。
+1. 先确认用户要求、授权范围和完成条件，并阅读 [HARNESS.md](HARNESS.md)。开发任务（修缺陷、重构或瘦身、新功能、调查）开始前，按[开发实践](docs/development/practices/README.md)的“开发前必读”选流程、照步骤执行，并在汇报中写明原则改变了哪些决定；这对所有模型和执行者相同。
 2. 产品能力、范围或验收问题读取[产品需求](docs/architecture/requirements.md)。
 3. 长期设计选择从[架构决策索引](docs/architecture/decisions/README.md)找到适用的 Accepted ADR。
 4. 模块责任、数据所有权、依赖、持久化或外部访问问题读取[架构原则](docs/architecture/principles.md)、[设计文档](docs/architecture/design.md)及对应[技术文档](docs/architecture/technical.md)。

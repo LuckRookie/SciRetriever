@@ -1,6 +1,10 @@
 # 第三方来源
 
-本目录的 skill 中，`engineering-principles`、`typescript-discipline`、`test-first-fix` 与 `quality-review` 改编自 [poteto/plugins](https://github.com/poteto/plugins) 的 pstack skills（2026-12-12 读取），已按本项目重写，并非原文。原项目许可如下。
+类型：开发
+负责：本目录改编内容的来源与许可
+状态：现行
+
+本目录的原则、流程与清单（`principles.md`、`playbooks.md`、`typescript.md`、`test-first.md`、`review.md`）改编自 [poteto/plugins](https://github.com/poteto/plugins) 的 pstack skills（2026-12-12 读取），已按本项目重写，并非原文。原项目许可如下。
 
 ```text
 MIT License

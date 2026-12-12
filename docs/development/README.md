@@ -15,6 +15,7 @@
 - [TypeScript 基础开发入口](typescript-foundation.md)：TS workspace、合同包、离线验证和当前运行时阻断。
 - [Provider 接入开发手册](provider-integration.md)：新增或实质修改 Metadata Provider 或 Acquisition Provider client/adapter 时的安全与验收检查。
 - [Publisher Access Profile 准入与验证矩阵](../notes/providers/publisher-access-matrix.md)：Publisher/Access Provider 的统一证据包、三态状态、Browser rule 对齐和当前生产矩阵。
+- [开发实践](practices/README.md)：开发前必读、按任务类型的开发流程与工程判断方法，对所有模型和执行者相同。
 - [任务委派与回执](agent-dispatch.md)：委派给子代理和外部执行者的任务单、回执与收取。
 - [总设计师](chief-designer.md)：这个角色怎样指定、负责哪些文档、怎样工作；只对 Owner 指定的会话生效。
 - [整体架构](../architecture/README.md)：修改领域边界、数据所有权、持久化或依赖方向前的设计真相源。
