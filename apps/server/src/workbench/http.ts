@@ -630,35 +630,41 @@ function json(response: ServerResponse, status: number, value: unknown): void {
   });
   response.end(JSON.stringify(value));
 }
+type WorkbenchConfigurationOptions = NonNullable<
+  WorkbenchHttpOptions["configuration"]
+>;
+type ConfigurationReadProjection = Awaited<
+  ReturnType<NonNullable<WorkbenchConfigurationOptions["readProjection"]>>
+>;
+function configurationServiceFields(
+  configuration: WorkbenchConfigurationOptions,
+  snapshot?: Pick<
+    TypeScriptConfigurationSnapshot,
+    "services" | "assignments" | "parsing"
+  >,
+  projection?: Pick<ConfigurationReadProjection, "assignments" | "parsing">,
+) {
+  const assignments = projection?.assignments ?? snapshot?.assignments;
+  const parsing = projection?.parsing ?? snapshot?.parsing;
+  return {
+    services: snapshot?.services ?? SYSTEM_SERVICES_SOURCE,
+    runtime_services: configuration.runtime_services ?? SYSTEM_SERVICES_SOURCE,
+    ...(assignments ? { assignments } : {}),
+    ...(configuration.runtime_assignments
+      ? { runtime_assignments: configuration.runtime_assignments }
+      : {}),
+    ...(parsing ? { parsing } : {}),
+    ...(configuration.runtime_parsing
+      ? { runtime_parsing: configuration.runtime_parsing }
+      : {}),
+  };
+}
 function runtimeConfigurationState(
-  configuration: NonNullable<WorkbenchHttpOptions["configuration"]>,
+  configuration: WorkbenchConfigurationOptions,
   snapshot: TypeScriptConfigurationSnapshot,
   routes?: AcquisitionRouteState,
-  projection?: {
-    readonly assignments?: readonly ModelAssignmentEntry[];
-    readonly admin_default?: AdminDefaultModelState;
-    readonly parsing?: ParsingAssignmentState;
-    readonly available_models?: readonly AvailableModelEntry[];
-  },
-): {
-  readonly services: ConfigurationServicesSource;
-  readonly runtime_services: ConfigurationServicesSource;
-  readonly assignments?: readonly ModelAssignmentEntry[];
-  readonly runtime_assignments?: readonly ModelAssignmentEntry[];
-  readonly admin_default?: AdminDefaultModelState;
-  readonly parsing?: ParsingAssignmentState;
-  readonly runtime_parsing?: ParsingAssignmentState;
-  readonly available_models?: readonly AvailableModelEntry[];
-  readonly acquisition_routes?: AcquisitionRouteState;
-  readonly runtime_configuration_current: boolean | null;
-  readonly ordinary_configuration_restart_required: boolean | null;
-  readonly application_restart_required: boolean | null;
-  readonly application_restart_reason:
-    | "ordinary-configuration"
-    | "capability-reassembly"
-    | null;
-  readonly runtime_capabilities: WorkbenchRuntimeCapabilities | null;
-} {
+  projection?: ConfigurationReadProjection,
+) {
   const current =
     configuration.runtime_revision === undefined
       ? null
@@ -690,36 +696,50 @@ function runtimeConfigurationState(
       : ordinaryRestartRequired === false && capabilityRestartRequired === false
         ? false
         : null;
-  const assignments = projection?.assignments ?? snapshot.assignments;
   const adminDefault = projection?.admin_default ?? snapshot.admin_default;
-  const parsing = projection?.parsing ?? snapshot.parsing;
   const availableModels =
     projection?.available_models ?? snapshot.available_models;
+  const applicationRestartReason:
+    | "ordinary-configuration"
+    | "capability-reassembly"
+    | null =
+    ordinaryRestartRequired === true
+      ? "ordinary-configuration"
+      : capabilityRestartRequired === true || routes?.restart_required === true
+        ? "capability-reassembly"
+        : null;
   return {
-    services: snapshot.services ?? SYSTEM_SERVICES_SOURCE,
-    runtime_services: configuration.runtime_services ?? SYSTEM_SERVICES_SOURCE,
-    ...(assignments ? { assignments } : {}),
-    ...(configuration.runtime_assignments
-      ? { runtime_assignments: configuration.runtime_assignments }
-      : {}),
+    ...configurationServiceFields(configuration, snapshot, projection),
     ...(adminDefault ? { admin_default: adminDefault } : {}),
-    ...(parsing ? { parsing } : {}),
-    ...(configuration.runtime_parsing
-      ? { runtime_parsing: configuration.runtime_parsing }
-      : {}),
     ...(availableModels ? { available_models: availableModels } : {}),
     ...(routes ? { acquisition_routes: routes } : {}),
     runtime_configuration_current: current,
     ordinary_configuration_restart_required: ordinaryRestartRequired,
     application_restart_required: restartRequired,
-    application_restart_reason:
-      ordinaryRestartRequired === true
-        ? "ordinary-configuration"
-        : capabilityRestartRequired === true ||
-            routes?.restart_required === true
-          ? "capability-reassembly"
-          : null,
+    application_restart_reason: applicationRestartReason,
     runtime_capabilities: capabilities,
+  };
+}
+async function configurationStatusPayload(
+  configuration: WorkbenchConfigurationOptions,
+) {
+  const snapshot = await configuration.read?.();
+  return {
+    status: await configuration.status(),
+    ...configurationServiceFields(configuration, snapshot),
+  };
+}
+async function configurationSnapshotPayload(
+  configuration: WorkbenchConfigurationOptions,
+  snapshot: TypeScriptConfigurationSnapshot,
+) {
+  const [routes, projection] = await Promise.all([
+    configuration.acquisitionRoutes?.(snapshot),
+    configuration.readProjection?.(snapshot),
+  ]);
+  return {
+    snapshot,
+    ...runtimeConfigurationState(configuration, snapshot, routes, projection),
   };
 }
 function object(
@@ -2100,23 +2120,11 @@ export async function startWorkbenchHttp(
           json(response, 503, { code: "configuration-unavailable" });
           return;
         }
-        const snapshot = await options.configuration.read?.();
-        json(response, 200, {
-          status: await options.configuration.status(),
-          services: snapshot?.services ?? SYSTEM_SERVICES_SOURCE,
-          runtime_services:
-            options.configuration.runtime_services ?? SYSTEM_SERVICES_SOURCE,
-          ...(snapshot?.assignments
-            ? { assignments: snapshot.assignments }
-            : {}),
-          ...(options.configuration.runtime_assignments
-            ? { runtime_assignments: options.configuration.runtime_assignments }
-            : {}),
-          ...(snapshot?.parsing ? { parsing: snapshot.parsing } : {}),
-          ...(options.configuration.runtime_parsing
-            ? { runtime_parsing: options.configuration.runtime_parsing }
-            : {}),
-        });
+        json(
+          response,
+          200,
+          await configurationStatusPayload(options.configuration),
+        );
         return;
       }
       if (request.method === "GET" && pathname === "/api/configuration/read") {
@@ -2124,20 +2132,14 @@ export async function startWorkbenchHttp(
           json(response, 503, { code: "configuration-unavailable" });
           return;
         }
-        const snapshot = await options.configuration.read();
-        const [routes, projection] = await Promise.all([
-          options.configuration.acquisitionRoutes?.(snapshot),
-          options.configuration.readProjection?.(snapshot),
-        ]);
-        json(response, 200, {
-          snapshot,
-          ...runtimeConfigurationState(
+        json(
+          response,
+          200,
+          await configurationSnapshotPayload(
             options.configuration,
-            snapshot,
-            routes,
-            projection,
+            await options.configuration.read(),
           ),
-        });
+        );
         return;
       }
       if (
@@ -2745,23 +2747,11 @@ export async function startWorkbenchHttp(
           json(response, 503, { code: "configuration-unavailable" });
           return;
         }
-        const snapshot = await options.configuration.read?.();
-        json(response, 200, {
-          status: await options.configuration.status(),
-          services: snapshot?.services ?? SYSTEM_SERVICES_SOURCE,
-          runtime_services:
-            options.configuration.runtime_services ?? SYSTEM_SERVICES_SOURCE,
-          ...(snapshot?.assignments
-            ? { assignments: snapshot.assignments }
-            : {}),
-          ...(options.configuration.runtime_assignments
-            ? { runtime_assignments: options.configuration.runtime_assignments }
-            : {}),
-          ...(snapshot?.parsing ? { parsing: snapshot.parsing } : {}),
-          ...(options.configuration.runtime_parsing
-            ? { runtime_parsing: options.configuration.runtime_parsing }
-            : {}),
-        });
+        json(
+          response,
+          200,
+          await configurationStatusPayload(options.configuration),
+        );
         return;
       }
       if (pathname === "/api/configuration/read") {
@@ -2769,20 +2759,14 @@ export async function startWorkbenchHttp(
           json(response, 503, { code: "configuration-unavailable" });
           return;
         }
-        const snapshot = await options.configuration.read();
-        const [routes, projection] = await Promise.all([
-          options.configuration.acquisitionRoutes?.(snapshot),
-          options.configuration.readProjection?.(snapshot),
-        ]);
-        json(response, 200, {
-          snapshot,
-          ...runtimeConfigurationState(
+        json(
+          response,
+          200,
+          await configurationSnapshotPayload(
             options.configuration,
-            snapshot,
-            routes,
-            projection,
+            await options.configuration.read(),
           ),
-        });
+        );
         return;
       }
       if (pathname === "/api/configuration/diff") {
@@ -2831,19 +2815,11 @@ export async function startWorkbenchHttp(
           command.baseline,
           command.sections as ConfigurationSection[],
         );
-        const [routes, projection] = await Promise.all([
-          options.configuration.acquisitionRoutes?.(snapshot),
-          options.configuration.readProjection?.(snapshot),
-        ]);
-        json(response, 200, {
-          snapshot,
-          ...runtimeConfigurationState(
-            options.configuration,
-            snapshot,
-            routes,
-            projection,
-          ),
-        });
+        json(
+          response,
+          200,
+          await configurationSnapshotPayload(options.configuration, snapshot),
+        );
         return;
       }
       if (pathname === "/api/configuration/publish-json") {
@@ -2889,19 +2865,11 @@ export async function startWorkbenchHttp(
           command.baseline,
           command.sections as ConfigurationSection[],
         );
-        const [routes, projection] = await Promise.all([
-          options.configuration.acquisitionRoutes?.(snapshot),
-          options.configuration.readProjection?.(snapshot),
-        ]);
-        json(response, 200, {
-          snapshot,
-          ...runtimeConfigurationState(
-            options.configuration,
-            snapshot,
-            routes,
-            projection,
-          ),
-        });
+        json(
+          response,
+          200,
+          await configurationSnapshotPayload(options.configuration, snapshot),
+        );
         return;
       }
       if (pathname === "/api/configuration/account-service/reset") {

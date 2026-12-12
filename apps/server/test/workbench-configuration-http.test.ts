@@ -1,4 +1,5 @@
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -31,52 +32,68 @@ function exchange(
   readonly text: string;
 }> {
   return new Promise((resolve, reject) => {
-    const request = httpRequest(
-      origin + path,
-      { method, headers },
-      (response) => {
-        const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer) => chunks.push(chunk));
-        response.on("end", () =>
-          resolve({
-            status: response.statusCode!,
-            headers: response.headers,
-            text: Buffer.concat(chunks).toString("utf8"),
-          }),
-        );
-      },
-    );
+    const url = origin.startsWith("/") ? null : new URL(origin + path);
+    const opts = url
+      ? {
+          hostname: url.hostname,
+          port: url.port,
+          path: url.pathname + url.search,
+        }
+      : { socketPath: origin, path };
+    const request = httpRequest({ ...opts, method, headers }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () =>
+        resolve({
+          status: response.statusCode!,
+          headers: response.headers,
+          text: Buffer.concat(chunks).toString("utf8"),
+        }),
+      );
+    });
     request.on("error", reject);
     request.end(body);
   });
 }
 
-async function attachConfigurationClient(origin: string) {
-  const auth = await workbenchLogin(origin);
-  const root = await exchange(origin, "/", "GET", { Cookie: auth });
-  const cookie = `${auth}; ${(root.headers["set-cookie"] as string[])[0]!.split(";")[0]!}`;
+async function attachConfigurationClient(
+  origin: string,
+  extra?: Record<string, string>,
+) {
+  const reqOrigin = extra ? `http://${extra.Host}` : origin;
+  const auth = extra ? "" : await workbenchLogin(origin);
+  const root = await exchange(origin, "/", "GET", {
+    ...extra,
+    ...(auth ? { Cookie: auth } : {}),
+  });
+  const wb = (root.headers["set-cookie"] as string[])[0]!.split(";")[0]!;
+  const cookie = auth ? `${auth}; ${wb}` : wb;
+  const getHeaders = { ...extra, Cookie: cookie };
+  const jsonH = {
+    ...getHeaders,
+    Origin: reqOrigin,
+    "Content-Type": "application/json",
+  };
   const init = await exchange(
     origin,
     "/api/clients",
     "POST",
-    {
-      Cookie: cookie,
-      Origin: origin,
-      "Content-Type": "application/json",
-      "X-Workbench-Init": "1",
-    },
+    { ...jsonH, "X-Workbench-Init": "1" },
     "{}",
   );
   const grant = JSON.parse(init.text) as { client_id: string; csrf: string };
-  const query = `?client_id=${grant.client_id}`;
-  const commandHeaders = {
-    Cookie: cookie,
-    Origin: origin,
-    "Content-Type": "application/json",
-    "X-Workbench-Csrf": grant.csrf,
+  return {
+    cookie,
+    grant,
+    query: `?client_id=${grant.client_id}`,
+    getHeaders,
+    commandHeaders: { ...jsonH, "X-Workbench-Csrf": grant.csrf },
   };
-  return { cookie, grant, query, commandHeaders };
 }
+
+const EMPTY_ASSETS = new Map([
+  ["/", { contentType: "text/html", body: "<html></html>" }],
+]);
 
 function fixtureSession(): WorkbenchSession {
   return new WorkbenchSession(
@@ -295,9 +312,7 @@ describe("workbench configuration HTTP boundary", () => {
           owner.publishConfiguration(configuration, baseline, sections, signal),
         probe,
       },
-      assets: new Map([
-        ["/", { contentType: "text/html", body: "<html></html>" }],
-      ]),
+      assets: EMPTY_ASSETS,
     });
     try {
       const { cookie, query, commandHeaders } = await attachConfigurationClient(
@@ -532,9 +547,7 @@ describe("workbench configuration HTTP boundary", () => {
             }
           },
         },
-        assets: new Map([
-          ["/", { contentType: "text/html", body: "<html></html>" }],
-        ]),
+        assets: EMPTY_ASSETS,
       });
 
       const { query, commandHeaders } = await attachConfigurationClient(
@@ -652,9 +665,7 @@ describe("workbench configuration HTTP boundary", () => {
           credential: (edit, baseline, signal) =>
             owner.credential(edit, baseline, signal),
         },
-        assets: new Map([
-          ["/", { contentType: "text/html", body: "<html></html>" }],
-        ]),
+        assets: EMPTY_ASSETS,
       });
       const { cookie, query, commandHeaders } = await attachConfigurationClient(
         server.origin,
@@ -728,9 +739,7 @@ it("publishes network and write-only proxy authentication, then requires CSRF fo
   const server = await startWorkbenchHttp({
     access: workbenchTestAccess,
     session,
-    assets: new Map([
-      ["/", { contentType: "text/html", body: "<html></html>" }],
-    ]),
+    assets: EMPTY_ASSETS,
     configuration: {
       status: (signal) => owner.status(signal),
       read: (signal) => owner.read(signal),
@@ -832,6 +841,146 @@ it("publishes network and write-only proxy authentication, then requires CSRF fo
     await server.close();
     await session.close();
     await proxy.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("projects configuration responses across admin, member, bearer, and unavailable roles with zero writes on rejection", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-config-roles-"));
+  const owner = new TypeScriptConfigurationOwner(home);
+  const session = fixtureSession();
+  await session.refresh();
+  const [baseSnap, status0] = await Promise.all([owner.read(), owner.status()]);
+  const asg = (model: string) => [
+    {
+      work: "analyze",
+      model,
+      source: "shared",
+      via: "admin-work",
+      problem: null,
+    } as const,
+  ];
+  const snapF = {
+    services: { parsing: "account", agents: "account" } as const,
+    assignments: asg("s1"),
+    parsing: { source: "own", problem: null } as const,
+  };
+  const rt = {
+    runtime_services: { parsing: "system", agents: "account" } as const,
+    runtime_assignments: asg("s0"),
+    runtime_parsing: { source: "shared", problem: null } as const,
+  };
+  const proj = {
+    assignments: asg("s2"),
+    admin_default: { model: "s2", problem: null } as const,
+    parsing: { source: "shared", problem: null } as const,
+    available_models: [],
+  };
+  const st = { ...snapF, ...rt };
+  const rd = { ...st, ...proj, runtime_capabilities: null };
+  const snap = { ...baseSnap, ...snapF };
+  const writeSpy = vi.fn();
+  const configuration = {
+    runtime_revision: baseSnap.revision,
+    ...rt,
+    status: async () => status0,
+    read: async () => snap,
+    readProjection: async () => proj,
+    acquisitionRoutes: async () => status0.acquisition_routes!,
+    publish: async () => (writeSpy(), snap),
+    publishConfiguration: async () => (writeSpy(), snap),
+    resetAccountService: async () => ({ snapshot: snap, status: status0 }),
+  };
+  const b0 = { session, assets: EMPTY_ASSETS };
+  const servers: { close(): Promise<void> }[] = [];
+  type H = Record<string, string>;
+  const callers: Record<string, [string, string, H, H]> = {};
+  const ct = { "Content-Type": "application/json" };
+  const jsonCt = "application/json; charset=utf-8";
+  try {
+    for (const role of ["admin", "member"] as const) {
+      const sock = join(home, `${role}.sock`);
+      const portal = {
+        accountId: role,
+        role,
+        socketPath: sock,
+        externalHost: "127.0.0.1",
+        externalPort: 4174,
+      };
+      servers.push(await startWorkbenchHttp({ ...b0, configuration, portal }));
+      const h = {
+        Host: "127.0.0.1:4174",
+        "X-Sciretriever-Account": role,
+        "X-Sciretriever-Role": role,
+        "X-Sciretriever-Actor": role,
+        "X-Sciretriever-Session": `s-${role}`,
+      };
+      const c = await attachConfigurationClient(sock, h);
+      callers[role] = [sock, c.query, c.getHeaders, c.commandHeaders];
+      if (role === "admin") {
+        const bh = { ...h, "X-Sciretriever-Bearer": "1", ...ct };
+        callers.pBearer = [sock, "", bh, bh];
+      }
+    }
+    const bare = await startWorkbenchHttp({
+      ...b0,
+      access: workbenchTestAccess,
+    });
+    servers.push(bare);
+    const sc = await attachConfigurationClient(bare.origin);
+    const sh = { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`, ...ct };
+    callers.sBearer = [bare.origin, "", sh, sh];
+    callers.unavail = [bare.origin, sc.query, sc.getHeaders, sc.commandHeaders];
+    const b = { baseline: baseSnap.revision, sections: ["browser"] };
+    const bodies: Record<string, unknown> = {
+      publish: { ...b, payload: '[browser]\nprofile="x"\n' },
+      "publish-json": { ...b, configuration: baseSnap.configuration },
+      "account-service/reset": { category: "agents", baseline: b.baseline },
+    };
+    type Row = [string, string, number, object, number?, boolean?];
+    const err = (code: string) => ({ code });
+    const rows: Row[] = [
+      ...(["admin", "member"] as const).flatMap((r): Row[] => [
+        [r, "GET status", 200, st],
+        [r, "POST status", 200, st, 0, true],
+        [r, "GET read", 200, rd],
+        [r, "POST read", 200, rd, 0, true],
+      ]),
+      ...(["publish", "publish-json"] as const).flatMap((p): Row[] => [
+        ["admin", `POST ${p}`, 200, rd, 1],
+        ["member", `POST ${p}`, 403, err("admin-only")],
+      ]),
+      ["admin", "POST account-service/reset", 200, st],
+      ...(["pBearer", "sBearer"] as const).flatMap((r) =>
+        ["GET status", "GET read", "POST publish", "POST publish-json"].map(
+          (q): Row => [r, q, 403, err("bearer-not-allowed")],
+        ),
+      ),
+      ...["GET status", "POST status", "GET read", "POST read"].map(
+        (q): Row => ["unavail", q, 503, err("configuration-unavailable")],
+      ),
+    ];
+    let prev: unknown;
+    for (const [role, req, code, match, writes = 0, same] of rows) {
+      writeSpy.mockClear();
+      const [m, p] = req.split(" ") as ["GET" | "POST", string];
+      const [o, q, gH, pH] = callers[role]!;
+      const body = m === "POST" ? JSON.stringify(bodies[p] ?? {}) : undefined;
+      const url = `/api/configuration/${p}${q}`;
+      const res = await exchange(o, url, m, m === "GET" ? gH : pH, body);
+      expect(res.status, `${role} ${req}`).toBe(code);
+      expect(res.headers["content-type"]).toBe(jsonCt);
+      const parsed = JSON.parse(res.text) as Record<string, unknown>;
+      expect(parsed).toMatchObject(match);
+      if (same) expect(parsed).toEqual(prev);
+      if (code === 200 && p === "read")
+        expect(parsed.acquisition_routes).toEqual(status0.acquisition_routes);
+      expect(writeSpy).toHaveBeenCalledTimes(writes);
+      prev = parsed;
+    }
+  } finally {
+    for (const s of servers) await s.close();
+    await session.close();
     await rm(home, { recursive: true, force: true });
   }
 });
