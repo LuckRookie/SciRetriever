@@ -35,7 +35,6 @@ import {
 } from "../configuration/owner.js";
 import {
   loadConfiguration,
-  parseConfiguration,
   resolveAccountsDataRoot,
   type OrdinaryConfiguration,
 } from "../configuration/index.js";
@@ -68,6 +67,7 @@ import {
 } from "../workbench/library-stats.js";
 import type { WorkbenchStaticAsset } from "../workbench/http.js";
 import {
+  PortalSystemConfigurationError,
   startPortalHttp,
   type PortalClientVerification,
   type PortalHttpServer,
@@ -179,6 +179,8 @@ export interface WebSupervisorOptions {
   readonly startupTimeoutMs?: number;
   /** Internal test seam: override graceful worker stop wait before SIGTERM/SIGKILL escalation. */
   readonly stopTimeoutMs?: number;
+  /** Maximum time to wait for queued usage reports to settle before closing accounts.sqlite on shutdown. */
+  readonly usageDrainTimeoutMs?: number;
 }
 
 interface Inspector {
@@ -204,11 +206,18 @@ export class WebSupervisorError extends Error {
   }
 }
 
+export interface PortalSystemConfigErrorInfo {
+  readonly code: "system-configuration-invalid";
+  readonly reason: string;
+  readonly at: string;
+}
+
 export interface WebSupervisor {
   readonly ready: WorkerReady;
   readonly state: ConfigurationApplyState;
   readonly accountId: string;
   readonly socketPath: string;
+  readonly systemConfigError: PortalSystemConfigErrorInfo | null;
   readonly stopped: Promise<number>;
   close(): Promise<void>;
 }
@@ -303,6 +312,7 @@ class ManagedLibraryProcess {
     }
   >();
   private childExited: Promise<void> = Promise.resolve();
+  private childIpcClosed: Promise<void> = Promise.resolve();
   /** Workers that reported ready: they hold a library and are never killed on a stuck stop. */
   private readonly readyWorkers = new WeakSet<ChildProcess>();
   private startupTimer: ReturnType<typeof setTimeout> | undefined;
@@ -409,9 +419,13 @@ class ManagedLibraryProcess {
           worker.pid,
         );
       await this.childExited;
+      await Promise.race([this.childIpcClosed, sleep(500)]);
       return;
     }
-    if (await raceTimeout(graceMs)) return;
+    if (await raceTimeout(graceMs)) {
+      await Promise.race([this.childIpcClosed, sleep(500)]);
+      return;
+    }
     if (isAlive()) {
       try {
         worker!.kill("SIGTERM");
@@ -843,9 +857,20 @@ class ManagedLibraryProcess {
     this.childExited = new Promise<void>((done) => {
       resolveExit = done;
     });
+    let resolveIpcClosed!: () => void;
+    this.childIpcClosed = new Promise<void>((done) => {
+      resolveIpcClosed = done;
+    });
 
     worker.on("message", (unknownMessage: unknown) => {
-      if (worker !== this.child) return;
+      const isTrailingUsage =
+        Boolean(unknownMessage) &&
+        typeof unknownMessage === "object" &&
+        !Array.isArray(unknownMessage) &&
+        (unknownMessage as Record<string, unknown>).event === "usage" &&
+        this.child === undefined &&
+        generation === this.generation;
+      if (worker !== this.child && !isTrailingUsage) return;
       if (
         !unknownMessage ||
         typeof unknownMessage !== "object" ||
@@ -1140,6 +1165,7 @@ class ManagedLibraryProcess {
                 allowed: res.allowed,
                 used: res.used,
                 limit: res.limit,
+                ...(res.reason ? { reason: res.reason } : {}),
               });
             }
           },
@@ -1181,7 +1207,13 @@ class ManagedLibraryProcess {
               literature_id: literatureId,
               step,
             })
-            .catch(() => undefined);
+            .catch((error: unknown) => {
+              log.warn("usage-report-failed", {
+                account_id: this.accountId,
+                category: "agents",
+                reason: error instanceof Error ? error.message : String(error),
+              });
+            });
         } else if (
           message.category === "parsing" &&
           typeof message.pages === "number"
@@ -1194,7 +1226,13 @@ class ManagedLibraryProcess {
               literature_id: literatureId,
               step,
             })
-            .catch(() => undefined);
+            .catch((error: unknown) => {
+              log.warn("usage-report-failed", {
+                account_id: this.accountId,
+                category: "parsing",
+                reason: error instanceof Error ? error.message : String(error),
+              });
+            });
         }
       } else if (message.event === "library-stats") {
         if (
@@ -1424,10 +1462,15 @@ class ManagedLibraryProcess {
     });
 
     worker.once("disconnect", () => {
+      resolveIpcClosed();
       this.ctx.resources.releaseOwner(ownerKey);
+    });
+    worker.once("close", () => {
+      resolveIpcClosed();
     });
 
     worker.once("error", () => {
+      resolveIpcClosed();
       this.clearStartupTimer();
       this.ctx.resources.releaseOwner(ownerKey);
       startupFailed = true;
@@ -1735,21 +1778,53 @@ export async function startWebSupervisor(
     );
 
   // Spec §3.5: portal never caches configuration; read system config dynamically when needed.
-  async function readSystemConfiguration() {
+  // Missing config.toml returns defaults inside loadConfiguration(); parse/permission/IO errors
+  // fail closed instead of falling back to defaults (B07).
+  const getNow = options.now ?? (() => new Date());
+  let lastSystemConfigError: PortalSystemConfigErrorInfo | null = null;
+  let lastValidSystemConfig: OrdinaryConfiguration | undefined;
+
+  async function readSystemConfiguration(
+    operation: string,
+  ): Promise<OrdinaryConfiguration> {
     try {
-      return await loadConfiguration(systemHome);
-    } catch {
-      // Missing/uninitialized config.toml falls back to defaults.
-      return parseConfiguration("");
+      const config = await loadConfiguration(systemHome);
+      lastSystemConfigError = null;
+      lastValidSystemConfig = config;
+      return config;
+    } catch (error: unknown) {
+      const reason =
+        error instanceof Error && error.message
+          ? error.message
+          : "system configuration could not be read";
+      lastSystemConfigError = {
+        code: "system-configuration-invalid",
+        reason,
+        at: getNow().toISOString(),
+      };
+      log.error("system-config-read-failed", {
+        operation,
+        code: "system-configuration-invalid",
+        reason,
+      });
+      throw new PortalSystemConfigurationError(reason, { cause: error });
     }
   }
 
-  async function readEffectiveDataRoot(): Promise<string> {
-    const configuration = await readSystemConfiguration();
+  async function readEffectiveDataRoot(operation: string): Promise<string> {
+    const configuration = await readSystemConfiguration(operation);
     return resolveAccountsDataRoot(configuration, systemHome);
   }
 
-  const startupConfig = await readSystemConfiguration();
+  let startupConfig: OrdinaryConfiguration;
+  try {
+    startupConfig = await readSystemConfiguration("startup");
+  } catch (error: unknown) {
+    if (error instanceof PortalSystemConfigurationError) {
+      throw new WebSupervisorError("configuration-invalid", error.reason);
+    }
+    throw error;
+  }
   const resources = new PortalResourceCoordinator({
     limits: {
       model: startupConfig.accounts.model_concurrency,
@@ -1759,13 +1834,20 @@ export async function startWebSupervisor(
     ...(options.networkClock ? { networkClock: options.networkClock } : {}),
   });
 
-  async function refreshResourceLimits(): Promise<void> {
-    const fresh = await readSystemConfiguration();
+  async function refreshResourceLimits(): Promise<boolean> {
+    let fresh: OrdinaryConfiguration;
+    try {
+      fresh = await readSystemConfiguration("refresh-resource-limits");
+    } catch (error: unknown) {
+      if (error instanceof PortalSystemConfigurationError) return false;
+      throw error;
+    }
     resources.updateLimits({
       model: fresh.accounts.model_concurrency,
       parsing: fresh.accounts.parsing_concurrency,
       browser: fresh.accounts.browser_sessions,
     });
+    return true;
   }
 
   // Spec §2: check data_root filesystem at startup (refuses member library creation if unsupported).
@@ -1788,7 +1870,6 @@ export async function startWebSupervisor(
       : {}),
   });
 
-  const getNow = options.now ?? (() => new Date());
   const systemConfigOwner = new TypeScriptConfigurationOwner(systemHome);
   const libraryStats = await LibraryStatsService.open({
     home: systemHome,
@@ -1802,8 +1883,13 @@ export async function startWebSupervisor(
     resolveRoots: async (accountId) => {
       const account = store.findAccountById(accountId);
       if (!account) return null;
-      const fresh = await readSystemConfiguration();
-      return resolveAccountDiskRoots(account, systemHome, fresh);
+      try {
+        const fresh = await readSystemConfiguration("library-disk-roots");
+        return resolveAccountDiskRoots(account, systemHome, fresh);
+      } catch (error: unknown) {
+        if (error instanceof PortalSystemConfigurationError) return null;
+        throw error;
+      }
     },
   });
 
@@ -1830,6 +1916,7 @@ export async function startWebSupervisor(
   const socketPathsByAccount = new Map<string, string>();
   let adminAccountId = "";
   let stopping = false;
+  let storeClosed = false;
   let stopPromise: Promise<void> | undefined;
   let protocolFailed = false;
   let idleSweepTimer: ReturnType<typeof setInterval> | undefined;
@@ -1892,7 +1979,13 @@ export async function startWebSupervisor(
     if (stopping) return;
     const lib = libraries.get(accountId);
     if (!lib || !lib.isOpen) return;
-    const fresh = await readSystemConfiguration();
+    let fresh: OrdinaryConfiguration;
+    try {
+      fresh = await readSystemConfiguration("quota-notify");
+    } catch (error: unknown) {
+      if (error instanceof PortalSystemConfigurationError) return;
+      throw error;
+    }
     const month = localYearMonth(getNow());
     const defaults = {
       agents: fresh.accounts.default_agents_quota,
@@ -1915,8 +2008,14 @@ export async function startWebSupervisor(
     if (stopping) return;
     const currentMonth = localYearMonth(getNow());
     if (currentMonth === lastSeenMonth) return;
+    let fresh: OrdinaryConfiguration;
+    try {
+      fresh = await readSystemConfiguration("month-rollover");
+    } catch (error: unknown) {
+      if (error instanceof PortalSystemConfigurationError) return;
+      throw error;
+    }
     lastSeenMonth = currentMonth;
-    const fresh = await readSystemConfiguration();
     const defaults = {
       agents: fresh.accounts.default_agents_quota,
       parsing: fresh.accounts.default_parsing_quota,
@@ -1942,8 +2041,21 @@ export async function startWebSupervisor(
     category: QuotaCategory,
   ): Promise<PortalQuotaCheckResult> {
     return withQuotaLock(async () => {
-      if (stopping) return { allowed: false, used: 0, limit: 0 };
-      const fresh = await readSystemConfiguration();
+      if (stopping || storeClosed) return { allowed: false, used: 0, limit: 0 };
+      let fresh: OrdinaryConfiguration;
+      try {
+        fresh = await readSystemConfiguration("quota-check");
+      } catch (error: unknown) {
+        if (error instanceof PortalSystemConfigurationError) {
+          return {
+            allowed: false,
+            used: 0,
+            limit: 0,
+            reason: error.code,
+          };
+        }
+        throw error;
+      }
       const month = localYearMonth(getNow());
       const defaultLimit =
         category === "agents"
@@ -1958,12 +2070,24 @@ export async function startWebSupervisor(
     report: PortalUsageReport,
   ): Promise<void> {
     await withQuotaLock(async () => {
-      if (stopping) return;
+      if (storeClosed) return;
       const now = getNow();
       const month = localYearMonth(now);
       const at = now.toISOString();
       if (report.category === "agents") {
-        const fresh = await readSystemConfiguration();
+        let fresh: OrdinaryConfiguration;
+        try {
+          fresh = await readSystemConfiguration("usage-report");
+        } catch (error: unknown) {
+          if (
+            error instanceof PortalSystemConfigurationError &&
+            lastValidSystemConfig
+          ) {
+            fresh = lastValidSystemConfig;
+          } else {
+            throw error;
+          }
+        }
         const weight = fresh.accounts.model_weights[report.model_ref] ?? 1;
         const amount = computeAgentsUsageAmount(
           report.input_tokens,
@@ -2069,7 +2193,8 @@ export async function startWebSupervisor(
         ...(alwaysOn
           ? {
               onAdminHandoffApplied: () => {
-                void refreshResourceLimits().then(async () => {
+                void refreshResourceLimits().then(async (ok) => {
+                  if (!ok) return;
                   for (const openLib of libraries.values()) {
                     if (openLib.isOpen) {
                       await notifyQuotaAvailableForAccount(
@@ -2083,13 +2208,14 @@ export async function startWebSupervisor(
               },
               onAdminConfigPublished: async (sections: readonly string[]) => {
                 if (sections.includes("accounts")) {
-                  await refreshResourceLimits();
-                  for (const openLib of libraries.values()) {
-                    if (openLib.isOpen) {
-                      await notifyQuotaAvailableForAccount(
-                        openLib.accountId,
-                        ACCOUNT_QUOTA_CATEGORIES,
-                      );
+                  if (await refreshResourceLimits()) {
+                    for (const openLib of libraries.values()) {
+                      if (openLib.isOpen) {
+                        await notifyQuotaAvailableForAccount(
+                          openLib.accountId,
+                          ACCOUNT_QUOTA_CATEGORIES,
+                        );
+                      }
                     }
                   }
                 }
@@ -2316,6 +2442,32 @@ export async function startWebSupervisor(
     return { ok: true, socketPath };
   }
 
+  async function drainQuotaTail(timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const current = quotaTail;
+      const remaining = Math.max(0, deadline - Date.now());
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        current,
+        new Promise<void>((done) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            done();
+          }, remaining);
+          timer.unref();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      if (timedOut) {
+        log.warn("usage-drain-timeout", { timeout_ms: timeoutMs });
+        return;
+      }
+      if (quotaTail === current) return;
+    }
+  }
+
   function stop(): Promise<void> {
     if (stopPromise) return stopPromise;
     stopping = true;
@@ -2328,9 +2480,11 @@ export async function startWebSupervisor(
       await Promise.allSettled(
         [...libraries.values()].map((lib) => lib.stop(protocolFailed)),
       );
+      await drainQuotaTail(options.usageDrainTimeoutMs ?? 5000);
       resources.close();
       await libraryStats.close().catch(() => undefined);
       await portal?.close().catch(() => undefined);
+      storeClosed = true;
       try {
         store.close();
       } catch {
@@ -2381,7 +2535,7 @@ export async function startWebSupervisor(
       getAccountUsage: async (accountId) => {
         const account = store.findAccountById(accountId);
         if (!account) return null;
-        const fresh = await readSystemConfiguration();
+        const fresh = await readSystemConfiguration("account-usage");
         const serviceSummary = await detectAccountServiceSummary(
           account,
           fresh,
@@ -2419,7 +2573,7 @@ export async function startWebSupervisor(
         requestDiskMeasure: (accountId) =>
           libraryStats.requestMeasure(accountId),
         getDataRoot: async () =>
-          buildDataRootInfo(await readEffectiveDataRoot()),
+          buildDataRootInfo(await readEffectiveDataRoot("data-root-read")),
         setDataRoot: async (rawPath: string) => {
           const validated = await validateAndPrepareDataRoot(rawPath, {
             ...(options.readMountInfo
@@ -2427,7 +2581,7 @@ export async function startWebSupervisor(
               : {}),
           });
           if (!validated.ok) return validated;
-          const previousPath = await readEffectiveDataRoot();
+          const previousPath = await readEffectiveDataRoot("data-root-update");
           const published = await systemConfigOwner.publishAccountsDataRoot(
             validated.path,
           );
@@ -2440,7 +2594,7 @@ export async function startWebSupervisor(
           };
         },
         prepareNewMemberLibrary: async (accountId) => {
-          const dataRoot = await readEffectiveDataRoot();
+          const dataRoot = await readEffectiveDataRoot("member-create");
           const fsCheck = await checkDataRootFilesystem(dataRoot, {
             ...(options.readMountInfo
               ? { readMountInfo: options.readMountInfo }
@@ -2543,6 +2697,9 @@ export async function startWebSupervisor(
       },
       accountId: admin.account_id,
       socketPath: adminLibrary.socketPath,
+      get systemConfigError() {
+        return lastSystemConfigError;
+      },
       stopped: stopped.finally(() =>
         options.signal?.removeEventListener("abort", abort),
       ),

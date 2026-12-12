@@ -19,6 +19,7 @@ import {
   waitForRemoteRetry,
 } from "../archive/text-session.js";
 import { AgentFailure } from "../agents/protocol.js";
+import { isQuotaExhaustedError } from "../application/portal-gate.js";
 import { createLogger } from "../logging/index.js";
 import type { TranslationCache } from "./cache.js";
 
@@ -564,6 +565,11 @@ export class TranslationService {
       readonly defaultModel: string | null;
       readonly runtime: (reference: string) => DshAgentRuntime;
       readonly cache: TranslationCache;
+      /** Unified monthly quota check invoked only on cache miss before calling the model (B08). */
+      readonly checkQuota?: (
+        model: string,
+        signal?: AbortSignal,
+      ) => Promise<void>;
     },
   ) {}
   catalog(): TranslationCatalog {
@@ -1024,6 +1030,16 @@ export class TranslationService {
       if (hit) return { ...hit, cached: true };
     }
     const { model, runtime } = this.ready(request.model);
+    if (this.options.checkQuota) {
+      try {
+        await this.options.checkQuota(model, signal);
+      } catch (error) {
+        if (isQuotaExhaustedError(error)) throw error;
+        if (signal?.aborted)
+          throw new TranslationError("translation-cancelled", { cause: error });
+        throw failed(error);
+      }
+    }
     let translation: unknown;
     try {
       const result = await withActivity(

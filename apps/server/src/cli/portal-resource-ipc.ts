@@ -93,6 +93,7 @@ export type PortalResourceServerCommand =
       readonly allowed: boolean;
       readonly used: number;
       readonly limit: number | null;
+      readonly reason?: string;
     }
   | {
       readonly command: "quota-available";
@@ -141,6 +142,7 @@ export class IpcPortalResourceClient
     (category: QuotaCategory) => void
   >();
   private closed = false;
+  private stopping = false;
   readonly networkBudget: PortalNetworkBudgetCoordinator;
 
   constructor(
@@ -153,7 +155,7 @@ export class IpcPortalResourceClient
     pool: PortalResourcePool,
     signal?: AbortSignal,
   ): Promise<PortalResourceLease> {
-    if (this.closed) {
+    if (this.closed || this.stopping) {
       return Promise.reject(
         new PortalResourceGateError("portal-resource-unavailable"),
       );
@@ -198,7 +200,8 @@ export class IpcPortalResourceClient
     limits: BudgetLimits,
     options: BudgetAcquireOptions = {},
   ): Promise<BudgetPermit> {
-    if (this.closed) return Promise.reject(new NetworkBudgetError());
+    if (this.closed || this.stopping)
+      return Promise.reject(new NetworkBudgetError());
     const checked = validateBudgetTarget(scope, host, limits);
     if (typeof options !== "object" || options === null) {
       throw new NetworkBudgetError();
@@ -283,7 +286,7 @@ export class IpcPortalResourceClient
     category: QuotaCategory,
     signal?: AbortSignal,
   ): Promise<PortalQuotaCheckResult> {
-    if (this.closed) {
+    if (this.closed || this.stopping) {
       return Promise.reject(
         new PortalResourceGateError("portal-resource-unavailable"),
       );
@@ -449,12 +452,21 @@ export class IpcPortalResourceClient
       const allowed = Boolean(message.allowed);
       const used = typeof message.used === "number" ? message.used : 0;
       const limit = typeof message.limit === "number" ? message.limit : null;
-      pending.resolve({ allowed, used, limit });
+      const reason =
+        typeof message.reason === "string" && message.reason.length > 0
+          ? message.reason
+          : undefined;
+      pending.resolve({
+        allowed,
+        used,
+        limit,
+        ...(reason ? { reason } : {}),
+      });
       return true;
     }
 
     if (message.command === "quota-available") {
-      if (isQuotaCategory(message.category) && !this.closed) {
+      if (isQuotaCategory(message.category) && !this.closed && !this.stopping) {
         for (const listener of [...this.quotaListeners]) {
           try {
             listener(message.category);
@@ -482,9 +494,10 @@ export class IpcPortalResourceClient
     this.activeNetworkLeases.clear();
   }
 
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
+  /** Stop accepting new leases/quota checks while still allowing in-flight work to report usage during graceful shutdown. */
+  stopAdmissions(): void {
+    if (this.stopping) return;
+    this.stopping = true;
     for (const pending of this.pendingPool.values()) {
       pending.cleanup();
       pending.reject(
@@ -492,13 +505,11 @@ export class IpcPortalResourceClient
       );
     }
     this.pendingPool.clear();
-    this.activePoolLeases.clear();
     for (const pending of this.pendingNetwork.values()) {
       pending.cleanup();
       pending.reject(new NetworkBudgetError());
     }
     this.pendingNetwork.clear();
-    this.activeNetworkLeases.clear();
     for (const pending of this.pendingQuota.values()) {
       pending.cleanup();
       pending.reject(
@@ -507,6 +518,14 @@ export class IpcPortalResourceClient
     }
     this.pendingQuota.clear();
     this.quotaListeners.clear();
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.stopAdmissions();
+    this.closed = true;
+    this.activePoolLeases.clear();
+    this.activeNetworkLeases.clear();
   }
 }
 

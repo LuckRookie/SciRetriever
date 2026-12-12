@@ -1,4 +1,11 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,9 +20,17 @@ import {
 import { ArchiveOrchestrator } from "../src/archive/orchestrator.js";
 import { createApplication } from "../src/bootstrap/application.js";
 import {
+  startWebSupervisor,
+  WebSupervisorError,
+  type WebSupervisor,
+} from "../src/cli/web-supervisor.js";
+import {
   AccountConfigurationError,
+  LayeredConfigurationOwner,
+  synthesizeTwoLayerConfiguration,
   validateAccountLayerObject,
 } from "../src/configuration/account-layer.js";
+import { parseCredentialText } from "../src/configuration/credentials.js";
 import {
   ConfigurationBoundaryError,
   parseConfiguration,
@@ -30,6 +45,7 @@ import {
   localYearMonth,
   summarizeUsageCategory,
 } from "../src/workbench/account-store.js";
+import { startWorkbenchHttp } from "../src/workbench/http.js";
 import {
   startPortalHttp,
   type PortalHttpServer,
@@ -38,13 +54,19 @@ import { IpcPortalResourceClient } from "../src/cli/portal-resource-ipc.js";
 import {
   WORKBENCH_TEST_PASSWORD,
   portalLogin,
+  workbenchLogin,
+  workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
 
 const tempDirs: string[] = [];
 const openStores: AccountStore[] = [];
 const openPortals: PortalHttpServer[] = [];
+const openSupervisors: WebSupervisor[] = [];
 
 afterEach(async () => {
+  for (const sup of openSupervisors.splice(0)) {
+    await sup.close();
+  }
   for (const portal of openPortals.splice(0)) {
     await portal.close();
   }
@@ -972,4 +994,650 @@ describe("Worker-side self-configured Agents bypass & Archive step quota boundar
       savedSteps.some((s) => s.step === "tags" && s.status === "failed"),
     ).toBe(false);
   });
+
+  it("B07: fails closed on system config read/parse/permission errors instead of falling back to defaults, while missing config.toml still uses defaults", async () => {
+    const fakeWorkerDir = await makeTempDir("sciretriever-b07-worker-");
+    const fakeWorker = join(fakeWorkerDir, "fake-worker.mjs");
+    await writeFile(
+      fakeWorker,
+      `
+import { createServer } from "node:http";
+import { unlink } from "node:fs/promises";
+let gen = 0;
+let server;
+const pendingQuota = new Map();
+process.on("message", async (msg) => {
+  if (!msg || typeof msg !== "object") return;
+  if (msg.command === "start") {
+    gen = msg.generation;
+    await unlink(msg.socket_path).catch(() => {});
+    server = createServer((req, res) => {
+      if (req.url?.startsWith("/__test/quota-check")) {
+        const reqId = "q-" + Math.random().toString(16).slice(2);
+        pendingQuota.set(reqId, res);
+        process.send({
+          version: 1,
+          generation: gen,
+          event: "quota-check",
+          request_id: reqId,
+          category: "agents",
+        });
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    server.listen(msg.socket_path, () => {
+      process.send({
+        version: 1,
+        generation: gen,
+        event: "ready",
+        startup_permit: msg.startup_permit,
+        runtime_id: msg.runtime_id,
+        pid: process.pid,
+        port: 0,
+        binding_revision: "rev-1",
+        catalog: "/tmp/fake.sqlite",
+        listen: msg.socket_path,
+        urls: [],
+        key_file: msg.key_file,
+        account_id: msg.account_id,
+        socket_path: msg.socket_path,
+      });
+    });
+    return;
+  }
+  if (msg.command === "verify-client") {
+    process.send({
+      version: 1,
+      generation: gen,
+      event: "verify-client-result",
+      nonce: msg.nonce,
+      ok: true,
+    });
+    return;
+  }
+  if (msg.command === "quota-check-result") {
+    const res = pendingQuota.get(msg.request_id);
+    if (res) {
+      pendingQuota.delete(msg.request_id);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        allowed: msg.allowed,
+        used: msg.used,
+        limit: msg.limit,
+        reason: msg.reason ?? null,
+      }));
+    }
+    return;
+  }
+  if (msg.command === "stop") {
+    server?.close(() => {
+      if (process.connected) process.disconnect?.();
+      process.exit(0);
+    });
+    if (!server) {
+      if (process.connected) process.disconnect?.();
+      process.exit(0);
+    }
+  }
+});
+`,
+      { mode: 0o600 },
+    );
+
+    // 1. Missing config.toml (genuine default) starts cleanly.
+    const defaultHome = await makeTempDir("sciretriever-b07-default-");
+    await mkdir(join(defaultHome, ".sciretriever"), { mode: 0o700 });
+    const defaultSup = await startWebSupervisor({
+      home: defaultHome,
+      port: 0,
+      access: workbenchTestAccess,
+      workerEntry: fakeWorker,
+      readMountInfo: async () =>
+        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    });
+    openSupervisors.push(defaultSup);
+    expect(defaultSup.systemConfigError).toBeNull();
+    await defaultSup.close();
+    openSupervisors.pop();
+
+    // 2. Broken config.toml at startup fails closed with configuration-invalid.
+    const brokenStartupHome = await makeTempDir("sciretriever-b07-startup-");
+    await mkdir(join(brokenStartupHome, ".sciretriever"), { mode: 0o700 });
+    await writeFile(
+      join(brokenStartupHome, ".sciretriever", "config.toml"),
+      "[accounts\nbroken === toml\n",
+      { mode: 0o600 },
+    );
+    await expect(
+      startWebSupervisor({
+        home: brokenStartupHome,
+        port: 0,
+        access: workbenchTestAccess,
+        workerEntry: fakeWorker,
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof WebSupervisorError &&
+        err.code === "configuration-invalid",
+    );
+
+    // 3. Valid startup, then runtime config corruption / bad permissions:
+    //    must deny quota-check, refuse member creation, and expose 503 + status error.
+    const home = await makeTempDir("sciretriever-b07-runtime-");
+    const customDataRoot = await makeTempDir("sciretriever-b07-data-");
+    await mkdir(join(home, ".sciretriever"), { mode: 0o700 });
+    const configPath = join(home, ".sciretriever", "config.toml");
+    const validToml = [
+      "[accounts]",
+      `data_root = ${JSON.stringify(customDataRoot)}`,
+      "default_agents_quota = 500",
+      "",
+    ].join("\n");
+    await writeFile(configPath, validToml, { mode: 0o600 });
+
+    const sup = await startWebSupervisor({
+      home,
+      port: 0,
+      access: workbenchTestAccess,
+      workerEntry: fakeWorker,
+      readMountInfo: async () =>
+        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    });
+    openSupervisors.push(sup);
+    const origin = `http://127.0.0.1:${sup.ready.port}`;
+    const cookie = await portalLogin(origin, "admin", WORKBENCH_TEST_PASSWORD);
+
+    // Healthy state: quota check passes with configured limit 500.
+    const okQuotaRes = await fetch(`${origin}/__test/quota-check`, {
+      headers: { Cookie: cookie },
+    });
+    expect(okQuotaRes.status).toBe(200);
+    expect(await okQuotaRes.json()).toEqual({
+      allowed: true,
+      used: 0,
+      limit: 500,
+      reason: null,
+    });
+
+    // Break config permissions (0o644) -> must fail closed!
+    await chmod(configPath, 0o644);
+    const deniedQuotaRes = await fetch(`${origin}/__test/quota-check`, {
+      headers: { Cookie: cookie },
+    });
+    expect(deniedQuotaRes.status).toBe(200);
+    expect(await deniedQuotaRes.json()).toEqual({
+      allowed: false,
+      used: 0,
+      limit: 0,
+      reason: "system-configuration-invalid",
+    });
+    expect(sup.systemConfigError).toMatchObject({
+      code: "system-configuration-invalid",
+    });
+
+    // Corrupt TOML -> member creation, data-root read, and usage read all fail closed with 503.
+    await chmod(configPath, 0o600);
+    await writeFile(configPath, "[accounts\nbad === toml\n", { mode: 0o600 });
+
+    const createMemberRes = await fetch(
+      `${origin}/api/accounts?client_id=client-b07`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          Origin: origin,
+          "Content-Type": "application/json",
+          "x-workbench-csrf": "csrf-b07",
+        },
+        body: JSON.stringify({
+          username: "bob",
+          display_name: "Bob",
+          role: "member",
+          initial_password: "bob-init-password-123",
+        }),
+      },
+    );
+    expect(createMemberRes.status).toBe(503);
+    expect(await createMemberRes.json()).toMatchObject({
+      code: "system-configuration-invalid",
+    });
+    // Default data_root (<home>/.sciretriever/accounts) must NOT have been created.
+    const dotEntries = await readdir(join(home, ".sciretriever"));
+    expect(dotEntries).not.toContain("accounts");
+
+    const dataRootRes = await fetch(
+      `${origin}/api/accounts/data-root?client_id=client-b07`,
+      {
+        headers: { Cookie: cookie },
+      },
+    );
+    expect(dataRootRes.status).toBe(503);
+    expect(await dataRootRes.json()).toMatchObject({
+      code: "system-configuration-invalid",
+    });
+
+    const usageRes = await fetch(`${origin}/api/account/usage`, {
+      headers: { Cookie: cookie },
+    });
+    expect(usageRes.status).toBe(503);
+    expect(await usageRes.json()).toMatchObject({
+      code: "system-configuration-invalid",
+    });
+
+    // Restoring valid config recovers cleanly and clears systemConfigError.
+    await writeFile(configPath, validToml, { mode: 0o600 });
+    const recoveredQuotaRes = await fetch(`${origin}/__test/quota-check`, {
+      headers: { Cookie: cookie },
+    });
+    expect(recoveredQuotaRes.status).toBe(200);
+    expect(await recoveredQuotaRes.json()).toEqual({
+      allowed: true,
+      used: 0,
+      limit: 500,
+      reason: null,
+    });
+    expect(sup.systemConfigError).toBeNull();
+  }, 20_000);
+
+  it("B06: drains and records usage reports emitted during graceful shutdown before closing accounts.sqlite", async () => {
+    // 1. Worker IPC client: stopAdmissions() blocks new quota checks while allowing usage reports until close().
+    const sent: unknown[] = [];
+    const ipcClient = new IpcPortalResourceClient((event) => {
+      sent.push(event);
+    });
+    ipcClient.stopAdmissions();
+    await expect(ipcClient.checkQuota("agents")).rejects.toThrow();
+    ipcClient.reportUsage({
+      category: "agents",
+      model_ref: "sysllm/shared-model",
+      input_tokens: 40,
+      output_tokens: 10,
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      event: "usage",
+      category: "agents",
+      input_tokens: 40,
+      output_tokens: 10,
+    });
+    ipcClient.close();
+    ipcClient.reportUsage({
+      category: "agents",
+      model_ref: "sysllm/shared-model",
+      input_tokens: 99,
+      output_tokens: 1,
+    });
+    expect(sent).toHaveLength(1);
+
+    // 2. End-to-end portal graceful shutdown drains usage sent by worker after receiving stop.
+    const fakeWorkerDir = await makeTempDir("sciretriever-b06-worker-");
+    const fakeWorker = join(fakeWorkerDir, "shutdown-usage-worker.mjs");
+    await writeFile(
+      fakeWorker,
+      `
+let gen = 0;
+process.on("message", (msg) => {
+  if (!msg || typeof msg !== "object") return;
+  if (msg.command === "start") {
+    gen = msg.generation;
+    process.send({
+      version: 1,
+      generation: gen,
+      event: "ready",
+      startup_permit: msg.startup_permit,
+      runtime_id: msg.runtime_id,
+      pid: process.pid,
+      port: 0,
+      binding_revision: "rev-1",
+      catalog: "/tmp/fake.sqlite",
+      listen: msg.socket_path,
+      urls: [],
+      key_file: msg.key_file,
+      account_id: msg.account_id,
+      socket_path: msg.socket_path,
+    });
+    return;
+  }
+  if (msg.command === "stop") {
+    // Simulate an in-flight step finishing during graceful shutdown and emitting usage right before exit.
+    setTimeout(() => {
+      process.send({
+        version: 1,
+        generation: gen,
+        event: "usage",
+        category: "agents",
+        model_ref: "sysllm/shared-model",
+        input_tokens: 100,
+        output_tokens: 50,
+        job_id: "job-shutdown-1",
+        literature_id: null,
+        step: "archive-metadata",
+      }, () => {
+        if (process.connected) process.disconnect?.();
+        process.exit(0);
+      });
+    }, 40);
+  }
+});
+`,
+      { mode: 0o600 },
+    );
+
+    const home = await makeTempDir("sciretriever-b06-home-");
+    await mkdir(join(home, ".sciretriever"), { mode: 0o700 });
+    await writeFile(
+      join(home, ".sciretriever", "config.toml"),
+      [
+        "[accounts]",
+        "default_agents_quota = 1000",
+        "",
+        "[accounts.model_weights]",
+        '"sysllm/shared-model" = 2.0',
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+
+    const fixedNow = new Date(2026, 11, 12, 12, 0, 0);
+    const sup = await startWebSupervisor({
+      home,
+      port: 0,
+      access: workbenchTestAccess,
+      workerEntry: fakeWorker,
+      now: () => fixedNow,
+      readMountInfo: async () =>
+        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    });
+    const adminAccountId = sup.accountId;
+
+    // Graceful stop must wait for worker to emit usage and settle quotaTail before closing accounts.sqlite.
+    await sup.close();
+
+    const reopened = await AccountStore.open(home, {
+      initialKey: WORKBENCH_TEST_PASSWORD,
+      keySource: "configured-password",
+    });
+    openStores.push(reopened);
+    const summary = reopened.getUsageSummary(
+      adminAccountId,
+      localYearMonth(fixedNow),
+      { agents: 1000, parsing: null },
+    );
+    const agentsRow = summary.categories.find((c) => c.category === "agents")!;
+    // (100 + 50) * 2.0 = 300 must be recorded, not dropped.
+    expect(agentsRow.used).toBe(300);
+  }, 15_000);
+
+  it("B08: selection translation enforces unified monthly quota for shared models, allows cache hits and member own models, and maps HTTP 429/503", async () => {
+    const home = await makeTempDir("sciretriever-b08-member-");
+    const sysHome = await makeTempDir("sciretriever-b08-sys-");
+    await mkdir(join(home, ".sciretriever"), { recursive: true, mode: 0o700 });
+    await mkdir(join(sysHome, ".sciretriever"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    const sysConfigToml = [
+      "[paths]",
+      `catalog_path = ${JSON.stringify(join(sysHome, ".sciretriever", "catalog.sqlite"))}`,
+      `artifact_root = ${JSON.stringify(join(sysHome, ".sciretriever", "artifacts"))}`,
+      "",
+      "[providers.sysllm]",
+      'api = "openai-chat-completions"',
+      'base_url = "https://sys-llm.example/v1"',
+      "",
+      '[models."sysllm/shared-model"]',
+      "stream = false",
+      "shared = true",
+      "",
+      "[defaults]",
+      'model = "sysllm/shared-model"',
+      "",
+    ].join("\n");
+    const sysCredsToml = [
+      "[providers.sysllm]",
+      'api_key = "shared-secret"',
+      'origin = "https://sys-llm.example"',
+      "",
+    ].join("\n");
+    const memberConfigToml = [
+      "[providers.ownllm]",
+      'api = "openai-chat-completions"',
+      'base_url = "https://own-llm.example/v1"',
+      "",
+      '[models."ownllm/own-model"]',
+      "stream = false",
+      "",
+    ].join("\n");
+    const memberCredsToml = [
+      "[providers.ownllm]",
+      'api_key = "own-secret"',
+      'origin = "https://own-llm.example"',
+      "",
+    ].join("\n");
+    await writeFile(
+      join(sysHome, ".sciretriever", "config.toml"),
+      sysConfigToml,
+      { mode: 0o600 },
+    );
+    await writeFile(
+      join(sysHome, ".sciretriever", "credentials.toml"),
+      sysCredsToml,
+      { mode: 0o600 },
+    );
+    await writeFile(
+      join(home, ".sciretriever", "config.toml"),
+      memberConfigToml,
+      { mode: 0o600 },
+    );
+    await writeFile(
+      join(home, ".sciretriever", "credentials.toml"),
+      memberCredsToml,
+      { mode: 0o600 },
+    );
+
+    const systemConfiguration = parseConfiguration(sysConfigToml);
+    const systemCredentials = parseCredentialText(sysCredsToml);
+    const synth = await synthesizeTwoLayerConfiguration({
+      systemConfiguration,
+      systemRevision: "b".repeat(64),
+      systemCredentials,
+      accountHome: home,
+    });
+
+    let quotaResponse: {
+      allowed: boolean;
+      used: number;
+      limit: number | null;
+      reason?: string;
+    } = { allowed: true, used: 0, limit: 200 };
+    const quotaChecks: QuotaCategory[] = [];
+    let transportCalls = 0;
+    const portalQuota: PortalQuotaClient = {
+      checkQuota: async (category) => {
+        quotaChecks.push(category);
+        return quotaResponse;
+      },
+      reportUsage: () => undefined,
+      onQuotaAvailable: () => () => undefined,
+    };
+
+    const app = await createApplication(home, {
+      systemHome: sysHome,
+      isIsolatedLibrary: true,
+      configurationOwner: new LayeredConfigurationOwner(sysHome, home),
+      portalQuota,
+      internalToSharedModels: synth.internalToSharedModels,
+      startupCredentials: synth.credentials,
+      systemConfiguration,
+      systemCredentials,
+      configurationSnapshot: {
+        configuration: synth.configuration,
+        revision: synth.revision,
+        services: synth.services,
+        assignments: synth.assignments,
+        parsing: synth.parsing,
+      },
+      agentTransportFactory: () => async (request) => {
+        transportCalls++;
+        const reqJson = JSON.parse(new TextDecoder().decode(request.body)) as {
+          model?: string;
+        };
+        return {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from(
+            JSON.stringify({
+              id: `chatcmpl-b08-${transportCalls}`,
+              object: "chat.completion",
+              model: reqJson.model ?? "shared-model",
+              choices: [
+                {
+                  index: 0,
+                  message: {
+                    role: "assistant",
+                    content: JSON.stringify({ translation: "译文" }),
+                  },
+                  finish_reason: "stop",
+                },
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 5 },
+            }),
+          ),
+        };
+      },
+    });
+    const http = await startWorkbenchHttp({
+      port: 0,
+      access: workbenchTestAccess,
+      session: {
+        attach: () => "client-b08",
+        detach: () => undefined,
+        view: () => ({}),
+      } as never,
+      translation: app.translation,
+      assets: new Map([
+        ["/", { contentType: "text/html", body: "<html></html>" }],
+      ]),
+    });
+    try {
+      const origin = http.origin;
+      const authCookie = await workbenchLogin(origin, WORKBENCH_TEST_PASSWORD);
+      const rootRes = await fetch(`${origin}/`, {
+        headers: { Cookie: authCookie },
+      });
+      const sessionPair = (rootRes.headers.get("set-cookie") ?? "").split(
+        ";",
+      )[0]!;
+      const cookie = sessionPair ? `${authCookie}; ${sessionPair}` : authCookie;
+      const clientRes = await fetch(`${origin}/api/clients`, {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          Origin: origin,
+          "Content-Type": "application/json",
+          "x-workbench-init": "1",
+        },
+        body: "{}",
+      });
+      expect(clientRes.status).toBe(201);
+      const { client_id, csrf } = (await clientRes.json()) as {
+        client_id: string;
+        csrf: string;
+      };
+      const postTranslate = (body: Record<string, unknown>) =>
+        fetch(`${origin}/api/translation?client_id=${client_id}`, {
+          method: "POST",
+          headers: {
+            Cookie: cookie,
+            Origin: origin,
+            "Content-Type": "application/json",
+            "x-workbench-csrf": csrf,
+          },
+          body: JSON.stringify({ model: null, force: false, ...body }),
+        });
+
+      // 1. Quota allowed -> shared model checks quota once, calls transport once, caches result.
+      const first = await postTranslate({
+        text: "Catalytic turnover rate",
+        target_language: "zh-Hans",
+      });
+      expect(first.status).toBe(200);
+      expect(await first.json()).toMatchObject({
+        result: { translation: "译文", cached: false },
+      });
+      expect(quotaChecks).toEqual(["agents"]);
+      expect(transportCalls).toBe(1);
+
+      // 2. Exhaust unified quota -> uncached shared model selection returns 429 quota-exhausted without calling model.
+      quotaResponse = { allowed: false, used: 200, limit: 200 };
+      const blocked = await postTranslate({
+        text: "Uncached scientific passage",
+        target_language: "zh-Hans",
+      });
+      expect(blocked.status).toBe(429);
+      expect(await blocked.json()).toEqual({
+        code: "quota-exhausted",
+        category: "agents",
+        used: 200,
+        limit: 200,
+      });
+      expect(quotaChecks).toEqual(["agents", "agents"]);
+      expect(transportCalls).toBe(1);
+
+      // 3. System config unreadable -> returns 503 system-configuration-invalid without calling model.
+      quotaResponse = {
+        allowed: false,
+        used: 0,
+        limit: 0,
+        reason: "system-configuration-invalid",
+      };
+      const configBroken = await postTranslate({
+        text: "Another uncached passage",
+        target_language: "zh-Hans",
+      });
+      expect(configBroken.status).toBe(503);
+      expect(await configBroken.json()).toMatchObject({
+        code: "system-configuration-invalid",
+        category: "agents",
+        reason: "system-configuration-invalid",
+      });
+      expect(transportCalls).toBe(1);
+
+      // 4. Cached text succeeds WITHOUT calling checkQuota even while quota is exhausted.
+      quotaResponse = { allowed: false, used: 200, limit: 200 };
+      const checksBeforeCache = quotaChecks.length;
+      const cachedRes = await postTranslate({
+        text: "Catalytic turnover rate",
+        target_language: "zh-Hans",
+      });
+      expect(cachedRes.status).toBe(200);
+      expect(await cachedRes.json()).toMatchObject({
+        result: { translation: "译文", cached: true },
+      });
+      expect(quotaChecks.length).toBe(checksBeforeCache);
+      expect(transportCalls).toBe(1);
+
+      // 5. Member's own model succeeds WITHOUT calling checkQuota even while unified quota is exhausted.
+      const ownRes = await postTranslate({
+        text: "Own model uncached passage",
+        target_language: "zh-Hans",
+        model: "ownllm/own-model",
+      });
+      expect(ownRes.status).toBe(200);
+      expect(await ownRes.json()).toMatchObject({
+        result: {
+          translation: "译文",
+          cached: false,
+          model: "ownllm/own-model",
+        },
+      });
+      expect(quotaChecks.length).toBe(checksBeforeCache);
+      expect(transportCalls).toBe(2);
+    } finally {
+      await http.close();
+      await app.close();
+    }
+  }, 20_000);
 });

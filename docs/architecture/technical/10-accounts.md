@@ -84,7 +84,7 @@
 
 ### 3.4 关闭
 
-- 门户收到 SIGINT 或 SIGTERM 时，先停止接收新请求，再并行正常关闭所有库进程，最后退出。
+- 门户收到 SIGINT 或 SIGTERM 时，先停止接收新请求并拒绝新的额度检查，再并行正常关闭所有库进程；关闭期间库进程退出前发出的已发生用量上报仍照常记账，门户在有上限的等待内排空后再关闭账号库并退出。
 - 正常关闭卡住时，只报告，不强杀。规则同原监督进程。
 
 ### 3.5 配置发布
@@ -94,7 +94,7 @@
 - 换代完成后，门户把其他已打开的库标为“配置已过期”：
   - 不忙的，立即正常关闭，下次请求时用新配置启动；
   - 忙的，等它不忙时再关闭。
-- 门户自身不缓存配置内容。
+- 门户自身不缓存配置内容。系统 `config.toml` 不存在时按默认值处理；若读取、权限或解析失败，启动或运行中均不得将默认额度与数据根退回默认值，额度检查与建库/数据根/用量读取拒绝放行（记录日志并在状态/接口返回 `system-configuration-invalid`）。
 
 ## 4. 登录与会话
 
@@ -511,14 +511,14 @@ CREATE TABLE usage_entries(
   - Agents 的折算量为 `ceil((输入 + 输出) × 系数)`。
   - 用量来源与 `task_model_usage` 相同，不另行估算。
 - **检查**：
-  - 需要统一服务的一步开始前，库进程发 `quota-check {category}`。
+  - 需要统一服务的一步开始前，库进程发 `quota-check {category}`；交互式划词翻译（`POST /api/translation`）未命中缓存且选用统一模型时同样在调用前复用同一 `agents` 额度检查，额度用完返回 429 `quota-exhausted`（系统配置不可读返回 503 `system-configuration-invalid`），命中缓存或选用自配模型不检查额度。
   - 已用量达到额度时，这一步不开始。已开始的一步照常做完，所以最多超出一步的量。
 - **暂停与恢复**：
   - 额度用完时，这一篇停在这一步，任务按现有的暂停机制暂停，原因码 `quota-exhausted`，不判失败。
   - 能否不改 catalog schema 就记下这个原因，由实现核对。不能时先停下报告，不改 schema。
-  - 管理员调高额度、清除额度，或到了下个月，门户发 IPC `quota-available {category}`，库进程恢复因此暂停的任务。
+  - 管理员调高额度、清除额度，或到了下个月，门户发 IPC `quota-available {category}`，库进程分页遍历全部暂停任务并恢复因此暂停的任务（不限前 1,000 个）。
   - 库进程没打开时，下次打开会在恢复任务时重新检查。
-- **暂停的记法（不改 catalog schema）**：沿用现有的暂停（任务 `paused`），这次尝试的 `failure_code` 为 `quota-exhausted`，并写一条 `attempt-paused-for-assistance` 事件，载荷带 `failure.code` 与 `category`。任务读取投影出 `pause_reason` 与 `pause_category`。已开始的并行步骤照常做完。
+- **暂停的记法（不改 catalog schema）**：沿用现有的暂停（任务 `paused`），这次尝试的 `failure_code` 为 `quota-exhausted`，并写一条 `attempt-paused-for-assistance` 事件，载荷带 `failure.code` 与 `category`。任务读取与恢复通过按序号倒序的有界查询读取最近一条暂停/控制事件投影 `pause_reason` 与 `pause_category`，不受 100,000 条历史事件预算影响；单项读取失败时列表按原因未知降级、恢复跳过该项而不中断其余任务。已开始的并行步骤照常做完。
 - 因 `quota-exhausted` 暂停的篇在进度里算未处理，不算失败；任务读取的 `failures` 里也不列这次暂停。
 - 每一类的用量带 `limit_source`：`account`（单独设的）或 `default`（用默认值）。
 - `limit` 为 0 时，`exhausted` 为 true、`warning` 为 false。`/api/account/usage` 不需要库进程打开。

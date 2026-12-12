@@ -83,6 +83,17 @@ export type PortalLibraryResolution =
       readonly failure_reason?: string | null;
     };
 
+export class PortalSystemConfigurationError extends Error {
+  readonly code = "system-configuration-invalid" as const;
+  constructor(
+    readonly reason: string,
+    options?: ErrorOptions,
+  ) {
+    super(`system-configuration-invalid: ${reason}`, options);
+    this.name = "PortalSystemConfigurationError";
+  }
+}
+
 export interface PortalLibraryStatus {
   readonly open: boolean;
   readonly busy: boolean;
@@ -1927,9 +1938,16 @@ export async function startPortalHttp(
   const server = createServer(
     { requestTimeout: 0, headersTimeout: 5000, maxHeaderSize: 8192 },
     (request, response) => {
-      const task = handle(request, response).catch(() => {
+      const task = handle(request, response).catch((error: unknown) => {
         if (!response.headersSent && !response.destroyed) {
-          json(response, 502, { code: "portal-error" });
+          if (error instanceof PortalSystemConfigurationError) {
+            json(response, 503, {
+              code: error.code,
+              reason: error.reason,
+            });
+          } else {
+            json(response, 502, { code: "portal-error" });
+          }
         } else if (!response.destroyed) {
           response.destroy();
         }

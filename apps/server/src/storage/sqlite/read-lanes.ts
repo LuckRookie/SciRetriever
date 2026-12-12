@@ -157,6 +157,7 @@ export const SQLITE_READ_LANES = {
       "execution_get_target",
       "execution_get_event",
       "execution_latest_target_attempt_event",
+      "execution_latest_pause_event",
       "execution_list_events",
       "execution_task_detail_events.incremental",
       "execution_get_policy",

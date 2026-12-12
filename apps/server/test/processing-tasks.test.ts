@@ -10,7 +10,13 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
-import { ProcessingTaskService } from "../src/application/jobs/processing.js";
+import {
+  inspectJobPauseInfo,
+  ProcessingTaskService,
+} from "../src/application/jobs/processing.js";
+import { RestartAdmission } from "../src/application/restart-admission.js";
+import { ManagedConfigurationLifecycle } from "../src/configuration/apply.js";
+import { createTaskReader } from "../src/entry/task-read.js";
 import { ExecutionQueue } from "../src/application/jobs/service.js";
 import {
   ExecutionRepository,
@@ -1039,6 +1045,351 @@ describe("durable product processing tasks", () => {
       expect(counters.getJob).toBe(1);
     } finally {
       await service.close();
+    }
+  }, 30_000);
+
+  it("B03: ManagedConfigurationLifecycle.inspect paginates cleanly at 999, 1,000, and 1,001 active jobs including tied timestamps", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sciretriever-b03-"));
+    const catalogPath = join(dir, "catalog.sqlite");
+    const db = new SqliteWorker(catalogPath);
+    const repo = new ExecutionRepository(db);
+    await repo.listJobs(1);
+    try {
+      const insertJobs = (count: number, offset: number) => {
+        const raw = new DatabaseSync(catalogPath);
+        try {
+          raw.exec("BEGIN");
+          const stmt = raw.prepare(
+            "INSERT INTO execution_jobs(job_id,target_kind,selector_json,policy_version,status,idempotency_key,created_at,finished_at) VALUES(?,?,?,?,?,?,?,NULL)",
+          );
+          for (let i = 0; i < count; i++) {
+            const n = offset + i;
+            const status = n % 3 === 0 ? "running" : "queued";
+            // Use identical created_at around the 1,000-row page boundary to verify deterministic tie-breaking.
+            const createdAt =
+              n >= 990 && n <= 1010
+                ? "2026-12-12T10:00:00.000Z"
+                : `2026-12-12T${String(Math.floor(n / 3600)).padStart(2, "0")}:${String(Math.floor((n % 3600) / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}.000Z`;
+            stmt.run(
+              `job-${String(n).padStart(5, "0")}`,
+              "literature",
+              "{}",
+              "v1",
+              status,
+              `idem-${String(n).padStart(5, "0")}`,
+              createdAt,
+            );
+          }
+          raw.exec("COMMIT");
+        } finally {
+          raw.close();
+        }
+      };
+
+      const lifecycle = new ManagedConfigurationLifecycle(
+        "rt-b03",
+        1,
+        undefined,
+        () => undefined,
+        async () => true,
+      );
+      lifecycle.bind(
+        {
+          restartAdmission: new RestartAdmission(dir),
+          jobs: repo,
+        } as never,
+        {
+          directory: async () => ({ binding_revision: "rev-b03" }),
+          owner: {
+            home: dir,
+            read: async () => ({
+              configuration: { paths: { catalog_path: catalogPath } },
+            }),
+          },
+        } as never,
+      );
+
+      insertJobs(999, 0);
+      const at999 = await lifecycle.inspect();
+      expect(at999.blockers.queued + at999.blockers.running).toBe(999);
+
+      insertJobs(1, 999);
+      const at1000 = await lifecycle.inspect();
+      expect(at1000.blockers.queued + at1000.blockers.running).toBe(1000);
+
+      insertJobs(1, 1000);
+      const at1001 = await lifecycle.inspect();
+      expect(at1001.blockers.queued + at1001.blockers.running).toBe(1001);
+    } finally {
+      await db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("B05: resumeQuotaPaused paginates past 1,000 paused jobs and resumes all quota-paused jobs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sciretriever-b05-"));
+    const catalogPath = join(dir, "catalog.sqlite");
+    const db = new SqliteWorker(catalogPath);
+    const repo = new ExecutionRepository(db);
+    await repo.listJobs(1);
+    try {
+      // Seed 1,005 paused jobs directly:
+      // - 1,003 manually paused
+      // - job-00001 (oldest, beyond the newest 1,000 page) paused by quota-exhausted
+      // - job-01004 (newest, inside page 1) paused by quota-exhausted
+      const raw = new DatabaseSync(catalogPath);
+      try {
+        raw.exec("BEGIN");
+        const jobStmt = raw.prepare(
+          "INSERT INTO execution_jobs(job_id,target_kind,selector_json,policy_version,status,idempotency_key,created_at,finished_at) VALUES(?,?,?,?,?,?,?,NULL)",
+        );
+        const eventStmt = raw.prepare(
+          "INSERT INTO execution_events(event_id,job_id,sequence,kind,payload_json,created_at) VALUES(?,?,?,?,?,?)",
+        );
+        for (let i = 0; i < 1005; i++) {
+          const jobId = `job-${String(i).padStart(5, "0")}`;
+          const createdAt =
+            i >= 995 && i <= 1002
+              ? "2026-12-12T10:00:00.000Z"
+              : `2026-12-12T${String(Math.floor(i / 3600)).padStart(2, "0")}:${String(Math.floor((i % 3600) / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`;
+          jobStmt.run(
+            jobId,
+            "literature",
+            "{}",
+            "v1",
+            "paused",
+            `idem-${jobId}`,
+            createdAt,
+          );
+          if (i === 1 || i === 1004) {
+            eventStmt.run(
+              `ev-${jobId}-1`,
+              jobId,
+              0,
+              "attempt-paused-for-assistance",
+              JSON.stringify({
+                failure: { code: "quota-exhausted" },
+                category: "agents",
+              }),
+              createdAt,
+            );
+          } else {
+            eventStmt.run(
+              `ev-${jobId}-1`,
+              jobId,
+              0,
+              "task-control-requested",
+              JSON.stringify({ action: "pause" }),
+              createdAt,
+            );
+          }
+        }
+        raw.exec("COMMIT");
+      } finally {
+        raw.close();
+      }
+
+      const service = new ProcessingTaskService(
+        repo,
+        new ExecutionQueue(repo),
+        {
+          documents: null,
+          archive: null,
+          identity: null,
+          tags: null,
+        } as never,
+        null,
+        "boot-b05",
+        4,
+        4,
+        undefined,
+        {
+          client: {
+            checkQuota: async () => ({ allowed: true, used: 0, limit: 1000 }),
+            reportUsage: () => undefined,
+            onQuotaAvailable: () => () => undefined,
+          },
+          services: { agents: "system", parsing: "system" },
+        },
+      );
+      const resumedIds: string[] = [];
+      vi.spyOn(service, "control").mockImplementation(async (jobId) => {
+        resumedIds.push(jobId);
+        return {} as never;
+      });
+      vi.spyOn(service, "start").mockResolvedValue(true);
+
+      try {
+        const count = await service.resumeQuotaPaused("agents");
+        expect(count).toBe(2);
+        expect(resumedIds.sort()).toEqual(["job-00001", "job-01004"]);
+      } finally {
+        await service.close();
+      }
+    } finally {
+      await db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("B09: reads pause reason via bounded reverse lookup past 100,000 events and isolates per-job errors in list and resume", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sciretriever-b09-"));
+    const catalogPath = join(dir, "catalog.sqlite");
+    const db = new SqliteWorker(catalogPath);
+    const repo = new ExecutionRepository(db);
+    await repo.listJobs(1);
+    try {
+      const raw = new DatabaseSync(catalogPath);
+      try {
+        raw.exec("BEGIN");
+        raw
+          .prepare(
+            "INSERT INTO execution_jobs(job_id,target_kind,selector_json,policy_version,status,idempotency_key,created_at,finished_at) VALUES(?,?,?,?,?,?,?,NULL)",
+          )
+          .run(
+            "job-long-paused",
+            "literature",
+            "{}",
+            "v1",
+            "paused",
+            "idem-long-paused",
+            "2026-12-12T10:00:00.000Z",
+          );
+        const evStmt = raw.prepare(
+          "INSERT INTO execution_events(event_id,job_id,sequence,kind,payload_json,created_at) VALUES(?,?,?,?,?,?)",
+        );
+        for (let seq = 0; seq < 100_005; seq++) {
+          evStmt.run(
+            `ev-long-${seq}`,
+            "job-long-paused",
+            seq,
+            "archive-progress",
+            "{}",
+            "2026-12-12T10:00:00.000Z",
+          );
+        }
+        evStmt.run(
+          "ev-long-pause",
+          "job-long-paused",
+          100_005,
+          "attempt-paused-for-assistance",
+          JSON.stringify({
+            failure: { code: "quota-exhausted" },
+            category: "agents",
+          }),
+          "2026-12-12T10:00:01.000Z",
+        );
+        raw
+          .prepare(
+            "INSERT INTO execution_jobs(job_id,target_kind,selector_json,policy_version,status,idempotency_key,created_at,finished_at) VALUES(?,?,?,?,?,?,?,NULL)",
+          )
+          .run(
+            "job-healthy-paused",
+            "literature",
+            "{}",
+            "v1",
+            "paused",
+            "idem-healthy-paused",
+            "2026-12-12T10:01:00.000Z",
+          );
+        evStmt.run(
+          "ev-healthy-pause",
+          "job-healthy-paused",
+          0,
+          "attempt-paused-for-assistance",
+          JSON.stringify({
+            failure: { code: "quota-exhausted" },
+            category: "agents",
+          }),
+          "2026-12-12T10:01:01.000Z",
+        );
+        raw.exec("COMMIT");
+      } finally {
+        raw.close();
+      }
+
+      // 1. Bounded reverse query resolves a 100,006-event paused job without hitting processing-result-budget.
+      expect(await inspectJobPauseInfo(repo, "job-long-paused")).toEqual({
+        reason: "quota-exhausted",
+        category: "agents",
+      });
+
+      const reader = createTaskReader(repo);
+      const healthyList = await reader.list(10, undefined, "attention");
+      expect(healthyList.tasks).toHaveLength(2);
+      expect(
+        healthyList.tasks.find((t) => t.job_id === "job-long-paused"),
+      ).toMatchObject({
+        pause_reason: "quota-exhausted",
+        pause_category: "agents",
+      });
+
+      // 2. If one paused job fails pause-info lookup, neither the list page nor resumeQuotaPaused fails.
+      const originalLatest = repo.latestPauseEvent.bind(repo);
+      const spy = vi
+        .spyOn(repo, "latestPauseEvent")
+        .mockImplementation(async (jobId) => {
+          if (jobId === "job-long-paused") {
+            throw new Error("synthetic-pause-read-failure");
+          }
+          return originalLatest(jobId);
+        });
+      try {
+        const degradedList = await reader.list(10, undefined, "attention");
+        expect(degradedList.tasks).toHaveLength(2);
+        const failedItem = degradedList.tasks.find(
+          (t) => t.job_id === "job-long-paused",
+        )!;
+        const okItem = degradedList.tasks.find(
+          (t) => t.job_id === "job-healthy-paused",
+        )!;
+        expect("pause_reason" in failedItem).toBe(false);
+        expect(okItem).toMatchObject({
+          pause_reason: "quota-exhausted",
+          pause_category: "agents",
+        });
+
+        const service = new ProcessingTaskService(
+          repo,
+          new ExecutionQueue(repo),
+          {
+            documents: null,
+            archive: null,
+            identity: null,
+            tags: null,
+          } as never,
+          null,
+          "boot-b09",
+        );
+        const resumed: string[] = [];
+        vi.spyOn(service, "control").mockImplementation(async (jobId) => {
+          resumed.push(jobId);
+          return {} as never;
+        });
+        vi.spyOn(service, "start").mockResolvedValue(true);
+        try {
+          expect(await service.resumeQuotaPaused("agents")).toBe(1);
+          expect(resumed).toEqual(["job-healthy-paused"]);
+        } finally {
+          await service.close();
+        }
+      } finally {
+        spy.mockRestore();
+      }
+
+      // 3. Subsequent manual control event clears the quota pause reason.
+      await repo.appendEvent({
+        event_id: "ev-long-manual-pause",
+        job_id: "job-long-paused",
+        sequence: -1,
+        kind: "task-control-requested",
+        payload: { action: "pause" },
+        created_at: "2026-12-12T10:02:00.000Z",
+      });
+      expect(await inspectJobPauseInfo(repo, "job-long-paused")).toBeNull();
+    } finally {
+      await db.close();
+      await rm(dir, { recursive: true, force: true });
     }
   }, 30_000);
 });

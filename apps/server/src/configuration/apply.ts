@@ -159,7 +159,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
         null;
     for (;;) {
       const jobs: readonly import("../storage/sqlite/worker.js").ExecutionJobListItem[] =
-        (await this.app.jobs?.listJobs(1000, "oldest", before, [
+        (await this.app.jobs?.listJobs(1000, "newest", before, [
           "queued",
           "running",
         ])) ?? [];
@@ -170,7 +170,14 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
       if (jobs.length < 1000) break;
       const last: import("../storage/sqlite/worker.js").ExecutionJobListItem =
         jobs.at(-1)!;
-      before = { job_id: last.job_id, timestamp: last.created_at };
+      const nextBefore = { job_id: last.job_id, timestamp: last.created_at };
+      if (
+        before !== null &&
+        before.job_id === nextBefore.job_id &&
+        before.timestamp === nextBefore.timestamp
+      )
+        break;
+      before = nextBefore;
     }
     const directory = await this.sources.directory();
     return {

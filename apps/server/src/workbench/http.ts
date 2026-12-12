@@ -59,6 +59,7 @@ import { PdfAcceptanceError } from "../acquisition/pdf-acceptance.js";
 import { AgentFailure } from "../agents/protocol.js";
 import { ProcessorError } from "../analysis/processor.js";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
+import { QuotaExhaustedError } from "../application/portal-gate.js";
 import type { QueryApplication } from "../bootstrap/application.js";
 import type { BrowserPageInfo } from "../browser/host.js";
 import {
@@ -2293,6 +2294,18 @@ export async function startWorkbenchHttp(
           });
         } catch (error) {
           if (error instanceof TranslationInputError) invalidInput();
+          if (error instanceof QuotaExhaustedError) {
+            const configInvalid =
+              error.reason === "system-configuration-invalid";
+            json(response, configInvalid ? 503 : 429, {
+              code: configInvalid ? "system-configuration-invalid" : error.code,
+              category: error.category,
+              ...(error.used !== undefined ? { used: error.used } : {}),
+              ...(error.limit !== undefined ? { limit: error.limit } : {}),
+              ...(error.reason ? { reason: error.reason } : {}),
+            });
+            return;
+          }
           if (error instanceof TranslationError) {
             json(
               response,

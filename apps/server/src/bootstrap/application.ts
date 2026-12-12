@@ -1632,15 +1632,23 @@ async function createApplicationOwned(
       if (configurationParsing) return configurationParsing.source === "shared";
       return configurationServices.parsing === "system";
     };
+    const shouldGateModel = (reference: string): boolean => {
+      if (isIsolatedLibrary)
+        return internalToSharedModels?.has(reference) === true;
+      return configurationServices.agents !== "account";
+    };
     const portalQuota = options.portalQuota;
     const checkUnifiedQuota = portalQuota
       ? async (
           category: QuotaCategory,
           signal?: AbortSignal,
           work?: ModelWork,
+          modelRef?: string,
         ): Promise<void> => {
           if (category === "parsing") {
             if (!isParsingShared()) return;
+          } else if (modelRef !== undefined) {
+            if (!shouldGateModel(modelRef)) return;
           } else if (work !== undefined) {
             if (!isWorkShared(work)) return;
           } else if (
@@ -1655,7 +1663,12 @@ async function createApplicationOwned(
           }
           const res = await portalQuota.checkQuota(category, signal);
           if (!res.allowed) {
-            throw new QuotaExhaustedError(category, res.used, res.limit);
+            throw new QuotaExhaustedError(
+              category,
+              res.used,
+              res.limit,
+              res.reason,
+            );
           }
         }
       : undefined;
@@ -1758,11 +1771,6 @@ async function createApplicationOwned(
           (entry) => entry.role !== "browser",
         )
       : configuredAgentModels(configuration);
-    const shouldGateModel = (reference: string): boolean => {
-      if (isIsolatedLibrary)
-        return internalToSharedModels?.has(reference) === true;
-      return configurationServices.agents !== "account";
-    };
     const primaryBindings = buildAgentBindings(
       configuration,
       credentials,
@@ -1834,6 +1842,17 @@ async function createApplicationOwned(
       models: [...translationDisplayToRuntime.keys()],
       defaultModel: translationDefaultModel,
       cache: translationCache,
+      ...(checkUnifiedQuota
+        ? {
+            checkQuota: (displayRef, signal) =>
+              checkUnifiedQuota(
+                "agents",
+                signal,
+                undefined,
+                translationDisplayToRuntime.get(displayRef) ?? displayRef,
+              ),
+          }
+        : {}),
       runtime: (displayRef) => {
         const runtimeRef =
           translationDisplayToRuntime.get(displayRef) ?? displayRef;

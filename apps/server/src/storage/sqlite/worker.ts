@@ -768,6 +768,10 @@ export type SqliteCommand =
       readonly targetId: string;
     }
   | {
+      readonly kind: "execution_latest_pause_event";
+      readonly jobId: string;
+    }
+  | {
       readonly kind: "execution_list_events";
       readonly acquisitionOnly?: boolean;
       readonly order: "oldest" | "newest";
@@ -3178,6 +3182,16 @@ export class SqliteWorker {
       kind: "execution_latest_target_attempt_event",
       jobId,
       targetId,
+    });
+    return value === null ? null : (value as ExecutionEvent);
+  }
+  async getLatestExecutionPauseEvent(
+    jobId: string,
+  ): Promise<ExecutionEvent | null> {
+    executionText(jobId);
+    const value = await this.run<unknown>({
+      kind: "execution_latest_pause_event",
+      jobId,
     });
     return value === null ? null : (value as ExecutionEvent);
   }

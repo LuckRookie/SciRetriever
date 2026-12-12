@@ -215,11 +215,13 @@ export function runWebWorker(
     closing = (async () => {
       await starting;
       try {
-        portalResources.close();
+        portalResources.stopAdmissions();
         await running?.close();
+        portalResources.close();
         process.exitCode = code;
         if (process.connected) process.disconnect?.();
       } catch {
+        portalResources.close();
         send(packet({ event: "close-failed" }));
         process.exitCode = 1;
         if (process.connected) process.disconnect?.();

@@ -66,8 +66,13 @@ export class QuotaExhaustedError extends Error {
     readonly category: QuotaCategory,
     readonly used?: number,
     readonly limit?: number | null,
+    readonly reason?: string,
   ) {
-    super(`monthly ${category} quota exhausted`);
+    super(
+      reason
+        ? `monthly ${category} quota denied (${reason})`
+        : `monthly ${category} quota exhausted`,
+    );
     this.name = "QuotaExhaustedError";
   }
 }
@@ -82,6 +87,7 @@ export interface PortalQuotaCheckResult {
   readonly allowed: boolean;
   readonly used: number;
   readonly limit: number | null;
+  readonly reason?: string;
 }
 
 export type PortalUsageReport =

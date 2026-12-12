@@ -26,6 +26,8 @@ import type { ArticleIdentityService } from "../../parsing/article-identity.js";
 import type { ExecutionRepository } from "../../storage/execution/repository.js";
 import {
   SqliteWorkerError,
+  type ExecutionEvent,
+  type ExecutionJobCursor,
   type ExecutionTarget,
 } from "../../storage/sqlite/worker.js";
 import { WriteAdmissionError } from "../../storage/write-admission.js";
@@ -176,44 +178,76 @@ export interface JobPauseInfo {
   readonly category: QuotaCategory | null;
 }
 
+function pauseControlInfo(
+  event: ExecutionEvent,
+): { readonly decided: true; readonly info: JobPauseInfo | null } | null {
+  if (event.kind === "attempt-paused-for-assistance") {
+    const payload =
+      event.payload && typeof event.payload === "object"
+        ? (event.payload as Record<string, unknown>)
+        : null;
+    const failure =
+      payload?.failure && typeof payload.failure === "object"
+        ? (payload.failure as Record<string, unknown>)
+        : null;
+    const code = typeof failure?.code === "string" ? failure.code : null;
+    const category = isQuotaCategory(payload?.category)
+      ? payload.category
+      : null;
+    return { decided: true, info: code ? { reason: code, category } : null };
+  }
+  if (event.kind === "task-control-requested") {
+    const payload =
+      event.payload && typeof event.payload === "object"
+        ? (event.payload as Record<string, unknown>)
+        : null;
+    if (
+      payload?.action === "pause" ||
+      payload?.action === "resume" ||
+      payload?.action === "retry"
+    ) {
+      return { decided: true, info: null };
+    }
+  }
+  return null;
+}
+
 /**
  * Inspect whether a paused job was paused due to `quota-exhausted` (and for which
- * category) by scanning execution events without changing catalog schema (spec §11.3).
+ * category) using a bounded reverse lookup without changing catalog schema (spec §11.3, B09).
  */
 export async function inspectJobPauseInfo(
   repository: ExecutionRepository,
   jobId: string,
 ): Promise<JobPauseInfo | null> {
-  const events = await processingEvents(repository, jobId);
-  let latest: JobPauseInfo | null = null;
-  for (const event of events) {
-    if (event.kind === "attempt-paused-for-assistance") {
-      const payload =
-        event.payload && typeof event.payload === "object"
-          ? (event.payload as Record<string, unknown>)
-          : null;
-      const failure =
-        payload?.failure && typeof payload.failure === "object"
-          ? (payload.failure as Record<string, unknown>)
-          : null;
-      const code = typeof failure?.code === "string" ? failure.code : null;
-      const category = isQuotaCategory(payload?.category)
-        ? payload.category
-        : null;
-      latest = code ? { reason: code, category } : null;
-    } else if (event.kind === "task-control-requested") {
-      const payload =
-        event.payload && typeof event.payload === "object"
-          ? (event.payload as Record<string, unknown>)
-          : null;
-      if (
-        payload?.action === "pause" ||
-        payload?.action === "resume" ||
-        payload?.action === "retry"
-      ) {
-        latest = null;
-      }
+  if (typeof repository.latestPauseEvent === "function") {
+    const event = await repository.latestPauseEvent(jobId);
+    return event ? (pauseControlInfo(event)?.info ?? null) : null;
+  }
+  // Fallback for minimal mock repositories without latestPauseEvent: inspect the
+  // newest page first if descending order is supported, otherwise stream forward
+  // in O(1) memory without hitting processingEvents' 100k buffer limit.
+  const first = await repository.listEvents(jobId, -1, 1000, "newest");
+  if (first.length > 1 && first[0]!.sequence > first.at(-1)!.sequence) {
+    for (const event of first) {
+      const decision = pauseControlInfo(event);
+      if (decision) return decision.info;
     }
+    return null;
+  }
+  let latest: JobPauseInfo | null = null;
+  let page = first;
+  let after = -1;
+  for (let pages = 0; pages < 10_000; pages++) {
+    for (const event of page) {
+      const decision = pauseControlInfo(event);
+      if (decision) latest = decision.info;
+    }
+    if (page.length < 1000) return latest;
+    const nextAfter = page.at(-1)!.sequence;
+    if (nextAfter <= after) return latest;
+    after = nextAfter;
+    page = await repository.listEvents(jobId, after, 1000, "oldest");
   }
   return latest;
 }
@@ -530,47 +564,74 @@ export class ProcessingTaskService {
     category?: QuotaCategory,
   ): Promise<number> {
     if (this.stopped) return 0;
-    const pausedJobs = await this.repository.listJobs(1000, "oldest", null, [
-      "paused",
-    ]);
     let resumed = 0;
-    for (const job of pausedJobs) {
+    let before: ExecutionJobCursor | null = null;
+    const seen = new Set<string>();
+    for (;;) {
       if (this.stopped) break;
-      if (this.running.has(job.job_id)) continue;
-      const pauseInfo = await inspectJobPauseInfo(this.repository, job.job_id);
-      if (!pauseInfo || pauseInfo.reason !== "quota-exhausted") continue;
-      if (category && pauseInfo.category && pauseInfo.category !== category)
-        continue;
-      const targetCategory = pauseInfo.category ?? category;
-      const needsCategoryQuota =
-        targetCategory === "parsing"
-          ? this.portalQuota?.isParsingShared
-            ? this.portalQuota.isParsingShared()
-            : this.portalQuota?.services.parsing === "system"
-          : targetCategory === "agents"
-            ? this.portalQuota?.services.agents === "system" ||
-              (this.portalQuota?.isWorkShared !== undefined &&
-                (
-                  [
-                    "analyze",
-                    "proofread",
-                    "tags",
-                    "tag_consolidation",
-                    "tag_backfill",
-                  ] as const
-                ).some((w) => this.portalQuota!.isWorkShared!(w)))
-            : false;
-      if (targetCategory && this.portalQuota && needsCategoryQuota) {
-        const check = await this.portalQuota.client.checkQuota(targetCategory);
-        if (!check.allowed) continue;
+      const pausedJobs = await this.repository.listJobs(
+        1000,
+        "newest",
+        before,
+        ["paused"],
+      );
+      for (const job of pausedJobs) {
+        if (this.stopped) break;
+        if (seen.has(job.job_id)) continue;
+        seen.add(job.job_id);
+        if (this.running.has(job.job_id)) continue;
+        try {
+          const pauseInfo = await inspectJobPauseInfo(
+            this.repository,
+            job.job_id,
+          );
+          if (!pauseInfo || pauseInfo.reason !== "quota-exhausted") continue;
+          if (category && pauseInfo.category && pauseInfo.category !== category)
+            continue;
+          const targetCategory = pauseInfo.category ?? category;
+          const needsCategoryQuota =
+            targetCategory === "parsing"
+              ? this.portalQuota?.isParsingShared
+                ? this.portalQuota.isParsingShared()
+                : this.portalQuota?.services.parsing === "system"
+              : targetCategory === "agents"
+                ? this.portalQuota?.services.agents === "system" ||
+                  (this.portalQuota?.isWorkShared !== undefined &&
+                    (
+                      [
+                        "analyze",
+                        "proofread",
+                        "tags",
+                        "tag_consolidation",
+                        "tag_backfill",
+                      ] as const
+                    ).some((w) => this.portalQuota!.isWorkShared!(w)))
+                : false;
+          if (targetCategory && this.portalQuota && needsCategoryQuota) {
+            const check =
+              await this.portalQuota.client.checkQuota(targetCategory);
+            if (!check.allowed) continue;
+          }
+          await this.control(job.job_id, "resume");
+          await this.start(job.job_id, "resume");
+          resumed++;
+        } catch {
+          // One unreadable/failing paused job must not abort resuming other quota-paused jobs (B09).
+        }
       }
-      try {
-        await this.control(job.job_id, "resume");
-        await this.start(job.job_id, "resume");
-        resumed++;
-      } catch {
-        // Job may have been manually controlled or already resumed concurrently.
-      }
+      if (pausedJobs.length < 1000) break;
+      const last = pausedJobs.at(-1)!;
+      const nextBefore: ExecutionJobCursor = {
+        timestamp: last.created_at,
+        job_id: last.job_id,
+      };
+      if (
+        before !== null &&
+        before.timestamp === nextBefore.timestamp &&
+        before.job_id === nextBefore.job_id
+      )
+        break;
+      before = nextBefore;
     }
     return resumed;
   }

@@ -159,10 +159,17 @@ export function createTaskReader(
         (await repository.listJobs(1, order, next, statuses)).length > 0;
       const items = await Promise.all(
         tasks.map(async (task) => {
-          const pauseInfo =
-            task.status === "paused"
-              ? await inspectJobPauseInfo(repository, task.job_id)
-              : null;
+          let pauseInfo = null;
+          if (task.status === "paused") {
+            try {
+              pauseInfo = await inspectJobPauseInfo(repository, task.job_id);
+            } catch (error) {
+              logger?.warn("task-pause-info-unavailable", {
+                job_id: task.job_id,
+                reason: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
           return {
             ...task,
             scope: taskScope(task.selector),

@@ -382,6 +382,9 @@ export class ExecutionRepository {
   ): Promise<ExecutionEvent | null> {
     return this.database.getLatestExecutionTargetAttemptEvent(jobId, targetId);
   }
+  latestPauseEvent(jobId: string): Promise<ExecutionEvent | null> {
+    return this.database.getLatestExecutionPauseEvent(jobId);
+  }
   listEvents(
     jobId: string,
     after = -1,

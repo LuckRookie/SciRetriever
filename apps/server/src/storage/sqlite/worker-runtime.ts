@@ -4544,6 +4544,23 @@ function getLatestExecutionTargetAttemptEvent(
     created_at: row.created_at,
   };
 }
+function getLatestExecutionPauseEvent(jobId: Dynamic): Dynamic {
+  requireRuntime();
+  const row = db
+    .prepare(
+      "SELECT event_id,job_id,sequence,kind,payload_json,created_at FROM execution_events WHERE job_id=? AND (kind='attempt-paused-for-assistance' OR (kind='task-control-requested' AND json_extract(payload_json,'$.action') IN ('pause','resume','retry'))) ORDER BY sequence DESC LIMIT 1",
+    )
+    .get(jobId);
+  if (!row) return null;
+  return {
+    event_id: row.event_id,
+    job_id: row.job_id,
+    sequence: row.sequence,
+    kind: row.kind,
+    payload: JSON.parse(row.payload_json),
+    created_at: row.created_at,
+  };
+}
 function listExecutionEvents(
   jobId: Dynamic,
   after: Dynamic,
@@ -7303,6 +7320,9 @@ port.on("message", (message: WorkerMessage) => {
           message.command.jobId,
           message.command.targetId,
         );
+        break;
+      case "execution_latest_pause_event":
+        value = getLatestExecutionPauseEvent(message.command.jobId);
         break;
       case "execution_list_events":
         value = listExecutionEvents(
