@@ -20,7 +20,7 @@ export function dshAnalysisAdapter(adapter: AgentAdapter): AgentAdapter {
       const history = request.messages.filter((m) => m.role === "tool");
       if (
         history.some((m) => m.name === "submit_result") &&
-        initial.method !== "archive-metadata-dsh-v4"
+        initial.method !== "archive-metadata-dsh-v5"
       )
         return {
           message: {

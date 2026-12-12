@@ -13,7 +13,7 @@ import {
   type MetadataFragment,
   type MetadataProposalIssue,
 } from "./metadata-proposals.js";
-export const ARCHIVE_METADATA_METHOD = "archive-metadata-dsh-v4";
+export const ARCHIVE_METADATA_METHOD = "archive-metadata-dsh-v5";
 
 const MAX_CALLS = 2;
 const MAX_CORRECTIONS = 1;
@@ -21,6 +21,7 @@ const DEFAULT_DOCUMENT_ID = "00000000-0000-0000-0000-000000000000";
 
 const ARTICLE_KIND_GUIDANCE =
   "Publication form (including thesis) and article kind use separate closed vocabularies; a preprint is not a publication form, and publication form never replaces article kind. " +
+  "For a preprint, accepted manuscript, or author manuscript, still provide publication_form according to the kind of manuscript (for example, journal-article for a journal manuscript, conference-paper for a conference manuscript, book-or-chapter, thesis, or report-or-standard); version role (such as preprint) is recorded in a separate field, not in publication_form, so do not leave publication_form empty. " +
   "Unlike factual bibliographic fields, article_kind is a content classification rather than a label that must be printed verbatim on the page: classify it from the paper's content and structure (abstract, introduction, methods and results organization, reference scope, or a running header if printed) and cite the supporting fragment_ids. " +
   "Choose one article_kind: " +
   "research-article — presents original research, experiments, simulations, observations, or theoretical derivations and results; " +
@@ -43,6 +44,7 @@ export type MetadataProposalCheckResult =
       readonly ok: false;
       readonly error: Error;
       readonly issues: readonly MetadataProposalIssue[];
+      readonly acceptOnFinal?: boolean;
     };
 
 export interface MetadataProposeScope {
@@ -234,8 +236,17 @@ export function dshMetadataProposer(runtime: DshAgentRuntime) {
               const check = validate(call.arguments);
               if (!check.ok) {
                 rejected++;
-                lastError = check.error;
-                if (rejected > MAX_CORRECTIONS) context.concludeTurn();
+                if (rejected > MAX_CORRECTIONS) {
+                  if (check.acceptOnFinal) {
+                    acceptedValue = structuredClone(call.arguments);
+                    lastError = undefined;
+                  } else {
+                    lastError = check.error;
+                  }
+                  context.concludeTurn();
+                } else {
+                  lastError = check.error;
+                }
                 return {
                   status: "rejected",
                   parts: jsonParts({

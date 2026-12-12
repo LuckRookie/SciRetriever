@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { validateMetadataProposals } from "../src/literature/metadata-proposals.js";
+import {
+  diagnoseMissingRequiredMetadataFields,
+  validateMetadataProposals,
+} from "../src/literature/metadata-proposals.js";
+import { REQUIRED_ARCHIVE_METADATA_FIELDS } from "../src/literature/metadata-service.js";
 const fragments = [
   {
     fragment_id: "p1",
@@ -162,4 +166,23 @@ it("accepts copied paragraph breaks in an abstract as one catalog scalar without
       fragments,
     ),
   ).toThrow();
+});
+
+it("diagnoses missing required archive metadata fields with field names and actionable reasons", () => {
+  const issues = diagnoseMissingRequiredMetadataFields(
+    REQUIRED_ARCHIVE_METADATA_FIELDS,
+  );
+  expect(issues.map((issue) => issue.field)).toEqual([
+    ...REQUIRED_ARCHIVE_METADATA_FIELDS,
+  ]);
+  for (const issue of issues) {
+    expect(issue.code).toBe("missing-required");
+    expect(issue.path).toBe(issue.field);
+    expect(issue.reason).toContain(issue.field!);
+  }
+  const pubFormIssue = issues.find(
+    (issue) => issue.field === "publication_form",
+  )!;
+  expect(pubFormIssue.reason).toContain("journal-article");
+  expect(pubFormIssue.reason).toContain("preprint");
 });

@@ -9,6 +9,7 @@ import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import {
   LiteratureMetadataService,
   missingArchiveMetadata,
+  missingArchiveMetadataFields,
 } from "./metadata-service.js";
 import { adjudicateMetadataFields } from "./metadata-fields.js";
 import {
@@ -17,6 +18,7 @@ import {
 } from "./metadata-rules.js";
 import {
   diagnoseMetadataProposalErrors,
+  diagnoseMissingRequiredMetadataFields,
   validateMetadataProposals,
   type MetadataFragment,
 } from "./metadata-proposals.js";
@@ -71,6 +73,26 @@ export class ArchiveMetadataService {
       throw new Error("metadata-annotation-invalid");
     if (!this.proposer) throw new Error("metadata-model-unavailable");
     const proposer = this.proposer;
+    const adjudicate = (
+      candidates: ReturnType<typeof validateMetadataProposals>["candidates"],
+    ) => {
+      const hasProofreadTitle = candidates.some(
+        (candidate) => candidate.field === "title",
+      );
+      const observations = hasProofreadTitle
+        ? current.observations.filter(
+            (observation) => !isUnrecognizedPlaceholder(observation),
+          )
+        : current.observations;
+      const existingCandidates = observations.length
+        ? metadataObservationCandidates(observations)
+        : [];
+      return adjudicateMetadataFields({
+        current: current.literature.metadata,
+        states: current.field_states,
+        candidates: [...existingCandidates, ...candidates],
+      });
+    };
     const result = await this.documents.withVerifiedDocument(
       document,
       async (version, markdown, structure) => {
@@ -156,13 +178,17 @@ export class ArchiveMetadataService {
         )
           throw new Error("metadata-input-limit");
         let validated: ReturnType<typeof validateMetadataProposals> | undefined;
+        let missingOnlyFallback:
+          | ReturnType<typeof validateMetadataProposals>
+          | undefined;
         const response = await proposer.propose(cited, signal, {
           ...(long ? { long_document: true } : {}),
           validate: (value) => {
+            let checked: ReturnType<typeof validateMetadataProposals>;
             try {
-              validated = validateMetadataProposals(value, document, cited);
-              return { ok: true as const };
+              checked = validateMetadataProposals(value, document, cited);
             } catch (error) {
+              missingOnlyFallback = undefined;
               const err =
                 error instanceof Error
                   ? error
@@ -173,11 +199,27 @@ export class ArchiveMetadataService {
                 issues: diagnoseMetadataProposalErrors(value, cited, err),
               };
             }
+            const missingFields = missingArchiveMetadataFields(
+              adjudicate(checked.candidates).metadata,
+            );
+            if (missingFields.length > 0) {
+              missingOnlyFallback = checked;
+              return {
+                ok: false as const,
+                acceptOnFinal: true,
+                error: new Error(`metadata-missing:${missingFields[0]!}`),
+                issues: diagnoseMissingRequiredMetadataFields(missingFields),
+              };
+            }
+            validated = checked;
+            missingOnlyFallback = undefined;
+            return { ok: true as const };
           },
         });
         try {
           return {
             ...(validated ??
+              missingOnlyFallback ??
               validateMetadataProposals(response.value, document, cited)),
             usage: response.usage,
             model: response.model,
@@ -198,22 +240,7 @@ export class ArchiveMetadataService {
     );
     let resolved: ReturnType<typeof adjudicateMetadataFields>;
     try {
-      const hasProofreadTitle = result.candidates.some(
-        (candidate) => candidate.field === "title",
-      );
-      const observations = hasProofreadTitle
-        ? current.observations.filter(
-            (observation) => !isUnrecognizedPlaceholder(observation),
-          )
-        : current.observations;
-      const existingCandidates = observations.length
-        ? metadataObservationCandidates(observations)
-        : [];
-      resolved = adjudicateMetadataFields({
-        current: current.literature.metadata,
-        states: current.field_states,
-        candidates: [...existingCandidates, ...result.candidates],
-      });
+      resolved = adjudicate(result.candidates);
       await this.metadata.publish(current, resolved, null, signal, {
         literature_id: literatureId,
         document_version_id: document,

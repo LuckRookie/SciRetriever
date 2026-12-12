@@ -175,22 +175,31 @@ export class LiteratureMetadataService {
     );
   }
 }
+export const REQUIRED_ARCHIVE_METADATA_FIELDS = [
+  "title",
+  "authors",
+  "publication_year",
+  "publication_form",
+  "article_kind",
+] as const;
+
+export type RequiredArchiveMetadataField =
+  (typeof REQUIRED_ARCHIVE_METADATA_FIELDS)[number];
+
+export function missingArchiveMetadataFields(
+  metadata: LiteratureMetadata,
+): readonly RequiredArchiveMetadataField[] {
+  return REQUIRED_ARCHIVE_METADATA_FIELDS.filter(
+    (field) =>
+      metadata[field] === null ||
+      (Array.isArray(metadata[field]) && metadata[field].length === 0),
+  );
+}
+
 export function missingArchiveMetadata(
   metadata: LiteratureMetadata,
 ): readonly string[] {
-  return (
-    [
-      "title",
-      "authors",
-      "publication_year",
-      "publication_form",
-      "article_kind",
-    ] as const
-  )
-    .filter(
-      (field) =>
-        metadata[field] === null ||
-        (Array.isArray(metadata[field]) && metadata[field].length === 0),
-    )
-    .map((field) => `metadata-missing:${field}`);
+  return missingArchiveMetadataFields(metadata).map(
+    (field) => `metadata-missing:${field}`,
+  );
 }

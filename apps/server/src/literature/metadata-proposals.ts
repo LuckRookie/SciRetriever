@@ -12,6 +12,7 @@ import {
   type MetadataField,
   type LiteratureMetadata,
 } from "@sciretriever/contracts";
+import type { RequiredArchiveMetadataField } from "./metadata-service.js";
 export interface MetadataProposalIssue {
   readonly field: string | null;
   readonly path: string;
@@ -605,4 +606,22 @@ export function diagnoseMetadataProposalErrors(
     });
   }
   return issues.slice(0, MAX_DIAGNOSTIC_ISSUES);
+}
+
+export function diagnoseMissingRequiredMetadataFields(
+  missingFields: readonly RequiredArchiveMetadataField[],
+): readonly MetadataProposalIssue[] {
+  return missingFields.map((field) => ({
+    field,
+    path: field,
+    code: "missing-required",
+    reason:
+      field === "publication_form"
+        ? `required field publication_form is missing; choose one of ${PUBLICATION_FORMS.join(", ")} (for a preprint, accepted manuscript, or author manuscript, choose the kind of manuscript such as journal-article or conference-paper; version role is recorded separately)`
+        : field === "article_kind"
+          ? `required field article_kind is missing; choose one of ${ARTICLE_KINDS.join(", ")}`
+          : field === "authors"
+            ? "required field authors is missing; provide a non-empty authors list supported by cited fragments"
+            : `required field ${field} is missing; provide a non-null value supported by cited fragments`,
+  }));
 }

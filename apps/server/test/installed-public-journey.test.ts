@@ -981,7 +981,7 @@ it("passes producer IDs, hashes and evidence through installed public SDK, CLI a
               if (role.method === "section-role-dsh-v1")
                 return { role: "body" };
               if (
-                role.method === "archive-metadata-dsh-v4" ||
+                role.method === "archive-metadata-dsh-v5" ||
                 ["topics", "select", "consolidate"].includes(String(role.task))
               )
                 return archiveModel(role);

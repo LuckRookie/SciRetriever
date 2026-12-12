@@ -6,7 +6,7 @@ import { topicDraft } from "./tag-fixture.js";
  * fixtures outside Vitest (the design sample library) can use it.
  */
 export function archiveModel(input: ModelInput) {
-  if (input.method === "archive-metadata-dsh-v4") {
+  if (input.method === "archive-metadata-dsh-v5") {
     const fragments = input.fragments as { fragment_id: string }[];
     return {
       proposals: [

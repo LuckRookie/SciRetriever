@@ -56,7 +56,7 @@ MetaLiterature 通过代表 Literature 和成员关系聚合同一文献的明�
 
 每条 MetadataObservation 不可变，保留 provenance、原始 source_type、映射版本、元数据、声明关键词、参考文本、计数、资产线索和明确版本连接。导入 observation 使用 user 来源；供应商 observation 使用 metadata-provider。未知类型映射为 null，不猜测出版形式。新 observation 保存关联并清除已耗尽的自动获取标记，不能覆盖人工锁定字段。
 
-统一元数据只有一份。metadata_revision/hash 用于并发复检，字段状态保存 authority/proofread/manual、证据、冲突和锁定。就绪后新增观察只补空并记录冲突；显式重建元数据步骤才重新裁决。人工编辑锁定，解锁也是显式操作。建档模型（`archive-metadata-dsh-v4`）从校订稿片段（普通文献全文、长文档前 20 页与后 5 页，含删除叶块）读取提议；DOI、ORCID 与书目事实字段须有片段依据、不猜测，文章类型（`article_kind`）按正文内容与结构归类并引用对应片段；回答校验不通过时将逐项问题作为短工具回执退回同一会话修正一次，再不合格才停下。缺必填字段返回 metadata-missing，不伪造完成。
+统一元数据只有一份。metadata_revision/hash 用于并发复检，字段状态保存 authority/proofread/manual、证据、冲突和锁定。就绪后新增观察只补空并记录冲突；显式重建元数据步骤才重新裁决。人工编辑锁定，解锁也是显式操作。建档模型（`archive-metadata-dsh-v5`）从校订稿片段（普通文献全文、长文档前 20 页与后 5 页，含删除叶块）读取提议；DOI、ORCID 与书目事实字段须有片段依据、不猜测，预印本/接受稿/作者手稿按稿件体裁填写 `publication_form`（版本角色另字段记录、不留空），文章类型（`article_kind`）按正文内容与结构归类并引用对应片段；回答校验不通过或合并裁决后仍缺必填字段时将逐项问题作为短工具回执退回同一会话修正一次，再不合格或仍缺必填字段才停下。缺必填字段返回 metadata-missing，不伪造完成。
 
 ### 2.6 文献引用与支持
 
