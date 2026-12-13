@@ -6,6 +6,7 @@ import {
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { build } from "esbuild";
 import { execFile } from "node:child_process";
@@ -44,20 +45,27 @@ async function assets(
     pathToFileURL(`${directory}/`),
   ))
     result.set(route, asset);
-  const platform = await build({
-    entryPoints: [
-      new URL("../src/browser-platform.ts", import.meta.url).pathname,
+  for (const [route, entry, globalName] of [
+    ["/test-platform.js", "../src/browser-platform.ts", "remotePlatform"],
+    [
+      "/test-contracts.js",
+      "../../../packages/contracts/src/index.ts",
+      "contracts",
     ],
-    bundle: true,
-    platform: "browser",
-    format: "iife",
-    globalName: "remotePlatform",
-    write: false,
-  });
-  result.set("/test-platform.js", {
-    contentType: "text/javascript",
-    body: platform.outputFiles[0]!.contents,
-  });
+  ] as const) {
+    const bundle = await build({
+      entryPoints: [new URL(entry, import.meta.url).pathname],
+      bundle: true,
+      platform: "browser",
+      format: "iife",
+      globalName,
+      write: false,
+    });
+    result.set(route, {
+      contentType: "text/javascript",
+      body: bundle.outputFiles[0]!.contents,
+    });
+  }
   return result;
 }
 
@@ -244,6 +252,28 @@ describe("IP-address HTTP login and workspace", () => {
       expect(copied.copied).toBe(true);
       expect(copied.residual).toBe(false);
       expect(copied.id).toMatch(/^[a-f0-9-]{36}$/u);
+      // Without SubtleCrypto a 20 MB PDF hash must not be one long task
+      // (plan 26 09-pdf-open): timers keep firing while it runs.
+      await page.addScriptTag({ url: "/test-contracts.js" });
+      const hashing = await page.evaluate(async () => {
+        const { sha256 } = (
+          window as unknown as {
+            contracts: { sha256(value: Uint8Array): Promise<string> };
+          }
+        ).contracts;
+        const bytes = new Uint8Array(20 * 1024 * 1024).fill(7);
+        let turns = 0;
+        const tick = setInterval(() => turns++, 0);
+        const hash = await sha256(bytes);
+        clearInterval(tick);
+        return { hash, turns };
+      });
+      expect(hashing.hash).toBe(
+        createHash("sha256")
+          .update(new Uint8Array(20 * 1024 * 1024).fill(7))
+          .digest("hex"),
+      );
+      expect(hashing.turns).toBeGreaterThanOrEqual(10);
       await page
         .locator(".paper-row", { hasText: FIXTURE_LITERATURE.metadata.title! })
         .locator(".paper-open")

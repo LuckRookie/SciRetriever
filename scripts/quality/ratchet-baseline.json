@@ -147,7 +147,7 @@
     "packages/contracts/src/archive-publication.ts": 678,
     "packages/contracts/src/archive-text.ts": 1323,
     "packages/contracts/src/document-read.ts": 1724,
-    "packages/contracts/src/index.ts": 4263,
+    "packages/contracts/src/index.ts": 4251,
     "packages/contracts/src/intake.ts": 1953,
     "packages/contracts/src/notes.ts": 605,
     "packages/contracts/src/processors.ts": 808,

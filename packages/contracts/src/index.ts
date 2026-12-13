@@ -12,6 +12,8 @@ export * from "./draft-facts.js";
 import { parseNetworkReadiness, type NetworkReadiness } from "./network.js";
 import { parseDocumentReceipt, type ParseDocumentReceipt } from "./document.js";
 export * from "./network.js";
+import { sha256 } from "./sha256.js";
+export * from "./sha256.js";
 export * from "./intake-withdrawal.js";
 export * from "./import-sessions.js";
 import {
@@ -1973,20 +1975,6 @@ export function canonicalJsonText(value: unknown): string {
 }
 export function canonicalJsonBytes(value: unknown): Uint8Array {
   return new TextEncoder().encode(canonicalJsonText(value));
-}
-export async function sha256(value: Uint8Array): Promise<Sha256> {
-  // HTTP IP workbenches lack SubtleCrypto. Preserve the exact hash contract there.
-  const digest = globalThis.crypto?.subtle
-    ? new Uint8Array(
-        await globalThis.crypto.subtle.digest(
-          "SHA-256",
-          value as unknown as BufferSource,
-        ),
-      )
-    : (await import("@noble/hashes/sha2.js")).sha256(value);
-  return Array.from(digest, (item) => item.toString(16).padStart(2, "0")).join(
-    "",
-  ) as Sha256;
 }
 export function parseStrictJsonValue(value: string | Uint8Array): unknown {
   let source: string;
