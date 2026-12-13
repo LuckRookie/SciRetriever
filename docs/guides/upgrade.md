@@ -82,7 +82,7 @@ node scripts/migrate-citation-limits-v19.mjs /absolute/path/to/offline-copy.sqli
 sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition <名字>
 ```
 
-命令只做追加，在一个事务里完成。已经追加过的一项再执行会以 `catalog-addition-already-applied` 拒绝，库不受影响。追加之后旧版本仍能照常读写这个库，所以换回旧构建不需要撤销；例外是重建表的 `document-translations`、`web-key-intake` 与 `intake-auto-confirm-folders`，执行前都要先停服并做好备份，执行之后旧版本不能打开这个库，换回旧构建要先恢复执行前的备份。执行并换上新版本之后，检索结果会标“索引不是最新”，因为中文、日文、韩文改为按字检索：执行一次 `sciretriever maintenance rebuild-index` 重建全文索引，再执行一次 `sciretriever maintenance rebuild-library-search` 重写书目检索的行。两条命令都可以在服务运行时执行，重建完成之前检索照常可用，只是中文的部分词查不到。在一个 35 万篇、绝大多数只有书目的库上，前一条用了约 2 小时，后一条约 5 分钟。每个版本要追加哪一项，见[更新记录](../../CHANGELOG.md)。
+命令只做追加，在一个事务里完成。已经追加过的一项再执行会以 `catalog-schema-refused`（原因 `catalog-addition-already-applied`）拒绝，库不受影响。追加之后旧版本仍能照常读写这个库，所以换回旧构建不需要撤销；例外是重建表的 `document-translations`、`web-key-intake` 与 `intake-auto-confirm-folders`，执行前都要先停服并做好备份，执行之后旧版本不能打开这个库，换回旧构建要先恢复执行前的备份。执行并换上新版本之后，检索结果会标“索引不是最新”，因为中文、日文、韩文改为按字检索：执行一次 `sciretriever maintenance rebuild-index` 重建全文索引，再执行一次 `sciretriever maintenance rebuild-library-search` 重写书目检索的行。两条命令都可以在服务运行时执行，重建完成之前检索照常可用，只是中文的部分词查不到。在一个 35 万篇、绝大多数只有书目的库上，前一条用了约 2 小时，后一条约 5 分钟。每个版本要追加哪一项，见[更新记录](../../CHANGELOG.md)。
 
 `document-layers` 为概览与脉络新建一张登记表，是普通追加，不停服：先执行追加，再换上新版本（新版本在没有这张表的库上拒绝启动）。
 
@@ -133,7 +133,7 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 
 0.1.0 只有一个使用者、一个文献库。新版本的 `web` 带账号（[Web 指南 · 账号与成员](web-workbench.md#账号与成员)）：第一次启动时，原有的库原样成为管理员 `admin` 的库，不搬文件、不改 catalog 与配置文件，只新建账号库 `~/.sciretriever/accounts.sqlite`。下面的命令写作 `sciretriever`，源码工作区里换成 `pnpm sciretriever`。
 
-1. **停服并备份。** 正常停止 0.1.0 的 `web`（Ctrl-C，等进程退出），之前确认没有进行中或排队的任务。保存 catalog 的一致性备份（目标必须不存在）：
+1. **停服并备份。** 正常停止 0.1.0 的 `web`（Ctrl-C，等进程退出），之前确认没有进行中或排队的任务（`echo '{"status_group":"active","limit":32}' | sciretriever jobs list --request -` 列出为空）。保存 catalog 的一致性备份（目标必须不存在）：
 
    ```bash
    sciretriever storage backup --path /absolute/backup/catalog.sqlite
@@ -143,7 +143,7 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 
 2. **换上新程序。** 在仓库目录取得新版本的代码，执行 `pnpm install --frozen-lockfile` 与 `pnpm build`。
 
-3. **补结构追加。** 用新程序按[更新记录](../../CHANGELOG.md)“从 0.1.0 升级”所列的顺序逐项执行 `storage schema-apply`，方法与各项说明见上文[结构追加](#结构追加)；做完用 `storage schema-inspect --catalog <catalog 路径> --json` 核对没有缺项。其中重建表的几项执行之后，0.1.0 不能再打开这个库，回退要先恢复第 1 步的备份。
+3. **补结构追加。** 用新程序按[更新记录](../../CHANGELOG.md)“从 0.1.0 升级”所列的顺序逐项执行 `storage schema-apply`，方法与各项说明见上文[结构追加](#结构追加)；做完用 `storage schema-inspect --catalog <catalog 路径> --json` 核对没有缺项。其中重建表的几项执行之后，0.1.0 不能再打开这个库，回退要先恢复第 1 步的备份。忘了这一步就先启动了新版本也无妨：服务会拒绝启动并写出缺的追加，补完再启动即可。
 
 4. **启动并登录。** 照原来的命令启动 `sciretriever web --port 4174`。0.1.0 没有密钥文件：启动时设了 `SCIRETRIEVER_WEB_PASSWORD` 的，这个密码写进 `~/.sciretriever/web-key`；没设的，生成一把新密钥写进去。同一次启动建好管理员账号，用户名 `admin`，密码就是密钥文件里的内容。所有浏览器都要重新登录一次。登录后在“设置 → 账号”改密码。
 
@@ -155,7 +155,7 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 
 做完之后核对：
 
-- `storage schema-inspect` 不再报 `catalog-addition-required`；`sciretriever doctor --json` 里 MuPDF、`flock`、`prlimit` 都不是 blocked（新版本不再检查 `pdfinfo`、`pdftotext`）。
+- `storage schema-inspect` 不再报 `catalog-addition-required`；`sciretriever doctor --json` 里 MuPDF、`flock`、`prlimit` 都不是 blocked（新版本不再检查 `pdfinfo`、`pdftotext`）；没有配置受控浏览器时 `cloakbrowser` 一项与总状态是 blocked，属正常，只影响经受控浏览器取 PDF。
 - 以 `admin` 登录后，文献库的总数、文件夹与最近读过与升级前一致；“设置 → 账号”的身份是管理员，“维护记录”里有一条“由单用户服务迁移而来”。
 - `~/.sciretriever/accounts.sqlite` 已建立，权限 0600。
 - “设置 → 成员 → 新成员的库位置”写出数据根与剩余空间。数据根不在本机磁盘上时新建成员会被拒绝，要先在这里改位置。

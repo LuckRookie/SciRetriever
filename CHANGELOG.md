@@ -101,7 +101,7 @@
 
 **从 0.1.0 升级**
 
-整个升级的步骤（停服与备份、换程序、补结构追加、第一次以管理员登录、重建检索、重新接上 Agent 与扩展、核对）见[初始化与恢复 · 从 0.1.0 升级](docs/guides/upgrade.md#从-010-升级)。0.1.0 的库已有 `library-scale-04-07` 与 `archive-unresolved-issues`，这一版还要按下面的顺序追加九项，每项执行一次：
+整个升级的步骤（停服与备份、换程序、补结构追加、第一次以管理员登录、重建检索、重新接上 Agent 与扩展、预热任务详情、核对）见[初始化与恢复 · 从 0.1.0 升级](docs/guides/upgrade.md#从-010-升级)。0.1.0 的库已有 `library-scale-04-07` 与 `archive-unresolved-issues`，这一版还要按下面的顺序追加九项，每项执行一次：
 
 ```bash
 pnpm sciretriever storage schema-apply --catalog ~/.sciretriever/catalog.sqlite --addition <名字>
@@ -113,14 +113,15 @@ pnpm sciretriever storage schema-apply --catalog ~/.sciretriever/catalog.sqlite 
 | ---- | ----------------------------- | ------------------------------------------- | ---- | ----------------------- |
 | 1    | `library-trash`               | 最近删除：一张空表、一个索引与触发器        | 不必 | 能（看不到最近删除）    |
 | 2    | `document-translations`       | 全文译文的登记表；重建建档步骤表            | 要   | 不能                    |
-| 3    | `document-layers`             | 阅读层（概览与脉络）的登记表                | 不必 | 能                      |
-| 4    | `reading-marks-continued`     | 跨页 PDF 批注的下一页位置（两列）           | 不必 | 能                      |
-| 5    | `document-alignments`         | 译文与原文的对应（两列）                    | 不必 | 能                      |
+| 3    | `document-layers`             | 阅读层（概览与脉络）的登记表                | 不必 | 不能（第 2 项起）       |
+| 4    | `reading-marks-continued`     | 跨页 PDF 批注的下一页位置（两列）           | 不必 | 不能（第 2 项起）       |
+| 5    | `document-alignments`         | 译文与原文的对应（两列）                    | 不必 | 不能（第 2 项起）       |
 | 6    | `web-key-intake`              | 入库批次可由 Web 密钥发起；重建三张入库小表 | 要   | 不能                    |
 | 7    | `intake-auto-confirm-folders` | 认篇后自动入库与目标文件夹；重建入库批次表  | 要   | 不能                    |
-| 8    | `literature-attachments`      | 附件、链接与笔记的三张表                    | 不必 | 能                      |
-| 9    | `job-source-statistics`       | 按任务保存的来源统计汇总                    | 不必 | 能                      |
+| 8    | `literature-attachments`      | 附件、链接与笔记的三张表                    | 不必 | 不能（第 2 项起）       |
+| 9    | `job-source-statistics`       | 按任务保存的来源统计汇总                    | 不必 | 不能（第 2 项起）       |
 
+- “执行之后 0.1.0 还能打开”只对第 1 项有意义：第 2 项起 0.1.0 打不开这个库，要换回 0.1.0 就用升级前的备份。
 - 顺序不能乱：缺了前面的一项时，命令以 `catalog-addition-required` 拒绝并写出缺的那一项。
 - `document-translations` 重建建档步骤表，用时与已解析全文的文献数成正比，实测每 1 万篇约 2.5 秒，期间需要约两倍于这张表的空余磁盘。三项“要停服”的执行前务必先做一致性备份；执行之后换回 0.1.0 要先恢复执行前的备份。
 - 换上这一版之后，中文、日文、韩文改为按字检索，检索结果会标“索引不是最新”：执行一次 `maintenance rebuild-index` 重建全文索引，再执行一次 `maintenance rebuild-library-search` 重写书目检索。两条都可以在服务运行时执行。
