@@ -181,7 +181,12 @@ it(
         name: "逐篇运行过程",
         exact: true,
       });
-      await task.getByText("新计算完成", { exact: true }).waitFor();
+      // Each paper's row states its result (1dd29738: “完成”, not the
+      // per-step “新计算完成” of the old activity list).
+      await task
+        .locator(".task-paper-outcome")
+        .getByText("完成", { exact: true })
+        .waitFor();
       expect(await task.innerText()).toContain("网页登录 · ");
       expect(await task.innerText()).not.toContain("web-session:");
       await capture("task-result");
