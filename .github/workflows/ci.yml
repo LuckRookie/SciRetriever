@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   quick:
-    if: github.event_name == 'push' && github.ref != 'refs/heads/master'
+    if: github.event_name != 'workflow_dispatch'
     name: TypeScript quick
     # Pinned: Playwright 1.55.0 cannot install Chromium on the Ubuntu 26.04 that ubuntu-latest now resolves to.
     runs-on: ubuntu-24.04
@@ -34,9 +34,11 @@ jobs:
         run: pnpm quick
 
   full:
-    if: github.event_name != 'push' || github.ref == 'refs/heads/master'
-    # Full = Quick + Test + build, the tests split over four runners: one runner
-    # took over two hours and its browser tests timed out under the load.
+    # Only on request (Owner 2026-12-13): before a deploy or when a batch of
+    # work closes, not on every push. Full = Quick + Test + build, the tests
+    # split over four runners (one runner took over two hours and its browser
+    # tests timed out under the load).
+    if: github.event_name == 'workflow_dispatch'
     name: TypeScript full (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false

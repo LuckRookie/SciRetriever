@@ -122,7 +122,7 @@
   使用 Node 验证公开导入、配置拒绝和包内容，结束后清理自己的目录。
 - Full：Quick、Test 和所有已注册 project 的 build。构建元数据进入 ignored `dist/`，不进入源码或安装包。正式 build 在 TypeScript 编译后精确清理已退役的 ParserResult 执行器/发布器输出，防止增量构建遗留字节被打包；清理拒绝符号链接目录和文件，不扫描或删除其它产物。
 
-本地与 CI 采用同一套 TS 命令。CI 普通非 master 分支 push 运行 Quick；PR、master push 和手动运行执行 Full（测试按文件分 4 片在 4 台机器上并行，第 1 片另跑 Quick，每片先 build），
+本地与 CI 采用同一套 TS 命令。CI 的 push 与 PR 运行 Quick；Full 只在手动触发时运行（Owner 2026-12-13：部署前或一批工作收尾时由合并负责人触发，不随每次推送；测试按文件分 4 片在 4 台机器上并行，第 1 片另跑 Quick，每片先 build），
 使用 Node 22.19.0、锁定 pnpm 及 Playwright 的测试 Chromium。安装依赖/二进制可以联网，行为测试仍只访问 fake/loopback。
 完整平台发布和 Browser 安装旅程另按对应任务验收，两个开发包的离线安装测试不能替代最终产品安装验收。详细范围见
 [TypeScript 基础开发入口](docs/development/typescript-foundation.md)。
@@ -203,7 +203,7 @@ Owner 2026-12-12 确认。目标是防止代码继续变差，不要求一次还
 - 一个提交表达一个可独立理解、审查和回滚的意图；实现、直接测试和必要合同文档保持完整。
 - 提交信息使用英文 Conventional Commits：`<type>(<scope>): <imperative summary>`。
 - 只有用户明确要求时才 commit、amend、rebase、push、创建 PR 或发布。
-- 推送后核对该次 CI 的结果。CI 失败时先修复，再继续其他工作；不能修复时如实报告。
+- 推送后核对该次 CI（Quick）的结果；部署前或一批工作收尾时手动触发 Full（`gh workflow run ci.yml`）并核对。CI 失败时先修复，再继续其他工作；不能修复时如实报告。
 - 不跳过 hook、不强推、不改写共享历史、不修改 Git 配置，除非用户明确授权且影响已知。
 
 ## 10. 通用完成标准
