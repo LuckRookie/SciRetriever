@@ -1,5 +1,12 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -483,6 +490,38 @@ describe("TypeScript configuration owner", () => {
       expect(existsSync(join(home, "catalog.sqlite"))).toBe(false);
     } finally {
       session.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a consistent snapshot across concurrent atomic config.toml renames", async () => {
+    const home = await mkdtemp(join(tmpdir(), "sciretriever-ts-owner-rename-"));
+    const owner = new TypeScriptConfigurationOwner(home);
+    let active = true,
+      reads = 0,
+      writer: Promise<void> | undefined;
+    try {
+      await owner.ensureStoragePaths();
+      const path = configurationPath(home);
+      writer = (async () => {
+        for (let i = 0; active && i < 30; i++) {
+          const tmp = `${path}.tmp-${i}`,
+            body = `[execution]\nmax_concurrency = ${(i % 4) + 1}\n`;
+          await writeFile(tmp, body, { mode: 0o600 });
+          await rename(tmp, path);
+          await new Promise((r) => setTimeout(r, 2));
+        }
+        active = false;
+      })();
+      while (active) {
+        const snap = await owner.read();
+        expect(snap.configuration.execution.max_concurrency).toBeGreaterThan(0);
+        reads++;
+      }
+      expect(reads).toBeGreaterThan(0);
+    } finally {
+      active = false;
+      await writer?.catch(() => undefined);
       await rm(home, { recursive: true, force: true });
     }
   });

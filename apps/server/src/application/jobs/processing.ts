@@ -423,6 +423,10 @@ export class ProcessingTaskService {
   private readonly backgroundFailures = new Map<string, string>();
   private readonly unsubscribeQuotaAvailable: (() => void) | undefined;
   private resumeChain: Promise<void> = Promise.resolve();
+  private readonly quotaWakeAfterRun = new Map<
+    string,
+    Set<QuotaCategory | undefined>
+  >();
   constructor(
     private readonly repository: ExecutionRepository,
     private readonly queue: ExecutionQueue,
@@ -545,117 +549,101 @@ export class ProcessingTaskService {
     }
   }
 
-  /**
-   * Automatically resume tasks paused with `quota-exhausted` once quota becomes
-   * available again (spec 10-accounts.md §11.3).
-   */
+  /** Auto-resume `quota-exhausted` tasks once quota is available (spec §11.3). */
   resumeQuotaPaused(category?: QuotaCategory): Promise<number> {
+    if (!this.stopped)
+      for (const id of this.running.keys()) {
+        const set = this.quotaWakeAfterRun.get(id) ?? new Set();
+        set.add(category);
+        this.quotaWakeAfterRun.set(id, set);
+      }
+    return this.enqueueQuotaResume(category);
+  }
+  private enqueueQuotaResume(category?: QuotaCategory): Promise<number> {
     const run = this.resumeChain.then(() =>
       this.resumeQuotaPausedSerialized(category),
     );
-    this.resumeChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
+    const done = () => undefined;
+    this.resumeChain = run.then(done, done);
     return run;
   }
-
   private async resumeQuotaPausedSerialized(
     category?: QuotaCategory,
   ): Promise<number> {
     if (this.stopped) return 0;
-    let resumed = 0;
-    let before: ExecutionJobCursor | null = null;
+    let resumed = 0,
+      before: ExecutionJobCursor | null = null;
     const seen = new Set<string>();
-    for (;;) {
-      if (this.stopped) break;
-      const pausedJobs = await this.repository.listJobs(
-        1000,
-        "newest",
-        before,
-        ["paused"],
-      );
-      for (const job of pausedJobs) {
+    for (; !this.stopped; ) {
+      const jobs = await this.repository.listJobs(1000, "newest", before, [
+        "paused",
+      ]);
+      for (const job of jobs) {
         if (this.stopped) break;
-        if (seen.has(job.job_id)) continue;
+        if (seen.has(job.job_id) || this.running.has(job.job_id)) continue;
         seen.add(job.job_id);
-        if (this.running.has(job.job_id)) continue;
         try {
-          const pauseInfo = await inspectJobPauseInfo(
-            this.repository,
-            job.job_id,
-          );
-          if (!pauseInfo || pauseInfo.reason !== "quota-exhausted") continue;
-          if (category && pauseInfo.category && pauseInfo.category !== category)
+          const info = await inspectJobPauseInfo(this.repository, job.job_id);
+          if (!info || info.reason !== "quota-exhausted") continue;
+          if (category && info.category && info.category !== category) continue;
+          const cat = info.category ?? category;
+          if (
+            cat &&
+            this.usesSharedQuota(cat, undefined, true) &&
+            !(await this.portalQuota!.client.checkQuota(cat)).allowed
+          )
             continue;
-          const targetCategory = pauseInfo.category ?? category;
-          const needsCategoryQuota =
-            targetCategory === "parsing"
-              ? this.portalQuota?.isParsingShared
-                ? this.portalQuota.isParsingShared()
-                : this.portalQuota?.services.parsing === "system"
-              : targetCategory === "agents"
-                ? this.portalQuota?.services.agents === "system" ||
-                  (this.portalQuota?.isWorkShared !== undefined &&
-                    (
-                      [
-                        "analyze",
-                        "proofread",
-                        "tags",
-                        "tag_consolidation",
-                        "tag_backfill",
-                      ] as const
-                    ).some((w) => this.portalQuota!.isWorkShared!(w)))
-                : false;
-          if (targetCategory && this.portalQuota && needsCategoryQuota) {
-            const check =
-              await this.portalQuota.client.checkQuota(targetCategory);
-            if (!check.allowed) continue;
-          }
           await this.control(job.job_id, "resume");
           await this.start(job.job_id, "resume");
           resumed++;
         } catch {
-          // One unreadable/failing paused job must not abort resuming other quota-paused jobs (B09).
+          // One unreadable/failing paused job must not abort resuming others (B09).
         }
       }
-      if (pausedJobs.length < 1000) break;
-      const last = pausedJobs.at(-1)!;
-      const nextBefore: ExecutionJobCursor = {
-        timestamp: last.created_at,
-        job_id: last.job_id,
-      };
-      if (
-        before !== null &&
-        before.timestamp === nextBefore.timestamp &&
-        before.job_id === nextBefore.job_id
-      )
+      if (jobs.length < 1000) break;
+      const last = jobs.at(-1)!;
+      const next = { timestamp: last.created_at, job_id: last.job_id };
+      if (before?.timestamp === next.timestamp && before.job_id === next.job_id)
         break;
-      before = nextBefore;
+      before = next;
     }
     return resumed;
   }
-
+  /** Whether a step in this category draws on the shared quota; resuming asks
+   * about any shared work, a running step about its own. */
+  private usesSharedQuota(
+    category: QuotaCategory,
+    work?: import("../../configuration/owner.js").ModelWork,
+    anyWork = false,
+  ): boolean {
+    const q = this.portalQuota;
+    if (!q) return false;
+    if (category === "parsing")
+      return q.isParsingShared?.() ?? q.services.parsing === "system";
+    if (work && q.isWorkShared) return q.isWorkShared(work);
+    return (
+      q.services.agents === "system" ||
+      (anyWork &&
+        (
+          [
+            "analyze",
+            "proofread",
+            "tags",
+            "tag_consolidation",
+            "tag_backfill",
+          ] as const
+        ).some((w) => q.isWorkShared?.(w)))
+    );
+  }
   private async assertQuota(
     category: QuotaCategory,
     signal?: AbortSignal,
     work?: import("../../configuration/owner.js").ModelWork,
   ): Promise<void> {
-    if (!this.portalQuota) return;
-    if (category === "parsing") {
-      const usesShared = this.portalQuota.isParsingShared
-        ? this.portalQuota.isParsingShared()
-        : this.portalQuota.services.parsing === "system";
-      if (!usesShared) return;
-    } else if (work && this.portalQuota.isWorkShared) {
-      if (!this.portalQuota.isWorkShared(work)) return;
-    } else if (this.portalQuota.services[category] !== "system") {
-      return;
-    }
-    const check = await this.portalQuota.client.checkQuota(category, signal);
-    if (!check.allowed) {
+    if (!this.usesSharedQuota(category, work)) return;
+    const check = await this.portalQuota!.client.checkQuota(category, signal);
+    if (!check.allowed)
       throw new QuotaExhaustedError(category, check.used, check.limit);
-    }
   }
   private drainWaiting() {
     if (this.stopped) return;
@@ -706,6 +694,11 @@ export class ProcessingTaskService {
       .finally(() => {
         this.running.delete(jobId);
         this.drainWaiting();
+        const wake = this.quotaWakeAfterRun.get(jobId);
+        this.quotaWakeAfterRun.delete(jobId);
+        if (!this.stopped && wake)
+          for (const c of wake)
+            void this.enqueueQuotaResume(c).catch(() => undefined);
       });
     this.running.set(jobId, { controller, promise });
     // Observe detached rejection even if the store itself failed before recording it.
@@ -838,6 +831,7 @@ export class ProcessingTaskService {
   async close() {
     this.stopped = true;
     this.unsubscribeQuotaAvailable?.();
+    this.quotaWakeAfterRun.clear();
     this.waiting.clear();
     for (const active of this.running.values()) active.controller.abort();
     await Promise.allSettled([...this.running.values()].map((v) => v.promise));

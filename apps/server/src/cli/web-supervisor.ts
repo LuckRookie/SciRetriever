@@ -579,6 +579,9 @@ class ManagedLibraryProcess {
       this.apply?.request_id === request.request_id;
     try {
       const initial = await this.inspect();
+      if (!current()) return;
+      if (initial.binding_revision !== request.target_binding_revision)
+        return this.failApply("configuration-apply-target-stale");
       const gate = new RestartAdmission(this.libraryHome, [
         this.ready!.catalog,
         initial.catalog,
@@ -599,10 +602,8 @@ class ManagedLibraryProcess {
         if (!current()) return;
         const snapshot = await this.inspect();
         if (!current()) return;
-        if (snapshot.binding_revision !== request.target_binding_revision) {
-          this.failApply("configuration-apply-target-stale");
-          return;
-        }
+        if (snapshot.binding_revision !== request.target_binding_revision)
+          return this.failApply("configuration-apply-target-stale");
         this.update({ blockers: snapshot.blockers });
         if (
           Object.values(snapshot.blockers).some((n) => n > 0) ||
@@ -622,10 +623,8 @@ class ManagedLibraryProcess {
         this.update({ state: "draining" });
         const final = await this.inspect();
         if (!current()) return;
-        if (final.binding_revision !== request.target_binding_revision) {
-          this.failApply("configuration-apply-target-stale");
-          return;
-        }
+        if (final.binding_revision !== request.target_binding_revision)
+          return this.failApply("configuration-apply-target-stale");
         if (
           Object.values(final.blockers).some((n) => n > 0) ||
           final.external_busy

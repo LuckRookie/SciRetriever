@@ -1392,4 +1392,77 @@ describe("durable product processing tasks", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("does not lose quota-available wakeup arriving while a pausing job is still unwinding", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sciretriever-quota-race-"));
+    const db = new SqliteWorker(join(dir, "catalog.sqlite"));
+    const repo = new ExecutionRepository(db);
+    let allowed = true,
+      steps = 0,
+      raced = false,
+      emit: ((c: "agents" | "parsing") => void) | undefined;
+    const origRelease = repo.releaseLease.bind(repo);
+    vi.spyOn(repo, "releaseLease").mockImplementation(async (leaseId) => {
+      if (!raced && !allowed) {
+        raced = true;
+        allowed = true;
+        emit?.("agents");
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      return origRelease(leaseId);
+    });
+    const op = (n: number) => ({
+      operation: "backfill-tags" as const,
+      request: { tag_ids: [`00000000-0000-4000-8000-00000000000${n}`] },
+    });
+    const service = new ProcessingTaskService(
+      repo,
+      new ExecutionQueue(repo),
+      {
+        documents: { parseDocuments: async () => ({}) as never },
+        identity: null,
+        tags: {
+          backfill: async () => (
+            ++steps === 1 && (allowed = false),
+            { processed: 1, updated: 1, unchanged: 0, skipped: 0 } as never
+          ),
+        },
+      },
+      null,
+      "boot-quota-race",
+      1,
+      1,
+      undefined,
+      {
+        client: {
+          checkQuota: async () => ({
+            allowed,
+            used: allowed ? 0 : 1,
+            limit: allowed ? null : 1,
+          }),
+          reportUsage: () => undefined,
+          onQuotaAvailable: (fn) => ((emit = fn), () => undefined),
+        },
+        services: { agents: "system", parsing: "system" },
+      },
+    );
+    try {
+      const job = await service.submit({
+        schema_version: 1,
+        idempotency_key: "quota-race-unwind",
+        operations: [op(1), op(2)],
+      });
+      await service.start(job.job_id);
+      await vi.waitFor(
+        async () =>
+          expect(await repo.getJobStatus(job.job_id)).toBe("completed"),
+        { timeout: 2000, interval: 20 },
+      );
+      expect([raced, steps]).toEqual([true, 2]);
+    } finally {
+      await service.close();
+      await db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

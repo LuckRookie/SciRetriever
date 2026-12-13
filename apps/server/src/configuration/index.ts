@@ -1411,82 +1411,82 @@ export async function readConfigurationBytes(
   home = homedir(),
   hooks: ConfigurationReadHooks = {},
 ): Promise<Uint8Array | null> {
-  const path = configurationPath(home);
-  const directoryPath = join(resolve(home), ".sciretriever");
-  let directoryFile: Awaited<ReturnType<typeof open>> | undefined;
-  let file: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    directoryFile = await open(
-      directoryPath,
-      fsConstants.O_RDONLY |
-        (fsConstants.O_DIRECTORY ?? 0) |
-        (fsConstants.O_NOFOLLOW ?? 0),
-    );
-    const directory = await directoryFile.stat();
-    if (
-      !directory.isDirectory() ||
-      directory.isSymbolicLink() ||
-      !ownerOnlyDirectory(directory.mode, directory.uid)
-    )
-      invalid();
-    let named;
+  const path = configurationPath(home),
+    directoryPath = join(resolve(home), ".sciretriever"),
+    maxAttempts = hooks.beforeRead ? 1 : 6;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let directoryFile: Awaited<ReturnType<typeof open>> | undefined,
+      file: Awaited<ReturnType<typeof open>> | undefined;
     try {
-      named = await lstat(path);
+      directoryFile = await open(
+        directoryPath,
+        fsConstants.O_RDONLY |
+          (fsConstants.O_DIRECTORY ?? 0) |
+          (fsConstants.O_NOFOLLOW ?? 0),
+      );
+      const directory = await directoryFile.stat();
+      if (
+        !directory.isDirectory() ||
+        directory.isSymbolicLink() ||
+        !ownerOnlyDirectory(directory.mode, directory.uid)
+      )
+        invalid();
+      let named;
+      try {
+        named = await lstat(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+      if (
+        named.isSymbolicLink() ||
+        !named.isFile() ||
+        (named.mode & 0o777) !== 0o600 ||
+        named.nlink !== 1 ||
+        named.size > MAX_CONFIGURATION_BYTES ||
+        !ownerOnly(named.mode, named.uid)
+      )
+        invalid();
+      file = await open(
+        `/proc/self/fd/${directoryFile.fd}/config.toml`,
+        fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
+      );
+      const before = await file.stat();
+      if (
+        !before.isFile() ||
+        before.isSymbolicLink() ||
+        !ownerOnly(before.mode, before.uid) ||
+        before.nlink > 1 ||
+        before.size > MAX_CONFIGURATION_BYTES
+      )
+        invalid();
+      if (before.nlink === 0 || before.ino !== named.ino) continue;
+      await hooks.beforeRead?.();
+      const buffer = Buffer.allocUnsafe(MAX_CONFIGURATION_BYTES + 1);
+      const read = await file.read(buffer, 0, buffer.byteLength, 0);
+      const bytes = buffer.subarray(0, read.bytesRead);
+      const after = await file.stat();
+      if (
+        before.ino !== after.ino ||
+        before.size !== after.size ||
+        before.mtimeMs !== after.mtimeMs ||
+        bytes.length !== after.size ||
+        bytes.length > MAX_CONFIGURATION_BYTES ||
+        !ownerOnly(after.mode, after.uid) ||
+        after.nlink > 1
+      )
+        invalid();
+      const namedAfter = await lstat(path);
+      if (!ownerOnly(namedAfter.mode, namedAfter.uid)) invalid();
+      if (namedAfter.ino !== after.ino || after.nlink === 0) continue;
+      return bytes;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
+      if (error instanceof ConfigurationBoundaryError) throw error;
+      invalid();
+    } finally {
+      await file?.close().catch(() => undefined);
+      await directoryFile?.close().catch(() => undefined);
     }
-    if (
-      named.isSymbolicLink() ||
-      !named.isFile() ||
-      (named.mode & 0o777) !== 0o600 ||
-      named.nlink !== 1 ||
-      named.size > MAX_CONFIGURATION_BYTES ||
-      !ownerOnly(named.mode, named.uid)
-    )
-      invalid();
-    file = await open(
-      `/proc/self/fd/${directoryFile.fd}/config.toml`,
-      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
-    );
-    const before = await file.stat();
-    if (
-      !before.isFile() ||
-      before.isSymbolicLink() ||
-      !ownerOnly(before.mode, before.uid) ||
-      before.nlink !== 1 ||
-      before.ino !== named.ino ||
-      before.size > MAX_CONFIGURATION_BYTES
-    )
-      invalid();
-    await hooks.beforeRead?.();
-    const buffer = Buffer.allocUnsafe(MAX_CONFIGURATION_BYTES + 1);
-    const read = await file.read(buffer, 0, buffer.byteLength, 0);
-    const bytes = buffer.subarray(0, read.bytesRead);
-    const after = await file.stat();
-    if (
-      before.ino !== after.ino ||
-      before.size !== after.size ||
-      before.mtimeMs !== after.mtimeMs ||
-      bytes.length !== after.size ||
-      bytes.length > MAX_CONFIGURATION_BYTES ||
-      !ownerOnly(after.mode, after.uid)
-    )
-      invalid();
-    const namedAfter = await lstat(path);
-    if (
-      namedAfter.ino !== after.ino ||
-      !ownerOnly(after.mode, after.uid) ||
-      after.nlink !== 1
-    )
-      invalid();
-    return bytes;
-  } catch (error) {
-    if (error instanceof ConfigurationBoundaryError) throw error;
-    invalid();
-  } finally {
-    await file?.close().catch(() => undefined);
-    await directoryFile?.close().catch(() => undefined);
   }
   return invalid();
 }
