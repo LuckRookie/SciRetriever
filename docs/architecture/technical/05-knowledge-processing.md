@@ -1080,7 +1080,9 @@ Agent 的分层读取（需求[用2](../requirements.md#用2-agent-取用知识)
 
 按资料取用时，Agent 先取这份资料的概览，再取脉络，需要时再进原文（需求[用2](../requirements.md#用2-agent-取用知识)、8.16）。概览与脉络各自仍按上面四层读取。
 
-**按资料的阅读读取。** 阅读页对一份资料要读的内容（[阅读体验](../web/reading-experience.md)第 7 节），由下面十个读取操作给出。它们是应用层的同一组只读操作：Web 经 HTTP 调用（[统一产品接口 2.4](01-product-interface.md#24-当前只读-api)），CLI 与 MCP 调用同一组操作，得到同样的结果（[ADR 0033](../decisions/0033-machine-interfaces-cover-web-capabilities.md)）。入口与工具名见 8.13。
+**按资料的阅读读取（目标，尚未实现）。** 下面十个操作与 8.13 的能力报告都没有实现：没有 `material-reading` 路由，也没有 `material_reading` 工具（与[统一产品接口](01-product-interface.md)的“目标（尚未实现）”一致）。现行阅读页的概览与脉络读取已存的阅读层，Agent 经 MCP `document_read` 的 `layers` 操作读取。
+
+阅读页对一份资料要读的内容（[阅读体验](../web/reading-experience.md)第 7 节），由下面十个读取操作给出。它们是应用层的同一组只读操作：Web 经 HTTP 调用（[统一产品接口 2.4](01-product-interface.md#24-当前只读-api)），CLI 与 MCP 调用同一组操作，得到同样的结果（[ADR 0033](../decisions/0033-machine-interfaces-cover-web-capabilities.md)）。入口与工具名见 8.13。
 
 共同规则：
 
@@ -1136,8 +1138,8 @@ Agent 的分层读取（需求[用2](../requirements.md#用2-agent-取用知识)
   - `estimate` 返回花费与用时的区间及依据（8.6），不调用模型。
   - 付费的 `run` 与所有调用模型的辅助操作须附有效的任务授权，并满足 8.6“发起与确认”中 Agent 自行确认的条件；否则只生成待所有者确认的请求，不发生模型调用。
   - `get_result`、按条目查询与沿证据跳转按 8.12 的分层读取。
-  - 按资料的阅读读取（8.12 的十个操作）在 HTTP 与 MCP 是同一组操作：HTTP 为 `POST /api/v1/query/material-reading`（[统一产品接口 2.4](01-product-interface.md#24-当前只读-api)），MCP 为 `material_reading` 工具的同名操作。它们属于查询面：stdio MCP 的只读模式即可使用；HTTP 版 MCP 上属于既有的 `read` 用途，不新增用途（[ADR 0058](../decisions/0058-import-system-and-agent-access.md) 第 2 节）。
-  - 能力报告：服务的状态读取（HTTP `GET /api/v1/query/status`、MCP `status`）增加 `processing_capabilities`，对阅读页依赖的三项加工各给一项：
+  - 按资料的阅读读取（8.12 的十个操作，尚未实现）在 HTTP 与 MCP 是同一组操作：HTTP 为 `POST /api/v1/query/material-reading`（[统一产品接口 2.4](01-product-interface.md#24-当前只读-api)），MCP 为 `material_reading` 工具的同名操作。它们属于查询面：stdio MCP 的只读模式即可使用；HTTP 版 MCP 上属于既有的 `read` 用途，不新增用途（[ADR 0058](../decisions/0058-import-system-and-agent-access.md) 第 2 节）。
+  - 能力报告（尚未实现）：服务的状态读取（HTTP `GET /api/v1/query/status`、MCP `status`）增加 `processing_capabilities`，对阅读页依赖的三项加工各给一项：
     - `reading_layers`：脉络、`overview` 与 `overview-by-chapter`；
     - `question_answering`：`qa`；
     - `relations`：`library-relations` 组合与 `relations` 类型。
