@@ -171,7 +171,7 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 **撤掉的设备连接**
 
 - 连接码、`srd1_` 设备令牌、用途（`intake`、`read`、`operate`）、`/api/v1/device-connections/*` 的换令牌与 Web 管理、`bootstrap/device-routes.ts` 的按用途登记都已撤掉。带 `srd1_` 令牌的请求按 Web 密钥核对，不对，返回 401 `login-failed`。
-- catalog 里设备连接的表（[存储 8](07-versioned-storage.md#8-设备认证存储)）保持原样，不读不写；入库的 `intake_batches`、`intake_open_batches`、`intake_page_requests` 由一项增补集重建，放行 `web-key` 并去掉指向设备连接表的外键（[ADR 0075](../decisions/0075-mcp-with-the-web-key.md) 第 3 节）。以前由设备发起的批次（`initiated_by` 为 `device:<connection_id>`）照常显示，凭密钥也能续做。
+- catalog 里设备连接的表（[存储 8](07-versioned-storage.md#8-设备认证存储已停用保留结构)）保持原样，不读不写；入库的 `intake_batches`、`intake_open_batches`、`intake_page_requests` 由一项增补集重建，放行 `web-key` 并去掉指向设备连接表的外键（[ADR 0075](../decisions/0075-mcp-with-the-web-key.md) 第 3 节）。以前由设备发起的批次（`initiated_by` 为 `device:<connection_id>`）照常显示，凭密钥也能续做。
 
 **下载**
 

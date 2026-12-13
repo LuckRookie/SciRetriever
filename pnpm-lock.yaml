@@ -44,6 +44,8 @@ importers:
         specifier: 3.2.4
         version: 3.2.4(@types/node@24.3.0)(lightningcss@1.33.0)
 
+  apps/browser-extension: {}
+
   apps/server:
     dependencies:
       '@deepseek-ai/cordis':

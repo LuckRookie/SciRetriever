@@ -321,8 +321,6 @@ it("builds a popup-only package: no background, no permission beyond the active 
   }
 }, 60000);
 
-// The library's own intake routes with the Web key are tested with the
-// server; against them, end to end, once they accept the key (ADR 0075).
-it.todo(
-  "previews, saves with the PDF through its batch and is found with its PDF afterwards, against the real library with the Web key",
-);
+// The library side of the same flow with the Web key (save with the PDF
+// through its batch, found with its PDF afterwards) is tested end to end in
+// apps/server/test/capture-backend.test.ts (ADR 0075).

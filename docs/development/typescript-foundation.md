@@ -13,6 +13,8 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
+没有网络或用临时 `HOME` 运行时（测试、沙盒、隔离的 worker），先设 `COREPACK_ENABLE_NETWORK=0 npm_config_offline=true`，并给 `pnpm install` 加 `--offline`：否则 Corepack 会在新的 `HOME` 下尝试联网下载 pnpm，安装也会尝试联网。
+
 开发循环与最终验收的命令、并发和范围统一见 [HARNESS §5.4](../../HARNESS.md#54-typescript-开发验证)。构建元数据进入 ignored `dist/`，测试按行为命名，不按阶段或任务编号命名。
 
 Web前端按[ADR 0036](../architecture/decisions/0036-react-web-frontend.md)采用React、React Aria、Motion、TanStack及自有CSS；Quick同时覆盖 `.ts` / `.tsx` 与测试strict类型。`pnpm --filter @sciretriever/web dev` 启动Vite热更新，`SCIRETRIEVER_WEB_API_ORIGIN` 指向已经正常启动并认证的loopback工作台。开发代理仍走同一登录与client grant；测试不增加免认证模式。生产资源、阅读worker和字体离线随包交付；精确版本、补丁及许可见[前端依赖说明](../notes/web-frontend-dependencies.md)。默认入口和旧代码清理的实施记录见归档计划（本地留存：`docs/archive/2026-10-19-web-experience/README.md`）。
