@@ -17,6 +17,8 @@ const shot = async (page: Page, name: string) => {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 };
 const sheet = ".reader-view:not([hidden])[data-view='doc']";
+/** The leaf of 概览 or 脉络 shown; the other keeps its own out of sight. */
+const leaf = `${sheet} .rl-leaf:not([hidden])`;
 const PDF_MARK = "00000000-0000-4000-8000-0000000000c1";
 /** ¶8's last sentence as the PDF's text layer gives it: the formula as plain words. */
 const PDF_WORDS =
@@ -168,7 +170,7 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     await expect.poll(() => count.textContent()).toBe("批注 1");
     await shot(page, "B-outline-marks");
     await count.click();
-    const opened = page.locator(`${sheet} .rl-gang[data-point="1"] .rl-para`);
+    const opened = page.locator(`${leaf} .rl-gang[data-point="1"] .rl-para`);
     await opened.first().waitFor();
     await expect
       .poll(onLeaf)
@@ -186,7 +188,7 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     // A mark made on 脉络's quote line is the full text's mark.
     await select(
       page,
-      `${sheet} .rl-mu-s[data-ev="2:0"]`,
+      `${leaf} .rl-mu-s[data-ev="2:0"]`,
       "can be raised together",
     );
     await bar.waitFor();
@@ -216,19 +218,19 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     // paragraph in place.
     await page.setViewportSize({ width: 390, height: 844 });
     const inLine = page.locator(
-      `${sheet} .rl-gang[data-point="4"] > .rl-pi-n-in .rl-pi-c`,
+      `${leaf} .rl-gang[data-point="4"] > .rl-pi-n-in .rl-pi-c`,
     );
     await expect.poll(() => inLine.textContent()).toBe("批注 1");
     await expect
       .poll(() =>
         page
-          .locator(`${sheet} .rl-pi-n-in[data-count-beside] .rl-pi-c`)
+          .locator(`${leaf} .rl-pi-n-in[data-count-beside] .rl-pi-c`)
           .first()
           .textContent(),
       )
       .toBe("批注 2");
     const sameLine = await page
-      .locator(`${sheet} .rl-gang[data-point="4"]`)
+      .locator(`${leaf} .rl-gang[data-point="4"]`)
       .evaluate((gang) => {
         const no = gang
             .querySelector(":scope > .rl-gang-no")!
@@ -249,7 +251,7 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
       });
     expect(sameLine).toEqual({ beside: true, line: true, above: true });
     await page
-      .locator(`${sheet} .rl-pi-n-in[data-count-beside]`)
+      .locator(`${leaf} .rl-pi-n-in[data-count-beside]`)
       .first()
       .scrollIntoViewIfNeeded();
     await shot(page, "B-overview-390-section");
@@ -257,7 +259,7 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     await shot(page, "B-overview-390");
     await inLine.click();
     await page
-      .locator(`${sheet} .rl-gang[data-point="4"] .rl-para`)
+      .locator(`${leaf} .rl-gang[data-point="4"] .rl-para`)
       .first()
       .waitFor();
     await shot(page, "B-overview-390-opened");

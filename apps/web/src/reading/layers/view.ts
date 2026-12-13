@@ -140,15 +140,23 @@ export function attachLayers(
     destroyed = false;
   const rule = el("div", "rl-rule"),
     strokes = el("div", "rl-strokes"),
-    leaf = el("div", "rl-leaf"),
-    column = el("article", "rl-col library-reading-text"),
     side = el("div", "rl-side"),
     mapHost = el("div", "rl-map"),
     stage = el("div", "rl-stage library-reading-text");
-  leaf.append(column);
-  leaf.hidden = true;
+  /** 概览's leaf and 脉络's, each with its column; `column` is the one last shown. */
+  const leaves = new Map<ReadingLayer, HTMLElement>(),
+    columns = new Map<ReadingLayer, HTMLElement>();
+  for (const l of ["overview", "outline"] as const) {
+    const leaf = el("div", "rl-leaf"),
+      col = el("article", "rl-col library-reading-text");
+    leaf.hidden = true;
+    leaf.append(col);
+    leaves.set(l, leaf);
+    columns.set(l, col);
+  }
+  let column = columns.get("overview")!;
   mapHost.hidden = true;
-  sheet.append(rule, strokes, leaf, side, mapHost);
+  sheet.append(rule, strokes, ...leaves.values(), side, mapHost);
   document.body.append(stage);
   sheet.dataset.annotated = "true";
   sheet.dataset.keyTerms = String(options.keyTerms);
@@ -221,8 +229,8 @@ export function attachLayers(
   /**
    * What stays set while another layer shows (reading-experience 3.3.1:
    * changing layers is not setting the page anew). The full text keeps its
-   * wrapped sentences and its laid-out lines out of sight; the leaf keeps
-   * the last of 概览 or 脉络 it was set for. The margin holds one layer's
+   * wrapped sentences and its laid-out lines out of sight, and so do the
+   * leaves of 概览 and 脉络, each its own. The margin holds one layer's
    * notes at a time; the others' are kept aside. Each is set anew when the
    * text was painted again meanwhile, or is read another way, or the
    * margin came or went; a leaf with paragraphs opened in it is not kept
@@ -234,10 +242,10 @@ export function attachLayers(
     side: DocumentFragment | null;
   }
   let fullKept: Kept | null = null,
-    leafKept: (Kept & { layer: ReadingLayer }) | null = null,
-    /** The text was painted again since each was kept. */
-    fullStale = false,
-    leafStale = false;
+    /** The text was painted again since the full text was kept. */
+    fullStale = false;
+  /** Each leaf kept; painting the text again empties it. */
+  const leafKept = new Map<ReadingLayer, Kept>();
   const sideAside = () => {
     const aside = document.createDocumentFragment();
     for (const node of side.querySelectorAll(".rl-lit"))
@@ -252,13 +260,9 @@ export function attachLayers(
       fullStale = false;
     } else if (from === "overview" || from === "outline") {
       if (column.querySelector(".rl-para")) {
-        leafKept = null;
         column.replaceChildren();
         side.replaceChildren();
-      } else {
-        leafKept = { layer: from, mode, margin: margin(), side: sideAside() };
-        leafStale = false;
-      }
+      } else leafKept.set(from, { mode, margin: margin(), side: sideAside() });
     }
   };
   const usable = (k: Kept | null, stale: boolean): k is Kept =>
@@ -272,9 +276,9 @@ export function attachLayers(
     return true;
   };
   const restoreLeaf = (): boolean => {
-    const was = leafKept;
-    leafKept = null;
-    if (!usable(was, leafStale) || was.layer !== layer) return false;
+    const was = leafKept.get(layer) ?? null;
+    leafKept.delete(layer);
+    if (!usable(was, false)) return false;
     side.replaceChildren(was.side ?? "");
     return true;
   };
@@ -326,7 +330,7 @@ export function attachLayers(
     }
     column.innerHTML = made.column;
     side.innerHTML = margin() ? made.side : "";
-    fillImages(leaf);
+    fillImages(column);
     fillImages(side);
   };
   let map: LayersMap | null = null;
@@ -336,7 +340,8 @@ export function attachLayers(
     if (shownLayer !== layer) keep(shownLayer);
     shownLayer = layer;
     sheet.dataset.layer = layer;
-    leaf.hidden = layer === "full" || layer === "map";
+    for (const [l, leaf] of leaves) leaf.hidden = l !== layer;
+    column = columns.get(layer) ?? column;
     mapHost.hidden = layer !== "map";
     port.away(layer !== "full");
     if (layer === "map") {
@@ -1238,6 +1243,37 @@ export function attachLayers(
     sheet.querySelector<HTMLElement>(
       `:is(.rl-leaf:not([hidden]), .rl-side, [data-layer="full"] > .reading-article) [data-f="${key}"]`,
     );
+  /** A change from the layer shown, the note being read (or `goal`) kept at its height. */
+  const changeTo = (
+    to: ReadingLayer,
+    goal: { point: number | null; start: number | null },
+    manual?: number,
+  ) =>
+    changeLayer({
+      sheet,
+      stage,
+      body: port.body,
+      from: layer,
+      to,
+      point: goal.point,
+      primary: model.primary.map((p) => p.number),
+      third,
+      ...(manual === undefined ? {} : { manual }),
+      show: (l) => {
+        layer = l;
+        render();
+      },
+      target: () => targetOf(goal),
+      anchor: anchorOf,
+      done: (ended) => {
+        change = null;
+        // The margin is set on the leaf as it stands at rest: while the
+        // change ran, the sheet's size changing did not set it again.
+        place();
+        if (ended && goal.point != null) light(String(goal.point));
+        if (!superseded) options.onLayer(layer);
+      },
+    });
   function setLayer(
     next: ReadingLayer,
     target?: {
@@ -1268,30 +1304,7 @@ export function attachLayers(
       !target?.instant &&
       !port.reducedMotion();
     if (animated) {
-      change = changeLayer({
-        sheet,
-        stage,
-        body: port.body,
-        from,
-        to: next,
-        point,
-        primary: model.primary.map((p) => p.number),
-        third,
-        show: (l) => {
-          layer = l;
-          render();
-        },
-        target: () => targetOf(goal),
-        anchor: anchorOf,
-        done: (ended) => {
-          change = null;
-          // The margin is set on the leaf as it stands at rest: while the
-          // change ran, the sheet's size changing did not set it again.
-          place();
-          if (ended && point != null) light(String(point));
-          if (!superseded) options.onLayer(layer);
-        },
-      });
+      change = changeTo(next, goal);
       return;
     }
     layer = next;
@@ -1824,7 +1837,7 @@ export function attachLayers(
     painted() {
       hasMargin = null;
       if (layer !== "full") fullStale = true;
-      if (!leafShowing()) leafStale = true;
+      leafKept.clear();
       written.clear();
       if (destroyed || layer !== "full" || change) return;
       renderFull(false);
@@ -1844,32 +1857,8 @@ export function attachLayers(
         if (at < 0 || at >= READING_LAYERS.length) return true;
         hasMargin = null;
         void margin();
-        const point = reading();
-        change = changeLayer({
-          sheet,
-          stage,
-          body: port.body,
-          from: layer,
-          to: READING_LAYERS[at]!,
-          point,
-          primary: model.primary.map((p) => p.number),
-          third,
-          manual: toward,
-          show: (l) => {
-            layer = l;
-            render();
-          },
-          target: () => targetOf({ point }),
-          anchor: anchorOf,
-          done: (ended) => {
-            change = null;
-            // The margin is set on the leaf as it stands at rest: while the
-            // change ran, the sheet's size changing did not set it again.
-            place();
-            if (ended && point != null) light(String(point));
-            if (!superseded) options.onLayer(layer);
-          },
-        });
+        const goal = { point: reading(), start: null };
+        change = changeTo(READING_LAYERS[at]!, goal, toward);
       }
       change.push(toward, Math.abs(deltaY));
       clearTimeout(rest);
@@ -1923,8 +1912,8 @@ export function attachLayers(
       sheet.removeEventListener("click", click);
       map?.destroy();
       clearNotes(port.article);
-      for (const node of [rule, strokes, leaf, side, mapHost, stage])
-        node.remove();
+      for (const node of [rule, strokes, side, mapHost, stage]) node.remove();
+      for (const leaf of leaves.values()) leaf.remove();
       delete sheet.dataset.layer;
       delete sheet.dataset.annotated;
       delete sheet.dataset.keyTerms;

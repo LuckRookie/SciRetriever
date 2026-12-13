@@ -24,6 +24,8 @@ const shot = async (page: Page, name: string) => {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 };
 const sheet = ".reader-view:not([hidden])[data-view='doc']";
+/** The leaf of 概览 or 脉络 shown; the other keeps its own out of sight. */
+const leaf = `${sheet} .rl-leaf:not([hidden])`;
 /** A stop of the depth bar under the reading copy. */
 const view = (page: Page, name: string) =>
   page
@@ -200,44 +202,44 @@ it("shows the notes beside the full text and the other layers of an annotated co
     await view(page, "脉络").click();
     await shows(page, "outline");
     await settled(page);
-    expect(await page.locator(`${sheet} .rl-gang`).count()).toBe(
+    expect(await page.locator(`${leaf} .rl-gang`).count()).toBe(
       LAYERS_POINTS.length,
     );
-    expect(await page.locator(`${sheet} .rl-plain`).count()).toBe(
+    expect(await page.locator(`${leaf} .rl-plain`).count()).toBe(
       LAYERS_PARAGRAPHS.length - LAYERS_POINTS.length,
     );
     expect(
-      await page.locator(`${sheet} .rl-col > :is(.rl-gang, .rl-plain)`).count(),
+      await page.locator(`${leaf} .rl-col > :is(.rl-gang, .rl-plain)`).count(),
     ).toBe(LAYERS_PARAGRAPHS.length);
     expect(
-      (await page.locator(`${sheet} .rl-plain`).first().textContent())?.trim(),
+      (await page.locator(`${leaf} .rl-plain`).first().textContent())?.trim(),
     ).toBe("¶5All measurements were repeated three times.");
-    expect(await page.locator(`${sheet} .rl-reason`).count()).toBe(
+    expect(await page.locator(`${leaf} .rl-reason`).count()).toBe(
       LAYERS_POINTS.length,
     );
     // The head is the overview's: the same keywords under the title.
     expect(
-      await page.locator(`${sheet} .rl-kw .rl-kw-w`).allTextContents(),
+      await page.locator(`${leaf} .rl-kw .rl-kw-w`).allTextContents(),
     ).toEqual(LAYERS_KEYWORDS.author.map(([en]) => en));
-    const lines = await page.locator(`${sheet} .rl-sline`).allTextContents();
+    const lines = await page.locator(`${leaf} .rl-sline`).allTextContents();
     expect(lines).toEqual(
       Object.values(LAYERS_SECTIONS).map((s) => s.statement),
     );
-    expect(await page.locator(`${sheet} .rl-h + .rl-sline`).count()).toBe(
+    expect(await page.locator(`${leaf} .rl-h + .rl-sline`).count()).toBe(
       lines.length,
     );
-    expect(await page.locator(`${sheet} .rl-mu-s`).count()).toBe(evidence);
+    expect(await page.locator(`${leaf} .rl-mu-s`).count()).toBe(evidence);
     // Places that do not follow one another have one “…” between them:
     // the line's own when the quote before ends inside its sentence (¶7),
     // else a faint line of its own (¶8, ¶10).
     expect(
       await page
-        .locator(`${sheet} .rl-mu-s.rl-gap`)
+        .locator(`${leaf} .rl-mu-s.rl-gap`)
         .evaluateAll((ls) => ls.map((l) => (l as HTMLElement).dataset.ev)),
     ).toEqual(["5:1", "6:1"]);
     // The table's note is not a paragraph: not set in 脉络's column.
     expect(
-      (await page.locator(`${sheet} .rl-col`).textContent()) ?? "",
+      (await page.locator(`${leaf} .rl-col`).textContent()) ?? "",
     ).not.toContain(LAYERS_TABLE_NOTE);
     // A quote that begins or ends inside its sentence (ADR 0074) has the
     // same faint “…” there: before and after, before only, after only.
@@ -258,14 +260,14 @@ it("shows the notes beside the full text and the other layers of an annotated co
     expect(await cut('.rl-mu-s[data-ev="6:1"]')).toEqual(after);
     expect(await cut('.rl-mu-s[data-ev="1:0"]')).toEqual(none);
     expect(
-      await page.locator(`${sheet} .rl-mu-s[data-ev="4:0"]`).textContent(),
+      await page.locator(`${leaf} .rl-mu-s[data-ev="4:0"]`).textContent(),
     ).toBe(part.text);
     const numbers = await page
-      .locator(`${sheet} .rl-gang > .rl-gang-no`)
+      .locator(`${leaf} .rl-gang > .rl-gang-no`)
       .allTextContents();
     expect(numbers.every((n) => /^¶\d+$/u.test(n))).toBe(true);
     expect(
-      await page.locator(`${sheet} .rl-gang > .rl-gang-no.rl-ring`).count(),
+      await page.locator(`${leaf} .rl-gang > .rl-gang-no.rl-ring`).count(),
     ).toBe(primary);
     expect(page.url()).toContain("layer=outline");
     await shot(page, "02-outline");
@@ -274,7 +276,7 @@ it("shows the notes beside the full text and the other layers of an annotated co
       .toBe(`脉络 · 批语 ${LAYERS_POINTS.length} 条 · 基于已校对的全文`);
     await shot(page, "E-outline-head");
     await page
-      .locator(`${sheet} .rl-mu-s.rl-gap`)
+      .locator(`${leaf} .rl-mu-s.rl-gap`)
       .first()
       .scrollIntoViewIfNeeded();
     await shot(page, "02-outline-gap");
@@ -285,29 +287,27 @@ it("shows the notes beside the full text and the other layers of an annotated co
     await view(page, "概览").click();
     await shows(page, "overview");
     await settled(page);
-    expect(await page.locator(`${sheet} .rl-gang`).count()).toBe(primary);
-    expect(await page.locator(`${sheet} .rl-oh`).allTextContents()).toEqual([
+    expect(await page.locator(`${leaf} .rl-gang`).count()).toBe(primary);
+    expect(await page.locator(`${leaf} .rl-oh`).allTextContents()).toEqual([
       "提要",
       "数据",
       "局限",
     ]);
-    const leafText =
-      (await page.locator(`${sheet} .rl-leaf:not([hidden])`).textContent()) ??
-      "";
+    const leafText = (await page.locator(`${leaf}`).textContent()) ?? "";
     expect(leafText).not.toContain("看全部");
     expect(leafText).not.toContain("精读建议");
     expect(leafText).not.toContain("纲目");
-    expect(await page.locator(`${sheet} .rl-leaf table`).count()).toBe(0);
+    expect(await page.locator(`${leaf} table`).count()).toBe(0);
     // One rule under the head, above 提要; the next before the tail.
     expect(
       await page
-        .locator(`${sheet} .rl-col > :is(.rl-title-end, .rl-orule)`)
+        .locator(`${leaf} .rl-col > :is(.rl-title-end, .rl-orule)`)
         .evaluateAll((rs) =>
           rs.map((r) => r.nextElementSibling?.className ?? ""),
         ),
     ).toEqual(["rl-osec", "rl-osec"]);
     // The authors' keywords, printed text, a faint “·” between them.
-    const keywords = page.locator(`${sheet} .rl-kw`);
+    const keywords = page.locator(`${leaf} .rl-kw`);
     expect(await keywords.locator(".rl-kw-h").textContent()).toBe("关键词");
     expect(await keywords.locator(".rl-kw-w").allTextContents()).toEqual(
       LAYERS_KEYWORDS.author.map(([en]) => en),
@@ -321,19 +321,19 @@ it("shows the notes beside the full text and the other layers of an annotated co
     ).toBe('"·"');
     // Each section: its heading as 脉络 writes it, its line under it.
     const heads = await page
-      .locator(`${sheet} .rl-col > .rl-h`)
+      .locator(`${leaf} .rl-col > .rl-h`)
       .allTextContents();
     expect(heads).toHaveLength(3);
     expect(heads[1]).toContain("Thermal behaviour");
     expect(
       await page
-        .locator(`${sheet} .rl-col > .rl-h + .rl-sline`)
+        .locator(`${leaf} .rl-col > .rl-h + .rl-sline`)
         .allTextContents(),
     ).toEqual(Object.values(LAYERS_SECTIONS).map((s) => s.statement));
     // Under “2. Thermal behaviour”, its two trunk notes, each with one line
     // and its reason, as in 脉络.
     const second = await page
-      .locator(`${sheet} .rl-col > .rl-h`)
+      .locator(`${leaf} .rl-col > .rl-h`)
       .nth(1)
       .evaluate((row) => {
         const out: string[] = [];
@@ -351,7 +351,7 @@ it("shows the notes beside the full text and the other layers of an annotated co
         return out;
       });
     expect(second).toEqual(["1:4", "1:5"]);
-    expect(await page.locator(`${sheet} .rl-gang .rl-reason`).count()).toBe(
+    expect(await page.locator(`${leaf} .rl-gang .rl-reason`).count()).toBe(
       primary,
     );
     // Beside each trunk note its kind and only the relations to the trunk:
@@ -374,16 +374,16 @@ it("shows the notes beside the full text and the other layers of an annotated co
     expect(await cut('.rl-gang[data-point="2"] .rl-mu-s')).toEqual(none);
     expect(
       await page
-        .locator(`${sheet} .rl-gang[data-point="4"] .rl-mu-s`)
+        .locator(`${leaf} .rl-gang[data-point="4"] .rl-mu-s`)
         .textContent(),
     ).toBe(part.text);
     expect(
       await page
-        .locator(`${sheet} .rl-gang[data-point="4"] .rl-mu-s`)
+        .locator(`${leaf} .rl-gang[data-point="4"] .rl-mu-s`)
         .evaluate((l) => getComputedStyle(l).textAlign),
     ).toBe("start");
     // The data: one paragraph, each quantity and value with its ¶n.
-    const tail = page.locator(`${sheet} .rl-osec`);
+    const tail = page.locator(`${leaf} .rl-osec`);
     expect(await tail.nth(1).locator(".rl-ti").textContent()).toMatch(
       /^Onset temperature 196–248 °C¶\d+; Decomposition enthalpy 1\.9–2\.6 kJ·g⁻¹¶\d+; Impact sensitivity 8 to >40 J¶\d+\.$/u,
     );
@@ -405,8 +405,8 @@ it("shows the notes beside the full text and the other layers of an annotated co
         (a) => {
           const at = document.querySelector(
             a.dataset.beside
-              ? `.rl-col [data-beside="${a.dataset.beside}"]`
-              : `.rl-col .rl-gang[data-point="${a.dataset.point}"]`,
+              ? `.rl-leaf:not([hidden]) [data-beside="${a.dataset.beside}"]`
+              : `.rl-leaf:not([hidden]) .rl-gang[data-point="${a.dataset.point}"]`,
           )!;
           return a.getBoundingClientRect().top - at.getBoundingClientRect().top;
         },
@@ -414,7 +414,7 @@ it("shows the notes beside the full text and the other layers of an annotated co
     );
     expect(beside).toHaveLength(primary + 1);
     expect(beside.every((d) => d > 0 && d < 16)).toBe(true);
-    await page.locator(`${sheet} .rl-title`).scrollIntoViewIfNeeded();
+    await page.locator(`${leaf} .rl-title`).scrollIntoViewIfNeeded();
     await shot(page, "03-overview");
     // The running head says the layer and what it rests on (spec 1.2).
     await expect
@@ -423,14 +423,14 @@ it("shows the notes beside the full text and the other layers of an annotated co
     await shot(page, "E-overview-head");
     // The same 卷末 closes 概览; the running head follows the note read.
     expect(
-      await page.locator(`${sheet} .rl-col .reading-colophon`).textContent(),
+      await page.locator(`${leaf} .rl-col .reading-colophon`).textContent(),
     ).toBe(`全文 · 已校对 · 批语 ${LAYERS_POINTS.length} 条 · 图表 1 件`);
     await expect
       .poll(() =>
         page.locator(`${sheet} .reader-page-header-section`).textContent(),
       )
       .toBe("1. Salts and their structures");
-    await page.locator(`${sheet} .rl-gang`).last().scrollIntoViewIfNeeded();
+    await page.locator(`${leaf} .rl-gang`).last().scrollIntoViewIfNeeded();
     await shot(page, "03-overview-trunk");
     // A ¶n opens its paragraph under its block, in place.
     await tail.nth(1).locator(".rl-src a").first().click();
@@ -447,22 +447,22 @@ it("shows the notes beside the full text and the other layers of an annotated co
     // A click opens more in place (reading-experience 3.2, 3.3): a main note
     // to its sentences or its paragraph, and the reader stays on 概览.
     const opened = `${sheet} :is(.rl-para, .rl-more)`;
-    await page.locator(`${sheet} .rl-gang-t`).nth(1).click();
+    await page.locator(`${leaf} .rl-gang-t`).nth(1).click();
     await page.locator(opened).first().waitFor();
     expect(page.url()).toContain("layer=overview");
-    await page.locator(`${sheet} .rl-gang-t`).nth(1).click();
+    await page.locator(`${leaf} .rl-gang-t`).nth(1).click();
     await expect.poll(() => page.locator(opened).count()).toBe(0);
     // 脉络: a sentence opens to its whole paragraph, marked; a click on it
     // closes it; Esc closes everything opened.
     await view(page, "脉络").click();
     await shows(page, "outline");
     await settled(page);
-    const line = page.locator(`${sheet} .rl-mu-s[data-start]`).nth(3);
+    const line = page.locator(`${leaf} .rl-mu-s[data-start]`).nth(3);
     // On screen first: the click must not scroll the page under it.
     await line.scrollIntoViewIfNeeded();
     const top = await line.evaluate((n) => n.getBoundingClientRect().top);
     await line.click();
-    const para = page.locator(`${sheet} .rl-para`);
+    const para = page.locator(`${leaf} .rl-para`);
     await para.first().waitFor();
     expect(page.url()).toContain("layer=outline");
     expect(await para.locator(".rl-ev").count()).toBeGreaterThan(0);
@@ -481,7 +481,7 @@ it("shows the notes beside the full text and the other layers of an annotated co
     await expect.poll(() => para.count()).toBe(0);
     // A quote that is part of its sentence opens to its paragraph with the
     // quote marked, not the sentence around it.
-    const partLine = page.locator(`${sheet} .rl-mu-s[data-ev="4:0"]`);
+    const partLine = page.locator(`${leaf} .rl-mu-s[data-ev="4:0"]`);
     await partLine.scrollIntoViewIfNeeded();
     await partLine.click();
     await para.first().waitFor();
@@ -596,17 +596,17 @@ it("reads an annotated copy in translation (reading-experience 3.3.2, 9)", async
     await shows(page, "outline");
     expect(fake.asked).toContain("bilingual");
     await expect
-      .poll(() => page.locator(`${sheet} .rl-gang-t`).first().textContent())
+      .poll(() => page.locator(`${leaf} .rl-gang-t`).first().textContent())
       .toContain("六种三唑盐");
     // The line, the reason and the plain paragraph in the translation.
-    expect(await page.locator(`${sheet} .rl-sline`).first().textContent()).toBe(
+    expect(await page.locator(`${leaf} .rl-sline`).first().textContent()).toBe(
       LAYERS_SECTIONS["1. Salts and their structures"].zh,
     );
     expect(
-      await page.locator(`${sheet} .rl-gang .rl-reason`).first().textContent(),
+      await page.locator(`${leaf} .rl-gang .rl-reason`).first().textContent(),
     ).toBe(LAYERS_POINTS[0]!.reasonZh);
     expect(
-      await page.locator(`${sheet} .rl-plain`).first().textContent(),
+      await page.locator(`${leaf} .rl-plain`).first().textContent(),
     ).toContain("所有测量都重复了三次。");
     // The evidence is the translated quote, not its sentence's translation
     // (ADR 0074), cut where the original is.
@@ -620,7 +620,7 @@ it("reads an annotated copy in translation (reading-experience 3.3.2, 9)", async
           getComputedStyle(s, "::after").content,
         ]);
     expect(
-      await page.locator(`${sheet} .rl-mu-s[data-ev="4:0"]`).textContent(),
+      await page.locator(`${leaf} .rl-mu-s[data-ev="4:0"]`).textContent(),
     ).toBe(part.zh);
     expect(await quoteCut('.rl-mu-s[data-ev="4:0"]')).toEqual(['"…"', '"…"']);
     await shot(page, "06-outline-translation");
@@ -628,12 +628,12 @@ it("reads an annotated copy in translation (reading-experience 3.3.2, 9)", async
     await shows(page, "overview");
     await settled(page);
     expect(
-      await page.locator(`${sheet} .rl-col > .rl-sline`).first().textContent(),
+      await page.locator(`${leaf} .rl-col > .rl-sline`).first().textContent(),
     ).toBe(LAYERS_SECTIONS["1. Salts and their structures"].zh);
     // Keywords the model wrote are not the paper's: no line (Owner
     // 2026-11-30, the machine restates the paper, never adds to it).
-    expect(await page.locator(`${sheet} .rl-kw`).count()).toBe(0);
-    const tail = page.locator(`${sheet} .rl-osec .rl-ti`);
+    expect(await page.locator(`${leaf} .rl-kw`).count()).toBe(0);
+    const tail = page.locator(`${leaf} .rl-osec .rl-ti`);
     expect(await tail.nth(1).textContent()).toMatch(
       /^起始温度 196–248 °C¶\d+；分解焓 1\.9–2\.6 kJ·g⁻¹¶\d+；撞击感度 8 to >40 J¶\d+。$/u,
     );
@@ -642,7 +642,7 @@ it("reads an annotated copy in translation (reading-experience 3.3.2, 9)", async
     );
     expect(
       await page
-        .locator(`${sheet} .rl-gang[data-point="4"] .rl-mu-s`)
+        .locator(`${leaf} .rl-gang[data-point="4"] .rl-mu-s`)
         .textContent(),
     ).toBe(part.zh);
     await shot(page, "07-overview-translation");
@@ -760,9 +760,7 @@ it("moves between layers by hand with Alt and the wheel, and puts notes under th
     await view(page, "脉络").click();
     await shows(page, "outline");
     await settled(page);
-    const ring = page
-      .locator(`${sheet} .rl-gang > .rl-gang-no.rl-ring`)
-      .first();
+    const ring = page.locator(`${leaf} .rl-gang > .rl-gang-no.rl-ring`).first();
     await ring.scrollIntoViewIfNeeded();
     expect(await ring.isVisible()).toBe(true);
     expect(await ring.evaluate((r) => getComputedStyle(r).position)).toBe(
@@ -770,7 +768,7 @@ it("moves between layers by hand with Alt and the wheel, and puts notes under th
     );
     const ringBox = (await ring.boundingBox())!;
     const noteBox = (await page
-      .locator(`${sheet} .rl-gang.rl-main .rl-gang-t`)
+      .locator(`${leaf} .rl-gang.rl-main .rl-gang-t`)
       .first()
       .boundingBox())!;
     expect(ringBox.x).toBeGreaterThanOrEqual(0);
@@ -778,18 +776,18 @@ it("moves between layers by hand with Alt and the wheel, and puts notes under th
     // Numbered headings are set by their number: “2.” as “1.”.
     expect(
       await page
-        .locator(`${sheet} .rl-col > .rl-h`)
+        .locator(`${leaf} .rl-col > .rl-h`)
         .evaluateAll((hs) => hs.map((h) => h.tagName)),
     ).toEqual(["H2", "H2", "H2"]);
     await shot(page, "D-outline-390");
-    await page.locator(`${sheet} .rl-title`).scrollIntoViewIfNeeded();
+    await page.locator(`${leaf} .rl-title`).scrollIntoViewIfNeeded();
     await shot(page, "E-outline-head-390");
     await view(page, "概览").click();
     await shows(page, "overview");
     await settled(page);
-    await page.locator(`${sheet} .rl-gang`).last().scrollIntoViewIfNeeded();
+    await page.locator(`${leaf} .rl-gang`).last().scrollIntoViewIfNeeded();
     await shot(page, "11-narrow-overview-390-trunk");
-    await page.locator(`${sheet} .rl-osec`).last().scrollIntoViewIfNeeded();
+    await page.locator(`${leaf} .rl-osec`).last().scrollIntoViewIfNeeded();
     await shot(page, "11-narrow-overview-390-tail");
   } finally {
     await w.close();
@@ -934,7 +932,7 @@ it("puts the PDF beside the reading copy with a double click on 读, each page f
       el.scrollTop = 0;
     });
     // Pressing a sentence shows its place on the PDF; the reading copy stays.
-    await page.locator(`${sheet} .rl-mu-s`).first().click();
+    await page.locator(`${leaf} .rl-mu-s`).first().click();
     await page.locator(".reader-beside .reading-pdf-locator").waitFor();
     await shows(page, "outline");
     // 译 beside the PDF (ADR 0072): both pages in translation; 原/译 keeps

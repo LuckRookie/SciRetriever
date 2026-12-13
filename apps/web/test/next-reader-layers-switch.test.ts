@@ -212,10 +212,26 @@ it("shows a layer it has shown before from what it kept, not set anew, on a long
         innerHeight / 3,
       ]);
     expect(Math.abs(near[0]!)).toBeLessThan(near[1]!);
-    expect(await page.locator(`${sheet} .rl-gang`).count()).toBe(points);
-    // 概览 is written anew (one leaf is kept), and 全文 is still kept.
+    expect(
+      await page.locator(`${sheet} .rl-leaf:not([hidden]) .rl-gang`).count(),
+    ).toBe(points);
+    // 概览 is written the first time, and 全文 is still kept.
     expect(await press("概览", "overview")).toBeGreaterThan(0);
     expect(await press("全文", "full")).toBeLessThan(20);
+    // 概览 and 脉络 each keep their own leaf: a round between them, and
+    // another, writes neither anew.
+    const round = async () => [
+      await press("概览", "overview"),
+      await press("脉络", "outline"),
+      await press("概览", "overview"),
+    ];
+    expect(await round()).toEqual([0, 0, 0]);
+    const gang = await page
+      .locator(`${sheet} .rl-leaf:not([hidden]) .rl-gang`)
+      .first()
+      .evaluateHandle((el) => el);
+    expect(await round()).toEqual([0, 0, 0]);
+    expect(await gang.evaluate((el) => el.isConnected)).toBe(true);
   } finally {
     await w.close();
   }
