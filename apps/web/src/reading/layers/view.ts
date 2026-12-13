@@ -1233,6 +1233,11 @@ export function attachLayers(
       superseded = false;
     }
   };
+  // The layer shown: the full text out of sight keeps its notes under paragraphs.
+  const anchorOf = (key: string) =>
+    sheet.querySelector<HTMLElement>(
+      `:is(.rl-leaf:not([hidden]), .rl-side, [data-layer="full"] > .reading-article) [data-f="${key}"]`,
+    );
   function setLayer(
     next: ReadingLayer,
     target?: {
@@ -1277,10 +1282,7 @@ export function attachLayers(
           render();
         },
         target: () => targetOf(goal),
-        anchor: (key) =>
-          sheet.querySelector<HTMLElement>(
-            `:is(.rl-leaf:not([hidden]), .rl-side, .reading-article) [data-f="${key}"]`,
-          ),
+        anchor: anchorOf,
         done: (ended) => {
           change = null;
           // The margin is set on the leaf as it stands at rest: while the
@@ -1858,10 +1860,7 @@ export function attachLayers(
             render();
           },
           target: () => targetOf({ point }),
-          anchor: (key) =>
-            sheet.querySelector<HTMLElement>(
-              `:is(.rl-leaf:not([hidden]), .rl-side, .reading-article) [data-f="${key}"]`,
-            ),
+          anchor: anchorOf,
           done: (ended) => {
             change = null;
             // The margin is set on the leaf as it stands at rest: while the

@@ -220,3 +220,62 @@ it("shows a layer it has shown before from what it kept, not set anew, on a long
     await w.close();
   }
 }, 180_000);
+
+it("keeps both pages and the place read when 概览 and 脉络 change beside the PDF (reading-experience 3.3.1, 1.9)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    setup: async (env) => env.setText(LAYERS_TEXT),
+  });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await storedLayers(page, { translated: false });
+    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
+    await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
+    // The reading copy beside the PDF has no margin: 全文 sets its notes
+    // under their paragraphs and keeps them while 概览 or 脉络 shows.
+    await page.locator('[data-ball="read"] .reader-ball').dblclick();
+    await shows(page, "full");
+    const go = async (name: string, layer: string) => {
+      await pressAll(page, [[name, 0]]);
+      await settled(page);
+      await shows(page, layer);
+    };
+    await go("概览", "overview");
+    const main = "[data-paired] > .reader-engine-body:not(.reader-beside)";
+    await page.locator(main).evaluate((el) => (el.scrollTop = 400));
+    /** Both pages' nodes and scroll; each note's height against a third of the desk. */
+    const look = () =>
+      page.evaluate((main) => {
+        const body = document.querySelector<HTMLElement>(main)!,
+          beside = document.querySelector<HTMLElement>(".reader-beside")!;
+        const third = body.getBoundingClientRect().top + body.clientHeight / 3;
+        const nodes = [body, beside, body.querySelector(".reading-article")];
+        const scope = window as unknown as { kept?: (Element | null)[] };
+        scope.kept ??= nodes;
+        const notes = body.querySelectorAll<HTMLElement>(".rl-leaf .rl-gang");
+        const top = (g: HTMLElement) => g.getBoundingClientRect().top - third;
+        return {
+          same: scope.kept.every((n, i) => !!n?.isConnected && n === nodes[i]),
+          scroll: [body.scrollTop, beside.scrollTop],
+          tops: Object.fromEntries(
+            [...notes].map((g) => [g.dataset.point!, top(g)] as const),
+          ),
+        };
+      }, main);
+    const before = await look();
+    await go("脉络", "outline");
+    const outline = await look();
+    // The note being read stays at its height; neither page is set up anew.
+    expect(
+      Object.entries(outline.tops).some(
+        ([p, top]) => Math.abs(top - (before.tops[p] ?? NaN)) < 3,
+      ),
+    ).toBe(true);
+    await go("概览", "overview");
+    expect(await look()).toMatchObject({ same: true, scroll: before.scroll });
+  } finally {
+    await w.close();
+  }
+}, 180_000);
