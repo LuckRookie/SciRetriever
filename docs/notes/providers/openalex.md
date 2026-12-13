@@ -27,6 +27,12 @@
 
 官方文档说“规模化使用需要 key”；本轮匿名请求成功只说明试用预算仍可用，不能记录为稳定匿名 SLA。key 放 `api_key` query 或官方支持的认证位置；任何 key 均不得进入日志、provenance 或持久 URL。
 
+2026-11-20 补充：
+
+- `support`（Owner 提供的免费账户 Usage 页面）：计费单位是 credits，10,000 credits = USD 1；singleton 免费，一次 search 10 credits，一个 filtered list 或 facet 1 credit；免费 key 每日预算在 UTC 零点（北京时间 08:00）重置；超出每日预算的部分可由账户预付余额（prepaid balance）支付；在 openalex.org 网站上浏览也消耗同一账户的 credits。
+- `verified`（匿名请求的 `meta.notice`）：无 key 请求与同一网络出口 IP 上的所有人共用 USD 0.10 的每日预算。
+- `inferred`：2026-11-19 一次无 key 的两层引用扩展发出约 3 万次请求后，OpenAlex 开始返回 HTTP 401，几分钟后匿名列表请求仍返回 200。推断 401 表示匿名预算用尽，而不是限流；由于 401 被识别为认证失败，该来源在本任务剩余时间内被停用。复核方法：配置 key 后看是否仍出现 401，并记录预算用尽时的状态码与响应体。
+
 ## 3. 元数据接口
 
 ### 3.1 请求、过滤和分页
@@ -211,7 +217,7 @@ OpenAlex `keywords[]`、`topics[]` 是自动推导内容，明确不候选映射
 
 ## 9. 已知限制与待核对
 
-- 无 key 请求本轮为 200，但官方只给其十分之一试用预算；不能依赖为生产匿名能力。
+- 无 key 请求本轮为 200，但官方只给其十分之一试用预算，并按出口 IP 共享；不能依赖为生产匿名能力，大批量引用扩展需要配置 key。
 - 聚合 metadata、OA/location 和机构匹配可能滞后或误配；候选 URL 必须实取验证。
 - `abstract_inverted_index` 重建必须处理重复 position、缺口和 Unicode；当前 adapter 已有直接离线测试，未知或冲突形状仍须 fail closed。
 - Work schema 易变且字段很多；应使用显式解析并拒绝 vendor 私有类型穿透。

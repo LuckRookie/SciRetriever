@@ -687,7 +687,7 @@ apply 绑定 runtime_id、generation、request_id 与保存的 binding revision�
 
 受控 apply 仅在匹配本代 commit 后 exit 75 才换代；裸 75 属异常。异常退避为 1、2、4 秒，60 秒内最多重启 3 次，之后非零停止；启动/端口/schema/IPC 错误不 crash-loop。60 秒未收到合格 ready 时报告启动超时并要求正常关闭，不将其当成已就绪。正常关闭卡住只报告 failed 并等待，不自动 kill 或启动第二代。父 SIGINT/SIGTERM 关闭整树；直接子信号按 operator 停服；父死亡/IPC 断开时子进程正常关闭。异常恢复只沿现有对账标记中断，不重演 Provider、模型或 Browser 动作。
 
-端口 0 首次分配后由父记住，后代保持；端口被抢明确失败。固定密码只由父消费一次启动环境并删除，通过私有 IPC 内存注入，禁止 argv、文件或生命周期日志传递。自动 API key 每代重生，仍只走启动安全交付；cookie、登录、CSRF 和控制 grant 失效，需重新登录。父重启不重演 pending apply。应用配置不执行 build、升级或 schema 迁移；首次从直接子进程方式切换见[升级指南](../../guides/upgrade.md#web-守护的首次切换与程序升级)。
+对外监听由父进程（门户）持有，换代不改变端口；端口 0 首次分配后由父记住，端口被抢明确失败。访问密钥只在父进程启动时解析一次：固定密码从启动环境读出后即删除，与首次自动生成的 API key 一样写进密钥文件，以后启动沿用（[ADR 0077](../decisions/0077-web-key-file-written-at-startup.md)）；不经 argv、IPC 或生命周期日志交给 worker，应用配置不重读、不更换密钥。登录会话由父进程保存（[账号与门户 4.1](10-accounts.md#41-登录)），换代后仍有效，不需重新登录。随旧代失效的只有 worker 内存中的客户端登记、CSRF 令牌、控制 grant 与观看/控制连接；网页在登录仍有效时自动重新登记，不回到登录页。父重启不重演 pending apply。应用配置不执行 build、升级或 schema 迁移；首次从直接子进程方式切换见[升级指南](../../guides/upgrade.md#web-守护的首次切换与程序升级)。
 
 ### 4.4 知识阅读与维护分离
 

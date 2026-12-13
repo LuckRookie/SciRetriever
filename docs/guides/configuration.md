@@ -1070,4 +1070,4 @@ HTTP `GET /api/configuration/sources` 与既有配置接口共用登录和客户
 
 测试主状态为可用、错误，或未配置/凭据无效/无全文权限三种可处理情况。裸 403、超时、限流和挑战不证明全文权限被拒；未知失败统一错误；原因码不显示，用这一行“⋯ → 复制诊断信息”取。正常空结果不是错误，但也不证明该文章可下载。
 
-受管 `web` 可通过 `GET/POST /api/configuration/apply` 读取/发起应用，`apply-cancel` 取消尚未提交关闭的请求。请求带运行时代次身份、request_id 和目标 binding revision。等待期间停止新工作准入，既有队列继续完成；任务取消和既有 Browser 人工协助仍可用。目标配置变化会失败并提示重新应用。新代就绪前可能短暂断连，随后须重新登录。直接嵌入 `startProductionWorkbench` 未注入生命周期时返回 unmanaged，不会退出宿主进程。程序升级与首次切换步骤见[安装](installation.md)和[升级](upgrade.md)。
+受管 `web` 可通过 `GET/POST /api/configuration/apply` 读取/发起应用，`apply-cancel` 取消尚未提交关闭的请求。请求带运行时代次身份、request_id 和目标 binding revision。等待期间停止新工作准入，既有队列继续完成；任务取消和既有 Browser 人工协助仍可用。目标配置变化会失败并提示重新应用。新代就绪前可能短暂断连；登录不失效，页面自动重新连上，不需重新登录。直接嵌入 `startProductionWorkbench` 未注入生命周期时返回 unmanaged，不会退出宿主进程。程序升级与首次切换步骤见[安装](installation.md)和[升级](upgrade.md)。
