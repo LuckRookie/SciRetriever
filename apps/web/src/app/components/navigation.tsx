@@ -262,8 +262,17 @@ export function Menu({
   className?: string;
   onOpenChange?: (open: boolean) => void;
 }) {
+  // Opened again while it is still fading out, the popover stays mounted and
+  // its menu would not take focus: the page stays inert and Escape is lost.
+  // A new menu for each opening takes focus as on first opening.
+  const [opening, setOpening] = useState(0);
   return (
-    <AriaMenuTrigger {...(onOpenChange ? { onOpenChange } : {})}>
+    <AriaMenuTrigger
+      onOpenChange={(open) => {
+        if (open) setOpening((n) => n + 1);
+        onOpenChange?.(open);
+      }}
+    >
       {iconOnly ? (
         <IconButton
           aria-label={label}
@@ -283,7 +292,7 @@ export function Menu({
         </Button>
       )}
       <AriaPopover className="ui-popover" placement="bottom end">
-        <MenuItems label={label} items={items} />
+        <MenuItems key={opening} label={label} items={items} />
       </AriaPopover>
     </AriaMenuTrigger>
   );

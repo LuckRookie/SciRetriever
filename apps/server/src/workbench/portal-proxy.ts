@@ -251,7 +251,11 @@ export class PortalProxy {
         socketPath,
         path: request.url ?? "/",
         method: request.method ?? "GET",
-        headers,
+        // The library must not close the socket after answering: a request
+        // written before the socket connected still ends with an empty write,
+        // which then fails with EPIPE and loses the answer. This side closes
+        // it once the answer is read (`agent: false` keeps no socket).
+        headers: { ...headers, connection: "keep-alive" },
         agent: false,
       });
 

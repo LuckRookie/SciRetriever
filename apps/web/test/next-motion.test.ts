@@ -130,9 +130,14 @@ it.each(["no-preference", "reduce"] as const)(
         .getByRole("menuitem", { name: "下载 PDF", exact: true })
         .waitFor();
       await w.page.keyboard.press("Escape");
+      // Opened again while it fades out, it takes focus as at first: Escape
+      // closes it and the page is usable again.
+      await more.click();
+      await w.page.keyboard.press("Escape");
       await expect
         .poll(() => more.evaluate((el) => document.activeElement === el))
         .toBe(true);
+      expect(await w.page.getByRole("menu").count()).toBe(0);
       await recordReading(`react-motion-${reducedMotion}`, {
         filters,
         panels,

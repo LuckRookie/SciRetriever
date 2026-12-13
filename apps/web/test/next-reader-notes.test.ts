@@ -73,14 +73,17 @@ it("opens a note with the 记 ball, alone or beside the text, and writes it in p
     await page.setViewportSize({ width: 2000, height: 1100 });
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
-    // 记 is the lowest ball.
-    expect(
-      await page
-        .locator(".reader-ball-row")
-        .evaluateAll((rows) =>
-          rows.map((r) => (r as HTMLElement).dataset.ball),
-        ),
-    ).toEqual(["read", "translate", "note"]);
+    // 记 is the lowest ball. 读 and 译 join once the full text is read,
+    // which may be after the PDF is ready.
+    await expect
+      .poll(() =>
+        page
+          .locator(".reader-ball-row")
+          .evaluateAll((rows) =>
+            rows.map((r) => (r as HTMLElement).dataset.ball),
+          ),
+      )
+      .toEqual(["read", "translate", "note"]);
     expect(await ball(page).textContent()).toBe("记");
     // One press: the note changed last, alone on the desk.
     await ball(page).click();

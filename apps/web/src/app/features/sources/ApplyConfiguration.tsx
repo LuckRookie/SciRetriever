@@ -97,13 +97,20 @@ export function ApplyConfiguration() {
           ) : null}
           <Button
             variant="primary"
-            onPress={() =>
-              void post("/api/configuration/apply", {
+            // Pressed right after a save, the directory shown may still be
+            // the one before it, whose revision the service refuses as a
+            // conflict: the apply names the revision saved now.
+            onPress={async () => {
+              const saved = await queries.fetchQuery({
+                queryKey: sourceDirectoryKey,
+                queryFn: ({ signal }) => readSourceDirectory(api, signal),
+              });
+              await post("/api/configuration/apply", {
                 request_id: randomId(),
-                target_binding_revision: directory.data.binding_revision,
+                target_binding_revision: saved.binding_revision,
                 runtime_id: state.runtime_id,
-              })
-            }
+              });
+            }}
           >
             应用配置
           </Button>

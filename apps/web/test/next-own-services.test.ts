@@ -228,7 +228,17 @@ it("lets the administrator provide models and parsing, and a member choose them 
       .fill("m1");
     await model.getByRole("button", { name: "添加", exact: true }).click();
     await member.locator('[data-item="model:mine/m1"]').waitFor();
-    // Their own default: the works without a choice follow it.
+    // Their own default: the works without a choice follow it. The page
+    // reads the directory again after the save, here slowly: 应用配置 waits
+    // for it, else it would apply the revision before the save (refused).
+    await member.route(
+      (url) => url.pathname === "/api/configuration/sources",
+      async (route) => {
+        await new Promise((done) => setTimeout(done, 1500));
+        await route.continue();
+      },
+      { times: 1 },
+    );
     await choose(member, "默认模型", /^m1/u);
     await expect
       .poll(() => work(member, "默认模型").textContent())
