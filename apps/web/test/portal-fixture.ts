@@ -6,6 +6,7 @@ import {
   startWebSupervisor,
   type WebSupervisor,
 } from "../../server/src/cli/web-supervisor.js";
+import { withOfflineSources } from "../../server/test/offline-sources.js";
 import { workbenchTestAccess } from "../../server/test/workbench-auth-fixture.js";
 
 /**
@@ -37,20 +38,19 @@ export async function startPortal(
     await mkdir(join(home, ".sciretriever"), { mode: 0o700 });
     await writeFile(
       join(home, ".sciretriever", "config.toml"),
-      [
-        "[paths]",
-        `catalog_path = ${JSON.stringify(join(home, ".sciretriever", "catalog.sqlite"))}`,
-        `artifact_root = ${JSON.stringify(join(home, ".sciretriever", "artifacts"))}`,
-        "[execution]",
-        "max_concurrency = 1",
-        "[sources.acquisition]",
-        'mode = "custom"',
-        "providers = []",
-        "[accounts]",
-        `data_root = ${JSON.stringify(dataRoot)}`,
-        ...more,
-        "",
-      ].join("\n"),
+      withOfflineSources(
+        [
+          "[paths]",
+          `catalog_path = ${JSON.stringify(join(home, ".sciretriever", "catalog.sqlite"))}`,
+          `artifact_root = ${JSON.stringify(join(home, ".sciretriever", "artifacts"))}`,
+          "[execution]",
+          "max_concurrency = 1",
+          "[accounts]",
+          `data_root = ${JSON.stringify(dataRoot)}`,
+          ...more,
+          "",
+        ].join("\n"),
+      ),
       { mode: 0o600 },
     );
     server = await startWebSupervisor({

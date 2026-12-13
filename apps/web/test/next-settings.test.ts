@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { TypeScriptConfigurationOwner } from "../../server/src/configuration/owner.js";
 import { executeConfiguration } from "../../server/src/entry/configuration-operations.js";
+import { offlineProbeSeams } from "../../server/test/offline-sources.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
 it("saves rows as they change, refuses a save over a newer configuration, explains restart binding, and clears credentials", async () => {
@@ -58,7 +59,13 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
       credential: (edit, baseline, signal) =>
         owner.credential(edit, baseline, signal),
       sourceOperation: (operation, value, signal) =>
-        executeConfiguration(owner, operation, value, signal),
+        executeConfiguration(
+          owner,
+          operation,
+          value,
+          signal,
+          offlineProbeSeams,
+        ),
     }),
     ...{ ready: ".settings-content" },
   });

@@ -134,7 +134,6 @@ export async function seedDesignSamples(options: { homeParent?: string } = {}) {
       lookup_ports: [],
       reference_query_ports: [],
     },
-    configurationText: '\n[sources.acquisition]\nmode="custom"\nproviders=[]\n',
     // The long document spreads its chapters over the three pages; others repeat per page.
     pageText: (page, text) => {
       if (!text.startsWith(`# ${LONG_TITLE}`)) return text;

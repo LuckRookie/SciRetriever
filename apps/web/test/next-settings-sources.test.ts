@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { Page } from "playwright";
 import { TypeScriptConfigurationOwner } from "../../server/src/configuration/owner.js";
 import { executeConfiguration } from "../../server/src/entry/configuration-operations.js";
+import { offlineProbeSeams } from "../../server/test/offline-sources.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 async function select(
   scope: Page | ReturnType<Page["locator"]>,
@@ -54,7 +55,7 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
         owner.publishConfiguration(c, r, sections, s),
       credential: (e, r, s) => owner.credential(e, r, s),
       sourceOperation: (operation, value, s) =>
-        executeConfiguration(owner, operation, value, s),
+        executeConfiguration(owner, operation, value, s, offlineProbeSeams),
     }),
   });
   try {

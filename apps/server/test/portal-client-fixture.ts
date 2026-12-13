@@ -9,6 +9,7 @@ import { expect } from "vitest";
 import type { WebSupervisor } from "../src/cli/web-supervisor.js";
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
 import { rawParseArchive } from "./raw-parse-fixture.js";
+import { withOfflineSources } from "./offline-sources.js";
 import { portalLogin } from "./workbench-auth-fixture.js";
 
 export interface PortalClient {
@@ -286,10 +287,8 @@ export async function writePortalSystemConfig(
   ];
   await writeFile(
     join(home, ".sciretriever", "config.toml"),
-    lines.join("\n"),
-    {
-      mode: 0o600,
-    },
+    withOfflineSources(lines.join("\n")),
+    { mode: 0o600 },
   );
 }
 

@@ -29,6 +29,7 @@ import {
   FIXTURE_TITLE,
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
+import { withOfflineSources } from "./offline-sources.js";
 
 export interface ModelInput {
   readonly segments?: readonly { segment_id: string; text: string }[];
@@ -322,13 +323,15 @@ export async function coreProcessingFixture(
   await mkdir(config, { mode: 0o700 });
   await writeFile(
     join(config, "config.toml"),
-    (optionsInput.analysisModel === false
-      ? baseConfiguration.replace('[analyze]\nmodel="fixture/model"\n', "")
-      : baseConfiguration) +
-      (optionsInput.archiveProfile
-        ? `[parsing]\narchive_profile="${optionsInput.archiveProfile}"\n`
-        : "") +
-      (optionsInput.configurationText ?? ""),
+    withOfflineSources(
+      (optionsInput.analysisModel === false
+        ? baseConfiguration.replace('[analyze]\nmodel="fixture/model"\n', "")
+        : baseConfiguration) +
+        (optionsInput.archiveProfile
+          ? `[parsing]\narchive_profile="${optionsInput.archiveProfile}"\n`
+          : "") +
+        (optionsInput.configurationText ?? ""),
+    ),
     { mode: 0o600 },
   );
   await initializeCatalogSchema(join(home, "catalog.sqlite"));

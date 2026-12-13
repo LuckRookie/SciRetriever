@@ -10,6 +10,7 @@ export default defineConfig({
     // One budget for every test and hook (Playwright pages in tests use the same
     // 20 s); tests that state a longer limit keep it.
     testTimeout: 20_000,
+    globalSetup: ["./scripts/test-network-guard.mjs"],
     hookTimeout: 20_000,
   },
 });
