@@ -104,7 +104,7 @@
   /* The “⋯” at the row's end shows on hover or focus. */
   .attachments-row > .ui-icon-button {
     margin-top: 2px;
-    opacity: 0;
+    opacity: var(--untouched);
   }
   .attachments-row:is(:hover, :focus-within, [data-current]) > .ui-icon-button {
     opacity: 1;

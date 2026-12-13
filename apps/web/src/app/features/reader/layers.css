@@ -1370,6 +1370,11 @@
     pointer-events: none;
     transition: opacity var(--dur-1) var(--ease-out);
   }
+  /* Why a pair cannot be had is said on a touch, not kept in view. */
+  .reader-ball-pair:enabled {
+    opacity: var(--untouched);
+    pointer-events: var(--untouched-events);
+  }
   .reader-ball-row:hover .reader-ball-pair,
   .reader-ball-row:focus-within .reader-ball-pair {
     opacity: 1;

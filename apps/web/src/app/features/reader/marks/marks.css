@@ -641,17 +641,12 @@
     display: flex;
     gap: 2px;
     margin-left: auto;
-    opacity: 0;
+    opacity: var(--untouched);
     transition: opacity var(--dur-out) var(--ease-out);
   }
   .mark-card:is(:hover, :focus-within, [data-active]) .mark-card-tools {
     opacity: 1;
     transition-duration: 0ms;
-  }
-  @media (hover: none) {
-    .mark-card-tools {
-      opacity: 1;
-    }
   }
   .mark-card-open {
     display: block;

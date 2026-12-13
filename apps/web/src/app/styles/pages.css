@@ -269,7 +269,7 @@
   }
   .folder-menu {
     flex: none;
-    opacity: 0;
+    opacity: var(--untouched);
     transition: opacity var(--dur-out) var(--ease-out);
   }
   .folder-row:hover .folder-menu {
@@ -281,11 +281,6 @@
   .folder-row[data-current] .folder-menu,
   .folder-menu[aria-expanded="true"] {
     opacity: 1;
-  }
-  @media (hover: none) {
-    .folder-menu {
-      opacity: 1;
-    }
   }
   /* “新建文件夹” stays in view on the library row, quieter than its name. */
   .navigation-content .folder-root > .folder-create {
@@ -419,16 +414,11 @@
     height: 22px;
     margin-right: var(--space-1);
     color: var(--fg3);
-    opacity: 0;
+    opacity: var(--untouched);
     transition: var(--feedback);
   }
   .paper-tab:is(:hover, :focus-within) .ui-icon-button {
     opacity: 1;
-  }
-  @media (hover: none) {
-    .paper-tab .ui-icon-button {
-      opacity: 1;
-    }
   }
   .paper-tab .ui-button:not(.ui-icon-button) {
     flex-shrink: 1;
@@ -1170,7 +1160,7 @@
   .paper-row > .paper-check,
   .paper-tools > :not(.paper-collected),
   .paper-meta > .paper-collect {
-    opacity: 0;
+    opacity: var(--untouched);
     transition: opacity var(--dur-out) var(--ease-out);
   }
   .paper-row:hover :is(.paper-check, .paper-tools > *, .paper-collect) {
@@ -1186,11 +1176,6 @@
     .paper-row
     :is(.paper-check, .paper-collect) {
     opacity: 1;
-  }
-  @media (hover: none) {
-    .paper-row :is(.paper-check, .paper-tools > *, .paper-collect) {
-      opacity: 1;
-    }
   }
   /* The checkbox column also takes press-and-drag and Shift+click ranges. */
   .paper-check {
@@ -1497,11 +1482,6 @@
     .library-page {
       padding-inline: var(--space-5);
     }
-    /* Preview and the paper's menu go by keyboard and right-click here;
-       “加入文献库” stays. */
-    .paper-tools > :not(.paper-collect, .paper-collected) {
-      display: none;
-    }
     .paper-side > .paper-tools {
       width: 88px;
     }
@@ -1510,6 +1490,29 @@
       grid-template-columns:
         26px minmax(0, 3fr) minmax(0, 1fr) minmax(0, 1fr) 3.5em
         120px 88px;
+    }
+  }
+  /* With a mouse, preview and the paper's menu go by double-click and
+     right-click here; “加入文献库” stays. A touch screen keeps them, and
+     a focused row shows them, so Tab reaches them. */
+  @media (max-width: 1100px) and (hover: hover) and (pointer: fine) {
+    .paper-row:not(:focus-within)
+      .paper-tools
+      > :not(.paper-collect, .paper-collected) {
+      display: none;
+    }
+  }
+  @media (max-width: 720px) and (hover: hover) and (pointer: fine) {
+    .paper-row:not(:focus-within)
+      > .paper-side:not(
+        :has(
+          .paper-status-cell,
+          .paper-collect,
+          .paper-collected,
+          .paper-deleted-at
+        )
+      ) {
+      display: none;
     }
   }
   @media (max-width: 720px) {
@@ -1584,16 +1587,6 @@
     }
     .paper-side > .paper-tools {
       width: auto;
-    }
-    .paper-side:not(
-      :has(
-        .paper-status-cell,
-        .paper-collect,
-        .paper-collected,
-        .paper-deleted-at
-      )
-    ) {
-      display: none;
     }
     .paper-title {
       -webkit-line-clamp: 3;
@@ -2737,16 +2730,11 @@
     outline-offset: 2px;
   }
   .intake-record-edit {
-    opacity: 0;
+    opacity: var(--untouched);
   }
   .intake-record:hover .intake-record-edit,
   .intake-record-edit[data-focus-visible] {
     opacity: 1;
-  }
-  @media (hover: none) {
-    .intake-record-edit {
-      opacity: 1;
-    }
   }
   .intake-record-rename {
     display: flex;

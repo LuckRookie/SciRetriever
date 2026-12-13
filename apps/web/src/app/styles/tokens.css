@@ -144,6 +144,11 @@
       transform var(--dur-out) var(--ease-press);
     --feedback-hot: transform var(--dur-press) var(--ease-out);
     --disabled-opacity: 0.45;
+    /* Design core “碰到才出现”: a row's own actions wait for the pointer or
+       focus. A touch screen has no pointer resting anywhere, so there they
+       stay in view; every such action reads these two. */
+    --untouched: 0;
+    --untouched-events: none;
     --type-page: 28px;
     --title-face: var(--serif);
     --title-weight: 600;
@@ -155,6 +160,12 @@
     --lh-reading: 1.75;
     --type-section: 17px;
     --rule: var(--line2);
+  }
+  @media (hover: none), (pointer: coarse) {
+    :root {
+      --untouched: 1;
+      --untouched-events: auto;
+    }
   }
   /* The two night themes: warm white ink on dark paper. */
   :root:is([data-theme="dark"], [data-theme="candle"]) {
