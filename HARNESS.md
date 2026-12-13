@@ -122,7 +122,7 @@
   使用 Node 验证公开导入、配置拒绝和包内容，结束后清理自己的目录。
 - Full：Quick、Test 和所有已注册 project 的 build。构建元数据进入 ignored `dist/`，不进入源码或安装包。正式 build 在 TypeScript 编译后精确清理已退役的 ParserResult 执行器/发布器输出，防止增量构建遗留字节被打包；清理拒绝符号链接目录和文件，不扫描或删除其它产物。
 
-本地与 CI 采用同一套 TS 命令。CI 普通非 master 分支 push 运行 Quick；PR、master push 和手动运行执行 Full，
+本地与 CI 采用同一套 TS 命令。CI 普通非 master 分支 push 运行 Quick；PR、master push 和手动运行执行 Full（测试按文件分 4 片在 4 台机器上并行，第 1 片另跑 Quick，每片先 build），
 使用 Node 22.19.0、锁定 pnpm 及 Playwright 的测试 Chromium。安装依赖/二进制可以联网，行为测试仍只访问 fake/loopback。
 完整平台发布和 Browser 安装旅程另按对应任务验收，两个开发包的离线安装测试不能替代最终产品安装验收。详细范围见
 [TypeScript 基础开发入口](docs/development/typescript-foundation.md)。

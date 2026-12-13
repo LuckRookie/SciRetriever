@@ -32,7 +32,7 @@
 | 活动源码   | `packages/`、`apps/server/src/`、`apps/web/src/`                                                            |
 | 测试       | `packages/*/test/`、`apps/*/test/`，Vitest；`tests/fixtures/` 仅保存合成兼容 fixture                        |
 | 质量入口   | `pnpm quick / test / full`；Python Harness 仅为历史维护入口                                                 |
-| CI         | 普通非 master 分支 push 运行 TS Quick；PR、master 和手动运行执行 TS Full（Node 22.19.0）                    |
+| CI         | 普通非 master 分支 push 运行 TS Quick；PR、master 和手动运行执行 TS Full（Node 22.19.0，测试分 4 片并行）   |
 | 临时文件   | 本机真实/一次性测试用 `sandbox/`；自动化回归的临时 home/合成库及短期工具文件用系统临时目录 `sciretriever-*` |
 | 不提交内容 | `sandbox/`、个人配置、运行时 catalog、文献资产、用户语料、`.venv/`、`build/`、`dist/`、缓存和临时文件       |
 
