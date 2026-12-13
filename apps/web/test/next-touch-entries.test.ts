@@ -39,7 +39,11 @@ async function check(page: Page, origin: string, touch: boolean) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${origin}/?literature=${id}&reader=pdf`);
   await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
-  const pair = page.locator(".reader-ball-pair:enabled").first();
+  // The PDF/full-text ball: it comes once the full text is known, ahead of
+  // the note's ball, so a plain first enabled tag changes under the test.
+  const pair = page.locator(
+    '.reader-ball-row[data-ball="read"] .reader-ball-pair:enabled',
+  );
   await expect.poll(() => shown(pair)).toBe(touch);
   await shot(page, `reader-${touch ? "touch" : "desktop"}`);
   if (touch) return pair.tap();
