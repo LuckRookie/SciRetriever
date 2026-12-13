@@ -697,14 +697,15 @@ it("passes producer IDs, hashes and evidence through installed public SDK, CLI a
     };
     delete environment.SCIRETRIEVER_HOME;
     delete environment.SCIRETRIEVER_CLOAK_BUNDLE;
-    const before = spawnSync(executable, ["literature", "search", "--json"], {
-      encoding: "utf8",
-      env: environment,
-    });
+    // A read before any library exists is refused and creates none (the CLI
+    // keeps maintenance reads; business reads go through MCP, ADR 0084).
+    const before = spawnSync(
+      executable,
+      ["maintenance", "index-status", "--json"],
+      { encoding: "utf8", env: environment },
+    );
     expect(before.status).toBe(3);
-    expect(JSON.parse(before.stderr)).toEqual({
-      code: "query-not-initialized",
-    });
+    expect(JSON.parse(before.stderr)).toEqual({ code: "query-unavailable" });
     expect(existsSync(catalog)).toBe(false);
 
     const initialized = spawnSync(
@@ -833,28 +834,20 @@ it("passes producer IDs, hashes and evidence through installed public SDK, CLI a
     await application.close();
     application = undefined;
 
-    const searched = spawnSync(
-      executable,
-      ["literature", "search", "--text", "Installed journey paper", "--json"],
-      { encoding: "utf8", env: environment },
-    );
-    expect(searched.status, searched.stderr).toBe(0);
-    const page = JSON.parse(searched.stdout) as {
-      items: { literature: { literature_id: string } }[];
-    };
-    expect(page.items).toHaveLength(1);
-    const literatureId = page.items[0]!.literature.literature_id;
-    const browserSearched = spawnSync(
-      executable,
-      ["literature", "search", "--text", "Installed Browser paper", "--json"],
-      { encoding: "utf8", env: environment },
-    );
-    expect(browserSearched.status, browserSearched.stderr).toBe(0);
-    const browserLiteratureId = (
-      JSON.parse(browserSearched.stdout) as {
-        items: { literature: { literature_id: string } }[];
+    // Business reads go through the installed SDK (ADR 0084).
+    const found = async (text: string) => {
+      const reader = await server.createQueryApplication(home);
+      try {
+        return (await reader.query!.search({ query: { text } })).items;
+      } finally {
+        await reader.close();
       }
-    ).items[0]?.literature.literature_id;
+    };
+    const page = await found("Installed journey paper");
+    expect(page).toHaveLength(1);
+    const literatureId = page[0]!.literature.literature_id;
+    const browserLiteratureId = (await found("Installed Browser paper"))[0]
+      ?.literature.literature_id;
     expect(browserLiteratureId).toBeTruthy();
     if (!browserLiteratureId)
       throw new Error("discovery returned no Browser literature ID");
