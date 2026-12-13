@@ -624,9 +624,7 @@ export function createMcpServer(options: McpOptions = {}) {
       verify_catalog: "verify-catalog",
       rebuild_library_search: "rebuild-library-search",
       create_extraction: "extraction-operation",
-      read_extraction: "extraction-operation-read",
       submit_extraction: "extraction-submit",
-      read_extraction_receipt: "extraction-receipt",
       close_extraction: "extraction-close",
       cancel_extraction: "extraction-cancel",
       cleanup_extractions: "extraction-cleanup",
@@ -863,6 +861,8 @@ export function createMcpServer(options: McpOptions = {}) {
       read_references: "references",
       read_reference: "reference-read",
       prepare_extraction: "extraction-prepare",
+      read_extraction: "extraction-operation-read",
+      read_extraction_receipt: "extraction-receipt",
     };
     if (!Object.hasOwn(routes, name)) unavailable();
     // A host sharing its running Application (HTTP MCP) answers with the

@@ -1,3 +1,8 @@
+import {
+  EXTRACTION_SCHEMA_URI,
+  extractionSpecHash,
+} from "@sciretriever/contracts";
+import { externalManifestFixture } from "./external-manifest-fixture.js";
 import { citationLimitsSource } from "./citation-limits-fixture.js";
 import { ParsingFailure } from "../src/parsing/ports.js";
 import { processorFixture } from "./processor-fixture.js";
@@ -816,9 +821,10 @@ describe("formal MCP product adapter", () => {
   it("keeps query mode read-only and reports invalid calls without opening maintenance or leaking exception details", async () => {
     const env = await coreProcessingFixture();
     const maintenance = vi.fn(async () => env.app);
+    const queryFactory = () => createQueryApplication(env.home);
     const host = createMcpServer({
       applicationFactory: maintenance,
-      queryFactory: () => createQueryApplication(env.home),
+      queryFactory,
     });
     const client = await connected(host);
     try {
@@ -859,6 +865,38 @@ describe("formal MCP product adapter", () => {
           })
         ).isError,
       ).toBe(true);
+      expect(maintenance).not.toHaveBeenCalled();
+      const [base, input, sub] = JSON.parse(
+        `[{"schema_version":1,"spec_id":"ro.spec","spec_version":"1","record_meaning":"obs","output_schema":{"$schema":"${EXTRACTION_SCHEMA_URI}","type":"object","properties":{"v":{"type":"string"}},"required":["v"],"additionalProperties":false},"field_instructions":[],"inclusion_rules":[],"missing_value_rules":[],"evidence_policy":{"field_granularity":"file","required_pointers":"record-root","cross_input_relation":"optional"},"required_capabilities":["material-file-v1"]},{"input_id":"s1","literature_id":"${env.parseRequest.literature_id}","asset_id":"${env.asset.asset_id}","asset_sha256":"${env.asset.sha256}","document_version_id":null},{"schema_version":1,"submission_key":"k1","batch_id":"b1","records":[],"relations":[],"coverage":[{"input_id":"s1","status":"processed-no-records","reason":null}],"producer":{"method_id":"m","method_version":"1","usage":{}}}]`,
+      );
+      const specIn = { ...base, spec_sha256: await extractionSpecHash(base) };
+      const { spec, manifest } = await externalManifestFixture(
+        env.app.documentRead,
+        { spec: specIn, inputs: [input] },
+      );
+      const d = env.app.extractionDelivery;
+      const op = await d.create({ caller_id: "ro", spec, manifest });
+      const acc = await d.submit({ ...sub, operation_id: op.operation_id });
+      const rw = createMcpServer({
+        maintenance: true,
+        applicationFactory: async () => env.app,
+        queryFactory,
+      });
+      const wc = await connected(rw);
+      try {
+        for (const [name, key, hit] of [
+          ["read_extraction", "operation_id", op.operation_id],
+          ["read_extraction_receipt", "receipt_id", acc.receipt.receipt_id],
+        ] as const) {
+          expect(tools.some((t) => t.name === name)).toBe(true);
+          for (const val of [hit, "missing", "!bad!"]) {
+            const req = { name, arguments: { [key]: val } };
+            expect(await client.callTool(req)).toEqual(await wc.callTool(req));
+          }
+        }
+      } finally {
+        await Promise.all([wc.close(), rw.close()]);
+      }
       expect(maintenance).not.toHaveBeenCalled();
     } finally {
       await client.close();

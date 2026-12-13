@@ -546,6 +546,10 @@ export interface QueryApplication {
   >;
   readonly documentRead: DocumentReadService | null;
   readonly extractionPreparation: ExtractionPreparationService | null;
+  readonly extractionRead?: Pick<
+    ExtractionDeliveryService,
+    "operation" | "receipt"
+  > | null;
   readonly context: MaterialContextService | null;
   readonly knowledgeContext: KnowledgeContextService | null;
   close(): Promise<void>;
@@ -3011,21 +3015,20 @@ export async function createQueryApplication(
   if (typeof homeValue !== "string" || !homeValue.startsWith("/"))
     throw new Error("query application operation failed");
   const home = resolve(homeValue);
-  const unavailable = (): QueryApplication => ({
-    readiness: {
-      status: "unavailable",
-      schema_version: null,
-      schema_fingerprint: null,
-    },
+  const empty = (
+    status: "unavailable" | "not-initialized",
+    onClose: () => Promise<void> = async () => undefined,
+  ): QueryApplication => ({
+    readiness: { status, schema_version: null, schema_fingerprint: null },
     query: null,
     literatureArtifacts: null,
     documentRead: null,
     extractionPreparation: null,
     context: null,
     knowledgeContext: null,
-
-    close: async () => undefined,
+    close: onClose,
   });
+  const unavailable = () => empty("unavailable");
   let configuration: OrdinaryConfiguration;
   if (options.configuration) {
     configuration = options.configuration;
@@ -3057,21 +3060,7 @@ export async function createQueryApplication(
     catalogStat = await lstat(catalogPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      return {
-        readiness: {
-          status: "not-initialized",
-          schema_version: null,
-          schema_fingerprint: null,
-        },
-        query: null,
-        literatureArtifacts: null,
-        documentRead: null,
-        extractionPreparation: null,
-        context: null,
-        knowledgeContext: null,
-
-        close: async () => undefined,
-      };
+      return empty("not-initialized");
     return unavailable();
   }
   if (!catalogStat.isFile() || catalogStat.isSymbolicLink())
@@ -3098,6 +3087,7 @@ export async function createQueryApplication(
   let proofreadRenderer: PdfRegionRenderer | undefined;
   let proofreadImages: MupdfPageRenderer | undefined;
   let extractionPreparation: ExtractionPreparationService | null = null;
+  let extractionRead: ExtractionDeliveryService | null = null;
   let context: MaterialContextService | null = null;
   let knowledgeContext: KnowledgeContextService | null = null;
   let processorRead: SqliteProcessorStorage | null = null;
@@ -3111,6 +3101,7 @@ export async function createQueryApplication(
       for (const release of [
         // Cancel in-flight preparation before awaiting slower releases.
         async () => extractionPreparation?.close(),
+        () => extractionRead?.shutdown(),
         () => importSessions.close(),
         () => queryAttachments?.close(),
         async () => processorRead?.close(),
@@ -3163,21 +3154,7 @@ export async function createQueryApplication(
   }
   if (preflight.status === "not-initialized") {
     await close();
-    return {
-      readiness: {
-        status: "not-initialized",
-        schema_version: null,
-        schema_fingerprint: null,
-      },
-      query: null,
-      literatureArtifacts: null,
-      documentRead: null,
-      extractionPreparation: null,
-      context: null,
-      knowledgeContext: null,
-
-      close,
-    };
+    return empty("not-initialized", close);
   }
   if (preflight.status !== "ready" || !preflight.schema) {
     await close();
@@ -3433,6 +3410,10 @@ export async function createQueryApplication(
       literatureArtifacts: new LiteratureArtifactService(database, files),
       documentRead,
       extractionPreparation,
+      extractionRead: (extractionRead = new ExtractionDeliveryService(
+        database,
+        documentRead,
+      )),
       context,
       knowledgeContext,
       indexRefreshStatus: () =>

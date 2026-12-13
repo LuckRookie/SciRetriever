@@ -21,6 +21,8 @@ import {
   parseDocumentLayersRequest,
   parseDocumentLayersResult,
   parseDocumentReadResult,
+  parseExtractionOperationResult,
+  parseExtractionReceiptResult,
   parseFormDraftsPartResult,
   parseLiteratureId,
   type DocumentReadOperation,
@@ -31,6 +33,10 @@ import { ArchiveError } from "../archive/orchestrator.js";
 import type { QueryApplication } from "../bootstrap/application.js";
 import { AnnotationError } from "../document/annotations.js";
 import { DocumentReadError } from "../document/read.js";
+import {
+  ExtractionDeliveryError,
+  type ExtractionDeliveryService,
+} from "../extraction/delivery.js";
 import { ExtractionPreparationError } from "../extraction/prepare.js";
 import { ExtractionSpecError } from "../extraction/spec.js";
 import { MetadataFieldError } from "../literature/metadata-service.js";
@@ -87,6 +93,23 @@ export function operationRecord(
 }
 function unavailable(): never {
   throw new ProductOperationError("query-unavailable");
+}
+export async function executeExtractionRead(
+  reader: Pick<ExtractionDeliveryService, "operation" | "receipt">,
+  operation: "operation-read" | "receipt",
+  input: unknown,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (signal?.aborted) throw new ProductOperationError("operation-cancelled");
+  const key = operation === "receipt" ? "receipt_id" : "operation_id";
+  const id = operationRecord(input, [key])[key];
+  if (typeof id !== "string") throw new ContractValidationError();
+  if (operation === "receipt") {
+    const value = await reader.receipt(id);
+    return value === null ? null : parseExtractionReceiptResult(value);
+  }
+  const value = await reader.operation(id);
+  return value === null ? null : parseExtractionOperationResult(value);
 }
 export const QUERY_OPERATIONS = [
   "intake-batch-status",
@@ -154,6 +177,8 @@ export const QUERY_OPERATIONS = [
   "context",
   "knowledge-context",
   "extraction-prepare",
+  "extraction-operation-read",
+  "extraction-receipt",
 ] as const;
 export type QueryOperation = (typeof QUERY_OPERATIONS)[number];
 /** Closed product operations shared by protocol adapters. Never initializes or writes a library. */
@@ -228,57 +253,34 @@ async function readQuery(
       signal,
     );
   }
-  if (operation === "filters") {
-    if (!q.filters) unavailable();
-    return q.filters.query(value, signal);
+  const directQuery = {
+    filters: q.filters,
+    folders: q.folders,
+    marks: q.marks,
+    attachments: q.attachments,
+    notes: q.notes,
+    snapshots: q.snapshots,
+    archive: q.archive,
+  } as const;
+  if (Object.hasOwn(directQuery, operation)) {
+    const service = directQuery[operation as keyof typeof directQuery];
+    if (!service) unavailable();
+    return service.query(value, signal);
   }
-  if (operation === "folders") {
-    if (!q.folders) unavailable();
-    return q.folders.query(value, signal);
-  }
-  if (operation === "marks") {
-    if (!q.marks) unavailable();
-    return q.marks.query(value, signal);
-  }
-  if (operation === "attachments") {
-    if (!q.attachments) unavailable();
-    return q.attachments.query(value, signal);
-  }
-  if (operation === "notes") {
-    if (!q.notes) unavailable();
-    return q.notes.query(value, signal);
-  }
-  if (operation === "library-trash") {
-    if (!q.trash) unavailable();
+  if (operation === "library-trash" || operation === "duplicates") {
+    const service = operation === "library-trash" ? q.trash : q.duplicates;
+    if (!service) unavailable();
     try {
-      return await q.trash.query(value, signal);
+      return await service.query(value, signal);
     } catch (cause) {
       if (cause instanceof ContractValidationError)
         throw new ProductOperationError("invalid-request", { cause });
       throw cause;
     }
-  }
-  if (operation === "duplicates") {
-    if (!q.duplicates) unavailable();
-    try {
-      return await q.duplicates.query(value, signal);
-    } catch (cause) {
-      if (cause instanceof ContractValidationError)
-        throw new ProductOperationError("invalid-request", { cause });
-      throw cause;
-    }
-  }
-  if (operation === "snapshots") {
-    if (!q.snapshots) unavailable();
-    return q.snapshots.query(value, signal);
   }
   if (operation === "archive-arrangement") {
     if (!q.archiveArrangement) unavailable();
     return q.archiveArrangement.read(value, signal);
-  }
-  if (operation === "archive") {
-    if (!q.archive) unavailable();
-    return q.archive.query(value, signal);
   }
   if (operation === "tags") {
     if (!q.tags) unavailable();
@@ -566,38 +568,22 @@ async function readQuery(
     if (!reader) unavailable();
     const kind = operation.slice(9) as DocumentReadOperation;
     const request = parseDocumentReadRequest(kind, value);
-    let result: unknown;
-    switch (kind) {
-      case "default":
-        result = await reader.default(request, signal);
-        break;
-      case "describe":
-        result = await reader.describe(request, signal);
-        break;
-      case "outline":
-        result = await reader.outline(request, signal);
-        break;
-      case "segments":
-        result = await reader.segments(request, signal);
-        break;
-      case "slice":
-        result = await reader.slice(request, signal);
-        break;
-      case "resources":
-        result = await reader.resources(request, signal);
-        break;
-      case "resource":
-        result = await reader.resource(request, signal);
-        break;
-      case "evidence":
-        result = await reader.resolveEvidence(request, signal);
-        break;
-      case "material":
-        result = await reader.materialEvidence(request, signal);
-        break;
-      default:
-        throw new ContractValidationError();
-    }
+    const handlers: Record<
+      DocumentReadOperation,
+      (req: unknown, sig?: AbortSignal) => Promise<unknown>
+    > = {
+      default: (req, sig) => reader.default(req, sig),
+      describe: (req, sig) => reader.describe(req, sig),
+      outline: (req, sig) => reader.outline(req, sig),
+      segments: (req, sig) => reader.segments(req, sig),
+      slice: (req, sig) => reader.slice(req, sig),
+      resources: (req, sig) => reader.resources(req, sig),
+      resource: (req, sig) => reader.resource(req, sig),
+      evidence: (req, sig) => reader.resolveEvidence(req, sig),
+      material: (req, sig) => reader.materialEvidence(req, sig),
+    };
+    if (!Object.hasOwn(handlers, kind)) throw new ContractValidationError();
+    const result = await handlers[kind](request, signal);
     try {
       return parseDocumentReadResult(kind, result, request);
     } catch (error) {
@@ -685,6 +671,15 @@ async function readQuery(
     case "extraction-prepare":
       if (!q.extractionPreparation) unavailable();
       return q.extractionPreparation.prepare(value, signal);
+    case "extraction-operation-read":
+    case "extraction-receipt":
+      if (!q.extractionRead) unavailable();
+      return executeExtractionRead(
+        q.extractionRead,
+        operation.slice(11) as "operation-read" | "receipt",
+        value,
+        signal,
+      );
     case "analysis-inputs": {
       if (!q.documentRead) unavailable();
       const input = operationRecord(value, ["literature_ids"]);
@@ -782,6 +777,7 @@ export function isQueryFailure(
     error instanceof DocumentReadError ||
     error instanceof MaterialContextError ||
     error instanceof KnowledgeContextError ||
+    error instanceof ExtractionDeliveryError ||
     error instanceof ExtractionPreparationError ||
     error instanceof ExtractionSpecError ||
     error instanceof LiteratureNotFoundError ||

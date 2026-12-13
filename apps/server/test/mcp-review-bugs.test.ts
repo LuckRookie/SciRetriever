@@ -65,14 +65,14 @@ describe("MCP and task review bug regressions (Task 25)", () => {
       ...BROWSER_MAINTENANCE_TOOLS,
     ];
 
-    // C-1: in MAINTENANCE_TOOLS, only read_extraction and read_extraction_receipt are read-only.
+    // C-1: MAINTENANCE_TOOLS contains no read-only tools (read_extraction / read_extraction_receipt live in QUERY_TOOLS).
     const maintenanceReadOnly = MAINTENANCE_TOOLS.filter(
       (tool) => tool.annotations?.readOnlyHint === true,
     ).map((tool) => tool.name);
-    expect(maintenanceReadOnly.sort()).toEqual([
-      "read_extraction",
-      "read_extraction_receipt",
-    ]);
+    expect(maintenanceReadOnly).toEqual([]);
+    expect(QUERY_TOOLS.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["read_extraction", "read_extraction_receipt"]),
+    );
 
     for (const writeName of [
       "archive_arrangement_edit",

@@ -846,6 +846,16 @@ export const QUERY_TOOLS: readonly Tool[] = [
     object({ request: { type: "object" } }),
   ),
   tool(
+    "read_extraction",
+    "Read a saved extraction delivery operation.",
+    object({ operation_id: text }),
+  ),
+  tool(
+    "read_extraction_receipt",
+    "Read a persisted delivery receipt; acceptance is protocol validation, not downstream scientific approval.",
+    object({ receipt_id: text }),
+  ),
+  tool(
     "list_tasks",
     "List persisted tasks with progress {total,done,published?}, cursor and active/attention/ended filter. done counts targets with completed, failed or skipped dispositions; published (on archive build tasks) counts targets that completed lane 1. Read-only; does not recover or execute tasks.",
     object(
@@ -1582,20 +1592,10 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     WRITE_LOCAL,
   ),
   tool(
-    "read_extraction",
-    "Read a saved extraction delivery operation.",
-    object({ operation_id: text }),
-  ),
-  tool(
     "submit_extraction",
     "Validate and deliver caller-produced evidence-linked candidates. request follows ExtractionSubmission; retain idempotency keys on retry.",
     object({ request: { type: "object" } }),
     WRITE_LOCAL,
-  ),
-  tool(
-    "read_extraction_receipt",
-    "Read a persisted delivery receipt; acceptance is protocol validation, not downstream scientific approval.",
-    object({ receipt_id: text }),
   ),
   tool(
     "close_extraction",

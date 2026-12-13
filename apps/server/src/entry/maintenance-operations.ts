@@ -16,7 +16,6 @@ import {
   parseUncollectLiteraturesRequest,
   parseExtractionAcceptedResult,
   parseExtractionOperationResult,
-  parseExtractionReceiptResult,
   parseExtractionSubmission,
   parseLiteratureId,
   parseIndexRebuildRequest,
@@ -39,7 +38,11 @@ import { MetadataFieldError } from "../literature/metadata-service.js";
 import { ProofreadError } from "../proofread/service.js";
 import { TagError } from "../tags/rules.js";
 import { createMetadataOperations } from "./metadata-operations.js";
-import { operationRecord, ProductOperationError } from "./query-operations.js";
+import {
+  executeExtractionRead,
+  operationRecord,
+  ProductOperationError,
+} from "./query-operations.js";
 import { manageTags } from "./tag-operations.js";
 import { createTaskOperations } from "./task-operations.js";
 import { submitLiteratureRecognition } from "./literature-recognition.js";
@@ -73,24 +76,18 @@ export async function executeExtraction(
         await delivery.submit(input, signal),
         parseExtractionSubmission(input),
       );
-    case "receipt": {
-      const r = operationRecord(input, ["receipt_id"]);
-      if (typeof r.receipt_id !== "string") throw new ContractValidationError();
-      const value = await delivery.receipt(r.receipt_id);
-      return value === null ? null : parseExtractionReceiptResult(value);
-    }
+    case "receipt":
     case "operation-read":
+      return executeExtractionRead(delivery, operation, input, signal);
     case "close":
     case "cancel": {
       const r = operationRecord(input, ["operation_id"]);
       if (typeof r.operation_id !== "string")
         throw new ContractValidationError();
       const value =
-        operation === "operation-read"
-          ? await delivery.operation(r.operation_id)
-          : operation === "close"
-            ? await delivery.closeOperation(r.operation_id, signal)
-            : await delivery.cancelOperation(r.operation_id, signal);
+        operation === "close"
+          ? await delivery.closeOperation(r.operation_id, signal)
+          : await delivery.cancelOperation(r.operation_id, signal);
       return value === null ? null : parseExtractionOperationResult(value);
     }
     case "cleanup": {
