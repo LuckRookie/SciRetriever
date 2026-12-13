@@ -30,6 +30,9 @@ export class TranslationCache {
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const { DatabaseSync } = await import("node:sqlite");
       const db = new DatabaseSync(this.path);
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.exec("PRAGMA journal_mode = WAL");
+      db.exec("PRAGMA synchronous = NORMAL");
       db.exec(
         "CREATE TABLE IF NOT EXISTS translations (key TEXT PRIMARY KEY, target_language TEXT NOT NULL, translation TEXT NOT NULL, model TEXT NOT NULL, used INTEGER NOT NULL)",
       );
@@ -65,23 +68,7 @@ export class TranslationCache {
       model: row.model,
     };
   }
-  async put(key: string, value: CachedTranslation): Promise<void> {
-    const db = await this.database();
-    db.prepare(
-      "INSERT OR REPLACE INTO translations (key, target_language, translation, model, used) VALUES (?, ?, ?, ?, ?)",
-    ).run(
-      key,
-      value.target_language,
-      value.translation,
-      value.model,
-      this.next(db),
-    );
-    db.prepare(
-      "DELETE FROM translations WHERE key NOT IN (SELECT key FROM translations ORDER BY used DESC LIMIT ?)",
-    ).run(this.limit);
-  }
-  async size(): Promise<number> {
-    const db = await this.database();
+  private count(db: DatabaseSync): number {
     return Number(
       (
         db.prepare("SELECT COUNT(*) AS n FROM translations").get() as {
@@ -89,6 +76,33 @@ export class TranslationCache {
         }
       ).n,
     );
+  }
+  async put(key: string, value: CachedTranslation): Promise<void> {
+    const db = await this.database();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare(
+        "INSERT OR REPLACE INTO translations (key, target_language, translation, model, used) VALUES (?, ?, ?, ?, ?)",
+      ).run(
+        key,
+        value.target_language,
+        value.translation,
+        value.model,
+        this.next(db),
+      );
+      const excess = this.count(db) - this.limit;
+      if (excess > 0)
+        db.prepare(
+          "DELETE FROM translations WHERE rowid IN (SELECT rowid FROM translations ORDER BY used ASC LIMIT ?)",
+        ).run(excess);
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  async size(): Promise<number> {
+    return this.count(await this.database());
   }
   async close(): Promise<void> {
     this.closed = true;

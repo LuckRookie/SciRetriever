@@ -1,4 +1,3 @@
-import { NetworkConfigurationError } from "@sciretriever/contracts";
 import {
   sourceConfiguration,
   SourceConfigurationError,
@@ -9,6 +8,7 @@ import {
   withoutRestartAdmission,
 } from "../application/restart-admission.js";
 import { WebSupervisorError } from "./web-supervisor.js";
+import { executeAccountsResetPassword } from "./accounts.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import {
   sourceProbes,
@@ -17,6 +17,7 @@ import {
 import { withActivity, machineActor } from "../logging/activity.js";
 import {
   ContractValidationError,
+  NetworkConfigurationError,
   isIntakeBibliographyFormat,
   parseDiscoveryRunId,
   parseDocumentRequest,
@@ -32,11 +33,10 @@ import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
 import * as applicationBootstrap from "../bootstrap/application.js";
-import {
-  QueryApplicationError,
-  type Application,
-  type ApplicationOptions,
-  type QueryApplication,
+import type {
+  Application,
+  ApplicationOptions,
+  QueryApplication,
 } from "../bootstrap/application.js";
 import { ConfigurationBoundaryError } from "../configuration/index.js";
 import {
@@ -171,8 +171,9 @@ function output(value: unknown, options: CliOptions): CliResult {
 
 function usage(options: CliOptions): CliResult {
   const text =
-    "Usage: sciretriever [--account USERNAME] <web|mcp|browser|jobs|storage|maintenance|document|config|import|export|archive|doctor> ...\n" +
+    "Usage: sciretriever [--account USERNAME] <web|mcp|browser|jobs|storage|maintenance|document|config|import|export|archive|accounts|doctor> ...\n" +
     "  web [--port 4174] [--host IPv4]  # login required; writes Web key to ~/.sciretriever/web-key (uses SCIRETRIEVER_WEB_PASSWORD if set)\n" +
+    "  accounts reset-password USERNAME  # reset password offline from stdin (stop web first)\n" +
     "  mcp [--maintenance] [--workbench-url http://127.0.0.1:PORT]\n" +
     "  browser session --workbench-url URL --request FILE|- [--maintenance]  # NDJSON connection\n" +
     "  jobs runtime --workbench-url URL --request FILE|- [--maintenance]  # operate in the Web owner\n" +
@@ -577,7 +578,7 @@ async function withQueryApplication<T>(
         !application.query ||
         !application.literatureArtifacts
       ) {
-        throw new QueryApplicationError(
+        throw new applicationBootstrap.QueryApplicationError(
           application.readiness.status === "ready"
             ? "unavailable"
             : application.readiness.status,
@@ -1520,6 +1521,8 @@ async function execute(
   if (group === "export") return executeExport(command, args, options);
   if (group === "archive") return executeArchive(command, args, options);
   if (group === "jobs") return executeJobs(command, args, options);
+  if (group === "accounts")
+    return executeAccountsResetPassword(args, options, invalidInput);
   invalidInput();
 }
 
@@ -1537,17 +1540,10 @@ function extractGlobalAccountArg(args: readonly string[]): {
       rest.push(...args.slice(i));
       break;
     }
-    if (token === "--account") {
+    if (token === "--account" || token.startsWith("--account=")) {
       if (account !== null) invalidInput();
-      const next = args[i + 1];
-      if (!next || next.startsWith("-")) invalidInput();
-      account = next;
-      i++;
-      continue;
-    }
-    if (token.startsWith("--account=")) {
-      if (account !== null) invalidInput();
-      const value = token.slice("--account=".length);
+      const value =
+        token === "--account" ? args[++i] : token.slice("--account=".length);
       if (!value || value.startsWith("-")) invalidInput();
       account = value;
       continue;
@@ -1583,7 +1579,7 @@ export async function runCli(
       if (!rest.length || rest[0] === "--help" || rest[0] === "-h") {
         return usage(effective);
       }
-      if (rest[0] === "web") invalidInput();
+      if (rest[0] === "web" || rest[0] === "accounts") invalidInput();
       const accountTarget = await enterAccountMaintenance({
         systemHome: configurationHome(effective),
         username: account,
@@ -1641,7 +1637,7 @@ export async function runCli(
       isQueryFailure(error) ||
       isMaintenanceFailure(error) ||
       error instanceof CliBusinessError ||
-      error instanceof QueryApplicationError ||
+      error instanceof applicationBootstrap.QueryApplicationError ||
       error instanceof ArtifactExportError ||
       error instanceof BibliographyExportError ||
       error instanceof LiteratureNotFoundError;
@@ -1685,7 +1681,7 @@ export async function runCli(
                     error instanceof ArticleIdentityError ||
                     error instanceof ProcessingTaskError
                   ? error.code
-                  : error instanceof QueryApplicationError
+                  : error instanceof applicationBootstrap.QueryApplicationError
                     ? error.code
                     : probeCancelled
                       ? "configuration-test-cancelled"

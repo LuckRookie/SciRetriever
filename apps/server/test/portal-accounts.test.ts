@@ -12,8 +12,11 @@ import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { openLockedAccountStore } from "../src/cli/accounts.js";
+import { runCli } from "../src/cli/main.js";
 import {
   decodePortalHeaderValue,
   derivePasswordHash,
@@ -976,6 +979,80 @@ describe("Portal account store, auth, and streaming proxy (ADR 0081)", () => {
       await worker.close();
       await session.close();
       store.close();
+    }
+  });
+
+  it("accounts reset-password resets offline, guards lock/errors, and audits", async () => {
+    const home = await makeTempHome();
+    const o = { initialKey: INITIAL_KEY, keySource: "web-key-file" } as const;
+    const s = await AccountStore.open(home, o);
+    const id = s.findAdminAccount()!.account_id;
+    const sess = s.createSession({ accountId: id, browser: null, os: null });
+    const bob = randomUUID();
+    await s.createAccount({
+      accountId: bob,
+      username: "bob",
+      usernameKey: "bob",
+      displayName: "Bob",
+      role: "member",
+      libraryHome: join(home, "bob"),
+      initialPassword: "bob-init-password",
+      actorAccountId: id,
+    });
+    s.disableAccount({ targetAccountId: bob, actorAccountId: id });
+    s.close();
+    const base = ["accounts", "reset-password"];
+    const run = async (args: string[], input = "") => {
+      let out = "",
+        err = "";
+      const { code } = await runCli([...args, "--json"], {
+        home,
+        stdin: Readable.from([input]),
+        stdout: (t) => (out += t),
+        stderr: (t) => (err += t),
+      });
+      return { code, out, err };
+    };
+    const held = await openLockedAccountStore(home, o);
+    try {
+      const busy = await run([...base, "admin"], "valid-new-pass\n");
+      expect(busy.code).toBe(3);
+      expect(JSON.parse(busy.err).code).toBe("portal-running");
+      expect(busy.err).toContain("停服务");
+    } finally {
+      held.store.close();
+      await held.lock.release();
+    }
+    for (const [args, input, code, errCode] of [
+      [[...base, "nobody"], "valid-pass-1\n", 4, "account-not-found"],
+      [[...base, "bob"], "valid-pass-1\n", 3, "account-disabled"],
+      [[...base, "admin"], "short\n", 2, "password-invalid"],
+      [[...base, "admin"], "ADMIN\n", 2, "password-invalid"],
+      [[...base, "admin", "extra"], "", 2, "invalid-command-input"],
+    ] as [string[], string, number, string][]) {
+      const r = await run(args, input);
+      expect([r.code, JSON.parse(r.err).code]).toEqual([code, errCode]);
+    }
+    expect((await run(["--account", "admin", ...base, "admin"])).code).toBe(2);
+    const pw = "new-admin-pass-2026";
+    const ok = await run([...base, "admin"], `${pw}\r\n`);
+    expect([ok.code, (ok.out + ok.err).includes(pw)]).toEqual([0, false]);
+    expect(JSON.parse(ok.out).revoked_sessions).toBe(1);
+    const c = await AccountStore.open(home, o);
+    try {
+      const u = c.findAccountById(id)!;
+      expect(u.must_change_password).toBe(true);
+      expect(await c.verifyAccountPassword(u, INITIAL_KEY)).toBe(false);
+      expect(await c.verifyAccountPassword(u, pw)).toBe(true);
+      expect(c.lookupSession(sess.ok ? sess.token : "").state).toBe("missing");
+      const a = c.listAuditForAccount(id);
+      const item = a.ok ? a.page.items[0] : undefined;
+      expect(item?.action).toBe("account.reset-password");
+      expect(item?.actor_name).toBeTruthy();
+      expect(item?.detail).toMatchObject({ revoked_sessions: 1, via: "cli" });
+      expect(typeof item?.detail.os_user).toBe("string");
+    } finally {
+      c.close();
     }
   });
 });

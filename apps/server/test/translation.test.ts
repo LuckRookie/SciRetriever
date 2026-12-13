@@ -231,6 +231,41 @@ it("keeps at most the configured number of entries, evicting the one used longes
     await reopened.close();
   }
 });
+it("evicts excess entries in strict LRU order by rowid when full, on key overwrite, and when reopened with a smaller limit", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sciretriever-translation-lru-"));
+  const path = join(dir, "translations.sqlite");
+  const entry = (label: string) => ({
+    translation: `译:${label}`,
+    target_language: "zh-Hans" as const,
+    model: "p/a",
+  });
+  const cache = new TranslationCache(path, 5);
+  try {
+    for (let i = 1; i <= 5; i++) await cache.put(`k${i}`, entry(`v${i}`));
+    await cache.get("k1");
+    await cache.put("k2", entry("v2-new")); // overwrite at capacity keeps all 5
+    expect(await cache.size()).toBe(5);
+    await cache.put("k6", entry("v6")); // k3 is oldest
+    expect(await cache.size()).toBe(5);
+    expect(await cache.get("k3")).toBeNull();
+    expect(await cache.get("k2")).toMatchObject({ translation: "译:v2-new" });
+  } finally {
+    await cache.close();
+  }
+  const smaller = new TranslationCache(path, 3);
+  try {
+    await smaller.put("k7", entry("v7")); // excess=3: evicts k4, k5, k1
+    expect(await smaller.size()).toBe(3);
+    expect(await smaller.get("k4")).toBeNull();
+    expect(await smaller.get("k5")).toBeNull();
+    expect(await smaller.get("k1")).toBeNull();
+    for (const kept of ["k6", "k2", "k7"])
+      expect(await smaller.get(kept)).not.toBeNull();
+  } finally {
+    await smaller.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 it("refuses an unregistered model, oversized or malformed input, and never calls a model for them", async () => {
   const { service, cache, calls } = await setup();
   try {

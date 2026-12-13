@@ -15,12 +15,12 @@ import {
   type PortalUsageReport,
   type QuotaCategory,
 } from "../application/portal-gate.js";
-import type {
-  AccountsDataRoot,
-  ConfigurationApplyRequest,
-  ConfigurationApplyState,
+import {
+  parseConfigurationApplyState,
+  type AccountsDataRoot,
+  type ConfigurationApplyRequest,
+  type ConfigurationApplyState,
 } from "@sciretriever/contracts";
-import { parseConfigurationApplyState } from "@sciretriever/contracts";
 import {
   readAccountLayerConfig,
   resetAccountServiceFilesOnDisk,
@@ -42,13 +42,13 @@ import { unmanagedApply, sourceDetails } from "../configuration/sources.js";
 import { createLogger } from "../logging/index.js";
 import type { BudgetClock, BudgetLimits } from "../network/budget.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
+import { openLockedAccountStore } from "./accounts.js";
 import {
   validateWorkbenchAccess,
   type WorkbenchAccessOptions,
 } from "../workbench/access.js";
 import {
   ACCOUNT_QUOTA_CATEGORIES,
-  AccountStore,
   computeAgentsUsageAmount,
   localYearMonth,
   type AccountQuotaCategory,
@@ -1747,25 +1747,21 @@ export async function startWebSupervisor(
 
   const systemHome = resolve(options.home);
   const host = options.access.host ?? "0.0.0.0";
-  const idleTimeoutMs = options.idleTimeoutMs ?? LIBRARY_IDLE_TIMEOUT_MS;
-  const maxOpenLibraries =
-    options.maxOpenLibraries ?? MAX_OPEN_MEMBER_LIBRARIES;
-  const idleCheckIntervalMs =
-    options.idleCheckIntervalMs ??
-    Math.min(60_000, Math.max(50, Math.floor(idleTimeoutMs / 2)));
-
-  // Resolve and validate web-key before creating accounts.sqlite or opening any library.
+  const idleTimeoutMs = options.idleTimeoutMs ?? LIBRARY_IDLE_TIMEOUT_MS,
+    maxOpenLibraries = options.maxOpenLibraries ?? MAX_OPEN_MEMBER_LIBRARIES,
+    idleCheckIntervalMs =
+      options.idleCheckIntervalMs ??
+      Math.min(60_000, Math.max(50, Math.floor(idleTimeoutMs / 2)));
   const resolvedKey = await resolveWebKeyFile(
-    systemHome,
-    options.access.password,
-  );
-  const keySource =
-    options.access.password !== undefined
-      ? "configured-password"
-      : resolvedKey.generated
-        ? "generated"
-        : "web-key-file";
-
+      systemHome,
+      options.access.password,
+    ),
+    keySource =
+      options.access.password !== undefined
+        ? "configured-password"
+        : resolvedKey.generated
+          ? "generated"
+          : "web-key-file";
   const entry =
     options.workerEntry ??
     fileURLToPath(
@@ -1861,14 +1857,17 @@ export async function startWebSupervisor(
     );
   }
 
-  // 1. Open or create accounts.sqlite; migrate single-user admin atomically if empty.
-  const store = await AccountStore.open(systemHome, {
-    initialKey: resolvedKey.key,
-    keySource,
-    ...(options.beforeMigrationCommit
-      ? { beforeMigrationCommit: options.beforeMigrationCommit }
-      : {}),
-  });
+  // 1. Open or create accounts.sqlite under cross-process lock; migrate admin if empty.
+  const { store, lock: accountLock } = await openLockedAccountStore(
+    systemHome,
+    {
+      initialKey: resolvedKey.key,
+      keySource,
+      ...(options.beforeMigrationCommit
+        ? { beforeMigrationCommit: options.beforeMigrationCommit }
+        : {}),
+    },
+  );
 
   const systemConfigOwner = new TypeScriptConfigurationOwner(systemHome);
   const libraryStats = await LibraryStatsService.open({
@@ -2488,8 +2487,9 @@ export async function startWebSupervisor(
       try {
         store.close();
       } catch {
-        // Store already closed.
+        /* Store already closed. */
       }
+      await accountLock.release().catch(() => undefined);
       resolveStopped(protocolFailed ? 1 : 0);
     })();
     return stopPromise;

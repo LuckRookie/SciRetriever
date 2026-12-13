@@ -693,23 +693,16 @@ export class AccountStore {
     const dir = dirname(dbPath);
     await mkdir(dir, { recursive: true, mode: 0o700 });
 
-    let existed = false;
+    let existed = true;
     try {
-      const st = await lstat(dbPath);
-      existed = true;
-      if (st.isSymbolicLink() || !st.isFile())
-        throw new AccountStoreError(
-          "accounts-db-invalid",
-          `Account store ${dbPath} must be a regular file`,
-        );
-    } catch (error: unknown) {
-      if (error instanceof AccountStoreError) throw error;
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-        throw new AccountStoreError(
-          "accounts-db-invalid",
-          `Cannot inspect account store ${dbPath}`,
-          { cause: error },
-        );
+      await assertAccountsDbFile(dbPath);
+    } catch (error) {
+      if (
+        error instanceof AccountStoreError &&
+        error.code === "accounts-db-missing"
+      )
+        existed = false;
+      else throw error;
     }
 
     // Derive admin password hash before entering the synchronous write transaction
@@ -1401,8 +1394,9 @@ export class AccountStore {
 
   async resetAccountPassword(input: {
     readonly targetAccountId: string;
-    readonly actorAccountId: string;
+    readonly actorAccountId: string | null;
     readonly newPassword: string;
+    readonly auditDetail?: Record<string, unknown>;
   }): Promise<
     | { readonly ok: true; readonly revokedSessionIds: readonly string[] }
     | {
@@ -1410,8 +1404,9 @@ export class AccountStore {
         readonly code: "account-not-found" | "password-invalid";
       }
   > {
-    if (this.closed) return { ok: false, code: "account-not-found" };
-    const existing = this.findAccountById(input.targetAccountId);
+    const existing = this.closed
+      ? null
+      : this.findAccountById(input.targetAccountId);
     if (!existing) return { ok: false, code: "account-not-found" };
     if (
       !validatePasswordForAccount(
@@ -1421,30 +1416,34 @@ export class AccountStore {
       )
     )
       return { ok: false, code: "password-invalid" };
-    const salt = randomBytes(16);
-    const hash = await derivePasswordHash(input.newPassword, salt);
-    const nowIso = new Date().toISOString();
+    const salt = randomBytes(16),
+      hash = await derivePasswordHash(input.newPassword, salt),
+      nowIso = new Date().toISOString();
     try {
       this.db.exec("BEGIN IMMEDIATE");
       try {
-        const row = this.stmtFindById.get(input.targetAccountId);
-        if (!row) {
+        if (!this.stmtFindById.get(input.targetAccountId)) {
           this.db.exec("ROLLBACK");
           return { ok: false, code: "account-not-found" };
         }
-        const sessionRows = this.stmtListSessionIdsForAccount.all(
-          input.targetAccountId,
-        ) as { session_id: string }[];
-        const revokedIds = sessionRows.map((r) => r.session_id);
+        const revokedIds = (
+          this.stmtListSessionIdsForAccount.all(input.targetAccountId) as {
+            session_id: string;
+          }[]
+        ).map((r) => r.session_id);
         this.stmtResetPassword.run(salt, hash, nowIso, input.targetAccountId);
         this.stmtDeleteAllSessionsForAccount.run(input.targetAccountId);
+        const detail = JSON.stringify({
+          revoked_sessions: revokedIds.length,
+          ...input.auditDetail,
+        });
         this.stmtInsertAudit.run(
           randomUUID(),
           nowIso,
           input.actorAccountId,
           "account.reset-password",
           input.targetAccountId,
-          JSON.stringify({ revoked_sessions: revokedIds.length }),
+          detail,
         );
         this.db.exec("COMMIT");
         for (const id of revokedIds) this.lastPersistedAt.delete(id);
@@ -1453,7 +1452,7 @@ export class AccountStore {
         try {
           this.db.exec("ROLLBACK");
         } catch {
-          // Ignore rollback failure.
+          /* ignore */
         }
         throw error;
       }
@@ -1974,7 +1973,7 @@ export interface MaintenanceAccountTarget {
   readonly systemHome: string;
 }
 
-function currentOsUsername(): string {
+export function currentOsUsername(): string {
   try {
     const name = userInfo().username;
     if (typeof name === "string" && name.trim().length > 0) return name;
@@ -1984,10 +1983,21 @@ function currentOsUsername(): string {
   return process.env.USER || process.env.LOGNAME || "unknown";
 }
 
+export async function assertAccountsDbFile(dbPath: string): Promise<void> {
+  const st = await lstat(dbPath).catch((error: NodeJS.ErrnoException) => {
+    throw new AccountStoreError(
+      error.code === "ENOENT" ? "accounts-db-missing" : "accounts-db-invalid",
+      `Cannot inspect account store ${dbPath}`,
+      { cause: error },
+    );
+  });
+  if (st.isSymbolicLink() || !st.isFile())
+    throw new AccountStoreError("accounts-db-invalid", dbPath);
+}
+
 /**
  * Resolve an account by username from the existing accounts.sqlite and append a
  * `maintenance-enter` audit entry (spec §9.5).
- * This is the sole non-portal writer to accounts.sqlite and only appends audit rows.
  * Never creates or migrates accounts.sqlite; refuses to proceed if lookup or audit fails.
  */
 export async function enterAccountMaintenance(input: {
@@ -1997,36 +2007,14 @@ export async function enterAccountMaintenance(input: {
   readonly osUser?: string;
 }): Promise<MaintenanceAccountTarget> {
   const normalized = normalizeUsername(input.username);
-  if (!normalized) {
+  if (!normalized)
     throw new AccountStoreError(
       "account-not-found",
       `Account not found: ${input.username}`,
     );
-  }
-  const sysHome = resolve(input.systemHome);
-  const dbPath = accountsDbPath(sysHome);
-  try {
-    const st = await lstat(dbPath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new AccountStoreError(
-        "accounts-db-invalid",
-        `Account store ${dbPath} must be a regular file`,
-      );
-    }
-  } catch (error: unknown) {
-    if (error instanceof AccountStoreError) throw error;
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new AccountStoreError(
-        "accounts-db-missing",
-        `Account store ${dbPath} does not exist`,
-      );
-    }
-    throw new AccountStoreError(
-      "accounts-db-invalid",
-      `Cannot inspect account store ${dbPath}`,
-      { cause: error },
-    );
-  }
+  const sysHome = resolve(input.systemHome),
+    dbPath = accountsDbPath(sysHome);
+  await assertAccountsDbFile(dbPath);
 
   const { DatabaseSync } = await import("node:sqlite");
   let db: DatabaseSync | undefined;
