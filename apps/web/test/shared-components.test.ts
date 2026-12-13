@@ -225,3 +225,42 @@ it("keeps pending actions named, focused and fixed-width, and preserves disclosu
     await env.close();
   }
 }, 30000);
+
+it("holds a toast only while the pointer or focus is on it, then lets it close", async () => {
+  const env = await componentFixture(),
+    page = env.page;
+  try {
+    const show = page.getByRole("button", { name: "显示提示", exact: true });
+    const toasts = page.locator(".ui-toast");
+    const allClosed = (timeout: number) =>
+      page.waitForFunction(() => !document.querySelector(".ui-toast"), null, {
+        timeout,
+      });
+    // The leaving toast slides under a resting pointer and is removed there
+    // without hearing it leave; the next toast must still close.
+    await show.click();
+    await show.click();
+    const first = (await toasts.first().boundingBox())!;
+    await page.mouse.move(first.x + 20, first.y - 20);
+    await page.waitForTimeout(4600);
+    await page.mouse.move(1, 1);
+    await allClosed(5500);
+    // Pointer and focus each hold it; leaving with one keeps the other's hold.
+    const renders = page.getByLabel("提示调用方渲染次数");
+    await show.click();
+    const rendered = await renders.textContent();
+    await toasts.hover();
+    await toasts.getByRole("button", { name: "关闭提示" }).focus();
+    await page.waitForTimeout(4500);
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(4500);
+    expect(await toasts.count()).toBe(1);
+    await show.focus();
+    await allClosed(5500);
+    // Holding, releasing and closing it never re-render a caller of notify.
+    expect(await renders.textContent()).toBe(rendered);
+    expect(env.errors).toEqual([]);
+  } finally {
+    await env.close();
+  }
+}, 60000);

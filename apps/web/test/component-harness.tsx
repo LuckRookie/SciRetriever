@@ -18,6 +18,7 @@ import {
   Tabs,
   TextField,
   literatureTone,
+  useToast,
 } from "../src/app/components/index.js";
 import { useMotionPreference } from "../src/app/motion/index.js";
 import { statusLabels } from "../src/app/strings.js";
@@ -49,6 +50,18 @@ const badgeStates = [
 function DisclosureDraft() {
   const [draft, setDraft] = useState("");
   return <TextField label="折叠区草稿" value={draft} onChange={setDraft} />;
+}
+let toastCallerRenders = 0;
+/** A component that calls notify, counting its renders. */
+function ToastCaller() {
+  const notify = useToast();
+  toastCallerRenders += 1;
+  return (
+    <>
+      <Button onPress={() => notify("示例提示")}>显示提示</Button>
+      <output aria-label="提示调用方渲染次数">{toastCallerRenders}</output>
+    </>
+  );
 }
 export default function ComponentHarness() {
   const [text, setText] = useState(""),
@@ -188,6 +201,7 @@ export default function ComponentHarness() {
         ]}
       />
       <Button onPress={() => setDialog(true)}>打开对话框</Button>
+      <ToastCaller />
       <Button onPress={() => setDrawer(true)}>打开活动抽屉</Button>
       <Dialog title="对话框示例" isOpen={dialog} onOpenChange={setDialog}>
         <TextField label="对话框输入" value={text} onChange={setText} />

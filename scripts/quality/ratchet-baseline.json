@@ -535,7 +535,7 @@
     "apps/server/test/duplicates.test.ts": 1806,
     "apps/server/test/extraction-delivery.test.ts": 1907,
     "apps/server/test/import-sessions.test.ts": 1815,
-    "apps/server/test/installed-public-journey.test.ts": 1575,
+    "apps/server/test/installed-public-journey.test.ts": 1568,
     "apps/server/test/intake-file-items-http.test.ts": 2260,
     "apps/server/test/intake-recognition.test.ts": 1734,
     "apps/server/test/intake-withdrawal.test.ts": 1832,

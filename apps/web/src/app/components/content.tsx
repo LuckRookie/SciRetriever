@@ -1,6 +1,7 @@
 import { errorMessage, localTime, shortTime } from "../strings.js";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -365,31 +366,38 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [queue, setQueue] = useState<QueuedToast[]>([]);
   const next = useRef(0);
   const current = queue[0];
-  const [paused, setPaused] = useState(false);
+  // Held by toast id, not one flag: a toast still leaving hears the pointer
+  // and focus, and once removed never hears them leave; that hold must not
+  // keep the next toast open.
+  const [hovered, setHovered] = useState<number>();
+  const [focused, setFocused] = useState<number>();
+  const paused =
+    current !== undefined && (hovered === current.id || focused === current.id);
+  const release = (id: number) => (was: number | undefined) =>
+    was === id ? undefined : was;
   const remove = () => setQueue((items) => items.slice(1));
-  // A toast closed under the pointer (its action pressed) never hears the
-  // pointer leave: the next one starts unpaused.
-  const currentId = current?.id;
-  useEffect(() => setPaused(false), [currentId]);
+  // One function for the provider's lifetime: a new one on each pause or
+  // queue change would re-render every component that calls it.
+  const notify = useCallback(
+    (message: ToastMessage | string) =>
+      setQueue((items) => [
+        ...(typeof message !== "string" && message.replace
+          ? items.filter((item) => item.replace !== message.replace)
+          : items),
+        {
+          ...(typeof message === "string" ? { message } : message),
+          id: ++next.current,
+        },
+      ]),
+    [],
+  );
   useEffect(() => {
     if (!current || paused) return;
     const timer = setTimeout(() => setQueue((items) => items.slice(1)), 4000);
     return () => clearTimeout(timer);
   }, [current, paused]);
   return (
-    <ToastContext.Provider
-      value={(message) =>
-        setQueue((items) => [
-          ...(typeof message !== "string" && message.replace
-            ? items.filter((item) => item.replace !== message.replace)
-            : items),
-          {
-            ...(typeof message === "string" ? { message } : message),
-            id: ++next.current,
-          },
-        ])
-      }
-    >
+    <ToastContext.Provider value={notify}>
       {children}
       <div className="ui-toast-region" aria-live="polite" aria-atomic="true">
         <Presence>
@@ -397,10 +405,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <AnimatedPanel key={current.id} preset="toast">
               <div
                 className="ui-toast"
-                onMouseEnter={() => setPaused(true)}
-                onMouseLeave={() => setPaused(false)}
-                onFocus={() => setPaused(true)}
-                onBlur={() => setPaused(false)}
+                onMouseEnter={() => setHovered(current.id)}
+                onMouseLeave={() => setHovered(release(current.id))}
+                onFocus={() => setFocused(current.id)}
+                onBlur={() => setFocused(release(current.id))}
               >
                 <span>{current.message}</span>
                 {[
