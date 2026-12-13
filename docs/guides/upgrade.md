@@ -1,7 +1,7 @@
 # 数据库初始化与恢复
 
 类型：指南
-负责：catalog 初始化与旧库离线切换（初始化与恢复）
+负责：catalog 初始化与旧库离线切换（初始化与恢复）；从 0.1.0 单用户服务升级到带账号的版本
 状态：现行
 
 SciRetriever 只维护一份当前数据库结构。正常打开与业务写入只接受当前布局，不自动迁移。专用离线脚本可校验其明确支持的旧布局，不形成运行时兼容分支或自动升级路径。结构指纹用于确认实际布局；仅修改数据库中的版本号不能完成转换。
@@ -112,7 +112,14 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition intake-auto-confirm-folders
 ```
 
-当前版本需要九项，必须按这个顺序执行：`library-scale-04-07`、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`、`web-key-intake`、`intake-auto-confirm-folders`（见[存储技术合同 4.4](../architecture/technical/07-versioned-storage.md#44-只加的结构变化不停服)）。`schema-init` 新建的库已含全部九项。`library-scale-04-07` 加入按篇保存的文献库状态、计数与分页的结构，执行后由服务在后台按批回填，回填完成之前计数带 `counts_backfill_pending`；`archive-unresolved-issues` 只加一个索引。
+`literature-attachments` 为文献的附件、链接与笔记新建三张表及其索引，并给 `import_files` 末尾追加三个可空列（[ADR 0080](../architecture/decisions/0080-a-paper-holds-attachments-and-notes.md)，见[存储 7](../architecture/technical/07-versioned-storage.md#7-运行审查存储)）；`job-source-statistics` 新建一张按任务保存来源统计汇总的表与两个索引（[任务协调 10.1](../architecture/technical/02-task-coordination.md#101-获取来源记录与统计)），汇总在读取来源统计时补写。两项都是普通追加，不停服，不重建表：
+
+```bash
+sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition literature-attachments
+sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition job-source-statistics
+```
+
+当前版本需要十一项，必须按这个顺序执行：`library-scale-04-07`、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`、`web-key-intake`、`intake-auto-confirm-folders`、`literature-attachments`、`job-source-statistics`（`schema.ts` 的 `CATALOG_ADDITIONS`；规则见[存储技术合同 4.4](../architecture/technical/07-versioned-storage.md#44-只加的结构变化不停服)）。顺序不对时，命令以 `catalog-addition-required` 拒绝并写出还缺的前一项。`schema-init` 新建的库已含全部十一项。`library-scale-04-07` 加入按篇保存的文献库状态、计数与分页的结构，执行后由服务在后台按批回填，回填完成之前计数带 `counts_backfill_pending`；`archive-unresolved-issues` 只加一个索引。
 
 缺几项时，按 `catalog-addition-required` 报出的名字逐项执行，每次一项。`library-trash` 加入文献的“最近删除”（一张空表、一个索引和九个触发器，见[存储 7](../architecture/technical/07-versioned-storage.md#7-运行审查存储)）：
 
@@ -121,6 +128,38 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 ```
 
 旧构建不认识最近删除：换回旧构建时库照常可读写，但已删除的文献会在旧构建里照常显示，它重算过的计数也可能把它们算进去。
+
+## 从 0.1.0 升级
+
+0.1.0 只有一个使用者、一个文献库。新版本的 `web` 带账号（[Web 指南 · 账号与成员](web-workbench.md#账号与成员)）：第一次启动时，原有的库原样成为管理员 `admin` 的库，不搬文件、不改 catalog 与配置文件，只新建账号库 `~/.sciretriever/accounts.sqlite`。下面的命令写作 `sciretriever`，源码工作区里换成 `pnpm sciretriever`。
+
+1. **停服并备份。** 正常停止 0.1.0 的 `web`（Ctrl-C，等进程退出），之前确认没有进行中或排队的任务。保存 catalog 的一致性备份（目标必须不存在）：
+
+   ```bash
+   sciretriever storage backup --path /absolute/backup/catalog.sqlite
+   ```
+
+   这份备份不含文件。文件目录（默认 `~/.sciretriever/artifacts/`，或 `config.toml` 的 `[paths]` 所指）以及 `config.toml`、`credentials.toml` 另外复制一份。
+
+2. **换上新程序。** 在仓库目录取得新版本的代码，执行 `pnpm install --frozen-lockfile` 与 `pnpm build`。
+
+3. **补结构追加。** 用新程序按[更新记录](../../CHANGELOG.md)“从 0.1.0 升级”所列的顺序逐项执行 `storage schema-apply`，方法与各项说明见上文[结构追加](#结构追加)；做完用 `storage schema-inspect --catalog <catalog 路径> --json` 核对没有缺项。其中重建表的几项执行之后，0.1.0 不能再打开这个库，回退要先恢复第 1 步的备份。
+
+4. **启动并登录。** 照原来的命令启动 `sciretriever web --port 4174`。0.1.0 没有密钥文件：启动时设了 `SCIRETRIEVER_WEB_PASSWORD` 的，这个密码写进 `~/.sciretriever/web-key`；没设的，生成一把新密钥写进去。同一次启动建好管理员账号，用户名 `admin`，密码就是密钥文件里的内容。所有浏览器都要重新登录一次。登录后在“设置 → 账号”改密码。
+
+5. **重建检索。** 中文、日文、韩文改为按字检索，已有的索引要重建一次：执行 `sciretriever maintenance rebuild-index` 与 `sciretriever maintenance rebuild-library-search`。服务运行时即可执行，耗时见上文[结构追加](#结构追加)。
+
+6. **重新接上 Agent 与浏览器扩展。** 0.1.0 的设备连接已经取消，原来接好的 Agent 与扩展会被拒绝。Agent 按[安装说明](../agent/install.md)重新接入；扩展从“找文献 → 网页”下载新的安装包，用密钥文件里的密钥或在“设置 → Agent 接入”新建的钥匙连接（[浏览器扩展指南](browser-extension.md)）。调用过 CLI 业务命令（如 `literature`、`folders`、`tags`）的脚本改用 MCP，见[更新记录](../../CHANGELOG.md)。
+
+7. **预热任务详情**，见下一节。
+
+做完之后核对：
+
+- `storage schema-inspect` 不再报 `catalog-addition-required`；`sciretriever doctor --json` 里 MuPDF、`flock`、`prlimit` 都不是 blocked（新版本不再检查 `pdfinfo`、`pdftotext`）。
+- 以 `admin` 登录后，文献库的总数、文件夹与最近读过与升级前一致；“设置 → 账号”的身份是管理员，“维护记录”里有一条“由单用户服务迁移而来”。
+- `~/.sciretriever/accounts.sqlite` 已建立，权限 0600。
+- “设置 → 成员 → 新成员的库位置”写出数据根与剩余空间。数据根不在本机磁盘上时新建成员会被拒绝，要先在这里改位置。
+- CLI 与本机 stdio MCP 不加 `--account` 时照旧操作这个库。
 
 ## 部署后预热任务详情
 
