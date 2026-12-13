@@ -169,9 +169,11 @@ it("expands citations to source exhaustion with nullable run budgets and optiona
       required: string[];
       properties: Record<string, Record<string, unknown>>;
     };
-    expect(schema.required).toEqual(["seed_literature_ids", "direction"]);
+    expect(schema.required).toEqual([]);
+    expect(schema.properties.seed_literature_id).toBeDefined();
     expect(schema.properties.direction).toEqual({
       enum: ["references", "cited-by", "both"],
+      default: "both",
     });
     expect(schema.properties.max_depth).toMatchObject({ default: 1 });
     for (const name of ["scan_limit", "result_limit"])
@@ -232,6 +234,100 @@ it("expands citations to source exhaustion with nullable run budgets and optiona
             },
           },
         },
+      },
+    });
+  } finally {
+    await client.close();
+    await host.close();
+    await env.close();
+  }
+});
+
+it("defaults discover_metadata providers to configured sources and discover_citations direction to both with single seed_literature_id", async () => {
+  const topicOpen = vi.fn(() => ({
+    pull_raw_item: () => null,
+    convert_raw_item: () => ({ observations: [], relations: [] }),
+  }));
+  const refOpen = vi.fn(() => ({
+    pull_raw_item: () => null,
+    convert_raw_item: () => ({ observations: [], relations: [] }),
+  }));
+  const env = await coreProcessingFixture({
+    offline: true,
+    analysisModel: false,
+    metadata: {
+      topic_search_ports: [
+        { provider_name: "crossref", open_topic_search: topicOpen },
+      ],
+      reference_query_ports: [
+        { provider_name: "crossref", open_reference_query: refOpen },
+      ],
+    },
+  });
+  const host = createMcpServer({
+    home: env.home,
+    maintenance: true,
+    applicationFactory: async () => env.app,
+  });
+  const client = await connected(host);
+  try {
+    const topicRes = await client.callTool({
+      name: "discover_metadata",
+      arguments: { query: "default providers", scan_limit: 5 },
+    });
+    expect(topicRes.isError, JSON.stringify(topicRes)).not.toBe(true);
+    const topicJobId = (
+      topicRes.structuredContent as { result: { job_id: string } }
+    ).result.job_id;
+    await vi.waitFor(async () => {
+      expect((await env.app.processingTasks!.read(topicJobId)).job.status).toBe(
+        "completed",
+      );
+    });
+    expect(
+      (await env.app.processingTasks!.read(topicJobId)).job.selector,
+    ).toMatchObject({
+      request: {
+        operations: [
+          {
+            request: {
+              kind: "topic",
+              query: "default providers",
+              year_from: null,
+              year_to: null,
+              providers: [{ source: "crossref", scan_limit: 5 }],
+            },
+          },
+        ],
+      },
+    });
+
+    const citeRes = await client.callTool({
+      name: "discover_citations",
+      arguments: { seed_literature_id: env.parseRequest.literature_id },
+    });
+    expect(citeRes.isError, JSON.stringify(citeRes)).not.toBe(true);
+    const citeJobId = (
+      citeRes.structuredContent as { result: { job_id: string } }
+    ).result.job_id;
+    await vi.waitFor(async () => {
+      expect((await env.app.processingTasks!.read(citeJobId)).job.status).toBe(
+        "completed",
+      );
+    });
+    expect(
+      (await env.app.processingTasks!.read(citeJobId)).job.selector,
+    ).toMatchObject({
+      request: {
+        operations: [
+          {
+            request: {
+              kind: "citation",
+              seed_literature_ids: [env.parseRequest.literature_id],
+              direction: "both",
+            },
+          },
+        ],
       },
     });
   } finally {

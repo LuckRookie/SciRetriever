@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import {
   queryProcessors,
@@ -37,19 +36,6 @@ it(
       await expect(
         submitProcessor(e.app, request, false),
       ).rejects.toMatchObject({ code: "processor-spec" });
-      let errors = "";
-      const cli = await runCli(["processor", "submit", "--request", "-"], {
-        home: e.home,
-        stdin: (async function* () {
-          yield Buffer.from(JSON.stringify(request));
-        })(),
-        stdout: () => {},
-        stderr: (value) => {
-          errors += value;
-        },
-      });
-      expect(cli.code).not.toBe(0);
-      expect(errors).toContain("processor-spec");
       await server.connect(a);
       await client.connect(b);
       const result = await client.callTool({

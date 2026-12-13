@@ -2,7 +2,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { createHash } from "node:crypto";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
 import { it, expect, vi } from "vitest";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { SqliteAnnotationStorage } from "../src/storage/structure-annotations.js";
@@ -659,20 +658,22 @@ it("reads the same historical annotation through CLI and MCP and rejects obsolet
       max_bytes: 65536,
       continuation: null,
     };
-    async function* stdin() {
-      yield Buffer.from(JSON.stringify(request));
+    const q = await createQueryApplication(e.home);
+    let direct: unknown;
+    try {
+      direct = await executeQuery(q, "document-annotation", request);
+    } finally {
+      await q.close();
     }
-    const cli = await runCli(
-      ["document", "annotation", "--request", "-", "--json"],
-      { home: e.home, stdin: stdin() },
-    );
-    expect(cli.code).toBe(0);
     const reply = await client.callTool({
       name: "document_annotation",
       arguments: request,
     });
     expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
-    expect(reply.structuredContent).toEqual(cli.value);
+    expect(reply.structuredContent).toEqual({
+      protocol_version: 1,
+      result: direct,
+    });
     const figures = await client.callTool({
       name: "document_inspect",
       arguments: {

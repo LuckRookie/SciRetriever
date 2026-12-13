@@ -17,7 +17,6 @@ import {
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
 
 const id = (n: number) =>
   `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
@@ -133,20 +132,6 @@ it(
       expect(((await response.json()) as { result: unknown }).result).toEqual(
         expected,
       );
-      const errors: string[] = [];
-      const cli = await runCli(
-        ["literature", "counts", "--request", "-", "--json"],
-        {
-          home,
-          stdin: (async function* () {
-            yield Buffer.from(JSON.stringify(request));
-          })(),
-          stdout: () => {},
-          stderr: (s) => errors.push(s),
-        },
-      );
-      expect(cli.code, errors.join("\n")).toBe(0);
-      expect((cli.value as { result: unknown }).result).toEqual(expected);
       const [a, b] = InMemoryTransport.createLinkedPair();
       await mcp.connect(a);
       await client.connect(b);
@@ -168,18 +153,6 @@ it(
         },
       );
       expect(http.status).toBe(200);
-      const explicit = await runCli(
-        ["literature", "exact-count", "--request", "-", "--json"],
-        {
-          home,
-          stdin: (async function* () {
-            yield Buffer.from(JSON.stringify(exact));
-          })(),
-          stdout: () => {},
-          stderr: (s) => errors.push(s),
-        },
-      );
-      expect(explicit.code, errors.join("\n")).toBe(0);
       const resultExact = await client.callTool({
         name: "library_exact_count",
         arguments: exact,
@@ -187,7 +160,6 @@ it(
       expect(resultExact.isError).not.toBe(true);
       for (const transport of [
         await http.json(),
-        explicit.value,
         resultExact.structuredContent,
       ]) {
         expect(

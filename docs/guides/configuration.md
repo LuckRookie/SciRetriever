@@ -165,8 +165,8 @@ europe-pmc, datacite, core
 
 OpenCitations 当前不在 Auto 集合，也不参加主题搜索。默认 `limit = 500` 时主题搜索的理论 raw-item ceiling 是
 `7 × 500 = 3500`；配齐商业来源后按实际参与来源数增加。`limit` 独立给每个参与 Source，不是共享总量、最终接纳数量或 HTTP 请求数。
-`discover topic` 与 `discover citations` 未显式提供 `--scan-limit` 时使用已保存的 `limit`；显式
-`--scan-limit` 只覆盖当前命令，不改写配置。
+主题发现与引用扩展的请求未给出 `scan_limit` 时使用已保存的 `limit`；请求里给出的
+`scan_limit` 只覆盖这一次，不改写配置。
 
 Elsevier 与 Springer Nature 配齐 `api_key` 后加入 Metadata Auto；Web of Science 还要求产品与数据库参数齐全。三个 Metadata 用途共用一份选择，按实际能力过滤；PDF 独立选择。不存在启动联网验证。
 
@@ -345,11 +345,11 @@ query、fragment、不规范主机、远程 IP literal 和 HTTPS loopback 都会
 Model 的唯一身份就是 TOML 子表名中的完整 `provider/model` reference；第一个 `/` 之前必须对应
 已经存在的 Provider，之后是最多 512 bytes 的 NFC、单行 UTF-8 远端 model identity。Model 只接受四个字段：
 
-| 字段        | 类型                                                                    | 默认值    | 用途                                                  |
-| ----------- | ----------------------------------------------------------------------- | --------- | ----------------------------------------------------- |
-| `reasoning` | `default`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max` | `default` | 该 Model 的思考程度。                                 |
-| `image`     | Boolean                                                                 | `false`   | 该 Model 是否能读取图片；Download 只允许选择 `true`。 |
-| `stream`    | Boolean                                                                 | `true`    | 是否使用该 API 的流式响应；三种当前协议统一遵守。     |
+| 字段        | 类型                                                                    | 默认值    | 用途                                                   |
+| ----------- | ----------------------------------------------------------------------- | --------- | ------------------------------------------------------ |
+| `reasoning` | `default`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max` | `default` | 该 Model 的思考程度。                                  |
+| `image`     | Boolean                                                                 | `false`   | 该 Model 是否能读取图片；Download 只允许选择 `true`。  |
+| `stream`    | Boolean                                                                 | `true`    | 是否使用该 API 的流式响应；三种当前协议统一遵守。      |
 | `shared`    | Boolean                                                                 | `false`   | 仅系统层有效；开启后成员可见并可选用此模型，默认关闭。 |
 
 `default` 让 adapter 完全省略 wire reasoning 字段；其它值按适用 API 精确编码，不降级、近似映射
@@ -649,7 +649,7 @@ Sources、Provider/Model 与运行配置分区分别保存，不覆盖其它分�
 保存后的 readiness 不代表当前进程已组装该能力。启动时因缺凭据未组装的 Parser 或已选来源，补齐凭据后还需重启工作台；已组装能力的凭据轮换不要求重启。页面分别显示普通配置和运行能力的重启需求，未知状态明确报告。高级预算、其它来源参数及未提供字段继续使用 CLI 配置中心或固定 TOML。该工作台仍是本机 operator 界面，不改变 `config` CLI 的支持合同。
 
 CLI Configuration TUI 每次显式 Probe 都新建 session，保存配置后下一次 Probe 重新读取当前设置和凭据；
-TUI 进程不持有供普通命令复用的 Application。每次后续 CLI 业务命令则从固定文件组装新的 Application。
+TUI 进程不持有供普通命令复用的 Application。每次后续 CLI 命令则从固定文件组装新的 Application。
 
 `Models` 页提供 Add/Edit Provider、设置 Provider Key、Add Model，以及为 Analyze/Browser 选择 Model。
 Provider 只管理 name、API、Base URL 与 exact-origin Key；Model 只管理完整 `provider/model` reference、
@@ -932,8 +932,8 @@ credential 和原始异常不会显示。
 “readiness 不通过所以跳过”的路径，不会调用真实 Provider；受控 fake 的 `passed`
 证据也不能解释成生产在线服务当前成功。
 
-需要验证真实产品能力时使用正式命令：Search 走 `discover topic`，PDF 获取走 `complete pdf`，
-Parse 使用 `document parse`（已有 PDF）或 `complete parser`（允许先获取 PDF），分析通过 `jobs submit --request FILE` 单独提交加工任务。补全不再触发分析或建档。这些命令会按正常合同创建或更新业务事实，
+需要验证真实产品能力时使用正式业务入口（Web 或 MCP）：Search 用 `discover_metadata`，PDF 获取用 `acquire_pdf`，
+Parse 用 CLI `document parse` 或 MCP `submit_processing` 的 `parse-documents`（均要求已有 PDF），分析用 `submit_processor` 单独提交加工任务。补全不再触发分析或建档。这些操作会按正常合同创建或更新业务事实，
 与不持久化的配置 Probe 不是同一类操作。
 
 ## 6. 能力、启用与 readiness
@@ -1035,7 +1035,7 @@ max_concurrent_pages = 3
 
 建档不设每篇调用或 token 上限。原 `[proofread].max_calls_per_document` 已删除：旧文件含这个字段时仍能启动，但配置状态会给出 `configuration-option-removed`、字段路径及固定说明；请删除该行。旧值不校验、不参与执行、不回显。其它未知字段继续严格报错。
 
-开始前的 `usage estimate` 按页数与匹配的新流程成功历史提供调用与 token 的中位数/P90，无历史则明确未知。整理每部分两次请求（被拒的回答可修正一次），校订每页一次请求；运行中仅以无意义消耗停止：同一校验问题集连续 3 次，或连续 8 次实际调用没有新进展。停止原因、页码与实际 usage 保留，可显式重试；已有有效页复用缓存。请求/响应大小保护仍保留，不代表文献预算。总调用与 token 以运行记录为准，未报告的 token 是未知，不能当作已知零用量。
+开始前的 `usage_estimate` 按页数与匹配的新流程成功历史提供调用与 token 的中位数/P90，无历史则明确未知。整理每部分两次请求（被拒的回答可修正一次），校订每页一次请求；运行中仅以无意义消耗停止：同一校验问题集连续 3 次，或连续 8 次实际调用没有新进展。停止原因、页码与实际 usage 保留，可显式重试；已有有效页复用缓存。请求/响应大小保护仍保留，不代表文献预算。总调用与 token 以运行记录为准，未报告的 token 是未知，不能当作已知零用量。
 
 截图复用安装包内的 PDF.js 和受控浏览器；未安装可验证的浏览器运行时会报告截图不可用。截图使用隔离上下文，不复用用户 Cookie，不允许页面发起外部请求。
 

@@ -1,9 +1,7 @@
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
+import { submitProcessor } from "../src/entry/processor-operations.js";
 import { describe, it, expect, vi } from "vitest";
 import { processorFixture as coreProcessingFixture } from "./processor-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
@@ -105,17 +103,10 @@ describe("durable processor batches", () => {
           },
         ],
       };
-      const path = join(env.home, "processor-request.json");
-      await writeFile(path, JSON.stringify(request));
-      const submitted = await runCli(
-        ["processors", "submit", "--request", path],
-        { home: env.home },
-      );
-      expect(submitted.code).toBe(0);
+      const job = await submitProcessor(env.app, request, false);
       expect(env.modelCalls).toBe(0);
-      const job = submitted.value as { job_id: string };
-      const cliRun = await env.app.processingTasks!.run(job.job_id);
-      expect(cliRun.collections[0]).toMatchObject({ computed: 1, reused: 0 });
+      const firstRun = await env.app.processingTasks!.run(job.job_id);
+      expect(firstRun.collections[0]).toMatchObject({ computed: 1, reused: 0 });
       host = createMcpServer({
         maintenance: true,
         applicationFactory: async () => env.app,

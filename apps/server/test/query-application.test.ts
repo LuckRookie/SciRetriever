@@ -386,7 +386,7 @@ it("keeps a CLI query from initializing a missing home", async () => {
   const home = join(parent, "not-created");
   const stderr: string[] = [];
   try {
-    const result = await runCli(["literature", "search"], {
+    const result = await runCli(["jobs", "show", "missing-job"], {
       home,
       stderr: (text) => stderr.push(text),
     });

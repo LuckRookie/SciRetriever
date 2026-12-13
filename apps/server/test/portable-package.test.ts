@@ -181,12 +181,14 @@ it("builds a Python-free portable runtime and executes its bundled Node CLI", as
     });
     const library = spawnSync(
       join(output, "bin", "sciretriever"),
-      ["literature", "search", "--json"],
+      // A read with no library yet is refused and creates none (ADR 0084: the
+      // CLI keeps maintenance reads, business reads go through MCP).
+      ["maintenance", "index-status", "--json"],
       { encoding: "utf8", timeout: 30_000, env: environment },
     );
     expect(library.status, library.stdout + library.stderr).toBe(3);
     expect(JSON.parse(library.stderr)).toEqual({
-      code: "query-not-initialized",
+      code: "query-unavailable",
     });
     expect(existsSync(join(home, "catalog.sqlite"))).toBe(false);
 
@@ -207,19 +209,17 @@ it("builds a Python-free portable runtime and executes its bundled Node CLI", as
     });
     expect(existsSync(join(home, "catalog.sqlite"))).toBe(true);
 
+    // Read it back through a kept batch command (ADR 0084).
+    const exported = join(parent, "exported.bib");
     const searched = spawnSync(
       join(output, "bin", "sciretriever"),
-      ["literature", "search", "--text", "Portable synthetic paper", "--json"],
+      ["export", "metadata", "bibtex", exported, "--json"],
       { encoding: "utf8", timeout: 30_000, env: environment },
     );
     expect(searched.status, searched.stdout + searched.stderr).toBe(0);
-    expect(JSON.parse(searched.stdout)).toMatchObject({
-      items: [
-        {
-          literature: { metadata: { title: "Portable synthetic paper" } },
-        },
-      ],
-    });
+    expect(readFileSync(exported, "utf8")).toContain(
+      "Portable synthetic paper",
+    );
 
     // Launch outside the checkout and installed app directory. Both generations must
     // use the package's Node and its private worker, with no checkout-relative entry.

@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createMcpServer } from "../src/mcp/server.js";
 import { PdfUploads } from "../src/mcp/pdf-upload.js";
 import { readLibraryArtifact } from "../src/entry/library-transfer.js";
+import { executeQuery } from "../src/entry/query-operations.js";
 import { runCli } from "../src/cli/main.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
@@ -26,12 +27,9 @@ async function connect(host: ReturnType<typeof createMcpServer>) {
 }
 const hash = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
-async function* input(value: unknown) {
-  yield Buffer.from(JSON.stringify(value));
-}
 
 describe("bounded machine material transfer", () => {
-  it("publishes MCP chunks through the shared PDF owner and reads identical bytes and bibliography via CLI/Web", async () => {
+  it("publishes MCP chunks through the shared PDF owner and reads identical bytes and bibliography via MCP/Web/export", async () => {
     const env = await coreProcessingFixture();
     const literature = parseLiterature({
       ...FIXTURE_LITERATURE,
@@ -121,23 +119,11 @@ describe("bounded machine material transfer", () => {
       const chunks = [Buffer.from(chunk.bytes_base64 as string, "base64")];
       let offset = 200;
       while (offset < bytes.length) {
-        const cli = await runCli(
-          ["literature", "artifact-chunk", "--request", "-"],
-          {
-            home: env.home,
-            stdin: input({
-              ...request,
-              expected_sha256: descriptor.sha256,
-              offset,
-            }),
-          },
-        );
-        expect(cli.code).toBe(0);
-        const part = (
-          cli.value as {
-            result: { bytes_base64: string; next_offset: number | null };
-          }
-        ).result;
+        const part = (await call("read_artifact_chunk", {
+          ...request,
+          expected_sha256: descriptor.sha256,
+          offset,
+        })) as { bytes_base64: string; next_offset: number | null };
         chunks.push(Buffer.from(part.bytes_base64, "base64"));
         offset = part.next_offset ?? bytes.length;
       }
@@ -189,12 +175,9 @@ describe("bounded machine material transfer", () => {
         format: "csl-json",
       };
       const mcp = await call("export_bibliography", bibliography);
-      const cli = await runCli(
-        ["literature", "bibliography", "--request", "-"],
-        { home: env.home, stdin: input(bibliography) },
-      );
-      expect(cli.code).toBe(0);
-      expect(cli.value).toEqual({ protocol_version: 1, result: mcp });
+      expect(
+        await executeQuery(query, "bibliography-export", bibliography),
+      ).toEqual(mcp);
       expect(JSON.parse(mcp.text as string)).toHaveLength(1);
       expect(env.parseCalls).toBe(0);
       expect(env.modelCalls).toBe(0);

@@ -757,8 +757,8 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
     }
   }, 30_000);
 
-  it("saves durable task and prints {job_id} on CLI discover citations --direction both without executing until jobs run", async () => {
-    const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-disc-"));
+  it("saves durable citation task via MCP create_task without executing until explicitly run", async () => {
+    const home = await mkdtemp(join(tmpdir(), "sciretriever-mcp-disc-"));
     try {
       const app = await createApplication(home, {
         indexRefreshIntervalMs: null,
@@ -776,21 +776,34 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
         ["sources"],
       );
 
-      const saved = await runCli(
-        [
-          "discover",
-          "citations",
-          "--seed-literature-id",
-          FIXTURE_LITERATURE.literature_id,
-          "--direction",
-          "both",
-          "--json",
-        ],
-        { home },
-      );
-      expect(saved.code).toBe(0);
-      expect(saved.value).toEqual({ job_id: expect.any(String) });
-      const jobId = (saved.value as { job_id: string }).job_id;
+      const host = createMcpServer({ home, maintenance: true });
+      const client = new Client({ name: "test", version: "1.0.0" });
+      const [c, s] = InMemoryTransport.createLinkedPair();
+      await host.connect(s);
+      await client.connect(c);
+      let jobId: string;
+      try {
+        const saved = await client.callTool({
+          name: "create_task",
+          arguments: {
+            request: {
+              kind: "metadata",
+              idempotency_key: "cite-save-only-both",
+              request: {
+                kind: "citation",
+                seed_literature_ids: [FIXTURE_LITERATURE.literature_id],
+                direction: "both",
+              },
+            },
+          },
+        });
+        expect(saved.isError, JSON.stringify(saved)).not.toBe(true);
+        jobId = (saved.structuredContent as { result: { job_id: string } })
+          .result.job_id;
+      } finally {
+        await client.close();
+        await host.close();
+      }
       const shown = await runCli(["jobs", "show", jobId, "--json"], { home });
       expect(shown.code).toBe(0);
       expect(shown.value).toMatchObject({

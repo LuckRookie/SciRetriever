@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -16,7 +16,6 @@ import {
 } from "../src/bootstrap/application.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
-import { runCli } from "../src/cli/main.js";
 let observationCounter = 0;
 function observation(title: string, abstract: string | null = null) {
   return parseMetadataObservation({
@@ -148,14 +147,6 @@ describe("metadata editor", () => {
       const result = await executeQuery(q, "metadata-fields", {
         literature_id: id,
       });
-      const file = join(home, "request.json");
-      await writeFile(file, JSON.stringify({ literature_id: id }));
-      const cli = await runCli(
-        ["literature", "metadata-fields", "--request", file],
-        { home },
-      );
-      expect(cli.code).toBe(0);
-      expect(cli.value).toEqual({ protocol_version: 1, result });
       const server = createMcpServer({
         home,
         maintenance: true,
@@ -172,7 +163,10 @@ describe("metadata editor", () => {
           arguments: { literature_id: id },
         });
         expect(read.isError).not.toBe(true);
-        expect(read.structuredContent).toEqual(cli.value);
+        expect(read.structuredContent).toEqual({
+          protocol_version: 1,
+          result,
+        });
         const unlock = await client.callTool({
           name: "metadata_edit",
           arguments: {
@@ -188,17 +182,15 @@ describe("metadata editor", () => {
             (f) => f.field === "article_kind",
           )?.locked,
         ).toBe(false);
+        const removed = await client.callTool({
+          name: "search_library",
+          arguments: { query: { document_type: "article" } },
+        });
+        expect(removed.isError).toBe(true);
       } finally {
         await client.close();
         await server.close();
       }
-      const errors: string[] = [];
-      const removed = await runCli(
-        ["literature", "search", "--document-type", "article"],
-        { home, stderr: (text) => errors.push(text) },
-      );
-      expect(removed.code).toBe(2);
-      expect(errors.join(" ")).toContain("--publication-form");
 
       await expect(
         executeMaintenance(app, "metadata-edit", {

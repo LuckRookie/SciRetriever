@@ -22,7 +22,6 @@ import { DocumentReadService } from "../src/document/read.js";
 import { SqliteDocumentStorage } from "../src/document/storage.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
@@ -710,9 +709,6 @@ it("counts draft content in cold and warm verification budgets, invalidates cont
   }
 }, 30_000);
 
-async function* stdin(value: unknown) {
-  yield Buffer.from(JSON.stringify(value));
-}
 it("returns identical draft differences through Web, CLI and MCP, while refusing direct device queries and non-read MCP purposes", async () => {
   const f = await fixture();
   const query = await createQueryApplication(f.home);
@@ -745,12 +741,7 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
       continuation: null,
     };
     const expected = await f.app.documentRead.draftDifferences(request);
-    const cli = await runCli(
-      ["document", "draft-differences", "--request", "-", "--json"],
-      { home: f.home, stdin: stdin(request) },
-    );
-    expect(cli.code).toBe(0);
-    expect(cli.value).toEqual({ protocol_version: 1, result: expected });
+    const envelope = { protocol_version: 1, result: expected };
     await host.connect(serverTransport);
     await local.connect(clientTransport);
     const args = { operation: "draft-differences", request };
@@ -759,7 +750,7 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
       arguments: args,
     });
     expect(stdio.isError).not.toBe(true);
-    expect(stdio.structuredContent).toEqual(cli.value);
+    expect(stdio.structuredContent).toEqual(envelope);
     const cookie = await workbenchLogin(http.origin);
     const home = await fetch(http.origin, { headers: { Cookie: cookie } });
     const cookies = `${cookie}; ${home.headers.get("set-cookie")!.split(";")[0]!}`;
@@ -792,7 +783,7 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
       },
     );
     expect(web.status).toBe(200);
-    expect(await web.json()).toEqual(cli.value);
+    expect(await web.json()).toEqual(envelope);
     const post = (secret?: string, suffix = path, input: unknown = request) =>
       fetch(http.origin + suffix, {
         method: "POST",
@@ -847,7 +838,7 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
       arguments: { name: "document_inspect", arguments: args },
     });
     expect(rpc.isError).not.toBe(true);
-    expect(rpc.structuredContent).toEqual(cli.value);
+    expect(rpc.structuredContent).toEqual(envelope);
     expect(f.modelCalls).toBe(0);
     expect(f.parseCalls).toBe(1);
   } finally {

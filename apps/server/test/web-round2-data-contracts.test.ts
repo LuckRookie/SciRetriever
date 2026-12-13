@@ -1,4 +1,3 @@
-import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
@@ -15,7 +14,6 @@ import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { AgentTraceService } from "../src/application/agent-traces.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
 import { ApiClient } from "../../web/src/app/data/api.js";
 import {
   readLibraryCounts,
@@ -240,18 +238,10 @@ it(
       expect(status.blocks.parser).toBeGreaterThan(0);
       expect(status.total_pages).toBeGreaterThan(0);
       expect(status.last_manual_edit).toBeNull();
-      const request = { asset_id: e.parseRequest.asset_id };
-      const path = join(e.home, "reading-status-request.json");
-      await writeFile(path, JSON.stringify(request));
-      const cli = await runCli(
-        ["literature", "reading-status", "--request", path, "--json"],
-        { home: e.home, stdout: () => {}, stderr: () => {} },
-      );
-      expect(cli.code).toBe(0);
-      expect(cli.value).toEqual({ protocol_version: 1, result: status });
       const [a, b] = InMemoryTransport.createLinkedPair();
       await mcp.connect(a);
       await client.connect(b);
+      const request = { asset_id: e.parseRequest.asset_id };
       const tool = await client.callTool({
         name: "reading_status",
         arguments: request,

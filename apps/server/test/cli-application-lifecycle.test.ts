@@ -12,7 +12,12 @@ import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 describe("CLI application lifecycle", () => {
   it.each([
     { missing: false, cleanupFails: false, code: 0, failure: null },
-    { missing: true, cleanupFails: false, code: 3, failure: "business-failed" },
+    {
+      missing: true,
+      cleanupFails: false,
+      code: 3,
+      failure: "processing-not-found",
+    },
     {
       missing: false,
       cleanupFails: true,
@@ -54,8 +59,8 @@ describe("CLI application lifecycle", () => {
       try {
         const result = await runCli(
           missing
-            ? ["literature", "show", "00000000-0000-0000-0000-000000000999"]
-            : ["literature", "search"],
+            ? ["jobs", "show", "00000000-0000-0000-0000-000000000999"]
+            : ["archive", "status", FIXTURE_LITERATURE.literature_id],
           { home, stderr: (text) => errors.push(text) },
         );
         expect(result.code).toBe(code);

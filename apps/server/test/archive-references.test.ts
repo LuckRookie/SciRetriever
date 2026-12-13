@@ -1,7 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { randomUUID } from "node:crypto";
 import { parseMetadataObservation } from "@sciretriever/contracts";
@@ -258,7 +257,7 @@ it("preserves a relation supported by metadata when obsolete archive support is 
 });
 
 // Reached 2.1 s under Full (36/12) load, too close to the 5 s default.
-it("uses the same explicit reference owner through CLI and MCP", async () => {
+it("uses the same explicit reference owner through Entry and MCP", async () => {
   const { e, request } = await preparedReferences();
   const server = createMcpServer({
     home: e.home,
@@ -268,14 +267,7 @@ it("uses the same explicit reference owner through CLI and MCP", async () => {
   });
   const client = new Client({ name: "archive-reference-test", version: "1" });
   try {
-    async function* stdin() {
-      yield Buffer.from(JSON.stringify(request));
-    }
-    const cli = await runCli(
-      ["literature", "resolve-references", "--request", "-", "--json"],
-      { home: e.home, stdin: stdin() },
-    );
-    expect(cli.code, JSON.stringify(cli)).toBe(0);
+    const direct = await e.app.archiveReferences.build(request);
     const [left, right] = InMemoryTransport.createLinkedPair();
     await server.connect(left);
     await client.connect(right);
@@ -284,7 +276,10 @@ it("uses the same explicit reference owner through CLI and MCP", async () => {
       arguments: request,
     });
     expect(result.isError, JSON.stringify(result)).not.toBe(true);
-    expect(result.structuredContent).toEqual(cli.value);
+    expect(result.structuredContent).toEqual({
+      protocol_version: 1,
+      result: direct,
+    });
     expect(await e.app.database.referenceSnapshot()).toHaveLength(1);
     expect(e.modelCalls).toBe(0);
   } finally {

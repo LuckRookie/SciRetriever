@@ -1,23 +1,12 @@
-import { initializeCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
 import { describe, expect, it } from "vitest";
 import { mkdtemp, readFile, stat, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import {
-  parseAsset,
-  parseLiterature,
-  parseReference,
-  sha256,
-} from "@sciretriever/contracts";
+import { parseAsset, sha256 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { runCli } from "../src/cli/main.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
-import {
-  libraryFullTextFixture,
-  fullTextCatalogRows,
-  FULL_TEXT_GLOBAL_EXPECTED,
-} from "./library-fulltext-fixture.js";
 
 const id = (n: number) =>
   `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
@@ -28,33 +17,8 @@ async function* input(bytes: Uint8Array): AsyncIterable<Uint8Array> {
   yield bytes;
 }
 
-it("reads paper full-text counts and version PDF counts through literature counts without modifying the catalog", async () => {
-  const f = await libraryFullTextFixture();
-  try {
-    const before = fullTextCatalogRows(f.home),
-      errors: string[] = [];
-    const result = await runCli(
-      ["literature", "counts", "--request", "-", "--json"],
-      {
-        home: f.home,
-        stdin: input(Buffer.from(JSON.stringify({ query: {} }))),
-        stdout: () => {},
-        stderr: (value) => errors.push(value),
-      },
-    );
-    expect(result.code, errors.join("\n")).toBe(0);
-    expect((result.value as { result: unknown }).result).toEqual(
-      FULL_TEXT_GLOBAL_EXPECTED,
-    );
-    expect(f.modelCalls).toBe(0);
-    expect(fullTextCatalogRows(f.home)).toEqual(before);
-  } finally {
-    await f.close();
-  }
-});
-
 describe("TypeScript CLI", () => {
-  it("explains fixed text levels, draft counts, basis and bounded differences in help without opening a library", async () => {
+  it("lists only retained startup, ops, config, import/export, archive and job commands in help without opening a library", async () => {
     const printed: string[] = [];
     expect(
       (
@@ -66,24 +30,45 @@ describe("TypeScript CLI", () => {
       ).code,
     ).toBe(0);
     const help = printed.join("");
-    for (const word of [
-      "text_level=draft|proofread",
-      "literature counts --request FILE|-",
-      "full_text counts papers (MetaLiterature)",
-      "statuses and with_primary_pdf count versions",
-      "draft_summary={differs_segments,differences,image_only_pages}",
-      "text-layer-match|text-layer-differs|no-text-layer",
-      "coverage_note",
-      "draft-differences",
-      "collect continuations",
-      "HTTP MCP /mcp with purpose read",
-      "folders list|delete-preview|export|create|rename|move|delete|add|remove --request FILE",
-      "filters list|export|create|rename|update|delete|import --request FILE",
-      "literature open ID",
-      "marks list|export|create|update|delete|restore|place --request FILE",
+    for (const retained of [
+      "web [--port 4174]",
+      "mcp [--maintenance]",
+      "browser session --workbench-url URL",
+      "jobs runtime --workbench-url URL",
+      "doctor",
+      "storage inspect|backup",
+      "maintenance rebuild-index|refresh-index|verify-index|verify-catalog|rebuild-library-search|index-status",
+      "document parse --literature-id ID",
+      "config [--theme auto|dark|light|mono]",
+      "import metadata [FORMAT] SOURCE",
+      "export metadata FORMAT OUTPUT",
+      "archive build IDS",
+      "jobs list|inspect --request FILE|- | jobs show|pause|cancel|resume|retry JOB_ID",
     ])
-      expect(help).toContain(word);
+      expect(help).toContain(retained);
+    for (const removed of [
+      "discover ",
+      "literature ",
+      "complete ",
+      "context ",
+      "analysis ",
+      "extraction ",
+      "folders ",
+      "filters ",
+      "marks ",
+      "tags ",
+      "notes ",
+      "attachments ",
+      "processors ",
+      "snapshot ",
+      "proofread ",
+      "usage ",
+      "agents ",
+      "operations ",
+    ])
+      expect(help).not.toContain(removed);
   });
+
   // Reached 2.6 s under Full (36/12) load, too close to the 5 s default.
   it("keeps backup create-if-absent and refuses unsafe target paths", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-backup-"));
@@ -152,25 +137,7 @@ describe("TypeScript CLI", () => {
     }
   }, 30_000);
 
-  it("runs a persisted job through the TypeScript task service", async () => {
-    const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-jobs-"));
-    try {
-      await initializeCatalogSchema(join(home, "catalog.sqlite"));
-      const created = await runCli(
-        ["jobs", "create", "--idempotency", "cli-job-1"],
-        { home },
-      );
-      expect(created.code).toBe(0);
-      const jobId = (created.value as { job_id: string }).job_id;
-      const result = await runCli(["jobs", "run", jobId], { home });
-      expect(result.code).toBe(0);
-      expect(result.value).toMatchObject({ job_id: jobId, results: [] });
-    } finally {
-      await rm(home, { recursive: true, force: true });
-    }
-  });
-
-  it("imports bibliographic metadata and exposes the same query through CLI", async () => {
+  it("imports bibliographic metadata and exports the matching record through CLI", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-import-"));
     const source = join(home, "records.bib");
     try {
@@ -182,9 +149,7 @@ describe("TypeScript CLI", () => {
       const before = await stat(source);
       const imported = await runCli(
         ["import", "metadata", source, "--format", "bibtex"],
-        {
-          home,
-        },
+        { home },
       );
       expect(imported.code).toBe(0);
       expect(imported.value).toMatchObject({
@@ -194,16 +159,15 @@ describe("TypeScript CLI", () => {
       const after = await stat(source);
       expect(after.size).toBe(before.size);
       expect(after.mtimeMs).toBe(before.mtimeMs);
-      const searched = await runCli(
-        ["literature", "search", "--text", "CLI paper"],
-        {
-          home,
-        },
+      const raw: Buffer[] = [];
+      const exported = await runCli(
+        ["export", "metadata", "csl-json", "-", "--query", "CLI paper"],
+        { home, stdoutBytes: (value) => raw.push(Buffer.from(value)) },
       );
-      expect(searched.code).toBe(0);
-      expect(searched.value).toMatchObject({
-        items: [{ literature: { metadata: { title: "CLI paper" } } }],
-      });
+      expect(exported.code).toBe(0);
+      expect(JSON.parse(Buffer.concat(raw).toString())).toMatchObject([
+        { title: "CLI paper", DOI: "10.1234/cli" },
+      ]);
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -300,129 +264,6 @@ describe("TypeScript CLI", () => {
     }
   });
 
-  // Reached 2.2 s under Full (36/12) load, too close to the 5 s default.
-  it("passes an opaque literature cursor through the CLI query boundary", async () => {
-    const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-cursor-"));
-    const newer = join(home, "newer.bib");
-    const older = join(home, "older.bib");
-    try {
-      await writeFile(
-        newer,
-        "@article{one, title={Newer paper}, year={2026}, doi={10.1234/cursor.one}}",
-      );
-      await writeFile(
-        older,
-        "@article{two, title={Older paper}, year={2025}, doi={10.1234/cursor.two}}",
-      );
-      for (const source of [newer, older])
-        expect(
-          (
-            await runCli(["import", "metadata", source, "--format", "bibtex"], {
-              home,
-            })
-          ).code,
-        ).toBe(0);
-      const first = await runCli(["literature", "search", "--limit", "1"], {
-        home,
-      });
-      const firstPage = first.value as {
-        items: readonly { literature: { literature_id: string } }[];
-        next_cursor: string;
-      };
-      const second = await runCli(
-        [
-          "literature",
-          "search",
-          "--limit",
-          "1",
-          "--cursor",
-          firstPage.next_cursor,
-        ],
-        { home },
-      );
-      const secondPage = second.value as {
-        items: readonly { literature: { literature_id: string } }[];
-      };
-      expect(first.code).toBe(0);
-      expect(second.code).toBe(0);
-      expect(firstPage.items).toHaveLength(1);
-      expect(secondPage.items).toHaveLength(1);
-      expect(secondPage.items[0]!.literature.literature_id).not.toBe(
-        firstPage.items[0]!.literature.literature_id,
-      );
-    } finally {
-      await rm(home, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  it("opens a reference detail by reference id", async () => {
-    const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-reference-"));
-    const app = await createApplication(home);
-    try {
-      await app.database.putLiterature(FIXTURE_LITERATURE);
-      await app.database.putLiterature(
-        parseLiterature({
-          ...FIXTURE_LITERATURE,
-          literature_id: id(2),
-          meta_literature_id: id(102),
-          metadata: {
-            ...FIXTURE_LITERATURE.metadata,
-            title: "Referenced paper",
-            identifiers: [{ namespace: "doi", value: "10.1234/reference" }],
-          },
-        }),
-      );
-      await app.observations.publish({
-        source_type: null,
-        source_type_mapping_version: null,
-        observation_id: id(200),
-        literature_id: FIXTURE_LITERATURE.literature_id,
-        provenance: {
-          provenance_id: id(201),
-          source_kind: "metadata-provider",
-          source_name: "fixture",
-          source_record_id: null,
-          observed_at: "2026-09-11T00:00:00Z",
-          input_sha256: null,
-          parameters_sha256: null,
-        },
-        version_role: "published",
-        reference_count: 1,
-        cited_by_count: 0,
-        metadata: FIXTURE_LITERATURE.metadata,
-        declared_keywords: [],
-        reference_texts: ["Referenced paper"],
-      });
-      await app.references.publish(
-        parseReference({
-          reference_id: id(300),
-          source_literature_id: FIXTURE_LITERATURE.literature_id,
-          target_literature_id: id(2),
-        }),
-      );
-      await app.references.supportWithMetadataReferenceText(
-        id(300),
-        id(200),
-        0,
-      );
-    } finally {
-      await app.close();
-    }
-    try {
-      const result = await runCli(
-        ["literature", "references", "--reference-id", id(300)],
-        { home },
-      );
-      expect(result.code).toBe(0);
-      expect(result.value).toMatchObject({
-        reference: { reference_id: id(300) },
-        target: { literature: { metadata: { title: "Referenced paper" } } },
-      });
-    } finally {
-      await rm(home, { recursive: true, force: true });
-    }
-  });
-
   // Reached 2.1 s under Full (36/12) load, too close to the 5 s default.
   it("exports metadata selected by meta literature and discovery run", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-export-"));
@@ -503,30 +344,6 @@ describe("TypeScript CLI", () => {
     }
   }, 30_000);
 
-  it("requires exactly one of the six completion selectors", async () => {
-    const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-selector-"));
-    const alternatives = [
-      ["--discovery-run-id", id(1)],
-      ["--import-meta-literature-id", id(2)],
-      ["--query", "paper"],
-      ["--meta-literature-id", id(3)],
-      ["--literature-id", id(4)],
-    ] as const;
-    try {
-      const missing = await runCli(["complete", "pdf"], { home });
-      expect(missing.code).toBe(2);
-      for (const alternative of alternatives) {
-        const result = await runCli(
-          ["complete", "pdf", "--all-pending", ...alternative],
-          { home },
-        );
-        expect(result.code).toBe(2);
-      }
-    } finally {
-      await rm(home, { recursive: true, force: true });
-    }
-  });
-
   it("dispatches configuration test through the read-only probe without Storage effects", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-config-test-"));
     try {
@@ -560,200 +377,127 @@ describe("TypeScript CLI", () => {
       await rm(home, { recursive: true, force: true });
     }
   });
-});
 
-const reportId = (n: number) =>
-  `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
-
-async function seedReportHome(
-  titles: readonly string[],
-): Promise<{ readonly home: string; readonly literatures: readonly string[] }> {
-  const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-report-"));
-  const app = await createApplication(home);
-  const literatures: string[] = [];
-  try {
-    for (const [index, title] of titles.entries()) {
-      const literatureId = reportId(1_000 + index);
-      literatures.push(literatureId);
-      await app.database.putLiterature(
-        parseLiterature({
-          ...FIXTURE_LITERATURE,
-          literature_id: literatureId,
-          meta_literature_id: reportId(2_000 + index),
-          metadata: {
-            ...FIXTURE_LITERATURE.metadata,
-            title,
-            // No identifier and no asset hint: every public route is empty, so
-            // the completion run stays fully offline and can only exhaust.
-            identifiers: [],
-          },
-        }),
-      );
-    }
-  } finally {
-    await app.close();
-  }
-  return { home, literatures };
-}
-
-describe("TypeScript CLI database completion report", () => {
-  // Reached 2.4 s under Full (36/12) load, too close to the 5 s default.
-  it("reports the five mutually exclusive partitions instead of an ad-hoc item list", async () => {
-    const { home, literatures } = await seedReportHome(["Report paper"]);
-    const literatureId = literatures[0]!;
+  it("retains offline ops, maintenance, archive, jobs, document parse, doctor and connection validation", async () => {
+    const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-retained-"));
     try {
-      const skipped = await runCli(
-        ["complete", "pdf", "--literature-id", literatureId],
-        { home },
+      const app = await createApplication(home);
+      await app.close();
+
+      expect(
+        (await runCli(["storage", "inspect", "--json"], { home })).code,
+      ).toBe(0);
+      expect(
+        (await runCli(["maintenance", "index-status", "--json"], { home }))
+          .code,
+      ).toBe(0);
+      expect(
+        (await runCli(["maintenance", "verify-catalog", "--json"], { home }))
+          .code,
+      ).toBe(0);
+      expect(
+        (await runCli(["archive", "stats", "--json"], { home })).code,
+      ).toBe(0);
+      expect(
+        (await runCli(["archive", "issue-count", "--json"], { home })).code,
+      ).toBe(0);
+      const listed = await runCli(
+        ["jobs", "list", "--request", "-", "--json"],
+        {
+          home,
+          stdin: input(Buffer.from("{}")),
+        },
       );
-      expect(skipped.code).toBe(0);
-      expect(skipped.value).toMatchObject({
-        kind: "database-completion",
-        end: { kind: "finished" },
-        goal: "ASSET_READY",
-        completed: [],
-        failed: [],
-        skipped: [
-          {
-            target: { kind: "literature", literature_id: literatureId },
-            reason: "manual-pdf-required",
-            literature_ids: [literatureId],
-          },
+      expect(listed.code).toBe(0);
+      expect(listed.value).toMatchObject({
+        protocol_version: 1,
+        result: { tasks: [] },
+      });
+      expect((await runCli(["config", "read", "--json"], { home })).code).toBe(
+        0,
+      );
+      const doctor = await runCli(["doctor", "--json"], { home });
+      expect([0, 3]).toContain(doctor.code);
+      expect(doctor.value).toMatchObject({ schema_version: 1 });
+
+      // Retained `document parse` reaches parser execution rather than rejecting as unknown command.
+      const parseMissing = await runCli(
+        [
+          "document",
+          "parse",
+          "--literature-id",
+          id(901),
+          "--asset-id",
+          id(902),
+          "--asset-sha256",
+          "a".repeat(64),
+          "--json",
         ],
-        notStarted: [],
-        interrupted: [],
-      });
-      expect(skipped.value).not.toHaveProperty("items");
-      expect(skipped.value).not.toHaveProperty("outcome");
-      const app = await createApplication(home, {});
-      try {
-        // Only a normally ended automatic route commits the durable fact.
-        expect(await app.database.hasAutomaticPdfExhaustion(literatureId)).toBe(
-          true,
-        );
-      } finally {
-        await app.close();
-      }
-
-      // The all-pending scope keeps excluding the marked Literature: no stale
-      // ASSET_READY target silently re-enters the automatic scope.
-      const allPending = await runCli(["complete", "pdf", "--all-pending"], {
-        home,
-      });
-      expect(allPending.code).toBe(0);
-      expect(allPending.value).toMatchObject({
-        completed: [],
-        failed: [],
-        skipped: [],
-        notStarted: [],
-        interrupted: [],
-      });
-
-      const empty = await runCli(
-        ["complete", "pdf", "--query", "no-such-report-paper"],
         { home },
       );
-      expect(empty.code).toBe(0);
-      expect(empty.value).toMatchObject({
-        kind: "database-completion",
-        end: { kind: "finished" },
-        completed: [],
-        failed: [],
-        skipped: [],
-        notStarted: [],
-        interrupted: [],
-      });
+      expect(parseMissing.code).toBe(3);
 
-      const parsing = await runCli(
-        ["complete", "parser", "--literature-id", literatureId],
-        { home },
-      );
-      expect(parsing.code).toBe(0);
-      expect(parsing.value).toMatchObject({
-        kind: "database-completion",
-        end: { kind: "finished" },
-        skipped: [
-          {
-            target: { kind: "literature", literature_id: literatureId },
-            reason: "manual-pdf-required",
-            literature_ids: [literatureId],
-          },
-        ],
-      });
+      // Retained connection commands validate flags offline without starting servers.
+      for (const invalidArgs of [
+        ["mcp", "--unknown-flag"],
+        ["browser", "session"],
+        ["jobs", "runtime"],
+      ])
+        expect((await runCli(invalidArgs, { home })).code).toBe(2);
     } finally {
       await rm(home, { recursive: true, force: true });
     }
   }, 30_000);
 
-  it("stops launching chunks on cancellation and distinguishes active targets from notStarted", async () => {
-    const { home, literatures } = await seedReportHome(
-      Array.from({ length: 6 }, (_, n) => `Cancel paper ${n + 1}`),
-    );
-    try {
-      const controller = new AbortController();
-      let started = 0;
-      const result = await runCli(
-        ["complete", "pdf", "--query", "Cancel paper"],
-        {
-          home,
-          signal: controller.signal,
-          stderr: (text) => {
-            const line = JSON.parse(text) as {
-              readonly progress?: string;
-              readonly state?: string;
-            };
-            if (
-              line.progress === "database-completion" &&
-              line.state === "started"
-            )
-              started++;
-            if (
-              line.progress === "database-completion" &&
-              line.state === "skipped"
-            )
-              controller.abort();
-          },
-        },
-      );
-      expect(result.code).toBe(130);
-      const report = result.value as {
-        readonly completed: readonly unknown[];
-        readonly skipped: readonly unknown[];
-        readonly notStarted: readonly unknown[];
-        readonly interrupted: readonly unknown[];
-      };
-      expect(report).toMatchObject({
-        kind: "database-completion",
-        end: { kind: "interrupted" },
+  it.each([
+    [["discover", "topic"]],
+    [["metadata", "lookup"]],
+    [["sources", "statistics"]],
+    [["complete", "pdf"]],
+    [["literature", "search"]],
+    [["literature", "show", id(1)]],
+    [["literature", "counts", "--request", "-"]],
+    [["literature", "trash", "count"]],
+    [["document", "describe", id(1)]],
+    [["document", "role", id(1)]],
+    [["document", "publish-proofread", "--request", "-"]],
+    [["context", "search"]],
+    [["analysis", "prepare"]],
+    [["extraction", "create"]],
+    [["form-drafts", "preview"]],
+    [["library", "batches"]],
+    [["acquire-pdf", "preview"]],
+    [["jobs", "create"]],
+    [["jobs", "submit"]],
+    [["jobs", "run", id(1)]],
+    [["jobs", "create-request"]],
+    [["jobs", "resolve"]],
+    [["jobs", "progress", id(1)]],
+    [["tags", "list"]],
+    [["filters", "list"]],
+    [["folders", "list"]],
+    [["marks", "list"]],
+    [["attachments", "list"]],
+    [["notes", "list"]],
+    [["processors", "list"]],
+    [["snapshot", "list"]],
+    [["proofread", "text"]],
+    [["proofread", "decide"]],
+    [["archive", "arrangement"]],
+    [["archive", "arrangement-edit"]],
+    [["usage", "estimate"]],
+    [["agents", "sessions"]],
+    [["operations", "history"]],
+  ])(
+    "rejects removed business command %j with unknown-command error",
+    async (argv) => {
+      const errors: string[] = [];
+      const result = await runCli([...argv, "--json"], {
+        home: "/unopened-synthetic-removed",
+        stderr: (text) => errors.push(text),
       });
-      expect(report.skipped).toHaveLength(2);
-      expect(started).toBe(4);
-      expect(report.notStarted).toHaveLength(2);
-      expect(report.interrupted).toHaveLength(2);
-      expect(report.completed).toHaveLength(0);
-      const app = await createApplication(home, {});
-      try {
-        // Only the two normally exhausted active targets may commit the durable
-        // fact; interrupted workers and unstarted chunks must not invent it.
-        const exhausted = new Set(
-          report.skipped.flatMap(
-            (item) =>
-              (
-                item as {
-                  readonly literature_ids?: readonly string[];
-                }
-              ).literature_ids ?? [],
-          ),
-        );
-        for (const literatureId of literatures)
-          expect(
-            await app.database.hasAutomaticPdfExhaustion(literatureId),
-          ).toBe(exhausted.has(literatureId));
-      } finally {
-        await app.close();
-      }
-    } finally {
-      await rm(home, { recursive: true, force: true });
-    }
-  });
+      expect(result.code).toBe(2);
+      expect(errors.join("")).toBe('{"code":"invalid-command-input"}\n');
+    },
+  );
 });

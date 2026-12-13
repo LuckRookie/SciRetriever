@@ -56,7 +56,14 @@ afterAll(async () => {
 it("keeps a missing-catalog CLI error as JSON without eagerly loading SQLite", () => {
   const result = spawnSync(
     process.execPath,
-    ["--trace-warnings", entry, "literature", "search", "--json"],
+    [
+      "--trace-warnings",
+      entry,
+      "jobs",
+      "show",
+      "00000000-0000-0000-0000-000000000001",
+      "--json",
+    ],
     { env: environment, encoding: "utf8" },
   );
   expect(result.error).toBeUndefined();

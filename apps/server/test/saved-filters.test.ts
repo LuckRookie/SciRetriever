@@ -20,7 +20,6 @@ import {
 } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
-import { runCli } from "../src/cli/main.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
@@ -521,30 +520,20 @@ it("returns identical saved filters over Web, CLI, actual stdio MCP and device H
         result: { items: [{ status: "skipped" }] },
       });
     }
-    const cli = await runCli(["filters", "list", "--json"], { home: f.home });
-    expect(cli.code).toBe(0);
-    expect(cli.value).toMatchObject({
-      items: [{ name: "via Web", sort: "collected-desc" }],
-    });
     const request = { operation: "list", request: {} };
-    expect(await (await post("query", request)).json()).toEqual({
-      protocol_version: 1,
-      result: cli.value,
+    const webBody = (await (await post("query", request)).json()) as {
+      protocol_version: number;
+      result: unknown;
+    };
+    expect(webBody.protocol_version).toBe(1);
+    expect(webBody.result).toMatchObject({
+      items: [{ name: "via Web", sort: "collected-desc" }],
     });
     for (const client of [local, remote])
       expect(
         (await client.callTool({ name: "filters_query", arguments: request }))
           .structuredContent,
-      ).toEqual({ protocol_version: 1, result: cli.value });
-    async function* stdin() {
-      yield Buffer.from(JSON.stringify({ items: [viaWeb] }));
-    }
-    const cliWrite = await runCli(
-      ["filters", "import", "--request", "-", "--json"],
-      { home: f.home, stdin: stdin() },
-    );
-    expect(cliWrite.code).toBe(0);
-    expect(cliWrite.value).toMatchObject({ items: [{ status: "skipped" }] });
+      ).toEqual(webBody);
     expect(
       (
         await post(

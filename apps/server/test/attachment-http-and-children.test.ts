@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -15,7 +15,6 @@ import {
   createQueryApplication,
 } from "../src/bootstrap/application.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
-import { runCli } from "../src/cli/main.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { sendAttachmentBytes } from "../src/workbench/attachment-bytes.js";
@@ -457,30 +456,67 @@ describe("attachment HTTP byte serving, upload route, has_children, MCP and CLI"
         "https://example.com/mcp-link",
       ]);
 
-      // CLI smoke check: attachments add-file & notes list.
-      const sampleFile = join(home, "cli-data.csv");
-      await writeFile(sampleFile, "x,y\n3,4\n");
-      const reqFile = join(home, "notes-list.json");
-      await writeFile(
-        reqFile,
-        JSON.stringify({ literature_id: paper2.literature_id }),
-      );
-      const cliAdd = await runCli(
-        ["attachments", "add-file", paper2.literature_id, sampleFile],
-        { home, json: true, stdout: () => undefined, stderr: () => undefined },
-      );
-      expect(cliAdd.code).toBe(0);
-      expect(
-        (cliAdd.value as { attachment: AttachmentFileItem }).attachment.sha256,
-      ).toBe(createHash("sha256").update("x,y\n3,4\n").digest("hex"));
-      const cliNotes = await runCli(["notes", "list", "--request", reqFile], {
-        home,
-        json: true,
-        stdout: () => undefined,
-        stderr: () => undefined,
+      // MCP smoke check: attachments upload + add-file & notes list.
+      const csvBytes = Buffer.from("x,y\n3,4\n");
+      const csvSha = createHash("sha256").update(csvBytes).digest("hex");
+      const begun = await mcpClient.callTool({
+        name: "attachments_manage",
+        arguments: {
+          operation: "upload-begin",
+          request: {
+            literature_id: paper2.literature_id,
+            file_name: "mcp-data.csv",
+            sha256: csvSha,
+            byte_size: csvBytes.length,
+            media_type: "text/csv",
+          },
+        },
       });
-      expect(cliNotes.code).toBe(0);
-      expect((cliNotes.value as { items: unknown[] }).items).toHaveLength(1);
+      expect(begun.isError, JSON.stringify(begun)).not.toBe(true);
+      const { upload_id } = (
+        begun.structuredContent as { result: { upload_id: string } }
+      ).result;
+      const appended = await mcpClient.callTool({
+        name: "attachments_manage",
+        arguments: {
+          operation: "upload-append",
+          request: {
+            upload_id,
+            offset: 0,
+            bytes_base64: csvBytes.toString("base64"),
+          },
+        },
+      });
+      expect(appended.isError, JSON.stringify(appended)).not.toBe(true);
+      const mcpAdd = await mcpClient.callTool({
+        name: "attachments_manage",
+        arguments: {
+          operation: "add-file",
+          request: {
+            upload_id,
+          },
+        },
+      });
+      expect(mcpAdd.isError, JSON.stringify(mcpAdd)).not.toBe(true);
+      expect(
+        (
+          mcpAdd.structuredContent as {
+            result: { attachment: AttachmentFileItem };
+          }
+        ).result.attachment.sha256,
+      ).toBe(csvSha);
+      const mcpNotes = await mcpClient.callTool({
+        name: "notes_query",
+        arguments: {
+          operation: "list",
+          request: { literature_id: paper2.literature_id },
+        },
+      });
+      expect(mcpNotes.isError, JSON.stringify(mcpNotes)).not.toBe(true);
+      expect(
+        (mcpNotes.structuredContent as { result: { items: unknown[] } }).result
+          .items,
+      ).toHaveLength(1);
     } finally {
       await mcpClient.close().catch(() => undefined);
       await mcpServer.close().catch(() => undefined);

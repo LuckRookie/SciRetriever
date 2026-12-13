@@ -25,7 +25,7 @@ import {
 } from "../src/workbench/synthetic-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
+import { queryProcessors } from "../src/entry/processor-operations.js";
 type Env = Awaited<ReturnType<typeof coreProcessingFixture>>;
 const label = (
   key: string,
@@ -361,62 +361,51 @@ describe("processor application acceptance", () => {
       await env.reopen();
       const before = env.modelCalls;
       const query = { query: "bodyonlytoken", limit: 20, offset: 0 };
-      const requestPath = join(env.home, "query.json");
-      await writeFile(requestPath, JSON.stringify(query));
-      const cliErrors: string[] = [];
-      const cli = await runCli(
-        ["processors", "search", "--request", requestPath],
-        {
-          home: env.home,
-          json: true,
-          stderr: (message) => cliErrors.push(message),
-        },
-      );
-      expect(cli.code, JSON.stringify({ cli, cliErrors })).toBe(0);
-      host = createMcpServer({
-        queryFactory: () => createQueryApplication(env.home),
-      });
-      const [server, transport] = InMemoryTransport.createLinkedPair();
-      client = new Client({ name: "processor-fixture", version: "1" });
-      await host.connect(server);
-      await client.connect(transport);
-      const response = await client.callTool({
-        name: "processor_query",
-        arguments: { action: "search", request: query },
-      });
-      expect(response.isError, JSON.stringify(response)).not.toBe(true);
-      expect(
-        (response.structuredContent as { result: unknown }).result,
-      ).toEqual(cli.value);
-      for (const operator of ["eq", "ne"]) {
-        const presence = {
-          collection_id: null,
-          result_ids: [extracted.refs[0]!.result_id],
-          filters: [{ field: "/temperature/value", operator, value: null }],
-          sort: null,
-          limit: 20,
-          offset: 0,
-        };
-        await writeFile(requestPath, JSON.stringify(presence));
-        const filtered = await runCli(
-          ["processors", "query", "--request", requestPath],
-          { home: env.home, json: true },
-        );
-        expect(filtered.code).toBe(0);
-        expect(filtered.value).toMatchObject({
-          items:
-            operator === "eq"
-              ? []
-              : [expect.objectContaining({ record_id: expect.any(String) })],
+      const reader = await createQueryApplication(env.home);
+      try {
+        const directSearch = await queryProcessors(reader, "search", query);
+        host = createMcpServer({
+          queryFactory: () => createQueryApplication(env.home),
         });
-        const machine = await client.callTool({
+        const [server, transport] = InMemoryTransport.createLinkedPair();
+        client = new Client({ name: "processor-fixture", version: "1" });
+        await host.connect(server);
+        await client.connect(transport);
+        const response = await client.callTool({
           name: "processor_query",
-          arguments: { action: "query", request: presence },
+          arguments: { action: "search", request: query },
         });
-        expect(machine.isError).not.toBe(true);
+        expect(response.isError, JSON.stringify(response)).not.toBe(true);
         expect(
-          (machine.structuredContent as { result: unknown }).result,
-        ).toEqual(filtered.value);
+          (response.structuredContent as { result: unknown }).result,
+        ).toEqual(directSearch);
+        for (const operator of ["eq", "ne"]) {
+          const presence = {
+            collection_id: null,
+            result_ids: [extracted.refs[0]!.result_id],
+            filters: [{ field: "/temperature/value", operator, value: null }],
+            sort: null,
+            limit: 20,
+            offset: 0,
+          };
+          const filtered = await queryProcessors(reader, "query", presence);
+          expect(filtered).toMatchObject({
+            items:
+              operator === "eq"
+                ? []
+                : [expect.objectContaining({ record_id: expect.any(String) })],
+          });
+          const machine = await client.callTool({
+            name: "processor_query",
+            arguments: { action: "query", request: presence },
+          });
+          expect(machine.isError).not.toBe(true);
+          expect(
+            (machine.structuredContent as { result: unknown }).result,
+          ).toEqual(filtered);
+        }
+      } finally {
+        await reader.close();
       }
       const bad = await client.callTool({
         name: "processor_query",

@@ -38,6 +38,13 @@ const hash = { type: "string", pattern: "^[0-9a-f]{64}$" };
 const sessionId = { type: "string", pattern: "^[A-Za-z0-9._:-]{1,128}$" };
 const epoch = { type: "integer", minimum: 0 };
 const positive = { type: "integer", minimum: 1 };
+const idList1000 = {
+  type: "array",
+  items: id,
+  minItems: 1,
+  maxItems: 1000,
+  uniqueItems: true,
+};
 const nullable = (value: object) => ({ anyOf: [value, { type: "null" }] });
 const object = (
   properties: Record<string, object>,
@@ -1382,21 +1389,25 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "discover_metadata",
-    "Start a durable topic discovery task across chosen metadata providers and immediately return {job_id}. Saves metadata only; never downloads PDFs. Read progress, source_results, and counts via inspect_task or read_task.",
-    object({
-      query: text,
-      year_from: nullable(positive),
-      year_to: nullable(positive),
-      providers: {
-        type: "array",
-        minItems: 1,
-        maxItems: 32,
-        items: object({
-          provider_name: text,
-          scan_limit: { type: "integer", minimum: 1 },
-        }),
+    "Start a durable topic discovery task and immediately return {job_id}. Omit providers to use the configured default sources (optional scan_limit applies per default source). Saves metadata only; never downloads PDFs. Read progress, source_results, and counts via inspect_task or read_task.",
+    object(
+      {
+        query: text,
+        year_from: nullable(positive),
+        year_to: nullable(positive),
+        scan_limit: positive,
+        providers: {
+          type: "array",
+          minItems: 1,
+          maxItems: 32,
+          items: object({
+            provider_name: text,
+            scan_limit: { type: "integer", minimum: 1 },
+          }),
+        },
       },
-    }),
+      ["query"],
+    ),
     WRITE_EXTERNAL,
   ),
   tool(
@@ -1464,13 +1475,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
         oneOf: [
           object({
             kind: { const: "literatures" },
-            literature_ids: {
-              type: "array",
-              minItems: 1,
-              maxItems: 1000,
-              uniqueItems: true,
-              items: id,
-            },
+            literature_ids: idList1000,
           }),
           object({ kind: { const: "needs-metadata" } }),
         ],
@@ -1483,14 +1488,8 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     "Start a durable metadata lookup task for 1-1000 existing literature_ids through configured sources and immediately return {job_id}; never downloads PDFs. Read progress and counts via inspect_task or read_task.",
     object(
       {
-        literature_ids: {
-          type: "array",
-          items: id,
-          minItems: 1,
-          maxItems: 1000,
-          uniqueItems: true,
-        },
-        scan_limit: { type: "integer", minimum: 1 },
+        literature_ids: idList1000,
+        scan_limit: positive,
       },
       ["literature_ids"],
     ),
@@ -1498,17 +1497,15 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "discover_citations",
-    "Start a durable citation expansion task for 1-1000 seed_literature_ids (direction: references, cited-by, or both) and immediately return {job_id}. Saves metadata/relations only; never downloads PDFs. Read progress via inspect_task.",
+    "Start a durable citation expansion task for seed_literature_id or 1-1000 seed_literature_ids (direction defaults to both: references, cited-by, or both) and immediately return {job_id}. Saves metadata/relations only; never downloads PDFs. Read progress via inspect_task.",
     object(
       {
-        seed_literature_ids: {
-          type: "array",
-          items: id,
-          minItems: 1,
-          maxItems: 1000,
-          uniqueItems: true,
+        seed_literature_id: id,
+        seed_literature_ids: idList1000,
+        direction: {
+          enum: ["references", "cited-by", "both"],
+          default: "both",
         },
-        direction: { enum: ["references", "cited-by", "both"] },
         max_depth: {
           type: "integer",
           minimum: 0,
@@ -1529,7 +1526,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
             "Optional per-source run-wide scan limit; omitted or null means unlimited.",
         }),
       },
-      ["seed_literature_ids", "direction"],
+      [],
     ),
     WRITE_EXTERNAL,
   ),

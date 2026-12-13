@@ -6,7 +6,6 @@ import {
   parseProcessorInvocation,
 } from "@sciretriever/contracts";
 import { archiveFixture } from "./archive-fixture.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -143,38 +142,19 @@ it("exposes direct CLI/MCP archive execution and refuses retired input kinds", a
         execution: { method_sha256: "a".repeat(64), model: null },
       }),
     ).toThrow();
-    const submit = await runCli(
-      [
-        "processor",
-        "submit",
-        "summary@2",
-        "--literature",
-        e.id,
-        "--idempotency-key",
-        "cli-summary",
-      ],
-      { home: e.home },
-    );
-    expect(submit.code).toBe(0);
-    const job = submit.value as { job_id: string };
+    const job = await e.app.processors!.submit({
+      schema_version: 1,
+      idempotency_key: "archive-summary",
+      name: "summary",
+      processor: { id: "summary", version: "2" },
+      spec: { purpose: "overview", question: null },
+      inputs: [{ kind: "literature", literature_id: e.id }],
+    });
     await e.app.processingTasks!.run(job.job_id);
     const state = await e.app.processingTasks!.read(job.job_id);
     expect(state.failures).toEqual([]);
     const result_id = (state.results[0] as { result: { result_id: string } })
       .result.result_id;
-    const read = await runCli(["processor", "result", result_id], {
-      home: e.home,
-    });
-    expect(read.code).toBe(0);
-    expect(read.value).toMatchObject({
-      outcomes: { incomplete: 1 },
-      freshness: { state: "current" },
-    });
-    const filtered = await runCli(["processor", "results", "--stale"], {
-      home: e.home,
-    });
-    expect(filtered.code).toBe(0);
-    expect(filtered.value).toMatchObject({ items: [] });
     server = createMcpServer({
       queryFactory: () => createQueryApplication(e.home),
     });
@@ -188,7 +168,15 @@ it("exposes direct CLI/MCP archive execution and refuses retired input kinds", a
     });
     expect(response.isError).not.toBe(true);
     expect(response.structuredContent).toMatchObject({
-      result: { outcomes: { incomplete: 1 } },
+      result: { outcomes: { incomplete: 1 }, freshness: { state: "current" } },
+    });
+    const filtered = await client.callTool({
+      name: "processor_query",
+      arguments: { action: "results", request: { stale: true } },
+    });
+    expect(filtered.isError).not.toBe(true);
+    expect(filtered.structuredContent).toMatchObject({
+      result: { items: [] },
     });
     expect(e.modelCalls).toBe(0);
   } finally {

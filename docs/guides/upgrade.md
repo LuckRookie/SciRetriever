@@ -59,14 +59,7 @@ node scripts/migrate-draft-text-v17.mjs /absolute/path/to/offline-copy.sqlite
 
 两个工具都不读个人配置、不调用模型、不改文献资产。它们校验精确旧布局、SQLite 完整性与外键，事务内更新结构，核对全部旧表行数不变；有运行中任务、未知结构或重复执行时拒绝，失败时库保持原布局、可以重跑并保留原始错误。16 → 17 原地重建文档版本表，校订稿、内容版本、加工结果的过时状态与全文索引不变，新表为空，不形成初稿。
 
-迁移后，已有原始解析的文献还没有初稿。用补形成维护操作显式形成，先预览再提交，可以取消，重新发起即续做：
-
-```sh
-sciretriever form-drafts preview --request request.json
-sciretriever form-drafts start --request request.json
-```
-
-请求的范围用文献库筛选写明（[文档与证据 8.11](../architecture/technical/04-document-evidence.md#811-补形成初稿的维护操作)）；它不解析、不调用模型。
+迁移后，已有原始解析的文献还没有初稿。用补形成维护操作显式形成：先用 MCP `form_drafts_preview` 预览，再用 `form_drafts` 提交，可以取消，重新发起即续做。请求的范围用文献库筛选写明（[文档与证据 8.11](../architecture/technical/04-document-evidence.md#811-补形成初稿的维护操作)）；它不解析、不调用模型。
 
 ## 用户整理与引用上限 schema 18、19
 

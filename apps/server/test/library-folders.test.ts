@@ -17,7 +17,6 @@ import {
 } from "../src/bootstrap/application.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 const id = (n: number) =>
@@ -215,16 +214,17 @@ it(
       expect(((await response.json()) as { result: unknown }).result).toEqual(
         tree,
       );
-      const cli = await runCli(["folders", "list", "--json"], {
-        home,
-        stdout: () => {},
-        stderr: () => {},
-      });
-      expect(cli.code).toBe(0);
-      expect(cli.value).toEqual(tree);
       const [a, b] = InMemoryTransport.createLinkedPair();
       await server.connect(a);
       await client.connect(b);
+      const listed = await client.callTool({
+        name: "folders_query",
+        arguments: { operation: "list", request: {} },
+      });
+      expect(listed.isError, JSON.stringify(listed)).not.toBe(true);
+      expect((listed.structuredContent as { result: unknown }).result).toEqual(
+        tree,
+      );
       const renamed = await client.callTool({
         name: "folders_manage",
         arguments: {

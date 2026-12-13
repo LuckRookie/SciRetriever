@@ -446,7 +446,7 @@ BrowserArticleScheduler 提供两个决策 worker 和受配置限制的保留会
 补位触发失效。Entry 不获得页面、Cookie、Profile 或凭据；运行就绪不代表具有某篇文章的版权。
 
 `createApplication()`（`bootstrap/application.ts`）返回的 `Application` 是显式可关闭资源
-（`Application.close()`）；需要 Application 的 CLI 操作（如 `complete`、文献查询与资产导出）
+（`Application.close()`）；需要 Application 的 CLI 操作（如导入、资产导出与建档）
 通过 `withApplication()` 在成功与异常路径调用 `close()`（`apps/server/src/cli/main.ts`）。
 `config test` 使用独立的 `ConfigurationProbeSession`，由其 `finally` 关闭 probe session。
 正常返回、稳定失败、用户中断或 presenter 异常都不能跳过 broker close；关闭失败必须作为系统清理问题传播，
@@ -597,7 +597,7 @@ Entry 编排可以并行等待不同 `Literature` 的网络、浏览器、Parser
 
 **引用扩展的运行与发布**：引用扩展写第一段时建立 DiscoveryRun 并即为 `RUNNING`，入库批次同时为 `running`。DiscoveryResult、发现原因与批次成员随各段写入（[3.1.2](#312-引用发现)），已写入的立即可读；结算只写终态（run 状态、各 Provider 的终止结果、批次的状态与结果），不再在结束时一次发布全部结果。主题搜索仍在结束时一次原子发布。
 
-**中断与结算**：任务收到中断（`jobs run` 收到 SIGTERM 或 SIGINT、停服、取消）时，中断信号传到引用与补查的 Provider HTTP 请求、段的写许可等待与来源冷却的等待；从中断到结算不超过 20 s。收尾期间再收到信号时提示并继续收尾。结算后任务、目标与批次为 `interrupted`，run 为 `INTERRUPTED`，可以用 `jobs resume` 后 `jobs run` 在同一 run 与批次上续跑。进程被 SIGKILL 时来不及结算；下次服务或写入型 CLI 启动时，按在途尝试的最新检查点结算 run 与批次。
+**中断与结算**：任务收到中断（运行任务的进程收到 SIGTERM 或 SIGINT、停服、取消）时，中断信号传到引用与补查的 Provider HTTP 请求、段的写许可等待与来源冷却的等待；从中断到结算不超过 20 s。收尾期间再收到信号时提示并继续收尾。结算后任务、目标与批次为 `interrupted`，run 为 `INTERRUPTED`，可以用 `control_task` 的 resume（或 Web 任务页的“继续”）在同一 run 与批次上续跑。进程被 SIGKILL 时来不及结算；下次服务或写入型 CLI 启动时，按在途尝试的最新检查点结算 run 与批次。
 
 **引用扩展的进度**：每查完一篇，它的引用结果按段与 `citation-write-checkpoint` 执行事件在同一事务里写入，最后一段记下“已查”。这些检查点按首次提交的顺序保存新发现的文献及其深度，与任务保存的种子一起足以还原待查队列与已查集合，不另建队列表。续跑时按 `task_event_target` 索引分页读取检查点，在进程外的临时 SQLite 文件里重建队列并按页取出待查项，进程内存与扩展规模无关；查询顺序与一次跑完相同（种子在前，其余按首次提交入队）。中断时正在查的那一篇最多重查一次。续跑时，旧检查点里已提交、但还没有作为结果发布的部分先幂等地补发，再接着查。续跑时 Provider 的返回与上次写到一半时不同的，保留已提交的关系，写入新的返回，记一条 `citation-response-replaced` 事件后继续，任务不因此失败。没有检查点的任务（由 `56d843ab` 及更早版本开始）续跑时从种子重新开始一轮，已提交的书目、引用与批次保留。`citation-write-checkpoint` 只供续跑读取，任务详情与事件列表不显示。
 
@@ -639,7 +639,7 @@ Entry 拥有：
 以下包括继续有效的不变量和明确注明的既有兼容合同。新增知识操作的精确 schema 尚待设计；旧 CLI 名称、三态状态或五类报告不构成新产品能力上限。按公开依赖和适配边界核对，不把目录、文档或计划状态当作已验收证据。
 
 - 每项操作由用户请求和一致的当前数据库 snapshot 共同决定；查询和只读导出直接读取该 snapshot，会改变数据库的操作据此形成实际目标，新结果只有经过业务所有者验证并提交到同一逻辑数据库后才成为后续步骤的输入。
-- 既有 CLI 合同使用 `discover`、`complete`、`literature`、`import`、`export`、`config` 六个一级名称；`literature` 保持只读，元数据文件和手动 PDF 分别通过 `import metadata/pdf` 接纳，书目元数据、当前主 PDF 和当前轻结构化 Markdown 分别通过 `export metadata/pdf/content` 导出。裸 `config` 打开交互式凭据管理器，公开子命令只保留 `status/test`，且不形成处理 Report 或文献数据库事实；内部模块名和通用 artifact 不形成一级命令。当前实现额外提供 `storage inspect|migrate|backup|restore-check`、`doctor` 和 `jobs create|run` 三个内部/operator 入口（`apps/server/src/cli/main.ts`）；另有 `maintenance publisher-names` 与 `publisher-names-accept` 显式执行名称汇总/可选 AI 建议和独立别名接纳，具体语法见[供应商治理](../../development/provider-governance.md#出版社名称维护)；上述均为已存在的 operator/执行入口；迁移必须保留其已文档化行为，不能用上面的六类文献操作将它们删掉或假称不存在。
+- CLI 只保留运行、维护、配置与批量命令（[ADR 0084](../decisions/0084-mcp-is-the-agent-interface.md)，清单见[产品接口 3.1.2](01-product-interface.md#312-文献操作-cli-与-operator-入口)），业务操作由 MCP 提供。元数据文件和手动 PDF 分别通过 `import metadata/pdf` 接纳，书目元数据、当前主 PDF 和当前轻结构化 Markdown 分别通过 `export metadata/pdf/content` 导出。裸 `config` 打开交互式凭据管理器，且不形成处理 Report 或文献数据库事实；内部模块名和通用 artifact 不形成一级命令。`maintenance publisher-names` 与 `publisher-names-accept` 显式执行名称汇总/可选 AI 建议和独立别名接纳，具体语法见[供应商治理](../../development/provider-governance.md#出版社名称维护)。
 - `LibraryQuery` 只查询本地数据库并以具体 Literature 为结果单位；SearchItem/SearchPage、LiteratureAssetView、LiteratureDetail、LiteratureReferencePage 和 ReferenceDetail 是同一 snapshot 临时组装的不可变 read model，不建立持久化表、第二份 metadata/status、反向引用边或写入生命周期。大型 artifact 字节和可能无界增长的关系边使用独立读取。
 - `LiteratureDetail` 只携带既有 Asset/ArtifactRef，不能执行 I/O。Literature 的 artifact reader 在 Storage 根内复核普通文件、size、hash 和 media type 后返回 context-managed 只读 stream；Entry 向用户目标导出时默认拒绝已有文件，并通过同目录 staging 原子发布。两者不访问 Provider、不修改数据库或形成处理 Report。
 - 外部领域搜索和引用扩展各自形成 DiscoveryRun；本地只读查询不形成运行记录。DiscoveryRun 完成后不创建 Collection、不启动主 PDF/Parsing/Analysis，也不对每条发现结果执行全部 Provider 的逐篇精确补查。
@@ -678,7 +678,7 @@ Entry 拥有：
 
 新增维护 facade 的每个操作必须先冻结意图和范围，再调用所需 owner。discoverMetadata只发现；acquirePdf只获取；ingestPdf仅消费受控用户字节；parseDocuments只处理已有材料；analyze/synthesize与submitExtractionBatch分别拥有自己的输入和结果。只有用户明确列出的组合步骤才能串联，不从知识缺口推导获取授权。
 
-现有 `complete content` 的已声明语义可以包含PDF获取、解析和旧Analysis，继续作为兼容维护入口。它不能被新的独立解析/分析/提取当作依赖补齐器。同步 complete 与 durable Jobs 共用冻结目标、Meta 候选顺序、有界补位、单篇顺序与取消语义；同步入口给出五分区 Report，Jobs 保留持久 target/attempt/event 与逐目标结果。纯查询不会调用此维护操作。
+数据库补全（获取 PDF、解析）以 durable Jobs 运行，冻结目标、Meta 候选顺序、有界补位、单篇顺序与取消语义，保留持久 target/attempt/event 与逐目标结果；它不能被新的独立解析/分析/提取当作依赖补齐器。纯查询不会调用此维护操作。
 
 自然语言问题属于查询/分析意图，不默认构成增加元数据或PDF的命令。Agent adapter须明确区分读取与维护工具；人类工作台的建议按钮只有用户显式发起后才进入维护入口。
 
@@ -1201,10 +1201,7 @@ HTTP 400/401/404/429、transport 和 response/contract failure 使用同一结�
 正常和 Debug 都只写 stderr。SciRetriever 不接管日志文件路径和轮转；用户需要保留文件时，用 shell、进程管理器或宿主应用把 stderr 定向到本次运行目录。例如：
 
 ```bash
-sciretriever complete pdf --all-pending --json \
-  > reports/completion.json \
-  2> logs/completion.log
-
+sciretriever web --port 4174 2> logs/web.log
 ```
 
 ### 8.4 Report 边界
@@ -1323,8 +1320,8 @@ logging -X-> business facts / SQL / artifact publication
 - 本地搜索只接收 LibrarySearchRequest 并返回具体 Literature 的 SearchPage，单篇读取返回同一 snapshot 临时组装的 LiteratureDetail；二者不访问 Provider、不修改数据库、不形成 Report 或持久化查询结果；
 - 引用页面只接收 LiteratureReferenceRequest，并从同一 Reference 正向或反向返回相关 Literature 与 support count；ReferenceDetail 返回两端和全部当前 support，二者不创建第二套 cited-by 边、Provider count 或持久化读取投影；
 - QuerySelector 只复用 LibraryQuery，不接受列表 sort/limit/cursor，也不把先前页面动态当作补全目标；artifact 字节和无界关系边通过独立读取获得；
-- Entry 文献业务 API 只覆盖领域/引用发现、数据库补全、手动 PDF、本地 Search/Detail/Reference 读取、Artifact 打开/导出和书目导入/导出；CLI 只使用 `discover`、`complete`、`literature`、`import`、`export`、`config` 六个一级名称及[文献操作 CLI 与 operator 入口](01-product-interface.md#312-文献操作-cli-与-operator-入口)的固定二级路径；
-- `literature` 命令组保持只读；用户元数据文件与手动 PDF 分别走 `import metadata`、`import pdf`，PDF/轻结构化 Markdown 分别走 `export pdf`、`export content`，不存在 `exchange`、`bibliography`、`artifact` 或内部模块一级命令；
+- Entry 文献业务 API 只覆盖领域/引用发现、数据库补全、手动 PDF、本地 Search/Detail/Reference 读取、Artifact 打开/导出和书目导入/导出；CLI 只使用[文献操作 CLI 与 operator 入口](01-product-interface.md#312-文献操作-cli-与-operator-入口)列出的保留命令；
+- 用户元数据文件与手动 PDF 分别走 `import metadata`、`import pdf`，PDF/轻结构化 Markdown 分别走 `export pdf`、`export content`，不存在 `exchange`、`bibliography`、`artifact` 或内部模块一级命令；
 - 所有安装后命令只从隔离 HOME 的 `.sciretriever/config.toml` 读取普通配置，旧路径环境变量和
   cwd 文件不生效；首次确认交互编辑创建 `0700` 目录与 `0600` 文件；裸 `config` 对缺失文件
   打开当前空配置，对 malformed/未知/无效普通配置、旧 singleton section、旧 credentials
@@ -1397,7 +1394,7 @@ logging -X-> business facts / SQL / artifact publication
 
 - 收集、导入、处理、查询和导出使用同一逻辑文献数据库，实际目标由用户请求与当前事实共同决定，且没有平行结果集合或处理完成状态；
 - 本地 LibraryQuery 不访问外部 Provider，也不修改数据库，搜索以具体 Literature 为单位；SearchPage 和 LiteratureDetail 从同一 read-only snapshot 临时组装，metadata/status/缺失步骤/资产/ParserResult/Content/引用数量一致，且没有查询结果持久化表或无界嵌套 artifact/关系图；
-- 安装后的 CLI 命令树严格使用 `discover topic/citations`、`complete`、`literature search/show/references/cited-by`、`import metadata/pdf`、`export metadata/pdf/content`、裸 `config` 交互管理器和 `config status/test`；`config set/remove` 必须拒绝。命令只负责边界解析和呈现，不包含业务规则。未实现的目标命令**不得**作为当前可用能力写入 README 或用户指南；如确需给出目标接口示例，必须逐段显式标注“目标合同·未实现/部分实现”、链接对应 architecture/ADR，且不得附带完成状态或证据声明，也不得要求用户读取尚未输出的分区。当前实现已存在的内部/operator 入口（`storage`/`doctor`/`jobs`）必须在用户文档中标为内部入口，不得计入六个一级名称的目标合同；
+- 安装后的 CLI 命令树严格使用[产品接口 3.1.2](01-product-interface.md#312-文献操作-cli-与-operator-入口)列出的保留命令；`config set/remove` 必须拒绝。命令只负责边界解析和呈现，不包含业务规则。未实现的目标命令**不得**作为当前可用能力写入 README 或用户指南；如确需给出目标接口示例，必须逐段显式标注“目标合同·未实现/部分实现”、链接对应 architecture/ADR，且不得附带完成状态或证据声明，也不得要求用户读取尚未输出的分区。业务操作不得以 CLI 命令写入用户文档；
 - Metadata Provider 与 Acquisition Provider 使用独立中性合同，引用能力只作为 Metadata 可选能力；目标 Adapter 矩阵、用户启用状态、生产实现和 readiness 分开表达，未实现目标不得伪装成当前集成；
 - `credentials.toml` 的 owner、普通文件、非符号链接、目录 `0700`、文件 `0600`、字段 allowlist、核心服务 origin 绑定和可恢复发布均 fail closed；secret 不进入 Model、CLI 参数/输出、数据库、Report、日志或生产 fixture；`config status` 不联网且不显示任何 secret 特征，离线测试中的 `config test` 使用 fake Network，但显式生产 Probe 可在授权后执行一次受控真实只读请求；
 - references/cited-by 页面从同一 Reference 正反向读取相关 Literature 与 support count，ReferenceDetail 才返回两端和全部当前 support；页面/详情不持久化、不形成 cited-by 副本，也不混入 Provider citation count；
@@ -1547,7 +1544,7 @@ HTTP `/api/tasks`、`/api/tasks/:id`、CLI `jobs list` / `jobs inspect` 与 MCP 
 
 `source-results.ts` 中的中性合同由应用层同一个 `SourceResultAggregation` 归约器投影为任务 `source_results: TaskSourceResults` 与 `SourceStatistics`，不从当前文献状态反推历史。没有来源事件的任务返回 `availability: unrecorded`；已有记录但缺最终 PDF 结果的篇目计入 `unknown`，不伪造未获取或 Browser 成功。统计只供人判断，不改变来源选择或调度。
 
-三类元数据请求统一为 `MetadataTaskRequest`：topic 固定查询与年份，citation 固定种子、方向、深度和结果上限，lookup 固定文献 ID。准入时按当前进程对应用途冻结 `{source, scan_limit}`，显式来源列表保留其顺序；之后配置保存不改写已接纳任务。它们以 `acquire-metadata` 加工操作进入现有 job/target/attempt/queue。`POST /api/tasks` 的 `kind: metadata` 只保存，启动仍是单独动作。发现类入口提交后立即返回 `{job_id}`，不等运行结束：MCP `discover_metadata`、`discover_citations`、`lookup_metadata`（输入见[产品接口 HTTP 版 MCP](01-product-interface.md#核心工具与按需取用)）与 HTTP `/api/discovery` 保存并在服务进程里启动同一任务；CLI `discover topic`、`discover citations` 保存任务并打印 `{job_id}`，照第 10 节的 CLI 规则用 `jobs run` 前台执行。进度、来源结果与新增和已在库的篇数用任务读取（10.2）。引用扩展一次接受 1–1,000 篇起点，与网页相同。书目导入保持独立，不冒充来源请求。
+三类元数据请求统一为 `MetadataTaskRequest`：topic 固定查询与年份，citation 固定种子、方向、深度和结果上限，lookup 固定文献 ID。准入时按当前进程对应用途冻结 `{source, scan_limit}`，显式来源列表保留其顺序；之后配置保存不改写已接纳任务。它们以 `acquire-metadata` 加工操作进入现有 job/target/attempt/queue。`POST /api/tasks` 的 `kind: metadata` 只保存，启动仍是单独动作。发现类入口提交后立即返回 `{job_id}`，不等运行结束：MCP `discover_metadata`、`discover_citations`、`lookup_metadata`（输入见[产品接口 HTTP 版 MCP](01-product-interface.md#核心工具与按需取用)）与 HTTP `/api/discovery` 保存并在服务进程里启动同一任务。进度、来源结果与新增和已在库的篇数用任务读取（10.2）。引用扩展一次接受 1–1,000 篇起点，与网页相同。书目导入保持独立，不冒充来源请求。
 
 `metadata-source` 事件以 schema 1、record_id、target_id、source、purpose、role、unit_id 和 UTC 时间绑定一次逻辑来源调用，阶段为 started、requested、returned、rejected、observed、included、finished。Network 实际派发才写 requested；进入来源、缺配置、未启用、冷却都不能制造请求。returned 按原始 item 累加，在后续分页未结束时即可读取；included 按稳定 MetaLiterature ID 去重。observed 记录已接纳的 created/matched 身份，只在任务层计算新增与合并已有总数，同一任务的新文献后来再次命中不再算合并已有。引用主查询为 primary；解析关系目标所做的补全为 supporting，有独立请求/错误记录，但不增加独立补全或引用命中的分母。
 
@@ -1564,7 +1561,7 @@ PDF 保留原 `acquisition-attempt`；Browser 的 escalated 不算实际请求�
 
 这里的 request 是一次实际派发过网络的逻辑来源调用；来源内部分页、重定向与 HTTP 自动重试不另算一次逻辑调用。进度事件只有受限标识、枚举、时间与数字，不带 URL、正文、headers 或凭据。所有来源问题复用 `SourceProblem`：error、not-configured、credential-invalid、no-fulltext-permission；只有认证通过且有明确全文拒绝证据才可给出最后一种，裸 403 是 error。码与 HTTP 状态只放 technical_details。历史码仍只读解码，公开来源轨迹与 Browser 错误经安全投影输出。
 
-HTTP 任务详情与 task-run、CLI `jobs inspect/progress`、MCP `read_task/inspect_task/task_run` 返回同一 source_results。统计读取为 `POST /api/v1/query/source-statistics`、CLI `sources statistics --request FILE|-`、MCP `source_statistics`。读取仅使用现有任务事件，不初始化执行 runtime、不恢复或启动任务，也不探测来源。直接测试为 `source-results`、`metadata-source-results`、`source-results-adapters`、`source-presentation` 与既有 acquisition-trace 测试。
+HTTP 任务详情与 task-run、CLI `jobs inspect`、MCP `read_task/inspect_task/task_run` 返回同一 source_results。统计读取为 `POST /api/v1/query/source-statistics` 与 MCP `source_statistics`。读取仅使用现有任务事件，不初始化执行 runtime、不恢复或启动任务，也不探测来源。直接测试为 `source-results`、`metadata-source-results`、`source-results-adapters`、`source-presentation` 与既有 acquisition-trace 测试。
 
 ### 10.2 任务详情的读取
 

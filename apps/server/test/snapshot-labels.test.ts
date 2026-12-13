@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { processorFixture } from "./processor-fixture.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
@@ -21,7 +20,7 @@ import {
 import { generatedSnapshotName } from "../src/analysis/snapshot-names.js";
 
 it(
-  "keeps labels outside snapshot identity and exposes audited rename through CLI and MCP",
+  "keeps labels outside snapshot identity and exposes audited rename through MCP",
   { timeout: 0 },
   async () => {
     const e = await processorFixture();
@@ -52,20 +51,15 @@ it(
       expect(before.name).toBe("研究范围");
       expect(before.name_source).toBe("manual");
       expect(before.members).toHaveLength(1);
-      const errors: string[] = [];
-      const cli = await runCli(
-        [
-          "snapshot",
-          "rename",
-          created.snapshot_id,
-          "--name",
-          "新名称",
-          "--json",
-        ],
-        { home: e.home, stdout: () => {}, stderr: (s) => errors.push(s) },
+      const renamed = parseSnapshotHeader(
+        await withActivity({ actor: "web-session:snapshot-names" }, () =>
+          executeMaintenance(e.app, "snapshot-rename", {
+            snapshot_id: created.snapshot_id,
+            name: "新名称",
+          }),
+        ),
       );
-      expect(cli.code, errors.join("\n")).toBe(0);
-      expect(cli.value).toMatchObject({
+      expect(renamed).toMatchObject({
         name: "新名称",
         name_source: "manual",
         content_sha256: before.content_sha256,
@@ -116,7 +110,8 @@ it(
       expect(
         history.items.some(
           (i) =>
-            i.actor.startsWith("cli:") && i.actor_label.startsWith("命令行 · "),
+            i.actor === "web-session:snapshot-names" &&
+            i.actor_label === "网页登录 · 历史会话",
         ),
       ).toBe(true);
       await expect(

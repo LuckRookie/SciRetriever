@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { parseLibrarySearchRequest } from "@sciretriever/contracts";
 import { startQueryOnlyWorkbench } from "../src/bootstrap/workbench.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -102,26 +101,6 @@ it("counts 9,999 and 10,000 exactly, limits a larger sample, and keeps complete 
           protocol_version: 1,
           code: "library-sort-scope-limit",
         });
-        const stderr: string[] = [];
-        const cli = await runCli(
-          [
-            "literature",
-            "search",
-            "--text",
-            "sample",
-            "--collection-scope",
-            "all",
-            "--sort",
-            "title-desc",
-            "--json",
-          ],
-          {
-            home,
-            stderr: (value) => stderr.push(value),
-          },
-        );
-        expect(cli.code).toBe(3);
-        expect(stderr.join("")).toContain("library-sort-scope-limit");
         await mcp.connect(hostTransport);
         await client.connect(clientTransport);
         const result = await client.callTool({

@@ -64,6 +64,10 @@ import {
   type WorkbenchOperation,
 } from "../workbench/machine-client.js";
 import { PdfUploads } from "./pdf-upload.js";
+import {
+  citationDiscoveryInput,
+  topicDiscoveryInput,
+} from "./discovery-args.js";
 import { submitMetadataTask } from "../entry/metadata-task.js";
 import type { SharedViewService } from "../workbench/shared-view.js";
 import {
@@ -631,7 +635,7 @@ export function createMcpServer(options: McpOptions = {}) {
       const a = await application();
       const input =
         name === "discover_citations"
-          ? { kind: "citation", ...args }
+          ? citationDiscoveryInput(args)
           : [
                 "folders_manage",
                 "filters_manage",
@@ -712,21 +716,9 @@ export function createMcpServer(options: McpOptions = {}) {
     if (name === "discover_metadata") {
       if (signal.aborted)
         throw new ProductOperationError("operation-cancelled");
-      const a = await application();
       return submitMetadataTask(
-        a,
-        {
-          kind: "topic",
-          query: args.query as string,
-          year_from: args.year_from as number | null,
-          year_to: args.year_to as number | null,
-          providers: (
-            args.providers as {
-              provider_name: string;
-              scan_limit: number;
-            }[]
-          ).map((p) => ({ source: p.provider_name, scan_limit: p.scan_limit })),
-        },
+        await application(),
+        topicDiscoveryInput(args),
         { start: true },
       );
     }

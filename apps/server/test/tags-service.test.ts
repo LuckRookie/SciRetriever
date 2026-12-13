@@ -8,7 +8,6 @@ import {
 } from "@sciretriever/contracts";
 import { tagFixture, topicDraft } from "./tag-fixture.js";
 import type { TagModel } from "../src/tags/service.js";
-import { runCli } from "../src/cli/main.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/mcp/server.js";
@@ -151,19 +150,20 @@ it("filters primary/any/parent/aliases consistently for pages and frozen selecti
       total_count: 0,
       tag_backfill_pending: 1,
     });
-    expect(
-      (
-        await runCli(["literature", "search", "--tag", parent], {
-          home: e.home,
-        })
-      ).code,
-    ).toBe(0);
     const mcp = createMcpServer({ home: e.home }),
       client = new Client({ name: "tags-fixture", version: "1" }),
       [a, b] = InMemoryTransport.createLinkedPair();
     try {
       await mcp.connect(a);
       await client.connect(b);
+      const searched = await client.callTool({
+        name: "search_library",
+        arguments: { query: { tags: { ids: [parent], mode: "any" } } },
+      });
+      expect(searched.isError).not.toBe(true);
+      expect(searched.structuredContent).toMatchObject({
+        result: { total_count: 1 },
+      });
       const response = await client.callTool({
         name: "tags_query",
         arguments: { operation: "show", request: { tag_id: child } },

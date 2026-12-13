@@ -153,7 +153,7 @@ ParserResult 的执行器与发布器已删除。仅 `parsing/legacy-raw.ts` 可
 
 `DocumentProcessingService.parseDocuments` 请求为 `{ literature_id, asset_id, asset_sha256, profiles?, force? }`；未指定 profiles 时由服务采用 `parsing.archive_profile` 一种，`force=false`。回执含固定 PDF、逐 profile 的 raw ID/hash/状态/失败信息，以及初稿结果 `draft`。旧 `mode`、默认文档 CAS 与 Document 回执已移除；不接受旧请求形状，不发布 ParserResult。同一次解析操作在 RawParse 发布后另行提交初稿，见 [8.2](#82-初稿的形成)。
 
-缺 PDF 或原始输入变化返回明确失败。解析不获取 PDF、不建档、不总结；用户显式发起的 `complete parser` 是允许先获取 PDF 的维护操作，止于 RawParse 与初稿，不建档。校订稿及其默认版本更新由独立校订文档发布操作负责；初稿何时成为默认文本见 [8.5](#85-默认文本内容版本与证据)。原始 PDF 与旧证据继续固定到原始 ID/hash，不能跟随 current 重定向。
+缺 PDF 或原始输入变化返回明确失败。解析不获取 PDF、不建档、不总结；获取 PDF 与解析分别由用户显式发起。校订稿及其默认版本更新由独立校订文档发布操作负责；初稿何时成为默认文本见 [8.5](#85-默认文本内容版本与证据)。原始 PDF 与旧证据继续固定到原始 ID/hash，不能跟随 current 重定向。
 
 ### 2.13 Parsing 准备与发布
 
@@ -587,7 +587,7 @@ asset ID/hash、DocumentVersion/representation hash、metadata revision/hash；�
 **时机。** 一个部分的原始解析发布后，同一次解析操作接着形成初稿：
 
 - 不调用模型，不联网，不需要使用者另外发起；
-- 适用于所有发布原始解析的操作：单独的解析、`complete parser` 维护操作，以及建档的第一步解析（6.1）。
+- 适用于所有发布原始解析的操作：单独的解析、`parse-documents` 维护任务，以及建档的第一步解析（6.1）。
 
 **输入。**
 
@@ -681,7 +681,7 @@ type DraftOutcome =
 - `default_changed` 表示这次是否改了默认关系；`default_text_level` 是本次之后该部分默认文本的等级（8.5）。
 - `not-formed`：请求只含另一种 profile（`profile-not-requested`），或部署 profile 本次解析失败（`raw-parse-failed`）。
 - 原始解析提交后收到取消：初稿不提交，回执（如果返回）为 `failed` 与 `cancelled`。整次操作以取消结束、不返回回执时，结果相同：原始解析保留，没有初稿。
-- `complete parser` 维护任务的逐篇回执与建档第一步的解析使用同一个 `draft` 结果。
+- `parse-documents` 维护任务的逐篇回执与建档第一步的解析使用同一个 `draft` 结果。
 
 ### 8.3 初稿的结构与核对依据
 
@@ -782,7 +782,7 @@ interface DraftDifference {
 - 结果：`{document, segment_id, location, text_level, basis, encoding: "json-utf8", text, actual_range, total_bytes, continuation}`。`text` 是该片段差异列表（`DraftDifference[]`，可能为空）规范 JSON 的有界字节片段，不截断 UTF-8 字符；按 `continuation` 收集后再解析，可以无损读取。`location` 同片段读取，页码从 1 起。
 - 继续位置绑定版本、片段与字节位置，不能用于别的版本。
 - 版本不是初稿（`schema_version` 不是 3）时返回 `document-unsupported`；片段不存在时按请求无效拒绝。
-- HTTP 为 `POST /api/v1/query/document-draft-differences`，CLI 为 `sciretriever document draft-differences --request FILE|-`，MCP 为 `document_read` 的 `draft-differences` 操作。三者共用同一合同与上限。这条 HTTP 路由只对 Web 登录开放；Agent 凭 Web 密钥经 HTTP 版 MCP 的 `document_read` 读取（[01 §2.4.1](01-product-interface.md#241-机器接入web-密钥)）。
+- HTTP 为 `POST /api/v1/query/document-draft-differences`，MCP 为 `document_inspect` 的 `draft-differences` 操作。两者共用同一合同与上限。这条 HTTP 路由只对 Web 登录开放；Agent 凭 Web 密钥经 HTTP 版 MCP 的 `document_inspect` 读取（[01 §2.4.1](01-product-interface.md#241-机器接入web-密钥)）。
 - 读取不形成初稿，不打开页面工具，不调用模型。
 
 **长文档。** 长文档（6.5）里未逐页校订的页（`unreviewed`）的文字没有经过校订：
@@ -930,7 +930,7 @@ interface DraftDifference {
 | 标签、元数据、参考文献                                                                  | 不接受。它们是建档步骤，只读校订稿（6.5）；初稿不提供，不返回缺口也不改读初稿                                                                    |
 | 整理与人工保存（6.6）                                                                   | 不接受。请求绑定 proofread ID，初稿没有，无从提交；初稿不接受人工改字（8.3）                                                                     |
 | 校订对照（`corrections`）                                                               | 不接受，返回 `document-unsupported`；初稿的差异用 8.3 的 `draft-differences` 读取                                                                |
-| 结构注释（`document annotate`）                                                         | 不接受，返回 `document-unsupported`；初稿没有结构注释                                                                                            |
+| 结构注释（`document_annotate`）                                                         | 不接受，返回 `document-unsupported`；初稿没有结构注释                                                                                            |
 | READY 判定（6.5）                                                                       | 不变：默认文本是初稿时不成立 READY                                                                                                               |
 
 ### 8.11 补形成初稿的维护操作
@@ -970,7 +970,7 @@ FormDraftsCounts
 
 **执行。**
 
-- 作为持久任务运行，与获取 PDF、`complete parser` 的批量维护任务相同：成员在创建时固定，之后入库或新解析的文献不加入；任务保存 `scope: {selector, counts}`，任务列表、详情和运行记录返回同一份。持久任务的目标为 `draft`。
+- 作为持久任务运行，与获取 PDF、解析的批量维护任务相同：成员在创建时固定，之后入库或新解析的文献不加入；任务保存 `scope: {selector, counts}`，任务列表、详情和运行记录返回同一份。持久任务的目标为 `draft`。
 - 单次上限与这些任务相同：固定的目标超过 10,000 篇时拒绝创建任务，返回相同的错误。
 - 并发受 `[execution].max_concurrency` 限制。不调用模型，不联网，不解析，不建档。
 - 每个部分按 8.2 形成，默认文本按 8.5 更新，索引刷新按 6.5 排队。取消保留已提交的初稿；一个部分失败不影响其它部分和其它文献。
@@ -990,10 +990,10 @@ FormDraftsPartResult
 
 **入口。**
 
-| 动作     | HTTP                                                                                 | CLI                                                  | MCP                   |
-| -------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------- | --------------------- |
-| 预览     | `POST /api/v1/query/form-drafts-preview`，request `{selector, include_older_method}` | `sciretriever form-drafts preview --request FILE\|-` | `form_drafts_preview` |
-| 创建任务 | `POST /api/v1/maintenance/form-drafts`，request `FormDraftsRequest`                  | `sciretriever form-drafts start --request FILE\|-`   | `form_drafts`         |
+| 动作     | HTTP                                                                                 | MCP                   |
+| -------- | ------------------------------------------------------------------------------------ | --------------------- |
+| 预览     | `POST /api/v1/query/form-drafts-preview`，request `{selector, include_older_method}` | `form_drafts_preview` |
+| 创建任务 | `POST /api/v1/maintenance/form-drafts`，request `FormDraftsRequest`                  | `form_drafts`         |
 
 HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与结果用现有任务读取。这两条 HTTP 路由只对 Web 登录开放；Agent 凭 Web 密钥经 HTTP 版 MCP 调用这两个工具。
 
@@ -1056,7 +1056,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 读取合同在 HTTP、CLI 与 MCP 上相同。
 
 - `describe` 的结果多一项 `translation`：`{target_language, state, units, translated}`。`state` 取 `none`（没有译文）、`complete`、`partial`、`same-language`、`stale`。`stale` 指这一版内容没有译文，而这篇文献在这种语言下有别的内容版本的译文。初稿恒为 `none`。
-- 新增操作 `translation`（HTTP `/api/v1/query/document-translation`，CLI `document translation`，MCP `document_read` 的 `translation`）：请求 `{document_version_id, section_id, limit, cursor}`，`limit` 最多 200，一页的译文合计不超过 64 KiB；返回各单元的 `{unit_id, segment_ids, translation}` 与 `state`、`target_language`、`total`、`next_cursor`，没有译文的单元 `translation` 为 null。阅读页的对照与 PDF 视图用它。
+- 新增操作 `translation`（HTTP `/api/v1/query/document-translation`，MCP `document_inspect` 的 `translation`）：请求 `{document_version_id, section_id, limit, cursor}`，`limit` 最多 200，一页的译文合计不超过 64 KiB；返回各单元的 `{unit_id, segment_ids, translation}` 与 `state`、`target_language`、`total`、`next_cursor`，没有译文的单元 `translation` 为 null。阅读页的对照与 PDF 视图用它。
 - `slice` 多一个可选项 `text`，取 `original`（默认）、`translation`、`bilingual`：
   - 范围仍用原文的字节位置；返回的 Markdown 由范围内的片段重新排出，结构标记（标题层级、列表符号、图注位置）与原文相同。
   - `translation`：可译单元换成译文；不翻译的内容与缺译的单元保持原文。
@@ -1354,7 +1354,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 读取合同在 HTTP、CLI 与 MCP 上相同；只读已有的内容，不触发建档或模型调用。
 
 - `describe` 的结果多一项 `layers`：`{state, points, target_language, reason}`。`state` 取 `none`、`complete`、`stale`、`not-applicable`；`reason` 在 `not-applicable` 时为 `long-document` 或 `too-short`；`target_language` 在阅读层有译文部分时给出，否则为 null；译文文件被替换后依据的译文位置失效，是读取时的回退（见下），不影响这一项。`stale` 指这一版内容没有阅读层，而这篇文献别的内容版本有。初稿恒为 `none`。
-- 新增操作 `layers`（HTTP `/api/v1/query/document-layers`，CLI `document layers`，MCP `document_read` 的 `layers`）。请求 `{document_version_id, part, text, limit, cursor}`：
+- 新增操作 `layers`（HTTP `/api/v1/query/document-layers`，MCP `document_read` 的 `layers`）。请求 `{document_version_id, part, text, limit, cursor}`：
   - 每条批语都带 `number`、`unit_id`、段号 `paragraph`、`statement`、`reason`、`label`、`key_terms`、`section_id` 与章节标题、`primary`、`kind`、`relations`（指向批语的目标另带它的段号，指向图表的另带类别与段号）。
   - `part: "overview"`：题名；`summary`；`primary`（主干要点，各带 `basis`：原文的那一段或那件图表，以及 `fallback`）；`keywords`：`{source, items}`，`source` 为 `author`（取自结构注释里角色为 `keywords` 的段，一段一个词，去掉“关键词”“Keywords”这一类引导的段）或 null（作者没有列，`items` 为空）；`data`（出处带段号）；`limits`；`advice`（照旧给出，`places` 的去处带章节编号、标题与段号，或图表的类别与段号）；`sections`（按章节分组：章节编号、标题、节旨与它的题，以及这一节的全部批语，不带依据）。一次给全。
   - `part: "outline"`：按批语分页，`limit` 最多 50，默认 20；每页另带这一页涉及的各节的节旨。每条批语带依据：`sentence` 给出 `unit_id`、`segment_ids`、字节范围、段号 `paragraph`、句号 `sentences` 与这几句原文；`block` 给出片段编号、类别与图注。结果的 `evidence` 列出这些依据的证据定位，与 `slice` 的相同，可以照常解析。

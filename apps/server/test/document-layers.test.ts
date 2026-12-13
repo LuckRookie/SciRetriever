@@ -20,7 +20,6 @@ import { createQueryApplication } from "../src/bootstrap/application.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { startQueryOnlyWorkbench } from "../src/bootstrap/workbench.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { LiteratureMetadataService } from "../src/literature/metadata-service.js";
@@ -557,24 +556,25 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
       "*节旨：The Results section establishes stable spectra.*",
     );
     expect(overviewMarkdown.markdown).not.toContain("> — ¶");
-    // The same contract through the CLI.
-    let out = "";
-    const cli = await runCli(["document", "layers", "--request", "-"], {
-      home: e.home,
-      stdin: (async function* () {
-        yield Buffer.from(
-          JSON.stringify({ document_version_id, part: "outline", limit: 1 }),
-        );
-      })(),
-      stdout: (s) => {
-        out += s;
-      },
-    });
-    expect(cli.code).toBe(0);
-    expect(JSON.parse(out).result).toMatchObject({
-      total: 9,
-      points: [first.points[0]],
-    });
+    const server = createMcpServer({ home: e.home }),
+      client = new Client({ name: "layers-contract", version: "1" }),
+      [a, b] = InMemoryTransport.createLinkedPair();
+    try {
+      await Promise.all([server.connect(a), client.connect(b)]);
+      const mcp = await client.callTool({
+        name: "document_read",
+        arguments: {
+          operation: "layers",
+          request: { document_version_id, part: "outline", limit: 1 },
+        },
+      });
+      expect(mcp.isError).not.toBe(true);
+      expect(mcp.structuredContent).toMatchObject({
+        result: { total: 9, points: [first.points[0]] },
+      });
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
     // Archiving again with the same input skips the step: no model call.
     const calls = e.modelCalls;
     await e.submit("layers-again");

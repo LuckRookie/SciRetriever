@@ -12,7 +12,6 @@ import { createQueryApplication } from "../src/bootstrap/application.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { archiveFixture } from "./archive-fixture.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
-import { runCli } from "../src/cli/main.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { createMcpServer } from "../src/mcp/server.js";
 
@@ -61,35 +60,6 @@ it("serves stale mixed-context hits and gaps through HTTP, CLI and MCP without s
       literature_id: null,
     });
     expect(parseKnowledgeContextBundle(stale, input)).toEqual(stale);
-    let output = "";
-    const cli = await runCli(["context", "knowledge", "--request", "-"], {
-      home: e.home,
-      stdin: (async function* () {
-        yield Buffer.from(JSON.stringify(input));
-      })(),
-      stdout: (text) => {
-        output += text;
-      },
-    });
-    expect(cli.code).toBe(0);
-    expect(output).toContain("索引正在追赶");
-    expect(cli.value).toEqual({ protocol_version: 1, result: stale });
-    let jsonOutput = "";
-    const json = await runCli(["context", "knowledge", "--request", "-"], {
-      home: e.home,
-      json: true,
-      stdin: (async function* () {
-        yield Buffer.from(JSON.stringify(input));
-      })(),
-      stdout: (text) => {
-        jsonOutput += text;
-      },
-    });
-    expect(json.code).toBe(0);
-    expect(JSON.parse(jsonOutput)).toEqual({
-      protocol_version: 1,
-      result: stale,
-    });
     const web = await startQueryOnlyHttp({ application: q });
     try {
       const response = await fetch(

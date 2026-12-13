@@ -512,7 +512,7 @@ PDF 部分没有默认文本时为 null；非 PDF 资产没有这个字段。
 
 #### 2.1.8 文献库计数与全文取得情况
 
-`LibraryCounts` 是文献库计数的读取结果。CLI 为 `literature counts --request FILE`，MCP 为 `library_counts`，HTTP 为查询路径 `library-counts`；请求是 `{query: LibraryQuery, window_cursor?: str}`（`window_cursor` 见 [2.1.2](#212-搜索请求与页面)），三者共用同一合同。合同的边界解析在 `packages/contracts/src/library-counts.ts`。
+`LibraryCounts` 是文献库计数的读取结果。MCP 为 `library_counts`，HTTP 为查询路径 `library-counts`；请求是 `{query: LibraryQuery, window_cursor?: str}`（`window_cursor` 见 [2.1.2](#212-搜索请求与页面)），两者共用同一合同。合同的边界解析在 `packages/contracts/src/library-counts.ts`。
 
 ```text
 LibraryCounts
@@ -550,7 +550,7 @@ FullTextCounts
 
 **计数器与截断。** 没有筛选，或只按文献库或候选筛选时，各数来自写入时维护的计数器（候选为全部文献减文献库），读取是常数级；计数器与文献状态在同一事务里增减，其他写入者的变更由触发器记下、后台按变化量改正，等待改正期间从同一快照精确计算。有筛选或搜索时，计数与分面取到第 10,001 个命中即停：超过时带 `count_truncated`，分面带 `facets_truncated`，表示分面的覆盖与排名来自前 10,000 个版本；全部文献与文献库的总数仍准确（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 2 条）。带文本时，计数与分面只数搜索窗口里的命中（[2.1.2](#212-搜索请求与页面)）；窗口之外还有更早的原始命中或成员时带 `scan_incomplete`，各数表示“至少 n”，两种标记可以同时出现。
 
-**准确数。** `LibraryExactCountRequest {kind: "counts" | "search-total", query} | {kind: "facets", query, limit}` 在长请求道上用一个读快照算出准确数，可取消，返回 `snapshot_at` 与对应结果；每次请求重新计算，不缓存。HTTP `/api/v1/query/library-exact-count`、CLI `literature exact-count`、MCP `library_exact_count` 共用这个合同。
+**准确数。** `LibraryExactCountRequest {kind: "counts" | "search-total", query} | {kind: "facets", query, limit}` 在长请求道上用一个读快照算出准确数，可取消，返回 `snapshot_at` 与对应结果；每次请求重新计算，不缓存。HTTP `/api/v1/query/library-exact-count` 与 MCP `library_exact_count` 共用这个合同。
 
 **一致性与只读。** 同一次读取的全部数字来自同一个只读快照。计数不联网、不调用模型、不创建任务，不写库（规1）。全部文献与文献库的各数读自写入时维护的计数器（[存储 2.3.6](07-versioned-storage.md#236-有意保存与有意推导)）；有筛选或搜索时的各数是查询时的聚合，不另存。
 
@@ -712,7 +712,7 @@ interface QueryApplication {
 
 `ready` 表示当前受支持布局可被读取，不是全库健康认证。缺库/真正空库返回 not-initialized，配置或未知布局返回 unavailable；SQLite 报告的真实损坏按[存储完整性验证](07-versioned-storage.md#5-存储完整性验证)返回明确错误与完整检查提示。已打开库的索引或对象错误在实际读取时失败。存在未恢复的 Job、receipt 或回收票据不自动改变它们，也不阻止其它完整已提交资料读取。
 
-CLI `literature search/show/references/cited-by` 与 `export metadata/pdf/content` 使用此图。缺库时退出码 3、code=query-not-initialized，不再隐式建库；已初始化库上的原结果与导出格式保持。导出副本是用户明确请求的文件副作用，不是扩库。
+MCP 查询工具与 CLI `export metadata/pdf/content` 使用此图。缺库时返回 code=query-not-initialized（CLI 退出码 3），不再隐式建库；已初始化库上的原结果与导出格式保持。导出副本是用户明确请求的文件副作用，不是扩库。
 
 #### 3.2.2 HTTP 与生命周期
 

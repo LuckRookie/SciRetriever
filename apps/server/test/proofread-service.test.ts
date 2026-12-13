@@ -1,7 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
 import { describe, expect, it } from "vitest";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
@@ -192,23 +191,6 @@ it("offers the same correction reads through CLI and MCP without parser/model ca
     const built = await e.app.proofreading!.build({
       asset_id: e.asset.asset_id,
     });
-    const request = {
-      asset_id: e.asset.asset_id,
-      unresolved_only: false,
-      limit: 1,
-    };
-    const output: string[] = [];
-    const cli = await runCli(
-      ["proofread", "inspect", "--request", "-", "--json"],
-      {
-        home: e.home,
-        stdout: (s) => output.push(s),
-        stdin: (async function* () {
-          yield Buffer.from(JSON.stringify(request));
-        })(),
-      },
-    );
-    expect(cli.code).toBe(0);
     const receipt = built.version;
     await host.connect(serverTransport);
     await client.connect(clientTransport);
@@ -243,7 +225,19 @@ it("offers the same correction reads through CLI and MCP without parser/model ca
     });
     expect(reused.isError).toBe(true);
     expect(JSON.stringify(reused)).toContain("archive-contract-obsolete");
-    expect(response.structuredContent).toEqual(JSON.parse(output.join("")));
+    const q = await createQueryApplication(e.home);
+    try {
+      expect(response.structuredContent).toEqual({
+        protocol_version: 1,
+        result: await executeQuery(q, "proofread-inspect", {
+          asset_id: e.asset.asset_id,
+          unresolved_only: false,
+          limit: 1,
+        }),
+      });
+    } finally {
+      await q.close();
+    }
     expect(e.parseCalls).toBe(2);
     expect(e.modelCalls).toBe(0);
   } finally {

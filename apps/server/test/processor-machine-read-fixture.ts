@@ -4,20 +4,10 @@ import { expect } from "vitest";
 import type { StoredProcessorResult } from "../src/analysis/processor.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
 export async function assertMachineReadsWebResult(
   home: string,
   expected: StoredProcessorResult,
 ) {
-  async function* stdin() {
-    yield Buffer.from(JSON.stringify({ result_id: expected.ref.result_id }));
-  }
-  const cli = await runCli(["processors", "read", "--request", "-", "--json"], {
-    home,
-    stdin: stdin(),
-  });
-  expect(cli.code).toBe(0);
-  expect(cli.value).toEqual(expected);
   const server = createMcpServer({
     queryFactory: () => createQueryApplication(home),
   });

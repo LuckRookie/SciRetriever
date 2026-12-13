@@ -57,9 +57,9 @@ await reader.close();
 
 ## 上下文检索
 
-`context.search` 检索已有元数据和文档；`knowledgeContext.search` 合并材料与处理器结果。对应 HTTP 为 `/api/v1/query/context` 与 `/api/v1/query/knowledge-context`，CLI/MCP 入口见[Agent 接口](agent-interface.md)。请求固定 scope、kinds、versions、budget，续页原样带回 continuation；无 tokenizer 时不接受 token_limit。
+`context.search` 检索已有元数据和文档；`knowledgeContext.search` 合并材料与处理器结果。对应 HTTP 为 `/api/v1/query/context` 与 `/api/v1/query/knowledge-context`，MCP 为 `search_context`，见[Agent 接口](agent-interface.md)。请求固定 scope、kinds、versions、budget，续页原样带回 continuation；无 tokenizer 时不接受 token_limit。
 
-材料索引缺失、过时或损坏会分别报告 `index-unavailable`、`index-stale`、`index-corrupt`。材料与混合知识上下文在索引过时时都继续返回可核实的命中和续页，混合结果也保留已核验的算子结果；部分最新内容可能暂时搜不到，来源已变化的命中在 gaps 说明后跳过。长驻工作台自动追赶，只读 CLI/MCP 本身不刷新；CLI 文本模式会提示落后，`--json` 保持机器回执。损坏回执给出 rebuild-index 维护提示。搜索前只做轻量身份和版本检查，不做全库健康扫描。用 `sciretriever maintenance verify-index --json` 显式核验全部索引文字、倒排和来源，或执行 `sciretriever maintenance rebuild-index --json` 完整重建材料投影；结果索引维护由[处理器入口](knowledge-processors.md)提供。查询不会调用修复。水位、游标与刷新触发见[材料合同](../architecture/technical/06-retrieval-context.md#49-材料-context-的实现边界)，混合覆盖与分页见[知识上下文](../architecture/technical/06-retrieval-context.md#410-处理器结果与混合-context)。
+材料索引缺失、过时或损坏会分别报告 `index-unavailable`、`index-stale`、`index-corrupt`。材料与混合知识上下文在索引过时时都继续返回可核实的命中和续页，混合结果也保留已核验的算子结果；部分最新内容可能暂时搜不到，来源已变化的命中在 gaps 说明后跳过。长驻工作台自动追赶，只读 MCP 本身不刷新。损坏回执给出 rebuild-index 维护提示。搜索前只做轻量身份和版本检查，不做全库健康扫描。用 `sciretriever maintenance verify-index --json` 显式核验全部索引文字、倒排和来源，或执行 `sciretriever maintenance rebuild-index --json` 完整重建材料投影；结果索引维护由[处理器入口](knowledge-processors.md)提供。查询不会调用修复。水位、游标与刷新触发见[材料合同](../architecture/technical/06-retrieval-context.md#49-材料-context-的实现边界)，混合覆盖与分页见[知识上下文](../architecture/technical/06-retrieval-context.md#410-处理器结果与混合-context)。
 
 建档发布会将全文索引按篇增量刷新排队，元数据仍在全文检索范围内，固定全文与建档完成无需等待。`sciretriever maintenance index-status` 可查看索引是否存在/已知损坏、队列状态、当前或最近操作，以及重建的来源进度。需要手动追赶时运行 `sciretriever maintenance refresh-index --json`，它等待增量刷新结算；需要完整重建时使用上述重建命令。Web/MCP 可将重建放到后台，接纳后关闭页面仍继续；同步命令的行为保留。各字段含义、HTTP/MCP 请求与进度边界统一见[后台调度与状态](../architecture/technical/06-retrieval-context.md#49-材料-context-的实现边界)。
 
@@ -73,16 +73,16 @@ await reader.close();
 
 文献库条目带主 PDF 默认文本的 `text_level`；默认文本是初稿时另有 `draft_facts`（差异片段数、差异条数、扫描页数、被结果引用数、找不到的引用数）。`LibraryQuery` 可按 `text_levels`、`has_draft_differences`、`has_image_only_pages`、`cited_by_results`、`has_unfound_citations` 筛选，`LibrarySort` 增加 `draft-differences-desc`、`image-only-pages-desc`、`citing-results-desc`、`unfound-citations-desc`。没有值的文献排在最后。后两项事实在加工能读取初稿之前恒为 0。筛选结果可以作为建档或补形成初稿的范围。语义见[查询技术篇 2.1.7](../architecture/technical/06-retrieval-context.md#217-文本等级与选择校订范围的事实)。
 
-## CLI 查询与导出
+## 查询工具与导出
 
-`literature search/show/references/cited-by` 和 `export metadata/pdf/content` 使用查询组装。未初始化或不可用库返回明确错误；需要新增事实时另行导入或维护。导出按显式目标写出副本，不修改库内原件。查询结果、任务完成标志与模型科学质量是不同事实。
+MCP `search_library`、`read_literature`、`read_references` 与 CLI `export metadata/pdf/content` 使用查询组装。未初始化或不可用库返回明确错误；需要新增事实时另行导入或维护。导出按显式目标写出副本，不修改库内原件。查询结果、任务完成标志与模型科学质量是不同事实。
 
-入库批次与范围词频也走 JSON 请求：`library batches` 列出批次或读取单个批次，`library batch-rename` 改名或恢复默认名，`library facets` 统计一组筛选结果里最常见的作者关键词和主题词。MCP 对应 `intake_batches`、`intake_batch_rename`、`library_facets`；改名需要维护模式，其余在默认只读模式即可用。筛选条件 `intake_batch_ids`、`subject_terms` 与其它 `LibraryQuery` 字段一起使用，见 [technical/06 §2.1.1](../architecture/technical/06-retrieval-context.md#211-libraryquery)。
+入库批次与范围词频：`intake_batches` 列出批次或读取单个批次，`intake_batch_rename` 改名或恢复默认名，`library_facets` 统计一组筛选结果里最常见的作者关键词和主题词。改名需要维护模式，其余在默认只读模式即可用。筛选条件 `intake_batch_ids`、`subject_terms` 与其它 `LibraryQuery` 字段一起使用，见 [technical/06 §2.1.1](../architecture/technical/06-retrieval-context.md#211-libraryquery)。
 
 ## 按保存的筛选查询
 
-保存的筛选存在文献库里，是一组名称、条件（`LibraryQuery`）与排序（`LibrarySort`），不保存成员名单，每次按当前库重新查询。Web 在文献库“筛选”菜单里应用；CLI 先用 `filters list`（MCP `filters_query` 的 `list`，HTTP `/api/v1/query/filters`）读出这一项，再把它的 `query` 与 `sort` 原样放进 `literature search --request`（`{query,sort,limit,cursor}`）或 `literature counts --request`（`{query}`）。条件里的文件夹已删除时，这一项带 `missing_folder_id`，按它查询命中零篇。保存、更新、导入与导出见 [Agent 接口](agent-interface.md#库组织与阅读记录)，规则见[用户整理 4](../architecture/technical/09-user-organization.md#4-保存的筛选)。
+保存的筛选存在文献库里，是一组名称、条件（`LibraryQuery`）与排序（`LibrarySort`），不保存成员名单，每次按当前库重新查询。Web 在文献库“筛选”菜单里应用；Agent 先用 `filters_query` 的 `list`（HTTP `/api/v1/query/filters`）读出这一项，再把它的 `query` 与 `sort` 原样放进 `search_library`（`{query,sort,limit,cursor}`）或 `library_counts`（`{query}`）。条件里的文件夹已删除时，这一项带 `missing_folder_id`，按它查询命中零篇。保存、更新、导入与导出见 [Agent 接口](agent-interface.md#库组织与阅读记录)，规则见[用户整理 4](../architecture/technical/09-user-organization.md#4-保存的筛选)。
 
 ## 全文取得情况
 
-“这个范围里多少篇已经有全文、多少还没有、其中多少自动途径已经试完”用文献库计数读：`literature counts --request FILE|-`（MCP `library_counts`，HTTP `/api/v1/query/library-counts`）的 `full_text` 给出 `total`、`obtained`、`missing`、`exhausted`。它按论文计，一篇论文的几个版本只算一次，有一个版本有主 PDF 即算已取得（排除的也算）；同一结果里的 statuses 与 with_primary_pdf 按版本计，与列表的条数对应。范围是请求的 `query`：空 `query` 是文献库（加 `collection_scope:"all"` 连同候选），`{query:{intake_batch_ids:["批次 ID"]}}` 是一个批次，按某次筛选补过 PDF 就用那次的条件；其中 `statuses` 与 `needs_manual_pdf` 不起作用。“还可以再试”是 `missing − exhausted`。超过 10,000 个命中版本时带 `count_truncated`，准确数用 `literature exact-count`（`kind:"counts"`）。计数只读，不联网、不建任务。要列出还没有主 PDF 的文献，在 `literature search` 的 `query` 里加 `has_primary_pdf:false`（按版本）。Web 在批次页的报告里按同样的口径显示这一批的数（见 [Web 指南](web-workbench.md#找文献检索与综合)）。口径见[查询技术篇 2.1.8](../architecture/technical/06-retrieval-context.md#218-文献库计数与全文取得情况)。
+“这个范围里多少篇已经有全文、多少还没有、其中多少自动途径已经试完”用文献库计数读：MCP `library_counts`（HTTP `/api/v1/query/library-counts`）的 `full_text` 给出 `total`、`obtained`、`missing`、`exhausted`。它按论文计，一篇论文的几个版本只算一次，有一个版本有主 PDF 即算已取得（排除的也算）；同一结果里的 statuses 与 with_primary_pdf 按版本计，与列表的条数对应。范围是请求的 `query`：空 `query` 是文献库（加 `collection_scope:"all"` 连同候选），`{query:{intake_batch_ids:["批次 ID"]}}` 是一个批次，按某次筛选补过 PDF 就用那次的条件；其中 `statuses` 与 `needs_manual_pdf` 不起作用。“还可以再试”是 `missing − exhausted`。超过 10,000 个命中版本时带 `count_truncated`，准确数用 `library_exact_count`（`kind:"counts"`）。计数只读，不联网、不建任务。要列出还没有主 PDF 的文献，在 `search_library` 的 `query` 里加 `has_primary_pdf:false`（按版本）。Web 在批次页的报告里按同样的口径显示这一批的数（见 [Web 指南](web-workbench.md#找文献检索与综合)）。口径见[查询技术篇 2.1.8](../architecture/technical/06-retrieval-context.md#218-文献库计数与全文取得情况)。

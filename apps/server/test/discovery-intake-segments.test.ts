@@ -15,7 +15,6 @@ import {
   type Application,
 } from "../src/bootstrap/application.js";
 import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
-import { runCli } from "../src/cli/main.js";
 import {
   citationItemKey,
   parseCitationCheckpoint,
@@ -418,33 +417,17 @@ it("exposes the running batch and only the results committed with its checkpoint
         kind: "citation",
         intake_batch_id: checkpoint.batch_id,
       });
-      const cli = await runCli(
-        ["library", "batches", "--request", "-", "--json"],
-        {
-          home: f.home,
-          stdout: () => {},
-          stdin: (async function* () {
-            yield Buffer.from(
-              JSON.stringify({ operation: "list", request: {} }),
-            );
-          })(),
-        },
-      );
-      expect(cli).toMatchObject({
-        code: 0,
-        value: {
-          protocol_version: 1,
-          result: {
-            items: [
-              {
-                batch_id: checkpoint.batch_id,
-                discovery_run_id: checkpoint.run_id,
-                state: "running",
-                counts: { hits: 1 },
-              },
-            ],
+      expect(
+        await f.app.library.intakeBatches({ operation: "list", request: {} }),
+      ).toMatchObject({
+        items: [
+          {
+            batch_id: checkpoint.batch_id,
+            discovery_run_id: checkpoint.run_id,
+            state: "running",
+            counts: { hits: 1 },
           },
-        },
+        ],
       });
       continueTask();
       const done = await running;

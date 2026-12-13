@@ -13,7 +13,6 @@ import {
   createApplication,
   createQueryApplication,
 } from "../src/bootstrap/application.js";
-import { runCli } from "../src/cli/main.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { IntakeWithdrawalService } from "../src/literature/intake-withdrawal.js";
@@ -172,19 +171,13 @@ it("lists only visible papers outside the library, with counter totals, filters 
     await app.close();
   }
 
-  // The same scope over CLI, MCP and query HTTP.
+  // The same scope over MCP and query HTTP.
   const mcp = createMcpServer({ home });
   const [host, transport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "candidates-scope", version: "1" });
   const query = await createQueryApplication(home);
   const web = await startQueryOnlyHttp({ application: query });
   try {
-    const cli = await runCli(
-      ["literature", "search", "--collection-scope", "candidates", "--json"],
-      { home, stdout: () => {}, stderr: () => {} },
-    );
-    expect(cli.code).toBe(0);
-    expect(ids(cli.value as LibrarySearchPage)).toEqual([id(5), id(6)]);
     await mcp.connect(host);
     await client.connect(transport);
     const viaMcp = await client.callTool({

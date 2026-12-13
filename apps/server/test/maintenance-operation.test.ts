@@ -10,10 +10,11 @@ import {
   parseMetaLiteratureId,
   parseMetadataObservation,
   sha256,
-  type DatabaseCompletionReport,
 } from "@sciretriever/contracts";
-import { createApplication } from "../src/bootstrap/application.js";
-import { runCli } from "../src/cli/main.js";
+import {
+  createApplication,
+  createQueryApplication,
+} from "../src/bootstrap/application.js";
 import { DatabaseCompletionService } from "../src/entry/database-completion.js";
 import { ExecutionTaskService } from "../src/application/jobs/service.js";
 import { WriteAdmissionError } from "../src/storage/write-admission.js";
@@ -123,9 +124,9 @@ async function seededPublished() {
   return { home, app };
 }
 
-describe("explicit maintenance operation across Application, CLI and durable Jobs", () => {
+describe("explicit maintenance operation across Application and durable Jobs", () => {
   // Reached 2.9 s under Full (36/12) load, too close to the 5 s default.
-  it("commits a valid PDF through the shared operation in CLI, Application and Jobs", async () => {
+  it("commits a valid PDF through the shared operation in Application and Jobs", async () => {
     const url = "https://fixture.example.test/paper.pdf";
     const bytes = workbenchPdf();
     let downloads = 0;
@@ -160,15 +161,9 @@ describe("explicit maintenance operation across Application, CLI and durable Job
       .mockImplementation(
         () => new PublicAcquisitionRegistry([source], ["fixture-public"]),
       );
-    const cli = await seededPublished();
     const direct = await seededPublished();
     const durable = await seededPublished();
     try {
-      await cli.app.close();
-      const cliResult = await runCli(
-        ["complete", "pdf", "--meta-literature-id", meta],
-        { home: cli.home },
-      );
       const directReport = await direct.app.databaseCompletion!.run({
         selector,
         goal: "ASSET_READY",
@@ -182,11 +177,6 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         idempotency_key: "maintenance-published",
       });
       const jobResults = await durable.app.taskService!.runJob(job.job_id);
-      expect(cliResult.code).toBe(0);
-      expect(cliResult.value).toMatchObject({
-        completed: [{ literature_id: first }],
-        end: { kind: "finished" },
-      });
       expect(directReport).toMatchObject({
         completed: [{ literature_id: first }],
         end: { kind: "finished" },
@@ -194,19 +184,12 @@ describe("explicit maintenance operation across Application, CLI and durable Job
       expect(jobResults).toMatchObject([
         { outcome: "completed", failure: null },
       ]);
-      expect(downloads).toBe(3);
-      const reopened = await createApplication(cli.home, {});
-      try {
-        for (const app of [reopened, direct.app, durable.app]) {
-          const pdf = (await app.library.detail(first)).primary_pdf;
-          expect(pdf?.asset.sha256).toBe(await sha256(bytes));
-          expect(pdf?.asset.size_bytes).toBe(bytes.length);
-          expect(await app.database.hasAutomaticPdfExhaustion(first)).toBe(
-            false,
-          );
-        }
-      } finally {
-        await reopened.close();
+      expect(downloads).toBe(2);
+      for (const app of [direct.app, durable.app]) {
+        const pdf = (await app.library.detail(first)).primary_pdf;
+        expect(pdf?.asset.sha256).toBe(await sha256(bytes));
+        expect(pdf?.asset.size_bytes).toBe(bytes.length);
+        expect(await app.database.hasAutomaticPdfExhaustion(first)).toBe(false);
       }
       expect(await durable.app.jobs!.getJob(job.job_id)).toMatchObject({
         status: "completed",
@@ -215,24 +198,18 @@ describe("explicit maintenance operation across Application, CLI and durable Job
       assembly.mockRestore();
       await Promise.allSettled([direct.app.close(), durable.app.close()]);
       await Promise.all(
-        [cli.home, direct.home, durable.home].map((home) =>
+        [direct.home, durable.home].map((home) =>
           rm(home, { recursive: true, force: true }),
         ),
       );
     }
   }, 30_000);
 
-  it("preserves the public-address boundary and reports the same route failure in all three entrances", async () => {
+  it("preserves the public-address boundary and reports the same route failure across Application and Jobs", async () => {
     const origin = "https://127.0.0.1:9";
-    const cli = await seededHttpCandidate(origin);
     const direct = await seededHttpCandidate(origin);
     const durable = await seededHttpCandidate(origin);
     try {
-      await cli.app.close();
-      const cliResult = await runCli(
-        ["complete", "pdf", "--meta-literature-id", meta],
-        { home: cli.home },
-      );
       const directReport = await direct.app.databaseCompletion!.run({
         selector,
         goal: "ASSET_READY",
@@ -246,18 +223,6 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         idempotency_key: "maintenance-network-failure",
       });
       const jobResults = await durable.app.taskService!.runJob(job.job_id);
-      // The operation settles with a failed target; only a shared/system
-      // failure terminates the operation and produces CLI exit code 3.
-      expect(cliResult.code).toBe(0);
-      expect(cliResult.value).toMatchObject({
-        failed: [
-          {
-            literature_id: first,
-            failure: { code: "pdf-network-failed" },
-          },
-        ],
-        end: { kind: "finished" },
-      });
       expect(directReport).toMatchObject({
         failed: [
           {
@@ -270,16 +235,9 @@ describe("explicit maintenance operation across Application, CLI and durable Job
       expect(jobResults).toMatchObject([
         { outcome: "skipped", failure: { code: "pdf-network-failed" } },
       ]);
-      const reopened = await createApplication(cli.home, {});
-      try {
-        for (const app of [reopened, direct.app, durable.app]) {
-          expect((await app.library.detail(first)).primary_pdf).toBeNull();
-          expect(await app.database.hasAutomaticPdfExhaustion(first)).toBe(
-            false,
-          );
-        }
-      } finally {
-        await reopened.close();
+      for (const app of [direct.app, durable.app]) {
+        expect((await app.library.detail(first)).primary_pdf).toBeNull();
+        expect(await app.database.hasAutomaticPdfExhaustion(first)).toBe(false);
       }
       expect(await durable.app.jobs!.getJob(job.job_id)).toMatchObject({
         status: "completed",
@@ -288,7 +246,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
     } finally {
       await Promise.allSettled([direct.app.close(), durable.app.close()]);
       await Promise.all(
-        [cli.home, direct.home, durable.home].map((home) =>
+        [direct.home, durable.home].map((home) =>
           rm(home, { recursive: true, force: true }),
         ),
       );
@@ -297,30 +255,24 @@ describe("explicit maintenance operation across Application, CLI and durable Job
 
   // Reached 3.1 s under Full (36/12) load, too close to the 5 s default.
   it("freezes the same MetaLiterature request and maps normal exhaustion without expanding a read", async () => {
-    const cli = await seeded();
     const direct = await seeded();
     const durable = await seeded();
     try {
-      await cli.app.close();
-      const read = await runCli(["literature", "search", "--text", "Frozen"], {
-        home: cli.home,
-      });
-      expect(read.code).toBe(0);
-      const before = await createApplication(cli.home, {});
-      expect(await before.database.hasAutomaticPdfExhaustion(first)).toBe(
+      const q = await createQueryApplication(direct.home);
+      try {
+        expect(
+          (await q.query!.search({ query: { text: "Frozen" } })).items.length,
+        ).toBeGreaterThan(0);
+      } finally {
+        await q.close();
+      }
+      expect(await direct.app.database.hasAutomaticPdfExhaustion(first)).toBe(
         false,
       );
-      expect(await before.database.hasAutomaticPdfExhaustion(second)).toBe(
+      expect(await direct.app.database.hasAutomaticPdfExhaustion(second)).toBe(
         false,
       );
-      await before.close();
 
-      const cliResult = await runCli(
-        ["complete", "pdf", "--meta-literature-id", meta],
-        { home: cli.home },
-      );
-      expect(cliResult.code).toBe(0);
-      const cliReport = cliResult.value as DatabaseCompletionReport;
       const directReport = await direct.app.databaseCompletion!.run({
         selector,
         goal: "ASSET_READY",
@@ -361,38 +313,28 @@ describe("explicit maintenance operation across Application, CLI and durable Job
       expect(new Set(kinds.slice(1, -1))).toEqual(
         new Set(["acquisition-attempt", "pdf-source-result"]),
       );
-      for (const report of [cliReport, directReport]) {
-        expect(report.end.kind).toBe("finished");
-        expect(report.skipped).toMatchObject([
-          {
-            target: { kind: "meta-literature", meta_literature_id: meta },
-            reason: "manual-pdf-required",
-            literature_ids: [first, second],
-          },
-        ]);
-        expect(report.completed).toEqual([]);
-        expect(report.failed).toEqual([]);
-      }
-      const cliFacts = await createApplication(cli.home, {});
-      try {
-        for (const id of [first, second]) {
-          expect(await cliFacts.database.hasAutomaticPdfExhaustion(id)).toBe(
-            true,
-          );
-          expect(await direct.app.database.hasAutomaticPdfExhaustion(id)).toBe(
-            true,
-          );
-          expect(await durable.app.database.hasAutomaticPdfExhaustion(id)).toBe(
-            true,
-          );
-        }
-      } finally {
-        await cliFacts.close();
+      expect(directReport.end.kind).toBe("finished");
+      expect(directReport.skipped).toMatchObject([
+        {
+          target: { kind: "meta-literature", meta_literature_id: meta },
+          reason: "manual-pdf-required",
+          literature_ids: [first, second],
+        },
+      ]);
+      expect(directReport.completed).toEqual([]);
+      expect(directReport.failed).toEqual([]);
+      for (const id of [first, second]) {
+        expect(await direct.app.database.hasAutomaticPdfExhaustion(id)).toBe(
+          true,
+        );
+        expect(await durable.app.database.hasAutomaticPdfExhaustion(id)).toBe(
+          true,
+        );
       }
     } finally {
       await Promise.allSettled([direct.app.close(), durable.app.close()]);
       await Promise.all(
-        [cli.home, direct.home, durable.home].map((home) =>
+        [direct.home, durable.home].map((home) =>
           rm(home, { recursive: true, force: true }),
         ),
       );

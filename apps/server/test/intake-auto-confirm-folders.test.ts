@@ -1277,8 +1277,16 @@ it("reports file_items and pre-confirmation recognition state in batch status, l
     expect(prev.status).toBe(200);
     await reachedSecond;
 
-    const runningStatus = (await f.post(`batches/${batchId}/status`, {})).result
-      .batch as IntakeBatch;
+    // The second file starting does not mean the first one's result is
+    // written yet: wait for the count, then check the shape.
+    let runningStatus!: IntakeBatch;
+    await expect
+      .poll(async () => {
+        runningStatus = (await f.post(`batches/${batchId}/status`, {})).result
+          .batch as IntakeBatch;
+        return runningStatus.recognition?.recognized;
+      })
+      .toBe(1);
     expect(runningStatus.file_items).toBe(2);
     expect(runningStatus.recognition).toEqual({
       state: "running",

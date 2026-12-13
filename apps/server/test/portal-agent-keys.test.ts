@@ -962,56 +962,42 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
 
     // 1. Default CLI (no --account) accesses admin's library (1 paper) and adds NO maintenance-enter row.
     let err = "";
-    const adminCli = await runCli(
-      ["literature", "counts", "--request", "-", "--json"],
-      {
-        home: systemHome,
-        stdin: stdinBytes(JSON.stringify({ query: {} })),
-        stdout: () => {},
-        stderr: (t) => {
-          err += t;
-        },
+    const adminRaw: Buffer[] = [];
+    const adminCli = await runCli(["export", "metadata", "csl-json", "-"], {
+      home: systemHome,
+      stdoutBytes: (chunk) => adminRaw.push(Buffer.from(chunk)),
+      stderr: (t) => {
+        err += t;
       },
-    );
+    });
     expect(adminCli.code, err).toBe(0);
-    expect((adminCli.value as { result: { total: number } }).result.total).toBe(
-      1,
-    );
+    expect(JSON.parse(Buffer.concat(adminRaw).toString())).toHaveLength(1);
 
     // 2. CLI with --account alice accesses Alice's library (2 papers) and writes maintenance-enter.
     err = "";
+    const aliceRaw: Buffer[] = [];
     const aliceCli = await runCli(
-      [
-        "--account",
-        "alice",
-        "literature",
-        "counts",
-        "--request",
-        "-",
-        "--json",
-      ],
+      ["--account", "alice", "export", "metadata", "csl-json", "-"],
       {
         home: systemHome,
-        stdin: stdinBytes(JSON.stringify({ query: {} })),
-        stdout: () => {},
+        stdoutBytes: (chunk) => aliceRaw.push(Buffer.from(chunk)),
         stderr: (t) => {
           err += t;
         },
       },
     );
     expect(aliceCli.code, err).toBe(0);
-    expect((aliceCli.value as { result: { total: number } }).result.total).toBe(
-      2,
-    );
+    expect(JSON.parse(Buffer.concat(aliceRaw).toString())).toHaveLength(2);
 
-    // 3. CLI search with --account does NOT record query argument text in audit detail.
+    // 3. CLI query maintenance with --account does NOT record query argument text in audit detail.
     err = "";
     const searchCli = await runCli(
       [
         "--account",
         "alice",
-        "literature",
-        "search",
+        "maintenance",
+        "publisher-names",
+        "--query",
         "sensitive-secret-argument-xyz",
         "--json",
       ],
@@ -1028,18 +1014,9 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
     // 4. Non-existent account fails with account-not-found.
     err = "";
     const missingCli = await runCli(
-      [
-        "--account",
-        "nobody",
-        "literature",
-        "counts",
-        "--request",
-        "-",
-        "--json",
-      ],
+      ["--account", "nobody", "maintenance", "index-status", "--json"],
       {
         home: systemHome,
-        stdin: stdinBytes(JSON.stringify({ query: {} })),
         stderr: (t) => {
           err += t;
         },
@@ -1062,9 +1039,9 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
       );
       expect(maintRows).toHaveLength(3);
       expect(maintRows.map((r) => r.detail.command).sort()).toEqual([
+        "export metadata",
         "import metadata",
-        "literature counts",
-        "literature search",
+        "maintenance publisher-names",
       ]);
       for (const row of maintRows) {
         expect(typeof row.detail.os_user).toBe("string");
@@ -1126,18 +1103,9 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
       err = "";
       let out = "";
       const refused = await runCli(
-        [
-          "--account",
-          "alice",
-          "literature",
-          "counts",
-          "--request",
-          "-",
-          "--json",
-        ],
+        ["--account", "alice", "maintenance", "index-status", "--json"],
         {
           home: systemHome,
-          stdin: stdinBytes(JSON.stringify({ query: {} })),
           stdout: (t) => {
             out += t;
           },

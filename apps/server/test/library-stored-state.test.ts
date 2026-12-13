@@ -11,7 +11,6 @@ import { LiteratureQueryService } from "../src/literature/query.js";
 import { deriveCurrentState } from "../src/literature/state.js";
 import { startIntake } from "../src/literature/intake.js";
 import { executeQuery } from "../src/entry/query-operations.js";
-import { runCli } from "../src/cli/main.js";
 import {
   fullTextId as id,
   libraryFullTextFixture,
@@ -192,19 +191,11 @@ it("keeps folder selections without collecting on reading open, records import a
     expect(await executeQuery(f.reader, "library-search", query)).toMatchObject(
       { total_count: 6 },
     );
-    const readCli = (args: string[]) =>
-      runCli(["literature", "search", "--json", ...args], {
-        home: f.home,
-        stdout: () => {},
-      });
-    expect(await readCli([])).toMatchObject({
-      code: 0,
-      value: { total_count: 6 },
-    });
-    expect(await readCli(["--collection-scope", "all"])).toMatchObject({
-      code: 0,
-      value: { total_count: 10 },
-    });
+    expect(
+      await executeQuery(f.reader, "library-search", {
+        query: { collection_scope: "all" },
+      }),
+    ).toMatchObject({ total_count: 10 });
     const saved = await f.app.processingTasks!.submit({
       schema_version: 1,
       idempotency_key: "collected-on-task-start",

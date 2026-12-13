@@ -81,12 +81,11 @@ PDF 用你浏览器自己的网络和登录状态下载，所以学校或机构�
 
 ## 命令行与 Agent
 
-在运行服务的机器上，命令行直接读写同一个文献库：
+在运行服务的机器上，命令行可以把本机的书目文件和 PDF 批量导入同一个文献库：
 
 ```bash
 pnpm sciretriever import metadata bibtex /absolute/path/library.bib
 pnpm sciretriever import pdf <literature_id> /absolute/path/paper.pdf
-pnpm sciretriever discover topic "your topic"
 ```
 
 完整的命令和参数用 `pnpm sciretriever --help` 查看。

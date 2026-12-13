@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -28,7 +28,6 @@ import {
   createQueryApplication,
 } from "../src/bootstrap/application.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
-import { runCli } from "../src/cli/main.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { LiteratureQueryService } from "../src/literature/query.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
@@ -706,44 +705,16 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
     const before = catalogRows(f.db, SCHEMA_MANIFEST);
     const bytes = await readFile(join(f.home, "catalog.sqlite"));
     const wal = await readFile(join(f.home, "catalog.sqlite-wal"));
-    const requestFile = join(f.home, "folder-export-request.json");
-    await writeFile(requestFile, JSON.stringify(command().request));
-    const cliFolders = await runCli(
-      ["folders", "export", "--request", requestFile, "--json"],
-      { home: f.home },
-    );
-    const cliFilters = await runCli(["filters", "export", "--json"], {
-      home: f.home,
-    });
-    expect(cliFolders.code).toBe(0);
-    expect(cliFilters.code).toBe(0);
-    expect(
-      (await runCli(["folders", "export", "--json"], { home: f.home })).code,
-    ).toBe(2);
-    for (const [name, path, args, cli, parse] of [
-      [
-        "folders_query",
-        "folders",
-        command(),
-        cliFolders,
-        parseFolderExportPage,
-      ],
-      [
-        "filters_query",
-        "filters",
-        filterCommand,
-        cliFilters,
-        parseFiltersExportFile,
-      ],
+    let webFolderResult: unknown;
+    for (const [name, path, args, parse] of [
+      ["folders_query", "folders", command(), parseFolderExportPage],
+      ["filters_query", "filters", filterCommand, parseFiltersExportFile],
     ] as const) {
-      const expected = withoutTime(parse(cli.value));
       const response = await webPost(path, args);
       expect(response.status).toBe(200);
-      expect(
-        withoutTime(
-          parse(((await response.json()) as { result: unknown }).result),
-        ),
-      ).toEqual(expected);
+      const rawResult = ((await response.json()) as { result: unknown }).result;
+      if (path === "folders") webFolderResult = rawResult;
+      const expected = withoutTime(parse(rawResult));
       for (const client of [local, remotes[0]!.client]) {
         const response =
           client === remotes[0]!.client && name === "filters_query"
@@ -763,7 +734,7 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
     const download = await webPost("folders-export", {});
     expect(download.status).toBe(200);
     const file = parseFoldersExportFile(await download.json());
-    const page = parseFolderExportPage(cliFolders.value);
+    const page = parseFolderExportPage(webFolderResult);
     expect(file.folders).toEqual(
       page.folders!.map((folder) => ({
         ...folder,

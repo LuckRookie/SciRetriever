@@ -73,14 +73,13 @@ Browser model probe 只发送合成图片和封闭工具，不启动浏览器；
 
 ```bash
 sciretriever import metadata bibtex /absolute/private/path/library.bib --json
-sciretriever literature search --json
-sciretriever literature show LITERATURE_ID --json
 sciretriever import pdf LITERATURE_ID /absolute/private/path/article.pdf --json
 sciretriever export pdf LITERATURE_ID /absolute/private/path/article-copy.pdf --json
 ```
 
 这些命令只访问本地文件、Catalog 和 ArtifactStore，不调用外部 Provider。手动 PDF 会复制而不
-移动原文件，并经过与自动获取相同的 PDF 字节和不可变发布检查。
+移动原文件，并经过与自动获取相同的 PDF 字节和不可变发布检查。检索与阅读导入的文献用 Web
+（`sciretriever web`）或 MCP，见 [`docs/guides/agent-interface.md`](../docs/guides/agent-interface.md)。
 
 ## 3. 发现与自动 PDF 补全
 
@@ -89,27 +88,14 @@ Metadata/Acquisition 默认使用当前版本维护的 Auto 集合；可以在 `
 `Limit` 分别应用到每个有效 Metadata Source。通过 `sciretriever config status` 检查本地
 readiness；只有在确实需要验证外部服务时，才运行可能联网或消耗额度的显式 `config test`。
 
-```bash
-sciretriever discover topic "AI for science" --year-from 2020 --json
-sciretriever complete pdf --all-pending --json
-```
-
-发现只接纳元数据，不顺带下载 PDF。PDF Completion 固定按 Public → Authorized Provider API
+发现与 PDF 补全在 Web 的“找文献”页发起，或由 Agent 经 MCP 的 `discover_metadata` 与
+`acquire_pdf` 发起。发现只接纳元数据，不顺带下载 PDF。PDF Completion 固定按 Public → Authorized Provider API
 → Controlled Browser-last 逐层升级；当前内置 9 条 production Browser route，但只有配置启用、
 Profile/runtime/controller 就绪且当前文章适用时才会访问对应出版社页面。详细支持矩阵、限速、
 预计时间和失败处理见
 [`docs/guides/pdf-acquisition.md`](../docs/guides/pdf-acquisition.md)。
 
-需要逐步骤诊断时使用全局 `--debug`，并把结果与日志分别保存：
-
-```bash
-mkdir -p reports logs
-sciretriever --debug complete pdf --all-pending --json \
-  > reports/completion.json \
-  2> logs/completion.log
-```
-
-示例中的绝对路径、`LITERATURE_ID` 和研究主题都必须由用户替换；本目录不包含个人配置、凭据、
+示例中的绝对路径和 `LITERATURE_ID` 都必须由用户替换；本目录不包含个人配置、凭据、
 数据库、PDF、真实 Provider 响应或用户语料。
 
 [项目目录地图](../docs/development/repository-map.md)

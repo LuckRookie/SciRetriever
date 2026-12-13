@@ -21,15 +21,13 @@ import {
   createApplication,
   createQueryApplication,
 } from "../src/bootstrap/application.js";
-import * as applicationBootstrap from "../src/bootstrap/application.js";
 import { createTaskReader } from "../src/entry/task-read.js";
 import { runMetadataTask as runMetadataTaskInternal } from "../src/entry/metadata-task.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { networkRequestDispatched } from "../src/network/request-activity.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
-it("reads identical metadata task summaries and source statistics over HTTP, CLI and MCP without reopening a provider", async () => {
+it("reads identical metadata task summaries and source statistics over HTTP and MCP without reopening a provider", async () => {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-source-parity-"));
   const open = vi.fn(() => {
     let delivered = false;
@@ -90,9 +88,6 @@ it("reads identical metadata task summaries and source statistics over HTTP, CLI
   const [serverTransport, clientTransport] =
     InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "source-parity", version: "1" });
-  const input = async function* (value: unknown) {
-    yield Buffer.from(JSON.stringify(value));
-  };
   const http = async (operation: string, request: unknown) => {
     const res = await fetch(web.origin + "/api/v1/query/" + operation, {
       method: "POST",
@@ -101,14 +96,6 @@ it("reads identical metadata task summaries and source statistics over HTTP, CLI
     });
     expect(res.status).toBe(200);
     return ((await res.json()) as { result: unknown }).result;
-  };
-  const cli = async (args: string[], request: unknown) => {
-    const res = await runCli([...args, "--request", "-", "--json"], {
-      home,
-      stdin: input(request),
-    });
-    expect(res.code).toBe(0);
-    return (res.value as { result: unknown }).result;
   };
   const mcp = async (name: string, args: Record<string, unknown>) => {
     const res = await client.callTool({ name, arguments: args });
@@ -130,7 +117,6 @@ it("reads identical metadata task summaries and source statistics over HTTP, CLI
     const args = { job_id: job.job_id };
     for (const raw of [
       await http("task-run", args),
-      await cli(["jobs", "progress"], args),
       await mcp("task_run", args),
       await mcp("read_task", args),
       await mcp("inspect_task", args),
@@ -143,7 +129,6 @@ it("reads identical metadata task summaries and source statistics over HTTP, CLI
     const records = [];
     for (const raw of [
       await http("source-statistics", { range: "all" }),
-      await cli(["sources", "statistics"], { range: "all" }),
       await mcp("source_statistics", { range: "all" }),
     ]) {
       const { as_of, ...rest } = parseSourceStatistics(raw);
@@ -151,7 +136,6 @@ it("reads identical metadata task summaries and source statistics over HTTP, CLI
       records.push(rest);
     }
     expect(records[1]).toEqual(records[0]);
-    expect(records[2]).toEqual(records[0]);
     expect(applicationFactory).not.toHaveBeenCalled();
     expect(open).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(expected)).not.toMatch(
@@ -203,26 +187,6 @@ it("reads identical metadata task summaries and source statistics over HTTP, CLI
       },
       { timeout: 10_000 },
     );
-    const boot = vi
-      .spyOn(applicationBootstrap, "createApplication")
-      .mockResolvedValueOnce(app);
-    try {
-      const reply = await runCli(
-        ["metadata", "lookup", literatureId, "--scan-limit", "50000", "--json"],
-        { home },
-      );
-      expect(reply.code).toBe(0);
-      expect(reply.value).toMatchObject({
-        job_id: expect.any(String),
-        source_summary: {
-          metadata: {
-            records: [{ purpose: "lookup", requested: true, result: "hit" }],
-          },
-        },
-      });
-    } finally {
-      boot.mockRestore();
-    }
   } finally {
     await client.close();
     await host.close();
@@ -233,60 +197,58 @@ it("reads identical metadata task summaries and source statistics over HTTP, CLI
   }
 }, 30000);
 
-it("keeps citation limits null through CLI execution, stored Runs and read-only HTTP/MCP task reports", async () => {
-  const home = await mkdtemp(join(tmpdir(), "sciretriever-citation-cli-"));
+it("keeps citation limits null through MCP execution, stored Runs and read-only HTTP/MCP task reports", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-citation-mcp-"));
   const source = citationLimitsSource();
   const app = await createApplication(home, {
     metadata: { reference_query_ports: [source.port] },
     indexRefreshIntervalMs: null,
   });
   await app.database.putLiterature(FIXTURE_LITERATURE);
-  let boot = vi
-    .spyOn(applicationBootstrap, "createApplication")
-    .mockResolvedValueOnce(app);
-  let reply, ran;
+  const runHost = createMcpServer({
+    home,
+    maintenance: true,
+    applicationFactory: async () => app,
+  });
+  const runClient = new Client({ name: "nullable-citation-run", version: "1" });
+  const [rs, rc] = InMemoryTransport.createLinkedPair();
+  let jobId = "";
+  let discoveryRunId = "";
+  let resultCount = 0;
   try {
-    reply = await runCli(
-      [
-        "discover",
-        "citations",
-        FIXTURE_LITERATURE.literature_id,
-        "--direction",
-        "references",
-        "--json",
-      ],
-      { home },
-    );
-    expect(reply.code).toBe(0);
-    const savedJobId = (reply.value as { job_id: string }).job_id;
-    expect(savedJobId).toEqual(expect.any(String));
-    boot.mockRestore();
-    // Reopen app because withApplication closed it after saving the durable task.
-    const appForRun = await createApplication(home, {
-      indexRefreshIntervalMs: null,
-      metadata: { reference_query_ports: [source.port] },
+    await runHost.connect(rs);
+    await runClient.connect(rc);
+    const reply = await runClient.callTool({
+      name: "discover_citations",
+      arguments: {
+        seed_literature_id: FIXTURE_LITERATURE.literature_id,
+        direction: "references",
+      },
     });
-    boot = vi
-      .spyOn(applicationBootstrap, "createApplication")
-      .mockResolvedValueOnce(appForRun);
-    ran = await runCli(["jobs", "run", savedJobId, "--json"], { home });
-    expect(ran.code).toBe(0);
+    expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
+    jobId = (reply.structuredContent as { result: { job_id: string } }).result
+      .job_id;
+    await vi.waitFor(async () => {
+      expect((await app.processingTasks!.read(jobId)).job.status).toBe(
+        "completed",
+      );
+    });
+    const detail = await app.processingTasks!.read(jobId);
+    const first = (
+      detail.results[0] as {
+        result: { discovery_run_id: string; result_count: number };
+      }
+    ).result;
+    discoveryRunId = first.discovery_run_id;
+    resultCount = first.result_count;
   } finally {
-    boot.mockRestore();
+    await runClient.close();
+    await runHost.close();
   }
-  const jobId = (reply.value as { job_id: string }).job_id;
-  const ranDetail = (
-    ran.value as {
-      results: {
-        results: {
-          result: { discovery_run_id: string; result_count: number };
-        }[];
-      };
-    }
-  ).results;
   const report = {
     job_id: jobId,
-    ...ranDetail.results[0]!.result,
+    discovery_run_id: discoveryRunId,
+    result_count: resultCount,
   };
   expect(report.result_count).toBe(source.count);
   expect(source.stats).toEqual({

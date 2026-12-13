@@ -17,14 +17,9 @@ import { SqliteProcessorStorage } from "../src/storage/processor-results.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
 import { queryProcessors } from "../src/entry/processor-operations.js";
 
-async function* stdin(value: unknown) {
-  yield Buffer.from(JSON.stringify(value));
-}
-
-it("reassembles results larger than the MCP response budget through HTTP, CLI and MCP, with fixed hashes and complete export envelopes", async () => {
+it("reassembles results larger than the MCP response budget through HTTP and MCP, with fixed hashes and complete export envelopes", async () => {
   const env = await coreProcessingFixture();
   const store = new SqliteProcessorStorage(
     env.app.database,
@@ -150,12 +145,6 @@ it("reassembles results larger than the MCP response budget through HTTP, CLI an
     expect(((await httpRelated.json()) as { result: unknown }).result).toEqual(
       related,
     );
-    const cliRelated = await runCli(
-      ["processors", "results", "--request", "-", "--json"],
-      { home: env.home, stdin: stdin(relatedRequest) },
-    );
-    expect(cliRelated.code).toBe(0);
-    expect(cliRelated.value).toEqual(related);
     const mcpRelated = await client.callTool({
       name: "processor_query",
       arguments: { action: "results", request: relatedRequest },
@@ -194,14 +183,6 @@ it("reassembles results larger than the MCP response budget through HTTP, CLI an
         });
         expect(r.status).toBe(200);
         return ((await r.json()) as { result: unknown }).result;
-      },
-      cli: async (request: ProcessorTransferRequest) => {
-        const r = await runCli(
-          ["processors", "transfer", "--request", "-", "--json"],
-          { home: env.home, stdin: stdin(request) },
-        );
-        expect(r.code, JSON.stringify(r)).toBe(0);
-        return r.value;
       },
       mcp: async (request: ProcessorTransferRequest) => {
         const r = await client.callTool({
@@ -292,11 +273,6 @@ it("reassembles results larger than the MCP response budget through HTTP, CLI an
       { ...request, continuation: first.next, ...large.ref },
       { ...request, content_sha256: "0".repeat(64) },
     ]) {
-      const cli = await runCli(
-        ["processors", "transfer", "--request", "-", "--json"],
-        { home: env.home, stdin: stdin(invalid) },
-      );
-      expect(cli.code).not.toBe(0);
       const response = await client.callTool({
         name: "processor_query",
         arguments: { action: "transfer", request: invalid },

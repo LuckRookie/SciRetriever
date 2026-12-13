@@ -89,7 +89,7 @@ describe("Web default storage", () => {
       expect((await stat(catalog)).mode & 0o777).toBe(0o600);
       expect((await stat(configuration)).mode & 0o777).toBe(0o600);
       const cli = await runCli(
-        ["literature", "show", FIXTURE_LITERATURE.literature_id],
+        ["export", "metadata", FIXTURE_LITERATURE.literature_id],
         { home },
       );
       expect(cli.code).toBe(0);

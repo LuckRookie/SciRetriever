@@ -27,14 +27,9 @@ import {
   type LibraryQuery,
 } from "@sciretriever/contracts";
 import { randomUUID } from "node:crypto";
-import { runMetadataTask, submitMetadataTask } from "../entry/metadata-task.js";
 import { createReadStream } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
-import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { recordOperation } from "../application/operations.js";
-import { NoteError } from "../literature/notes.js";
-import { processorError, ProcessorError } from "../analysis/processor.js";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
 import * as applicationBootstrap from "../bootstrap/application.js";
 import {
@@ -75,13 +70,7 @@ import { runDoctor, startupParts } from "../entry/doctor.js";
 import {
   executeMaintenance,
   isMaintenanceFailure,
-  type MaintenanceOperation,
 } from "../entry/maintenance-operations.js";
-import {
-  PROCESSOR_QUERIES,
-  queryProcessors,
-  submitProcessor,
-} from "../entry/processor-operations.js";
 import {
   acceptPublisherNameMappings,
   type PublisherGovernanceSelector,
@@ -90,15 +79,12 @@ import {
   executeQuery,
   isQueryFailure,
   operationRecord,
-  ProductOperationError,
   type QueryOperation,
 } from "../entry/query-operations.js";
-import { type LiteratureSelector } from "../entry/selectors.js";
 import type { BibliographyInputFormat } from "../literature/bibliography-import.js";
 import { LiteratureNotFoundError } from "../literature/query.js";
 import { ArticleIdentityError } from "../parsing/article-identity.js";
 import { ParsingFailure } from "../parsing/ports.js";
-import { ProcessorQueryError } from "../storage/processor-results.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { WorkbenchAccessError } from "../workbench/access.js";
 import { WebKeyFileError } from "../workbench/web-key.js";
@@ -130,7 +116,7 @@ export interface CliOptions {
   readonly stderr?: (text: string) => void;
   readonly stdin?: AsyncIterable<Uint8Array>;
   readonly json?: boolean;
-  /** User-controlled stop; a frozen database-completion scope reports it. */
+  /** User-controlled stop for long-running maintenance or archive commands. */
   readonly signal?: AbortSignal;
   /**
    * Explicit offline seam for the read-only configuration probe. Production
@@ -185,64 +171,28 @@ function output(value: unknown, options: CliOptions): CliResult {
 
 function usage(options: CliOptions): CliResult {
   const text =
-    "Usage: sciretriever [--account USERNAME] <web|discover|complete|literature|document|form-drafts|analysis|context|extraction|import|export|config|storage|maintenance|jobs|browser|mcp> ...\n" +
+    "Usage: sciretriever [--account USERNAME] <web|mcp|browser|jobs|storage|maintenance|document|config|import|export|archive|doctor> ...\n" +
     "  web [--port 4174] [--host IPv4]  # login required; writes Web key to ~/.sciretriever/web-key (uses SCIRETRIEVER_WEB_PASSWORD if set)\n" +
-    "  discover topic QUERY | discover citations --seed-literature-id ID\n" +
-    "  metadata lookup ID[,ID] | sources statistics --request FILE|-\n" +
-    "  complete pdf|parser [--literature-id ID] [--transfers ID,...]\n" +
-    "  literature search [query options] [--collection-scope collected|all|candidates] [--window-cursor CURSOR] | show ID | references ID | cited-by ID\n" +
-    "  literature counts --request FILE|-  # full_text counts papers (MetaLiterature); statuses and with_primary_pdf count versions; read-only\n" +
-    "  literature exact-count --request FILE|-  # kind=counts|facets|search-total, query, limit for facets; one read snapshot\n" +
-    "    --needs-metadata | --no-needs-metadata filters the independent bibliographic recognition mark\n" +
-    "  import metadata [FORMAT] SOURCE (bibtex|biblatex|ris|csl-json|endnote-tagged|endnote-xml|noteexpress; recognized from .enw/.net/.txt/.xml when omitted) | import pdf ID SOURCE | import supplement-pdf ID SOURCE\n" +
-    "  document parse --literature-id ID --asset-id ID --asset-sha256 SHA256 [--profiles pipeline,vlm-engine] [--force] (default: deployment profile)\n" +
-    "  export metadata FORMAT OUTPUT | export pdf ID --path PATH\n" +
-    "  config [--theme auto|dark|light|mono] | config status [--json] [--theme ...] | config test ...\n" +
-    "  jobs create [--text QUERY] | jobs submit --request FILE|- | jobs run|show|pause|cancel|resume|retry JOB_ID\n" +
-    "  document default|describe|outline|segments|slice|resources|resource|evidence|material --request FILE|-\n" +
-    "  document publish-proofread --request FILE|-  # expected_default_revision is the current document default revision, including a draft; null only when absent\n" +
-    "    On publication-conflict, read document default again, check the proofreading input and retry with its revision; the accepted fixed version is retained\n" +
-    "    text_level=draft|proofread belongs to the fixed version; describe adds draft_summary={differs_segments,differences,image_only_pages} for drafts\n" +
-    "    Draft locations use basis=text-layer-match|text-layer-differs|no-text-layer; roles returns the whole draft with coverage_note; corrected basis is unchanged\n" +
-    "  document draft-differences --request FILE|-  # saved draft differences as bounded json-utf8; collect continuations before parsing\n" +
-    "  document translation --request FILE|-  # stored machine translation by unit; slice takes text=original|translation|bilingual\n" +
-    "  document layers --request FILE|-  # stored reading layers: part=overview|outline, text=original|translation|bilingual, format=json|markdown; never builds them\n" +
-    "    corrections is corrected-only; devices read via HTTP MCP /mcp with purpose read, not query HTTP routes\n" +
-    "  context search|knowledge --request FILE|-; analysis prepare --request FILE|-; extraction prepare --request FILE|-\n" +
-    "  literature status; literature search|read|references|reference|identity|artifact-chunk|bibliography --request FILE|-\n" +
-    "  literature collect|uncollect --request FILE|-\n" +
-    "  literature add --from-reference ID REFERENCE_ID [--doi DOI]  # add one paper from a parsed reference with a DOI\n" +
-    "  literature recognize --request FILE|-  # re-read saved PDFs of needs-metadata papers; no model; waits for its durable task\n" +
-    "  jobs list|inspect|create-request|resolve --request FILE|- (create-request only saves)\n" +
-    "  library batches|facets|batch-rename --request FILE|-; acquire-pdf preview --request FILE|-\n" +
-    "  form-drafts preview|start --request FILE|-  # existing raw parses only; no model, network or parser; start waits for its durable task\n" +
-    "  extraction create|read|submit|receipt|close|cancel|cleanup --request FILE|-\n" +
-    "  config read; config preview|publish|credential|probe --request FILE|-\n" +
-    "  import bibliography --request FILE|-; discover request --request FILE|-\n" +
-    "  import lookup --request FILE|-  # {text} or {lines:[...]}: one DOI, arXiv ID, PMID or title per line, at most 200; recognized lines are added, the rest listed with reasons and candidates\n" +
     "  mcp [--maintenance] [--workbench-url http://127.0.0.1:PORT]\n" +
-    "  browser session --workbench-url URL --request FILE|- [--maintenance] # NDJSON connection\n" +
-    "  jobs runtime --workbench-url URL --request FILE|- [--maintenance] # operate in the Web owner\n" +
-    "  archive build IDS [--mode full|legacy-vlm-markdown] [--from-step STEP]; archive status|resume ID; archive issues|issue-count|stats|events; archive resolve --request FILE\n" +
-    "  archive translate ID --target-language LANG  # translate one paper's proofread full text into a language (translate step only; calls the model)\n" +
-    "  tags list|search|show|changes|consolidate|backfill; tags edit|undo --request FILE; literature tags ID / set|lock --request FILE\n" +
-    "  filters list|export|create|rename|update|delete|import --request FILE  # export, save and manage library query conditions\n" +
-    "  folders list|delete-preview|export|create|rename|move|delete|add|remove --request FILE  # export, list and manage folders and paper membership\n" +
-    "  literature open ID  # record a paper's latest opening time\n" +
-    "  literature trash list|list-attachments|delete|restore --request FILE; literature trash count  # recently deleted papers and removed attachments/notes\n" +
-    "  marks list|export|create|update|delete|restore|place --request FILE  # reading highlights, regions and notes of one paper\n" +
-    "  attachments list|read|add-link|rename|update-link|remove|restore|set-primary --request FILE; attachments add-file ID SOURCE  # paper file and link attachments\n" +
-    "  notes list|read|export|export-all|create|update|remove|restore --request FILE  # paper-attached Markdown notes\n" +
-    "  storage schema-inspect|schema-init --catalog PATH\n" +
+    "  browser session --workbench-url URL --request FILE|- [--maintenance]  # NDJSON connection\n" +
+    "  jobs runtime --workbench-url URL --request FILE|- [--maintenance]  # operate in the Web owner\n" +
+    "  doctor  # check local startup dependencies\n" +
+    "  storage inspect|backup --path PATH|restore-check --path PATH\n" +
+    "  storage retrieval-inspect|schema-inspect|schema-init --catalog PATH\n" +
     "  storage schema-apply --catalog PATH --addition NAME\n" +
-    "  maintenance rebuild-index\n" +
-    "  maintenance refresh-index\n" +
-    "  maintenance verify-index\n" +
-    "  maintenance verify-catalog\n" +
-    "  maintenance rebuild-library-search  # rewrite library search rows with the current text rule\n" +
-    "  maintenance index-status\n" +
+    "  maintenance rebuild-index|refresh-index|verify-index|verify-catalog|rebuild-library-search|index-status\n" +
     "  maintenance publisher-names (--all | --literature-id ID... | --query TEXT) [--ai] [--scan-limit N] [--cursor CURSOR] [--max-ai-requests N] [--output PATH]\n" +
-    "  maintenance publisher-names-accept --report FILE|- --name NAME [--name NAME...]\n";
+    "  maintenance publisher-names-accept --report FILE|- --name NAME [--name NAME...]\n" +
+    "  document parse --literature-id ID --asset-id ID --asset-sha256 SHA256 [--profiles pipeline,vlm-engine] [--force] (default: deployment profile)\n" +
+    "  config [--theme auto|dark|light|mono] | config status [--json] [--theme ...] | config test ...\n" +
+    "  config read|sources; config preview|publish|credential|probe|apply|apply-cancel|source-save|source-selection|source-test|source-test-all --request FILE|-\n" +
+    "  import metadata [FORMAT] SOURCE (bibtex|biblatex|ris|csl-json|endnote-tagged|endnote-xml|noteexpress; recognized from .enw/.net/.txt/.xml when omitted)\n" +
+    "  import pdf ID SOURCE | import supplement-pdf ID SOURCE\n" +
+    "  import bibliography --request FILE|- | import lookup --request FILE|-\n" +
+    "  export metadata FORMAT OUTPUT | export metadata ID | export pdf ID --path PATH\n" +
+    "  archive build IDS [--mode full|legacy-vlm-markdown] [--from-step STEP] | archive status|resume ID\n" +
+    "  archive translate ID --target-language LANG | archive issues|issue-count|stats|events | archive resolve --request FILE\n" +
+    "  jobs list|inspect --request FILE|- | jobs show|pause|cancel|resume|retry JOB_ID\n";
   options.stdout?.(text);
   return { code: 0 };
 }
@@ -295,19 +245,6 @@ function integerOption(
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed)) invalidInput();
   return parsed;
-}
-
-function metadataScanLimit(
-  args: readonly string[],
-  configuredLimit: number,
-): number {
-  if (args.includes("--scan-limit") && argument(args, "--scan-limit") === null)
-    invalidInput();
-  const limit = args.includes("--scan-limit")
-    ? integerOption(args, "--scan-limit", configuredLimit)
-    : configuredLimit;
-  if (limit < 1) invalidInput();
-  return limit;
 }
 
 function themeOption(args: readonly string[]): ConfigTheme {
@@ -653,831 +590,35 @@ async function withQueryApplication<T>(
   );
 }
 
-async function execute(
+async function runJsonQuery(
+  operation: QueryOperation,
+  args: readonly string[],
+  options: CliOptions,
+  hasRequest: boolean,
+): Promise<CliResult> {
+  const source = argument(args, "--request");
+  if (hasRequest) {
+    if (!source || args.length !== 4 || args[2] !== "--request") invalidInput();
+  } else if (args.length !== 2) invalidInput();
+  const bytes = source
+    ? await inputBytes(source, options, 1024 * 1024 + 4096)
+    : new TextEncoder().encode("{}");
+  if (bytes.byteLength > 1024 * 1024 + 4096) invalidInput();
+  const request = parseStrictJsonValue(bytes);
+  const application = await openCliQueryApplication(options);
+  const value = await runAndClose(
+    () => executeQuery(application, operation, request, options.signal),
+    () => application.close(),
+    "query cleanup failed",
+  );
+  return output({ protocol_version: 1, result: value }, options);
+}
+
+async function executeWebAndMcp(
+  group: "web" | "mcp",
   args: readonly string[],
   options: CliOptions,
 ): Promise<CliResult> {
-  if (!args.length || args[0] === "--help" || args[0] === "-h")
-    return usage(options);
-  const [group, command] = args;
-  if (group === "jobs" && command === "runtime") {
-    const origin = argument(args, "--workbench-url");
-    const source = argument(args, "--request");
-    const flags = args.slice(2).filter((v) => v !== "--maintenance");
-    if (
-      !origin ||
-      !source ||
-      flags.length !== 4 ||
-      flags[0] !== "--workbench-url" ||
-      flags[2] !== "--request"
-    )
-      invalidInput();
-    const r = operationRecord(
-      parseStrictJsonValue(
-        await inputBytes(source, options, 1024 * 1024 + 4096),
-      ),
-      ["operation", "request"],
-    );
-    if (
-      typeof r.operation !== "string" ||
-      !["list", "read", "create", "control"].includes(r.operation)
-    )
-      invalidInput();
-    const client = new MachineWorkbenchClient(
-      origin,
-      args.includes("--maintenance"),
-    );
-    const result = await runAndClose(
-      () =>
-        client.execute(
-          `task-${r.operation}` as WorkbenchOperation,
-          r.request,
-          options.signal,
-        ),
-      () => client.close(),
-      "runtime connection cleanup failed",
-    );
-    return output({ protocol_version: 1, result }, options);
-  }
-  if (group === "browser" && command === "session") {
-    const origin = argument(args, "--workbench-url");
-    const source = argument(args, "--request");
-    const flags = args.slice(2).filter((v) => v !== "--maintenance");
-    if (
-      !origin ||
-      !source ||
-      flags.length !== 4 ||
-      flags[0] !== "--workbench-url" ||
-      flags[2] !== "--request"
-    )
-      invalidInput();
-    const client = new MachineWorkbenchClient(
-      origin,
-      args.includes("--maintenance"),
-    );
-    const input =
-      source === "-"
-        ? (options.stdin ?? process.stdin)
-        : createReadStream(
-            source,
-            options.signal ? { signal: options.signal } : {},
-          );
-    const result = await runAndClose(
-      () =>
-        runBrowserSession(
-          client,
-          input,
-          options.stdout ??
-            ((text) => {
-              process.stdout.write(text);
-            }),
-          options.signal,
-        ),
-      () => client.close(),
-      "browser connection cleanup failed",
-    );
-    return { code: result.failed ? 3 : 0, value: result };
-  }
-  if (
-    group === "config" &&
-    CONFIGURATION_OPERATIONS.includes(command as ConfigurationOperation) &&
-    command !== "status"
-  ) {
-    const source = argument(args, "--request");
-    const noInput =
-      command === "read" ||
-      command === "sources" ||
-      (command === "apply" && !source);
-    if (
-      noInput
-        ? args.length !== 2
-        : !source || args.length !== 4 || args[2] !== "--request"
-    )
-      invalidInput();
-    const bytes = source
-      ? await inputBytes(source, options, 1024 * 1024 + 4096)
-      : Buffer.from("{}");
-    if (bytes.byteLength > 1024 * 1024 + 4096) invalidInput();
-    const owner = new TypeScriptConfigurationOwner(configurationHome(options));
-    const sources = sourceConfiguration(owner);
-    const abort = () => {
-      void closeSourceProbes(sources).catch(() => undefined);
-    };
-    options.signal?.addEventListener("abort", abort, { once: true });
-    try {
-      const result = await executeConfiguration(
-        owner,
-        command as ConfigurationOperation,
-        parseStrictJsonValue(bytes),
-        options.signal,
-        options.probeSeams,
-      );
-      if (command?.startsWith("source-")) await sourceProbes(sources).settle();
-      return output({ protocol_version: 1, result }, options);
-    } finally {
-      options.signal?.removeEventListener("abort", abort);
-      await closeSourceProbes(sources);
-    }
-  }
-  if (group === "marks") {
-    const request = parseStrictJsonValue(
-      await inputBytes(
-        argument(args, "--request") ?? invalidInput(),
-        options,
-        262144,
-      ),
-    );
-    const envelope = { operation: command, request };
-    if (command === "list" || command === "export") {
-      const q = await openCliQueryApplication(options);
-      try {
-        const result = await executeQuery(q, "marks", envelope, options.signal);
-        // `export` without --json prints the document itself, ready to save.
-        if (command === "export" && !options.json) {
-          options.stdout?.(String((result as { content: unknown }).content));
-          return { code: 0, value: result };
-        }
-        return output(result, options);
-      } finally {
-        await q.close();
-      }
-    }
-    return output(
-      await withApplication(options, (app) =>
-        executeMaintenance(app, "marks", envelope, options.signal),
-      ),
-      options,
-    );
-  }
-  if (group === "attachments") {
-    if (command === "add-file") {
-      const literatureId = args[2];
-      const sourcePath = args[3];
-      if (!literatureId || !sourcePath) invalidInput();
-      const label = argument(args.slice(4), "--label") ?? null;
-      const resolvedPath = await realpath(sourcePath);
-      const fileName = basename(resolvedPath);
-      const result = await withApplication(options, (app) =>
-        recordOperation(
-          app.database,
-          "attachments",
-          {
-            operation: "add-file",
-            request: { literature_id: parseLiteratureId(literatureId) },
-          },
-          () =>
-            app.attachments.addFileStream({
-              literature_id: parseLiteratureId(literatureId),
-              file_name: fileName,
-              label,
-              media_type: null,
-              chunks: (async function* () {
-                const reader = createReadStream(resolvedPath, {
-                  highWaterMark: 64 * 1024,
-                });
-                for await (const chunk of reader)
-                  yield chunk instanceof Uint8Array
-                    ? chunk
-                    : Buffer.from(chunk as string);
-              })(),
-              ...(options.signal ? { signal: options.signal } : {}),
-            }),
-        ),
-      );
-      return output(result, options);
-    }
-    const request = parseStrictJsonValue(
-      await inputBytes(
-        argument(args, "--request") ?? invalidInput(),
-        options,
-        512 * 1024,
-      ),
-    );
-    const operation = command === "read" ? "read-chunk" : command;
-    const envelope = { operation, request };
-    if (operation === "list" || operation === "read-chunk") {
-      const q = await openCliQueryApplication(options);
-      try {
-        return output(
-          await executeQuery(q, "attachments", envelope, options.signal),
-          options,
-        );
-      } finally {
-        await q.close();
-      }
-    }
-    return output(
-      await withApplication(options, (app) =>
-        executeMaintenance(app, "attachments", envelope, options.signal),
-      ),
-      options,
-    );
-  }
-  if (group === "notes") {
-    const file = argument(args, "--request");
-    const request = file
-      ? parseStrictJsonValue(await inputBytes(file, options, 1024 * 1024))
-      : command === "export-all"
-        ? { cursor: null, limit: 100 }
-        : invalidInput();
-    const envelope = { operation: command, request };
-    if (
-      command === "list" ||
-      command === "read" ||
-      command === "export" ||
-      command === "export-all"
-    ) {
-      const q = await openCliQueryApplication(options);
-      try {
-        const result = await executeQuery(q, "notes", envelope, options.signal);
-        if (command === "export" && !options.json) {
-          options.stdout?.(String((result as { content: unknown }).content));
-          return { code: 0, value: result };
-        }
-        return output(result, options);
-      } finally {
-        await q.close();
-      }
-    }
-    return output(
-      await withApplication(options, (app) =>
-        executeMaintenance(app, "notes", envelope, options.signal),
-      ),
-      options,
-    );
-  }
-  if (group === "folders") {
-    const file = argument(args, "--request");
-    const request = file
-      ? parseStrictJsonValue(await inputBytes(file, options, 262144))
-      : command === "list"
-        ? {}
-        : invalidInput();
-    const envelope = { operation: command, request };
-    if (
-      command === "list" ||
-      command === "delete-preview" ||
-      command === "export"
-    ) {
-      const q = await openCliQueryApplication(options);
-      try {
-        return output(
-          await executeQuery(q, "folders", envelope, options.signal),
-          options,
-        );
-      } finally {
-        await q.close();
-      }
-    }
-    return output(
-      await withApplication(options, (app) =>
-        executeMaintenance(app, "folders", envelope, options.signal),
-      ),
-      options,
-    );
-  }
-  if (group === "filters") {
-    const file = argument(args, "--request");
-    const request = file
-      ? parseStrictJsonValue(await inputBytes(file, options, 262144))
-      : command === "list" || command === "export"
-        ? {}
-        : invalidInput();
-    const envelope = { operation: command, request };
-    if (command === "list" || command === "export") {
-      const q = await openCliQueryApplication(options);
-      try {
-        return output(
-          await executeQuery(q, "filters", envelope, options.signal),
-          options,
-        );
-      } finally {
-        await q.close();
-      }
-    }
-    return output(
-      await withApplication(options, (app) =>
-        executeMaintenance(app, "filters", envelope, options.signal),
-      ),
-      options,
-    );
-  }
-  if (group === "literature" && command === "trash") {
-    // Reads: list|list-attachments {limit,cursor}, count. Writes: delete|restore {selector}.
-    const operation = args[2];
-    if (
-      !["list", "list-attachments", "count", "delete", "restore"].includes(
-        operation ?? "",
-      ) ||
-      (operation === "count"
-        ? args.length !== 3
-        : args.length !== 5 || args[3] !== "--request")
-    )
-      invalidInput();
-    let request: unknown = {};
-    if (operation !== "count")
-      try {
-        const bytes = await inputBytes(args[4]!, options, 1024 * 1024 + 4096);
-        if (bytes.byteLength > 1024 * 1024 + 4096) invalidInput();
-        request = parseStrictJsonValue(bytes);
-      } catch (cause) {
-        if (options.signal?.aborted)
-          throw new ProductOperationError("operation-cancelled", { cause });
-        if (
-          cause instanceof ContractValidationError ||
-          cause instanceof CliInputError
-        )
-          throw new ProductOperationError("invalid-request", { cause });
-        throw cause;
-      }
-    if (
-      operation === "list" ||
-      operation === "list-attachments" ||
-      operation === "count"
-    ) {
-      const q = await openCliQueryApplication(options);
-      const result = await runAndClose(
-        () =>
-          executeQuery(
-            q,
-            "library-trash",
-            { operation, request },
-            options.signal,
-          ),
-        () => q.close(),
-        "query cleanup failed",
-      );
-      return output({ protocol_version: 1, result }, options);
-    }
-    // The file holds {selector}; anything else fails the contract's exact keys.
-    const body =
-      request &&
-      typeof request === "object" &&
-      !Array.isArray(request) &&
-      !Object.hasOwn(request, "operation")
-        ? request
-        : { request };
-    const write = { operation, ...body };
-    const result = await withApplication(options, (app) =>
-      executeMaintenance(app, "library-trash", write, options.signal),
-    );
-    return output({ protocol_version: 1, result }, options);
-  }
-  if (group === "literature" && command === "add") {
-    let literatureId: string | undefined;
-    let referenceId: string | undefined;
-    let doi: string | undefined;
-    for (let index = 2; index < args.length; ) {
-      const token = args[index];
-      if (token === "--from-reference") {
-        if (literatureId !== undefined || index + 2 >= args.length)
-          invalidInput();
-        literatureId = args[index + 1];
-        referenceId = args[index + 2];
-        index += 3;
-      } else if (token === "--doi") {
-        if (doi !== undefined || index + 1 >= args.length) invalidInput();
-        doi = args[index + 1];
-        index += 2;
-      } else invalidInput();
-    }
-    if (!literatureId || !referenceId) invalidInput();
-    const request = {
-      literature_id: literatureId,
-      reference_id: referenceId,
-      ...(doi === undefined ? {} : { doi }),
-    };
-    const result = await withApplication(options, (app) =>
-      executeMaintenance(app, "add-from-reference", request, options.signal),
-    );
-    return output({ protocol_version: 1, result }, options);
-  }
-  if (group === "literature" && command === "open") {
-    return output(
-      await withApplication(options, (app) =>
-        executeMaintenance(
-          app,
-          "reading-open",
-          { literature_id: args[2] },
-          options.signal,
-        ),
-      ),
-      options,
-    );
-  }
-  if (group === "snapshot") {
-    if (command === "rename") {
-      const name = argument(args, "--name");
-      if (name === null) invalidInput();
-      return output(
-        await withApplication(options, (app) =>
-          executeMaintenance(
-            app,
-            "snapshot-rename",
-            { snapshot_id: args[2], name },
-            options.signal,
-          ),
-        ),
-        options,
-      );
-    }
-    if (command === "create") {
-      const ids = argument(args, "--ids"),
-        filter = argument(args, "--filter");
-      if (Boolean(ids) === Boolean(filter)) invalidInput();
-      const definition = ids
-        ? { kind: "literatures", literature_ids: ids.split(",") }
-        : {
-            kind: "query",
-            query: parseStrictJsonValue(
-              await inputBytes(filter!, options, 262144),
-            ),
-          };
-      return output(
-        await withApplication(options, (app) =>
-          executeMaintenance(
-            app,
-            "snapshots",
-            { ...definition, name: argument(args, "--name") },
-            options.signal,
-          ),
-        ),
-        options,
-      );
-    }
-    const operation = command === "show" ? "read" : command;
-    const request =
-      operation === "read"
-        ? {
-            snapshot_id: args[2],
-            offset: integerOption(args, "--offset", 0),
-            limit: integerOption(args, "--limit", 100),
-            max_bytes: integerOption(args, "--max-bytes", 262144),
-          }
-        : operation === "list"
-          ? {
-              after: argument(args, "--after") ?? null,
-              limit: integerOption(args, "--limit", 50),
-            }
-          : operation === "diff"
-            ? { before: args[2], after: args[3] }
-            : invalidInput();
-    const q = await openCliQueryApplication(options);
-    try {
-      return output(
-        await executeQuery(
-          q,
-          "snapshots",
-          { operation, request },
-          options.signal,
-        ),
-        options,
-      );
-    } finally {
-      await q.close();
-    }
-  }
-  if (
-    group === "archive" &&
-    !["arrangement", "arrangement-edit"].includes(command ?? "")
-  ) {
-    const file = argument(args, "--request");
-    const request: unknown = file
-      ? parseStrictJsonValue(await inputBytes(file, options, 262144))
-      : command === "status" || command === "resume"
-        ? { literature_id: args[2] }
-        : command === "issues"
-          ? {
-              ...(argument(args, "--reason")
-                ? { reason: argument(args, "--reason") }
-                : {}),
-              ...(argument(args, "--part")
-                ? { part: argument(args, "--part") }
-                : {}),
-              offset: integerOption(args, "--offset", 0),
-              limit: integerOption(args, "--limit", 50),
-            }
-          : command === "stats" || command === "issue-count"
-            ? {}
-            : command === "events"
-              ? {
-                  after: integerOption(args, "--after", 0),
-                  limit: integerOption(args, "--limit", 100),
-                }
-              : command === "build" && args[2] && !args[2].startsWith("--")
-                ? {
-                    schema_version: 2,
-                    selector: {
-                      kind: "literatures",
-                      literature_ids: args[2].split(","),
-                    },
-                    mode: argument(args, "--mode") ?? "full",
-                    from_step: argument(args, "--from-step") ?? null,
-                    idempotency_key:
-                      argument(args, "--idempotency-key") ??
-                      `archive-${randomUUID()}`,
-                  }
-                : command === "translate" &&
-                    args[2] &&
-                    !args[2].startsWith("--")
-                  ? {
-                      literature_id: args[2],
-                      target_language:
-                        argument(args, "--target-language") ?? invalidInput(),
-                    }
-                  : invalidInput();
-    const envelope = { operation: command, request };
-    if (["build", "resume", "resolve", "translate"].includes(command ?? ""))
-      return output(
-        await withApplication(options, async (app) => {
-          const result =
-            command === "translate"
-              ? await executeMaintenance(
-                  app,
-                  "document-translate",
-                  request,
-                  options.signal,
-                )
-              : await executeMaintenance(
-                  app,
-                  "archive",
-                  envelope,
-                  options.signal,
-                );
-          const job = (result as { job?: { job_id: string } })?.job;
-          if (job && app.processingTasks) {
-            await app.processingTasks.run(job.job_id, options.signal);
-            return app.processingTasks.read(job.job_id);
-          }
-          return result;
-        }),
-        options,
-      );
-    const query = await openCliQueryApplication(options);
-    try {
-      return output(
-        await executeQuery(query, "archive", envelope, options.signal),
-        options,
-      );
-    } finally {
-      await query.close();
-    }
-  }
-  if (group === "tags" || (group === "literature" && command === "tags")) {
-    const source = argument(args, "--request");
-    const cmd = group === "tags" ? command : args[2];
-    let operation: string,
-      request: unknown,
-      write = false;
-    if (source) {
-      request = parseStrictJsonValue(await inputBytes(source, options, 262144));
-      operation =
-        (
-          {
-            edit: "change",
-            create: "change",
-            merge: "change",
-            undo: "change",
-            set: "assign",
-            lock: "lock",
-            build: "build",
-            backfill: "backfill",
-          } as Record<string, string>
-        )[cmd ?? ""] ??
-        cmd ??
-        "";
-      write = [
-        "change",
-        "assign",
-        "lock",
-        "build",
-        "backfill",
-        "consolidate",
-      ].includes(operation);
-    } else if (group === "literature") {
-      operation = "assignment";
-      request = { literature_id: args[2] };
-    } else if (cmd === "list" || cmd === "search") {
-      operation = cmd;
-      request = {
-        query: cmd === "search" ? (args[2] ?? "") : "",
-        limit: integerOption(args, "--limit", 50),
-        offset: integerOption(args, "--offset", 0),
-        ...(argument(args, "--category")
-          ? { category: argument(args, "--category") }
-          : {}),
-        ...(argument(args, "--parent")
-          ? { parent_id: argument(args, "--parent") }
-          : {}),
-      };
-    } else if (cmd === "undo-preview") {
-      operation = "undo-preview";
-      request = { change_version: Number(args[2]) };
-    } else if (cmd === "show") {
-      operation = "show";
-      request = { tag_id: args[2] };
-    } else if (cmd === "changes") {
-      operation = "changes";
-      request = {
-        since: integerOption(args, "--since", 0),
-        limit: integerOption(args, "--limit", 100),
-      };
-    } else if (cmd === "consolidate") {
-      operation = "consolidate";
-      request = {};
-      write = true;
-    } else if (cmd === "backfill") {
-      operation = "backfill-preview";
-      request = { tag_ids: args[2]?.split(",") ?? [] };
-      if (args.includes("--execute")) {
-        operation = "backfill";
-        request = { ...(request as object), dry_run: false };
-        write = true;
-      }
-    } else invalidInput();
-    const envelope = { operation, request };
-    if (write)
-      return output(
-        await withApplication(options, (app) =>
-          executeMaintenance(app, "tags", envelope, options.signal),
-        ),
-        options,
-      );
-    const app = await openCliQueryApplication(options);
-    try {
-      return output(
-        await executeQuery(app, "tags", envelope, options.signal),
-        options,
-      );
-    } finally {
-      await app.close();
-    }
-  }
-  const queryRoutes: Readonly<Record<string, QueryOperation>> = {
-    "library batches": "intake-batches",
-    "library facets": "library-facets",
-    "acquire-pdf preview": "acquire-pdf-preview",
-    "form-drafts preview": "form-drafts-preview",
-    "maintenance index-status": "index-status",
-    "literature metadata-fields": "metadata-fields",
-    "jobs list": "task-list",
-    "jobs inspect": "task-detail",
-    "literature status": "status",
-    "literature search": "library-search",
-    "literature counts": "library-counts",
-    "literature exact-count": "library-exact-count",
-    "literature read": "literature-read",
-    "literature artifact-chunk": "artifact-chunk",
-    "literature bibliography": "bibliography-export",
-    "literature references": "references",
-    "literature reference": "reference-read",
-    "literature identity": "article-identity",
-    "jobs progress": "task-run",
-    "sources statistics": "source-statistics",
-    "processor runs": "processor-runs",
-    "literature results": "literature-results",
-    "usage estimate": "usage-estimate",
-    "archive arrangement": "archive-arrangement",
-    "agents sessions": "agent-sessions",
-    "operations history": "operation-history",
-    "proofread text": "proofread-text",
-    "literature reading-status": "reading-status",
-    "proofread inspect": "proofread-inspect",
-    "proofread page": "proofread-page",
-    "document annotation": "document-annotation",
-    "document figures": "document-figures",
-    "document references": "document-reference-texts",
-    "document parts": "document-parts",
-    "document corrections": "document-corrections",
-    "document draft-differences": "document-draft-differences",
-    "document translation": "document-translation",
-    "document layers": "document-layers",
-    "document parsing-status": "document-parsing-status",
-    "document default": "document-default",
-    "document describe": "document-describe",
-    "document outline": "document-outline",
-    "document segments": "document-segments",
-    "document slice": "document-slice",
-    "document resources": "document-resources",
-    "document resource": "document-resource",
-    "document evidence": "document-evidence",
-    "document material": "document-material",
-    "analysis prepare": "analysis-inputs",
-    "context search": "context",
-    "context knowledge": "knowledge-context",
-    "extraction prepare": "extraction-prepare",
-  };
-  const queryKey = `${group} ${command}`;
-  if (
-    Object.hasOwn(queryRoutes, queryKey) &&
-    (!(group === "literature" && ["search", "references"].includes(command!)) ||
-      args.includes("--request"))
-  ) {
-    const source = argument(args, "--request");
-    if (
-      !["status", "index-status"].includes(queryRoutes[queryKey]!) &&
-      (!source || args.length !== 4 || args[2] !== "--request")
-    )
-      invalidInput();
-    if (
-      ["status", "index-status"].includes(queryRoutes[queryKey]!) &&
-      args.length !== 2
-    )
-      invalidInput();
-    const bytes = source
-      ? await inputBytes(source, options, 1024 * 1024 + 4096)
-      : new TextEncoder().encode("{}");
-    if (bytes.byteLength > 1024 * 1024 + 4096) invalidInput();
-    const request = parseStrictJsonValue(bytes);
-    const application = await openCliQueryApplication(options);
-    const value = await runAndClose(
-      () =>
-        executeQuery(
-          application,
-          queryRoutes[queryKey]!,
-          request,
-          options.signal,
-        ),
-      () => application.close(),
-      "query cleanup failed",
-    );
-    if (
-      !options.json &&
-      ["context", "knowledge-context"].includes(queryRoutes[queryKey]!) &&
-      value &&
-      typeof value === "object" &&
-      "coverage" in value &&
-      value.coverage === "index-stale"
-    )
-      options.stdout?.(
-        "索引正在追赶：以下为旧索引中仍可核实的命中，部分最新内容暂时搜不到。只读查询不会启动刷新。\n",
-      );
-    return output({ protocol_version: 1, result: value }, options);
-  }
-  const maintenanceRoutes: Readonly<Record<string, MaintenanceOperation>> = {
-    "form-drafts start": "form-drafts",
-    "library batch-rename": "intake-batch-rename",
-    "literature collect": "library-collect",
-    "literature uncollect": "library-uncollect",
-    "literature recognize": "literature-recognize",
-    "literature resolve-references": "archive-references",
-    "literature metadata-edit": "metadata-edit",
-    "archive arrangement-edit": "archive-arrangement-edit",
-    "document annotate": "document-annotate",
-    "document role": "document-role",
-    "import bibliography": "import-bibliography",
-    "import lookup": "import-lookup",
-    "discover request": "discover",
-    "jobs create-request": "task-create",
-    "extraction create": "extraction-operation",
-    "extraction read": "extraction-operation-read",
-    "extraction submit": "extraction-submit",
-    "extraction receipt": "extraction-receipt",
-    "extraction close": "extraction-close",
-    "extraction cancel": "extraction-cancel",
-    "extraction cleanup": "extraction-cleanup",
-  };
-  if (Object.hasOwn(maintenanceRoutes, queryKey)) {
-    const operation = maintenanceRoutes[queryKey]!;
-    const source = argument(args, "--request");
-    if (!source || args.length !== 4 || args[2] !== "--request") invalidInput();
-    let request: unknown;
-    try {
-      const bytes = await inputBytes(source, options, 1024 * 1024 + 4096);
-      if (bytes.byteLength > 1024 * 1024 + 4096) invalidInput();
-      request = parseStrictJsonValue(bytes);
-    } catch (cause) {
-      if (
-        operation === "library-collect" ||
-        operation === "library-uncollect" ||
-        operation === "literature-recognize"
-      ) {
-        if (options.signal?.aborted)
-          throw new ProductOperationError("operation-cancelled", { cause });
-        if (
-          cause instanceof ContractValidationError ||
-          cause instanceof CliInputError
-        )
-          throw new ProductOperationError("invalid-request", { cause });
-      }
-      throw cause;
-    }
-    const result = await withApplication(options, async (app) => {
-      const accepted = await executeMaintenance(
-        app,
-        operation,
-        request,
-        options.signal,
-      );
-      // The task runs in this process, which closes when the command returns.
-      if (operation === "form-drafts" || operation === "literature-recognize") {
-        const job = accepted as { job_id: string };
-        await app.processingTasks!.run(job.job_id, options.signal);
-      }
-      return accepted;
-    });
-    return output({ protocol_version: 1, result }, options);
-  }
   if (group === "web") {
     const parsed = parseWebOptions(args.slice(1));
     const port = parsed.port;
@@ -1531,34 +672,225 @@ async function execute(
       await running.close();
     }
   }
+  const origin = argument(args, "--workbench-url");
+  const flags = args.slice(1).filter((v) => v !== "--maintenance");
+  if (
+    flags.length &&
+    (flags.length !== 2 || flags[0] !== "--workbench-url" || !origin)
+  )
+    invalidInput();
+  const { runMcpStdio } = await import("../mcp/server.js");
+  await runMcpStdio(
+    {
+      maintenance: args.includes("--maintenance"),
+      ...(origin ? { workbenchUrl: origin } : {}),
+      ...(options.accountTarget
+        ? {
+            home: options.accountTarget.libraryHome,
+            systemHome: options.accountTarget.systemHome,
+          }
+        : options.home
+          ? { home: options.home }
+          : {}),
+    },
+    options.signal,
+  );
+  return { code: 0 };
+}
 
-  if (group === "mcp") {
-    const origin = argument(args, "--workbench-url");
-    const flags = args.slice(1).filter((v) => v !== "--maintenance");
+async function executeWorkbenchProxy(
+  group: "jobs" | "browser",
+  args: readonly string[],
+  options: CliOptions,
+): Promise<CliResult> {
+  const origin = argument(args, "--workbench-url");
+  const source = argument(args, "--request");
+  const flags = args.slice(2).filter((v) => v !== "--maintenance");
+  if (
+    !origin ||
+    !source ||
+    flags.length !== 4 ||
+    flags[0] !== "--workbench-url" ||
+    flags[2] !== "--request"
+  )
+    invalidInput();
+  if (group === "jobs") {
+    const r = operationRecord(
+      parseStrictJsonValue(
+        await inputBytes(source, options, 1024 * 1024 + 4096),
+      ),
+      ["operation", "request"],
+    );
     if (
-      flags.length &&
-      (flags.length !== 2 || flags[0] !== "--workbench-url" || !origin)
+      typeof r.operation !== "string" ||
+      !["list", "read", "create", "control"].includes(r.operation)
     )
       invalidInput();
-    const { runMcpStdio } = await import("../mcp/server.js");
-    await runMcpStdio(
-      {
-        maintenance: args.includes("--maintenance"),
-        ...(origin ? { workbenchUrl: origin } : {}),
-        ...(options.accountTarget
-          ? {
-              home: options.accountTarget.libraryHome,
-              systemHome: options.accountTarget.systemHome,
-            }
-          : options.home
-            ? { home: options.home }
-            : {}),
-      },
-      options.signal,
+    const client = new MachineWorkbenchClient(
+      origin,
+      args.includes("--maintenance"),
     );
-    return { code: 0 };
+    const result = await runAndClose(
+      () =>
+        client.execute(
+          `task-${r.operation}` as WorkbenchOperation,
+          r.request,
+          options.signal,
+        ),
+      () => client.close(),
+      "runtime connection cleanup failed",
+    );
+    return output({ protocol_version: 1, result }, options);
   }
-  if (group === "storage" && command === "retrieval-inspect") {
+  const client = new MachineWorkbenchClient(
+    origin,
+    args.includes("--maintenance"),
+  );
+  const input =
+    source === "-"
+      ? (options.stdin ?? process.stdin)
+      : createReadStream(
+          source,
+          options.signal ? { signal: options.signal } : {},
+        );
+  const result = await runAndClose(
+    () =>
+      runBrowserSession(
+        client,
+        input,
+        options.stdout ??
+          ((text) => {
+            process.stdout.write(text);
+          }),
+        options.signal,
+      ),
+    () => client.close(),
+    "browser connection cleanup failed",
+  );
+  return { code: result.failed ? 3 : 0, value: result };
+}
+
+async function executeConfig(
+  command: string | undefined,
+  args: readonly string[],
+  options: CliOptions,
+): Promise<CliResult> {
+  if (
+    CONFIGURATION_OPERATIONS.includes(command as ConfigurationOperation) &&
+    command !== "status"
+  ) {
+    const source = argument(args, "--request");
+    const noInput =
+      command === "read" ||
+      command === "sources" ||
+      (command === "apply" && !source);
+    if (
+      noInput
+        ? args.length !== 2
+        : !source || args.length !== 4 || args[2] !== "--request"
+    )
+      invalidInput();
+    const bytes = source
+      ? await inputBytes(source, options, 1024 * 1024 + 4096)
+      : Buffer.from("{}");
+    if (bytes.byteLength > 1024 * 1024 + 4096) invalidInput();
+    const owner = new TypeScriptConfigurationOwner(configurationHome(options));
+    const sources = sourceConfiguration(owner);
+    const abort = () => {
+      void closeSourceProbes(sources).catch(() => undefined);
+    };
+    options.signal?.addEventListener("abort", abort, { once: true });
+    try {
+      const result = await executeConfiguration(
+        owner,
+        command as ConfigurationOperation,
+        parseStrictJsonValue(bytes),
+        options.signal,
+        options.probeSeams,
+      );
+      if (command?.startsWith("source-")) await sourceProbes(sources).settle();
+      return output({ protocol_version: 1, result }, options);
+    } finally {
+      options.signal?.removeEventListener("abort", abort);
+      await closeSourceProbes(sources);
+    }
+  }
+  if (command === "status") {
+    const owner = new TypeScriptConfigurationOwner(configurationHome(options));
+    const status = await owner.status();
+    if (options.json) return output(status, options);
+    const snapshot = await owner.read();
+    options.stdout?.(
+      `${renderStatus(snapshot.configuration, status, themeOption(args))}\n`,
+    );
+    return { code: 0, value: status };
+  }
+  if (command === undefined || command === "--theme") {
+    return {
+      code: await runConfigurationCenter(
+        new TypeScriptConfigurationOwner(configurationHome(options)),
+        {
+          ...options,
+          theme: themeOption(args),
+          probeSeams: options.probeSeams,
+        },
+      ),
+    };
+  }
+  if (command === "test") {
+    const request = parseProbeRequest(args);
+    const owner = new TypeScriptConfigurationOwner(configurationHome(options));
+    // `--json` is an explicit script invocation; a human invocation confirms
+    // before any probe that could reach the network or consume quota.
+    const authorized =
+      options.json === true
+        ? true
+        : await confirmConfigurationProbe(options, request);
+    if (options.signal?.aborted)
+      throw new ConfigurationProbeError("configuration-test-cancelled");
+    const session = await ConfigurationProbeSession.create(
+      owner,
+      options.probeSeams ?? {},
+    );
+    try {
+      const result = await session.run(request, {
+        authorized,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (options.json) {
+        // Machine mode: stdout carries only the stable probe result.
+        options.stdout?.(`${JSON.stringify(result)}\n`);
+      } else if (authorized) {
+        // Plain result goes to stdout; the confirmation prompt and the
+        // diagnosis line are interaction output and stay on stderr.
+        const readiness = await owner.status();
+        options.stdout?.(
+          `${renderConfigurationTest(
+            { ...result, readiness },
+            themeOption(args),
+          )}\n`,
+        );
+        options.stderr?.(probeDiagnosis(result));
+      } else {
+        options.stderr?.(probeDiagnosis(result));
+      }
+      return {
+        code: result.outcome === "passed" ? 0 : 3,
+        value: result,
+      };
+    } finally {
+      session.close();
+    }
+  }
+  invalidInput();
+}
+
+async function executeStorage(
+  command: string | undefined,
+  args: readonly string[],
+  options: CliOptions,
+): Promise<CliResult> {
+  if (command === "retrieval-inspect") {
     const path = argument(args, "--catalog");
     if (!path || args.length !== 4) invalidInput();
     const { inspectCatalogRetrieval } = await import(
@@ -1566,7 +898,7 @@ async function execute(
     );
     return output(await inspectCatalogRetrieval(path), options);
   }
-  if (group === "storage" && command === "schema-apply") {
+  if (command === "schema-apply") {
     const path = argument(args, "--catalog");
     const name = argument(args, "--addition");
     if (!path?.startsWith("/") || !name || args.length !== 6) invalidInput();
@@ -1578,10 +910,7 @@ async function execute(
       options,
     );
   }
-  if (
-    group === "storage" &&
-    (command === "schema-inspect" || command === "schema-init")
-  ) {
+  if (command === "schema-inspect" || command === "schema-init") {
     if (
       args.length !== 4 ||
       args[2] !== "--catalog" ||
@@ -1598,67 +927,36 @@ async function execute(
       options,
     );
   }
+  if (command === "inspect") {
+    const value = await withApplication(options, (app) =>
+      app.database.inspectExecutionRuntime(),
+    );
+    return output(value, options);
+  }
+  if (command === "backup") {
+    const path = argument(args, "--path");
+    if (!path || !path.startsWith("/")) invalidInput();
+    // Backup never upgrades: the catalog is copied in the state it is in.
+    await withApplication(options, (app) => app.database.backup(path));
+    return output({ path, backed_up: true }, options);
+  }
+  if (command === "restore-check") {
+    const path = argument(args, "--path");
+    if (!path || !path.startsWith("/")) invalidInput();
+    const value = await withApplication(options, (app) =>
+      app.database.restoreCheck(path),
+    );
+    return output(value, options);
+  }
+  invalidInput();
+}
 
-  if (
-    (group === "proofread" &&
-      ["build", "save", "decide", "revoke"].includes(command ?? "")) ||
-    (group === "document" && command === "publish-proofread")
-  ) {
-    const source = argument(args, "--request");
-    if (!source || args.length !== 4 || args[2] !== "--request") invalidInput();
-    const request = parseStrictJsonValue(
-      await inputBytes(
-        source,
-        options,
-        command === "save" ? 9 * 1024 * 1024 : 1024 * 1024,
-      ),
-    );
-    return output(
-      await withApplication(options, (app) =>
-        executeMaintenance(
-          app,
-          `${group}-${command}` as MaintenanceOperation,
-          request,
-          options.signal,
-        ),
-      ),
-      options,
-    );
-  }
-  if (group === "document" && command === "parse") {
-    const literatureId = argument(args, "--literature-id");
-    const assetId = argument(args, "--asset-id");
-    const assetSha = argument(args, "--asset-sha256");
-    if (args.includes("--profiles") && argument(args, "--profiles") === null)
-      invalidInput();
-    const profiles = argument(args, "--profiles")?.split(",");
-    if (
-      !literatureId ||
-      !assetId ||
-      !assetSha ||
-      args.includes("--mode") ||
-      args.includes("--expected-default-revision")
-    )
-      invalidInput();
-    return output(
-      await withApplication(options, async (app) => {
-        const request = parseDocumentRequest({
-          literature_id: literatureId,
-          asset_id: assetId,
-          asset_sha256: assetSha,
-          ...(profiles ? { profiles } : {}),
-          force: args.includes("--force"),
-        });
-        await app.database.collectLiteratures(
-          [request.literature_id],
-          options.signal,
-        );
-        return app.documentProcessing.parseDocuments(request, options.signal);
-      }),
-      options,
-    );
-  }
-  if (group === "maintenance" && command === "publisher-names") {
+async function executePublisherMaintenance(
+  command: "publisher-names" | "publisher-names-accept",
+  args: readonly string[],
+  options: CliOptions,
+): Promise<CliResult> {
+  if (command === "publisher-names") {
     const flags = new Set(["--all", "--ai"]);
     const valued = new Set([
       "--literature-id",
@@ -1713,40 +1011,92 @@ async function execute(
       );
     return output(report, options);
   }
-  if (group === "maintenance" && command === "publisher-names-accept") {
-    for (let index = 2; index < args.length; index += 2) {
-      if (
-        !["--report", "--name"].includes(args[index]!) ||
-        !args[index + 1] ||
-        args[index + 1]!.startsWith("--")
-      )
-        invalidInput();
-    }
-    const paths = argumentsOf(args, "--report");
-    const names = argumentsOf(args, "--name");
-    if (paths.length !== 1 || !names.length) invalidInput();
-    const bytes = await inputBytes(paths[0]!, options);
-    if (bytes.byteLength > 16_777_216) invalidInput();
-    let report: unknown;
-    try {
-      report = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-      );
-    } catch {
+  for (let index = 2; index < args.length; index += 2) {
+    if (
+      !["--report", "--name"].includes(args[index]!) ||
+      !args[index + 1] ||
+      args[index + 1]!.startsWith("--")
+    )
       invalidInput();
-    }
+  }
+  const paths = argumentsOf(args, "--report");
+  const names = argumentsOf(args, "--name");
+  if (paths.length !== 1 || !names.length) invalidInput();
+  const bytes = await inputBytes(paths[0]!, options);
+  if (bytes.byteLength > 16_777_216) invalidInput();
+  let report: unknown;
+  try {
+    report = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    );
+  } catch {
+    invalidInput();
+  }
+  return output(
+    await acceptPublisherNameMappings(
+      new TypeScriptConfigurationOwner(configurationHome(options)),
+      report,
+      names,
+      options.signal,
+    ),
+    options,
+  );
+}
+
+async function executeMaintenanceGroup(
+  group: "maintenance" | "document" | "doctor",
+  command: string | undefined,
+  args: readonly string[],
+  options: CliOptions,
+): Promise<CliResult> {
+  if (group === "doctor") {
+    if (command !== undefined) invalidInput();
+    const owner = new TypeScriptConfigurationOwner(configurationHome(options));
+    const snapshot = await owner.read(options.signal);
     return output(
-      await acceptPublisherNameMappings(
-        new TypeScriptConfigurationOwner(configurationHome(options)),
-        report,
-        names,
-        options.signal,
-      ),
+      await runDoctor({ browser: snapshot.configuration.browser }),
       options,
     );
   }
+  if (group === "document") {
+    if (command !== "parse") invalidInput();
+    const literatureId = argument(args, "--literature-id");
+    const assetId = argument(args, "--asset-id");
+    const assetSha = argument(args, "--asset-sha256");
+    if (args.includes("--profiles") && argument(args, "--profiles") === null)
+      invalidInput();
+    const profiles = argument(args, "--profiles")?.split(",");
+    if (
+      !literatureId ||
+      !assetId ||
+      !assetSha ||
+      args.includes("--mode") ||
+      args.includes("--expected-default-revision")
+    )
+      invalidInput();
+    return output(
+      await withApplication(options, async (app) => {
+        const request = parseDocumentRequest({
+          literature_id: literatureId,
+          asset_id: assetId,
+          asset_sha256: assetSha,
+          ...(profiles ? { profiles } : {}),
+          force: args.includes("--force"),
+        });
+        await app.database.collectLiteratures(
+          [request.literature_id],
+          options.signal,
+        );
+        return app.documentProcessing.parseDocuments(request, options.signal);
+      }),
+      options,
+    );
+  }
+  if (command === "index-status")
+    return runJsonQuery("index-status", args, options, false);
+  if (command === "publisher-names" || command === "publisher-names-accept")
+    return executePublisherMaintenance(command, args, options);
   if (
-    group === "maintenance" &&
     [
       "rebuild-index",
       "refresh-index",
@@ -1784,7 +1134,7 @@ async function execute(
       ? { ...result, code: 3 }
       : result;
   }
-  if (group === "maintenance" && command === "rebuild-library-search") {
+  if (command === "rebuild-library-search") {
     if (args.length !== 2) invalidInput();
     return output(
       await withApplication(options, (app) =>
@@ -1793,258 +1143,28 @@ async function execute(
       options,
     );
   }
-  if (group === "doctor" && command === undefined) {
-    const owner = new TypeScriptConfigurationOwner(configurationHome(options));
-    const snapshot = await owner.read(options.signal);
-    return output(
-      await runDoctor({ browser: snapshot.configuration.browser }),
-      options,
+  invalidInput();
+}
+
+async function executeImport(
+  command: string | undefined,
+  args: readonly string[],
+  options: CliOptions,
+): Promise<CliResult> {
+  if (command === "bibliography" || command === "lookup") {
+    const source = argument(args, "--request");
+    if (!source || args.length !== 4 || args[2] !== "--request") invalidInput();
+    const bytes = await inputBytes(source, options, 1024 * 1024 + 4096);
+    if (bytes.byteLength > 1024 * 1024 + 4096) invalidInput();
+    const request = parseStrictJsonValue(bytes);
+    const operation =
+      command === "bibliography" ? "import-bibliography" : "import-lookup";
+    const result = await withApplication(options, (app) =>
+      executeMaintenance(app, operation, request, options.signal),
     );
+    return output({ protocol_version: 1, result }, options);
   }
-  if (group === "storage" && command === "inspect") {
-    const value = await withApplication(options, (app) =>
-      app.database.inspectExecutionRuntime(),
-    );
-    return output(value, options);
-  }
-  if (group === "storage" && command === "backup") {
-    const path = argument(args, "--path");
-    if (!path || !path.startsWith("/")) invalidInput();
-    // Backup never upgrades: the catalog is copied in the state it is in.
-    await withApplication(options, (app) => app.database.backup(path));
-    return output({ path, backed_up: true }, options);
-  }
-  if (group === "storage" && command === "restore-check") {
-    const path = argument(args, "--path");
-    if (!path || !path.startsWith("/")) invalidInput();
-    const value = await withApplication(options, (app) =>
-      app.database.restoreCheck(path),
-    );
-    return output(value, options);
-  }
-  if (group === "config" && command === "status") {
-    const owner = new TypeScriptConfigurationOwner(configurationHome(options));
-    const status = await owner.status();
-    if (options.json) return output(status, options);
-    const snapshot = await owner.read();
-    options.stdout?.(
-      `${renderStatus(snapshot.configuration, status, themeOption(args))}\n`,
-    );
-    return { code: 0, value: status };
-  }
-  if (group === "config" && (command === undefined || command === "--theme")) {
-    return {
-      code: await runConfigurationCenter(
-        new TypeScriptConfigurationOwner(configurationHome(options)),
-        {
-          ...options,
-          theme: themeOption(args),
-          probeSeams: options.probeSeams,
-        },
-      ),
-    };
-  }
-  if (group === "config" && command === "test") {
-    const request = parseProbeRequest(args);
-    const owner = new TypeScriptConfigurationOwner(configurationHome(options));
-    // `--json` is an explicit script invocation; a human invocation confirms
-    // before any probe that could reach the network or consume quota.
-    const authorized =
-      options.json === true
-        ? true
-        : await confirmConfigurationProbe(options, request);
-    if (options.signal?.aborted)
-      throw new ConfigurationProbeError("configuration-test-cancelled");
-    const session = await ConfigurationProbeSession.create(
-      owner,
-      options.probeSeams ?? {},
-    );
-    try {
-      const result = await session.run(request, {
-        authorized,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      if (options.json) {
-        // Machine mode: stdout carries only the stable probe result.
-        options.stdout?.(`${JSON.stringify(result)}\n`);
-      } else if (authorized) {
-        // Plain result goes to stdout; the confirmation prompt and the
-        // diagnosis line are interaction output and stay on stderr. The
-        // readiness snapshot stays visible next to the probe result, but it
-        // never decides the outcome.
-        const readiness = await owner.status();
-        options.stdout?.(
-          `${renderConfigurationTest(
-            { ...result, readiness },
-            themeOption(args),
-          )}\n`,
-        );
-        options.stderr?.(probeDiagnosis(result));
-      } else {
-        // No probe was authorized, so there is no result to pipe: only the
-        // diagnostic on stderr. The stable blocked value stays available to
-        // programmatic callers.
-        options.stderr?.(probeDiagnosis(result));
-      }
-      return {
-        code: result.outcome === "passed" ? 0 : 3,
-        value: result,
-      };
-    } finally {
-      session.close();
-    }
-  }
-  if (group === "metadata" && command === "lookup") {
-    const ids = argumentsOf(args, "--literature-id");
-    const selected = ids.length
-      ? ids
-      : (args[2] ?? "").split(",").filter(Boolean);
-    if (!selected.length) invalidInput();
-    return output(
-      await withApplication(options, (app) =>
-        runMetadataTask(
-          app,
-          {
-            kind: "lookup",
-            literature_ids: selected,
-            scan_limit: metadataScanLimit(
-              args,
-              app.configuration.sources.metadata.limit ?? 500,
-            ),
-          },
-          options.signal,
-        ),
-      ),
-      options,
-    );
-  }
-  if (group === "discover" && command === "topic") {
-    const text = argument(args, "--text") ?? args[2] ?? null;
-    if (!text) invalidInput();
-    const yearFrom = argument(args, "--year-from");
-    const yearTo = argument(args, "--year-to");
-    const value = await withApplication(options, (app) => {
-      const limit = metadataScanLimit(
-        args,
-        app.configuration.sources.metadata.limit ?? 500,
-      );
-      return submitMetadataTask(
-        app,
-        {
-          kind: "topic",
-          query: text,
-          year_from:
-            yearFrom === null ? null : integerOption(args, "--year-from", 0),
-          year_to: yearTo === null ? null : integerOption(args, "--year-to", 0),
-          scan_limit: limit,
-        },
-        { start: false },
-      );
-    });
-    return output(value, options);
-  }
-  if (
-    group === "discover" &&
-    (command === "citations" || command === "citation")
-  ) {
-    const repeatedSeeds = argumentsOf(args, "--seed-literature-id");
-    const seeds = (
-      repeatedSeeds.length
-        ? repeatedSeeds
-        : (argument(args, "--seeds") ?? args[2] ?? "").split(",")
-    )
-      .map((item) => item.trim())
-      .filter(Boolean);
-    if (!seeds.length) invalidInput();
-    const value = await withApplication(options, (app) => {
-      const limit = args.includes("--scan-limit")
-        ? metadataScanLimit(args, 1)
-        : null;
-      for (const option of ["--result-limit", "--limit"])
-        if (args.includes(option) && argument(args, option) === null)
-          invalidInput();
-      return submitMetadataTask(
-        app,
-        {
-          kind: "citation",
-          seed_literature_ids: seeds,
-          direction: (argument(args, "--direction") ?? "both") as
-            | "references"
-            | "cited-by"
-            | "both",
-          max_depth: integerOption(args, "--max-depth", 1),
-          result_limit:
-            argument(args, "--result-limit") !== null
-              ? integerOption(args, "--result-limit", 1)
-              : argument(args, "--limit") !== null
-                ? integerOption(args, "--limit", 1)
-                : null,
-          scan_limit: limit,
-        },
-        { start: false },
-      );
-    });
-    return output(value, options);
-  }
-  if (group === "literature" && command === "search") {
-    const positionalText =
-      args[2] === undefined || args[2].startsWith("--") ? null : args[2];
-    const text = argument(args, "--text") ?? positionalText;
-    const sort = argument(args, "--sort");
-    const windowCursor = argument(args, "--window-cursor");
-    if (windowCursor === null && args.includes("--window-cursor"))
-      invalidInput();
-    const value = await withQueryApplication(options, (app) =>
-      app.query.search(
-        {
-          query: query(text, args),
-          ...(sort === null ? {} : { sort }),
-          limit: integerOption(args, "--limit", 50),
-          cursor: argument(args, "--cursor"),
-          ...(windowCursor === null ? {} : { window_cursor: windowCursor }),
-        },
-        options.signal,
-        "browse",
-      ),
-    );
-    return output(value, options);
-  }
-  if (group === "literature" && command === "show") {
-    const id = args[2];
-    if (!id) invalidInput();
-    return output(
-      await withQueryApplication(options, (app) => app.query.detail(id)),
-      options,
-    );
-  }
-  if (
-    group === "literature" &&
-    (command === "references" || command === "cited-by")
-  ) {
-    const referenceId = argument(args, "--reference-id");
-    if (command === "references" && referenceId) {
-      return output(
-        await withQueryApplication(options, (app) =>
-          app.query.referenceDetail(referenceId),
-        ),
-        options,
-      );
-    }
-    const id = args[2] ?? argument(args, "--literature-id");
-    if (!id) invalidInput();
-    return output(
-      await withQueryApplication(options, (app) =>
-        app.query.references({
-          literature_id: id,
-          direction: command === "references" ? "references" : "cited-by",
-          limit: Number(argument(args, "--limit") ?? 50),
-          cursor: argument(args, "--cursor"),
-        }),
-      ),
-      options,
-    );
-  }
-  if (group === "import" && command === "metadata") {
+  if (command === "metadata") {
     const legacyFormat = args[2] as BibliographyInputFormat | undefined;
     const legacySource = args[3];
     const named = argument(args, "--format");
@@ -2061,17 +1181,17 @@ async function execute(
     )
       invalidInput();
     const bytes = await inputBytes(path, options);
-    const value = await withApplication(options, async (app) => {
-      return app.importSessions.importBibliography(
+    const value = await withApplication(options, async (app) =>
+      app.importSessions.importBibliography(
         bytes,
         format,
         path === "-" ? null : (path.split("/").at(-1) ?? format),
         "cli",
-      );
-    });
+      ),
+    );
     return output(value, options);
   }
-  if (group === "import" && command === "supplement-pdf") {
+  if (command === "supplement-pdf") {
     const literatureId = parseLiteratureId(args[2]);
     const path = args[3] ?? argument(args, "--path");
     if (!path) invalidInput();
@@ -2101,7 +1221,7 @@ async function execute(
     });
     return output(value, options);
   }
-  if (group === "import" && command === "pdf") {
+  if (command === "pdf") {
     const literatureId = args[2];
     const path = args[3] ?? argument(args, "--path");
     if (!literatureId || !path) invalidInput();
@@ -2130,7 +1250,15 @@ async function execute(
     });
     return output(value, options);
   }
-  if (group === "export" && command === "metadata") {
+  invalidInput();
+}
+
+async function executeExport(
+  command: string | undefined,
+  args: readonly string[],
+  options: CliOptions,
+): Promise<CliResult> {
+  if (command === "metadata") {
     if (
       ["bibtex", "biblatex", "ris", "csl-json"].includes(args[2] ?? "") &&
       args[3]
@@ -2202,7 +1330,7 @@ async function execute(
       options,
     );
   }
-  if (group === "export" && command === "pdf") {
+  if (command === "pdf") {
     const id = args[2];
     const path = argument(args, "--path") ?? args[3];
     if (!id || !path) invalidInput();
@@ -2230,212 +1358,117 @@ async function execute(
     });
     return output({ literature_id: id, exported: command, path }, options);
   }
-  if (group === "complete") {
-    const target = args[1];
-    if (target !== "pdf" && target !== "parser") invalidInput();
-    const explicitIds = argumentsOf(args, "--literature-id");
-    const legacyId = argument(args, "--literature");
-    const selectorFlags = [
-      args.includes("--all-pending"),
-      Boolean(argument(args, "--discovery-run-id")),
-      argumentsOf(args, "--import-meta-literature-id").length > 0,
-      Boolean(argument(args, "--query")),
-      argumentsOf(args, "--meta-literature-id").length > 0,
-      explicitIds.length > 0 || Boolean(legacyId),
-    ].filter(Boolean).length;
-    if (selectorFlags !== 1) invalidInput();
-    const selector: LiteratureSelector = args.includes("--all-pending")
-      ? { kind: "all-pending" }
-      : argument(args, "--discovery-run-id")
+  invalidInput();
+}
+
+const ARCHIVE_COMMANDS = new Set([
+  "build",
+  "status",
+  "resume",
+  "translate",
+  "issues",
+  "issue-count",
+  "stats",
+  "events",
+  "resolve",
+]);
+
+async function executeArchive(
+  command: string | undefined,
+  args: readonly string[],
+  options: CliOptions,
+): Promise<CliResult> {
+  if (!command || !ARCHIVE_COMMANDS.has(command)) invalidInput();
+  const file = argument(args, "--request");
+  const request: unknown = file
+    ? parseStrictJsonValue(await inputBytes(file, options, 262144))
+    : command === "status" || command === "resume"
+      ? { literature_id: args[2] }
+      : command === "issues"
         ? {
-            kind: "discovery-run",
-            discovery_run_id: parseDiscoveryRunId(
-              argument(args, "--discovery-run-id"),
-            ),
+            ...(argument(args, "--reason")
+              ? { reason: argument(args, "--reason") }
+              : {}),
+            ...(argument(args, "--part")
+              ? { part: argument(args, "--part") }
+              : {}),
+            offset: integerOption(args, "--offset", 0),
+            limit: integerOption(args, "--limit", 50),
           }
-        : argumentsOf(args, "--import-meta-literature-id").length
-          ? {
-              kind: "import-report",
-              meta_literature_ids: argumentsOf(
-                args,
-                "--import-meta-literature-id",
-              ).map(parseMetaLiteratureId),
-            }
-          : argument(args, "--query")
+        : command === "stats" || command === "issue-count"
+          ? {}
+          : command === "events"
             ? {
-                kind: "query",
-                query: query(argument(args, "--query"), args),
+                after: integerOption(args, "--after", 0),
+                limit: integerOption(args, "--limit", 100),
               }
-            : argumentsOf(args, "--meta-literature-id").length
+            : command === "build" && args[2] && !args[2].startsWith("--")
               ? {
-                  kind: "meta-literatures",
-                  meta_literature_ids: argumentsOf(
-                    args,
-                    "--meta-literature-id",
-                  ).map(parseMetaLiteratureId),
+                  schema_version: 2,
+                  selector: {
+                    kind: "literatures",
+                    literature_ids: args[2].split(","),
+                  },
+                  mode: argument(args, "--mode") ?? "full",
+                  from_step: argument(args, "--from-step") ?? null,
+                  idempotency_key:
+                    argument(args, "--idempotency-key") ??
+                    `archive-${randomUUID()}`,
                 }
-              : {
-                  kind: "literatures",
-                  literature_ids: (explicitIds.length
-                    ? explicitIds
-                    : [legacyId!]
-                  ).map(parseLiteratureId),
-                };
-    const transferIds = (argument(args, "--transfers") ?? "")
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean);
-    // One Entry-owned orchestration produces the report; the CLI neither owns a
-    // target loop, an acquisition transport, nor an ad-hoc result shape. It reuses
-    // the single Application-built completion service so the CLI, the durable job
-    // runtime and any other frontend share one acquisition port, and it keeps the
-    // catalog access boundary unchanged.
-    const report = await withApplication(options, async (app) => {
-      const service = app.databaseCompletion;
-      if (!service)
-        throw new Error("database completion runtime is unavailable");
-      return service.run(
-        {
-          selector,
-          goal: target === "pdf" ? "ASSET_READY" : "PARSER_RESULT_READY",
-          transfer_ids: transferIds,
-        },
-        {
-          signal: options.signal,
-          on_progress: (progress) => {
-            options.stderr?.(
-              `${JSON.stringify({
-                progress: "database-completion",
-                state: progress.state,
-                literature_id: progress.literature_id,
-                failure_code: progress.failure?.code ?? null,
-              })}\n`,
-            );
-          },
-        },
-      );
-    });
-    options.stdout?.(`${JSON.stringify(report, null, options.json ? 0 : 2)}\n`);
-    return {
-      code:
-        report.end.kind === "interrupted"
-          ? 130
-          : report.end.kind === "failed"
-            ? 3
-            : 0,
-      value: report,
-    };
-  }
-  if (group === "processors" || group === "processor") {
-    const source = argument(args, "--request");
-    let request: unknown = source
-      ? parseStrictJsonValue(await inputBytes(source, options, 4 * 1024 * 1024))
-      : {};
-    if (!source && (command === "run" || command === "submit")) {
-      const identity = args[2]?.split("@"),
-        literature = argument(args, "--literature"),
-        snapshot = argument(args, "--snapshot"),
-        specFile = argument(args, "--spec");
-      if (
-        !identity ||
-        identity.length !== 2 ||
-        !identity[0] ||
-        !identity[1] ||
-        Boolean(literature) === Boolean(snapshot)
-      )
-        return invalidInput();
-      request = {
-        schema_version: 1,
-        idempotency_key: argument(args, "--idempotency-key") ?? randomUUID(),
-        name: argument(args, "--name") ?? args[2],
-        processor: { id: identity[0], version: identity[1] },
-        spec: specFile
-          ? parseStrictJsonValue(await inputBytes(specFile, options, 262144))
-          : {},
-        inputs: [
-          snapshot
-            ? { kind: "snapshot", snapshot_id: snapshot }
-            : { kind: "literature", literature_id: literature },
-        ],
-      };
-    }
-    const action = command === "result" ? "read" : command;
-    if (!source && action === "read") request = { result_id: args[2] };
-    if (!source && action === "results")
-      request = {
-        limit: integerOption(args, "--limit", 50),
-        after: argument(args, "--after") ?? "",
-        ...(args.includes("--stale") ? { stale: true } : {}),
-      };
-    if (command === "list")
-      return output(await queryProcessors({}, "list", request), options);
-    if (command === "retain")
-      return output(
-        await withApplication(options, async (app) => {
-          if (!app.processorRetention) processorError("catalog-v10-required");
-          return app.processorRetention.retain(request, options.signal);
-        }),
-        options,
-      );
-    if (command === "submit" || command === "run")
-      return output(
-        await withApplication(options, async (app) => {
-          const job = await submitProcessor(
-            app,
-            request,
-            false,
-            options.signal,
-          );
-          if (command === "run") {
-            if (!app.processingTasks) processorError("processor-unavailable");
-            return app.processingTasks.run(job.job_id, options.signal);
-          }
-          return job;
-        }),
-        options,
-      );
-    if (command === "rebuild")
-      return output(
-        await withApplication(options, async (app) => {
-          if (!app.processors) processorError("catalog-v10-required");
-          return app.processors.rebuild();
-        }),
-        options,
-      );
-    if (
-      PROCESSOR_QUERIES.includes(action as (typeof PROCESSOR_QUERIES)[number])
-    )
-      return output(
-        await withQueryApplication(options, (app) =>
-          queryProcessors(app, action!, request),
-        ),
-        options,
-      );
-    return invalidInput();
-  }
-  if (group === "jobs" && command === "submit") {
-    const source = argument(args, "--request");
-    if (!source) invalidInput();
-    const bytes = await inputBytes(source, options, 1024 * 1024 + 4096);
-    if (bytes.byteLength > 1024 * 1024 + 4096) invalidInput();
-    let request: unknown;
-    try {
-      request = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-      );
-    } catch {
-      return invalidInput();
-    }
+              : command === "translate" && args[2] && !args[2].startsWith("--")
+                ? {
+                    literature_id: args[2],
+                    target_language:
+                      argument(args, "--target-language") ?? invalidInput(),
+                  }
+                : invalidInput();
+  const envelope = { operation: command, request };
+  if (["build", "resume", "resolve", "translate"].includes(command))
     return output(
       await withApplication(options, async (app) => {
-        if (!app.processingTasks)
-          throw new ProcessingTaskError("processing-unavailable");
-        return app.processingTasks.submit(request);
+        const result =
+          command === "translate"
+            ? await executeMaintenance(
+                app,
+                "document-translate",
+                request,
+                options.signal,
+              )
+            : await executeMaintenance(
+                app,
+                "archive",
+                envelope,
+                options.signal,
+              );
+        const job = (result as { job?: { job_id: string } })?.job;
+        if (job && app.processingTasks) {
+          await app.processingTasks.run(job.job_id, options.signal);
+          return app.processingTasks.read(job.job_id);
+        }
+        return result;
       }),
       options,
     );
+  const queryApp = await openCliQueryApplication(options);
+  try {
+    return output(
+      await executeQuery(queryApp, "archive", envelope, options.signal),
+      options,
+    );
+  } finally {
+    await queryApp.close();
   }
-  if (group === "jobs" && command === "show") {
+}
+
+async function executeJobs(
+  command: string | undefined,
+  args: readonly string[],
+  options: CliOptions,
+): Promise<CliResult> {
+  if (command === "list") return runJsonQuery("task-list", args, options, true);
+  if (command === "inspect")
+    return runJsonQuery("task-detail", args, options, true);
+  if (command === "show") {
     const jobId = args[2];
     if (!jobId) invalidInput();
     return output(
@@ -2447,10 +1480,7 @@ async function execute(
       options,
     );
   }
-  if (
-    group === "jobs" &&
-    ["pause", "cancel", "resume", "retry"].includes(command ?? "")
-  ) {
+  if (["pause", "cancel", "resume", "retry"].includes(command ?? "")) {
     const jobId = args[2];
     if (!jobId) invalidInput();
     return output(
@@ -2465,60 +1495,35 @@ async function execute(
       options,
     );
   }
-  if (group === "jobs" && command === "create") {
-    const idempotency = argument(args, "--idempotency") ?? `cli-${Date.now()}`;
-    const value = await withApplication(options, async (app) => {
-      if (!app.jobService) throw new Error("execution runtime is unavailable");
-      return app.jobService.create({
-        target_kind: "selector",
-        selector: {
-          kind: "query",
-          query: query(argument(args, "--text"), args),
-        },
-        policy_version: "cli-v2",
-        policy: { max_retries: 0 },
-        idempotency_key: idempotency,
-      });
-    });
-    return output(value, options);
-  }
-  if (group === "jobs" && command === "run") {
-    const jobId = args[2];
-    if (!jobId || !/^[A-Za-z0-9._:-]{1,128}$/u.test(jobId)) invalidInput();
-    const value = await withApplication(options, async (app) => {
-      const job = await app.jobs?.getJob(jobId);
-      if (app.processingTasks) {
-        const results = await app.processingTasks.runResults(
-          jobId,
-          options.signal,
-        );
-        if (
-          (job?.selector as { schema_version?: unknown } | undefined)
-            ?.schema_version === 3
-        ) {
-          // The interrupted state is already durable. Avoid replaying task
-          // history just to print a detail response after a stop signal.
-          options.signal?.throwIfAborted();
-          return app.processingTasks.read(jobId);
-        }
-        return results;
-      }
-      if (!app.taskService) throw new Error("execution runtime is unavailable");
-      return app.taskService.runJob(jobId);
-    });
-    return output({ job_id: jobId, results: value }, options);
-  }
+  invalidInput();
+}
+
+async function execute(
+  args: readonly string[],
+  options: CliOptions,
+): Promise<CliResult> {
+  if (!args.length || args[0] === "--help" || args[0] === "-h")
+    return usage(options);
+  const [group, command] = args;
+  if (group === "web" || group === "mcp")
+    return executeWebAndMcp(group, args, options);
+  if (
+    (group === "jobs" && command === "runtime") ||
+    (group === "browser" && command === "session")
+  )
+    return executeWorkbenchProxy(group, args, options);
+  if (group === "config") return executeConfig(command, args, options);
+  if (group === "storage") return executeStorage(command, args, options);
+  if (group === "maintenance" || group === "doctor" || group === "document")
+    return executeMaintenanceGroup(group, command, args, options);
+  if (group === "import") return executeImport(command, args, options);
+  if (group === "export") return executeExport(command, args, options);
+  if (group === "archive") return executeArchive(command, args, options);
+  if (group === "jobs") return executeJobs(command, args, options);
   invalidInput();
 }
 
 const SINGLE_WORD_COMMANDS = new Set(["mcp", "web", "doctor"]);
-const TRASH_SUBCOMMANDS = new Set([
-  "list",
-  "list-attachments",
-  "delete",
-  "restore",
-  "count",
-]);
 
 function extractGlobalAccountArg(args: readonly string[]): {
   readonly account: string | null;
@@ -2559,14 +1564,6 @@ function maintenanceCommandName(args: readonly string[]): string {
   if (SINGLE_WORD_COMMANDS.has(group)) return group;
   const sub = args[1];
   if (!sub || !/^[a-z][a-z0-9-]{0,31}$/u.test(sub)) return group;
-  if (
-    group === "literature" &&
-    sub === "trash" &&
-    args[2] &&
-    TRASH_SUBCOMMANDS.has(args[2])
-  ) {
-    return `literature trash ${args[2]}`;
-  }
   return `${group} ${sub}`;
 }
 
@@ -2652,9 +1649,7 @@ export async function runCli(
       error instanceof DocumentProcessingError ||
       error instanceof ParsingFailure ||
       error instanceof ArticleIdentityError ||
-      error instanceof ProcessingTaskError ||
-      error instanceof ProcessorError ||
-      error instanceof ProcessorQueryError;
+      error instanceof ProcessingTaskError;
     const catalog = error instanceof CatalogSchemaError;
     const code =
       interrupted || probeCancelled
@@ -2688,9 +1683,7 @@ export async function runCli(
                 : error instanceof DocumentProcessingError ||
                     error instanceof ParsingFailure ||
                     error instanceof ArticleIdentityError ||
-                    error instanceof ProcessingTaskError ||
-                    error instanceof ProcessorError ||
-                    error instanceof ProcessorQueryError
+                    error instanceof ProcessingTaskError
                   ? error.code
                   : error instanceof QueryApplicationError
                     ? error.code
@@ -2710,7 +1703,6 @@ export async function runCli(
     effective.stderr?.(
       `${JSON.stringify({
         code: failure,
-        ...(error instanceof NoteError && error.details ? error.details : {}),
         ...(error instanceof SourceConfigurationError
           ? {
               problem: {
@@ -2755,10 +1747,6 @@ export async function runCli(
                           : "Check the local port, build assets and configuration before restarting Web.",
             }
           : {}),
-        ...(error instanceof ProcessorQueryError
-          ? { fields: error.fields }
-          : {}),
-        // A document read refusal may say why, e.g. layers-unavailable's state and reason.
         ...(isQueryFailure(error) &&
         "details" in error &&
         error.details &&

@@ -361,14 +361,7 @@ describe("durable background start requests", () => {
         policy: { max_retries: 0 },
         idempotency_key: "explicit-foreground-only",
       });
-      await env.app.close();
-      const errors: string[] = [];
-      const result = await runCli(["jobs", "run", foreground.job_id], {
-        home: env.home,
-        stdout: () => {},
-        stderr: (text) => errors.push(text),
-      });
-      expect(result.code, errors.join("\n")).toBe(0);
+      await env.app.taskService!.runJob(foreground.job_id);
       await env.reopen();
       expect((await env.app.jobs!.getJob(foreground.job_id))?.status).toBe(
         "completed",

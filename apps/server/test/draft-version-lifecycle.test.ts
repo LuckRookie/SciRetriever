@@ -22,7 +22,6 @@ import {
 } from "./archive-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { ProcessorArchiveSource } from "../src/analysis/processor-archive.js";
 import { SqliteAnnotationStorage } from "../src/storage/structure-annotations.js";
@@ -322,15 +321,6 @@ it("reports stale default CAS consistently through Web, CLI and MCP and accepts 
   });
   const client = new Client({ name: "synthetic-lifecycle", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
-  const cli = (operation: string, input: unknown, errors: string[] = []) =>
-    runCli(["document", operation, "--request", "-", "--json"], {
-      home: f.home,
-      stdin: (async function* () {
-        yield Buffer.from(JSON.stringify(input));
-      })(),
-      stdout: () => {},
-      stderr: (message) => errors.push(message),
-    });
   try {
     f.setText(source);
     await parse(f);
@@ -372,9 +362,6 @@ it("reports stale default CAS consistently through Web, CLI and MCP and accepts 
       proofread_id: proof.proofread_id,
       expected_default_revision: null,
     };
-    const errors: string[] = [];
-    expect((await cli("publish-proofread", request, errors)).code).not.toBe(0);
-    expect(errors.join("")).toContain("publication-conflict");
     const refused = await post(
       "/api/v1/maintenance/document-publish-proofread",
       request,
@@ -400,7 +387,6 @@ it("reports stale default CAS consistently through Web, CLI and MCP and accepts 
     const webValue = (await webRead.json()) as {
       result: { default: { revision: number; document_version_id: string } };
     };
-    expect((await cli("default", material)).value).toEqual(webValue);
     const mcpRead = await client.callTool({
       name: "document_inspect",
       arguments: { operation: "default", request: material },
@@ -419,10 +405,6 @@ it("reports stale default CAS consistently through Web, CLI and MCP and accepts 
     expect(accepted.status).toBe(200);
     expect(await accepted.json()).toMatchObject({
       result: { default_updated: true, default_revision: 2 },
-    });
-    expect(await cli("publish-proofread", retry)).toMatchObject({
-      code: 0,
-      value: { default_updated: true, default_revision: 2 },
     });
     const again = await client.callTool({
       name: "document_publish_proofread",
@@ -443,13 +425,6 @@ it("reports stale default CAS consistently through Web, CLI and MCP and accepts 
       "document_inspect/default",
     ])
       expect(description).toContain(term);
-    const help: string[] = [];
-    await runCli(["--help"], {
-      home: f.home,
-      stdout: (message) => help.push(message),
-    });
-    expect(help.join("")).toContain("expected_default_revision");
-    expect(help.join("")).toContain("publication-conflict");
     expect(f.modelCalls).toBe(calls);
     expect(f.parseCalls).toBe(parses);
   } finally {

@@ -9,7 +9,6 @@ import {
 import { AgentFailure } from "../src/agents/protocol.js";
 import { withActivity } from "../src/logging/activity.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
-import { runCli } from "../src/cli/main.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { alreadyInLanguage } from "../src/translation/document.js";
 import {
@@ -170,30 +169,23 @@ it("translates every unit, reads the original, the translation and both, and nev
       "## Introduction\n\n译文：Introduction\n\nA complete synthetic study.",
     );
     expect(both.match(/^#+ /gmu)).toEqual(read.original.text.match(/^#+ /gmu));
-    // The same contract through the CLI.
-    let out = "";
-    const cli = await runCli(["document", "translation", "--request", "-"], {
-      home: e.home,
-      stdin: (async function* () {
-        yield Buffer.from(
-          JSON.stringify({
-            document_version_id: part.document_version_id,
-            section_id: null,
-            limit: 1,
-            cursor: null,
-          }),
-        );
-      })(),
-      stdout: (s) => {
-        out += s;
-      },
-    });
-    expect(cli.code).toBe(0);
-    expect(JSON.parse(out).result).toMatchObject({
-      machine_translation: true,
-      total,
-      units: [read.units.units[0]],
-    });
+    // The same contract through bounded read-only query.
+    const q = await createQueryApplication(e.home);
+    try {
+      const page = await executeQuery(q, "document-translation", {
+        document_version_id: part.document_version_id,
+        section_id: null,
+        limit: 1,
+        cursor: null,
+      });
+      expect(page).toMatchObject({
+        machine_translation: true,
+        total,
+        units: [read.units.units[0]],
+      });
+    } finally {
+      await q.close();
+    }
     // Archiving again reuses every step: no model call at all.
     const calls = e.modelCalls;
     await e.submit("translate-again");

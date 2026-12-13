@@ -18,11 +18,10 @@ import {
 } from "../src/bootstrap/application.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
 import { startIntake, finishIntake } from "../src/literature/intake.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { facetTag, facetAssignments } from "./library-facets-fixture.js";
-it("shares batch, facets, preview and rename shapes over HTTP, CLI and MCP without starting external work", async () => {
+it("shares batch, facets, preview and rename shapes over HTTP and MCP without starting external work", async () => {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-intake-parity-")),
     app = await createApplication(home);
   const batch = await startIntake(
@@ -78,17 +77,6 @@ it("shares batch, facets, preview and rename shapes over HTTP, CLI and MCP witho
     }),
     [readonlyServer, readonlyTransport] = InMemoryTransport.createLinkedPair(),
     readonlyClient = new Client({ name: "intake-reader-test", version: "1" });
-  const input = async function* (value: unknown) {
-    yield Buffer.from(JSON.stringify(value));
-  };
-  const cli = async (args: string[], request: unknown) => {
-    const r = await runCli([...args, "--request", "-", "--json"], {
-      home,
-      stdin: input(request),
-    });
-    expect(r.code).toBe(0);
-    return (r.value as { result: unknown }).result;
-  };
   const web = async (operation: string, request: unknown) => {
     const r = await fetch(`${http.origin}/api/v1/query/${operation}`, {
       method: "POST",
@@ -121,45 +109,33 @@ it("shares batch, facets, preview and rename shapes over HTTP, CLI and MCP witho
     });
     expect(
       (
-        await runCli(["library", "batches", "--request", "-", "--json"], {
-          home,
-          stdin: input(summaryRequest),
-        })
-      ).code,
-    ).not.toBe(0);
-    expect(
-      (
         await readonlyClient.callTool({
           name: "intake_batches",
           arguments: { request: summaryRequest },
         })
       ).isError,
     ).toBe(true);
-    for (const [operation, args, tool, request, mcpRequest] of [
+    for (const [operation, tool, request, mcpRequest] of [
       [
         "intake-batches",
-        ["library", "batches"],
         "intake_batches",
         { operation: "list", request: {} },
         true,
       ],
       [
         "intake-batches",
-        ["library", "batches"],
         "intake_batches",
         { operation: "get", request: { batch_id: batch } },
         true,
       ],
       [
         "library-facets",
-        ["library", "facets"],
         "library_facets",
         { query: { intake_batch_ids: [batch] }, limit: 10 },
         false,
       ],
       [
         "acquire-pdf-preview",
-        ["acquire-pdf", "preview"],
         "acquire_pdf_preview",
         {
           selector: {
@@ -185,7 +161,6 @@ it("shares batch, facets, preview and rename shapes over HTTP, CLI and MCP witho
           ],
           subject_terms: [{ value: "Physics", count: 1 }],
         });
-      expect(await cli([...args], request)).toEqual(expected);
       expect(
         await mcp(tool, mcpRequest ? { request } : { ...request }),
       ).toEqual(expected);
@@ -206,7 +181,7 @@ it("shares batch, facets, preview and rename shapes over HTTP, CLI and MCP witho
     });
     expect(changed).toMatchObject({ label: "Renamed", renamed: true });
     expect(
-      await cli(["library", "batch-rename"], { batch_id: batch, label: null }),
+      await mcp("intake_batch_rename", { batch_id: batch, label: null }),
     ).toMatchObject({ label: "scope", renamed: false });
     const denied = await fetch(
       `${http.origin}/api/v1/maintenance/intake-batch-rename`,

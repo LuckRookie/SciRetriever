@@ -29,7 +29,7 @@ NODE
 
 维护服务不需要 Browser 会话；它的 `POST /api/v1/maintenance/ingest-pdf` 经同源 cookie/CSRF 接收最多 16 MiB 的 `application/pdf` 字节，HTTP 不接受路径字段。公开 TypeScript `ingestPdf({ literature_id, bytes }, signal?)` 也执行同一 16 MiB 限额。程序消费者可直接使用上述 TypeScript API。读取端继续使用独立 `createQueryApplication`/`startQueryOnlyWorkbench`；只读入口不会顺便接纳文件。
 
-`complete parser` 显式获取缺少的主 PDF，并生成部署 profile 的一份原始解析；不生成总结或默认阅读文档。解析不足、失败或取消时，已接纳的 PDF、来源、hash 和成功的原始解析保留。补全报告通过五个互斥分区及稳定失败码表示结果，不再包含旧总结清理字段。稍后明确重试会复用成功的 profile；解析失败不会把 PDF 当作坏文件重取。Acquisition 对非 PDF、损坏或不可读文件的拒绝仍独立生效，文章身份未验证不阻止接纳。
+获取 PDF 与解析分别发起：先获取主 PDF，再用 MCP `create_task` 的 `{kind:"parse-documents",idempotency_key,selector}` 或 `submit_processing` 的 `parse-documents` 生成部署 profile 的一份原始解析；不生成总结或默认阅读文档。解析不足、失败或取消时，已接纳的 PDF、来源、hash 和成功的原始解析保留。稍后明确重试会复用成功的 profile；解析失败不会把 PDF 当作坏文件重取。Acquisition 对非 PDF、损坏或不可读文件的拒绝仍独立生效，文章身份未验证不阻止接纳。
 
 SciRetriever 对数据库中已经存在的具体 Literature 补全主 PDF。主题发现和引用发现只接纳元数据，
 不会顺带下载全文。自动获取使用以下顺序，认证要求与阶段分别表示：
@@ -106,9 +106,9 @@ DOI、arXiv ID或标题；有效文件正常发布并标为文章身份未验证
 
 - 按筛选提交时，服务端展开全部命中，跳过已有 PDF 的和已标记无法获取的；可以限定本次最多 N 篇，按文献库当前排序取前 N 篇。
 - 点名的文献全部处理，已有 PDF 的会重新获取。
-- 提交前用 `acquire-pdf preview --request FILE|-`（MCP `acquire_pdf_preview`）读出处理与跳过篇数；Web 的“获取 PDF”对话框显示同一组数字。
+- 提交前用 MCP `acquire_pdf_preview {selector}` 读出处理与跳过篇数；Web 的“获取 PDF”对话框显示同一组数字。
 - 成员在任务创建时固定，任务详情写明这次的范围与篇数。合同见 [technical/06 §2.1.6](../architecture/technical/06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)。
-- 补完之后看这个范围的全文取得情况：从批次发起的，打开批次页，报告第一行写“全文已取得 n / 总数 m，未取得 k（其中自动途径已试完 j）”；按筛选发起的，用同一组条件读 `literature counts --request`（MCP `library_counts`）的 `full_text`。两处都按论文计、读取时现算，读法见[独立文献库阅读](library-query.md#全文取得情况)。任务详情的“拿到 n 篇 PDF”只说这一次任务的结果，不是范围的现状。
+- 补完之后看这个范围的全文取得情况：从批次发起的，打开批次页，报告第一行写“全文已取得 n / 总数 m，未取得 k（其中自动途径已试完 j）”；按筛选发起的，用同一组条件读 MCP `library_counts` 的 `full_text`。两处都按论文计、读取时现算，读法见[独立文献库阅读](library-query.md#全文取得情况)。任务详情的“拿到 n 篇 PDF”只说这一次任务的结果，不是范围的现状。
 
 通过全库、查询、历史发现或 MetaLiterature 范围补全时，系统按版本组处理：先检查同组是否已有版本
 达到目标，再按完成度和版本优先级选择候选。因此，查询只命中了预印本，而同组正式发表版已经有主
@@ -341,17 +341,7 @@ Chrome 可更新该 Profile 的站点状态，`persisted=false` 只表示没有�
 只有全部适用自动路线都正常结束，且不存在 deferred、action-required、配置、Network、权限或清理
 错误时，系统才提交 `NoPrimaryPdf`。后续 Parser/LLM 失败不会撤销已经发布的 PDF。
 
-常用命令：
-
-```bash
-sciretriever complete pdf --all-pending --json
-sciretriever --debug complete pdf --all-pending --json
-```
-
-正常结果写 stdout，进度与日志写 stderr。Debug 会额外记录安全的 Observation、动作、receipt、
-capture/identity 验收和 cleanup 线索；实际发给 Agent 的图片保存在系统临时目录
-`sciretriever-agent-debug-*`，并用 `manifest.ndjson` 对齐调用序号。图片、prompt、页面正文、完整 URL、
-Cookie、Profile 路径和 PDF 字节不会进入 Catalog、仓库或普通日志。
+常用入口：MCP `acquire_pdf {literature_ids}`（1–100 篇）为明确的文献提交获取；按筛选或批次的范围用 `create_task` 的 `{kind:"acquire-pdf",idempotency_key,selector,policy?}` 保存，核对范围后用 `control_task` 的 run 启动。进度、来源结果与获取轨迹用 `read_task` / `inspect_task` 读取。图片、prompt、页面正文、完整 URL、Cookie、Profile 路径和 PDF 字节不会进入 Catalog、仓库或普通日志。
 
 ### 失败诊断
 

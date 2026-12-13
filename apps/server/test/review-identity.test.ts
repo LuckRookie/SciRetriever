@@ -1,17 +1,15 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { processorFixture } from "./processor-fixture.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { withActivity, activityContext } from "../src/logging/activity.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
-import * as applicationBootstrap from "../src/bootstrap/application.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 
 it(
-  "attributes CLI and MCP proofreading to machine entry identity and retains the job creator across contexts",
+  "attributes maintenance and MCP proofreading to entry identity and retains the job creator across contexts",
   { timeout: 0 },
   async () => {
     const e = await processorFixture();
@@ -19,49 +17,45 @@ it(
       await e.build(e.parseRequest);
       const id = e.parseRequest.literature_id,
         asset = e.parseRequest.asset_id;
-      const invoke = async (args: string[], request: unknown) => {
-        let output = "",
-          error = "";
-        const result = await runCli(args, {
-          home: e.home,
-          stdin: (async function* () {
-            yield Buffer.from(JSON.stringify(request));
-          })(),
-          stdout: (t) => {
-            output += t;
-          },
-          stderr: (t) => {
-            error += t;
-          },
-        });
-        expect({ code: result.code, error }).toEqual({ code: 0, error: "" });
-        return JSON.parse(output);
+      const q = await createQueryApplication(e.home);
+      let read: {
+        proofread_id: string;
+        arrangement_id: string;
+        manual_revision: number;
+        format: string;
+        text: string;
       };
-      const read = await invoke(["proofread", "text", "--request", "-"], {
-        asset_id: asset,
-      });
-      expect(read.result.text).toContain("A synthetic finding.");
+      try {
+        read = (await executeQuery(q, "proofread-text", {
+          asset_id: asset,
+        })) as typeof read;
+      } finally {
+        await q.close();
+      }
+      expect(read.text).toContain("A synthetic finding.");
       // Flow X (06ca0af): proofread save is the arranged whole-Markdown save,
       // bound to the arrangement and manual revision, and renders at once.
-      expect(read.result.format).toBe("arranged-v2");
-      // The arranged save re-reads the PDF pages, so the CLI's Application
-      // gets the fixture's synthetic page source instead of a real browser.
-      const boot = vi
-        .spyOn(applicationBootstrap, "createApplication")
-        .mockImplementationOnce(() => e.openAnother());
-      const saved = await invoke(["proofread", "save", "--request", "-"], {
-        schema_version: 2,
-        literature_id: id,
-        asset_id: asset,
-        proofread_id: read.result.proofread_id,
-        expected_arrangement_id: read.result.arrangement_id,
-        expected_manual_revision: read.result.manual_revision,
-        markdown: read.result.text.replace(
-          "A synthetic finding.",
-          "A synthetic finding, CLI revision.",
-        ),
-      });
-      boot.mockRestore();
+      expect(read.format).toBe("arranged-v2");
+      const other = await e.openAnother();
+      let saved: { proofread_id: string };
+      try {
+        saved = (await withActivity({ actor: "web-session:proofread" }, () =>
+          executeMaintenance(other, "proofread-save", {
+            schema_version: 2,
+            literature_id: id,
+            asset_id: asset,
+            proofread_id: read.proofread_id,
+            expected_arrangement_id: read.arrangement_id,
+            expected_manual_revision: read.manual_revision,
+            markdown: read.text.replace(
+              "A synthetic finding.",
+              "A synthetic finding, Web revision.",
+            ),
+          }),
+        )) as { proofread_id: string };
+      } finally {
+        await other.close();
+      }
       expect(saved).toMatchObject({
         saved: true,
         changed: true,
@@ -70,7 +64,7 @@ it(
       const server = createMcpServer({
           home: e.home,
           maintenance: true,
-          // Same synthetic page source as the CLI save above.
+          // Same synthetic page source as the save above.
           applicationFactory: () => e.openAnother(),
         }),
         client = new Client({ name: "review-test", version: "1" }),
@@ -78,13 +72,13 @@ it(
       try {
         await server.connect(a);
         await client.connect(b);
-        const read = await client.callTool({
+        const mcpRead = await client.callTool({
           name: "proofread_text",
           arguments: { asset_id: asset },
         });
-        expect(read.isError).not.toBe(true);
+        expect(mcpRead.isError).not.toBe(true);
         const latest = (
-          read.structuredContent as {
+          mcpRead.structuredContent as {
             result: {
               proofread_id: string;
               arrangement_id: string;
@@ -104,8 +98,8 @@ it(
             expected_arrangement_id: latest.arrangement_id,
             expected_manual_revision: latest.manual_revision,
             markdown: latest.text.replace(
-              "CLI revision.",
-              "CLI and MCP revision.",
+              "Web revision.",
+              "Web and MCP revision.",
             ),
           },
         });
@@ -129,19 +123,19 @@ it(
         });
         const operations = [
           {
-            cli: ["agents", "sessions"],
+            queryOp: "agent-sessions" as const,
             tool: "agent_sessions",
             request: { operation: "list", request: { limit: 10 } },
             field: "items",
           },
           {
-            cli: ["jobs", "progress"],
+            queryOp: "task-run" as const,
             tool: "task_run",
             request: { job_id: pending.job_id },
             field: "items",
           },
           {
-            cli: ["usage", "estimate"],
+            queryOp: "usage-estimate" as const,
             tool: "usage_estimate",
             request: {
               kind: "archive",
@@ -152,13 +146,13 @@ it(
             field: "components",
           },
           {
-            cli: ["processor", "runs"],
+            queryOp: "processor-runs" as const,
             tool: "processor_runs",
             request: { literature_id: id },
             field: "items",
           },
           {
-            cli: ["literature", "results"],
+            queryOp: "literature-results" as const,
             tool: "literature_results",
             request: { literature_id: id },
             field: "items",
@@ -166,18 +160,24 @@ it(
         ];
         const calls = e.modelCalls,
           jobs = await e.app.jobs!.listJobs();
-        for (const operation of operations) {
-          const cli = await invoke(
-            [...operation.cli, "--request", "-"],
-            operation.request,
-          );
-          expect(cli.result).toHaveProperty(operation.field);
-          const mcp = await client.callTool({
-            name: operation.tool,
-            arguments: operation.request,
-          });
-          expect(mcp.isError, operation.tool).not.toBe(true);
-          expect(JSON.stringify(mcp)).toContain(operation.field);
+        const queryReader = await createQueryApplication(e.home);
+        try {
+          for (const operation of operations) {
+            const direct = await executeQuery(
+              queryReader,
+              operation.queryOp,
+              operation.request,
+            );
+            expect(direct).toHaveProperty(operation.field);
+            const mcp = await client.callTool({
+              name: operation.tool,
+              arguments: operation.request,
+            });
+            expect(mcp.isError, operation.tool).not.toBe(true);
+            expect(JSON.stringify(mcp)).toContain(operation.field);
+          }
+        } finally {
+          await queryReader.close();
         }
         expect(e.modelCalls).toBe(calls);
         expect(await e.app.jobs!.listJobs()).toEqual(jobs);
@@ -189,7 +189,7 @@ it(
         items: { actor: string; status: string }[];
       }>("audit-list", { operation: "proofread-save" });
       expect(records.items.map((i) => i.actor.split(":")[0])).toEqual([
-        "cli",
+        "web-session",
         "mcp",
       ]);
       expect(records.items.every((i) => i.status === "completed")).toBe(true);

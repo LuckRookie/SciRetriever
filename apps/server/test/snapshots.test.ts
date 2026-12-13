@@ -1,4 +1,6 @@
-import { runCli } from "../src/cli/main.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createMcpServer } from "../src/mcp/server.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { randomUUID } from "node:crypto";
@@ -128,7 +130,7 @@ it("rejects a changed publication input and leaves no partial snapshot", async (
   }
 }, 30_000);
 
-it("serves bounded pages through the shared query boundary and CLI without models", async () => {
+it("serves bounded pages through the shared query boundary and MCP without models", async () => {
   const e = await archiveFixture();
   try {
     await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
@@ -158,16 +160,33 @@ it("serves bounded pages through the shared query boundary and CLI without model
     } finally {
       await q.close();
     }
-    let output = "";
-    expect(
-      await runCli(["snapshot", "show", snapshot.snapshot_id], {
-        home: e.home,
-        stdout: (text) => {
-          output += text;
+    const server = createMcpServer({ home: e.home }),
+      client = new Client({ name: "snapshots-test", version: "1" }),
+      [a, b] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(a);
+      await client.connect(b);
+      const reply = await client.callTool({
+        name: "snapshots_query",
+        arguments: {
+          operation: "read",
+          request: {
+            snapshot_id: snapshot.snapshot_id,
+            offset: 0,
+            limit: 1,
+            max_bytes: 262144,
+          },
         },
-      }),
-    ).toMatchObject({ code: 0 });
-    expect(JSON.parse(output).members).toHaveLength(1);
+      });
+      expect(reply.isError).not.toBe(true);
+      expect(
+        (reply.structuredContent as { result: { members: unknown[] } }).result
+          .members,
+      ).toHaveLength(1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
     expect(e.modelCalls).toBe(calls);
     await expect(
       e.app.snapshots.read({

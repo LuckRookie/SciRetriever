@@ -337,7 +337,7 @@ it("keeps schema-only readiness but reports a damaged source page on reads, writ
       expect(
         (
           await runCli(
-            ["literature", "show", FIXTURE_LITERATURE.literature_id, "--json"],
+            ["export", "metadata", FIXTURE_LITERATURE.literature_id, "--json"],
             { home, stderr: (s) => errors.push(s) },
           )
         ).code,

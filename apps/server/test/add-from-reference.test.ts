@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
@@ -16,7 +16,6 @@ import { parseReferenceCitationMetadata } from "../src/literature/reference-cita
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { withActivity } from "../src/logging/activity.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { processorHttpAdapters } from "../src/bootstrap/workbench.js";
@@ -956,149 +955,79 @@ describe("add-from-reference (spec 6.4.15)", () => {
       await client.close();
       await host.close();
 
-      // Close fixture app before CLI opens catalog cleanly in its own process scope
+      // Close fixture app and verify MCP with no configured sources (candidate -> collected, fallback, normalized DOI, invalid DOI)
       const home = f.e.home;
       const readingId = f.reading.literature_id;
       const candidateId = f.candidate.literature_id;
       await f.e.app.close();
-
-      // CLI: candidate -> collected
-      let stdout = "";
-      let stderr = "";
-      const cliCollected = await runCli(
-        ["literature", "add", "--from-reference", readingId, "1", "--json"],
-        {
-          home,
-          stdout: (t) => {
-            stdout += t;
-          },
-          stderr: (t) => {
-            stderr += t;
-          },
-        },
-      );
-      expect(cliCollected.code).toBe(0);
-      expect(stderr).toBe("");
-      expect(JSON.parse(stdout)).toEqual({
-        protocol_version: 1,
-        result: {
-          outcome: "collected",
-          literature_id: candidateId,
-          batch_id: null,
-          title: "Candidate Paper From Discovery",
-        },
+      const offlineHost = createMcpServer({ home, maintenance: true });
+      const offlineClient = new Client({
+        name: "add-ref-offline",
+        version: "1",
       });
-
-      // CLI: no configured sources -> fallback needs_metadata added
-      stdout = "";
-      stderr = "";
-      const cliFallback = await runCli(
-        ["literature", "add", "--from-reference", readingId, "3", "--json"],
-        {
-          home,
-          stdout: (t) => {
-            stdout += t;
+      const [os, oc] = InMemoryTransport.createLinkedPair();
+      try {
+        await offlineHost.connect(os);
+        await offlineClient.connect(oc);
+        const collected = await offlineClient.callTool({
+          name: "add_literatures",
+          arguments: {
+            from_reference: { literature_id: readingId, reference_id: "1" },
           },
-          stderr: (t) => {
-            stderr += t;
+        });
+        expect(collected.isError).not.toBe(true);
+        expect(collected.structuredContent).toEqual({
+          protocol_version: 1,
+          result: {
+            outcome: "collected",
+            literature_id: candidateId,
+            batch_id: null,
+            title: "Candidate Paper From Discovery",
           },
-        },
-      );
-      expect(cliFallback.code).toBe(0);
-      const cliFallbackBody = JSON.parse(stdout) as {
-        protocol_version: number;
-        result: {
-          outcome: string;
-          literature_id: string;
-          batch_id: string | null;
-          title: string | null;
-        };
-      };
-      expect(cliFallbackBody.result.outcome).toBe("added");
-      expect(cliFallbackBody.result.batch_id).not.toBeNull();
-      expect(cliFallbackBody.result.title).toBe(
-        "Fallback Parsed Reference Title",
-      );
-
-      // CLI: reference without DOI -> exit 3 with reference-without-doi
-      stdout = "";
-      stderr = "";
-      const cliNoDoi = await runCli(
-        ["literature", "add", "--from-reference", readingId, "4", "--json"],
-        {
-          home,
-          stdout: (t) => {
-            stdout += t;
+        });
+        const fallback = await offlineClient.callTool({
+          name: "add_literatures",
+          arguments: {
+            from_reference: { literature_id: readingId, reference_id: "3" },
           },
-          stderr: (t) => {
-            stderr += t;
+        });
+        expect(fallback.isError).not.toBe(true);
+        expect(fallback.structuredContent).toMatchObject({
+          result: {
+            outcome: "added",
+            batch_id: expect.any(String),
+            title: "Fallback Parsed Reference Title",
           },
-        },
-      );
-      expect(cliNoDoi.code).toBe(3);
-      expect(JSON.parse(stderr)).toMatchObject({
-        code: "reference-without-doi",
-      });
-
-      // CLI: reference without DOI + valid --doi -> added with normalized DOI
-      stdout = "";
-      stderr = "";
-      const cliWithDoi = await runCli(
-        [
-          "literature",
-          "add",
-          "--from-reference",
-          readingId,
-          "4",
-          "--doi",
-          "https://doi.org/10.5555/CLI-LINK-DOI",
-          "--json",
-        ],
-        {
-          home,
-          stdout: (t) => {
-            stdout += t;
+        });
+        const withDoi = await offlineClient.callTool({
+          name: "add_literatures",
+          arguments: {
+            from_reference: {
+              literature_id: readingId,
+              reference_id: "4",
+              doi: "https://doi.org/10.5555/MCP-LINK-DOI",
+            },
           },
-          stderr: (t) => {
-            stderr += t;
+        });
+        expect(withDoi.isError).not.toBe(true);
+        expect(withDoi.structuredContent).toMatchObject({
+          result: { outcome: "added", batch_id: expect.any(String) },
+        });
+        const invalidDoi = await offlineClient.callTool({
+          name: "add_literatures",
+          arguments: {
+            from_reference: {
+              literature_id: readingId,
+              reference_id: "4",
+              doi: "not-a-doi",
+            },
           },
-        },
-      );
-      expect(cliWithDoi.code).toBe(0);
-      expect(stderr).toBe("");
-      const cliWithDoiBody = JSON.parse(stdout) as {
-        result: { outcome: string; batch_id: string | null };
-      };
-      expect(cliWithDoiBody.result.outcome).toBe("added");
-      expect(cliWithDoiBody.result.batch_id).not.toBeNull();
-
-      // CLI: invalid --doi -> exit 2
-      const cliInvalidDoi = await runCli(
-        [
-          "literature",
-          "add",
-          "--from-reference",
-          readingId,
-          "4",
-          "--doi",
-          "not-a-doi",
-        ],
-        {
-          home,
-          stderr: vi.fn(),
-        },
-      );
-      expect(cliInvalidDoi.code).toBe(2);
-
-      // CLI: invalid arguments -> exit 2
-      const cliBadArgs = await runCli(
-        ["literature", "add", "--from-reference", readingId],
-        {
-          home,
-          stderr: vi.fn(),
-        },
-      );
-      expect(cliBadArgs.code).toBe(2);
+        });
+        expect(invalidDoi.isError).toBe(true);
+      } finally {
+        await offlineClient.close();
+        await offlineHost.close();
+      }
     } finally {
       await client.close().catch(() => undefined);
       await host.close().catch(() => undefined);

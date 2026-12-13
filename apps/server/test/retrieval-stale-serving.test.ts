@@ -16,7 +16,6 @@ import { RetrievalStorageClient } from "../src/storage/sqlite/retrieval-client.j
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { archiveFixture } from "./archive-fixture.js";
-import { runCli } from "../src/cli/main.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { createMcpServer } from "../src/mcp/server.js";
 
@@ -62,26 +61,6 @@ it("serves the same verified hits after a no-op source write and advances only t
       indexed_revision: before.source_revision,
     });
     expect(stale.source_revision!).toBeGreaterThan(stale.indexed_revision!);
-    const cliInput = async function* () {
-      yield Buffer.from(JSON.stringify(request()));
-    };
-    let output = "";
-    const cli = await runCli(["context", "search", "--request", "-"], {
-      home: e.home,
-      stdin: cliInput(),
-      stdout: (text) => {
-        output += text;
-      },
-    });
-    expect(cli.code).toBe(0);
-    expect(output).toContain("索引正在追赶");
-    expect(cli.value).toMatchObject({
-      result: {
-        coverage: "index-stale",
-        indexed_revision: stale.indexed_revision,
-        items: stale.items,
-      },
-    });
     const web = await startQueryOnlyHttp({ application: q });
     try {
       const response = await fetch(`${web.origin}/api/v1/query/context`, {

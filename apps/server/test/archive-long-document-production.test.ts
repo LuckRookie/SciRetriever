@@ -347,25 +347,6 @@ it("publishes a long part as READY, scopes kept and dropped metadata to the end 
     expect((await response.json()).result.long_document).toEqual(
       state.long_document,
     );
-    let stdout = "";
-    expect(
-      (
-        await runCli(["document", "describe", "--request", "-"], {
-          home: e.home,
-          stdin: (async function* () {
-            yield Buffer.from(
-              JSON.stringify({ document_version_id: part.document_version_id }),
-            );
-          })(),
-          stdout: (s) => {
-            stdout += s;
-          },
-        })
-      ).code,
-    ).toBe(0);
-    expect(JSON.parse(stdout).result.long_document).toEqual(
-      state.long_document,
-    );
     const server = createMcpServer({ home: e.home }),
       client = new Client({ name: "long-document", version: "1" }),
       [a, b] = InMemoryTransport.createLinkedPair();

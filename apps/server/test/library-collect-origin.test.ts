@@ -15,7 +15,6 @@ import {
   startMaintenanceWorkbench,
   startQueryOnlyWorkbench,
 } from "../src/bootstrap/workbench.js";
-import { runCli } from "../src/cli/main.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { IntakeWithdrawalService } from "../src/literature/intake-withdrawal.js";
@@ -364,21 +363,6 @@ it("shares collection results, business errors and search fields across CLI, MCP
   const client = new Client({ name: "collect-origin", version: "1" });
   let server: Awaited<ReturnType<typeof startMaintenanceWorkbench>> | undefined;
   let reader: Awaited<ReturnType<typeof startQueryOnlyWorkbench>> | undefined;
-  async function* stdin(request: unknown) {
-    yield Buffer.from(JSON.stringify(request));
-  }
-  const cli = (
-    operation: "collect" | "search",
-    request: unknown,
-    stderr?: string[],
-    signal?: AbortSignal,
-  ) =>
-    runCli(["literature", operation, "--request", "-", "--json"], {
-      home: f.home,
-      stdin: stdin(request),
-      stderr: (line) => stderr?.push(line),
-      ...(signal ? { signal } : {}),
-    });
   const call = (name: string, args: Record<string, unknown>) =>
     client.callTool({ name, arguments: args });
   try {
@@ -451,15 +435,10 @@ it("shares collection results, business errors and search fields across CLI, MCP
       sort: "title-asc",
     };
     const checkSearch = async () => {
-      const cliPage = await cli("search", search);
-      expect(cliPage.code).toBe(0);
-      const page = (cliPage.value as { result: LibrarySearchPage }).result;
       const mcpPage = await call("search_library", search);
       expect(mcpPage.isError).not.toBe(true);
-      expect(mcpPage.structuredContent).toEqual({
-        protocol_version: 1,
-        result: page,
-      });
+      const page = (mcpPage.structuredContent as { result: LibrarySearchPage })
+        .result;
       const httpPage = await post("query/search", search);
       expect(httpPage.status).toBe(200);
       expect(await httpPage.json()).toEqual({ protocol_version: 1, page });
@@ -475,9 +454,11 @@ it("shares collection results, business errors and search fields across CLI, MCP
       discovery_origin: null,
     });
 
-    expect(await cli("collect", selected(1))).toEqual({
-      code: 0,
-      value: { protocol_version: 1, result: result(1, 1) },
+    const firstWrite = await call("collect_literatures", selected(1));
+    expect(firstWrite.isError).not.toBe(true);
+    expect(firstWrite.structuredContent).toEqual({
+      protocol_version: 1,
+      result: result(1, 1),
     });
     const mcpWrite = await call("collect_literatures", selected(1, 2));
     expect(mcpWrite.isError).not.toBe(true);
@@ -511,9 +492,6 @@ it("shares collection results, business errors and search fields across CLI, MCP
       [selected(4, 99), "literature-not-found"],
       [{ selector: { kind: "query", query: {}, limit: 1 } }, "invalid-request"],
     ] as const) {
-      const stderr: string[] = [];
-      expect((await cli("collect", request, stderr)).code).not.toBe(0);
-      expect(JSON.parse(stderr.join(""))).toMatchObject({ code });
       const mcpFailure = await call("collect_literatures", request);
       expect(mcpFailure.isError).toBe(true);
       expect(mcpFailure.structuredContent).toMatchObject({
@@ -534,13 +512,14 @@ it("shares collection results, business errors and search fields across CLI, MCP
       protocol_version: 1,
       code: "invalid-request",
     });
-    const stderr: string[] = [];
-    expect(
-      (await cli("collect", selected(4), stderr, AbortSignal.abort())).code,
-    ).toBe(130);
-    expect(JSON.parse(stderr.join(""))).toMatchObject({
-      code: "operation-cancelled",
-    });
+    await expect(
+      executeMaintenance(
+        f.app,
+        "library-collect",
+        selected(4),
+        AbortSignal.abort(),
+      ),
+    ).rejects.toMatchObject({ code: "operation-cancelled" });
     expect((await f.app.library.counts({})).collection_counts).toEqual({
       collected: 3,
       discovered_only: 1,

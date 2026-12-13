@@ -12,7 +12,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createApplication } from "../src/bootstrap/application.js";
 import { startMaintenanceWorkbench } from "../src/bootstrap/workbench.js";
-import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
@@ -477,23 +476,13 @@ it("still restores a withdrawn paper for discovery, unless it is also deleted", 
   }
 }, 30_000);
 
-it("shares the removal across CLI, MCP and HTTP, with a 409 while membership is derived", async () => {
+it("shares the removal across Entry, MCP and HTTP, with a 409 while membership is derived", async () => {
   const f = await fixture();
   const { home } = f;
   const mcp = createMcpServer({ home, maintenance: true });
   const [host, transport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "uncollect", version: "1" });
   let server: Awaited<ReturnType<typeof startMaintenanceWorkbench>> | undefined;
-  async function* stdin(request: unknown) {
-    yield Buffer.from(JSON.stringify(request));
-  }
-  const cli = (request: unknown, stderr?: string[], signal?: AbortSignal) =>
-    runCli(["literature", "uncollect", "--request", "-", "--json"], {
-      home,
-      stdin: stdin(request),
-      stderr: (line) => stderr?.push(line),
-      ...(signal ? { signal } : {}),
-    });
   try {
     for (const n of [1, 2, 3]) await f.app.database.putLiterature(paper(n));
     await drain(f.app);
@@ -541,10 +530,9 @@ it("shares the removal across CLI, MCP and HTTP, with a 409 while membership is 
       folder_members_removed: 0,
     });
     expect((await post(selected(id(1)), false)).status).toBe(403);
-    expect(await cli(selected(id(1)))).toEqual({
-      code: 0,
-      value: { protocol_version: 1, result: removed(1) },
-    });
+    expect(
+      await executeMaintenance(f.app, "library-uncollect", selected(id(1))),
+    ).toEqual(removed(1));
     const viaMcp = await client.callTool({
       name: "uncollect_literatures",
       arguments: selected(id(2)),
@@ -568,13 +556,14 @@ it("shares the removal across CLI, MCP and HTTP, with a 409 while membership is 
     const malformed = await post({ selector: { kind: "query" } });
     expect(malformed.status).toBe(400);
     await executeMaintenance(f.app, "library-collect", selected(id(1)));
-    const cancelled: string[] = [];
-    expect(
-      (await cli(selected(id(1)), cancelled, AbortSignal.abort())).code,
-    ).toBe(130);
-    expect(JSON.parse(cancelled.join(""))).toMatchObject({
-      code: "operation-cancelled",
-    });
+    await expect(
+      executeMaintenance(
+        f.app,
+        "library-uncollect",
+        selected(id(1)),
+        AbortSignal.abort(),
+      ),
+    ).rejects.toMatchObject({ code: "operation-cancelled" });
     expect((await f.app.library.detail(id(1))).collected).toBe(true);
 
     f.db.prepare("UPDATE library_state_progress SET collection_ready=0").run();
@@ -582,11 +571,6 @@ it("shares the removal across CLI, MCP and HTTP, with a 409 while membership is 
     expect(pending.status).toBe(409);
     expect(await pending.json()).toEqual({
       protocol_version: 1,
-      code: "library-collection-pending",
-    });
-    const stderr: string[] = [];
-    expect((await cli(selected(id(1)), stderr)).code).not.toBe(0);
-    expect(JSON.parse(stderr.join(""))).toMatchObject({
       code: "library-collection-pending",
     });
     const mcpPending = await client.callTool({

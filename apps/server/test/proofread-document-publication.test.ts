@@ -437,8 +437,7 @@ it("lists and reads a supplementary PDF independently from the main default", as
   }
 }, 30000);
 
-it("exposes publication and part reads through CLI/MCP without opening a parser or model", async () => {
-  const { runCli } = await import("../src/cli/main.js");
+it("exposes publication and part reads through MCP without opening a parser or model", async () => {
   const { createMcpServer } = await import("../src/mcp/server.js");
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { InMemoryTransport } = await import(
@@ -467,29 +466,27 @@ it("exposes publication and part reads through CLI/MCP without opening a parser 
       proofread_id: proofread.proofread_id,
       expected_default_revision: null,
     };
-    const stdout: string[] = [];
-    expect(
-      (
-        await runCli(
-          ["document", "publish-proofread", "--request", "-", "--json"],
-          {
-            home: e.home,
-            stdout: (s) => stdout.push(s),
-            stdin: (async function* () {
-              yield Buffer.from(JSON.stringify(input));
-            })(),
-          },
-        )
-      ).code,
-    ).toBe(0);
-    const publication = JSON.parse(stdout.join(""));
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    await client.connect(b);
+    const firstPublish = await client.callTool({
+      name: "document_publish_proofread",
+      arguments: input,
+    });
+    expect(firstPublish.isError).not.toBe(true);
+    const publication = (
+      firstPublish.structuredContent as {
+        result: {
+          published: boolean;
+          index_status: string;
+          document_version_id: string;
+        };
+      }
+    ).result;
     expect(publication).toMatchObject({
       published: true,
       index_status: "scheduled",
     });
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    await server.connect(a);
-    await client.connect(b);
     const result = await client.callTool({
       name: "document_inspect",
       arguments: {
@@ -553,29 +550,19 @@ it("exposes publication and part reads through CLI/MCP without opening a parser 
       page_record: { status: "accepted" },
       page_image: { asset_id: e.asset.asset_id, page: 0 },
     });
-    const correctionOutput: string[] = [];
-    const cliRead = await runCli(
-      ["document", "corrections", "--request", "-", "--json"],
-      {
-        home: e.home,
-        stdout: (s) => correctionOutput.push(s),
-        stdin: (async function* () {
-          yield Buffer.from(
-            JSON.stringify({
-              document_version_id: docId,
-              segment_id: segment.segment_id,
-              max_bytes: 65536,
-              continuation: null,
-            }),
-          );
-        })(),
-      },
-    );
-    expect(cliRead.code).toBe(0);
-    expect(JSON.parse(correctionOutput.join(""))).toEqual({
-      protocol_version: 1,
-      result: envelope.result,
-    });
+    const q = await createQueryApplication(e.home);
+    try {
+      expect(
+        await executeQuery(q, "document-corrections", {
+          document_version_id: docId,
+          segment_id: segment.segment_id,
+          max_bytes: 65536,
+          continuation: null,
+        }),
+      ).toEqual(envelope.result);
+    } finally {
+      await q.close();
+    }
     expect(e.modelCalls).toBe(calls);
     expect(e.parseCalls).toBe(2);
   } finally {

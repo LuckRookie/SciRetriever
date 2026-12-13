@@ -1136,8 +1136,8 @@ Agent 的分层读取（需求[用2](../requirements.md#用2-agent-取用知识)
   - `estimate` 返回花费与用时的区间及依据（8.6），不调用模型。
   - 付费的 `run` 与所有调用模型的辅助操作须附有效的任务授权，并满足 8.6“发起与确认”中 Agent 自行确认的条件；否则只生成待所有者确认的请求，不发生模型调用。
   - `get_result`、按条目查询与沿证据跳转按 8.12 的分层读取。
-  - 按资料的阅读读取（8.12 的十个操作）在三端是同一组操作：HTTP 为 `POST /api/v1/query/material-reading`（[统一产品接口 2.4](01-product-interface.md#24-当前只读-api)），CLI 为 `sciretriever literature reading <操作> --request FILE|-`，MCP 为 `material_reading` 工具的同名操作。它们属于查询面：stdio MCP 的只读模式即可使用；HTTP 版 MCP 上属于既有的 `read` 用途，不新增用途（[ADR 0058](../decisions/0058-import-system-and-agent-access.md) 第 2 节）。
-  - 能力报告：服务的状态读取（HTTP `GET /api/v1/query/status`、CLI `sciretriever literature status`、MCP `status`）增加 `processing_capabilities`，对阅读页依赖的三项加工各给一项：
+  - 按资料的阅读读取（8.12 的十个操作）在 HTTP 与 MCP 是同一组操作：HTTP 为 `POST /api/v1/query/material-reading`（[统一产品接口 2.4](01-product-interface.md#24-当前只读-api)），MCP 为 `material_reading` 工具的同名操作。它们属于查询面：stdio MCP 的只读模式即可使用；HTTP 版 MCP 上属于既有的 `read` 用途，不新增用途（[ADR 0058](../decisions/0058-import-system-and-agent-access.md) 第 2 节）。
+  - 能力报告：服务的状态读取（HTTP `GET /api/v1/query/status`、MCP `status`）增加 `processing_capabilities`，对阅读页依赖的三项加工各给一项：
     - `reading_layers`：脉络、`overview` 与 `overview-by-chapter`；
     - `question_answering`：`qa`；
     - `relations`：`library-relations` 组合与 `relations` 类型。

@@ -362,53 +362,43 @@ it("refuses oversized, duplicated and busy requests atomically and keeps the fol
   }
 });
 
-it("answers the same over CLI, MCP and HTTP", async () => {
+it("answers the same over MCP and HTTP", async () => {
   const f = await trashFixture(["m", "n"]);
   const server = createMcpServer({ home: f.home, maintenance: true }),
     client = new Client({ name: "trash-tests", version: "1" });
   let q: Awaited<ReturnType<typeof createQueryApplication>> | undefined,
     web: Awaited<ReturnType<typeof startQueryOnlyHttp>> | undefined;
-  async function* stdin(request: unknown) {
-    yield Buffer.from(JSON.stringify(request));
-  }
-  const cli = (args: string[], request?: unknown, stderr?: string[]) =>
-    runCli(["literature", "trash", ...args, "--json"], {
-      home: f.home,
-      ...(request === undefined ? {} : { stdin: stdin(request) }),
-      stdout: () => {},
-      stderr: (line) => stderr?.push(line),
-    });
   try {
     const [m, n] = f.ids as [string, string];
-    expect(
-      await cli(["delete", "--request", "-"], { selector: selector([m]) }),
-    ).toEqual({
-      code: 0,
-      value: {
-        protocol_version: 1,
-        result: { operation: "delete", target_count: 1, changed: 1 },
-      },
-    });
-    const stderr: string[] = [];
-    expect(
-      (
-        await cli(
-          ["delete", "--request", "-"],
-          { selector: selector([n, n]) },
-          stderr,
-        )
-      ).code,
-    ).not.toBe(0);
-    expect(JSON.parse(stderr.join(""))).toMatchObject({
-      code: "invalid-request",
-    });
-    expect(await cli(["count"])).toMatchObject({
-      code: 0,
-      value: { protocol_version: 1, result: { total_count: 1 } },
-    });
     const [a, b] = InMemoryTransport.createLinkedPair();
     await server.connect(a);
     await client.connect(b);
+    const deleted = await client.callTool({
+      name: "library_trash_manage",
+      arguments: { operation: "delete", selector: selector([m]) },
+    });
+    expect(deleted.isError, JSON.stringify(deleted)).not.toBe(true);
+    expect(deleted.structuredContent).toEqual({
+      protocol_version: 1,
+      result: { operation: "delete", target_count: 1, changed: 1 },
+    });
+    const dup = await client.callTool({
+      name: "library_trash_manage",
+      arguments: { operation: "delete", selector: selector([n, n]) },
+    });
+    expect(dup.isError).toBe(true);
+    expect(dup.structuredContent).toMatchObject({
+      result: { failure: { code: "invalid-request" } },
+    });
+    const counted = await client.callTool({
+      name: "library_trash_query",
+      arguments: { operation: "count", request: {} },
+    });
+    expect(counted.isError).not.toBe(true);
+    expect(counted.structuredContent).toMatchObject({
+      protocol_version: 1,
+      result: { total_count: 1 },
+    });
     const listed = await client.callTool({
       name: "library_trash_query",
       arguments: { operation: "list", request: { limit: 10, cursor: null } },

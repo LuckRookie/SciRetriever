@@ -61,7 +61,7 @@
 | analyze / synthesize           | 对固定已有输入调用模型、发布知识         | 内容、证据、覆盖与依赖完整提交         |
 | submitExtractionBatch          | 验证外部候选并交付回执                   | 通用协议接纳，不代表科学验收           |
 
-parse/analyze/extraction 不继承 acquire 权限。旧 `complete content` 仍是明确维护命令，可按兼容语义包含获取、解析和旧分析；新 query/knowledge 用例不能调用它作为缺口 fallback。
+parse/analyze/extraction 不继承 acquire 权限；新 query/knowledge 用例不能把获取或解析当作缺口 fallback。
 
 当前单篇知识维护使用 `Application.maintenance.analyze` 和受同源 Cookie/CSRF 保护的 `POST /api/v1/maintenance/analyze-knowledge`。协议封套为 `{protocol_version:1,request:KnowledgeAnalysisRequest}`，成功为 `{protocol_version:1,result:KnowledgeAnalysisReceipt}`。请求只支持一个有材料和可读表示的 `InputManifest` v1、`overview/detailed/question`、问题及可选默认 CAS（历史 budget 可省略且不执行）；模型和方法身份由服务端实际有效绑定决定，客户端不能伪造。`startMaintenanceWorkbench` 的表单先核对所选 PDF 和默认表示，再明确启动分析；`createQueryApplication(home).knowledgeRead.byId/list/default` 与 `POST /api/v1/query/knowledge-read|knowledge-list|knowledge-default` 只读，不启动模型。知识列表是按 Literature ID 的最近历史产物，按 ID 读取返回完整结构、片段证据和覆盖；v8 显式索引后的知识排序与混合 Context 见[知识查询](06-retrieval-context.md#410-处理器结果与混合-context)。HTTP 同源/JSON/版本和共享 parser 拒绝非法或重复键，维护断连/关闭会取消在途分析，已提交的知识仍保留。精确内容与 v6 依赖见[知识加工](05-knowledge-processing.md#2-分析与综合)和[版本化存储](07-versioned-storage.md#4-知识版本依赖与回收)。
 
@@ -487,29 +487,15 @@ CLI 或其它入口只负责：
 
 #### 3.1.2 文献操作 CLI 与 operator 入口
 
-安装后的命令根固定为 `sciretriever`。根级 `--debug` 选择逐步骤脱敏日志，默认使用正常日志；该选项不改变任何用户请求、Report、退出状态或持久化事实。一级名称按用户操作而不是内部模块划分为：
+安装后的命令根固定为 `sciretriever`。根级 `--debug` 选择逐步骤脱敏日志，默认使用正常日志；该选项不改变任何用户请求、Report、退出状态或持久化事实。按 [ADR 0084](../decisions/0084-mcp-is-the-agent-interface.md)，业务操作由 MCP 提供，CLI 只保留运行、维护、配置与批量命令：
 
 ```text
-discover
-complete
-literature
-import
-export
-config
-```
-
-当前目标命令路径固定为：
-
-```text
-sciretriever discover topic
-sciretriever discover citations
-
-sciretriever complete pdf|content
-
-sciretriever literature search
-sciretriever literature show
-sciretriever literature references
-sciretriever literature cited-by
+sciretriever web | mcp | browser session | jobs runtime
+sciretriever storage … | maintenance … | document parse
+sciretriever config …
+sciretriever import … | export …
+sciretriever archive build|status|resume|translate|issues|issue-count|stats|events|resolve
+sciretriever jobs list|show|inspect|pause|cancel|resume|retry
 
 sciretriever import metadata
 sciretriever import pdf
@@ -535,9 +521,6 @@ sciretriever config test --all
 
 命令语义为：
 
-- `discover topic` 和 `discover citations` 分别提交领域或引用的元数据任务，返回 `{job_id}`，执行与读取见[任务协调 10.1](02-task-coordination.md#101-获取来源记录与统计)；
-- `complete` 接收一个类型化范围和 `pdf`/`content` 目标，分别映射到 `ASSET_READY`/`CONTENT_READY`，不再按 Acquisition、Parsing 和 Analysis 拆成用户命令；
-- `literature search/show/references/cited-by` 只读取本地文献数据库，整个 `literature` 组保持只读；
 - `import metadata` 读取 BibTeX/BibLaTeX、RIS 或 CSL JSON，经入库过程一次完成建批次、交数据与认篇入库，允许创建或命中 Literature。它在 CLI 进程里同步跑完，命令名与结果格式不变（[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)）；
 - `import pdf` 必须指定一个已经存在的具体 Literature，复制、检查并接纳用户 PDF，不隐式继续 Parsing/Analysis。它是[补 PDF](#242-入库-http)的包装，没有大小上限，归入 CLI 当天的“补充文件”开放批次；命令名与结果格式不变。另提供 `import supplement-pdf ID SOURCE`，返回与补 PDF HTTP 一致的 `{batch_id, file}`（`uploaded`/`existing`/`conflict`，不覆盖已有主 PDF）。MCP 的 `begin_pdf_upload`、`append_pdf_upload`、`commit_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload` 同样是它的包装，其中 `commit_pdf_upload` 仅在 stdio 保留既有 receipt 格式，`supplement_pdf_upload` 在 stdio 与 HTTP 版 MCP 均返回 `{batch_id, file}`。这些命令与工具的说明文字称“入库”，不称“导入会话”；
 - `export metadata` 按已接受的导出范围与格式原子发布书目文件；
@@ -564,10 +547,9 @@ sciretriever config test --all
   owner-scoped 配置诊断。Provider 目录、精确 Model、Search Source、Download probe availability、
   Parse、Analyze、Browser Model 与显式单目标 Browser Site 共用一个无 Storage Probe dispatcher。
   Download 不借用 Metadata 或下载任意 PDF；Browser Site 不进入 `--all`。这些动作都不读取或写入
-  文献数据库，也不形成五类 Entry Report；真实能力仍由 `discover topic`、`complete pdf` 与
-  `complete content` 承担。
+  文献数据库，也不形成五类 Entry Report；真实能力由 Web 与 MCP 的业务入口承担。
 
-这里不建立 `exchange` 一级组，也不使用容易被理解为参考文献列表的 `bibliography` 命令名；书目信息文件统一称为 `metadata`。`metadata`、`acquisition`、`parsing`、`analysis` 和 `artifact` 是内部责任/资源名称，不是对应的当前一级业务命令。当前另有 `jobs`、`storage`、`doctor`、`workbench` 等运行/维护入口，精确选项见 `cli/main.ts`；通用 artifact 能力由 TypeScript 受控读取 API 提供，CLI 只暴露用户实际需要的 PDF 与 content。`config` 表达用户配置动作，不把 Configuration 提升为新的文献业务模块。
+这里不建立 `exchange` 一级组，也不使用容易被理解为参考文献列表的 `bibliography` 命令名；书目信息文件统一称为 `metadata`。`metadata`、`acquisition`、`parsing`、`analysis` 和 `artifact` 是内部责任/资源名称，不是对应的当前一级业务命令。`doctor` 只读检查平台和系统依赖，精确选项见 `cli/main.ts`；通用 artifact 能力由 TypeScript 受控读取 API 提供，CLI 只暴露用户实际需要的 PDF 与 content。`config` 表达用户配置动作，不把 Configuration 提升为新的文献业务模块。
 
 每个命令把外部参数严格解析成对应中性输入；selector、分页、格式、目标文件、`--json` 和 `--debug` 等参数组织不能改变对应 Model 语义。真实密钥不得作为普通 option 或位置参数，只能由裸 `config` 管理器通过不回显交互读取。管理器提示和结果写 stderr 且不提供 `--json`；其它命令的稳定文本或 JSON 主结果写 stdout，正常或 Debug 实时进度和脱敏诊断写 stderr。当前 CLI 已提供这些受支持路径；目标合同中尚未接线的 cohort/Browser runtime 能力仍必须在 README、用户指南和 当前 CLI/package 公开入口 之外明确标为目标或未运行。
 
@@ -659,7 +641,7 @@ React以React Aria管理键盘/焦点/浮层，TanStack Query管理请求生命�
 
 #### 4.2.2 处理器大结果传输
 
-新增只读 action `transfer`，CLI `processors transfer --request …`、MCP `processor_query {action:"transfer",request}`、HTTP query/processors 共用 Analysis 的导出/传输实现，Storage 仍负责完整性核验。既有 `read/export` 的小结果合同保持兼容，不改变 catalog schema、8 MiB 文件上限和 4 MiB MCP 回执上限；ADR 0033 的共享能力与受控资源边界不变。
+新增只读 action `transfer`，MCP `processor_query {action:"transfer",request}` 与 HTTP query/processors 共用 Analysis 的导出/传输实现，Storage 仍负责完整性核验。既有 `read/export` 的小结果合同保持兼容，不改变 catalog schema、8 MiB 文件上限和 4 MiB MCP 回执上限；ADR 0033 的共享能力与受控资源边界不变。
 
 请求严格为 `{result_id,content_sha256,format,max_bytes,continuation}`。固定引用来自 `results` 或集合成员；format 为 `result/json/csv/markdown`，max_bytes 为 4–262144，首次 continuation 为 null。`result` 传输 `read` 的完整 JSON 对象；其余格式传输 `export` 的完整 JSON 封套，因此 CSV/Markdown 的 metadata 不丢失，而非只切下载正文。
 
@@ -1232,7 +1214,7 @@ message、header、query、credential 和异常不进入这些字段；404 没�
 只能解释为 Model 或 endpoint 二者之一不存在。任何 probe 都不创建 DiscoveryRun、Literature、MetadataObservation、
 Asset、Catalog、Report 或测试历史，也不把认证通过解释成具体文献全文 entitlement。
 
-配置 Probe 会在安全、授权和 adapter 条件满足时执行一次有界只读请求，证明对应 endpoint/capability 的最小可用性；它不证明完整业务流程或具体文章 entitlement。正式业务能力仍由 Entry 路径验收：Search 使用 `discover topic`，PDF 获取使用 `complete pdf`，Parse/Analyze 的真实内容链路使用 `complete content`。
+配置 Probe 会在安全、授权和 adapter 条件满足时执行一次有界只读请求，证明对应 endpoint/capability 的最小可用性；它不证明完整业务流程或具体文章 entitlement。正式业务能力仍由 Entry 路径验收：Search 使用 `discover_metadata`，PDF 获取使用 `acquire_pdf`，Parse 使用 `document parse` 或 `parse-documents` 任务，Analyze 使用 `submit_processor`。
 
 ### 5.9 离线验证要求
 
@@ -1596,15 +1578,15 @@ MCP HTTP 总 JSON 上限 10 MiB，以容纳原有 `proofread_save`；各工具�
 
 已实现（2026-12-08），只在合成数据上验证过。依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)。附件的规则与 `AttachmentOperation` 见[文献与材料 5.6](03-literature-materials.md#56-附件)，笔记的规则与 `NoteOperation` 见[用户整理 5.9](09-user-organization.md#59-文献笔记)，这里只写接口。四个 MCP 工具按 [ADR 0078](../decisions/0078-mcp-core-tools-and-on-demand.md) 放在按需取用的 `organize`（整理）一类，不进核心列表。写操作的授权与其他写操作相同：stdio 需要 `--maintenance`，HTTP 版 MCP 凭 Web 密钥即可。HTTP 的 query 与 maintenance 路由用 `{protocol_version:1,request}` 封套，成功为 `{protocol_version:1,result}`，照 [2.4.1](#241-机器接入web-密钥) 只认网页登录；Agent 用 MCP 工具。
 
-| 能力                                         | HTTP                                                                                                                                                                                                     | MCP                                                                                        | CLI                                                                                      |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| 列出一篇的附件（按种类分组，可含已移除的）   | `POST /api/v1/query/attachments`，`{operation:"list",request}`                                                                                                                                           | `attachments_query` 的 `list`                                                              | `attachments list --request FILE`                                                        |
-| 取一个附件的字节                             | `GET /api/v1/query/attachment-bytes/:attachment_id/:asset_sha256`，送出方式见[文献与材料 5.6.7](03-literature-materials.md#567-送出字节)；PDF 附件给阅读页时整份与单段 `Range` 的规则同 `material-bytes` | `attachments_query` 的 `read-chunk`（每段最多 192 KiB）                                    | `attachments read --request FILE`                                                        |
-| 加文件                                       | `POST /api/v1/intake/literatures/:literature_id/attachments`，原始字节（[2.4.2](#242-入库-http)），接受网页登录与 Web 密钥                                                                               | `attachments_manage` 的 `upload-begin` → `upload-append` → `add-file`，分段方式同 PDF 上传 | `attachments add-file ID SOURCE`                                                         |
-| 加链接、改名、改地址、移除、恢复、设为主 PDF | `POST /api/v1/maintenance/attachments`，`{operation,request}`                                                                                                                                            | `attachments_manage`                                                                       | `attachments add-link\|rename\|update-link\|remove\|restore\|set-primary --request FILE` |
-| 笔记的列出、读取、导出                       | `POST /api/v1/query/notes`                                                                                                                                                                               | `notes_query`                                                                              | 见[用户整理 7](09-user-organization.md#7-三个入口)                                       |
-| 笔记的新建、修改、移除、恢复                 | `POST /api/v1/maintenance/notes`                                                                                                                                                                         | `notes_manage`                                                                             | 同上                                                                                     |
-| 最近删除里的附件与笔记                       | `POST /api/v1/query/library-trash` 的 `list-attachments`                                                                                                                                                 | `library_trash_query` 的 `list-attachments`                                                | `literature trash list-attachments --request FILE`                                       |
+| 能力                                         | HTTP                                                                                                                                                                                                     | MCP                                                                                        |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 列出一篇的附件（按种类分组，可含已移除的）   | `POST /api/v1/query/attachments`，`{operation:"list",request}`                                                                                                                                           | `attachments_query` 的 `list`                                                              |
+| 取一个附件的字节                             | `GET /api/v1/query/attachment-bytes/:attachment_id/:asset_sha256`，送出方式见[文献与材料 5.6.7](03-literature-materials.md#567-送出字节)；PDF 附件给阅读页时整份与单段 `Range` 的规则同 `material-bytes` | `attachments_query` 的 `read-chunk`（每段最多 192 KiB）                                    |
+| 加文件                                       | `POST /api/v1/intake/literatures/:literature_id/attachments`，原始字节（[2.4.2](#242-入库-http)），接受网页登录与 Web 密钥                                                                               | `attachments_manage` 的 `upload-begin` → `upload-append` → `add-file`，分段方式同 PDF 上传 |
+| 加链接、改名、改地址、移除、恢复、设为主 PDF | `POST /api/v1/maintenance/attachments`，`{operation,request}`                                                                                                                                            | `attachments_manage`                                                                       |
+| 笔记的列出、读取、导出                       | `POST /api/v1/query/notes`                                                                                                                                                                               | `notes_query`                                                                              |
+| 笔记的新建、修改、移除、恢复                 | `POST /api/v1/maintenance/notes`                                                                                                                                                                         | `notes_manage`                                                                             |
+| 最近删除里的附件与笔记                       | `POST /api/v1/query/library-trash` 的 `list-attachments`                                                                                                                                                 | `library_trash_query` 的 `list-attachments`                                                |
 
 - 文献库展开一行读子项也用 `list`（[查询 2.1.2](06-retrieval-context.md#212-搜索请求与页面)“一篇文献是一个容器”），不另开接口。
 - 加文件的原始字节路由不建入库批次，不经文件清单；传输规则（空闲超时、文件名请求头、`application/octet-stream`）同其他字节路由（[2.4.3](#243-传输请求时长与-content-type)），结果为 `{attachment}`，字节相同已挂时返回原来那一项。
@@ -1747,7 +1729,7 @@ CLI 已初始化库上的结果格式保持；缺库查询由旧的隐式建库�
 | `maintenance.ingestBibliography` | 明确选择的本地文件/记录及受支持格式；返回匹配/新增/拒绝/冲突计数和 Literature ID | Literature | 仅提交通过验证的用户来源 observation；部分有效记录可提交，失败项在报告定位；不复制文件到不必要位置、不丢来源、不静默改写已有身份。 |
 | `maintenance.parseDocuments` | 已接纳 MaterialRef（ID + SHA-256）、解析规格和资源预算；返回精确 PDF 绑定与逐 profile RawParse 回执，或能力缺口/失败 | Parsing 接纳原始解析；Document/Evidence 另行发布校订稿 | 只处理给定材料，不下载、不调用 Analysis；失败保留原资产和已发布旧表示；新资源与 Markdown 字节不可覆盖。 |
 
-当前解析请求为 `{ literature_id, asset_id, asset_sha256, profiles?, force? }`，默认两种 profile、允许复用。共享边界冻结输入并验证已接纳 PDF；回执只含固定资产和逐 profile 原始解析结果/失败。旧 mode、默认文档 CAS 与 Document 回执已删除。解析不下载、不建档、不总结，也不修改阅读默认版本；仅显式 `complete parser` 可先获取 PDF，再运行同一 raw 服务。v11 及后续 catalog 是 raw 存储前提，入口不隐式迁移旧库。HTTP 保持现有认证、CSRF、协议版本与断连取消边界，见[解析运行接口](04-document-evidence.md#211-typescript-运行接口与独立文档协作)。
+当前解析请求为 `{ literature_id, asset_id, asset_sha256, profiles?, force? }`，默认两种 profile、允许复用。共享边界冻结输入并验证已接纳 PDF；回执只含固定资产和逐 profile 原始解析结果/失败。旧 mode、默认文档 CAS 与 Document 回执已删除。解析不下载、不建档、不总结，也不修改阅读默认版本；获取 PDF 与解析分别显式发起。v11 及后续 catalog 是 raw 存储前提，入口不隐式迁移旧库。HTTP 保持现有认证、CSRF、协议版本与断连取消边界，见[解析运行接口](04-document-evidence.md#211-typescript-运行接口与独立文档协作)。
 
 | `maintenance.analyze/synthesize` | 明确用途/问题、精确 InputManifest、规格及是否允许部分集合；返回 `KnowledgeArtifact`、实际覆盖/证据，或不适用/缺口/失败 | Analysis | 只能读指定已有输入并发布新不可变结果；缺输入返回 `Gap[]`，不调 Metadata/Acquisition/旧 completion；模型失败、不适用、零覆盖不得删除 PDF 或 ParserResult。跨文综合未获明确部分处理许可时，缺项使结果失败或标记为不完整，不能伪称覆盖全集。 |
 | `maintenance.submitExtractionBatch` | 调用方 `ExtractionSpec`、精确 InputManifest、一次有界 CandidateBatch；返回批次接纳/拒绝回执和逐记录结构/证据问题 | 调用方拥有规范/记录语义/策略与科学接纳；Extraction 校验中性交付；下游拥有最终数据集 | 不调用内部 Analysis/LLM，不调用外部发现/获取，不写 Literature 固定字段。单个批次全收或全拒；多批次任务失败不撤销先前接纳批次。结构/证据合格不代表科学接纳。 |
@@ -1810,11 +1792,11 @@ hash 表示内容或规范一致性，不证明来源可信、语义正确或调
 | 已接纳 PDF/Asset/ArtifactRef                                                                                | Public/API/Browser/manual Acquisition → Parsing、completion、PDF 导出和 Library detail                                                                                                         | 同一 owner → Document/Evidence、Q、Analysis、Extraction                             | ID/hash/不可变字节/相对路径保持；下游必须 pin `asset_sha256`，错误或后续失败不覆盖/删除有效资产。                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `ParserResult`（当前 parser-neutral Markdown 与资源）                                                       | Parsing/MinerU adapter → 旧 ContentAnalysis 与资产/解析读取                                                                                                                                    | Parsing → 新 Document/Evidence builder；旧 reader 继续受支持                        | 既有精确字段/哈希含义不变。新定位和表示版本包裹在独立 `DocumentRef`，不扩展旧 ParserResult 或将 `result_sha256` 直接当作 locator version。                                                                                                                                                                                                                                                                                                                                                            |
 | `LiteratureContent` 与当前 LiteratureStatus 投影                                                            | 旧 Analysis/ContentAnalysis → Literature detail、CLI content export、Web Library、completion/reuse                                                                                             | 旧消费者照读；新 Analysis/Q/Human 可并列读 KnowledgeArtifact                        | 旧格式、单一 current 视图与字段含义保持。不得把旧内容静默改解释为任意用途/问题结果；迁移投影须显式标 `legacy-final-content` 且不补造字段级 EvidenceRef。LiteratureStatus 留作兼容摘要，不作新模块的唯一 readiness。                                                                                                                                                                                                                                                                                   |
-| 操作报告（Discovery、Bibliography import/export、DatabaseCompletion、Jobs）                                 | 各 Entry/Jobs → CLI JSON/终端、WorkBench HTTP/Web Jobs                                                                                                                                         | operation-specific report v1 → CLI/Web/Agent adapter                                | 旧字段/退出码/goal 语义保留；尤其 `complete content` 的 `CONTENT_READY` 可含 PDF 获取+Parsing+旧 Analysis。新 Query/Analysis/Extraction 不返回该旧 report、不将其用于缺口 fallback。                                                                                                                                                                                                                                                                                                                  |
+| 操作报告（Discovery、Bibliography import/export、DatabaseCompletion、Jobs）                                 | 各 Entry/Jobs → CLI JSON/终端、WorkBench HTTP/Web Jobs                                                                                                                                         | operation-specific report v1 → CLI/Web/Agent adapter                                | 旧字段/退出码/goal 语义保留。新 Query/Analysis/Extraction 不返回该旧 report、不将其用于缺口 fallback。                                                                                                                                                                                                                                                                                                                                                                                                |
 | 配置文件与能力选择                                                                                          | Configuration owner → CLI/Web/Bootstrap/业务 Entry                                                                                                                                             | 同一 owner 提供新用例所需配置投影                                                   | 固定 home、普通/secret 分离及既有字段语义不改；首批 query/Document/Extraction 无新增配置字段。旧 `[discovery]` 仍按 ADR 0022 拒绝，不建立 Profile/配置迁移。                                                                                                                                                                                                                                                                                                                                          |
 | 书目交换格式                                                                                                | Literature bibliography owner → CLI/Web 及外部书目工具                                                                                                                                         | 同一 reader/writer                                                                  | 已支持格式和字段保留，不等待 PDF/KnowledgeArtifact；新 Knowledge/Candidate 不是书目字段。                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Catalog v1–v8 与 execution/runtime sub-schema                                                               | Storage → 当前 Library/Entry/Jobs；v1/v2 compatibility/migration gate                                                                                                                          | Catalog v3 的 Document/Evidence 基础；后续 owner-specific schema 单独演进           | v2 在 v1 业务表基础上加 execution/runtime；v3 在完整 v2 上仅加文档版本/资源/default/迁移记录，execution/runtime 子 schema 仍独立。v1/v2 原始事实不变。当前 TS 通用 reader 支持 v1–v8；v1/v2 可复核仍存的原始 PDF 文件级证据，Document writer 与固定版本阅读需 v3+，材料 Context 需 v4+，候选回执 writer 需显式 v5，单篇知识发布/读取需显式 v6，集合综合需显式 v7，知识检索投影需显式 v8。DDL、fingerprint、输入/读取矩阵与合成恢复见[版本化存储](07-versioned-storage.md#41-当前-schema-与显式转换)。 |
-| `LiteratureSelector.kind = "query"`                                                                         | 明确 `jobs create` / `complete` 入口 → Jobs/DatabaseCompletion 选择已请求目标                                                                                                                  | 可保留作维护 selector；新 Q 使用独立 QueryRequest                                   | 已按用户显式点选/调用维护命令时才是范围过滤器；不能将它解释成 query 命中后的自动排队许可。                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `LiteratureSelector.kind = "query"`                                                                         | 明确 `create_task` 的 `acquire-pdf`/`parse-documents` 入口 → Jobs/DatabaseCompletion 选择已请求目标                                                                                            | 可保留作维护 selector；新 Q 使用独立 QueryRequest                                   | 已按用户显式点选/调用维护命令时才是范围过滤器；不能将它解释成 query 命中后的自动排队许可。                                                                                                                                                                                                                                                                                                                                                                                                            |
 | 新 Document/Evidence、InputManifest、KnowledgeArtifact、ExtractionSpec/CandidateBatch                       | Document/Evidence 的固定版本 reader、InputManifest 准备、ExtractionSpec/候选交付已接通；KnowledgeArtifact 的单篇三用途及长文 v2 请求生产者、v6 reader 与 v7 集合综合执行、发布及 reader 已接通 | Parsing/Document, Entry/Analysis, 调用方/Extraction → 新 Q、Agent、人类、下游调用方 | 新增类型通过 contracts v1；旧 DTO/reader 不隐式消费。v5 只持久化规范、operation、回执及整个 manifest 的有限期依赖 pin；当前成功响应即时交付 accepted_batch，历史 payload 不入库。v6 单篇知识持久化独立内容、精确材料/文档依赖和默认 CAS，保留旧 LiteratureContent reader。共享 Operation/Receipt/AcceptedResult/Issue parser 拒绝未知字段并校验请求绑定；详见[提取交付首版合同](05-knowledge-processing.md#412-首版规范输入绑定与提交语义)。                                                          |
 
 完整 Agent knowledge API 尚未实现；当前公开 TypeScript/HTTP 已提供 Library 与 Document/Evidence 有界读取，M07-T01/T02 的元数据与已发布 DocumentVersion 检索、预算 Context 已接通；M06 单篇与集合知识产物已接通。M07-T03 的 v2 知识 Context 使用独立的 Catalog v8 显式知识索引，通过 `createQueryApplication(home).knowledgeContext.search`、`POST /api/v1/query/knowledge-context` 和查询 Web 页按共同排序、预算与游标混合读取材料和生成知识。知识索引由 `Application.maintenance.rebuildKnowledgeIndex`、`maintenance rebuild-knowledge-index` 或受同源会话/CSRF 保护的 `POST /api/v1/maintenance/rebuild-knowledge-index` 独立重建；材料 `rebuild-index` 及 v1 Context 不变。旧 Analysis 输出与 LiteratureContent 仍由既有 reader 证明兼容，新生产者与消费者分别见各模块技术设计。查询 HTTP 的 `/api/v1/query/document-default|document-describe|document-outline|document-segments|document-resources|document-slice|document-resource|material-evidence|evidence-resolve` 使用统一 `protocol_version:1` 封套，成功字段为 `result`；请求和响应由共享合同解析并绑定固定版本/材料。人类阅读页提供全局片段（包括无标题正文和首标题前引言）、目录与资源翻页，显示实际范围、证据和能力缺口；晚到的旧片段响应不会覆盖新选择。各预算/缺口见[④文档与证据](04-document-evidence.md#3-可读表示与有界读取)。

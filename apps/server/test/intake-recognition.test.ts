@@ -10,7 +10,10 @@ import {
   parseMetadataObservation,
   type MetadataObservation,
 } from "@sciretriever/contracts";
-import { createApplication } from "../src/bootstrap/application.js";
+import {
+  createApplication,
+  createQueryApplication,
+} from "../src/bootstrap/application.js";
 import {
   fileRecognitionClues,
   IntakeRecognitionService,
@@ -31,7 +34,6 @@ import {
   requestMetadataResponse,
 } from "../src/providers/shared/metadata-transport.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
-import { runCli } from "../src/cli/main.js";
 
 function observation(
   source = "crossref",
@@ -423,17 +425,14 @@ it("stages one synthetic PDF, keeps preview read-only, admits it and deduplicate
     const found = await app.library.search({ query: { needs_metadata: true } });
     expect(found.total_count).toBe(1);
     expect(found.items[0]!.needs_metadata).toBe(true);
-    expect(
-      (await app.library.detail(found.items[0]!.literature.literature_id))
-        .primary_pdf,
-    ).not.toBeNull();
-    const printed: string[] = [];
-    const queried = await runCli(
-      ["literature", "search", "--needs-metadata", "--json"],
-      { home: root, stdout: (value) => printed.push(value), stderr: () => {} },
+    const detail = await app.library.detail(
+      found.items[0]!.literature.literature_id,
     );
-    expect(queried.code).toBe(0);
-    expect(JSON.parse(printed.join("")).items).toHaveLength(1);
+    expect(detail.primary_pdf).not.toBeNull();
+    const q = await createQueryApplication(root);
+    const searched = await q.query!.search({ query: { needs_metadata: true } });
+    await q.close();
+    expect(searched.items).toHaveLength(1);
   } finally {
     await app.close();
     await rm(root, { recursive: true, force: true });

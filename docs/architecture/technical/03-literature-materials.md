@@ -2044,7 +2044,7 @@ IntakeRestorePreview               # 整批恢复之前，不写库
 - **不做的**：不获取 PDF，不放进文件夹，不对其他参考文献做任何事。
 - **结果**：`{outcome: "in-library" | "collected" | "added", literature_id, batch_id, title}`，`batch_id` 只在 `added` 时有值。请求等书目取完才返回，不建任务；网络与来源的预算同 6.4.12。
 - **撤回**：`added` 的按 6.4.11 撤回这个批次；`collected` 的移出文献库，回到候选。
-- **入口**：HTTP `POST /api/library/add-from-reference`；MCP `add_literatures` 接受 `from_reference: {literature_id, reference_id}`，与逐行的标识二选一；CLI `literature add --from-reference <文献> <参考文献>`。三处的结果相同。
+- **入口**：HTTP `POST /api/library/add-from-reference`；MCP `add_literatures` 接受 `from_reference: {literature_id, reference_id}`，与逐行的标识二选一。两处的结果相同。
 
 #### 6.4.16 导入文件的程序
 
@@ -2419,7 +2419,7 @@ HTTP 和 Browser 测试使用本地受控站点，不连接真实供应商。
 **入库后重新识别。**
 
 - 一个后台任务，用已保存的主 PDF 重新读 6.4.4 的线索，按 6.4.6 走前三步，规则与来源和入库时相同。适用于入库时读不出线索的文献，例如当时服务器没有 MuPDF。
-- 提交是维护写操作 `literature-recognize`（HTTP `POST /api/v1/maintenance/literature-recognize`，CLI `literature recognize`，MCP `recognize_literatures`，MCP 权限与发起获取元数据相同）：
+- 提交是维护写操作 `literature-recognize`（HTTP `POST /api/v1/maintenance/literature-recognize`，MCP `recognize_literatures`，MCP 权限与发起获取元数据相同）：
   - 请求 `{selector: {kind: "literatures", literature_ids} | {kind: "needs-metadata"}}`。`literatures` 为 1–1,000 个不重复的 ID；`needs-metadata` 在提交时固定为库里所有带书目待补标记、有主 PDF、未删除也未撤回的文献，超过 10,000 篇时以 `recognize-selection-too-large` 拒绝，不截断；一篇也没有时为 `recognize-selection-empty`。请求不合法为 `invalid-request`。
   - 这台服务器读不了 PDF（没有 MuPDF）时以 `pdf-reader-missing`（HTTP 409）拒绝，不建任务。
   - 返回所建的任务（与获取元数据任务提交后的形状相同），每篇文献是一个 `recognize-literature` 目标，在任务页可以暂停、继续、取消。CLI 等任务结束才返回。

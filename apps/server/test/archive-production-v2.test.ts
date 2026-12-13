@@ -13,7 +13,6 @@ import { SqliteArchiveTextStorage } from "../src/storage/archive-text.js";
 import { SqliteDocumentStorage } from "../src/document/storage.js";
 import { renderArrangement } from "../src/archive/render.js";
 import { startQueryOnlyWorkbench } from "../src/bootstrap/workbench.js";
-import { runCli } from "../src/cli/main.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/mcp/server.js";
@@ -421,18 +420,6 @@ it("shares arrangement queries across HTTP, CLI and MCP and rejects obsolete arc
       protocol_version: 1,
       result: expected,
     });
-    let out = "";
-    const result = await runCli(["archive", "arrangement", "--request", "-"], {
-      home: e.home,
-      stdin: (async function* () {
-        yield Buffer.from(JSON.stringify(request));
-      })(),
-      stdout: (value) => {
-        out += value;
-      },
-    });
-    expect(result.code).toBe(0);
-    expect(JSON.parse(out).result).toEqual(expected);
     const server = createMcpServer({ home: e.home }),
       client = new Client({ name: "archive-v2", version: "1" }),
       [a, b] = InMemoryTransport.createLinkedPair();
@@ -470,21 +457,6 @@ it("shares arrangement queries across HTTP, CLI and MCP and rejects obsolete arc
           protocol_version: 1,
           result: expected,
         });
-        let text = "";
-        expect(
-          (
-            await runCli(["document", operation, "--request", "-"], {
-              home: e.home,
-              stdin: (async function* () {
-                yield Buffer.from(JSON.stringify(request));
-              })(),
-              stdout: (s) => {
-                text += s;
-              },
-            })
-          ).code,
-        ).toBe(0);
-        expect(JSON.parse(text).result).toEqual(expected);
         const mcp = await client.callTool({
           name: "document_read",
           arguments: { operation, request },

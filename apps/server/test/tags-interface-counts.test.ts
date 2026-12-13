@@ -6,10 +6,9 @@ import { tagFixture } from "./tag-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { runCli } from "../src/cli/main.js";
 
 // Reached 4.1 s under Full (36/12) load, too close to the 5 s default.
-it("returns identical counts through HTTP, CLI and MCP after a merge deduplicates a paper", async () => {
+it("returns identical counts through HTTP and MCP after a merge deduplicates a paper", async () => {
   const e = await tagFixture();
   try {
     const parent = await e.create("Parent"),
@@ -44,12 +43,6 @@ it("returns identical counts through HTTP, CLI and MCP after a merge deduplicate
       for (const offset of [0, 2]) {
         const request = { limit: 2, offset };
         const page = await e.tags.list(request);
-        const cli = await runCli(
-          ["tags", "list", "--limit", "2", "--offset", String(offset)],
-          { home: e.home },
-        );
-        expect(cli.code).toBe(0);
-        expect(cli.value).toEqual(page);
         const response = await fetch(web.origin + "/api/v1/query/tags", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
