@@ -124,27 +124,9 @@ it("rebuilds the v4 index explicitly and searches Context in the real browser pa
     page.setDefaultTimeout(20_000);
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    await page.goto(`${web.origin}/?view=set`);
-    await page.getByRole("tab", { name: "索引与请求", exact: true }).click();
-    let rebuilds = 0;
-    page.on("request", (request) => {
-      if (request.url().includes("rebuild-index")) rebuilds++;
-    });
-    await page
-      .getByRole("button", { name: "重建全文索引", exact: true })
-      .click();
-    expect(rebuilds).toBe(0);
-    await page
-      .getByRole("dialog", { name: "重建全文索引？" })
-      .getByRole("button", { name: "重建全文索引", exact: true })
-      .click();
-    // The rebuild runs in the background; the card polls its status.
-    await expect
-      .poll(() => page.getByRole("status").allTextContents(), {
-        timeout: 20_000,
-      })
-      .toContainEqual(expect.stringContaining("全文索引已重建"));
-    expect(rebuilds).toBe(1);
+    // The Web rebuild is covered under 设置 → 系统; here the application
+    // rebuilds it, as CLI and MCP do.
+    await web.application.maintenance!.rebuildIndex();
     await page.goto(`${web.origin}/query?view=ask`);
     await page
       .getByRole("searchbox", { name: "问题或关键词", exact: true })

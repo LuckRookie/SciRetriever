@@ -15,7 +15,6 @@ export const sectionLabels = {
   tags: "标签词表",
   snapshots: "快照",
   disc: "找文献",
-  ins: "洞察",
   ask: "全文检索",
   syn: "综合",
   ext: "算子",

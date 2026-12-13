@@ -318,7 +318,7 @@ export default function Settings() {
     if (!configuration)
       return read.isError ? (
         section === "system" ? (
-          // The maintenance tools work without the configuration.
+          // The index rebuild works without the configuration.
           <SystemWithoutConfiguration
             error={read.error}
             onRetry={() => void refresh()}

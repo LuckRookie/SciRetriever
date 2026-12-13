@@ -5,7 +5,6 @@ import {
   parseSharedViewSettings,
   parseSharedViewUpsertRequest,
   SHARED_VIEW_LIMITS,
-  SHARED_VIEW_PAGES,
   type SharedShow,
   type SharedShowLiteratureLocation,
   type SharedShowResolveAction,
@@ -17,6 +16,7 @@ import {
   type SharedViewUpsertRequest,
 } from "@sciretriever/contracts";
 import type { ApiClient } from "./api.js";
+import { sections } from "./url.js";
 
 /**
  * 共同视野 (page specs “整体信息架构 → 共同视野”, product interface 4.6):
@@ -106,10 +106,10 @@ export function sharedAddress(href: string = location.href): string {
 export function collectSharedView(href: string = location.href) {
   const parameters = new URL(href).searchParams;
   const view = parameters.get("view");
-  // The address's page; a paper open is the reader (4.6 `page`).
+  // The page the address opens; a paper open is the reader (4.6 `page`).
   const page: SharedViewPage = parameters.get("literature")
     ? "reader"
-    : (SHARED_VIEW_PAGES.find((p) => p === view) ?? "lib");
+    : (sections.find((p) => p === view) ?? "lib");
   const read = <K extends SharedPartName>(name: K) => {
     try {
       return (parts.get(name)?.() ?? null) as Parts[K] | null;

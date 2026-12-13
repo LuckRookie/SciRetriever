@@ -116,11 +116,9 @@
     "apps/web/src/app/data/intake-progress.ts": 700,
     "apps/web/src/app/features/archive/Snapshots.tsx": 729,
     "apps/web/src/app/features/browser/Browser.tsx": 1129,
-    "apps/web/src/app/features/insights/Insights.tsx": 656,
     "apps/web/src/app/features/intake/Batch.tsx": 1348,
     "apps/web/src/app/features/library/Folders.tsx": 893,
     "apps/web/src/app/features/library/Library.tsx": 4789,
-    "apps/web/src/app/features/maintenance/Maintenance.tsx": 998,
     "apps/web/src/app/features/processing/Results.tsx": 1240,
     "apps/web/src/app/features/processing/RunOperator.tsx": 1009,
     "apps/web/src/app/features/reader/Reader.tsx": 4644,
@@ -137,8 +135,8 @@
     "apps/web/src/app/features/sources/SourceDirectory.tsx": 746,
     "apps/web/src/app/features/tags/Tags.tsx": 625,
     "apps/web/src/app/features/tasks/Tasks.tsx": 964,
-    "apps/web/src/app/shell/Application.tsx": 1328,
-    "apps/web/src/app/strings.ts": 859,
+    "apps/web/src/app/shell/Application.tsx": 1313,
+    "apps/web/src/app/strings.ts": 858,
     "apps/web/src/reading/document.ts": 2011,
     "apps/web/src/reading/layers/leaf.ts": 1014,
     "apps/web/src/reading/layers/map.ts": 715,
@@ -434,7 +432,6 @@
     "apps/web/src/app/features/browser/Browser.tsx#Browser": 169,
     "apps/web/src/app/features/browser/Browser.tsx#Viewer": 620,
     "apps/web/src/app/features/browser/ScreencastStage.tsx#ScreencastStage": 278,
-    "apps/web/src/app/features/insights/Insights.tsx#Insights": 346,
     "apps/web/src/app/features/intake/Batch.tsx#BatchPage": 782,
     "apps/web/src/app/features/intake/Discovery.tsx#Discovery": 295,
     "apps/web/src/app/features/intake/Dropzone.tsx#Dropzone": 245,
@@ -447,8 +444,6 @@
     "apps/web/src/app/features/library/OperationDialog.tsx#MaterialDialog": 326,
     "apps/web/src/app/features/library/ScopeTerms.tsx#ScopeTerms": 178,
     "apps/web/src/app/features/library/selection.ts#useRangeSelection": 250,
-    "apps/web/src/app/features/maintenance/Maintenance.tsx#Delivery": 299,
-    "apps/web/src/app/features/maintenance/Maintenance.tsx#Materials": 340,
     "apps/web/src/app/features/processing/Results.tsx#ResultList": 199,
     "apps/web/src/app/features/processing/Results.tsx#Detail": 880,
     "apps/web/src/app/features/processing/RunOperator.tsx#RunOperatorDialog": 659,
@@ -494,7 +489,7 @@
     "apps/web/src/app/features/tasks/TaskRun.tsx#RunRow": 179,
     "apps/web/src/app/features/tasks/Tasks.tsx#Tasks": 234,
     "apps/web/src/app/features/tasks/Tasks.tsx#TaskDetails": 258,
-    "apps/web/src/app/shell/Application.tsx#Workspace": 991,
+    "apps/web/src/app/shell/Application.tsx#Workspace": 980,
     "apps/web/src/app/shell/CommandPalette.tsx#Palette": 160,
     "apps/web/src/app/shell/FileDrop.tsx#FileDrop": 205,
     "apps/web/src/app/shell/FileDrop.tsx#FileDrop.useEffect()": 160,
@@ -529,7 +524,7 @@
     "packages/contracts/src/structure-annotation.ts#parseStructureAnnotation": 159,
     "packages/contracts/src/translation.ts#parseTranslatedPageLayoutPage": 191
   },
-  "repeatedLines": 2767,
+  "repeatedLines": 2750,
   "testFileLines": {
     "apps/server/test/application-assembly.test.ts": 2306,
     "apps/server/test/browser-article-flow.test.ts": 3890,
@@ -553,7 +548,7 @@
     "apps/web/test/next-reader-translation-cover.test.ts": 1629,
     "apps/web/test/reader-smoothness.test.ts": 1768
   },
-  "testRepeatedLines": 4114,
+  "testRepeatedLines": 4085,
   "unusedExports": {
     "apps/browser-extension/src/capture.ts": [
       "FileStatus",
@@ -1210,13 +1205,6 @@
     "apps/web/src/app/data/browser-sessions.ts": [
       "BrowserSession",
       "signOutEveryBrowser"
-    ],
-    "apps/web/src/app/data/citations.ts": [
-      "CitationEdge",
-      "CitationNetworkOptions",
-      "CitationNode",
-      "CitationQueryCoverage",
-      "CitationTruncation"
     ],
     "apps/web/src/app/data/drop-target.ts": [
       "LAYOUT_WORDS"

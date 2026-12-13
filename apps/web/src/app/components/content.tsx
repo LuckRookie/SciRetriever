@@ -201,30 +201,6 @@ export function Definition({
     </div>
   );
 }
-export function Figure({
-  number,
-  title,
-  meta,
-  children,
-}: {
-  number: number;
-  title: string;
-  meta?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <figure className="ui-figure">
-      <figcaption>
-        <span>
-          <span className="ui-figure-number">图 {number}</span>
-          <span className="ui-figure-title">{title}</span>
-        </span>
-        {meta ? <span className="ui-figure-meta">{meta}</span> : null}
-      </figcaption>
-      <div className="ui-block">{children}</div>
-    </figure>
-  );
-}
 type RichTitlePart =
   | string
   | { readonly tag: string; readonly parts: readonly RichTitlePart[] };

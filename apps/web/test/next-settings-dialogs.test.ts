@@ -15,7 +15,7 @@ const penColour = (page: Page) =>
     return colour;
   });
 
-it("groups the settings, lands old addresses, keeps keys beside their services, saves a row as it changes, and lists the maintenance tools (page specs “设置”)", async () => {
+it("groups the settings, lands old addresses, keeps keys beside their services, saves a row as it changes, and rebuilds the full-text index from 系统 (page specs “设置”)", async () => {
   let owner: TypeScriptConfigurationOwner;
   let baseline = "";
   const w = await nextWorkspace({
@@ -284,44 +284,26 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
     const copied = await page.evaluate(() => navigator.clipboard.readText());
     expect(copied).toMatch(/^status: parsing\/mineru:pipeline · /mu);
     expect(copied).toMatch(/^configuration_revision: \S+$/mu);
-    // 维护工具: one row a tool, the tool itself opening under it; no
-    // snapshot page inside, our own file button.
-    const tools = page.getByRole("group", { name: "维护工具" });
-    expect(await tools.locator(".ui-row-name").allTextContents()).toEqual([
-      "采用与解析材料",
-      "Agent 单篇分析",
-      "规范与交付",
-      "全文索引",
-      "提交加工请求 JSON",
-    ]);
-    await tools
-      .getByRole("button", { name: "采用与解析材料", exact: true })
+    // The maintenance tools are gone (CLI and MCP keep them); the full-text
+    // index rebuild stays, asked once and reported in its own row.
+    expect(await page.getByRole("group", { name: "维护工具" }).count()).toBe(0);
+    const index = page.getByRole("region", { name: "全文索引" });
+    let rebuilds = 0;
+    page.on("request", (request) => {
+      if (request.url().includes("rebuild-index")) rebuilds++;
+    });
+    await index
+      .getByRole("button", { name: "重建全文索引", exact: true })
       .click();
-    expect(await page.locator(".snapshot-list, .snapshot-detail").count()).toBe(
-      0,
-    );
-    expect(await tools.locator(".ui-card").count()).toBe(0);
-    expect(
-      await page
-        .getByRole("textbox", { name: "文献编号", exact: true })
-        .count(),
-    ).toBe(0);
-    await tools.getByRole("searchbox", { name: "文献", exact: true }).waitFor();
-    const file = tools.locator(".ui-file-picker").first();
-    expect(await file.locator("button.ui-button").textContent()).toBe(
-      "选择 PDF",
-    );
-    expect(await file.textContent()).toContain("未选择文件");
-    expect(
-      await tools
-        .locator('input[type="file"]')
-        .evaluateAll((inputs) =>
-          inputs.every((input) => input.getBoundingClientRect().width <= 1),
-        ),
-    ).toBe(true);
-    expect(await tools.textContent()).not.toMatch(
-      /Choose File|No file chosen/u,
-    );
+    expect(rebuilds).toBe(0);
+    await page
+      .getByRole("dialog", { name: "重建全文索引？" })
+      .getByRole("button", { name: "重建全文索引", exact: true })
+      .click();
+    await expect
+      .poll(() => index.getByRole("status").textContent(), { timeout: 20_000 })
+      .toContain("全文索引已重建");
+    expect(rebuilds).toBe(1);
 
     expect(w.errors).toEqual([]);
   } finally {
@@ -405,7 +387,7 @@ it("gives each dialog one primary button that names the action and its count, wi
   }
 }, 120000);
 
-it("shows one page for an invalid address with the way back to the library", async () => {
+it("shows one page for an invalid address with the way back to the library, and opens the library for a removed page", async () => {
   const w = await nextWorkspace();
   try {
     const page = w.page;
@@ -438,6 +420,10 @@ it("shows one page for an invalid address with the way back to the library", asy
     expect(url.searchParams.get("view")).toBe("lib");
     expect(url.searchParams.has("literature")).toBe(false);
     expect(url.searchParams.has("reader")).toBe(false);
+    // A removed page's address (洞察, 2026-12-13) opens the library instead.
+    await page.goto(`${w.origin}/?view=ins&scope=all`);
+    await page.locator('[aria-label="文献列表"] .paper-row').first().waitFor();
+    expect(await page.locator(".page-not-found").count()).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

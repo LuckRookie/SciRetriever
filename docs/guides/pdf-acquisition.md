@@ -12,7 +12,7 @@
 
 用户明确提供的 PDF 可通过 CLI `sciretriever import pdf LITERATURE_ID /absolute/path/article.pdf --json` 或公开 TypeScript `Application.maintenance.ingestPdf({ literature_id, bytes }, signal?)` 接纳。CLI 只读原文件，将字节交给共享维护用例；成功返回包含接纳 ID、SHA-256 和内部相对引用的 receipt。用户原文件不移动、不修改、不删除。目标必须是已有具体 Literature 且尚无当前主 PDF；空文件、损坏或不符合当前非加密可读合同的 PDF 拒绝；文章身份尚未确认不阻止接纳，已有主 PDF 不被替换。接纳只发布 `ASSET_READY` 材料，不接着解析或分析，也不调用外部发现/下载。
 
-可从 `@sciretriever/server` 启动 `startMaintenanceWorkbench({ home })` 获得独立本机维护页：`/` 上传 PDF，`/query` 阅读已保存资料。启动前该 home 必须已有当前结构的 catalog；维护服务不自动迁移用户 catalog。以下命令在安装了该包的 Node 22.19.0 环境中启动服务，按 Ctrl-C 关闭：
+可从 `@sciretriever/server` 启动 `startMaintenanceWorkbench({ home })` 获得独立本机维护服务：`/` 是文献库与阅读页，`/query` 只读阅读已保存资料；网页不提供上传 PDF，上传用上面的 CLI 或 MCP 分段上传。启动前该 home 必须已有当前结构的 catalog；维护服务不自动迁移用户 catalog。以下命令在安装了该包的 Node 22.19.0 环境中启动服务，按 Ctrl-C 关闭：
 
 ```bash
 node --input-type=module <<'NODE'
@@ -27,7 +27,7 @@ process.once('SIGINT', () => {
 NODE
 ```
 
-页面不需要 Browser 会话；上传通过同源 cookie/CSRF 和 `POST /api/v1/maintenance/ingest-pdf` 交付最多 16 MiB 的 `application/pdf` 字节，HTTP 不接受路径字段。公开 TypeScript `ingestPdf({ literature_id, bytes }, signal?)` 也执行同一 16 MiB 限额。程序消费者可直接使用上述 TypeScript API。读取端继续使用独立 `createQueryApplication`/`startQueryOnlyWorkbench`；只读入口不会顺便接纳文件。
+维护服务不需要 Browser 会话；它的 `POST /api/v1/maintenance/ingest-pdf` 经同源 cookie/CSRF 接收最多 16 MiB 的 `application/pdf` 字节，HTTP 不接受路径字段。公开 TypeScript `ingestPdf({ literature_id, bytes }, signal?)` 也执行同一 16 MiB 限额。程序消费者可直接使用上述 TypeScript API。读取端继续使用独立 `createQueryApplication`/`startQueryOnlyWorkbench`；只读入口不会顺便接纳文件。
 
 `complete parser` 显式获取缺少的主 PDF，并生成部署 profile 的一份原始解析；不生成总结或默认阅读文档。解析不足、失败或取消时，已接纳的 PDF、来源、hash 和成功的原始解析保留。补全报告通过五个互斥分区及稳定失败码表示结果，不再包含旧总结清理字段。稍后明确重试会复用成功的 profile；解析失败不会把 PDF 当作坏文件重取。Acquisition 对非 PDF、损坏或不可读文件的拒绝仍独立生效，文章身份未验证不阻止接纳。
 

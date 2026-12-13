@@ -13,7 +13,6 @@ export const PROCESSING_TABS = [
   { id: "ext", label: "算子" },
   { id: "snapshots", label: "快照" },
   { id: "tags", label: "标签词表" },
-  { id: "ins", label: "洞察" },
 ] as const;
 export type ProcessingTab = (typeof PROCESSING_TABS)[number]["id"];
 export const processingTabs: readonly string[] = PROCESSING_TABS.map(
@@ -38,11 +37,11 @@ export const PROCESSING_TOP = {
   rerun: null,
   rerunHash: null,
 } as const;
-/** The query entrance reads results and insights; the rest need the workspace. */
-const READ_ONLY: readonly string[] = ["ext", "ins"];
+/** The query entrance reads results; the rest need the workspace. */
+const READ_ONLY: readonly string[] = ["ext"];
 
 /**
- * “加工” and its four tabs, the same on each of them; the tab's own action
+ * “加工” and its three tabs, the same on each of them; the tab's own action
  * sits at the header's right. A page drilled into (one snapshot, one result)
  * keeps its own header instead.
  */

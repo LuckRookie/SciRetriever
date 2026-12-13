@@ -5,10 +5,7 @@ import {
   CITATION_SEED_LIMIT as SEED_LIMIT,
   type LiteratureChoice,
 } from "../../data/library.js";
-import {
-  ChoiceText,
-  LiteratureSearch,
-} from "../maintenance/LiteraturePicker.js";
+import { ChoiceText, LiteratureSearch } from "./LiteratureSearch.js";
 
 /** The list shows this many seeds before “另外 n 篇”. */
 const SHOWN = 5;

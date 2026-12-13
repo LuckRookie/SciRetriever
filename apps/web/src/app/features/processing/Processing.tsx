@@ -23,7 +23,6 @@ import {
 import { ProcessingHeader } from "./ProcessingPage.js";
 import "./processing.css";
 const Results = lazy(() => import("./Results.js"));
-const Maintenance = lazy(() => import("../maintenance/Maintenance.js"));
 
 /** Operators: run records and results first, the operator catalogue second. */
 export default function Processing() {
@@ -31,6 +30,7 @@ export default function Processing() {
     api = useApi(),
     shell = useShell(),
     canCreate = api.kind === "workspace";
+  // The former 规范与交付 address (`tools=delivery`) lands on the catalogue.
   const catalog =
     route.parameters.get("tools") === "delivery" ||
     route.parameters.get("tab") === "operators";
@@ -139,66 +139,51 @@ function OperatorCatalog({
       }),
   });
   return (
-    <>
-      <Section
-        title="内置算子"
-        description="每个算子读取与产出的内容由算子定义决定；运行时仅需选择范围并填写规范。"
-      >
-        {registry.isPending ? <Skeleton rows={3} /> : null}
-        {registry.error ? (
-          <ErrorNotice message={processingError(registry.error)} />
-        ) : null}
-        <ul className="operator-catalog">
-          {OPERATORS.map((operator) => {
-            const entry = registry.data?.find((p) => p.id === operator.id);
-            const reads = entry?.reads
-              ? parseProcessorReads(entry.reads)
-              : null;
-            return (
-              <li key={operator.id}>
-                <div>
-                  <h3>{processorName(operator.id)}</h3>
-                  <p>{operator.description}</p>
-                  <p className="operator-catalog-meta">
-                    {entry ? `版本 ${String(entry.version)}` : "当前服务不可用"}
-                    {reads
-                      ? ` · 读取${
-                          {
-                            main: "正文",
-                            supplementary: "补充材料",
-                            all: "正文与补充材料",
-                          }[reads.parts]
-                        } · ${
-                          reads.roles === "all"
-                            ? "全部章节"
-                            : reads.roles
-                                .map((r) => sectionRoleNames[r] ?? "其他章节")
-                                .join("、")
-                        }`
-                      : ""}
-                  </p>
-                </div>
-                {canCreate ? (
-                  <Button
-                    isDisabled={!entry}
-                    onPress={() => onRun(operator.id)}
-                  >
-                    运行
-                  </Button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      </Section>
-      <Section
-        title="规范与外部交付"
-        description="管理已保存的提取规范，或将规范交由外部工具执行并导入结果。"
-      >
-        <Suspense fallback={<Skeleton />}>
-          <Maintenance deliveryOnly />
-        </Suspense>
-      </Section>
-    </>
+    <Section
+      title="内置算子"
+      description="每个算子读取与产出的内容由算子定义决定；运行时仅需选择范围并填写规范。"
+    >
+      {registry.isPending ? <Skeleton rows={3} /> : null}
+      {registry.error ? (
+        <ErrorNotice message={processingError(registry.error)} />
+      ) : null}
+      <ul className="operator-catalog">
+        {OPERATORS.map((operator) => {
+          const entry = registry.data?.find((p) => p.id === operator.id);
+          const reads = entry?.reads ? parseProcessorReads(entry.reads) : null;
+          return (
+            <li key={operator.id}>
+              <div>
+                <h3>{processorName(operator.id)}</h3>
+                <p>{operator.description}</p>
+                <p className="operator-catalog-meta">
+                  {entry ? `版本 ${String(entry.version)}` : "当前服务不可用"}
+                  {reads
+                    ? ` · 读取${
+                        {
+                          main: "正文",
+                          supplementary: "补充材料",
+                          all: "正文与补充材料",
+                        }[reads.parts]
+                      } · ${
+                        reads.roles === "all"
+                          ? "全部章节"
+                          : reads.roles
+                              .map((r) => sectionRoleNames[r] ?? "其他章节")
+                              .join("、")
+                      }`
+                    : ""}
+                </p>
+              </div>
+              {canCreate ? (
+                <Button isDisabled={!entry} onPress={() => onRun(operator.id)}>
+                  运行
+                </Button>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
   );
 }

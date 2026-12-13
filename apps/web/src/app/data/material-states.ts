@@ -1,13 +1,9 @@
-import type {
-  LibraryCounts,
-  LibraryQuery,
-  LiteratureSearchItem,
-} from "@sciretriever/contracts";
+import type { LibraryCounts, LibraryQuery } from "@sciretriever/contracts";
 import { statusLabels } from "../strings.js";
 
 /**
- * The material categories of the library's quick filters and the insights'
- * “材料状态” (page specs “界面用词”): what a paper has in hand. They do not
+ * The material categories of the library's quick filters (page specs
+ * “界面用词”): what a paper has in hand. They do not
  * overlap, so their counts add up to the total. “只有书目” and “没找到 PDF”
  * split the papers without a primary PDF by whether the automatic routes are
  * exhausted; the rest are the paper's status.
@@ -77,13 +73,6 @@ export function materialCountTruncated(
     ? counts.material_counts[state].truncated === true
     : counts.count_truncated === true;
 }
-/** The category one paper is in. */
-export function itemMaterialState(item: LiteratureSearchItem): MaterialState {
-  const status = item.literature.status;
-  if (status === "UNREVIEWED")
-    return item.needs_manual_pdf ? "unavailable" : "metadata";
-  return status;
-}
 /** The query with one category selected, or none (“全部”); other conditions stay. */
 export function materialQuery(
   query: LibraryQuery,
@@ -118,7 +107,6 @@ export function queryMaterialState(query: LibraryQuery): MaterialState | "" {
 /**
  * The scope the category counts describe: the query without its category,
  * so every category has its number and switching between them changes none.
- * The library's quick filters and the insights read the same counts.
  */
 export function materialCountScope(query: LibraryQuery): LibraryQuery {
   return {

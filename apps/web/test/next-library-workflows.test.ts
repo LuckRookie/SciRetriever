@@ -416,13 +416,13 @@ it("aborts a library search when navigating to another page and ignores its late
     });
     await searchLibrary(page, "Unparsed");
     await began;
-    await openProcessingEntry(page.getByLabel("主导航"), "洞察");
-    await page.locator(".insight-figures").waitFor();
+    await openProcessingEntry(page.getByLabel("主导航"), "快照");
+    await page.locator(".snapshot-list").waitFor();
     await expect.poll(() => cancelled, { timeout: 20_000 }).toBe(true);
     release();
     await page.unrouteAll({ behavior: "wait" });
-    expect(new URL(page.url()).searchParams.get("view")).toBe("ins");
-    expect(await page.locator(".insight-figures").count()).toBe(1);
+    expect(new URL(page.url()).searchParams.get("view")).toBe("snapshots");
+    expect(await page.locator(".snapshot-list").count()).toBe(1);
     expect(await page.locator(".paper-row").count()).toBe(0);
     expect(w.env.modelCalls).toBe(0);
     expect(await w.env.app.jobs!.listJobs(10)).toHaveLength(0);

@@ -14,7 +14,6 @@ export const sections = [
   "tags",
   "snapshots",
   "disc",
-  "ins",
   "ask",
   "syn",
   "ext",
@@ -27,6 +26,8 @@ export const sections = [
   "gallery",
 ] as const;
 export type Section = (typeof sections)[number];
+/** Pages that were removed: their old addresses open the library (`lib`). */
+const retiredSections: readonly string[] = ["ins"];
 export type ReaderMode = "pdf" | "doc" | "know" | "edit" | "results";
 /**
  * The reading layer of the full text (reading-experience 3.3.1): `layer` in
@@ -123,7 +124,11 @@ export function parseUrl(search: string): UrlState {
     sort = request.sort;
     if (parameters.has("literature"))
       literature = parseLiteratureId(parameters.get("literature"));
-    if (view && !sections.includes(view as Section))
+    if (
+      view &&
+      !sections.includes(view as Section) &&
+      !retiredSections.includes(view)
+    )
       throw new Error("未知页面");
     if (reader && !["pdf", "doc", "know", "edit", "results"].includes(reader))
       throw new Error("未知阅读视图");

@@ -5,7 +5,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Button, RichTitle, SearchField } from "../../components/index.js";
+import { RichTitle, SearchField } from "../../components/index.js";
 import {
   emptyQuery,
   literatureChoice,
@@ -174,53 +174,6 @@ export function LiteratureSearch({
           })}
         </ul>
       ) : null}
-    </div>
-  );
-}
-
-/** Picks one paper from the library (`LiteratureSearch`), then shows it. */
-export function LiteraturePicker({
-  value,
-  onChange,
-  isDisabled = false,
-}: {
-  value: string;
-  onChange: (id: string) => void;
-  isDisabled?: boolean;
-}) {
-  const [chosen, setChosen] = useState<LiteratureChoice | null>(null);
-  if (value)
-    return (
-      <div className="literature-picker" data-chosen="true">
-        <p className="literature-picker-chosen">
-          {chosen?.id === value ? (
-            <ChoiceText choice={chosen} />
-          ) : (
-            <span className="literature-picker-title">已选择的文献</span>
-          )}
-        </p>
-        <Button
-          variant="text"
-          size="compact"
-          isDisabled={isDisabled}
-          onPress={() => {
-            setChosen(null);
-            onChange("");
-          }}
-        >
-          更换文献
-        </Button>
-      </div>
-    );
-  return (
-    <div className="literature-picker">
-      <LiteratureSearch
-        isDisabled={isDisabled}
-        onPick={(choice) => {
-          setChosen(choice);
-          onChange(choice.id);
-        }}
-      />
     </div>
   );
 }

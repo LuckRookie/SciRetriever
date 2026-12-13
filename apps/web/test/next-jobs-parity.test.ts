@@ -418,7 +418,7 @@ describe("durable task workbench", () => {
       await rm(home, { recursive: true, force: true });
     }
   }, 90000);
-  it("submits fixed processing operations, preserves partial results on failure and retries only the missing operation", async () => {
+  it("runs fixed processing operations, preserves partial results on failure and retries only the missing operation", async () => {
     const env = await coreProcessingFixture();
     env.setParseHook(async () => {
       if (env.parseCalls === 2)
@@ -481,38 +481,24 @@ describe("durable task workbench", () => {
         name: "任务详情",
         exact: true,
       });
+      // The raw request goes in by the application (the Web's raw-request
+      // form is gone); the task page takes it from there.
       const submit = async (key: string, count: number) => {
-        // 系统 → 维护工具: one row a tool, opened in place.
-        await page.goto(`${server.origin}/?view=set&setting=advanced`);
-        await page
-          .getByRole("button", { name: "提交加工请求 JSON", exact: true })
-          .click();
-        await page.getByLabel("加工请求 JSON", { exact: true }).fill(
-          JSON.stringify({
-            schema_version: 1,
-            idempotency_key: key,
-            operations: Array.from({ length: count }, () => ({
-              operation: "parse-documents",
-              request: {
-                ...env.rawParseRequest,
-                profiles: ["pipeline"],
-                force: true,
-              },
-            })),
-          }),
-        );
-        await page
-          .getByRole("button", { name: "提交任务", exact: true })
-          .click();
-        await page
-          .getByRole("dialog", { name: "提交加工任务？", exact: true })
-          .getByRole("button", { name: "提交任务", exact: true })
-          .click();
-        await page
-          .getByRole("button", { name: "查看任务", exact: true })
-          .click();
+        const { job_id } = await env.app.processingTasks!.submit({
+          schema_version: 1,
+          idempotency_key: key,
+          operations: Array.from({ length: count }, () => ({
+            operation: "parse-documents",
+            request: {
+              ...env.rawParseRequest,
+              profiles: ["pipeline"],
+              force: true,
+            },
+          })),
+        });
+        await page.goto(`${server.origin}/?view=task&task=${job_id}`);
         await drawer.getByText("未启动", { exact: true }).first().waitFor();
-        return new URL(page.url()).searchParams.get("task")!;
+        return job_id;
       };
       const control = (name: string) =>
         drawer

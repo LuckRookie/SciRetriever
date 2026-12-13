@@ -77,7 +77,7 @@ it("keeps the library and its folders above and the other pages fixed below, wit
         .getByRole("button", { name: "找文献" })
         .count(),
     ).toBe(0);
-    // “加工” is one entrance: 算子 opens, and the four pages are its tabs.
+    // “加工” is one entrance: 算子 opens, and the three pages are its tabs.
     const entrance = nav.getByRole("button", { name: "加工", exact: true });
     expect(await nav.getByRole("button", { name: "算子" }).count()).toBe(0);
     await entrance.click();
@@ -87,15 +87,13 @@ it("keeps the library and its folders above and the other pages fixed below, wit
       "算子",
       "快照",
       "标签词表",
-      "洞察",
     ]);
     expect(new URL(page.url()).searchParams.get("view")).toBe("ext");
     expect(await entrance.getAttribute("aria-current")).toBe("page");
-    // Each tab is its own address; the entrance stays current on all four.
+    // Each tab is its own address; the entrance stays current on all three.
     for (const [name, view] of [
       ["快照", "snapshots"],
       ["标签词表", "tags"],
-      ["洞察", "ins"],
     ] as const) {
       await tabs.getByRole("tab", { name, exact: true }).click();
       await expect
@@ -111,7 +109,7 @@ it("keeps the library and its folders above and the other pages fixed below, wit
     await page.goBack();
     await expect
       .poll(() => new URL(page.url()).searchParams.get("view"))
-      .toBe("tags");
+      .toBe("snapshots");
     // The reader's drawer and the narrow drawer hold the same sidebar.
     await page.goto(`${w.origin}/?literature=${missingId}&reader=pdf`);
     await page.getByRole("button", { name: "打开导航", exact: true }).click();

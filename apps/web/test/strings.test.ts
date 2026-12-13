@@ -90,7 +90,7 @@ it("gives one meaning one word on screen (page specs “界面用词”)", async
     UNAVAILABLE: "没找到 PDF",
     EXCLUDED: "已排除",
   });
-  // The quick filters and the insights' categories take the same words.
+  // The quick filters take the same words as the status labels.
   expect(
     MATERIAL_STATES.map((state) => [state.label, statusLabels[state.tone]]),
   ).toEqual(MATERIAL_STATES.map((state) => [state.label, state.label]));

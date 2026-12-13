@@ -1024,12 +1024,6 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     ready: '[data-testid="retrieval-level"]',
   },
   {
-    id: "insights",
-    name: "洞察",
-    route: route("ins"),
-    ready: '[aria-label="洞察视图"]',
-  },
-  {
     id: "tasks",
     name: "任务 · 列表",
     route: route("task"),
@@ -1280,9 +1274,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
       ready:
         name === "获取 PDF"
           ? ".source-table"
-          : name === "系统"
-            ? ".maintenance-rows"
-            : ".settings-content .ui-row-section",
+          : ".settings-content .ui-row-section",
     }),
   ),
   {

@@ -46,7 +46,7 @@ it("records reproducible computed-style evidence on the synthetic React workspac
         jobs: (await w.env.app.jobs!.listJobs(20)).length,
       };
       const pages = output
-        ? ["lib", "disc", "ins", "ask", "syn", "ext", "task", "web", "set"]
+        ? ["lib", "disc", "ask", "syn", "ext", "task", "web", "set"]
         : ["lib"];
       for (const name of pages) {
         await w.page.goto(`${w.origin}/?view=${name}`);

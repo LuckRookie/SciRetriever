@@ -1384,16 +1384,14 @@
     display: flex;
     justify-content: flex-end;
   }
-  .ui-section,
-  .ui-figure {
+  .ui-section {
     margin: var(--space-6) 0 0;
     min-width: 0;
   }
   .ui-section:first-child {
     margin-top: var(--space-5);
   }
-  .ui-section > header,
-  .ui-figure > figcaption {
+  .ui-section > header {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
@@ -1456,27 +1454,6 @@
   .ui-definition-value {
     color: var(--fg2);
     font-size: var(--text-caption);
-  }
-  .ui-figure > .ui-block {
-    padding: var(--space-5);
-  }
-  .ui-figure > figcaption > span:first-child {
-    display: inline-flex;
-    align-items: baseline;
-    gap: var(--space-2);
-  }
-  .ui-figure-number {
-    color: var(--fg2);
-    font-size: var(--text-caption);
-    font-variant-numeric: tabular-nums;
-  }
-  .ui-figure-title {
-    font: 600 var(--type-section) / var(--lh-heading) var(--sans);
-  }
-  .ui-figure-meta {
-    color: var(--fg2);
-    font-size: var(--text-caption);
-    font-variant-numeric: tabular-nums;
   }
   .ui-master-detail {
     display: grid;

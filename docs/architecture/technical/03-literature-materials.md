@@ -945,7 +945,7 @@ persistent context 中的文章隔离/临时资源清理和本地 Chromium found
        └─ 失败：系统错误；用户原文件保持不变
 ```
 
-Web、CLI 与 MCP 的手动接纳走入库的文件通道（[产品接口 2.4.2](01-product-interface.md#242-入库-http)中的补 PDF），没有大小上限；它交来即入库，归入发起入口当天的“补充文件”批次（[6.4.2](#642-过程与状态)）。上面的流程、唯一主 PDF 与不替换的规则不变；已有主 PDF 而交来的 PDF 字节不同时，照文件通道挂成附件（[6.1](#61-书目交换规则)“文件清单”）。工作区网页的“上传 PDF”同样走补 PDF。只有独立维护入口没有入库路由，仍经旧的维护路由，并在网页上限 16 MiB。
+Web、CLI 与 MCP 的手动接纳走入库的文件通道（[产品接口 2.4.2](01-product-interface.md#242-入库-http)中的补 PDF），没有大小上限；它交来即入库，归入发起入口当天的“补充文件”批次（[6.4.2](#642-过程与状态)）。上面的流程、唯一主 PDF 与不替换的规则不变；已有主 PDF 而交来的 PDF 字节不同时，照文件通道挂成附件（[6.1](#61-书目交换规则)“文件清单”）。工作区网页的“上传 PDF”同样走补 PDF。只有独立维护入口没有入库路由，它的旧维护路由上限 16 MiB，网页不再调用。
 
 用户文件从始至终不属于 Storage staging 或 ArtifactStore，不参加对账与回收。旧兼容清理只可能作用于内部副本；新分析不授权删除，内部副本的处置也须经过独立材料决定与依赖检查。
 
@@ -2477,6 +2477,6 @@ AcceptedManualPdf
 
 `relation.role` 必须为 `primary-pdf`，`relation.source_url` 为空，provenance 使用 `source_kind = "user"` 和稳定 `source_name = "manual-pdf"`，并以内部复制字节的 SHA-256 作为输入 hash。只有内部不可变 Asset 和唯一关系都已经提交后才能返回成功。
 
-以下情况直接形成稳定输入验证错误，不返回 `NoPrimaryPdf`：用户文件不存在或不可读、基本 PDF 检查失败、目标 Literature 不存在，或者该 Literature 已有当前主 PDF。文件发布、事务或 stale 复检失败仍是系统错误。手动接纳不进入自动 Source 顺序或自动 tried set，也不增加第四个 `AcquisitionPath`。当前 TypeScript `Application.maintenance.ingestPdf` 使用 transfer/acceptance/identity-validation 与不可变 publication；CLI 本地文件、公开 TS 字节和 Web 受控上传调用同一用例，不启动自动 Source、Parsing 或 Analysis；目标是三者都经入库的文件通道（[4.5.1](#451-手动接纳流程)）。独立维护页不要求 Browser runtime，上传协议不接受本机路径。
+以下情况直接形成稳定输入验证错误，不返回 `NoPrimaryPdf`：用户文件不存在或不可读、基本 PDF 检查失败、目标 Literature 不存在，或者该 Literature 已有当前主 PDF。文件发布、事务或 stale 复检失败仍是系统错误。手动接纳不进入自动 Source 顺序或自动 tried set，也不增加第四个 `AcquisitionPath`。当前 TypeScript `Application.maintenance.ingestPdf` 使用 transfer/acceptance/identity-validation 与不可变 publication；CLI 本地文件、公开 TS 字节和 Web 受控上传调用同一用例，不启动自动 Source、Parsing 或 Analysis；目标是三者都经入库的文件通道（[4.5.1](#451-手动接纳流程)）。独立维护入口不要求 Browser runtime，上传协议不接受本机路径。
 
 Acquisition 只复制用户字节，不移动、改名、截断、覆盖或删除用户原文件。成功只形成 `ASSET_READY` 并清除已有自动获取耗尽事实；Parsing 与 Analysis 由后续独立数据库补全操作发起。

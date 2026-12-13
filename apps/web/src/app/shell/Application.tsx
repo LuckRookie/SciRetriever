@@ -227,14 +227,10 @@ const SourceStatistics = page(
 );
 const Browser = page(() => import("../features/browser/Browser.js"));
 const Retrieval = page(() => import("../features/retrieval/Retrieval.js"));
-const Insights = page(() => import("../features/insights/Insights.js"));
 const Settings = page(() => import("../features/settings/Settings.js"));
 const Processing = page(() => import("../features/processing/Processing.js"));
 const Synthesis = page(() => import("../features/archive/Snapshots.js"));
 const Intake = page(() => import("../features/intake/Intake.js"));
-const Maintenance = page(
-  () => import("../features/maintenance/Maintenance.js"),
-);
 
 class PageBoundary extends Component<
   { children: ReactNode; resetKey: string },
@@ -692,10 +688,9 @@ function Workspace({ api }: { api: ApiClient }) {
     setDrawer(false);
   };
   const available = (section: Section) =>
-    api.kind === "workspace" ||
-    ["lib", "ins", "ask", "syn", "ext"].includes(section);
+    api.kind === "workspace" || ["lib", "ask", "syn", "ext"].includes(section);
   const placeSections = (["disc", "ask", "task"] as const).filter(available),
-    processingSections = (["ext", "snapshots", "tags", "ins"] as const).filter(
+    processingSections = (["ext", "snapshots", "tags"] as const).filter(
       available,
     );
   const inProcessing =
@@ -811,7 +806,7 @@ function Workspace({ api }: { api: ApiClient }) {
             icon={<Icon name="set" />}
             onPress={() => go("set")}
           >
-            {api.kind === "maintenance" ? "高级维护" : "设置"}
+            设置
           </Button>
         ) : null}
       </div>
@@ -853,19 +848,13 @@ function Workspace({ api }: { api: ApiClient }) {
     ) : route.section === "ask" ? (
       <Retrieval />
     ) : route.section === "set" ? (
-      api.kind === "maintenance" ? (
-        <Maintenance />
-      ) : (
-        <Settings />
-      )
+      <Settings />
     ) : route.section === "ext" ? (
       <Processing />
     ) : route.section === "syn" ? (
       <Synthesis />
-    ) : route.section === "disc" ? (
-      <Intake />
     ) : (
-      <Insights />
+      <Intake />
     );
   // Navigating closes the navigation drawer.
   useEffect(() => {
@@ -1147,11 +1136,7 @@ function Workspace({ api }: { api: ApiClient }) {
     ? sectionLabels.task
     : (processingSections as readonly Section[]).includes(route.section)
       ? processingLabel
-      : route.section === "set"
-        ? api.kind === "maintenance"
-          ? "高级维护"
-          : "设置"
-        : sectionLabels[route.section];
+      : sectionLabels[route.section];
   const topBarElement = (
     <header
       className={`workspace-header top-bar${readerPage ? " reader-topbar" : ""}`}

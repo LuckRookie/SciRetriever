@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { ConfigurationReadinessItem } from "@sciretriever/contracts";
 import {
@@ -19,12 +19,16 @@ import {
 import { useApi } from "../../data/query.js";
 import { useShell } from "../../shell/context.js";
 import { copyText } from "../../../browser-platform.js";
-import { errorMessage } from "../../strings.js";
+import { errorMessage, retrievalStrings } from "../../strings.js";
 import { sourceName } from "../../data/acquisition-wording.js";
 import { field, text, useSettingsConfiguration } from "./configuration.js";
 import { runtimeStatus } from "./configuration-data.js";
-
-const Maintenance = lazy(() => import("../maintenance/Maintenance.js"));
+import {
+  rebuildProgress,
+  useIndexStatus,
+  useRebuildIndex,
+  working,
+} from "../retrieval/IndexLine.js";
 
 /**
  * A status line's name for people (page specs “设置 → 系统”): what it is,
@@ -188,8 +192,8 @@ function PathRow({
 
 /**
  * “设置 → 系统” (page specs): where the library's files are, how the
- * running service stands, reading the configuration file again, and the
- * maintenance tools.
+ * running service stands, reading the configuration file again, and
+ * rebuilding the full-text index.
  */
 export function SystemSettings({
   onReload,
@@ -321,13 +325,11 @@ export function SystemSettings({
           ) : null}
         </Rows>
       </RowSection>
-      <Suspense fallback={<p role="status">正在打开维护工具…</p>}>
-        <Maintenance embedded />
-      </Suspense>
+      <IndexRebuild />
     </>
   );
 }
-/** The configuration could not be read: the tools still open. */
+/** The configuration could not be read: the index can still be rebuilt. */
 export function SystemWithoutConfiguration({
   error,
   onRetry,
@@ -341,9 +343,70 @@ export function SystemWithoutConfiguration({
         message={`配置读取失败：${errorMessage(error)}`}
         onRetry={onRetry}
       />
-      <Suspense fallback={<p role="status">正在打开维护工具…</p>}>
-        <Maintenance embedded />
-      </Suspense>
+      <IndexRebuild />
     </>
+  );
+}
+/**
+ * The administrator's on-demand rebuild of the full-text index; the
+ * retrieval page offers one only while the index needs it. The rebuild runs
+ * on the server: this row queues it and reads its state.
+ */
+function IndexRebuild() {
+  const index = useIndexStatus(null).data,
+    rebuild = useRebuildIndex();
+  // The finish time seen when the rebuild was asked for, so an older
+  // finished rebuild is not reported as this one.
+  const [asked, setAsked] = useState<string | null | undefined>(undefined);
+  const rebuilding = !!index && working(index) && index.operation === "rebuild";
+  let text: string = retrievalStrings.indexRebuildSource;
+  if (rebuilding) {
+    const done = rebuildProgress(index);
+    text = `正在重建全文索引${done && `，${done}`}。期间仍可检索，可离开本页。`;
+  } else if (index && working(index)) text = "全文索引正在更新最近变化的文献。";
+  else if (
+    asked !== undefined &&
+    index?.operation === "rebuild" &&
+    index.finished_at !== asked
+  )
+    text =
+      index.status === "failed"
+        ? "重建未完成，原索引仍可检索。可重试。"
+        : `全文索引已重建${index.last_refresh_ms ? `，用时 ${Math.max(1, Math.round(index.last_refresh_ms / 1000))} 秒` : ""}。`;
+  else if (index?.index_state === "missing") text = "尚无全文索引。";
+  else if (index?.index_state === "corrupt")
+    text = "全文索引已损坏，需要重建。";
+  return (
+    <RowSection title="全文索引">
+      <Rows>
+        <Row
+          plain
+          item="index-rebuild"
+          label="全文索引"
+          name={
+            <span className="settings-runtime-note" role="status">
+              {text}
+            </span>
+          }
+        >
+          <Button
+            variant="text"
+            isDisabled={rebuilding}
+            confirm={{
+              title: "重建全文索引？",
+              description:
+                "约需数分钟，在后台进行，期间原索引仍可检索。可离开本页，完成后自动生效。",
+              confirmLabel: "重建全文索引",
+            }}
+            onPress={async () => {
+              setAsked(index?.finished_at ?? null);
+              await rebuild();
+            }}
+          >
+            重建全文索引
+          </Button>
+        </Row>
+      </Rows>
+    </RowSection>
   );
 }
