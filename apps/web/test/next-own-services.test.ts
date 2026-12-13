@@ -241,33 +241,32 @@ it("lets the administrator provide models and parsing, and a member choose them 
     ).toContain("用于默认模型、摘要与分析");
     await shoot(member, "F21-member-models-own");
     // 应用配置 restarts their library alone.
-    await member.getByRole("button", { name: "应用配置" }).click();
-    // The page waits for the restart quietly (its own status polling only).
+    // The status may come and go between two polls: the accepted request is
+    // what the wait holds on to (its URL carries the client id).
+    await Promise.all([
+      member.waitForResponse(
+        (r) =>
+          r.url().includes("/api/configuration/apply") &&
+          r.request().method() === "POST",
+      ),
+      member.getByRole("button", { name: "应用配置" }).click(),
+    ]);
+    // The page waits for the restart quietly and, once it ends, without a
+    // reload: the button does not come back and the choice stays.
     const applying = member.getByText(/将在任务结束后生效|正在重启/u);
-    await applying.first().waitFor();
-    await expect.poll(() => applying.count(), { timeout: 60_000 }).toBe(0);
     await expect
       .poll(
-        async () => {
-          await member.reload();
-          try {
-            await work(member, "默认模型").waitFor({ timeout: 3000 });
-          } catch {
-            return false;
-          }
-          await member.waitForTimeout(1000);
-          return (
-            ((await work(member, "默认模型").textContent()) ?? "").includes(
-              "m1我的服务",
-            ) &&
-            (await member.getByRole("button", { name: "应用配置" }).count()) ===
-              0 &&
-            (await applying.count()) === 0
-          );
-        },
+        async () =>
+          (await applying.count()) === 0 &&
+          (await member.getByRole("button", { name: "应用配置" }).count()) ===
+            0,
         { timeout: 90_000, interval: 1000 },
       )
       .toBe(true);
+    await member.reload();
+    await expect
+      .poll(() => work(member, "默认模型").textContent(), { timeout: 30_000 })
+      .toContain("m1我的服务");
 
     // The administrator's configuration is untouched by it.
     await settings(admin, portal.origin, "models");

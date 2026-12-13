@@ -1,5 +1,5 @@
 import { randomId } from "../../../browser-platform.js";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { parseConfigurationApplyState } from "@sciretriever/contracts";
 import { Button } from "../../components/index.js";
@@ -33,6 +33,15 @@ export function ApplyConfiguration() {
         moving.includes(query.state.data?.state ?? "") ? 1000 : false,
       ),
   });
+  // When a restart ends, the directory read before it still says a restart
+  // is required; read it again so the button does not come back.
+  const wasMoving = useRef(false),
+    nowMoving = moving.includes(apply.data?.state ?? "");
+  useEffect(() => {
+    if (wasMoving.current && !nowMoving)
+      void queries.invalidateQueries({ queryKey: sourceDirectoryKey });
+    wasMoving.current = nowMoving;
+  }, [nowMoving, queries]);
   const state = apply.data,
     required = directory.data?.restart_required === true;
   if (!state || !directory.data) return null;
@@ -80,7 +89,7 @@ export function ApplyConfiguration() {
           ) : null}
         </>
       ) : moving.includes(state.state) ? (
-        <span role="status">正在重启，完成后需要重新登录…</span>
+        <span role="status">正在重启…</span>
       ) : required ? (
         <>
           {state.state === "failed" && state.problem ? (
