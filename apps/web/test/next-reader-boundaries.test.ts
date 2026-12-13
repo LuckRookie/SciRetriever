@@ -962,16 +962,16 @@ it("bounds PDF canvases while zooming and bitmaps while scrolling, and releases 
     expect(
       scrolled.bitmapsCreated - scrolled.bitmapsReleased,
     ).toBeLessThanOrEqual(40);
+    // One script reads the pages: locator.evaluateAll queries and maps in two
+    // round trips, and an eviction between them detaches an image it found.
     const bitmapPages = () =>
-      w.page
-        .locator(".reading-pdf-page > img.reading-pdf-bitmap")
-        .evaluateAll((images) =>
-          images.map((img) =>
-            Number(
-              img.closest<HTMLElement>(".reading-pdf-page")!.dataset.pdfPage,
-            ),
+      w.page.evaluate(() =>
+        [
+          ...document.querySelectorAll<HTMLElement>(
+            ".reading-pdf-page > img.reading-pdf-bitmap",
           ),
-        );
+        ].map((img) => Number(img.parentElement!.dataset.pdfPage)),
+      );
     // A page keeps its bitmap once its copy is encoded and decoded, after it
     // left the drawn range (spec 5.3): the pages left last, just before the
     // drawn ones, are the last to get theirs. Read the pages once they have.

@@ -259,6 +259,12 @@ export async function writePortalSystemConfig(
     ...options.accountsLines,
     "",
     ...(options.extraSections ?? []),
+    // Auto metadata sources would send post-parse recognition to the real
+    // Crossref and OpenAlex, holding each parse for as long as they answer.
+    "[sources.metadata]",
+    'mode = "custom"',
+    "providers = []",
+    "",
     "[parsing]",
     'connection_mode = "loopback"',
     `base_url = ${JSON.stringify(options.mineruBaseUrl)}`,
