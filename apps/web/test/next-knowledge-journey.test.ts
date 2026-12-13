@@ -124,34 +124,12 @@ it("keeps parsing separate from document publication and reads existing verified
     const download = page.waitForEvent("download");
     await page.getByRole("menuitem", { name: "下载 PDF" }).click();
     expect((await download).suggestedFilename()).toMatch(/\.pdf$/u);
-    // Choose this paper in the library, then hand its fixed scope to external delivery.
+    // External delivery left the Web with the maintenance page (ADR 0084:
+    // MCP); the operators page lists the built-in operators.
     await readerToLibrary(page);
-    await page
-      .getByRole("checkbox", {
-        name: "选择 Synthetic literature workbench",
-        exact: true,
-      })
-      .focus();
-    await page.keyboard.press("Space");
     await openProcessingEntry(page.getByLabel("主导航"), "算子");
     await page.getByRole("tab", { name: "内置算子" }).click();
-    await page
-      .getByRole("button", { name: "使用库中选定范围", exact: true })
-      .click();
-    await expect
-      .poll(async () =>
-        JSON.parse(
-          await page
-            .getByRole("textbox", { name: "手动输入 JSON 数组" })
-            .inputValue(),
-        ),
-      )
-      .toMatchObject([
-        {
-          literature_id: env.parseRequest.literature_id,
-          asset_sha256: env.asset.sha256,
-        },
-      ]);
+    await page.getByRole("heading", { name: "内置算子" }).first().waitFor();
     await reopenPaper(page, "Synthetic literature workbench");
     await page.getByRole("button", { name: "更多", exact: true }).click();
     expect(
