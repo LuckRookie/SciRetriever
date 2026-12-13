@@ -29,6 +29,7 @@ import {
 } from "@sciretriever/contracts";
 
 import { createApplication } from "../src/bootstrap/application.js";
+import { withOfflineSources } from "./offline-sources.js";
 import { DshAgentRuntime } from "../src/agents/dsh/runtime.js";
 import { BROWSER_ROUTE_NAME } from "../src/acquisition/assembly.js";
 import {
@@ -80,17 +81,20 @@ type AcquisitionRoute = ConstructorParameters<
   typeof PublicAcquisitionRegistry
 >[0][number];
 
+async function writeTestConfig(home: string, body: string): Promise<void> {
+  const dir = join(home, ".sciretriever");
+  await mkdir(dir, { mode: 0o700 });
+  await writeFile(join(dir, "config.toml"), body, { mode: 0o600 });
+}
+
 async function createBrowserRescueApplication(
   prefix: string,
   browserHost: BrowserRescueHost,
 ) {
   const home = await mkdtemp(join(tmpdir(), prefix));
-  const directory = join(home, ".sciretriever");
-  await mkdir(directory, { mode: 0o700 });
-  await writeFile(
-    join(directory, "config.toml"),
+  await writeTestConfig(
+    home,
     ["[browser]", "enabled = true", 'profile = "synthetic"', ""].join("\n"),
-    { mode: 0o600 },
   );
   const application = await createApplication(home, {
     browserAdmitNavigation: async (url: string) => url,
@@ -517,6 +521,7 @@ describe("assembly of the unified completion entry", () => {
     const home = await mkdtemp(
       join(tmpdir(), "sciretriever-assembly-completion-"),
     );
+    await writeTestConfig(home, withOfflineSources());
     const resolver = vi.fn(() => {
       throw new Error("Fixture must remain offline");
     });
@@ -660,12 +665,9 @@ describe("assembly of the unified completion entry", () => {
     const home = await mkdtemp(
       join(tmpdir(), "sciretriever-assembly-browser-"),
     );
-    const directory = join(home, ".sciretriever");
-    await mkdir(directory, { mode: 0o700 });
-    await writeFile(
-      join(directory, "config.toml"),
+    await writeTestConfig(
+      home,
       ["[browser]", "enabled = true", 'profile = "synthetic"', ""].join("\n"),
-      { mode: 0o600 },
     );
     const application = await createApplication(home, {});
     try {
@@ -708,12 +710,9 @@ describe("assembly of the unified completion entry", () => {
     const home = await mkdtemp(
       join(tmpdir(), "sciretriever-assembly-browser-"),
     );
-    const directory = join(home, ".sciretriever");
-    await mkdir(directory, { mode: 0o700 });
-    await writeFile(
-      join(directory, "config.toml"),
+    await writeTestConfig(
+      home,
       ["[browser]", "enabled = true", 'profile = "synthetic"', ""].join("\n"),
-      { mode: 0o600 },
     );
     const application = await createApplication(home, {});
     try {
@@ -839,12 +838,9 @@ describe("assembly of the unified completion entry", () => {
     const home = await mkdtemp(
       join(tmpdir(), "sciretriever-assembly-escalate-"),
     );
-    const directory = join(home, ".sciretriever");
-    await mkdir(directory, { mode: 0o700 });
-    await writeFile(
-      join(directory, "config.toml"),
+    await writeTestConfig(
+      home,
       ["[browser]", "enabled = true", 'profile = "synthetic"', ""].join("\n"),
-      { mode: 0o600 },
     );
     const deliveries: string[] = [];
     let mode: "refused" | "mismatch" | "delivered" = "refused";

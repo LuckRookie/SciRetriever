@@ -693,42 +693,37 @@ it.runIf(available)(
       ),
     });
     let localCode: string | undefined;
-    // CI times out here and nowhere else; these marks show the step it stops at.
-    const t0 = Date.now();
-    const step = (s: string) =>
-      console.info(`[renderer-crash] ${s} +${Date.now() - t0} ms`);
     try {
       await host.start();
       const a = await host.openPage(f.origin + "/article/a", aIdentity);
       const b = await host.openPage(f.origin + "/article/b", bIdentity);
       await readySnapshot(a);
-      step("A and B open");
       const raw = (host as unknown as { pages: Map<string, Page> }).pages.get(
         a.id,
       )!;
-      const crashed = raw.waitForEvent("crash");
-      const probe = await raw.context().newCDPSession(raw);
-      step("crashing A");
-      void probe
-        .send("Page.crash")
-        .catch((error: unknown) =>
-          step(`Page.crash rejected: ${String(error)}`),
-        );
-      await crashed;
-      step("A crashed");
+      // Prefer chrome://kill (SIGTERM, no Crashpad/core-dump stall on CI); fall back to Page.crash.
+      const waitCrash = () => raw.waitForEvent("crash", { timeout: 5_000 });
+      const firstCrash = waitCrash();
+      void raw.goto("chrome://kill").catch(() => undefined);
+      await firstCrash.catch(async () => {
+        const fallbackCrash = waitCrash();
+        const probe = await raw.context().newCDPSession(raw);
+        void probe.send("Page.crash").catch(() => undefined);
+        await fallbackCrash.catch(() => {
+          throw new Error(
+            "Renderer crash event did not fire within 5 s via chrome://kill or Page.crash",
+          );
+        });
+      });
       try {
         await a.snapshot();
       } catch (error) {
         localCode = (error as { code?: string }).code;
       }
       expect((await readySnapshot(b)).title).toBe("B:0");
-      step("B snapshot ready");
       await a.close();
-      step("A closed");
       await click(b, "PDF");
-      step("B clicked PDF");
       await expect.poll(() => captured.length, { timeout: 20_000 }).toBe(1);
-      step("B captured");
       await b.settleCaptures!();
       expect(captured).toEqual([
         {

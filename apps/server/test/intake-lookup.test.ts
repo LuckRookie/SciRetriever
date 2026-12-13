@@ -112,19 +112,8 @@ async function fixture(recognition = new IntakeRecognitionService(sources)) {
       await app.importSessions.putData(batch.batch_id, 0, text);
       return batch.batch_id as string;
     },
-    async ready(id: string) {
-      await app.importSessions.preview(id);
-      await vi.waitFor(
-        async () =>
-          expect((await app.importSessions.status(id)).state).toBe("finished"),
-        { timeout: 20000, interval: 20 },
-      );
-      return app.importSessions.report(id, null, 200);
-    },
     async items(id: string) {
-      return (await app.importSessions.items(id, null, 200)).items.sort(
-        (a, b) => a.lookup!.line - b.lookup!.line,
-      );
+      return (await app.importSessions.items(id, null, 200)).items;
     },
     async finish(id: string) {
       await app.importSessions.preview(id);
@@ -324,38 +313,48 @@ it("recognizes lookup lines and automatically admits unique/existing hits while 
       kind: "duplicate-line",
       count: 1,
     });
-    const items = await f.items(id);
+    // Once post-finish cleanup discards settled work, only excluded candidate
+    // rows keep lookup/recognition_json (for report candidates); report.items
+    // permanently carries all 12 lines (import-http contract).
+    let items!: Awaited<ReturnType<typeof f.items>>;
+    await vi.waitFor(
+      async () => {
+        items = await f.items(id);
+        expect(items.filter((i) => i.lookup)).toHaveLength(2);
+      },
+      { timeout: 10000, interval: 20 },
+    );
+    expect(items).toHaveLength(12);
+    const candidateItems = items
+      .filter((i) => i.lookup)
+      .sort((a, b) => a.lookup!.line - b.lookup!.line);
     expect(
-      items.map((i) => [i.lookup!.line, i.lookup!.outcome, i.lookup!.reason]),
+      candidateItems.map((i) => [
+        i.lookup!.line,
+        i.lookup!.outcome,
+        i.lookup!.reason,
+      ]),
     ).toEqual([
-      [1, "recognized", null],
-      [2, "unrecognized", null],
-      [3, "recognized", null],
       [4, "candidates", null],
       [5, "candidates", null],
-      [6, "unrecognized", null],
-      [7, "existing", null],
-      [8, "existing", null],
-      [9, "rejected", "lookup-unsupported-url"],
-      [10, "rejected", "lookup-too-short"],
-      [11, "duplicate", "duplicate-line"],
-      [12, "existing", null],
     ]);
     // Decision fields and lookup.included are omitted under ADR 0079.
-    expect(items[3]).not.toHaveProperty("needs_decision");
-    expect(items[3]).not.toHaveProperty("decision");
-    expect(items[5]!.lookup).not.toHaveProperty("included");
+    for (const item of items) {
+      expect(item).not.toHaveProperty("needs_decision");
+      expect(item).not.toHaveProperty("decision");
+      if (item.lookup) expect(item.lookup).not.toHaveProperty("included");
+    }
     // Library papers are matched without asking any source.
     const asked = sources.lookup.mock.calls.flatMap(([ids]) =>
       ids.map((id) => id.value),
     );
     expect(asked.sort()).toEqual(["10.5555/known", "10.5555/missing"]);
-    expect(items[3]!.recognition!.candidates.map((c) => c.identifiers)).toEqual(
-      [
-        [{ namespace: "doi", value: "10.5555/twin-a" }],
-        [{ namespace: "doi", value: "10.5555/twin-b" }],
-      ],
-    );
+    expect(
+      candidateItems[0]!.recognition!.candidates.map((c) => c.identifiers),
+    ).toEqual([
+      [{ namespace: "doi", value: "10.5555/twin-a" }],
+      [{ namespace: "doi", value: "10.5555/twin-b" }],
+    ]);
     // Recognition of the title goes once per line, never with the title check.
     expect(sources.search).not.toHaveBeenCalledWith(
       "https://doi.org/10.5555/known",
@@ -434,6 +433,38 @@ it("recognizes lookup lines and automatically admits unique/existing hits while 
       expect((await f.app.library.detail(literature)).collected).toBe(true);
     }
     expect(f.needs(byLine.get(3)!.literature_id!)).toBe(false);
+    // While a lookup batch is still open, every line carries its lookup view.
+    const openId = await f.batch(
+      [
+        "A uniquely titled synthetic survey",
+        "10.5555/missing",
+        "Twin titled synthetic article",
+        "10.5555/kept",
+        "short",
+        "10.5555/KEPT",
+      ].join("\n"),
+    );
+    await f.app.importSessions.preview(openId, { autoAdmit: false });
+    await f.app.importSessions.lookupItems.wait(openId);
+    const openItems = (await f.items(openId)).sort(
+      (a, b) => a.lookup!.line - b.lookup!.line,
+    );
+    expect(
+      openItems.map((i) => [
+        i.lookup!.line,
+        i.lookup!.outcome,
+        i.lookup!.reason,
+      ]),
+    ).toEqual([
+      [1, "recognized", null],
+      [2, "unrecognized", null],
+      [3, "candidates", null],
+      [4, "existing", null],
+      [5, "rejected", "lookup-too-short"],
+      [6, "duplicate", "duplicate-line"],
+    ]);
+    for (const item of openItems)
+      expect(item.lookup).not.toHaveProperty("included");
   } finally {
     await f.close();
   }

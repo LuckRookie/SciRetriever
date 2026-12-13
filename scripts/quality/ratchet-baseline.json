@@ -525,7 +525,7 @@
   },
   "repeatedLines": 2678,
   "testFileLines": {
-    "apps/server/test/application-assembly.test.ts": 2306,
+    "apps/server/test/application-assembly.test.ts": 2302,
     "apps/server/test/browser-article-flow.test.ts": 3890,
     "apps/server/test/browser-cdp-owner.test.ts": 2430,
     "apps/server/test/discovery-intake-segments.test.ts": 1518,
@@ -547,7 +547,7 @@
     "apps/web/test/next-reader-translation-cover.test.ts": 1629,
     "apps/web/test/reader-smoothness.test.ts": 1768
   },
-  "testRepeatedLines": 4053,
+  "testRepeatedLines": 4026,
   "unusedExports": {
     "apps/browser-extension/src/capture.ts": [
       "FileStatus",
