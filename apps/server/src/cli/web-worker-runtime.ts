@@ -41,54 +41,43 @@ function classifyStartupFailure(rawError: unknown): {
   readonly addition?: string;
 } {
   let error: unknown = rawError;
-  if (error instanceof AggregateError && error.errors.length > 0) {
+  if (error instanceof AggregateError && error.errors.length > 0)
     error = error.errors[0];
-  }
-  if (error instanceof ConfigurationStartupPreflightError) {
+  if (
+    error instanceof ConfigurationStartupPreflightError ||
+    error instanceof AccountConfigurationError
+  )
     return { code: error.code, reason: error.reason.slice(0, 256) };
-  }
-  if (error instanceof AccountConfigurationError) {
-    return { code: error.code, reason: error.reason.slice(0, 256) };
-  }
-  if (error instanceof AccountCredentialSectionError) {
+  if (error instanceof AccountCredentialSectionError)
     return {
       code: "account-configuration-invalid",
       reason: error.message.slice(0, 256),
     };
-  }
-  if (error instanceof CredentialBoundaryError) {
+  if (error instanceof CredentialBoundaryError)
     return {
       code: "configuration-credential-invalid",
       reason: "缺少运行所需的密钥，或密钥文件有误。",
     };
-  }
-  if (error instanceof ConfigurationOwnerError) {
+  if (error instanceof ConfigurationOwnerError)
     return {
       code: error.code,
       reason: (error.reason ?? "配置未通过校验。").slice(0, 256),
     };
-  }
-  if (error instanceof ConfigurationBoundaryError) {
-    return {
-      code: "configuration-invalid",
-      reason: "配置文件有误。",
-    };
-  }
-  if (error instanceof NetworkConfigurationError) {
+  if (error instanceof ConfigurationBoundaryError)
+    return { code: "configuration-invalid", reason: "配置文件有误。" };
+  if (error instanceof NetworkConfigurationError)
     return {
       code: error.code,
       reason: `网络配置有误（${error.code}）。`,
     };
-  }
   const keyError = findWebKeyFileError(error);
-  if (keyError) {
+  if (keyError)
     return {
       code: keyError.code,
       key_file: keyError.keyFile,
       reason: keyError.reason.slice(0, 256),
     };
-  }
-  if (error instanceof CatalogSchemaError) {
+  if (error instanceof CatalogSchemaError)
     return {
       code: error.code,
       ...(error.addition ? { addition: error.addition } : {}),
@@ -96,19 +85,13 @@ function classifyStartupFailure(rawError: unknown): {
         ? `文献库需要先升级数据库：${error.addition}`
         : `文献库数据库有误（${error.code}）。`,
     };
-  }
-  if (error instanceof WriteAdmissionError) {
-    return {
-      code: error.code,
-      reason: "文献库正被另一个进程占用。",
-    };
-  }
-  if (error instanceof Error && error.message === "startup-target-stale") {
+  if (error instanceof WriteAdmissionError)
+    return { code: error.code, reason: "文献库正被另一个进程占用。" };
+  if (error instanceof Error && error.message === "startup-target-stale")
     return {
       code: "startup-target-stale",
       reason: "文献库启动时配置发生了变化，请重试。",
     };
-  }
   if (error instanceof Error) {
     if (error.message.startsWith("Portal socket path is not a socket:")) {
       return {
@@ -138,6 +121,65 @@ function classifyStartupFailure(rawError: unknown): {
     code: "web-startup-failed",
     reason: "文献库启动失败。",
   };
+}
+
+async function probeWithRetry<T>(
+  read: () => Promise<T>,
+): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false }> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return { ok: true, value: await read() };
+    } catch {
+      // Retry once on transient read failure; caller treats persistent failure as busy.
+    }
+  }
+  return { ok: false };
+}
+
+/** Spec §3.3: busy if active work runs now; retry once on transient read errors and stay busy if unknown. */
+export async function inspectWorkerBusy(
+  running:
+    | Pick<
+        Awaited<ReturnType<typeof startProductionWorkbench>>,
+        "application" | "transportBusy"
+      >
+    | undefined,
+): Promise<{ readonly busy: boolean; readonly reasons: readonly string[] }> {
+  const reasons: string[] = [];
+  if (running) {
+    const app = running.application;
+    const blockers = app.restartAdmission?.blockers();
+    if (
+      blockers &&
+      (blockers.foreground > 0 ||
+        blockers.probes > 0 ||
+        blockers.browser_transfers > 0)
+    )
+      reasons.push("foreground");
+    if ((app.execution?.transfers.activeCount() ?? 0) > 0)
+      reasons.push("browser-transfers");
+    if (app.jobs) {
+      const jobs = await probeWithRetry(() =>
+        app.jobs!.listJobs(1, "oldest", null, ["queued", "running"]),
+      );
+      if (!jobs.ok) reasons.push("jobs-unknown");
+      else if (jobs.value.length > 0) reasons.push("jobs");
+    }
+    if (app.importSessions) {
+      const imports = await probeWithRetry(() =>
+        app.importSessions!.hasActiveWork(),
+      );
+      if (!imports.ok) reasons.push("imports-unknown");
+      else if (imports.value) reasons.push("imports");
+    }
+    const transport = running.transportBusy?.();
+    if (transport) {
+      if (transport.activeWrites > 0) reasons.push("http-writes");
+      if (transport.webSockets > 0) reasons.push("websocket");
+      if (transport.sseStreams > 0) reasons.push("sse");
+    }
+  }
+  return { busy: reasons.length > 0, reasons: [...new Set(reasons)] };
 }
 
 /** Shared private worker runtime, with an offline composition seam for lifecycle tests. */
@@ -381,46 +423,8 @@ export function runWebWorker(
   /** Spec §3.3: busy if any queued/running task, active import/foreground write, open WS, or open SSE. */
   async function reportBusy(nonce: unknown): Promise<void> {
     if (typeof nonce !== "string") throw new Error("ipc-invalid");
-    const reasons: string[] = [];
-    if (running) {
-      const app = running.application;
-      const blockers = app.restartAdmission?.blockers();
-      if (
-        blockers &&
-        (blockers.foreground > 0 ||
-          blockers.probes > 0 ||
-          blockers.browser_transfers > 0)
-      ) {
-        reasons.push("foreground");
-      }
-      if ((app.execution?.transfers.activeCount() ?? 0) > 0) {
-        reasons.push("browser-transfers");
-      }
-      const activeJobs =
-        (await app.jobs?.listJobs(1, "oldest", null, ["queued", "running"])) ??
-        [];
-      if (activeJobs.length > 0) reasons.push("jobs");
-      if (app.importSessions) {
-        const activeImports = await app.importSessions
-          .list(null, 1, { states: ["collecting", "running"] })
-          .catch(() => ({ items: [] }));
-        if (activeImports.items.length > 0) reasons.push("imports");
-      }
-      const transport = running.transportBusy?.();
-      if (transport) {
-        if (transport.activeWrites > 0) reasons.push("http-writes");
-        if (transport.webSockets > 0) reasons.push("websocket");
-        if (transport.sseStreams > 0) reasons.push("sse");
-      }
-    }
-    send(
-      packet({
-        event: "busy-result",
-        nonce,
-        busy: reasons.length > 0,
-        reasons: [...new Set(reasons)],
-      }),
-    );
+    const status = await inspectWorkerBusy(running);
+    send(packet({ event: "busy-result", nonce, ...status }));
   }
   if (!process.send || !process.connected) process.exitCode = 1;
   else {

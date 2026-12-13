@@ -471,18 +471,10 @@ export class IntakeFileItems {
   private currentOf(batchId: string): IntakeRecognitionCurrent | null {
     const running = this.recognizing.get(batchId);
     if (!running || !running.active.size) return null;
-    let earliest:
-      | {
-          readonly order: number;
-          readonly file_name: string;
-          readonly step: IntakeRecognitionStep;
-        }
-      | undefined;
-    for (const entry of running.active.values())
-      if (!earliest || entry.order < earliest.order) earliest = entry;
-    return earliest
-      ? { file_name: earliest.file_name, step: earliest.step }
-      : null;
+    const earliest = [...running.active.values()].reduce((a, b) =>
+      b.order < a.order ? b : a,
+    );
+    return { file_name: earliest.file_name, step: earliest.step };
   }
   progress(
     batchId: string,
@@ -802,6 +794,9 @@ export class IntakeFileItems {
       },
       signal,
     );
+  }
+  hasActiveRecognition(): boolean {
+    return this.recognizing.size > 0;
   }
   async close() {
     for (const r of this.recognizing.values()) r.stop.abort();

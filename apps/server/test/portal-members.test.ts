@@ -15,6 +15,7 @@ import {
   startWebSupervisor,
   type WebSupervisor,
 } from "../src/cli/web-supervisor.js";
+import { inspectWorkerBusy } from "../src/cli/web-worker-runtime.js";
 import {
   attachPortalClient as attachClient,
   loginAndChangeInitialPassword,
@@ -433,9 +434,19 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
     expect(capRes.headers.get("retry-after")).toBe("60");
     expect(await capRes.json()).toMatchObject({ code: "library-capacity" });
 
-    // 3. Release u1's SSE so u1 is idle (and least recently used), keep u2 busy:
-    //    requesting u3 evicts u1 and opens u3 while u2 stays open.
+    // 3. Release u1's SSE and leave an abandoned collecting batch on u1: u1 must still
+    //    report idle and be evicted by u3 while u2 stays open.
     sse1.close();
+    const proto = { "X-Sciretriever-Protocol-Version": "1" };
+    const colReq = {
+      protocol_version: 1,
+      request: { format: "file", source: null, scope: "abandoned" },
+    };
+    const colRes = await c1.call("/api/v1/intake/batches", colReq, proto);
+    expect(colRes.status).toBe(200);
+    const abandonedId = (
+      (await colRes.json()) as { result: { batch: { batch_id: string } } }
+    ).result.batch.batch_id;
     await expect
       .poll(
         async () =>
@@ -486,6 +497,20 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
         { timeout: 10_000 },
       )
       .toEqual({ adminOpen: true, u2Open: false, u3Open: false });
+    // Reopening u1 after eviction still preserves the abandoned collecting batch.
+    const c1Again = await attachClient(origin, auth1);
+    const colList = await c1Again.call(
+      "/api/v1/intake/batches/list",
+      { protocol_version: 1, request: { states: ["collecting"] } },
+      proto,
+    );
+    expect(colList.status).toBe(200);
+    const colItems = (
+      (await colList.json()) as { result: { items: unknown[] } }
+    ).result.items;
+    expect(colItems).toContainEqual(
+      expect.objectContaining({ batch_id: abandonedId, state: "collecting" }),
+    );
   }, 60_000);
 
   it("keeps two attached portal clients independent when one disconnects", async () => {
@@ -512,4 +537,33 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
     const created = await createMember(second, "still-ok", "still-ok-pass-1");
     expect(created.username).toBe("still-ok");
   }, 60_000);
+
+  it("retries transient busy-probe failures, stays busy when unknown, and flags active transfers", async () => {
+    const stub = (hasActiveWork: () => Promise<boolean>, activeWrites = 0) =>
+      ({
+        application: { importSessions: { hasActiveWork } },
+        transportBusy: () => ({ activeWrites, webSockets: 0, sseStreams: 0 }),
+      }) as unknown as Parameters<typeof inspectWorkerBusy>[0];
+    let tries = 0;
+    const flaky = () =>
+      ++tries === 1 ? Promise.reject(new Error("e")) : Promise.resolve(false);
+    expect(await inspectWorkerBusy(stub(flaky))).toEqual({
+      busy: false,
+      reasons: [],
+    });
+    expect(tries).toBe(2);
+    const fail = () => Promise.reject(new Error("io"));
+    expect(await inspectWorkerBusy(stub(fail))).toEqual({
+      busy: true,
+      reasons: ["imports-unknown"],
+    });
+    expect(await inspectWorkerBusy(stub(async () => true))).toEqual({
+      busy: true,
+      reasons: ["imports"],
+    });
+    expect(await inspectWorkerBusy(stub(async () => false, 1))).toEqual({
+      busy: true,
+      reasons: ["http-writes"],
+    });
+  });
 });

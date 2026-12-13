@@ -120,6 +120,8 @@ import {
   LOOKUP_NOT_ADMITTED,
   lookupGiven,
   lookupItemId,
+  hasPendingDurableImport,
+  importSessionExpired,
   lookupLibraryMatch,
   lookupSummary,
 } from "./intake-lookup-items.js";
@@ -549,68 +551,44 @@ export class ImportSessionReadService {
 
 /** Durable workflow; its read projections are the exact same read-only service. */
 export class ImportSessionService extends ImportSessionReadService {
-  withdrawal(id: string) {
-    return this.tracked(() =>
-      this.database.withReadSnapshot(async (reader) => ({
-        batch: parseIntakeBatch(
-          await reader.intakeBatches({
-            operation: "get",
-            request: { batch_id: id },
-          }),
-        ),
-        withdrawal: await new IntakeWithdrawalService(reader).read(id),
-      })),
-    );
-  }
-  restorePreview(id: string) {
-    return this.tracked(() =>
-      this.database.withReadSnapshot(async (reader) => ({
-        batch: parseIntakeBatch(
-          await reader.intakeBatches({
-            operation: "get",
-            request: { batch_id: id },
-          }),
-        ),
-        restore: await new IntakeWithdrawalService(reader).restorePreview(id),
-      })),
-    );
-  }
-  withdrawalPreview(id: string) {
-    return this.tracked(async () => ({
-      batch: await this.database.intakeBatches({
+  private withWithdrawal<
+    K extends string,
+    M extends "read" | "restorePreview" | "preview" | "withdraw" | "restore",
+  >(id: string, key: K, method: M, snapshot = false) {
+    const run = async (db: SqliteWorker) => {
+      const value = await new IntakeWithdrawalService(db)[method](id);
+      const raw = await db.intakeBatches({
         operation: "get",
         request: { batch_id: id },
-      }),
-      withdrawal: await new IntakeWithdrawalService(this.database).preview(id),
-    }));
+      });
+      return {
+        batch: snapshot ? parseIntakeBatch(raw) : raw,
+        [key]: value,
+      } as { batch: IntakeBatch } & Record<
+        K,
+        Awaited<ReturnType<IntakeWithdrawalService[M]>>
+      >;
+    };
+    return this.tracked(() =>
+      snapshot
+        ? this.database.withReadSnapshot((r) => run(r as SqliteWorker))
+        : run(this.database),
+    );
+  }
+  withdrawal(id: string) {
+    return this.withWithdrawal(id, "withdrawal", "read", true);
+  }
+  restorePreview(id: string) {
+    return this.withWithdrawal(id, "restore", "restorePreview", true);
+  }
+  withdrawalPreview(id: string) {
+    return this.withWithdrawal(id, "withdrawal", "preview");
   }
   withdraw(id: string) {
-    return this.tracked(async () => {
-      const withdrawal = await new IntakeWithdrawalService(
-        this.database,
-      ).withdraw(id);
-      return {
-        batch: await this.database.intakeBatches({
-          operation: "get",
-          request: { batch_id: id },
-        }),
-        withdrawal,
-      };
-    });
+    return this.withWithdrawal(id, "withdrawal", "withdraw");
   }
   restore(id: string) {
-    return this.tracked(async () => {
-      const restoration = await new IntakeWithdrawalService(
-        this.database,
-      ).restore(id);
-      return {
-        batch: await this.database.intakeBatches({
-          operation: "get",
-          request: { batch_id: id },
-        }),
-        restoration,
-      };
-    });
+    return this.withWithdrawal(id, "restoration", "restore");
   }
   private readonly adapters: ReadonlyMap<string, ImportAdapter>;
   private readonly now: () => number;
@@ -654,6 +632,7 @@ export class ImportSessionService extends ImportSessionReadService {
   private readonly onBatchNeedsMetadata: ImportSessionOptions["onBatchNeedsMetadata"];
   private readonly onMetadataImportIdle: ImportSessionOptions["onMetadataImportIdle"];
   private activeMetadataAdmissions = 0;
+  private autoAdmitting = 0;
   private readonly annotationRuns = new Map<string, Promise<void>>();
   private readonly cleanups = new Map<string, Promise<void>>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -2012,68 +1991,73 @@ export class ImportSessionService extends ImportSessionReadService {
   }
   private autoAdmitAfterRecognition(id: string) {
     if (this.stop.signal.aborted || this.stopping.has(id)) return;
+    this.autoAdmitting++;
     void this.tracked(async () => {
-      const current = await this.stored(id);
-      if (
-        !["collecting", "awaiting-confirmation"].includes(current.state) ||
-        !current.recognition_started ||
-        this.stopping.has(id)
-      )
-        return;
-      const all = await this.fileItems.read<StoredIntakeItem[]>({
-        kind: "all",
-        batch_id: id,
-      });
-      const files = all.filter((i) => i.origin === "file");
-      const lookup = all.filter((i) => i.origin === "data" && i.work?.lookup);
-      const progress = this.progress(id, files, lookup);
-      if (progress.state !== "done") {
-        if (progress.state === "idle") {
-          await this.startFileRecognition(current, files, true);
-          this.lookupItems.start(current, lookup, () =>
-            this.autoAdmitAfterRecognition(id),
-          );
-        }
-        return;
-      }
       try {
-        await this.confirmInBackground(id);
-      } catch (error) {
+        const current = await this.stored(id);
         if (
-          error instanceof ImportSessionError &&
-          error.code === "intake-data-changed"
-        ) {
-          const retry = await this.stored(id);
-          if (
-            ["collecting", "awaiting-confirmation"].includes(retry.state) &&
-            retry.recognition_started &&
-            !this.stopping.has(id)
-          ) {
-            const latestAll = await this.fileItems.read<StoredIntakeItem[]>({
-              kind: "all",
-              batch_id: id,
-            });
-            const latestFiles = latestAll.filter((i) => i.origin === "file");
-            const latestLookup = latestAll.filter(
-              (i) => i.origin === "data" && i.work?.lookup,
+          !["collecting", "awaiting-confirmation"].includes(current.state) ||
+          !current.recognition_started ||
+          this.stopping.has(id)
+        )
+          return;
+        const all = await this.fileItems.read<StoredIntakeItem[]>({
+          kind: "all",
+          batch_id: id,
+        });
+        const files = all.filter((i) => i.origin === "file");
+        const lookup = all.filter((i) => i.origin === "data" && i.work?.lookup);
+        const progress = this.progress(id, files, lookup);
+        if (progress.state !== "done") {
+          if (progress.state === "idle") {
+            await this.startFileRecognition(current, files, true);
+            this.lookupItems.start(current, lookup, () =>
+              this.autoAdmitAfterRecognition(id),
             );
-            const nextProgress = this.progress(id, latestFiles, latestLookup);
-            if (nextProgress.state === "idle") {
-              await this.startFileRecognition(retry, latestFiles, true);
-              this.lookupItems.start(retry, latestLookup, () =>
-                this.autoAdmitAfterRecognition(id),
-              );
-            } else if (nextProgress.state === "done")
-              setImmediate(() => this.autoAdmitAfterRecognition(id));
           }
           return;
         }
-        if (
-          error instanceof ImportSessionError &&
-          ["intake-batch-state", "intake-closed"].includes(error.code)
-        )
-          return;
-        this.logger.warn("Auto-admission after recognition failed");
+        try {
+          await this.confirmInBackground(id);
+        } catch (error) {
+          if (
+            error instanceof ImportSessionError &&
+            error.code === "intake-data-changed"
+          ) {
+            const retry = await this.stored(id);
+            if (
+              ["collecting", "awaiting-confirmation"].includes(retry.state) &&
+              retry.recognition_started &&
+              !this.stopping.has(id)
+            ) {
+              const latestAll = await this.fileItems.read<StoredIntakeItem[]>({
+                kind: "all",
+                batch_id: id,
+              });
+              const latestFiles = latestAll.filter((i) => i.origin === "file");
+              const latestLookup = latestAll.filter(
+                (i) => i.origin === "data" && i.work?.lookup,
+              );
+              const nextProgress = this.progress(id, latestFiles, latestLookup);
+              if (nextProgress.state === "idle") {
+                await this.startFileRecognition(retry, latestFiles, true);
+                this.lookupItems.start(retry, latestLookup, () =>
+                  this.autoAdmitAfterRecognition(id),
+                );
+              } else if (nextProgress.state === "done")
+                setImmediate(() => this.autoAdmitAfterRecognition(id));
+            }
+            return;
+          }
+          if (
+            error instanceof ImportSessionError &&
+            ["intake-batch-state", "intake-closed"].includes(error.code)
+          )
+            return;
+          this.logger.warn("Auto-admission after recognition failed");
+        }
+      } finally {
+        this.autoAdmitting--;
       }
     }).catch(() => undefined);
   }
@@ -2776,6 +2760,28 @@ export class ImportSessionService extends ImportSessionReadService {
   }
   isMetadataImportActive(): boolean {
     return this.activeMetadataAdmissions > 0;
+  }
+  /** True only when work is running now or a durable auto-advancing batch awaits pickup. */
+  async hasActiveWork(): Promise<boolean> {
+    if (
+      [
+        this.confirmations,
+        this.admissions,
+        this.background,
+        this.retries,
+        this.uploads,
+        this.annotationRuns,
+      ].some((m) => m.size > 0) ||
+      this.activeMetadataAdmissions > 0 ||
+      this.autoAdmitting > 0 ||
+      this.fileItems.hasActiveRecognition() ||
+      this.lookupItems.hasActiveRecognition()
+    )
+      return true;
+    return hasPendingDurableImport(
+      await this.read<StoredImportSession[]>({ op: "active" }),
+      this.now(),
+    );
   }
   private async confirmOwned(id: string): Promise<IntakeBatch> {
     this.activeMetadataAdmissions++;
@@ -5109,13 +5115,13 @@ export class ImportSessionService extends ImportSessionReadService {
       );
       if (this.stop.signal.aborted) return;
       const sessions = await this.read<StoredImportSession[]>({ op: "active" });
-      const date = new Date(this.now()),
-        day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+      const dayKey = (d: Date) =>
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const day = dayKey(new Date(this.now()));
       for (const s of sessions) {
         if (s.confirmation === "per-item") {
-          const opened = new Date(s.created_at),
-            openedDay = `${opened.getFullYear()}-${String(opened.getMonth() + 1).padStart(2, "0")}-${String(opened.getDate()).padStart(2, "0")}`;
-          if (openedDay < day) await this.terminate(s.batch_id, "finished");
+          if (dayKey(new Date(s.created_at)) < day)
+            await this.terminate(s.batch_id, "finished");
           continue;
         }
         if (this.stop.signal.aborted) return;
@@ -5127,13 +5133,7 @@ export class ImportSessionService extends ImportSessionReadService {
             if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
           }
         }
-        const deadline =
-          Date.parse(
-            s.state === "running"
-              ? (s.last_file_at ?? s.confirmed_at ?? s.created_at)
-              : s.created_at,
-          ) + IMPORT_LIMITS.expiry_ms;
-        if (this.now() >= deadline)
+        if (importSessionExpired(s, this.now()))
           await this.terminate(
             s.batch_id,
             s.state === "running" ? "finished" : "cancelled",

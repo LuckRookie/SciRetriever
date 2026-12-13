@@ -457,10 +457,41 @@ export class IntakeLookupItems {
       return;
     await this.writes.run(() => this.markCancelledLocked(s));
   }
+  hasActiveRecognition(): boolean {
+    return this.recognizing.size > 0;
+  }
   async close() {
     for (const r of this.recognizing.values()) r.stop.abort();
     await Promise.allSettled(
       [...this.recognizing.values()].map((r) => r.promise),
     );
   }
+}
+
+export function importSessionExpired(
+  s: Pick<
+    StoredImportSession,
+    "state" | "last_file_at" | "confirmed_at" | "created_at"
+  >,
+  now: number,
+): boolean {
+  const base =
+    s.state === "running"
+      ? (s.last_file_at ?? s.confirmed_at ?? s.created_at)
+      : s.created_at;
+  return now >= Date.parse(base) + IMPORT_LIMITS.expiry_ms;
+}
+
+export function hasPendingDurableImport(
+  sessions: readonly StoredImportSession[],
+  now: number,
+): boolean {
+  return sessions.some(
+    (s) =>
+      s.confirmation !== "per-item" &&
+      !importSessionExpired(s, now) &&
+      ((s.state === "running" && !s.metadata_complete) ||
+        (["collecting", "awaiting-confirmation"].includes(s.state) &&
+          s.recognition_started)),
+  );
 }
