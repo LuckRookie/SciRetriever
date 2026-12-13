@@ -163,29 +163,20 @@ describe("the preview acts on what it shows (F07)", () => {
 });
 
 describe("a whole-library search in two sections (F08)", () => {
-  const mixed = [paper(1, true), paper(2, false), paper(3, true)];
-  it("lists the library's own hits, then the candidates", () => {
+  it("lists the library's own hits, then the candidates, each once", () => {
     const sections = searchSections(
-      mixed,
+      [paper(2, false), paper(3, true)],
       [paper(1), paper(3)],
-      false,
-      new Set(),
     );
     expect(sections.items.map((item) => item.literature.literature_id)).toEqual(
       [id(1), id(3), id(2)],
     );
     expect(sections.candidatesFrom).toBe(2);
-  });
-  it("keeps the mixed hits' collected rows when the library's hits fail", () => {
-    const sections = searchSections(mixed, undefined, true, new Set());
-    expect(sections.items.map((item) => item.literature.literature_id)).toEqual(
-      [id(1), id(3), id(2)],
-    );
-    expect(sections.candidatesFrom).toBe(2);
-    // While still being read, nothing stands in for them.
-    expect(searchSections(mixed, undefined, false, new Set()).items).toEqual([
-      paper(2, false),
-    ]);
+    // While the library's hits are read or failed, the candidates stand alone.
+    expect(searchSections([paper(2, false)], undefined)).toEqual({
+      items: [paper(2, false)],
+      candidatesFrom: 0,
+    });
   });
 });
 

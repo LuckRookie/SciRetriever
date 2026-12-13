@@ -598,12 +598,25 @@ export default function Library() {
   // come back (page specs “搜索结果”); the set is remembered here, not in
   // the address.
   const [origin, setOrigin] = useState<SearchOrigin | null>(null);
+  // A search of the whole library lists a few of the library's own hits,
+  // read on their own, then the candidates, which the service lists alone
+  // (page specs “搜索结果”); these have no time of joining to sort by.
+  const sectioned =
+    view === "search" &&
+    !route.query.folder &&
+    !route.query.recently_opened &&
+    route.query.intake_batch_ids.length === 0 &&
+    route.query.collection_scope === undefined &&
+    route.sort !== "collected-desc";
+  const listed = sectioned
+    ? { ...effective, collection_scope: "candidates" as const }
+    : effective;
   const next = useInfiniteQuery({
-    queryKey: ["library", effective, route.sort, windowCursor],
+    queryKey: ["library", listed, route.sort, windowCursor],
     queryFn: ({ pageParam, signal }) =>
       searchLibrary(
         api,
-        effective,
+        listed,
         route.sort,
         pageParam,
         signal,
@@ -630,15 +643,6 @@ export default function Library() {
     ],
     [next.data],
   );
-  // A search of the whole library lists what the library holds first, then
-  // the candidates (page specs “搜索结果”): the library's own hits are read
-  // on their own, a few of them, and the mixed hits keep the candidates.
-  const sectioned =
-    view === "search" &&
-    !route.query.folder &&
-    !route.query.recently_opened &&
-    route.query.intake_batch_ids.length === 0 &&
-    route.query.collection_scope === undefined;
   const libraryScope = useMemo(
     () => inScope(effective, "collected"),
     [effective],
@@ -657,15 +661,12 @@ export default function Library() {
     placeholderData: keepPreviousData,
     enabled: sectioned && api.workspace.readiness === "ready",
   });
-  const libraryRows = sectioned ? libraryHits.data?.items : undefined;
+  const library = sectioned ? libraryHits.data : undefined;
   // The library's section could not be read: said there, never “无符合条件”.
   const libraryFailed = sectioned && libraryHits.isError && !libraryHits.data;
   const sections = useMemo(
-    () =>
-      sectioned
-        ? searchSections(hits, libraryRows, libraryFailed, collectedNow)
-        : null,
-    [sectioned, hits, libraryRows, libraryFailed, collectedNow],
+    () => (sectioned ? searchSections(hits, library?.items) : null),
+    [sectioned, hits, library],
   );
   const items = sections?.items ?? hits;
   /** Where the candidates begin among the rows; the library's hits come before. */
@@ -723,8 +724,9 @@ export default function Library() {
     ].join("|"),
   );
   const firstPage = next.data?.pages[0];
-  const total = firstPage?.total ?? 0,
-    truncated = firstPage?.truncated ?? false;
+  // A search in two sections counts both.
+  const total = (firstPage?.total ?? 0) + (library?.total ?? 0),
+    truncated = !!firstPage?.truncated || !!library?.truncated;
   // The service refused the sort for a scope over 10,000 papers; it never
   // picks another one itself (page specs “超过一万篇”).
   const sortRefused =
@@ -796,10 +798,7 @@ export default function Library() {
   // An empty window with older hits left: the list says so and offers the
   // way on, so the line beside the sort keeps quiet.
   const emptyWindow =
-    !!windowPage &&
-    windowPage.total === 0 &&
-    scanIncomplete &&
-    !!continueWindow;
+    !!windowPage && total === 0 && scanIncomplete && !!continueWindow;
   // A working set ranked by relevance only in part: the ranked ones first,
   // the rest in the set's own order, newest first (page specs “搜索结果”).
   const relevanceScored =
@@ -1976,8 +1975,8 @@ export default function Library() {
     )
       return undefined;
     if (view === "search")
-      return !next.data ? (
-        counting(next.isError)
+      return !next.data || (sectioned && !library) ? (
+        counting(next.isError || libraryFailed)
       ) : (
         <CountFigure
           key={`${JSON.stringify(effective)}:${windowCursor ?? ""}`}
@@ -2487,18 +2486,17 @@ export default function Library() {
               sectioned ? (
                 <>
                   <b>候选</b>
-                  {/* Counted against the library's own hits; not said while
-                      those could not be read. */}
-                  {libraryFailed ? null : (
-                    <span className="paper-section-count">
-                      {/* Both limits in one phrase, “至少 1 万篇”, never with “以上”. */}
-                      {libraryCount(
-                        Math.max(0, total - (libraryHits.data?.total ?? 0)),
-                        { truncated, incomplete: lowerBound },
-                        "篇",
-                      )}
-                    </span>
-                  )}
+                  <span className="paper-section-count">
+                    {/* Both limits in one phrase, “至少 1 万篇”, never with “以上”. */}
+                    {libraryCount(
+                      firstPage?.total ?? 0,
+                      {
+                        truncated: !!firstPage?.truncated,
+                        incomplete: lowerBound,
+                      },
+                      "篇",
+                    )}
+                  </span>
                   <span className="paper-section-note">
                     发现任务找到、尚未加入文献库的文献
                   </span>

@@ -154,7 +154,10 @@ async function scanWindows(p: Page, empty = false, members = false) {
       async (route) => {
         const body = route.request().postDataJSON();
         const request = body?.request ?? {};
-        if (!request.query?.text || request.query.collection_scope)
+        if (
+          !request.query?.text ||
+          request.query.collection_scope === "collected"
+        )
           return route.continue();
         const first = typeof request.window_cursor !== "string";
         delete request.window_cursor;

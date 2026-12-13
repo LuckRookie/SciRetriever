@@ -19,31 +19,19 @@ export function previewSubject<
 
 /**
  * A whole-library search in two sections (page specs “搜索结果”): the
- * library's own hits first, read on their own, then the candidates from the
- * mixed hits. When the library's hits could not be read, the mixed hits'
- * collected rows stand in for them, so a failed read never looks like
- * nothing found.
+ * library's own hits first, read on their own, then the candidates, which
+ * the service lists alone. A candidate added on this page keeps its place.
  */
 export function searchSections(
-  hits: readonly LiteratureSearchItem[],
+  candidates: readonly LiteratureSearchItem[],
   library: readonly LiteratureSearchItem[] | undefined,
-  libraryFailed: boolean,
-  collectedNow: ReadonlySet<string>,
 ): { items: LiteratureSearchItem[]; candidatesFrom: number } {
-  const own =
-    library ??
-    (libraryFailed ? hits.filter((item) => item.collected === true) : []);
+  const own = library ?? [];
   const shown = new Set(own.map((item) => item.literature.literature_id));
   return {
     items: [
       ...own,
-      ...hits.filter(
-        (item) =>
-          // A candidate added to the library on this page stays in its place.
-          (item.collected === false ||
-            collectedNow.has(item.literature.literature_id)) &&
-          !shown.has(item.literature.literature_id),
-      ),
+      ...candidates.filter((item) => !shown.has(item.literature.literature_id)),
     ],
     candidatesFrom: own.length,
   };

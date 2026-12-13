@@ -236,6 +236,73 @@ it("tops the library with one search box and no band, counts the collected in th
   }
 }, 90000);
 
+it("asks the service for the candidates of a whole-library search, so hits already in the library cost no pages", async () => {
+  const w = await nextWorkspace({ setup: withDiscovered });
+  try {
+    const page = w.page;
+    // Mixed hits nearly all in the library, page after page: a list that
+    // kept only the candidates in the browser would read them all.
+    const scopes: string[] = [];
+    await page.route(
+      (url) => url.pathname === "/api/v1/query/search",
+      async (route) => {
+        const body = route.request().postDataJSON() as {
+          request: { query: Record<string, unknown>; cursor: string | null };
+        };
+        const { query: asked, cursor } = body.request;
+        if (!asked.text || asked.collection_scope === "collected")
+          return route.continue();
+        scopes.push(String(asked.collection_scope ?? "mixed"));
+        if (asked.collection_scope) return route.continue();
+        const response = await route.fetch({
+          postData: JSON.stringify({
+            ...body,
+            request: { ...body.request, cursor: null },
+          }),
+        });
+        const value = (await response.json()) as {
+          page: { items: Record<string, unknown>[]; next_cursor: unknown };
+        };
+        const real = value.page.items;
+        const { discovery_origin: _origin, ...sample } = real[0]!;
+        void _origin;
+        const collected = Array.from({ length: 50 }, (_, n) => ({
+          ...sample,
+          collected: true,
+          literature: {
+            ...(sample.literature as object),
+            literature_id: `00000000-0000-0000-0000-${String(100000 + scopes.length * 50 + n).padStart(12, "0")}`,
+          },
+        }));
+        value.page.items = [...(cursor ? [] : real), ...collected].slice(0, 50);
+        value.page.next_cursor =
+          scopes.length < 30 ? `more-${scopes.length}` : null;
+        return route.fulfill({ response, json: value });
+      },
+    );
+    await page.goto(
+      new URL(`/?view=lib&query=${encode({ text: "Discovered" })}`, page.url())
+        .href,
+    );
+    const rows = page.locator(".paper-row[data-literature-id]");
+    await rows.nth(1).waitFor();
+    await page.waitForTimeout(1000);
+    expect(await rows.count()).toBe(2);
+    // Every page read is shown: the candidates, and only they.
+    expect(scopes).toEqual(["candidates"]);
+    expect(
+      (
+        await rows.evaluateAll((all) =>
+          all.map((row) => row.getAttribute("data-literature-id")),
+        )
+      ).sort(),
+    ).toEqual(DISCOVERED.map(([id]) => id).sort());
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 90000);
+
 it("marks only-discovered rows with where they came from and collects one in place and several from the selection", async () => {
   const w = await nextWorkspace({ setup: withDiscovered });
   try {
@@ -822,7 +889,7 @@ async function scanWindows(
         if (
           !text ||
           (request.query as Record<string, unknown> | undefined)
-            ?.collection_scope
+            ?.collection_scope === "collected"
         )
           return route.continue();
         asked.push({
