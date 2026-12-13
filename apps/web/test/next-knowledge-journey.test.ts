@@ -134,7 +134,7 @@ it("keeps parsing separate from document publication and reads existing verified
       .focus();
     await page.keyboard.press("Space");
     await openProcessingEntry(page.getByLabel("主导航"), "算子");
-    await page.getByRole("tab", { name: "算子与规范" }).click();
+    await page.getByRole("tab", { name: "内置算子" }).click();
     await page
       .getByRole("button", { name: "使用库中选定范围", exact: true })
       .click();

@@ -91,7 +91,7 @@ export default function Processing() {
         }
         items={[
           { id: "runs", label: "运行记录" },
-          { id: "operators", label: "算子与规范" },
+          { id: "operators", label: "内置算子" },
         ]}
       >
         <Suspense fallback={<Skeleton />}>
