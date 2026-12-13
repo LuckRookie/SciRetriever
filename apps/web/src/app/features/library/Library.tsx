@@ -102,6 +102,7 @@ import { useIntakeBatch } from "../../data/intake-batches.js";
 import { AcquireDialog, type AcquireScope } from "./AcquireDialog.js";
 import { ScopeTerms } from "./ScopeTerms.js";
 import { previewSubject, searchSections } from "./shown.js";
+import { keepListed, keepRecent } from "./shown.js";
 import { useShell } from "../../shell/context.js";
 import { useProgressOf } from "../../data/progress.js";
 import {
@@ -823,10 +824,9 @@ export default function Library() {
   const sortLimited = firstPage
     ? overCountLimit(total, truncated) || scanIncomplete || windowNumber > 1
     : sortRefused;
-  // Statuses seen in this session, so a selection made across scrolls and
-  // filters can still be split into what each batch action applies to.
+  // Statuses of the listed and chosen rows, to split a selection by action.
   const known = useRef(new Map<string, LiteratureSearchItem>()).current;
-  for (const item of items) known.set(item.literature.literature_id, item);
+  keepListed(known, items, shell.selected);
   const range = useRangeSelection({
     items,
     selected: shell.selected,
@@ -3505,7 +3505,7 @@ const LibraryList = memo(function LibraryList({
         top: container.scrollTop,
         margin: listOffset(),
       });
-      measurements.set(scrollKey, virtual.measurementsCache.slice());
+      keepRecent(measurements, scrollKey, virtual.measurementsCache.slice());
     };
     container.addEventListener("scroll", remember, { passive: true });
     return () => container.removeEventListener("scroll", remember);

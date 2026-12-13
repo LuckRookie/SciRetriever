@@ -1,4 +1,5 @@
 import {
+  libraryStatus,
   openMoreConditions,
   openSavedViews,
   searchLibrary,
@@ -391,6 +392,68 @@ it("paginates a 30,000-record library, bounds rendered rows, restores scroll and
     await w.close();
   }
 }, 180000);
+
+it("lets go of a scope's rows once it is left and its cache expires, so a long session does not keep every row it listed", async () => {
+  const w = await nextWorkspace();
+  try {
+    const p = w.page;
+    // Every scope is an endless list whose titles name the scope and the row.
+    const scopes: string[] = [];
+    let template: {
+      literature: { literature_id: string; metadata: { title: string } };
+    };
+    await p.route(
+      (url) => url.pathname === "/api/v1/query/search",
+      async (route) => {
+        const { request } = route.request().postDataJSON();
+        template ??= (await (await route.fetch()).json()).page.items[0];
+        const key = JSON.stringify([request.query, request.sort]);
+        if (!scopes.includes(key)) scopes.push(key);
+        const from = Number(request.cursor ?? 0);
+        const items = Array.from({ length: request.limit }, (_, i) => {
+          const n = (scopes.indexOf(key) + 1) * 1e6 + from + i;
+          const item = structuredClone(template);
+          item.literature.literature_id = `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+          item.literature.metadata.title = `Seen ${n}`;
+          return item;
+        });
+        const page = { items, total_count: 9999, next_cursor: `${from + 50}` };
+        await route.fulfill({ json: { protocol_version: 1, page } });
+      },
+    );
+    await p.clock.install();
+    await p.reload();
+    const loaded = () =>
+      p.locator(".library-scroll").getAttribute("data-loaded");
+    const scrolled = async () => {
+      await p.locator(".workspace-content").evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      return Number(await loaded());
+    };
+    const wait = { timeout: 20_000 };
+    await expect.poll(scrolled, wait).toBeGreaterThanOrEqual(150);
+    for (const [n, name] of ["只有书目", "有全文"].entries()) {
+      await libraryStatus(p, name);
+      await expect.poll(() => scopes.length, wait).toBe(n + 2);
+      await expect.poll(loaded, wait).toBe("50");
+    }
+    // Two scopes on, past the query cache's five minutes, the rows scrolled
+    // into the first scope are gone (an old render may hold its first page).
+    await p.clock.fastForward("06:00");
+    const cdp = await p.context().newCDPSession(p);
+    let snapshot = "";
+    cdp.on("HeapProfiler.addHeapSnapshotChunk", ({ chunk }) => {
+      snapshot += chunk;
+    });
+    await cdp.send("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
+    const seen = [...new Set(snapshot.match(/Seen \d{7}/gu))];
+    expect(seen.filter((t) => t >= "Seen 1000050" && t < "Seen 2")).toEqual([]);
+    expect(seen.filter((t) => t.startsWith("Seen 3"))).toHaveLength(50);
+  } finally {
+    await w.close();
+  }
+}, 120000);
 
 it("opens a paper from its row in the view it has: remembered, else full text, PDF alone, or the bibliography page (spec 6.4, 9.0)", async () => {
   const w = await nextWorkspace({ ready: "body" });
