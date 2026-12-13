@@ -63,6 +63,8 @@ it("uses two model steps, requires candidate rejection and corrected evidence, a
     // paper to model an automatic acquisition from discovery.
     const catalog = new DatabaseSync(join(e.home, "catalog.sqlite"));
     try {
+      // The application may still be writing (CI saw "database is locked").
+      catalog.exec("PRAGMA busy_timeout=5000");
       catalog
         .prepare("DELETE FROM library_collected WHERE literature_id=?")
         .run(e.id);
