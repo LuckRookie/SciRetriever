@@ -275,6 +275,7 @@ export class McpHttpService {
       const id = randomUUID();
       const host = createMcpServer({
         home: this.app.home,
+        now: this.now,
         maintenance: true,
         sharedApplications: true,
         ...(this.configurationOwner

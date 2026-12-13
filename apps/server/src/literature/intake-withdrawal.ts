@@ -10,7 +10,7 @@ export class IntakeWithdrawalError extends Error {
     super(code);
   }
 }
-/** Web-only application boundary. Its methods are not CLI/MCP operations. */
+/** Shared withdrawal application boundary used by Web routes and MCP maintenance tools. */
 export class IntakeWithdrawalService {
   constructor(private readonly database: SqliteWorker) {}
   async read(id: unknown) {

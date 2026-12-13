@@ -4,8 +4,9 @@
 
 ## 内容入口
 
-- [server.ts](server.ts)：共用 MCP 服务、工具调用与对象生命周期；HTTP 连接借用 Web owner、获得完整权限并固定审计身份 `mcp:web-key`，`tools/list` 只列出核心 27 工具与 `more_tools`、`call_tool`（其余 90 个工具按 9 个类别按需取用，`call_tool` 复用与直接调用相同的校验、执行、错误、审计与操作记录路径），关闭连接不关闭共享 owner；stdio 照旧列出全部工具且不提供 `more_tools`/`call_tool`。`discover_metadata`（`providers` 可省略，省略时用配置默认来源）、`discover_citations`（支持单个 `seed_literature_id` 或 1–1,000 个 `seed_literature_ids`，`direction` 默认 `both`）与 `lookup_metadata` 准入后保存并在服务进程启动元数据任务，立即返回 `{job_id}`。
+- [server.ts](server.ts)：共用 MCP 服务、工具调用与对象生命周期；HTTP 连接借用 Web owner、获得完整权限并固定审计身份 `mcp:web-key`，`tools/list` 只列出核心 27 工具与 `more_tools`、`call_tool`（其余 93 个工具按 9 个类别按需取用，`call_tool` 复用与直接调用相同的校验、执行、错误、审计与操作记录路径），关闭连接不关闭共享 owner；stdio 照旧列出全部工具且不提供 `more_tools`/`call_tool`。`discover_metadata`（`providers` 可省略，省略时用配置默认来源）、`discover_citations`（支持单个 `seed_literature_id` 或 1–1,000 个 `seed_literature_ids`，`direction` 默认 `both`）与 `lookup_metadata` 准入后保存并在服务进程启动元数据任务，立即返回 `{job_id}`。
 - [discovery-args.ts](discovery-args.ts)：`discover_metadata` 与 `discover_citations` 的工具参数映射与默认值补齐。
+- [intake-withdrawal.ts](intake-withdrawal.ts)：`intake_batch_withdrawal_preview`（只读，复用 `ImportSessionReadService.withdrawalPreview` 并签发当前会话内 10 分钟有效的 `preview_token`）、`intake_batch_withdraw`（需 `--maintenance`/HTTP 写入授权，校验并单次消费 `preview_token` 及最新预估摘要一致后经 `ImportSessionService.withdraw` 撤回）与 `intake_batch_restore`（需写入授权，经 `ImportSessionService.restore` 整批恢复），写操作均写入 `operation_records`。
 - [image-content.ts](image-content.ts)：`proofread_page` 与 `document_inspect`（`operation: "resource"`）共用的 MCP 图片内容返回与缩放（`content` 返回文本说明与 `{type:"image", mimeType, data}`，`structuredContent` 只放 `ImageDescription`）；超过 2 MiB 时经 `@napi-rs/canvas` 缩至长边 `<= 2000` 像素（含透明通道编码为 PNG，否则 JPEG 质量 85），仍超限时以 `image-too-large` 报错且省略图片块。
 - [http.ts](http.ts)：Web 密钥认证后的 HTTP 协议会话、全库 64 会话资源上限与关闭；不保存认证原值。
 - [transport.ts](transport.ts)：SDK 1.27.1 的 exact-optional 类型适配，透传会话 ID、消息和生命周期，不实现第二套协议。
@@ -20,7 +21,7 @@
 
 `library_counts` 的 full_text 按论文统计取得、未取得与其中已试完的数量；statuses、with_primary_pdf 按版本。它忽略 statuses、needs_manual_pdf 的当前选择，保留其它条件；has_primary_pdf 按版本筛选。全部数字来自同一只读快照。筛选计数超过一万个版本时带 `count_truncated`。用 `library_exact_count` 在长请求道计算精确聚合、分面或列表总数，响应带 `snapshot_at`。
 
-HTTP `/mcp` 每次请求经 `workbench/machine-http.ts` 与 `workbench/access.ts` 核验 `Authorization: Bearer <Web 密钥>`（拒绝查询串返回 400 `credential-in-url`，拒绝仅 Cookie 认证，不签发 Web Cookie），与 Web 登录共用常数时间比对（`scrypt` + `timingSafeEqual`）、失败计数与 60 秒锁定。会话固定获得完整权限，可调用全部 `QUERY_TOOLS`、`MAINTENANCE_TOOLS` 以及 HTTP 专属的共同视野工具 `SHARED_VIEW_TOOLS`（`shared_view_query` 与 `shared_view_show`，由工作台传入共享的 `SharedViewService`，stdio 模式不提供），但 `tools/list` 仅返回核心 27 工具与 `more_tools`、`call_tool`（共 29 项，控制上下文占用），其余 90 工具经 `more_tools` 查询定义、经 `call_tool` 调用；审计身份固定为 `mcp:web-key`，受全库 64 会话上限约束；HTTP 请求上下文在交 SDK 前移除认证与非协议头。
+HTTP `/mcp` 每次请求经 `workbench/machine-http.ts` 与 `workbench/access.ts` 核验 `Authorization: Bearer <Web 密钥>`（拒绝查询串返回 400 `credential-in-url`，拒绝仅 Cookie 认证，不签发 Web Cookie），与 Web 登录共用常数时间比对（`scrypt` + `timingSafeEqual`）、失败计数与 60 秒锁定。会话固定获得完整权限，可调用全部 `QUERY_TOOLS`、`MAINTENANCE_TOOLS` 以及 HTTP 专属的共同视野工具 `SHARED_VIEW_TOOLS`（`shared_view_query` 与 `shared_view_show`，由工作台传入共享的 `SharedViewService`，stdio 模式不提供），但 `tools/list` 仅返回核心 27 工具与 `more_tools`、`call_tool`（共 29 项，控制上下文占用），其余 93 工具经 `more_tools` 查询定义、经 `call_tool` 调用；审计身份固定为 `mcp:web-key`，受全库 64 会话上限约束；HTTP 请求上下文在交 SDK 前移除认证与非协议头。
 
 会话有数量与空闲上限，工作台关闭先排空 MCP，再关闭共享查询和业务服务；已提交任务仍由原 owner 管理。
 

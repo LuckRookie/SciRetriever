@@ -36,6 +36,7 @@ const EXPECTED_DESTRUCTIVE_TOOLS = new Set([
   "notes_manage",
   "library_trash_manage",
   "uncollect_literatures",
+  "intake_batch_withdraw",
   "tags_manage",
   "metadata_edit",
   "archive_arrangement_edit",

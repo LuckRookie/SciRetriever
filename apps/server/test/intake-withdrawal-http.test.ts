@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { createMcpServer } from "../src/mcp/server.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
@@ -18,7 +20,7 @@ import {
   catalogRows,
 } from "./intake-withdrawal-fixture.js";
 
-it("requires Web login, client, Origin and CSRF for all five routes; Bearer Web key and MCP/CLI are refused", async () => {
+it("requires Web login, client, Origin and CSRF for all five HTTP routes; Bearer HTTP and CLI are refused while HTTP MCP exposes on-demand withdrawal tools", async () => {
   const f = await withdrawalFixture(),
     screen = new ProductionWorkbenchSession(null, undefined);
   const server = await startWorkbenchHttp({
@@ -79,16 +81,33 @@ it("requires Web login, client, Origin and CSRF for all five routes; Bearer Web 
       },
     );
     await client.connect(new SdkTransportAdapter(transport));
-    const tools = (await client.listTools()).tools;
-    expect(tools.some((tool) => /withdraw|restore/u.test(tool.name))).toBe(
-      false,
+    const call = async (
+      c: Client,
+      name: string,
+      args: Record<string, unknown>,
+    ) =>
+      (await c.callTool({ name, arguments: args })).structuredContent as {
+        result: Record<string, unknown>;
+      };
+    const more = (
+      (await call(client, "more_tools", { topic: "intake" })).result.tools as {
+        name: string;
+      }[]
+    ).map((t) => t.name);
+    expect(more).toEqual(
+      expect.arrayContaining([
+        "intake_batch_withdrawal_preview",
+        "intake_batch_withdraw",
+        "intake_batch_restore",
+      ]),
     );
-    expect(
-      await client.callTool({
-        name: "intake_withdraw",
+    const mcpPreview = (
+      await call(client, "call_tool", {
+        name: "intake_batch_withdrawal_preview",
         arguments: { batch_id: b.id },
-      }),
-    ).toMatchObject({ isError: true });
+      })
+    ).result;
+    expect(mcpPreview.preview_token).toMatch(/^[0-9a-f]{32}$/u);
     let output = "";
     expect(
       (
@@ -172,13 +191,15 @@ it("requires Web login, client, Origin and CSRF for all five routes; Bearer Web 
     expect(catalogRows(f.db)).toEqual(initialRows);
     const preview = await post(paths[0]!, headers, suffix);
     expect(preview.status).toBe(200);
-    expect(await preview.json()).toMatchObject({
-      protocol_version: 1,
-      result: {
-        batch: { batch_id: b.id },
-        withdrawal: { remove: { literatures: 2 }, registered: true },
-      },
+    const webPreview = (await preview.json()).result;
+    expect(webPreview).toMatchObject({
+      batch: { batch_id: b.id },
+      withdrawal: { remove: { literatures: 2 }, registered: true },
     });
+    expect({
+      batch: mcpPreview.batch,
+      withdrawal: mcpPreview.withdrawal,
+    }).toEqual(webPreview);
     const withdrawn = await post(paths[1]!, headers, suffix);
     expect(withdrawn.status).toBe(200);
     const withdrawnBody = await withdrawn.json();
@@ -248,6 +269,138 @@ it("requires Web login, client, Origin and CSRF for all five routes; Bearer Web 
     await transport?.close();
     await server.close();
     await screen.close();
+    await f.close();
+  }
+});
+
+it("MCP withdrawal enforces preview_token, matches Web withdraw/restore, and blocks writes in read-only mode", async () => {
+  const f = await withdrawalFixture();
+  let clock = Date.parse("2026-12-13T12:00:00Z");
+  const rwHost = createMcpServer({
+    home: f.home,
+    maintenance: true,
+    sharedApplications: true,
+    applicationFactory: async () => f.app,
+    now: () => clock,
+  });
+  const roHost = createMcpServer({ home: f.home, maintenance: false });
+  const rw = new Client({ name: "w-rw", version: "1" }),
+    ro = new Client({ name: "w-ro", version: "1" });
+  const [rwC, rwS] = InMemoryTransport.createLinkedPair(),
+    [roC, roS] = InMemoryTransport.createLinkedPair();
+  const run = async (
+    c: Client,
+    name: string,
+    args: Record<string, unknown>,
+  ) => {
+    const r = await c.callTool({ name, arguments: args });
+    return {
+      err: r.isError === true,
+      body: (r.structuredContent as { result: Record<string, unknown> }).result,
+    };
+  };
+  const codeOf = (r: Awaited<ReturnType<typeof run>>) =>
+    (r.body.failure as { code: string }).code;
+  try {
+    await Promise.all([
+      rwHost.connect(rwS),
+      rw.connect(rwC),
+      roHost.connect(roS),
+      ro.connect(roC),
+    ]);
+    const b = await f.batch([
+      withdrawalRecord("mcp-one"),
+      withdrawalRecord("mcp-two"),
+    ]);
+    const roNames = (await ro.listTools()).tools.map((t) => t.name);
+    expect(roNames).toContain("intake_batch_withdrawal_preview");
+    expect(roNames).not.toContain("intake_batch_withdraw");
+    expect(roNames).not.toContain("intake_batch_restore");
+    const rowsBefore = catalogRows(f.db);
+    const roPreview = await run(ro, "intake_batch_withdrawal_preview", {
+      batch_id: b.id,
+    });
+    expect(roPreview.err).toBe(false);
+    expect(roPreview.body.withdrawal).toEqual(
+      (await f.app.importSessions.withdrawalPreview(b.id)).withdrawal,
+    );
+    expect(catalogRows(f.db)).toEqual(rowsBefore);
+    for (const [tool, args] of [
+      ["intake_batch_withdraw", { batch_id: b.id, preview_token: "x" }],
+      ["intake_batch_restore", { batch_id: b.id }],
+    ] as const) {
+      const denied = await run(ro, tool, args);
+      expect(denied.err && codeOf(denied)).toBe("unknown-tool");
+    }
+    const p1 = (
+      await run(rw, "intake_batch_withdrawal_preview", { batch_id: b.id })
+    ).body;
+    clock += 11 * 60 * 1000;
+    for (const [args, expected] of [
+      [{ batch_id: b.id }, "invalid-request"],
+      [
+        { batch_id: b.id, preview_token: "forged" },
+        "intake-withdrawal-preview-required",
+      ],
+      [
+        { batch_id: b.id, preview_token: p1.preview_token },
+        "intake-withdrawal-preview-expired",
+      ],
+    ] as const)
+      expect(codeOf(await run(rw, "intake_batch_withdraw", args))).toBe(
+        expected,
+      );
+    const p2 = (
+      await run(rw, "intake_batch_withdrawal_preview", { batch_id: b.id })
+    ).body;
+    await run(rw, "reading_open", {
+      literature_id: b.report.items[0]!.literature_id!,
+    });
+    expect(
+      codeOf(
+        await run(rw, "intake_batch_withdraw", {
+          batch_id: b.id,
+          preview_token: p2.preview_token,
+        }),
+      ),
+    ).toBe("intake-withdrawal-preview-stale");
+    const p3 = (
+      await run(rw, "intake_batch_withdrawal_preview", { batch_id: b.id })
+    ).body;
+    const w = (
+      await run(rw, "intake_batch_withdraw", {
+        batch_id: b.id,
+        preview_token: p3.preview_token,
+      })
+    ).body;
+    expect(w).toMatchObject({
+      batch: { state: "withdrawn" },
+      withdrawal: {
+        by: "web",
+        remove: { literatures: 1 },
+        keep: { literatures: 1 },
+      },
+    });
+    expect(w.withdrawal).toEqual(
+      (await f.app.importSessions.withdrawal(b.id)).withdrawal,
+    );
+    const res = (await run(rw, "intake_batch_restore", { batch_id: b.id }))
+      .body;
+    expect(res).toMatchObject({
+      batch: { state: "finished" },
+      restoration: { by: "web", restore: { literatures: 1 } },
+    });
+    expect((await f.app.importSessions.withdrawal(b.id)).withdrawal).toBeNull();
+    expect(
+      codeOf(
+        await run(rw, "intake_batch_withdraw", {
+          batch_id: b.id,
+          preview_token: p3.preview_token,
+        }),
+      ),
+    ).toBe("intake-withdrawal-preview-required");
+  } finally {
+    await Promise.all([rw.close(), ro.close(), rwHost.close(), roHost.close()]);
     await f.close();
   }
 });

@@ -464,7 +464,7 @@ export interface QueryApplication {
     value: unknown,
     signal?: AbortSignal,
   ) => Promise<import("@sciretriever/contracts").FormDraftsCounts>;
-  readonly importSessions?: Pick<ImportSessionReadService, "status" | "report">;
+  readonly importSessions?: ImportSessionReadService;
   readonly archiveArrangement?: ArchiveArrangementAccess;
   readonly usageEstimate?: (
     request: unknown,

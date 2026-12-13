@@ -64,6 +64,7 @@ import {
   type WorkbenchOperation,
 } from "../workbench/machine-client.js";
 import { PdfUploads } from "./pdf-upload.js";
+import { createIntakeWithdrawal } from "./intake-withdrawal.js";
 import {
   citationDiscoveryInput,
   topicDiscoveryInput,
@@ -107,6 +108,7 @@ export interface McpOptions {
   readonly systemHome?: string;
   readonly applicationFactory?: () => Promise<Application>;
   readonly queryFactory?: () => Promise<QueryApplication>;
+  readonly now?: () => number;
 }
 function unavailable(): never {
   throw Object.assign(new Error("capability unavailable"), {
@@ -471,6 +473,11 @@ export function createMcpServer(options: McpOptions = {}) {
     )();
     return query;
   };
+  const intakeWithdrawal = createIntakeWithdrawal(
+    reading,
+    application,
+    options.now,
+  );
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     if (stop.signal.aborted) unavailable();
     return { tools: listedTools };
@@ -616,6 +623,7 @@ export function createMcpServer(options: McpOptions = {}) {
       proofread_build: "proofread-build",
       import_bibliography: "import-bibliography",
       add_literatures: "import-lookup",
+      intake_batch_rename: "intake-batch-rename",
       discover_citations: "discover",
       create_task: "task-create",
       rebuild_index: "rebuild-index",
@@ -796,36 +804,18 @@ export function createMcpServer(options: McpOptions = {}) {
     if (name === "archive_query")
       return executeQuery(q, "archive", args, signal);
     if (name === "tags_query") return executeQuery(q, "tags", args, signal);
-    if (name === "metadata_fields")
-      return executeQuery(q, "metadata-fields", args, signal);
-    if (name === "document_annotation")
-      return executeQuery(q, "document-annotation", args, signal);
-    if (name === "processor_runs")
-      return executeQuery(q, "processor-runs", args, signal);
-    if (name === "literature_results")
-      return executeQuery(q, "literature-results", args, signal);
     if (name === "usage_estimate")
       return executeQuery(q, "usage-estimate", args, signal);
-    if (name === "task_run") return executeQuery(q, "task-run", args, signal);
-    if (name === "intake_batch_rename")
-      return executeMaintenance(
-        await application(),
-        "intake-batch-rename",
-        args,
-        signal,
-      );
-    if (name === "source_statistics")
-      return executeQuery(q, "source-statistics", args, signal);
+    if (
+      name === "intake_batch_withdrawal_preview" ||
+      name === "intake_batch_withdraw" ||
+      name === "intake_batch_restore"
+    )
+      return intakeWithdrawal(name, args);
     if (name === "agent_sessions")
       return executeQuery(q, "agent-sessions", args, signal);
-    if (name === "operation_history")
-      return executeQuery(q, "operation-history", args, signal);
-    if (name === "proofread_text")
-      return executeQuery(q, "proofread-text", args, signal);
     if (name === "proofread_page")
       return executeQuery(q, "proofread-page", args, signal);
-    if (name === "proofread_inspect")
-      return executeQuery(q, "proofread-inspect", args, signal);
     if (name === "document_read" || name === "document_inspect")
       return executeQuery(
         q,
@@ -849,6 +839,15 @@ export function createMcpServer(options: McpOptions = {}) {
       intake_batch_status: "intake-batch-status",
       intake_batch_report: "intake-batch-report",
       intake_batches: "intake-batches",
+      task_run: "task-run",
+      source_statistics: "source-statistics",
+      operation_history: "operation-history",
+      processor_runs: "processor-runs",
+      literature_results: "literature-results",
+      metadata_fields: "metadata-fields",
+      document_annotation: "document-annotation",
+      proofread_text: "proofread-text",
+      proofread_inspect: "proofread-inspect",
       library_facets: "library-facets",
       library_exact_count: "library-exact-count",
       acquire_pdf_preview: "acquire-pdf-preview",

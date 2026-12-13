@@ -543,15 +543,7 @@ export class ImportSessionReadService {
     });
   }
 
-  async close() {
-    this.stop.abort();
-    await Promise.allSettled([...this.pending]);
-  }
-}
-
-/** Durable workflow; its read projections are the exact same read-only service. */
-export class ImportSessionService extends ImportSessionReadService {
-  private withWithdrawal<
+  protected withWithdrawal<
     K extends string,
     M extends "read" | "restorePreview" | "preview" | "withdraw" | "restore",
   >(id: string, key: K, method: M, snapshot = false) {
@@ -575,14 +567,22 @@ export class ImportSessionService extends ImportSessionReadService {
         : run(this.database),
     );
   }
+  withdrawalPreview(id: string) {
+    return this.withWithdrawal(id, "withdrawal", "preview");
+  }
+  async close() {
+    this.stop.abort();
+    await Promise.allSettled([...this.pending]);
+  }
+}
+
+/** Durable workflow; its read projections are the exact same read-only service. */
+export class ImportSessionService extends ImportSessionReadService {
   withdrawal(id: string) {
     return this.withWithdrawal(id, "withdrawal", "read", true);
   }
   restorePreview(id: string) {
     return this.withWithdrawal(id, "restore", "restorePreview", true);
-  }
-  withdrawalPreview(id: string) {
-    return this.withWithdrawal(id, "withdrawal", "preview");
   }
   withdraw(id: string) {
     return this.withWithdrawal(id, "withdrawal", "withdraw");

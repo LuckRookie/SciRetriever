@@ -5,6 +5,7 @@ import {
   TRANSLATION_LANGUAGES,
 } from "@sciretriever/contracts";
 import { CONFIGURATION_SECTIONS } from "../configuration/owner.js";
+import { withdrawalTools } from "./intake-withdrawal.js";
 
 export const DOCUMENT_READ_OPERATIONS = [
   "describe",
@@ -131,32 +132,16 @@ interface ToolMode {
   readonly idempotent?: boolean;
   readonly openWorld?: boolean;
 }
-const WRITE_LOCAL: ToolMode = {
-  readOnly: false,
-  destructive: false,
-  openWorld: false,
-};
-const WRITE_LOCAL_IDEMPOTENT: ToolMode = {
-  readOnly: false,
-  destructive: false,
-  idempotent: true,
-  openWorld: false,
-};
-const WRITE_EXTERNAL: ToolMode = {
-  readOnly: false,
-  destructive: false,
-  openWorld: true,
-};
-const DESTRUCTIVE_LOCAL: ToolMode = {
-  readOnly: false,
-  destructive: true,
-  openWorld: false,
-};
-const DESTRUCTIVE_EXTERNAL: ToolMode = {
-  readOnly: false,
-  destructive: true,
-  openWorld: true,
-};
+const writeMode = (
+  destructive = false,
+  openWorld = false,
+  idempotent = false,
+): ToolMode => ({ readOnly: false, destructive, openWorld, idempotent });
+const WRITE_LOCAL = writeMode();
+const WRITE_LOCAL_IDEMPOTENT = writeMode(false, false, true);
+const WRITE_EXTERNAL = writeMode(false, true);
+const DESTRUCTIVE_LOCAL = writeMode(true);
+const DESTRUCTIVE_EXTERNAL = writeMode(true, true);
 function tool(
   name: string,
   description: string,
@@ -176,13 +161,15 @@ function tool(
           idempotentHint: mode.idempotent ?? false,
           openWorldHint: mode.openWorld ?? false,
         };
-  return {
-    name,
-    description,
-    inputSchema,
-    annotations,
-  };
+  return { name, description, inputSchema, annotations };
 }
+const [WP, WW, WR] = withdrawalTools(
+  tool,
+  object,
+  id,
+  DESTRUCTIVE_LOCAL,
+  WRITE_LOCAL,
+);
 export const BROWSER_QUERY_TOOLS: readonly Tool[] = [
   tool(
     "runtime_list_tasks",
@@ -336,6 +323,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
       ["batch_id"],
     ),
   ),
+  WP,
   tool(
     "processor_runs",
     "List bounded processor runs with actor, source selection, four part-outcome counts and staleness. Filters are conjunctive.",
@@ -1549,6 +1537,8 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     }),
     WRITE_LOCAL_IDEMPOTENT,
   ),
+  WW,
+  WR,
   tool(
     "create_task",
     "Save a durable Web-compatible task without executing it. request is {kind: processing, request: ProcessingTaskRequest}, {kind: metadata, idempotency_key, request: MetadataTaskRequest (providers optional)}, or {kind: acquire-pdf|parse-documents, idempotency_key, selector, policy?}. Scoped parsing selects only primary PDFs without the current deployment parse. Call control_task run explicitly after inspecting the saved scope.",
@@ -1731,7 +1721,7 @@ export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "export_bibliography",
 ] as const;
 
-/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, 9 topics / 90 tools). */
+/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, 9 topics / 93 tools). */
 export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
   {
     topic: "reading",
@@ -1784,10 +1774,13 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "intake",
     title: "入库",
     summary:
-      "Read intake batch reports, rename batches, look up missing bibliography, and upload or supplement PDFs over MCP.",
+      "Read intake batch reports, rename, withdraw or restore batches, look up missing bibliography, and upload or supplement PDFs over MCP.",
     tools: [
       "intake_batch_report",
       "intake_batch_rename",
+      WP.name,
+      WW.name,
+      WR.name,
       "lookup_metadata",
       "begin_pdf_upload",
       "append_pdf_upload",
@@ -1904,10 +1897,8 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
 export const HTTP_CORE_TOOL_SET: ReadonlySet<string> = new Set(
   HTTP_CORE_TOOL_NAMES,
 );
-
 export const HTTP_ON_DEMAND_TOPIC_MAP: ReadonlyMap<string, HttpOnDemandTopic> =
   new Map(HTTP_ON_DEMAND_TOPICS.map((entry) => [entry.topic, entry]));
-
 export const HTTP_ON_DEMAND_TOOL_SET: ReadonlySet<string> = new Set(
   HTTP_ON_DEMAND_TOPICS.flatMap((entry) => entry.tools),
 );
@@ -1927,7 +1918,6 @@ export const HTTP_DISCOVERY_TOOLS: readonly Tool[] = [
     DESTRUCTIVE_EXTERNAL,
   ),
 ];
-
 export const HTTP_DISCOVERY_TOOL_SET: ReadonlySet<string> = new Set(
   HTTP_DISCOVERY_TOOLS.map((item) => item.name),
 );
@@ -1950,9 +1940,8 @@ function assertHttpCatalogIntegrity(): void {
   for (const name of HTTP_CORE_TOOL_NAMES) register(name);
   for (const entry of HTTP_ON_DEMAND_TOPICS)
     for (const name of entry.tools) register(name);
-  for (const name of declared) {
+  for (const name of declared)
     if (!seen.has(name))
       throw new Error(`Declared MCP tool missing from HTTP catalog: ${name}`);
-  }
 }
 assertHttpCatalogIntegrity();
