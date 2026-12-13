@@ -1,6 +1,6 @@
 import { canonicalJsonBytes, sha256 } from "@sciretriever/contracts";
 import type { DshAgentRuntime } from "../agents/dsh/runtime.js";
-import type { AgentRole } from "../agents/protocol.js";
+import { AgentFailure, type AgentRole } from "../agents/protocol.js";
 import type { TagModel } from "./service.js";
 import { TagError } from "./rules.js";
 const object = (properties: Record<string, unknown>) => ({
@@ -166,17 +166,19 @@ export async function dshTagModel(runtime: DshAgentRuntime): Promise<TagModel> {
             typeof error.output === "object"
               ? (error.output as Record<string, unknown>)
               : {};
-          if (!("usage" in existing))
+          if (!("usage" in existing)) {
+            const u = error instanceof AgentFailure ? error.usage : undefined;
             Object.assign(error, {
               output: {
                 ...existing,
                 usage: {
                   calls: dispatched,
-                  input_tokens: null,
-                  output_tokens: null,
+                  input_tokens: u?.input_tokens ?? null,
+                  output_tokens: u?.output_tokens ?? null,
                 },
               },
             });
+          }
         }
         throw error;
       }

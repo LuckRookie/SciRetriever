@@ -10,6 +10,7 @@ import {
 } from "@deepseek-ai/dsh-llm";
 import type {
   AgentCapabilityAdmission,
+  AgentCapabilityRequestLifecycle,
   AgentCapabilitySessionOptions,
 } from "../capability.js";
 import { AgentFailure, type AgentPart } from "../protocol.js";
@@ -128,6 +129,17 @@ export function projectMessages(
   });
 }
 
+function reportFailure(
+  l: AgentCapabilityRequestLifecycle | undefined,
+  error: unknown,
+  elapsed: number,
+  signal: AbortSignal,
+) {
+  const u = error instanceof AgentFailure ? error.usage : undefined;
+  if (u) l?.onUsage?.({ ...u, elapsed_ms: elapsed });
+  if (!signal.aborted) l?.onFailed?.(modelFailureRecord(error, elapsed));
+  return u;
+}
 /** One session owns one adapter route; no mutable global current-article binding. */
 export class ControlledModelAdapter extends LlmAdapter {
   private readonly seenCallIds = new Set<string>();
@@ -247,13 +259,10 @@ export class ControlledModelAdapter extends LlmAdapter {
           });
           break;
         } catch (error) {
-          const elapsed =
-            attemptDispatchedAt === undefined
-              ? 0
-              : Math.max(0, Date.now() - attemptDispatchedAt);
-          if (!signal.aborted) {
-            lifecycle?.onFailed?.(modelFailureRecord(error, elapsed));
-          }
+          const elapsed = attemptDispatchedAt
+            ? Math.max(0, Date.now() - attemptDispatchedAt)
+            : 0;
+          tokens = reportFailure(lifecycle, error, elapsed, signal) ?? tokens;
           if (
             !(error instanceof AgentFailure) ||
             error.code !== "agent-quota" ||

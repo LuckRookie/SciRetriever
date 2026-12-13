@@ -7,6 +7,7 @@ import {
 } from "./model-protocol.js";
 import {
   AgentFailure,
+  failWithUsage,
   type AgentAdapter,
   type AgentCall,
   type AgentCallLifecycle,
@@ -62,6 +63,18 @@ function record(value: unknown): Record<string, unknown> {
 function textValue(value: unknown): string {
   if (typeof value !== "string") throw new AgentFailure("agent-protocol");
   return value;
+}
+
+function assertAnthropicStop(
+  stop: string | undefined,
+  hasCalls: boolean,
+  u: AgentUsage,
+) {
+  if (stop === "max_tokens") failWithUsage("agent-truncated", u);
+  if (stop === "refusal") failWithUsage("agent-refusal", u);
+  if (hasCalls && stop !== "tool_use") failWithUsage("agent-tool", u);
+  if (!hasCalls && stop !== "end_turn" && stop !== "stop_sequence")
+    failWithUsage("agent-protocol", u);
 }
 
 export class AnthropicMessagesAdapter implements AgentAdapter {
@@ -354,16 +367,7 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
         output_tokens: outputTokens,
       });
     }
-    if (stopReason === "max_tokens") throw new AgentFailure("agent-truncated");
-    if (stopReason === "refusal") throw new AgentFailure("agent-refusal");
-    if (calls.length && stopReason !== "tool_use")
-      throw new AgentFailure("agent-tool");
-    if (
-      !calls.length &&
-      stopReason !== "end_turn" &&
-      stopReason !== "stop_sequence"
-    )
-      throw new AgentFailure("agent-protocol");
+    assertAnthropicStop(stopReason, calls.length > 0, tokenUsage);
     return modelResponse(
       this.provider,
       this.model,

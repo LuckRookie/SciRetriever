@@ -18,13 +18,22 @@ const jobSourceStats: typeof import("../execution/job-source-statistics.js") =
       import.meta.url,
     ).href
   );
+const {
+  projectTaskUsage: projectUsage,
+  readModelUsage,
+  readTaskSteps: taskSteps,
+}: typeof import("./task-steps.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts") ? "./task-steps.ts" : "./task-steps.js",
+    import.meta.url,
+  ).href
+);
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
   PROCESSOR_METHOD_REVISION,
   archivePageCursor,
   parseProcessorOutcomeCounts,
-  parseDocumentReceipt,
 } from "@sciretriever/contracts";
 
 export type ReviewStorageAction =
@@ -72,41 +81,6 @@ function integer(value: unknown, fallback: number, max: number) {
   return Number(value);
 }
 
-/** The step row keeps progress; its latest bound event owns any parse receipt. */
-function taskSteps(
-  db: DatabaseSync,
-  jobId: string,
-  literatureId: string,
-): Record<string, unknown>[] {
-  const rows = db
-    .prepare(
-      "SELECT job_id,literature_id,asset_id,step,status,reason,calls,input_tokens,output_tokens,elapsed_ms,updated_at FROM task_steps WHERE job_id=? AND literature_id=? ORDER BY updated_at",
-    )
-    .all(jobId, literatureId);
-  if (!rows.some((row) => row.step === "parse")) return rows;
-  const latest = new Map<string, Record<string, unknown>>();
-  for (const row of db
-    .prepare(
-      "SELECT payload_json FROM execution_events WHERE job_id=? AND kind='archive-progress' AND json_extract(payload_json,'$.step')='parse' AND json_extract(payload_json,'$.literature_id')=? ORDER BY sequence DESC",
-    )
-    .all(jobId, literatureId)) {
-    const payload = input(JSON.parse(String(row.payload_json)));
-    const asset = String(payload.asset_id);
-    if (!latest.has(asset)) latest.set(asset, payload);
-  }
-  return rows.map((row) => {
-    const payload =
-      row.step === "parse" ? latest.get(String(row.asset_id)) : undefined;
-    if (!payload || !("receipt" in payload)) return row;
-    const receipt = parseDocumentReceipt(payload.receipt);
-    if (
-      receipt.literature_id !== literatureId ||
-      receipt.asset_id !== row.asset_id
-    )
-      throw new Error("review-invalid");
-    return { ...row, receipt };
-  });
-}
 const TERMINAL_JOB_STATUSES = new Set([
   "completed",
   "failed",
@@ -941,11 +915,7 @@ function taskRun(db: DatabaseSync, r: Record<string, unknown>) {
       )
       .get(id)!.n,
   );
-  const totalUsage = db
-    .prepare(
-      "SELECT COALESCE(sum(calls),0) AS calls,COALESCE(sum(input_tokens),0) AS input_tokens,COALESCE(sum(output_tokens),0) AS output_tokens FROM (SELECT calls,input_tokens,output_tokens FROM task_model_usage WHERE job_id=? UNION ALL SELECT calls,input_tokens,output_tokens FROM agent_sessions WHERE job_id=? AND status='running')",
-    )
-    .get(id, id);
+  const totalUsage = projectUsage(readModelUsage(db, id));
   const members = targetRows.map((target) => {
     const op = operations[Number(target.ordinal)] ?? {},
       request = op.request ?? {};
@@ -1004,16 +974,9 @@ function taskRun(db: DatabaseSync, r: Record<string, unknown>) {
       steps: Record<string, unknown>[] = [],
       mappedMembers: Record<string, unknown>[] = [];
     for (const lit of literatures) {
-      const memberUsage = { calls: 0, input_tokens: 0, output_tokens: 0 };
-      for (const u of db
-        .prepare(
-          "SELECT calls,input_tokens,output_tokens FROM task_model_usage WHERE job_id=? AND literature_id=? UNION ALL SELECT calls,input_tokens,output_tokens FROM agent_sessions WHERE job_id=? AND literature_id=? AND status='running'",
-        )
-        .all(id, lit.literature_id, id, lit.literature_id))
-        for (const k of ["calls", "input_tokens", "output_tokens"] as const) {
-          usage[k] += Number(u[k]);
-          memberUsage[k] += Number(u[k]);
-        }
+      const memberUsage = readModelUsage(db, id, lit.literature_id);
+      for (const k of ["calls", "input_tokens", "output_tokens"] as const)
+        usage[k] += Number(memberUsage[k]);
       const history = db
         .prepare(
           "SELECT payload_json FROM execution_events WHERE job_id=? AND json_extract(payload_json,'$.target_id')=? AND kind='processor-map-progress' AND json_extract(payload_json,'$.literature_id')=? ORDER BY sequence DESC LIMIT 1",
@@ -1029,7 +992,7 @@ function taskRun(db: DatabaseSync, r: Record<string, unknown>) {
           (target.stage === "queued" || target.stage === "analysis"
             ? "pending"
             : "not-recorded"),
-        usage: memberUsage,
+        usage: projectUsage(memberUsage),
         result: progress?.result ?? null,
       });
       sessions.push(
@@ -1046,11 +1009,7 @@ function taskRun(db: DatabaseSync, r: Record<string, unknown>) {
       steps.push(...taskSteps(db, id, String(lit.literature_id)));
     }
     const aggregate = synthesis
-      ? db
-          .prepare(
-            "SELECT COALESCE(sum(calls),0) AS calls,COALESCE(sum(input_tokens),0) AS input_tokens,COALESCE(sum(output_tokens),0) AS output_tokens FROM (SELECT calls,input_tokens,output_tokens FROM task_model_usage WHERE job_id=? AND literature_id='' UNION ALL SELECT calls,input_tokens,output_tokens FROM agent_sessions WHERE job_id=? AND literature_id IS NULL AND status='running')",
-          )
-          .get(id, id)
+      ? projectUsage(readModelUsage(db, id, ""))
       : null;
     if (synthesis)
       sessions.push(
@@ -1166,7 +1125,7 @@ function taskRun(db: DatabaseSync, r: Record<string, unknown>) {
           : null,
       steps,
       sessions,
-      usage,
+      usage: projectUsage(usage),
       result: result?.result_id
         ? {
             result_id: result.result_id,

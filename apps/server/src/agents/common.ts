@@ -5,6 +5,7 @@ import { NetworkHttpError } from "../network/http.js";
 import type { AgentModelFailureRecord } from "./capability.js";
 import {
   AgentFailure,
+  failWithUsage,
   type AgentCall,
   type AgentCallLifecycle,
   type AgentUsage,
@@ -661,17 +662,17 @@ export function resultText(
   schema?: Record<string, unknown>,
 ): AgentResult {
   if (!text || text.length > 4_194_304)
-    throw new AgentFailure("agent-result-limit");
+    failWithUsage("agent-result-limit", tokenUsage);
   let value: unknown;
   try {
     value = parseStrictJsonObject(text);
   } catch {
-    throw new AgentFailure("agent-structured-response");
+    failWithUsage("agent-structured-response", tokenUsage);
   }
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    throw new AgentFailure("agent-structured-response");
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    failWithUsage("agent-structured-response", tokenUsage);
   if (schema && !matchesSchema(value, schema))
-    throw new AgentFailure("agent-structured-response");
+    failWithUsage("agent-structured-response", tokenUsage);
   return {
     kind: "structured",
     value: value as Record<string, unknown>,
@@ -936,10 +937,9 @@ export function projectAgentResult(
     .map((part) => ("text" in part ? part.text : ""))
     .join("");
   if (calls.length) {
-    if (calls.length !== 1 || result.message.parts.length)
-      throw new AgentFailure("agent-tool");
-    const selected = calls[0];
-    if (!selected) throw new AgentFailure("agent-tool");
+    const selected =
+      calls.length === 1 && !result.message.parts.length ? calls[0] : undefined;
+    if (!selected) failWithUsage("agent-tool", result.provenance.usage);
     return {
       kind: "tool",
       name: selected.name,

@@ -158,13 +158,16 @@ describe("OpenAI Responses adapter", () => {
         credential: "secret",
         transport: async () =>
           response(
-            `data: {"type":"${event}","response":{"model":"model-a","status":"${event === "response.failed" ? "failed" : "incomplete"}"}}\ndata: [DONE]\n`,
+            `data: {"type":"${event}","response":{"model":"model-a","status":"${event === "response.failed" ? "failed" : "incomplete"}","usage":{"input_tokens":12,"output_tokens":3}}}\ndata: [DONE]\n`,
             true,
           ),
       });
       await expect(
         adapter.execute(call, { reasoning: "default", stream: true }),
-      ).rejects.toMatchObject({ code });
+      ).rejects.toMatchObject({
+        code,
+        usage: { input_tokens: 12, output_tokens: 3 },
+      });
     }
     const refusal = new OpenAIResponsesAdapter({
       provider: "openai",

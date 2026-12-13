@@ -53,14 +53,14 @@ export function useTaskRun(id: string) {
   });
 }
 
-/** “模型用量 输入 a · 输出 b token”, the task's total; null when no model was called (design core rule 8). */
+/** “模型用量 输入 a · 输出 b token” (or “模型用量 未记录” when calls had no usage); null when no model was called. */
 function usageLine(value: unknown): string | null {
   if (!value || typeof value !== "object") return null;
-  const usage = value as JsonRecord,
-    input = Number(usage.input_tokens),
-    output = Number(usage.output_tokens);
-  if (!(Number(usage.calls) > 0 || input > 0 || output > 0)) return null;
-  return `模型用量 输入 ${count.format(input || 0)} · 输出 ${count.format(output || 0)} token`;
+  const { calls, input_tokens: i, output_tokens: o } = value as JsonRecord;
+  if (typeof i !== "number" || typeof o !== "number")
+    return Number(calls) > 0 ? "模型用量 未记录" : null;
+  if (!(Number(calls) > 0 || i > 0 || o > 0)) return null;
+  return `模型用量 输入 ${count.format(i)} · 输出 ${count.format(o)} token`;
 }
 
 /** The task-level usage line under the summary block (page specs “解析全文与加工任务的逐篇结果”). */

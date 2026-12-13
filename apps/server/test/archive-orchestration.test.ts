@@ -5,6 +5,9 @@ import type {
   ParseDocumentReceipt,
 } from "@sciretriever/contracts";
 import { ParsingFailure } from "../src/parsing/ports.js";
+import { AgentFailure } from "../src/agents/protocol.js";
+import { createQueryApplication } from "../src/bootstrap/application.js";
+import { executeQuery } from "../src/entry/query-operations.js";
 
 interface ParseProgress {
   readonly run_id: string;
@@ -576,3 +579,54 @@ it("records actual usage for failed tags steps and for end-of-batch consolidatio
     await e.close();
   }
 }, 30_000);
+
+it("reports provider usage on failed model calls and null (unrecorded) instead of 0 when omitted", async () => {
+  const e = await archiveFixture();
+  try {
+    await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
+    await e.submit("failed-usage-baseline");
+    for (const c of [
+      {
+        key: "with-usage",
+        reply: () => ({ truncated: true }),
+        tokens: { input_tokens: 100, output_tokens: 50 },
+        ok: true,
+      },
+      {
+        key: "without-usage",
+        reply: () => {
+          throw new AgentFailure("agent-remote", false, { http_status: 503 });
+        },
+        tokens: { input_tokens: null, output_tokens: null },
+        ok: false,
+      },
+    ]) {
+      e.setModel(c.reply);
+      const run = await e.submit(c.key, undefined, "tags");
+      const q = await createQueryApplication(e.home);
+      try {
+        const d = (await executeQuery(q, "task-run", {
+          job_id: run.job.job_id,
+        })) as Record<string, unknown>;
+        const item = (d.items as Record<string, unknown>[])[0]!;
+        const want = { calls: 1, ...c.tokens };
+        const steps = item.steps as Record<string, unknown>[];
+        const aSteps = (item.archive as { steps: Record<string, unknown>[] })
+          .steps;
+        expect([d.usage, item.usage], c.key).toMatchObject([want, want]);
+        expect(
+          steps.find((s) => s.step === "tags"),
+          c.key,
+        ).toMatchObject({ status: "failed", ...want, usage_complete: c.ok });
+        expect(
+          aSteps.find((s) => s.step === "tags")?.usage,
+          c.key,
+        ).toMatchObject({ ...want, usage_complete: c.ok });
+      } finally {
+        await q.close();
+      }
+    }
+  } finally {
+    await e.close();
+  }
+}, 40_000);

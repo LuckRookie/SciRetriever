@@ -62,7 +62,7 @@
 
 `worker-runtime.ts` 的文档版本提交保留校订稿来源、raw pin、人工 revision、产物登记及默认版本 CAS 检查。`source-order-leaves-v4` 允许省略已登记的公式截图，实际引用的图片仍须逐一匹配同一校订稿的 reference、hash、路径和完整 artifact 描述；历史 builder 保留原来的图片数量检查。文档提交失败仅跨 worker 传递 `errors.ts` 中的有限错误码，不透传 SQL 文本、参数或文件路径。
 
-`archive-engine.ts` 将建档第一步的完整解析回执写进既有 archive-progress 事件，与 task_steps 的状态更新同事务提交；校验文献、资产与 hash 绑定，不借用 reason。`review-engine.ts` 的任务步骤和建档步骤按 job、文献、资产取最近的解析事件投影 receipt；旧事件缺字段时省略，不继承较早尝试的回执。schema 和 task_steps 布局不变。
+`archive-engine.ts` 将建档第一步的完整解析回执写进既有 archive-progress 事件，与 task_steps 的状态更新同事务提交；校验文献、资产与 hash 绑定，不借用 reason。`review-engine.ts` 委托 [task-steps.ts](task-steps.ts) 读取任务用量与步骤投影：按 job、文献、资产取最近的解析事件投影 receipt（旧事件缺字段时省略，不继承较早尝试的回执），并结合 `archive-progress` 的 `usage_complete` 将未返回用量的失败调用投影为 `null` 而非 0。schema 和 task_steps 布局不变。
 
 `tag-engine.ts` 实现词表与有序标签的事务端口、名称唯一索引、检索、回溯覆盖和可逆变更。业务变更规则由源码树内的 `tags/` 模块决定，数据库只提交已裁决事实。
 

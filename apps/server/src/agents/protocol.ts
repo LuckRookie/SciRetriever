@@ -93,6 +93,7 @@ export interface AgentFailureDetails {
   readonly http_status?: number;
   readonly remote_error_type?: string;
   readonly remote_error_code?: string;
+  readonly usage?: AgentUsage;
 }
 
 export class AgentFailure extends Error {
@@ -102,6 +103,7 @@ export class AgentFailure extends Error {
   readonly http_status: number | undefined;
   readonly remote_error_type: string | undefined;
   readonly remote_error_code: string | undefined;
+  readonly usage: AgentUsage | undefined;
   constructor(
     code: string,
     retryable = false,
@@ -115,7 +117,11 @@ export class AgentFailure extends Error {
     this.http_status = options?.http_status;
     this.remote_error_type = options?.remote_error_type;
     this.remote_error_code = options?.remote_error_code;
+    this.usage = options?.usage;
   }
+}
+export function failWithUsage(code: string, usage?: AgentUsage): never {
+  throw new AgentFailure(code, false, usage ? { usage } : undefined);
 }
 
 export interface AgentTransportResponse {

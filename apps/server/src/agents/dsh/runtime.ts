@@ -226,6 +226,8 @@ export class DshAgentRuntime {
       return result;
     } catch (error) {
       const cancelled = signal?.aborted || this.stop.signal.aborted;
+      if (error instanceof AgentFailure && error.usage)
+        trace?.usage(0, error.usage.input_tokens, error.usage.output_tokens);
       if (!cancelled) {
         const elapsedMs =
           dispatchedAt === undefined

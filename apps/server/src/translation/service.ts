@@ -993,18 +993,16 @@ export class TranslationService {
         },
         signal,
       );
-      const usage = {
-        calls: 1,
-        input_tokens: result.provenance.usage.input_tokens,
-        output_tokens: result.provenance.usage.output_tokens,
-      };
+      const usage = { calls: 1, ...result.provenance.usage };
       return result.kind === "structured"
         ? { kind: "answer", value: result.value, model, usage }
         : { kind: "failed", model, usage };
     } catch (error) {
       if (signal?.aborted)
         throw new TranslationError("translation-cancelled", { cause: error });
-      const usage = { calls: 1, input_tokens: null, output_tokens: null };
+      const { input_tokens = null, output_tokens = null } =
+        (error instanceof AgentFailure && error.usage) || {};
+      const usage = { calls: 1, input_tokens, output_tokens };
       const kind =
         error instanceof AgentFailure && error.code === "agent-truncated"
           ? "truncated"

@@ -34,23 +34,17 @@ function string(value: unknown): string {
   return value;
 }
 /** Optional detail counter: absent or null reads as unreported. */
-function detail(container: unknown, key: string): number | undefined {
-  if (container === undefined || container === null) return undefined;
-  const value = record(container)[key];
-  return value === undefined || value === null ? undefined : (value as number);
-}
+const detail = (c: unknown, k: string) =>
+  c == null
+    ? undefined
+    : ((record(c)[k] as number | null | undefined) ?? undefined);
 function modelUsage(value: Record<string, unknown>): AgentUsage {
   const tokens = record(value.usage);
   if (
-    tokens.prompt_tokens !== undefined &&
-    tokens.input_tokens !== undefined &&
-    tokens.prompt_tokens !== tokens.input_tokens
-  )
-    throw new AgentFailure("agent-response");
-  if (
-    tokens.completion_tokens !== undefined &&
-    tokens.output_tokens !== undefined &&
-    tokens.completion_tokens !== tokens.output_tokens
+    (tokens.prompt_tokens ?? tokens.input_tokens) !==
+      (tokens.input_tokens ?? tokens.prompt_tokens) ||
+    (tokens.completion_tokens ?? tokens.output_tokens) !==
+      (tokens.output_tokens ?? tokens.completion_tokens)
   )
     throw new AgentFailure("agent-response");
   // Responses and Chat report cache reads inside the prompt total; DeepSeek's
@@ -75,37 +69,51 @@ function record(value: unknown): Record<string, unknown> {
     throw new AgentFailure("agent-protocol");
   return value as Record<string, unknown>;
 }
+function fail(
+  code: string,
+  v?: unknown,
+  extra?: Record<string, unknown>,
+): never {
+  let u: AgentUsage | undefined;
+  try {
+    if (v && typeof v === "object")
+      u = modelUsage(v as Record<string, unknown>);
+  } catch {
+    /* absent */
+  }
+  throw new AgentFailure(code, Boolean(extra), {
+    ...extra,
+    ...(u ? { usage: u } : {}),
+  });
+}
 function completedResponse(
   value: Record<string, unknown>,
   model: string,
   httpStatus?: number,
 ): Record<string, unknown> {
-  if (value.object !== undefined && value.object !== "response")
-    throw new AgentFailure("agent-protocol");
-  if (value.status === "incomplete") throw new AgentFailure("agent-truncated");
+  if (value.status === "incomplete") fail("agent-truncated", value);
   if (value.status === "failed")
-    throw new AgentFailure("agent-remote", true, {
+    fail("agent-remote", value, {
       ...(httpStatus === undefined ? {} : { http_status: httpStatus }),
       ...extractRemoteError(value),
     });
-  if (value.status !== undefined && value.status !== "completed")
+  if (
+    (value.object !== undefined && value.object !== "response") ||
+    (value.status !== undefined && value.status !== "completed") ||
+    !Array.isArray(value.output)
+  )
     throw new AgentFailure("agent-protocol");
   if (value.model !== model) throw new AgentFailure("agent-model-mismatch");
-  if (!Array.isArray(value.output)) throw new AgentFailure("agent-protocol");
   return value;
 }
 function responseOutput(
   value: Record<string, unknown>,
   request: ModelRequest,
   legacy: boolean,
-): {
-  text: string;
-  calls: ModelToolCall[];
-  items: Record<string, unknown>[];
-} {
+) {
   let text = "";
-  const calls: ModelToolCall[] = [];
-  const items: Record<string, unknown>[] = [];
+  const calls: ModelToolCall[] = [],
+    items: Record<string, unknown>[] = [];
   for (const itemValue of value.output as unknown[]) {
     const item = record(itemValue);
     items.push(item);
@@ -132,7 +140,7 @@ function responseOutput(
         throw new AgentFailure("agent-protocol");
       for (const partValue of item.content) {
         const part = record(partValue);
-        if (part.type === "refusal") throw new AgentFailure("agent-refusal");
+        if (part.type === "refusal") fail("agent-refusal", value);
         if (part.type !== "output_text")
           throw new AgentFailure("agent-protocol");
         text += string(part.text);
@@ -142,10 +150,10 @@ function responseOutput(
   return { text, calls, items };
 }
 
-export class OpenAIResponsesAdapter implements AgentAdapter {
+abstract class OpenAIAdapter implements AgentAdapter {
   readonly provider: string;
   readonly model: string;
-  private readonly config: AdapterConfig;
+  protected readonly config: AdapterConfig;
   constructor(config: AdapterConfig) {
     this.provider = config.provider;
     this.model = config.model;
@@ -177,7 +185,17 @@ export class OpenAIResponsesAdapter implements AgentAdapter {
     validateModelRequest(request);
     return this.runModel(request, options, signal, lifecycle, false);
   }
-  private async runModel(
+  protected abstract runModel(
+    call: ModelRequest,
+    options: { readonly reasoning: ReasoningEffort; readonly stream: boolean },
+    signal: AbortSignal | undefined,
+    lifecycle: AgentCallLifecycle | undefined,
+    legacy: boolean,
+  ): Promise<ModelResponse>;
+}
+
+export class OpenAIResponsesAdapter extends OpenAIAdapter {
+  protected async runModel(
     call: ModelRequest,
     options: { readonly reasoning: ReasoningEffort; readonly stream: boolean },
     signal: AbortSignal | undefined,
@@ -258,12 +276,12 @@ export class OpenAIResponsesAdapter implements AgentAdapter {
       ) {
         if (terminalSeen) throw new AgentFailure("agent-protocol");
         if (event.type === "response.failed")
-          throw new AgentFailure("agent-remote", true, {
+          fail("agent-remote", event.response, {
             http_status: response.status,
             ...extractRemoteError(event),
           });
         if (event.type === "response.incomplete")
-          throw new AgentFailure("agent-truncated");
+          fail("agent-truncated", event.response);
         terminal = record(event.response);
         terminalSeen = true;
       } else if (event.type === "error") {
@@ -333,42 +351,8 @@ export class OpenAIResponsesAdapter implements AgentAdapter {
   }
 }
 
-export class OpenAIChatAdapter implements AgentAdapter {
-  readonly provider: string;
-  readonly model: string;
-  private readonly config: AdapterConfig;
-  constructor(config: AdapterConfig) {
-    this.provider = config.provider;
-    this.model = config.model;
-    this.config = config;
-  }
-  async execute(
-    call: AgentCall,
-    options: { readonly reasoning: ReasoningEffort; readonly stream: boolean },
-    signal?: AbortSignal,
-    lifecycle?: AgentCallLifecycle,
-  ): Promise<AgentResult> {
-    return projectAgentResult(
-      call,
-      await this.runModel(
-        modelRequestFromAgentCall(call),
-        options,
-        signal,
-        lifecycle,
-        true,
-      ),
-    );
-  }
-  async executeModel(
-    request: ModelRequest,
-    options: { readonly reasoning: ReasoningEffort; readonly stream: boolean },
-    signal?: AbortSignal,
-    lifecycle?: AgentCallLifecycle,
-  ): Promise<ModelResponse> {
-    validateModelRequest(request);
-    return this.runModel(request, options, signal, lifecycle, false);
-  }
-  private async runModel(
+export class OpenAIChatAdapter extends OpenAIAdapter {
+  protected async runModel(
     call: ModelRequest,
     options: { readonly reasoning: ReasoningEffort; readonly stream: boolean },
     signal: AbortSignal | undefined,
@@ -404,11 +388,11 @@ export class OpenAIChatAdapter implements AgentAdapter {
     let finishReason: string | undefined;
     const calls: ModelToolCall[] = [];
     let tokenUsage: AgentUsage;
-    const finish = (reason: unknown): void => {
+    const finish = (reason: unknown, source?: unknown): void => {
       finishReason = String(reason);
-      if (reason === "length") throw new AgentFailure("agent-truncated");
-      if (reason === "content_filter") throw new AgentFailure("agent-refusal");
-      if (!["stop", "tool_calls", "function_call"].includes(String(reason)))
+      if (reason === "length") fail("agent-truncated", source);
+      if (reason === "content_filter") fail("agent-refusal", source);
+      if (!["stop", "tool_calls", "function_call"].includes(finishReason))
         throw new AgentFailure("agent-protocol");
     };
     if (!options.stream) {
@@ -423,13 +407,13 @@ export class OpenAIChatAdapter implements AgentAdapter {
       if (choice.index !== undefined && choice.index !== 0)
         throw new AgentFailure("agent-protocol");
       if (typeof choice.finish_reason !== "string" || !choice.finish_reason)
-        throw new AgentFailure("agent-truncated");
-      finish(choice.finish_reason);
+        fail("agent-truncated", value);
+      finish(choice.finish_reason, value);
       const message = record(choice.message);
       if (message.role !== undefined && message.role !== "assistant")
         throw new AgentFailure("agent-protocol");
       if (message.refusal !== undefined && message.refusal !== null)
-        throw new AgentFailure("agent-refusal");
+        fail("agent-refusal", value);
       if (
         message.reasoning_content !== undefined &&
         message.reasoning_content !== null
