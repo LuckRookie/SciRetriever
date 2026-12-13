@@ -253,7 +253,9 @@ async function main() {
     const manifest = {
       schema_version: 1,
       product: "sciretriever",
-      version: "0.1.0",
+      version: JSON.parse(
+        await readFile(join(repository, "apps/server/package.json"), "utf8"),
+      ).version,
       platform: `${process.platform}-${process.arch}`,
       node_version: process.version,
       cloakbrowser: cloakBundle
