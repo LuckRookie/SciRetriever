@@ -10,7 +10,17 @@ it(
     const w = await nextWorkspace();
     try {
       const page = w.page;
-      // Opening a paper puts it in "recently read", which an empty palette lists.
+      // Opening a paper puts it in "recently read", which an empty palette
+      // lists, even one that asked before the open was recorded.
+      let record!: () => void;
+      const recorded = new Promise<void>((resolve) => (record = resolve));
+      await page.route(
+        (url) => url.pathname === "/api/v1/maintenance/reading-open",
+        async (route) => {
+          await recorded;
+          await route.continue();
+        },
+      );
       const first = page.locator(".paper-row .paper-title").first();
       const recent = (await first.textContent())!;
       // One press chooses the row; two open the paper (page specs “当前行”).
@@ -23,7 +33,10 @@ it(
         name: "搜索文献",
         exact: true,
       });
-      await palette.getByText("最近读过", { exact: true }).waitFor();
+      await palette
+        .getByText("尚无最近读过的文献。", { exact: true })
+        .waitFor();
+      record();
       await expect
         .poll(() => palette.getByRole("option").first().textContent())
         .toContain(recent);

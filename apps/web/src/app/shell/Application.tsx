@@ -96,7 +96,7 @@ import { createReadingState, closeReadingState } from "../../reading/state.js";
 import { READER_PAINTED, ShellContext } from "./context.js";
 import { topBarLayout } from "../features/reader/geometry.js";
 import { Icon } from "./icon.js";
-import { CommandPalette } from "./CommandPalette.js";
+import { CommandPalette, refreshAfterOpen } from "./CommandPalette.js";
 import {
   currentAfterClose,
   cycleTab,
@@ -648,10 +648,7 @@ function Workspace({ api }: { api: ApiClient }) {
                 recently_opened: Math.min(100, counts.recently_opened + 1),
               },
           );
-        void taskQueries.invalidateQueries({
-          queryKey: ["library"],
-          refetchType: "none",
-        });
+        refreshAfterOpen(taskQueries);
       })
       .catch(() => undefined);
   };

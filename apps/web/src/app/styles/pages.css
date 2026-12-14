@@ -1146,13 +1146,17 @@
     min-height: 56px;
     padding: var(--space-3) var(--space-2);
     border-bottom: 1px solid var(--line);
+    /* --feedback without transform: a row's transform is its place in the
+       list. A row unmounted mid-slide gets no transitioncancel, so React
+       Aria's transition tracker would keep it and its paper. */
     transition: var(--feedback);
+    transition-property: background-color, color, border-color, box-shadow;
   }
   /* Hover arrives in the same frame as the pointer and only fades on leave:
      a fade-in never finished while the pointer swept down the list. */
   .paper-row:hover {
     background: var(--hover);
-    transition: var(--feedback-hot);
+    transition: none;
   }
   /* Row tools stay out of sight until the row is touched or a selection
      begins; “已加入” stays, it is the row's state now. Once a selection

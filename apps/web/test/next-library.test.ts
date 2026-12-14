@@ -423,6 +423,20 @@ it("lets go of a scope's rows once it is left and its cache expires, so a long s
     );
     await p.clock.install();
     await p.reload();
+    // A row's place in the list is not animated: a row unmounted mid-slide
+    // gets no transitioncancel, and React Aria's transition tracker then
+    // keeps it, and the paper it shows, until its next use.
+    await p.evaluate(() => {
+      const counted = Object.assign(window, { slides: 0 });
+      document.addEventListener("transitionrun", (event) => {
+        if (
+          event.propertyName === "transform" &&
+          event.target instanceof Element &&
+          event.target.matches(".paper-row")
+        )
+          counted.slides++;
+      });
+    });
     const loaded = () =>
       p.locator(".library-scroll").getAttribute("data-loaded");
     const scrolled = async () => {
@@ -438,6 +452,9 @@ it("lets go of a scope's rows once it is left and its cache expires, so a long s
       await expect.poll(() => scopes.length, wait).toBe(n + 2);
       await expect.poll(loaded, wait).toBe("50");
     }
+    expect(
+      await p.evaluate(() => (window as unknown as { slides: number }).slides),
+    ).toBe(0);
     // Two scopes on, past the query cache's five minutes, the rows scrolled
     // into the first scope are gone (an old render may hold its first page).
     await p.clock.fastForward("06:00");

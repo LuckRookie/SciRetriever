@@ -1419,17 +1419,16 @@ describe("bounded document and material reading", () => {
         // Preserve the declared hash/size, but truncate the delivered image.
         await route.fulfill({ response, body: figure.subarray(0, 5) });
       });
-      const corruptedResource = page.waitForResponse((response) =>
-        new URL(response.url()).pathname.endsWith("/document-resource-bytes"),
-      );
       await page.reload();
       await page.locator(".reading-resource").scrollIntoViewIfNeeded();
-      // Scrolling starts a lazy read; assert its rejection after the injected
-      // response is delivered, not while the placeholder is still loading.
-      await (await corruptedResource).finished();
+      // Scrolling starts a lazy read, and the truncated bytes fail its check.
+      // Not Response.finished(): the reader may cancel a body it has read,
+      // and a request that ends failed never settles it.
       await expect
-        .poll(() => page.locator(".reading-resource").innerText())
-        .toMatch(/无法|失败|暂不可读/);
+        .poll(() => page.locator(".reading-resource").innerText(), {
+          timeout: 20_000,
+        })
+        .toContain("图片完整性校验失败");
       expect(await page.locator(".reading-resource img").count()).toBe(0);
       await page.unroute("**/document-resource-bytes");
       let resourcePages = 0;

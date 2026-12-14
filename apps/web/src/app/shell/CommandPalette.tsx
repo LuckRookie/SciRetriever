@@ -1,5 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  type QueryClient,
+} from "@tanstack/react-query";
 import {
   Dialog as AriaDialog,
   Modal,
@@ -22,6 +26,21 @@ import { useShell } from "./context.js";
 import { Icon } from "./icon.js";
 
 const LIMIT = 8;
+/** The palette's search for a term; the empty term lists the recently read. */
+const paletteKey = (term: string) => ["library", "palette", term];
+
+/**
+ * After an open is recorded, library queries refresh at their next read; an
+ * open palette's recent list, perhaps read before the record landed, is
+ * small, so it is read again now.
+ */
+export function refreshAfterOpen(queries: QueryClient) {
+  void queries.invalidateQueries({
+    queryKey: ["library"],
+    refetchType: "none",
+  });
+  void queries.refetchQueries({ queryKey: paletteKey(""), type: "active" });
+}
 
 /** ⌘K: find a paper by title, author or journal and open it, without leaving the page. */
 export function CommandPalette({
@@ -64,7 +83,7 @@ function Palette({ onClose }: { onClose: () => void }) {
   // Starting a search aborts the previous one if it is still in flight.
   const pending = useRef<AbortController | null>(null);
   const results = useQuery({
-    queryKey: ["library", "palette", term],
+    queryKey: paletteKey(term),
     queryFn: ({ signal }) => {
       pending.current?.abort();
       const controller = new AbortController();

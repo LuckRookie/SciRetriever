@@ -165,12 +165,13 @@ if (mode === "legacy") {
     });
   }
 } else {
-  const until = performance.now() + 3400;
+  let more = true;
+  process.once("message", () => (more = false));
   await writes.runBackfill(async () => {
     const start = performance.now();
     await delay(15);
     await appendFile(catalog + ".turns", "backfill:" + (performance.now() - start) + "\\n");
-    return performance.now() < until;
+    return more;
   });
 }
 await writes.close();
@@ -574,24 +575,32 @@ it("reserves at least one fifth of held time for backfill despite continuously q
   };
   const writers = Promise.all([foreground(), foreground()]);
   void writers.catch(() => {});
-  try {
-    await backfill.finish();
-    stopped = true;
-    await writers;
-    const turns = (await readFile(catalog + ".turns", "utf8"))
+  const isBackfill = (turn: string) => turn.startsWith("backfill:");
+  const contended = async () => {
+    const turns = (await readFile(catalog + ".turns", "utf8").catch(() => ""))
       .trim()
       .split("\n");
-    const isBackfill = (turn: string) => turn.startsWith("backfill:");
-    const contended = turns.slice(
+    return turns.slice(
       turns.findIndex(isBackfill),
       turns.map(isBackfill).lastIndexOf(true) + 1,
     );
-    const held = (rows: readonly string[]) =>
-      rows.reduce((sum, row) => sum + Number(row.split(":")[1]), 0);
-    expect(held(contended)).toBeGreaterThan(2_000);
-    expect(
-      held(contended.filter(isBackfill)) / held(contended),
-    ).toBeGreaterThanOrEqual(0.2);
+  };
+  const held = (rows: readonly string[]) =>
+    rows.reduce((sum, row) => sum + Number(row.split(":")[1]), 0);
+  try {
+    // Contention lasts past one whole share window of held time, however
+    // much of the wall clock a loaded runner spends between turns.
+    await expect
+      .poll(async () => held(await contended()), { timeout: 15_000 })
+      .toBeGreaterThan(2_000);
+    backfill.child.send("stop");
+    await backfill.finish();
+    stopped = true;
+    await writers;
+    const rows = await contended();
+    expect(held(rows.filter(isBackfill)) / held(rows)).toBeGreaterThanOrEqual(
+      0.2,
+    );
     expect(await queuedTickets(home, catalog)).toEqual([]);
   } finally {
     stopped = true;
