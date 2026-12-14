@@ -268,7 +268,22 @@ async function main() {
       join(staging, "release-manifest.json"),
       `${JSON.stringify(manifest, null, 2)}\n`,
     );
-    await rename(staging, output);
+    try {
+      await rename(staging, output);
+    } catch (error) {
+      if (error?.code !== "EXDEV") throw error;
+      // Output on another filesystem than the temporary directory: copy beside
+      // the output first, so the package still appears there in one rename.
+      const beside = await mkdtemp(join(parent, ".sciretriever-portable-"));
+      try {
+        await cp(staging, beside, { recursive: true, verbatimSymlinks: true });
+        await rename(beside, output);
+      } catch (copyError) {
+        await rm(beside, { recursive: true, force: true });
+        throw copyError;
+      }
+      await rm(staging, { recursive: true, force: true });
+    }
     process.stdout.write(`${output}\n`);
   } catch (error) {
     await rm(staging, { recursive: true, force: true });
