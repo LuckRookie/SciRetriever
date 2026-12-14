@@ -506,3 +506,31 @@ it("reports only dispatched HTTP requests and exposes no request material to the
     await site.close();
   }
 });
+
+it("times out stuck initial and redirect DNS lookups within timeoutMs without an AbortSignal", async () => {
+  const hang = () => new Promise<readonly string[]>(() => undefined),
+    timeout = { code: "network-http", reason: "timeout" };
+  await expect(
+    requestFollowingRedirects(
+      "https://stuck.example/item",
+      hang,
+      {},
+      { timeoutMs: 60 },
+    ),
+  ).rejects.toMatchObject(timeout);
+  const site = await fixture((_req, res) => {
+    res.writeHead(302, { location: `http://stuck-hop.example:${port}/next` });
+    res.end();
+  });
+  const port = new URL(site.url).port;
+  try {
+    await expect(
+      requestFollowingRedirects(site.url, hang, site.policy, {
+        timeoutMs: 80,
+        maxRedirects: 1,
+      }),
+    ).rejects.toMatchObject(timeout);
+  } finally {
+    await site.close();
+  }
+}, 2_000);

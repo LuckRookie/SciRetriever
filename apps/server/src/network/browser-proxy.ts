@@ -19,7 +19,7 @@ import {
   type BudgetLimits,
   type BudgetPermit,
 } from "./budget.js";
-import { requestOnce } from "./http.js";
+import { raceAbort, remainingTimeout, requestOnce } from "./http.js";
 import {
   resolveDestination,
   resolveBrowserDestination,
@@ -179,7 +179,8 @@ export class BrowserNetworkProxy {
     };
     this.abort.signal.addEventListener("abort", cancel, { once: true });
     response.once("close", cancel);
-    const timer = setTimeout(cancel, this.timeoutMs);
+    const started = performance.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (
         this.closed ||
@@ -187,11 +188,16 @@ export class BrowserNetworkProxy {
         !request.url?.startsWith("http://")
       )
         throw new BrowserProxyError();
-      const destination = await resolveBrowserDestination(
-        request.url,
-        this.options.resolver,
-        this.options.policy,
+      const destination = await raceAbort(
+        resolveBrowserDestination(
+          request.url,
+          this.options.resolver,
+          this.options.policy,
+        ),
+        abort.signal,
+        this.timeoutMs,
       );
+      timer = setTimeout(cancel, remainingTimeout(started, this.timeoutMs));
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const part of request) {
@@ -220,7 +226,7 @@ export class BrowserNetworkProxy {
         headers,
         body: Buffer.concat(chunks),
         signal: abort.signal,
-        timeoutMs: this.timeoutMs,
+        timeoutMs: remainingTimeout(started, this.timeoutMs),
         maxResponseBytes: this.options.limits.maxResponseBytes,
         responseSink: {
           idleTimeoutMs: 120_000,
@@ -308,10 +314,13 @@ export class BrowserNetworkProxy {
       if (this.activeTunnels >= 128) throw new BrowserProxyError();
       this.activeTunnels++;
       counted = true;
-      const destination = await resolveDestination(
-        `https://${request.url}/`,
-        this.options.resolver,
-        this.options.policy,
+      const destination = await raceAbort(
+        resolveDestination(
+          `https://${request.url}/`,
+          this.options.resolver,
+          this.options.policy,
+        ),
+        abort.signal,
       );
       permit = await this.options.coordinator.acquire(
         "browser",

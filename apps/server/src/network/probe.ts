@@ -2,7 +2,13 @@ import { ProxyUnavailableError, type OutboundEgress } from "./egress.js";
 import { lookup } from "node:dns/promises";
 import { NetworkBudgetCoordinator, type BudgetLimits } from "./budget.js";
 import type { ConnectionDependencies } from "./connection.js";
-import { NetworkHttpError, requestOnce, type HttpResponse } from "./http.js";
+import {
+  NetworkHttpError,
+  raceAbort,
+  remainingTimeout,
+  requestOnce,
+  type HttpResponse,
+} from "./http.js";
 import {
   NetworkPolicyError,
   normalizeUrl,
@@ -210,12 +216,17 @@ export async function readOnlyProbeRequest(
   ];
   const resolver = request.resolver ?? systemResolver();
   try {
-    const destination = await resolveDestination(url, resolver, policy);
+    const started = performance.now();
+    const destination = await raceAbort(
+      resolveDestination(url, resolver, policy),
+      request.signal,
+      timeoutMs,
+    );
     return await requestOnce(destination, destination.addresses[0]!, {
       method: "GET",
       ...(request.egress ? { egress: request.egress } : {}),
       headers,
-      timeoutMs,
+      timeoutMs: remainingTimeout(started, timeoutMs),
       maxResponseBytes,
       ...(request.connection ? { connection: request.connection } : {}),
       ...(request.signal ? { signal: request.signal } : {}),

@@ -259,13 +259,13 @@ function scanPage(
        LEFT JOIN literature_metadata_authors a
          ON a.literature_id=l.literature_id AND a.ordinal=0
        WHERE ${visibleLiteratureSql("l.literature_id")}
-         AND m.title IS NOT NULL
-         AND length(trim(m.title))>0
-         AND (? IS NULL OR l.literature_id>?)
-       ORDER BY l.literature_id
-       LIMIT ?`,
+         AND m.title IS NOT NULL AND length(trim(m.title))>0${afterId === null ? "" : " AND l.literature_id>?"}
+       ORDER BY l.literature_id LIMIT ?`,
     )
-    .all(afterId, afterId, bound) as Record<string, unknown>[];
+    .all(...(afterId === null ? [bound] : [afterId, bound])) as Record<
+    string,
+    unknown
+  >[];
   return rows.map((row) => ({
     literature_id: String(row.literature_id) as LiteratureId,
     title: String(row.title),

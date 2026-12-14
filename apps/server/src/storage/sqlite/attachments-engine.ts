@@ -1224,14 +1224,11 @@ function exportAllNotesPage(
        AND removed_at IS NULL
      ORDER BY added_at DESC,link_id ASC`,
   );
-  const fetchNotesChunk = db.prepare(
-    `SELECT note_id,title,body,created_at,updated_at,created_by,updated_by,source_ref
-     FROM literature_notes
-     WHERE literature_id=?
-       AND removed_at IS NULL
-       AND (? IS NULL OR created_at > ? OR (created_at = ? AND note_id > ?))
-     ORDER BY created_at ASC,note_id ASC
-     LIMIT ?`,
+  const notesSql = (after: string) =>
+    `SELECT note_id,title,body,created_at,updated_at,created_by,updated_by,source_ref FROM literature_notes WHERE literature_id=? AND removed_at IS NULL${after} ORDER BY created_at ASC,note_id ASC LIMIT ?`;
+  const fetchNotesFirst = db.prepare(notesSql(""));
+  const fetchNotesAfter = db.prepare(
+    notesSql(" AND (created_at,note_id)>(?,?)"),
   );
   const isVisibleLiterature = db.prepare(
     `SELECT 1 FROM literatures l
@@ -1322,13 +1319,15 @@ function exportAllNotesPage(
     let cursorNoteId: string | null = startAfterNote?.note_id ?? null;
 
     while (true) {
-      const chunk = fetchNotesChunk.all(
-        id,
-        cursorCreatedAt,
-        cursorCreatedAt,
-        cursorCreatedAt,
-        cursorNoteId,
-        EXPORT_ALL_NOTE_CHUNK,
+      const chunk = (
+        cursorCreatedAt === null
+          ? fetchNotesFirst.all(id, EXPORT_ALL_NOTE_CHUNK)
+          : fetchNotesAfter.all(
+              id,
+              cursorCreatedAt,
+              cursorNoteId,
+              EXPORT_ALL_NOTE_CHUNK,
+            )
       ) as Record<string, unknown>[];
       if (!chunk.length) break;
       for (const row of chunk) {
@@ -1406,24 +1405,21 @@ function exportAllNotesPage(
   }
 
   const remainingLimit = limit - items.length;
+  const pageArgs =
+    effectiveAfter === null
+      ? [remainingLimit + 1]
+      : [effectiveAfter, remainingLimit + 1];
   const rows = db
     .prepare(
-      `SELECT u.literature_id
-       FROM (
+      `SELECT u.literature_id FROM (
          SELECT literature_id FROM literature_notes WHERE removed_at IS NULL
-         UNION
-         SELECT literature_id FROM literature_attachments WHERE removed_at IS NULL
-         UNION
-         SELECT literature_id FROM literature_links WHERE removed_at IS NULL
+         UNION SELECT literature_id FROM literature_attachments WHERE removed_at IS NULL
+         UNION SELECT literature_id FROM literature_links WHERE removed_at IS NULL
        ) u
-       WHERE ${visibleLiteratureSql("u.literature_id")}
-         AND (? IS NULL OR u.literature_id > ?)
-       ORDER BY u.literature_id ASC
-       LIMIT ?`,
+       WHERE ${visibleLiteratureSql("u.literature_id")}${effectiveAfter === null ? "" : " AND u.literature_id > ?"}
+       ORDER BY u.literature_id ASC LIMIT ?`,
     )
-    .all(effectiveAfter, effectiveAfter, remainingLimit + 1) as {
-    literature_id: string;
-  }[];
+    .all(...pageArgs) as { literature_id: string }[];
 
   if (remainingLimit === 0) {
     return { items, more: rows.length > 0, next_resume: null };

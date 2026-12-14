@@ -219,11 +219,7 @@ export async function requestOnce(
   if (signal?.aborted) invalid("cancelled");
   let started = performance.now();
   const timeoutMs = options.timeoutMs ?? 10_000;
-  const remaining = (): number => {
-    const value = Math.ceil(timeoutMs - (performance.now() - started));
-    if (value < 1) invalid("timeout");
-    return value;
-  };
+  const remaining = (): number => remainingTimeout(started, timeoutMs);
   let permit: BudgetPermit | undefined;
   let connection: Awaited<ReturnType<typeof connectVerified>>;
   try {
@@ -556,8 +552,8 @@ export async function requestOnce(
 export function createAgentTransport(
   options: AgentTransportOptions,
 ): AgentTransport {
-  return async (input) => {
-    const response = await requestFollowingRedirects(
+  return (input) =>
+    requestFollowingRedirects(
       input.endpoint,
       options.resolver,
       options.policy,
@@ -601,8 +597,6 @@ export function createAgentTransport(
         },
       },
     );
-    return response;
-  };
 }
 
 /** Follow only bounded redirects, re-admitting each target before any socket opens. */
@@ -645,17 +639,17 @@ export async function requestFollowingRedirects(
     : undefined;
   const signal = options.signal ?? options.budget?.signal;
   if (signal?.aborted) invalid("cancelled");
-  let retries = 0;
-  let destination = await raceAbort(
-    resolveDestination(url, resolver, policy),
-    signal,
-  );
-  let headers = options.headers ?? [];
-  let credentialQuery = options.credentialQuery ?? [];
-  let method = options.method ?? "GET";
-  let body = options.body ?? new Uint8Array();
-  let observedRetryAfterMs: number | undefined;
-  let redirects = 0;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const resolve = <T>(p: Promise<T>) => raceAbort(p, signal, timeoutMs);
+  let attemptStarted = performance.now(),
+    retries = 0,
+    redirects = 0;
+  let destination = await resolve(resolveDestination(url, resolver, policy));
+  let headers = options.headers ?? [],
+    credentialQuery = options.credentialQuery ?? [],
+    method = options.method ?? "GET",
+    body = options.body ?? new Uint8Array(),
+    observedRetryAfterMs: number | undefined;
   try {
     for (;;) {
       const access = options.budget?.resolveAccess?.(destination.url.url);
@@ -676,6 +670,10 @@ export async function requestFollowingRedirects(
         destination.addresses[0]!,
         {
           ...options,
+          timeoutMs:
+            options.timeoutMode === "idle"
+              ? timeoutMs
+              : remainingTimeout(attemptStarted, timeoutMs),
           method,
           headers,
           credentialQuery,
@@ -702,25 +700,20 @@ export async function requestFollowingRedirects(
             maxRetries: retryLimit,
           },
         );
-        observedRetryAfterMs = Math.max(
-          observedRetryAfterMs ?? 0,
-          retryDelayMs,
-        );
-      }
-      if (
+      } else if (
         rateLimited &&
-        retryDelayMs === undefined &&
         budget?.limits.rateLimitBackoffMs !== undefined
       ) {
         retryDelayMs = Math.min(
           budget.limits.rateLimitBackoffMs,
           budget.limits.maxRetryAfterMs ?? 120_000,
         );
+      }
+      if (retryDelayMs !== undefined)
         observedRetryAfterMs = Math.max(
           observedRetryAfterMs ?? 0,
           retryDelayMs,
         );
-      }
       // A local 5xx backoff also bounds immediate retries, but is not remote
       // Retry-After evidence. Return the real response instead of timing out while
       // reacquiring a permit whose cooldown exceeds the next request's budget.
@@ -737,14 +730,14 @@ export async function requestFollowingRedirects(
         [408, 425, 429, 500, 502, 503, 504].includes(response.status) &&
         (response.status !== 429 || options.retryRateLimited !== false) &&
         retries < retryLimit &&
-        (attemptDelayMs === undefined ||
-          attemptDelayMs < (options.timeoutMs ?? 10_000))
+        (attemptDelayMs === undefined || attemptDelayMs < timeoutMs)
       ) {
         if (usage) usage.consumeRetry();
         retries += 1;
         if (signal?.aborted) invalid("cancelled");
         if (retryDelayMs !== undefined && !options.budget)
           await waitForRetry(retryDelayMs, signal);
+        attemptStarted = performance.now();
         continue;
       }
       if (![301, 302, 303, 307, 308].includes(response.status))
@@ -776,32 +769,26 @@ export async function requestFollowingRedirects(
         if (!options.allowRedirect(new URL(destination.url.url), target))
           invalid("response-protocol");
       }
-      const redirect = await raceAbort(
+      attemptStarted = performance.now();
+      const redirect = await resolve(
         evaluateRedirect(destination, locations[0]!, resolver, policy),
-        signal,
       );
       if (!redirect.forward_credentials) {
         headers = [];
         credentialQuery = [];
         if (body.byteLength > 0) invalid();
       }
-      if (response.status === 303 && method !== "HEAD") {
-        method = "GET";
-        body = new Uint8Array();
-      }
+      if (response.status === 303 && method !== "HEAD")
+        [method, body] = ["GET", new Uint8Array()];
       if (
         [301, 302].includes(response.status) &&
-        method !== "GET" &&
-        method !== "HEAD"
+        !["GET", "HEAD"].includes(method)
       )
         invalid();
-      // Retry-After on a redirect also postpones following a different host;
-      // releasing the old host's permit must not bypass the announced delay.
-      if (retryDelayMs !== undefined)
-        await waitForRetry(
-          retryDelayMs,
-          options.signal ?? options.budget?.signal,
-        );
+      if (retryDelayMs !== undefined) {
+        await waitForRetry(retryDelayMs, signal);
+        attemptStarted = performance.now();
+      }
       destination = redirect.destination;
     }
   } catch (error) {
@@ -814,33 +801,48 @@ export async function requestFollowingRedirects(
   }
 }
 
-async function raceAbort<T>(
+export function remainingTimeout(started: number, timeoutMs: number): number {
+  const value = Math.ceil(timeoutMs - (performance.now() - started));
+  if (value < 1) invalid("timeout");
+  return value;
+}
+
+export async function raceAbort<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
+  timeoutMs?: number,
 ): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) {
+  if (!signal && timeoutMs === undefined) return promise;
+  if (signal?.aborted || (timeoutMs !== undefined && timeoutMs < 1)) {
     void promise.catch(() => undefined);
-    invalid("cancelled");
+    invalid(signal?.aborted ? "cancelled" : "timeout");
   }
-  let onAbort: (() => void) | undefined;
+  let onAbort: (() => void) | undefined,
+    timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        onAbort = () => reject(new NetworkHttpError("cancelled"));
-        signal.addEventListener("abort", onAbort, { once: true });
-        if (signal.aborted) onAbort();
+        if (timeoutMs !== undefined)
+          timer = setTimeout(
+            () => reject(new NetworkHttpError("timeout")),
+            timeoutMs,
+          );
+        if (signal) {
+          onAbort = () => reject(new NetworkHttpError("cancelled"));
+          signal.addEventListener("abort", onAbort, { once: true });
+          if (signal.aborted) onAbort();
+        }
       }),
     ]);
   } catch (error) {
-    if (signal.aborted) {
+    if (signal?.aborted || error instanceof NetworkHttpError)
       void promise.catch(() => undefined);
-      invalid("cancelled", error);
-    }
+    if (signal?.aborted) invalid("cancelled", error);
     throw error;
   } finally {
-    if (onAbort) signal.removeEventListener("abort", onAbort);
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -849,19 +851,15 @@ async function waitForRetry(
   signal?: AbortSignal,
 ): Promise<void> {
   if (delayMs === 0) return;
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const finish = (error?: NetworkHttpError): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-      if (error) reject(error);
-      else resolve();
-    };
-    const abort = (): void => finish(new NetworkHttpError("cancelled"));
-    const timer = setTimeout(() => finish(), delayMs);
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await raceAbort(
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, delayMs);
+      }),
+      signal,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }

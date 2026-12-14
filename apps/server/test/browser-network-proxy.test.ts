@@ -22,13 +22,17 @@ async function proxy(
   ports: number[],
   maxResponseBytes = 1024,
   addresses = ["127.0.0.1"],
+  timeoutMs = 1000,
+  resolver?: (host: string) => Promise<readonly string[]> | readonly string[],
 ) {
   const resolved: string[] = [];
   const owner = new BrowserNetworkProxy({
-    resolver: (host) => {
-      resolved.push(host);
-      return addresses;
-    },
+    resolver:
+      resolver ??
+      ((host) => {
+        resolved.push(host);
+        return addresses;
+      }),
     policy: {
       allowed_schemes: ["http", "https"],
       allowed_classes: ["loopback"],
@@ -46,7 +50,7 @@ async function proxy(
       maxRedirects: 0,
       maxRetries: 0,
     },
-    timeoutMs: 1000,
+    timeoutMs,
   });
   const connection = await owner.start();
   cleanup.push(() => owner.close());
@@ -331,3 +335,10 @@ it("keeps browser navigation capabilities ephemeral while strict locators still 
     resolveBrowserDestination(url, () => ["10.0.0.1"], policy),
   ).rejects.toThrow();
 });
+
+it("returns 502 within timeoutMs when browser proxy DNS resolution hangs", async () => {
+  const hang = () => new Promise<readonly string[]>(() => undefined);
+  const p = await proxy([80], 1024, ["127.0.0.1"], 80, hang);
+  const res = await through(p.connection, "http://stuck.example/paper.pdf");
+  expect(res.status).toBe(502);
+}, 2_000);

@@ -2088,9 +2088,9 @@ function uncollectLibrarySelection(
 function listLiterature(afterId: Dynamic, limit: Dynamic): Dynamic {
   const rows = db
     .prepare(
-      `SELECT literature_id FROM literatures WHERE ${visibilityModule.visibleLiteratureSql("literature_id")} AND (? IS NULL OR literature_id>?) ORDER BY literature_id LIMIT ?`,
+      `SELECT literature_id FROM literatures WHERE ${visibilityModule.visibleLiteratureSql("literature_id")}${afterId == null ? "" : " AND literature_id>?"} ORDER BY literature_id LIMIT ?`,
     )
-    .all(afterId, afterId, limit + 1);
+    .all(...(afterId == null ? [] : [afterId]), limit + 1);
   const items = rows
     .slice(0, limit)
     .map((row: Dynamic) => getLiterature(row.literature_id));
@@ -5724,9 +5724,9 @@ function reprojectLibrarySearch(after: string | null, limit: number) {
   try {
     const ids = db
       .prepare(
-        "SELECT literature_id FROM literature_metadata WHERE (? IS NULL OR literature_id>?) ORDER BY literature_id LIMIT ?",
+        `SELECT literature_id FROM literature_metadata ${after === null ? "" : "WHERE literature_id>? "}ORDER BY literature_id LIMIT ?`,
       )
-      .all(after, after, limit)
+      .all(...(after === null ? [] : [after]), limit)
       .map((row: Dynamic) => String(row.literature_id));
     for (const id of ids) indexMetadata(id, getLiterature(id, true).metadata);
     // The last page records that every row now follows the current rule.

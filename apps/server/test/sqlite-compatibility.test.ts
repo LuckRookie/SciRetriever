@@ -1,8 +1,13 @@
 import { SCHEMA_VERSION } from "../src/storage/sqlite/schema.js";
 import { describe, expect, it } from "vitest";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { RetrievalStorage } from "../src/retrieval/storage.js";
+import { runNoteStorage } from "../src/storage/sqlite/attachments-engine.js";
+import { initializeCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
+import { runDuplicateStorage } from "../src/storage/sqlite/duplicates-engine.js";
 import {
   SqliteWorker,
   SqliteWorkerError,
@@ -109,5 +114,50 @@ describe("typed sqlite worker", () => {
     const worker = new SqliteWorker(directory);
     await expect(worker.schema()).rejects.toBeInstanceOf(SqliteWorkerError);
     await worker.close();
+  });
+
+  it("uses indexed SEARCH (no table SCAN) for all cursor-paginated queries", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sciretriever-cursor-eqp-"));
+    const catalog = join(dir, "c.sqlite");
+    await initializeCatalogSchema(catalog);
+    const retrieval = new RetrievalStorage(catalog, true);
+    const db = new DatabaseSync(catalog, { readOnly: true });
+    const sqls: string[] = [];
+    for (const t of [(retrieval as unknown as { db: DatabaseSync }).db, db]) {
+      const orig = t.prepare.bind(t);
+      t.prepare = ((s: string) => {
+        if (/^(?!EXPLAIN)[\s\S]*>[\s\S]*ORDER BY[\s\S]*LIMIT/.test(s))
+          sqls.push(s);
+        return orig(s);
+      }) as typeof t.prepare;
+    }
+    try {
+      const id = "00000000-0000-4000-8000-000000000000";
+      retrieval.metadataPage(id, 10);
+      retrieval.documentPage(id, 10);
+      runNoteStorage(db, {
+        kind: "export-all",
+        after_literature_id: id,
+        limit: 10,
+      });
+      runDuplicateStorage(db, { kind: "scan-page", after_id: id, limit: 10 });
+      expect(sqls).toHaveLength(5);
+      for (const s of sqls) {
+        const rows = db.prepare(`EXPLAIN QUERY PLAN ${s}`).all();
+        const d = rows.map((r) => `${r.detail}`);
+        expect(d.filter((x) => /^SCAN (?!u$)/.test(x))).toEqual([]);
+        expect(d.some((x) => /^SEARCH .*[<>]/.test(x))).toBe(true);
+      }
+      const sdir = join(import.meta.dirname, "../src/storage/sqlite");
+      for (const f of await readdir(sdir))
+        if (f.endsWith(".ts"))
+          expect(await readFile(join(sdir, f), "utf8")).not.toMatch(
+            /\?\s+IS\s+NULL\s+OR\s+[a-z_.]+\s*[<>]=?\s*\?/i,
+          );
+    } finally {
+      retrieval.close();
+      db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

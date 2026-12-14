@@ -7,6 +7,7 @@ import {
 import { systemResolver } from "./probe.js";
 import { BrowserNetworkProxy } from "./browser-proxy.js";
 import type { NetworkBudgetCoordinator } from "./budget.js";
+import { raceAbort } from "./http.js";
 
 /** Shared Network admission for a production Browser and an explicit Site probe. */
 export function createBrowserNetworkAdmission(options: {
@@ -33,9 +34,13 @@ export function createBrowserNetworkAdmission(options: {
       maxRetries: 0,
     },
   });
-  return {
-    proxy,
-    admitNavigation: async (url: string): Promise<string> =>
-      (await resolveBrowserDestination(url, resolver, policy)).url.url,
-  };
+  const admitNavigation = async (url: string): Promise<string> =>
+    (
+      await raceAbort(
+        resolveBrowserDestination(url, resolver, policy),
+        undefined,
+        30_000,
+      )
+    ).url.url;
+  return { proxy, admitNavigation };
 }
