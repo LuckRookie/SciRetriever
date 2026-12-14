@@ -151,7 +151,7 @@ it("keeps the library and its folders above and the other pages fixed below, wit
   }
 }, 90000);
 
-it("puts 需处理, 浏览器 and Agent 会话 in the task page's tabs; old addresses open them and Back returns through them", async () => {
+it("puts 解析待补, 浏览器 and Agent 会话 in the task page's tabs; old addresses open them and Back returns through them", async () => {
   const w = await nextWorkspace();
   try {
     const page = w.page;
@@ -162,8 +162,8 @@ it("puts 需处理, 浏览器 and Agent 会话 in the task page's tabs; old addr
     // The task page loads on first visit.
     await tablist.waitFor();
     expect(await tablist.getByRole("tab").allTextContents()).toEqual([
-      "任务",
-      "需处理",
+      "全部任务",
+      "解析待补",
       "疑似重复",
       "浏览器",
       "Agent 会话",
@@ -183,7 +183,7 @@ it("puts 需处理, 浏览器 and Agent 会话 in the task page's tabs; old addr
       tablist.getByRole("tab", { selected: true }).textContent();
     const view = () => new URL(page.url()).searchParams.get("view");
     for (const [old, tab] of [
-      ["archive", "需处理"],
+      ["archive", "解析待补"],
       ["web", "浏览器"],
       ["agent", "Agent 会话"],
     ] as const) {
@@ -195,8 +195,8 @@ it("puts 需处理, 浏览器 and Agent 会话 in the task page's tabs; old addr
       expect(await tasks.getAttribute("aria-current")).toBe("page");
     }
     await page.goto(`${w.origin}/?view=task`);
-    await expect.poll(selected).toBe("任务");
-    await tablist.getByRole("tab", { name: "需处理" }).click();
+    await expect.poll(selected).toBe("全部任务");
+    await tablist.getByRole("tab", { name: "解析待补" }).click();
     await expect.poll(view).toBe("archive");
     await page
       .getByLabel("需处理的问题列表")
@@ -207,44 +207,44 @@ it("puts 需处理, 浏览器 and Agent 会话 in the task page's tabs; old addr
     await page.getByRole("button", { name: "刷新会话", exact: true }).waitFor();
     await page.goBack();
     await expect.poll(view).toBe("archive");
-    await expect.poll(selected).toBe("需处理");
+    await expect.poll(selected).toBe("解析待补");
     await page.goBack();
     await expect.poll(view).toBe("task");
-    await expect.poll(selected).toBe("任务");
+    await expect.poll(selected).toBe("全部任务");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
   }
 }, 60000);
 
-it("writes “n 进行中 · m 需处理” beside 任务, leaving out a zero", async () => {
+/** The shell's list of active tasks answers with this many running ones. */
+const runningTasks = (page: Page, running: () => number) =>
+  page.route("**/api/tasks?*", (route) =>
+    new URL(route.request().url()).searchParams.get("status_group") === "active"
+      ? route.fulfill({
+          json: {
+            tasks: Array.from({ length: running() }, (_, n) => ({
+              job_id: `00000000-0000-4000-8000-00000000001${n}`,
+              status: "running",
+              selector: {
+                goal: "pdf",
+                selector: { kind: "literatures", literature_ids: [missingId] },
+              },
+              created_at: "2026-11-19T00:00:00.000Z",
+            })),
+            next_cursor: null,
+          },
+        })
+      : route.continue(),
+  );
+
+it("writes “n 进行中 · m 解析待补” beside 任务, leaving out a zero", async () => {
   const w = await nextWorkspace();
   try {
     const page = w.page;
     let running = 1,
       issues = 12;
-    await page.route("**/api/tasks?*", (route) =>
-      new URL(route.request().url()).searchParams.get("status_group") ===
-      "active"
-        ? route.fulfill({
-            json: {
-              tasks: Array.from({ length: running }, (_, n) => ({
-                job_id: `00000000-0000-4000-8000-00000000001${n}`,
-                status: "running",
-                selector: {
-                  goal: "pdf",
-                  selector: {
-                    kind: "literatures",
-                    literature_ids: [missingId],
-                  },
-                },
-                created_at: "2026-11-19T00:00:00.000Z",
-              })),
-              next_cursor: null,
-            },
-          })
-        : route.continue(),
-    );
+    await runningTasks(page, () => running);
     // Only the sidebar's count is answered here; the tab's list is left alone.
     await page.route("**/api/v1/query/archive*", async (route) => {
       const body = route.request().postDataJSON() as {
@@ -267,7 +267,7 @@ it("writes “n 进行中 · m 需处理” beside 任务, leaving out a zero", 
     };
     await expect
       .poll(() => tasks.textContent(), { timeout: 20_000 })
-      .toBe("任务1 进行中 · 12 需处理");
+      .toBe("任务1 进行中 · 12 解析待补");
     // The ring turns only for running work, and the count is the tasks'.
     expect(
       await navigation.locator(".navigation-task .progress-ring").count(),
@@ -275,7 +275,7 @@ it("writes “n 进行中 · m 需处理” beside 任务, leaving out a zero", 
     running = 0;
     await expect
       .poll(() => tasks.textContent(), { timeout: 20_000 })
-      .toBe("任务12 需处理");
+      .toBe("任务12 解析待补");
     issues = 0;
     await page.reload();
     await page
@@ -284,6 +284,34 @@ it("writes “n 进行中 · m 需处理” beside 任务, leaving out a zero", 
     await expect
       .poll(() => tasks.textContent(), { timeout: 20_000 })
       .toBe("任务");
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60000);
+
+it("opens “进行中” from the ring beside 任务 on the task page, where it is folded, until the pointer has left it (page specs “进行中 → 位置与开合”)", async () => {
+  const w = await nextWorkspace();
+  try {
+    const page = w.page;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await runningTasks(page, () => 1);
+    await page.goto(`${w.origin}/?view=task`);
+    const ring = page.locator(".navigation-task-count");
+    await ring.waitFor({ timeout: 20_000 });
+    const area = page.getByRole("region", { name: "进行中" });
+    // The task page lists the same work: folded to its chip.
+    await page.locator(".progress-chip").waitFor();
+    expect(await area.count()).toBe(0);
+    // Pressed, the ring opens it, as pressing the chip does; it stays.
+    await ring.click();
+    await area.waitFor();
+    await page.waitForTimeout(500);
+    expect(await area.isVisible()).toBe(true);
+    // The pointer in and out again: folded once more.
+    await area.hover();
+    await page.mouse.move(700, 120);
+    await area.waitFor({ state: "detached" });
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

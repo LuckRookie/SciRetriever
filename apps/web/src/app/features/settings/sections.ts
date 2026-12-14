@@ -1,3 +1,5 @@
+import type { Account } from "../../data/accounts.js";
+
 /**
  * Settings sections in three groups (page specs “设置 → 结构”): 个人, 文献库,
  * and 管理, which only an administrator sees. A service without accounts
@@ -30,17 +32,22 @@ export const SECTION_LABELS: Readonly<Record<SettingsSection, string>> = {
 };
 const item = (id: SettingsSection) => ({ id, label: SECTION_LABELS[id] });
 
+/**
+ * 成员, and 向成员提供 beside each service: on a service with accounts
+ * (someone is signed in by name), to its administrator.
+ */
+export const sharesWithMembers = (me: Account | null) =>
+  !!me && me.role !== "member";
+
 /** The groups this person sees on this kind of service. */
 export function settingsGroups({
   workspace,
-  accounts,
-  member,
+  me,
 }: {
   workspace: boolean;
-  /** A service with accounts (someone is signed in by name). */
-  accounts: boolean;
-  member: boolean;
+  me: Account | null;
 }): SettingsGroup[] {
+  const member = me?.role === "member";
   if (!workspace) return [{ label: "个人", items: [item("appearance")] }];
   return [
     { label: "个人", items: [item("account"), item("appearance")] },
@@ -54,7 +61,7 @@ export function settingsGroups({
           {
             label: "管理",
             items: [
-              ...(accounts ? [item("members")] : []),
+              ...(sharesWithMembers(me) ? [item("members")] : []),
               item("acquire"),
               item("network"),
               item("system"),

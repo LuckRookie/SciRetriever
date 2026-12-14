@@ -80,6 +80,8 @@ export interface SettingsConfiguration {
   reread: () => void;
   /** A member of a service with accounts: their own layer and choices. */
   member: boolean;
+  /** 向成员提供 is offered (`sharesWithMembers`). */
+  sharing: boolean;
 }
 export const SettingsConfigurationContext =
   createContext<SettingsConfiguration | null>(null);

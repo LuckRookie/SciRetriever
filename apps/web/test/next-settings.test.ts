@@ -88,6 +88,9 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
     const profile = page.locator('[data-item="archive-profile"]');
     await profile.waitFor();
     expect(await profile.textContent()).toContain("vlm-engine");
+    // A service without accounts has no members to offer services to.
+    const offers = page.getByRole("switch", { name: /^向成员提供/u });
+    expect(await offers.count()).toBe(0);
     // A number saves as it is left (page specs “设置 → 保存”); no block save.
     let publication = published();
     await page
@@ -168,6 +171,8 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
     // leaving it asks nothing, and reading the configuration again replaces
     // nothing unsaved.
     await tab("模型");
+    await page.locator('[data-item^="model:"]').first().waitFor();
+    expect(await offers.count()).toBe(0);
     await page
       .getByRole("button", { name: "添加模型服务", exact: true })
       .click();

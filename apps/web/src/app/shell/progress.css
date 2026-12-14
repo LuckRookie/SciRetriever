@@ -5,11 +5,12 @@
      state — set in the interface's small type; ink only, the pen marks what
      waits for you. Movement is transform and opacity only. An open side
      panel keeps its height: the area stands to its left, its width given
-     by the page as --progress-clear (Owner 2026-12-12). */
+     by the page as --progress-clear (Owner 2026-12-12). The chip rises by
+     --progress-lift above an operation under way it would cover. */
   .progress-area {
     position: fixed;
     right: calc(var(--progress-clear, 0px) + var(--space-4));
-    bottom: var(--space-4);
+    bottom: calc(var(--progress-lift, 0px) + var(--space-4));
     z-index: 90;
     width: min(340px, calc(100vw - 32px));
     max-height: min(70vh, 520px);
@@ -219,15 +220,17 @@
     display: flex;
     align-items: center;
   }
-  .navigation-task > .ui-button:first-child {
+  /* Snug: “任务” and “2 进行中 · 6 解析待补” in the sidebar's width. */
+  .navigation .navigation-task > .ui-button:first-child {
     flex: 1;
     min-width: 0;
+    padding-right: var(--space-1);
   }
   .navigation-task-count {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 2px var(--space-2);
+    gap: var(--space-1);
+    padding: 2px var(--space-1);
     border: 0;
     border-radius: var(--radius-sm);
     background: none;

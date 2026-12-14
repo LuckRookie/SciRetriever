@@ -436,7 +436,7 @@ it("locks an edited block, marks its summary stale and locates the fixed PDF reg
     expect(editorBox!.x).toBeGreaterThanOrEqual(pdfBox!.x + pdfBox!.width);
     await p.goto(`${w.origin}/?view=archive`);
     await p
-      .getByRole("tab", { name: "需处理", exact: true, selected: true })
+      .getByRole("tab", { name: "解析待补", exact: true, selected: true })
       .waitFor();
     await p.screenshot({
       path: "/tmp/sciretriever-archive-implementation-yzz1ycub/archive-desktop.png",

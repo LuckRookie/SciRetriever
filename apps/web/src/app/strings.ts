@@ -10,7 +10,7 @@ import {
 
 export const sectionLabels = {
   lib: "文献库",
-  archive: "需处理",
+  archive: "解析待补",
   dups: "疑似重复",
   tags: "标签词表",
   snapshots: "快照",

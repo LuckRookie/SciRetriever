@@ -329,7 +329,7 @@ function PeekPassage({
     .replace(/\s*\n+\s*/g, " ")
     .trim();
   return (
-    <div className="evidence-peek">
+    <div className="evidence-peek" data-progress-avoid="">
       {data.isPending ? (
         <p className="evidence-peek-note">正在读取原文…</p>
       ) : data.isError ? (

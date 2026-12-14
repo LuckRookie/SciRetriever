@@ -73,7 +73,7 @@ import {
   setTaskStop,
   syncActiveTasks,
 } from "../data/progress-tasks.js";
-import { ProgressArea } from "./ProgressArea.js";
+import { openProgress, ProgressArea } from "./ProgressArea.js";
 import { FileDrop } from "./FileDrop.js";
 import {
   folderPaths,
@@ -452,7 +452,7 @@ function Workspace({ api }: { api: ApiClient }) {
     enabled: api.kind === "workspace",
     refetchInterval: (query) => pacedInterval(query, 5000),
   });
-  // “m 需处理” beside 任务: the archive issues' total.
+  // “m 解析待补” beside 任务: the archive issues' total.
   const issues = useIssueCount();
   const lastTasks = useRef<string | null>(null);
   const taskQueries = useQueryClient();
@@ -693,7 +693,7 @@ function Workspace({ api }: { api: ApiClient }) {
   const inProcessing =
     !route.literature &&
     (processingSections as readonly Section[]).includes(route.section);
-  /** “n 进行中 · m 需处理”, leaving out a zero; nothing when both are. */
+  /** “n 进行中 · m 解析待补”, leaving out a zero; nothing when both are. */
   const taskCount = taskCountText(running, issues.data ?? 0);
   const isCurrent = (section: Section) =>
     section === "task"
@@ -768,7 +768,7 @@ function Workspace({ api }: { api: ApiClient }) {
                 aria-label={
                   taskCount ? `${taskCount}，展开进行中` : "展开进行中"
                 }
-                onClick={() => progress.setCollapsed(false)}
+                onClick={() => openProgress()}
               >
                 <span className="progress-ring" aria-hidden="true" />
                 {taskCount}

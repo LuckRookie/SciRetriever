@@ -21,6 +21,7 @@ import { ApplyConfiguration } from "../sources/ApplyConfiguration.js";
 import {
   SECTION_LABELS,
   settingsGroups,
+  sharesWithMembers,
   settingsSection,
   type SettingsGroup,
   type SettingsSection,
@@ -134,11 +135,7 @@ export default function Settings() {
   // member changes their own layer only.
   const me = useAccount().data ?? null;
   const member = me?.role === "member";
-  const groups = settingsGroups({
-    workspace: api.kind === "workspace",
-    accounts: !!me,
-    member,
-  });
+  const groups = settingsGroups({ workspace: api.kind === "workspace", me });
   const offered = groups.flatMap((group) => group.items.map((item) => item.id));
   // Addresses of the earlier sections (`setting=sources`, `advanced`, …)
   // land on their new homes; 账号 comes first.
@@ -298,6 +295,7 @@ export default function Settings() {
           onCredential,
           reread: () => void read.refetch(),
           member,
+          sharing: sharesWithMembers(me),
         }
       : null;
   const body = (() => {

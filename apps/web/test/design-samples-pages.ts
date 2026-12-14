@@ -126,9 +126,14 @@ function sampleSessions(literature: string) {
 /**
  * Folds “进行中” to its chip: the fixture keeps two archive runs going, and
  * the open area at the bottom right covers the controls a sample presses.
+ * Beside an operation under way and on the task page it folds by itself.
  */
 async function foldProgress(p: Page) {
-  await p.getByRole("button", { name: "收起进行中", exact: true }).click();
+  await p.locator(".progress-fold, .progress-chip").first().waitFor();
+  await p
+    .getByRole("button", { name: "收起进行中", exact: true })
+    .click({ timeout: 2000 })
+    .catch(() => undefined);
 }
 /** Leaves one API response pending until the page closes: a loading state that stays put. */
 async function holdResponse(p: Page, path: string) {
@@ -1254,7 +1259,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   },
   {
     id: "archive-issues",
-    name: "任务 · 需处理",
+    name: "任务 · 解析待补",
     route: route("archive"),
     ready: '.task-page.archive-page [aria-label="需处理的问题列表"]',
   },
@@ -1367,8 +1372,32 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "discovery-confirm",
     name: "找文献 · 确认发现文献",
     route: route("disc"),
-    interaction: "填写主题后点“开始发现”",
+    interaction: "填写主题后点“开始发现”（在用的来源为模拟）",
+    // The sample's service has no source in use, which stops “开始发现”;
+    // one source is given in use here, in the directory's own shape.
     prepare: async (p) => {
+      await p.route(
+        (url) => url.pathname === "/api/configuration/sources",
+        async (route) => {
+          const response = await route.fetch();
+          const value = await response.json();
+          const bound = value.result.runtime !== null;
+          const row = value.result.rows.find(
+            (r: { uses: { topic_search: { state: string } } }) =>
+              r.uses.topic_search.state !== "not-provided",
+          );
+          if (row)
+            row.uses.topic_search = {
+              ...row.uses.topic_search,
+              state: bound ? "active" : "available",
+              selected: bound ? true : null,
+              ready: true,
+              pending_selected: true,
+            };
+          await route.fulfill({ response, json: value });
+        },
+      );
+      await p.reload();
       await p
         .getByRole("textbox", { name: "主题或检索式" })
         .fill("synthetic spectroscopy");

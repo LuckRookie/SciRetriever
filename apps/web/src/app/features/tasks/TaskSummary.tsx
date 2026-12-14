@@ -209,7 +209,7 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
                 )
               }
             >
-              {ended.action === "models" ? "前往模型设置" : "查看需处理的问题"}
+              {ended.action === "models" ? "前往模型设置" : "查看解析待补"}
             </Button>
           </div>
         ) : null}

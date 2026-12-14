@@ -447,7 +447,7 @@ function ModelRow({
           用于{uses.join("、")}
         </span>
       ) : null}
-      {!page.member && provider ? (
+      {configuration.sharing && provider ? (
         <Switch
           aria-label={`向成员提供 ${model.model}`}
           isSelected={pending ?? model.shared}

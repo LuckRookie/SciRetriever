@@ -88,7 +88,7 @@ export async function archiveJsonStream(
   throw new Error("整理数据过大，请通过 CLI 分页读取");
 }
 /**
- * How many problems wait in 需处理: beside 任务 in the sidebar and in the
+ * How many problems wait in 解析待补: beside 任务 in the sidebar and in the
  * library's band; under the archive query prefix so resolving one refreshes it.
  */
 export function useIssueCount() {

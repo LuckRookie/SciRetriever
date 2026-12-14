@@ -368,6 +368,7 @@ function draftNote(item: LiteratureSearchItem, sort: LibrarySort) {
 function measureSelectionBar(bar: HTMLDivElement | null) {
   const page = bar?.closest<HTMLElement>(".library-page");
   if (!bar || !page) return;
+  bar.dataset.progressAvoid = ""; // “进行中” gives way to it.
   const set = () =>
     page.style.setProperty("--selection-bar-height", `${bar.offsetHeight}px`);
   set();
@@ -375,7 +376,6 @@ function measureSelectionBar(bar: HTMLDivElement | null) {
   observer.observe(bar);
   return () => observer.disconnect();
 }
-
 export default function Library() {
   const api = useApi(),
     shell = useShell(),

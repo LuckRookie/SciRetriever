@@ -324,7 +324,7 @@ function MergeDialog({
 }
 
 /**
- * 疑似重复, a tab of 任务 after 需处理 (page specs “疑似重复”; ADR 0079 §2):
+ * 疑似重复, a tab of 任务 after 解析待补 (page specs “疑似重复”; ADR 0079 §2):
  * a scan of the whole library, on request, lists pairs that may be one
  * paper; each pair side by side, and “保留这一篇” merges the other into it.
  * A pair that is not one paper needs nothing: there is no “不是重复”.

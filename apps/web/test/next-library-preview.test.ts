@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { parseFolderNode } from "@sciretriever/contracts";
 import { FIXTURE_LITERATURE } from "../../server/src/workbench/synthetic-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
@@ -133,24 +133,33 @@ it("shows tag names, the paper's folders and no technical details, and copies th
   }
 }, 60000);
 
+/**
+ * At 1440 wide, with one Agent's “给你看” keeping “进行中” open at the
+ * bottom right.
+ */
+async function withShow(w: Awaited<ReturnType<typeof nextWorkspace>>) {
+  const page = w.page;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await w.sharedView.createShow(
+    {
+      target: {
+        kind: "literature",
+        literature_id: FIXTURE_LITERATURE.literature_id,
+      },
+      note: "看这一篇。",
+    },
+    "mcp:web-key",
+  );
+  await page.reload();
+  const area = page.getByRole("region", { name: "进行中" });
+  await area.waitFor({ timeout: 20_000 });
+  return { page, area };
+}
+
 it("keeps “进行中” clear of the library's right column and the reader's right panel (page specs “进行中 → 位置与开合”)", async () => {
   const w = await nextWorkspace();
   try {
-    const page = w.page;
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await w.sharedView.createShow(
-      {
-        target: {
-          kind: "literature",
-          literature_id: FIXTURE_LITERATURE.literature_id,
-        },
-        note: "看这一篇。",
-      },
-      "mcp:web-key",
-    );
-    await page.reload();
-    const area = page.getByRole("region", { name: "进行中" });
-    await area.waitFor({ timeout: 20_000 });
+    const { page, area } = await withShow(w);
     const preview = page.getByRole("region", { name: "文献预览", exact: true });
     await preview.waitFor();
     const viewport = page.viewportSize()!.width;
@@ -184,6 +193,60 @@ it("keeps “进行中” clear of the library's right column and the reader's r
     const side = (await panel.boundingBox())!;
     expect(side.x + side.width).toBeGreaterThan(viewport - 2);
     await expect.poll(right).toBeLessThanOrEqual(side.x);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60000);
+
+/** Whether a press at the middle of each element reaches that element. */
+const reachable = (scope: Locator) =>
+  scope.evaluate((root) =>
+    [...root.querySelectorAll("button")].every((button) => {
+      const box = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        box.x + box.width / 2,
+        box.y + box.height / 2,
+      );
+      return !!hit && button.contains(hit);
+    }),
+  );
+
+it("gives way to the selection bar, open only while pressed open, and folds on the task page (page specs “进行中 → 位置与开合”)", async () => {
+  const w = await nextWorkspace();
+  try {
+    const { page, area } = await withShow(w);
+    // The right column open too, as at 1440 in the design review.
+    await row(page, ready).locator(".paper-citation").click();
+    for (const title of [ready, "Unparsed source"]) {
+      await row(page, title).focus();
+      await page.keyboard.press("Space");
+    }
+    const bar = page.getByRole("region", { name: "文献选择", exact: true });
+    await bar.getByRole("button", { name: "取消选择", exact: true }).waitFor();
+    // Every button of the bar can be pressed: the area folds to its chip,
+    // and the chip stands clear of the bar.
+    await expect.poll(() => reachable(bar)).toBe(true);
+    expect(await area.count()).toBe(0);
+    const chip = page.locator(".progress-chip");
+    expect(await chip.textContent()).toContain("1 项待查看");
+    // Pressed open, it stays open while the pointer is on it, and folds
+    // again once the pointer has left.
+    await chip.click();
+    await area.waitFor();
+    await area.hover();
+    await page.waitForTimeout(300);
+    expect(await area.isVisible()).toBe(true);
+    await page.mouse.move(400, 120);
+    await area.waitFor({ state: "detached" });
+    // The bar gone, it opens again by itself.
+    await bar.getByRole("button", { name: "取消选择", exact: true }).click();
+    await area.waitFor();
+    // The task page lists the same work: folded there.
+    await page.goto(`${w.origin}/?view=task`);
+    await chip.waitFor({ timeout: 20_000 });
+    await page.waitForTimeout(300);
+    expect(await area.count()).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

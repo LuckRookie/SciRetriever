@@ -287,7 +287,7 @@ function RunRow({
               )
             }
           >
-            {CONFIG_FAILURE.test(code) ? "前往模型设置" : "查看需处理的问题"}
+            {CONFIG_FAILURE.test(code) ? "前往模型设置" : "查看解析待补"}
           </Button>
         ) : null}
         {/* The sessions are kept 7 days after they end; without one, no link. */}

@@ -208,7 +208,7 @@ export default function Tasks() {
           {[
             { id: "", label: "全部" },
             { id: "active", label: "进行中" },
-            // Paused, interrupted and failed tasks: not named like “需处理”.
+            // Paused, interrupted and failed tasks: not named like “解析待补”.
             { id: "attention", label: "有问题" },
             { id: "ended", label: "已结束" },
           ].map((item) => (

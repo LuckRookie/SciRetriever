@@ -194,8 +194,8 @@ function ParsingForm({
 
 /**
  * The administrator's parsing service (page specs “设置 → 全文处理”): one
- * row, its name, address and how it connects, and 向成员提供 on the right,
- * which saves as it flips; opened, its editor.
+ * row, its name, address and how it connects, and, with members to offer
+ * it to, 向成员提供 on the right, which saves as it flips; opened, its editor.
  */
 function ParsingService() {
   const configuration = useSettingsConfiguration();
@@ -224,18 +224,22 @@ function ParsingService() {
       ) : (
         <span className="settings-problem">未配置</span>
       )}
-      <Switch
-        aria-label="向成员提供解析服务"
-        isSelected={pending ?? shared}
-        onChange={(next) => {
-          setPending(next);
-          void share
-            .run(() => configuration.saveFields([["parsing", "shared", next]]))
-            .then(() => setPending(undefined));
-        }}
-      >
-        <span className="settings-share-label">向成员提供</span>
-      </Switch>
+      {configuration.sharing ? (
+        <Switch
+          aria-label="向成员提供解析服务"
+          isSelected={pending ?? shared}
+          onChange={(next) => {
+            setPending(next);
+            void share
+              .run(() =>
+                configuration.saveFields([["parsing", "shared", next]]),
+              )
+              .then(() => setPending(undefined));
+          }}
+        >
+          <span className="settings-share-label">向成员提供</span>
+        </Switch>
+      ) : null}
     </ExpandRow>
   );
 }

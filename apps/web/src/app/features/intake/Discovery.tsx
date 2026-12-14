@@ -19,6 +19,7 @@ import { navigate } from "../../data/url.js";
 import { errorMessage } from "../../strings.js";
 import { useShell } from "../../shell/context.js";
 import { addSeeds, Seeds } from "./Seeds.js";
+import { SubmitNote } from "./SubmitNote.js";
 import {
   readSourceDirectory,
   sourceDirectoryKey,
@@ -121,8 +122,9 @@ export function Discovery({
   const sources = directory.data
     ? discoverySources(directory.data, mode === "cite" ? "cite" : "topic")
     : null;
-  // Page specs “入库 · 检索”: no seeds, no expansion.
+  // Page specs “入库 · 检索”: no seeds, or no source in use, no run.
   const unseeded = mode === "cite" && !seeds.length;
+  const sourceless = sources?.length === 0;
   const mutation = useMutation({
     mutationFn: async () => {
       if (mode === "topic" && !query.trim())
@@ -215,7 +217,7 @@ export function Discovery({
             <>
               <Definition
                 term="主题或检索式"
-                description="按已配置的文献来源查找，仅入库书目。"
+                description="按已配置的文献来源查找，新找到的列为候选。"
               >
                 <TextField
                   label="主题或检索式"
@@ -326,20 +328,17 @@ export function Discovery({
         <div className="intake-submit">
           <Button
             variant="primary"
-            isDisabled={busy || unseeded}
+            isDisabled={busy || unseeded || sourceless}
             confirm={{
               title: "确认发现文献",
-              description:
-                "将通过下列文献来源查找并入库书目，不会自动获取 PDF。",
+              description: "新找到的文献先列为候选，不自动下载 PDF。",
               scope:
                 mode === "cite"
                   ? citationScope(depth, resultLimit, citeScan, seeds.length)
                   : `每个来源最多 ${limit} 条`,
               // Page specs “入库”: the sources this run will ask, by name.
-              service: sources
-                ? sources.length
-                  ? sources.join("、")
-                  : "尚无在用的来源，请在“设置 · 获取 PDF”中补充配置。"
+              service: sources?.length
+                ? sources.join("、")
                 : "已配置的文献来源",
               confirmLabel: mode === "cite" ? "开始扩展" : "开始发现",
             }}
@@ -351,9 +350,9 @@ export function Discovery({
           >
             {busy ? "正在发现…" : mode === "cite" ? "开始扩展" : "开始发现"}
           </Button>
-          {unseeded && !busy ? (
-            <span className="intake-submit-note">请选择种子文献</span>
-          ) : null}
+          {busy ? null : (
+            <SubmitNote unseeded={unseeded} sourceless={sourceless} />
+          )}
         </div>
         {busy ? (
           <p role="status">

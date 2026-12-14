@@ -43,8 +43,8 @@ export function useActiveTaskCount() {
  * tab, and every switch is a history entry the back button returns through.
  */
 export const TASK_TABS = [
-  { id: "task", label: "任务" },
-  { id: "archive", label: "需处理" },
+  { id: "task", label: "全部任务" },
+  { id: "archive", label: "解析待补" },
   { id: "dups", label: "疑似重复" },
   { id: "web", label: "浏览器" },
   { id: "agent", label: "Agent 会话" },

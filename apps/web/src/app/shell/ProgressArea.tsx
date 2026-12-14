@@ -1,11 +1,5 @@
 import { SHOW_KIND } from "../data/shared-show-progress.js";
-import {
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type CSSProperties,
-} from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { IntakeBatchId } from "@sciretriever/contracts";
 import { useQuery } from "@tanstack/react-query";
@@ -26,80 +20,12 @@ import {
 import { PHASE_WORDS } from "../data/intake-words.js";
 import { WithdrawDialog } from "../features/intake/Withdrawal.js";
 import { shortTime } from "../strings.js";
+import { useProgressPlace } from "./progress-place.js";
+export { openProgress } from "./progress-place.js";
 import "./progress.css";
 
 /** Only results left: the area folds itself after this long. */
 export const FOLD_AFTER_MS = 5000;
-
-/**
- * The panels that stand at the window's right edge over the page: the
- * library's right column, the task detail panel, the reader's right panel.
- */
-const SIDE_PANELS = ".library-preview, .task-panel, .reader-information";
-/** The area's width and its two margins: less room than this beside a panel, and it stays put. */
-const AREA_ROOM = 340 + 2 * 16;
-
-/** How far from the window's right edge the open side panels reach, in px. */
-function sidePanelWidth(): number {
-  const right = document.documentElement.clientWidth;
-  let width = 0;
-  for (const panel of document.querySelectorAll<HTMLElement>(SIDE_PANELS)) {
-    if (panel.hidden) continue;
-    const box = panel.getBoundingClientRect();
-    if (!box.width || !box.height || box.right < right - 1) continue;
-    width = Math.max(width, right - box.left);
-  }
-  // A panel over the whole of a narrow window leaves no main area to stand in.
-  return right - width >= AREA_ROOM ? Math.round(width) : 0;
-}
-
-/**
- * The open side panel's width, followed as panels open, close, are dragged
- * wider or the window changes (page specs “进行中 → 位置与开合”): the area
- * stands left of the panel, at the main area's bottom right, never over it.
- */
-function useSidePanelWidth(enabled: boolean): number {
-  const [width, setWidth] = useState(0);
-  useEffect(() => {
-    if (!enabled) {
-      setWidth(0);
-      return;
-    }
-    let frame = 0;
-    const sizes = new ResizeObserver(() => schedule());
-    const measure = () => {
-      frame = 0;
-      sizes.disconnect();
-      for (const panel of document.querySelectorAll(SIDE_PANELS))
-        sizes.observe(panel);
-      setWidth(sidePanelWidth());
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(measure);
-    };
-    // Panels come and go with the page, or are hidden in place.
-    const changes = new MutationObserver(schedule);
-    changes.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["hidden"],
-    });
-    addEventListener("resize", schedule);
-    document.addEventListener("transitionend", schedule, true);
-    document.addEventListener("animationend", schedule, true);
-    measure();
-    return () => {
-      cancelAnimationFrame(frame);
-      sizes.disconnect();
-      changes.disconnect();
-      removeEventListener("resize", schedule);
-      document.removeEventListener("transitionend", schedule, true);
-      document.removeEventListener("animationend", schedule, true);
-    };
-  }, [enabled]);
-  return width;
-}
 
 /** Seconds tick while anything runs; waiting and ended items keep still. */
 function useNow(running: boolean): number {
@@ -276,7 +202,8 @@ function Item({
  *
  * An open side panel (the library's right column, a task's details, the
  * reader's right panel) keeps its whole height: the area stands to its left
- * (Owner 2026-12-12).
+ * (Owner 2026-12-12). Away from the reader it gives way to the operation
+ * under way, and folds on the task page (`useProgressPlace`).
  */
 export function ProgressArea({
   store = shellProgress,
@@ -295,7 +222,8 @@ export function ProgressArea({
   // Opened by the person on the reader page; leaving it forgets that.
   const [readerOpen, setReaderOpen] = useState(false);
   if (!reader && readerOpen) setReaderOpen(false);
-  const collapsed = reader ? !readerOpen : storeCollapsed;
+  const place = useProgressPlace(items.length > 0, reader, readerOpen || !slot);
+  const collapsed = reader ? !readerOpen : storeCollapsed || place.folded;
   const fold = () => {
     setReaderOpen(false);
     store.setCollapsed(true);
@@ -303,6 +231,7 @@ export function ProgressArea({
   const unfold = () => {
     if (reader) setReaderOpen(true);
     store.setCollapsed(false);
+    place.hold();
   };
   const running = items.some((item) => item.state === "running");
   const now = useNow(running);
@@ -314,9 +243,6 @@ export function ProgressArea({
   ).length;
   // Shown at the window's corner: not hidden, not the chip above the balls.
   const shown = items.length > 0 && (!collapsed || active > 0 || unseen > 0);
-  const clear = useSidePanelWidth(shown && !(collapsed && reader && slot));
-  const place = { "--progress-clear": `${clear}px` } as CSSProperties;
-  const panel = useRef<HTMLElement>(null);
   const [undoing, setUndoing] = useState<{
     item: string;
     batch: string;
@@ -333,7 +259,7 @@ export function ProgressArea({
     if (!onlyResults || undoing) return;
     let timer = 0;
     const foldLater = () => {
-      const element = panel.current;
+      const element = place.panel.current;
       if (
         element?.matches(":hover") ||
         element?.contains(document.activeElement)
@@ -346,7 +272,7 @@ export function ProgressArea({
     };
     timer = window.setTimeout(foldLater, FOLD_AFTER_MS);
     return () => clearTimeout(timer);
-  }, [onlyResults, undoing, items, store]);
+  }, [onlyResults, undoing, items, store, place.panel]);
   // Opened on the reader page: Esc folds it back to the chip.
   useEffect(() => {
     if (!reader || !readerOpen) return;
@@ -389,7 +315,7 @@ export function ProgressArea({
       <div
         className={reader && slot ? "progress-reader-chip" : "progress-area"}
         data-collapsed=""
-        style={reader && slot ? undefined : place}
+        style={reader && slot ? undefined : place.style}
       >
         <button
           type="button"
@@ -424,8 +350,8 @@ export function ProgressArea({
       <section
         className="progress-area"
         aria-label="进行中"
-        ref={panel}
-        style={place}
+        ref={place.ref}
+        style={place.style}
       >
         <header className="progress-area-head">
           <h2>进行中</h2>

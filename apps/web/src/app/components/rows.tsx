@@ -95,6 +95,8 @@ function Item({
       className="ui-item"
       data-presence={phase}
       data-open={open || undefined}
+      // An opened row is an operation under way: “进行中” gives way to it.
+      data-progress-avoid={open ? "" : undefined}
       data-item={data}
     >
       <div className="ui-item-clip">{children}</div>

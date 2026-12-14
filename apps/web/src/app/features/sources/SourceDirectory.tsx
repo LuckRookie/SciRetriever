@@ -428,7 +428,7 @@ export function SourceDirectoryPanel() {
                   )}
                 </tr>
                 {open ? (
-                  <tr className="source-editor-row">
+                  <tr className="source-editor-row" data-progress-avoid="">
                     <td colSpan={locked ? 6 : 7}>
                       <SourceEditor
                         row={row}
