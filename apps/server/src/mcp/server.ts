@@ -64,6 +64,7 @@ import {
   type WorkbenchOperation,
 } from "../workbench/machine-client.js";
 import { PdfUploads } from "./pdf-upload.js";
+import { serverInfo } from "./server-info.js";
 import { createIntakeWithdrawal } from "./intake-withdrawal.js";
 import {
   citationDiscoveryInput,
@@ -371,10 +372,7 @@ export function createMcpServer(options: McpOptions = {}) {
     ? workbenchOrigin(options.workbenchUrl)
     : null;
   let browser: MachineWorkbenchClient | undefined;
-  const server = new Server(
-    { name: "sciretriever", version: "0.2.0" },
-    { capabilities: { tools: {} } },
-  );
+  const server = new Server(serverInfo, { capabilities: { tools: {} } });
   const tools = [
     ...QUERY_TOOLS,
     ...(options.maintenance ? MAINTENANCE_TOOLS : []),
