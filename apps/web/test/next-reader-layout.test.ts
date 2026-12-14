@@ -191,7 +191,7 @@ it("folds article information, lays out figure groups and footnotes, and names u
   }
 }, 90000);
 
-it("marks a long document above the text, in the information panel and in the library row", async () => {
+it("marks a long document in the page header, in the information panel and in the library row", async () => {
   const w = await nextWorkspace({ ready: "body" });
   const long = {
     pages: 294,
@@ -237,11 +237,16 @@ it("marks a long document above the text, in the information panel and in the li
     await w.page.goto(
       `${w.origin}/?literature=${w.env.parseRequest.literature_id}&reader=doc`,
     );
-    const note = w.page.locator(".reading-long-document");
-    await note.waitFor();
-    expect(await note.innerText()).toBe(
-      "长文档：按简化流程解析全文，未逐页校对，文字可能含解析错误；以 PDF 为准（294 页）",
-    );
+    // The page header says it, once: no note above the text (D01).
+    const shown = ".reader-engine:not([hidden]) .reader-view:not([hidden])";
+    // The level comes once the text is described; a fresh load can outlast the 1 s poll default.
+    await expect
+      .poll(
+        () => w.page.locator(`${shown} .reader-page-header-view`).innerText(),
+        { timeout: 20_000 },
+      )
+      .toBe("全文 · 未逐页校对");
+    expect(await w.page.locator(".reading-long-document").count()).toBe(0);
     expect(await w.page.getByText("长文档（294 页）· 未逐页校对").count()).toBe(
       1,
     );

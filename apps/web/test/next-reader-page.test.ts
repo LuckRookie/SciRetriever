@@ -115,9 +115,9 @@ it("sets a paper without a PDF as its bibliography page with the ways to its ful
     expect(await sheet.locator(".bibliography-terms").innerText()).toContain(
       "interface · sulfide electrolyte",
     );
-    // The line under it: no full text yet; 获取 PDF the primary, 上传 PDF, the publisher.
+    // The line under it: no PDF yet; 获取 PDF the primary, 上传 PDF, the publisher.
     const line = sheet.getByRole("group", { name: "全文" });
-    expect(await line.locator("p").innerText()).toBe("尚无全文。");
+    expect(await line.locator("p").innerText()).toBe("尚无 PDF。");
     expect(
       await line.locator('.ui-button[data-variant="primary"]').allInnerTexts(),
     ).toEqual(["获取 PDF"]);
@@ -200,7 +200,7 @@ it("opens the PDF of a paper without full text, saying so under the page header 
     );
     await expect
       .poll(() => line.locator(".reader-page-header-line-text").innerText())
-      .toBe("尚无全文");
+      .toBe("尚未生成读本");
     expect(await line.evaluate((el) => getComputedStyle(el).color)).toBe(
       await w.page.evaluate(() => {
         const probe = document.createElement("span");

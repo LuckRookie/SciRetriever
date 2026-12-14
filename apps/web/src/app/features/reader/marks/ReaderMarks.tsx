@@ -893,14 +893,14 @@ export function useReaderMarks({
           {readOnly ? null : (
             <MarkBarButton
               icon="note"
-              label="写笔记"
+              label="写注"
               shortcut="N"
               onPress={() => {
                 const mark = highlight(pen, true);
                 if (mark) setNote(mark.mark_id);
               }}
             >
-              笔记
+              写注
             </MarkBarButton>
           )}
           {/* On an aligned translation (spec 3.4.1): marked and noted on
@@ -987,7 +987,7 @@ export function useReaderMarks({
           {readOnly ? null : (
             <MarkBarButton
               icon="note"
-              label={barMark.note.trim() ? "编辑笔记" : "写笔记"}
+              label={barMark.note.trim() ? "改注" : "写注"}
               shortcut="N"
               onPress={() => {
                 setNote(barMark.mark_id);

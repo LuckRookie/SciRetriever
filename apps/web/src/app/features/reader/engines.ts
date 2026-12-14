@@ -2,7 +2,6 @@ import type { TranslationLanguage } from "@sciretriever/contracts";
 import type { ReadingLayer } from "../../../reading/layers/model.js";
 import { pdfZoom } from "./input/scale.js";
 import {
-  type TextLevel,
   parsePageRegion,
   type DocumentMaterialRef,
   type DocumentReadingRef,
@@ -17,6 +16,7 @@ import type {
   ReaderOutlineEntry,
   ReadingAnchor,
   ReadingContext,
+  ShownTextLevel,
 } from "../../../reading/contract.js";
 import type { MarkSurface } from "../../../reading/marks.js";
 import {
@@ -74,7 +74,7 @@ export interface ViewUi {
   /** The material has nothing to read (spec 3.9): no text, or no PDF. */
   empty: "text" | "pdf" | null;
   /** The level of the full text shown (reading-experience 3.4); null until read. */
-  textLevel: TextLevel | null;
+  textLevel: ShownTextLevel | null;
   ready: boolean;
   /** Which paper and view this is; null when nothing shows. */
   shown: { id: string; kind: ViewKind } | null;

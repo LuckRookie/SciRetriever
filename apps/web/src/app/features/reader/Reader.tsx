@@ -1504,7 +1504,7 @@ export default function Reader() {
                   : withoutText
                     ? {
                         transient: false,
-                        text: "尚无全文",
+                        text: "尚未生成读本",
                         ...(canArchive
                           ? {
                               action: {
@@ -4473,10 +4473,7 @@ export default function Reader() {
                 data-mode="results"
               >
                 <div className="reader-plain-sheet">
-                  <PaperResults
-                    id={id}
-                    onOpenSummary={() => changeMode("know")}
-                  />
+                  <PaperResults id={id} />
                 </div>
               </div>
             ) : null}

@@ -2,14 +2,24 @@ import { useEffect, useState } from "react";
 import {
   PUBLICATION_FORM_LABELS,
   type LiteratureSearchItem,
-  type TextLevel,
 } from "@sciretriever/contracts";
 import { paperAuthors, paperTitle } from "../../data/library.js";
 import type {
   DocumentTextMode,
   PdfControls,
+  ShownTextLevel,
 } from "../../../reading/contract.js";
 import { fullTextStrings, layerStrings } from "../../strings.js";
+
+/**
+ * The text's level as the page header writes it, alone or as what a reading
+ * layer rests on (reading-experience 1.2, 3.4).
+ */
+const levelWords: Record<ShownTextLevel, string> = {
+  draft: "未校对",
+  proofread: "已校对",
+  long: "未逐页校对",
+};
 
 /** The 鱼尾 of a block-printed page's fold: the one book mark on the page (spec 1.2). */
 function Yuwei() {
@@ -82,7 +92,7 @@ export function ViewText({
 }: {
   kind: "doc" | "pdf";
   pdf: PdfControls | null;
-  level: TextLevel | null;
+  level: ShownTextLevel | null;
   reading: DocumentTextMode;
   scaleText: string | null;
   pageEdit: number;
@@ -102,7 +112,7 @@ export function ViewText({
         <Yuwei />
         {layerStrings.names[layer.index]}
         {layer.index === 1 ? ` · ${layerStrings.points(layer.points)}` : ""}
-        {` · ${layerStrings.basis(level)}`}
+        {` · 基于${levelWords[level ?? "proofread"]}的全文`}
         {reading === "original" ? "" : ` · ${fullTextStrings.header[reading]}`}
       </span>
     );
@@ -111,7 +121,7 @@ export function ViewText({
       <span className={layer ? "reader-page-header-layer" : undefined}>
         {layer ? <Yuwei /> : null}
         {fullTextStrings.view}
-        {level ? ` · ${level === "draft" ? "未校对" : "已校对"}` : ""}
+        {level ? ` · ${levelWords[level]}` : ""}
         {/* Reading-experience 9: a translation says it is one. */}
         {reading === "original" ? "" : ` · ${fullTextStrings.header[reading]}`}
         {scaleText || lastScale ? (
@@ -205,7 +215,7 @@ export function ReaderPageHeader({
 }: {
   kind: "doc" | "pdf";
   /** The full text's level, once read (reading-experience 1.2, 3.4). */
-  level: TextLevel | null;
+  level: ShownTextLevel | null;
   paper: LiteratureSearchItem;
   /** The top bar is narrower than 640 px: the title replaces the source. */
   narrow: boolean;

@@ -184,7 +184,7 @@ it("opens a note with the 记 ball, alone or beside the text, and writes it in p
       await page.getByRole("button", { name: "显示信息" }).click();
     await panel.getByRole("tab", { name: /^附件/u }).click();
     await panel.getByRole("button", { name: "添加" }).click();
-    await page.getByRole("menuitem", { name: "新建笔记" }).click();
+    await page.getByRole("menuitem", { name: "新建整篇笔记" }).click();
     await expect.poll(() => param(page, "attachment")).toBe("note:new");
     await sheet(page).locator(".note-block-empty").click();
     await page.keyboard.type("新的一条");

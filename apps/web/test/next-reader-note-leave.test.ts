@@ -90,7 +90,7 @@ it("saves a title with spaces at its ends once, keeps writing that could not be 
       await route.continue();
     });
     await sheet(page).getByRole("button", { name: "笔记" }).click();
-    await page.getByRole("menuitem", { name: "新建笔记" }).click();
+    await page.getByRole("menuitem", { name: "新建整篇笔记" }).click();
     await expect.poll(() => param(page, "attachment")).toBe("note:new");
     await sheet(page).locator(".note-block-empty").click();
     await page.keyboard.type("甲");
@@ -107,7 +107,7 @@ it("saves a title with spaces at its ends once, keeps writing that could not be 
     held = new Promise<void>((resolve) => (release = resolve));
     await ball(page).click();
     await sheet(page).getByRole("button", { name: "笔记" }).click();
-    await page.getByRole("menuitem", { name: "新建笔记" }).click();
+    await page.getByRole("menuitem", { name: "新建整篇笔记" }).click();
     await expect.poll(() => param(page, "attachment")).toBe("note:new");
     await sheet(page).locator(".note-block-empty").click();
     await page.keyboard.type("乙");

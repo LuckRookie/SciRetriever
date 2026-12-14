@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
 import {
   Badge,
   Button,
@@ -7,18 +7,19 @@ import {
   Skeleton,
 } from "../../components/index.js";
 import { archiveQuery, rows } from "../../data/archive.js";
+import {
+  readProcessorResult,
+  resultReference,
+} from "../../data/processor-results.js";
 import { useApi } from "../../data/query.js";
 import { record } from "../../data/wire.js";
 import { navigate } from "../../data/url.js";
-import { processorName, errorMessage, shortTime } from "../../strings.js";
-export function PaperResults({
-  id,
-  onOpenSummary,
-}: {
-  id: string;
-  onOpenSummary: () => void;
-}) {
-  const api = useApi();
+import { useShell } from "../../shell/context.js";
+import { processorName, errorMessage } from "../../strings.js";
+import { resultAddress, resultTime, summaryAngle } from "./result-rows.js";
+export function PaperResults({ id }: { id: string }) {
+  const api = useApi(),
+    shell = useShell();
   const list = useInfiniteQuery({
     queryKey: ["processors", "paper-results", id],
     initialPageParam: 0,
@@ -32,6 +33,30 @@ export function PaperResults({
     getNextPageParam: (p) =>
       typeof p.next_offset === "number" ? p.next_offset : undefined,
   });
+  const shown = (list.data?.pages ?? [])
+    .flatMap((p) => rows(p))
+    .sort(
+      (a, b) =>
+        Number(b.processor_id === "summary") -
+        Number(a.processor_id === "summary"),
+    );
+  const summaries = shown.filter((r) => r.processor_id === "summary");
+  // A summary's angle is in its stored spec; a stored result never changes.
+  const angles = useQueries({
+    queries: summaries.map((r) => ({
+      queryKey: ["processors", "summary-angle", r.result_id, r.content_sha256],
+      staleTime: Infinity,
+      queryFn: async ({ signal }: { signal: AbortSignal }) =>
+        summaryAngle(
+          (await readProcessorResult(api, resultReference(r), signal)).result
+            .invocation.spec,
+        ),
+    })),
+  });
+  const angle = new Map(
+    summaries.map((r, index) => [r.result_id, angles[index]?.data ?? null]),
+  );
+  const times = shown.map((r) => r.created_at);
   return (
     <section aria-label="文献参与的全部结果" className="paper-results">
       <h2>结果</h2>
@@ -39,51 +64,55 @@ export function PaperResults({
       {list.error ? <ErrorNotice message={errorMessage(list.error)} /> : null}
       {list.data && rows(list.data.pages[0]).length ? (
         <ul className="paper-result-list">
-          {list.data.pages
-            .flatMap((p) => rows(p))
-            .sort(
-              (a, b) =>
-                Number(b.processor_id === "summary") -
-                Number(a.processor_id === "summary"),
-            )
-            .map((r) => (
-              <li key={String(r.result_id)} className="paper-result">
-                <div>
-                  <h3>
-                    {processorName(String(r.processor_id))}
-                    {r.freshness === "stale" ? <Badge status="stale" /> : null}
-                  </h3>
-                  <p>
-                    {shortTime(r.created_at)} ·{" "}
-                    {Number(r.complete) ? "完整" : "部分完成"} ·{" "}
-                    {Number(r.literature_count) > 1
-                      ? `${r.literature_count} 篇共同参与`
-                      : "单篇"}
-                  </p>
-                </div>
-                {r.processor_id === "summary" ? (
-                  <Button onPress={onOpenSummary}>阅读总结</Button>
-                ) : null}
+          {shown.map((r) => (
+            <li key={String(r.result_id)} className="paper-result">
+              <div>
+                <h3>
+                  {processorName(String(r.processor_id))}
+                  {angle.get(r.result_id) ? ` · ${angle.get(r.result_id)}` : ""}
+                  {r.freshness === "stale" ? <Badge status="stale" /> : null}
+                </h3>
+                <p>
+                  {resultTime(r.created_at, times)} ·{" "}
+                  {Number(r.complete) ? "完整" : "部分完成"} ·{" "}
+                  {Number(r.literature_count) > 1
+                    ? `${r.literature_count} 篇共同参与`
+                    : "单篇"}
+                </p>
+              </div>
+              {r.processor_id === "summary" ? (
                 <Button
-                  variant="text"
+                  // This row's summary, not the latest (reading-experience 1.3 “加工结果”).
                   onPress={() =>
-                    navigate(
-                      {
-                        view: "ext",
-                        literature: null,
-                        result: String(r.result_id),
-                        resultHash: String(r.content_sha256),
-                        focusLiterature: id,
-                        results: "all",
-                      },
-                      { clearSource: true },
+                    shell.openPaper(
+                      id,
+                      "know",
+                      resultAddress(resultReference(r)),
                     )
                   }
                 >
-                  结果详情
+                  阅读总结
                 </Button>
-              </li>
-            ))}
+              ) : null}
+              <Button
+                variant="text"
+                onPress={() =>
+                  navigate(
+                    {
+                      view: "ext",
+                      literature: null,
+                      ...resultAddress(resultReference(r)),
+                      focusLiterature: id,
+                      results: "all",
+                    },
+                    { clearSource: true },
+                  )
+                }
+              >
+                结果详情
+              </Button>
+            </li>
+          ))}
         </ul>
       ) : null}
       {list.data && !rows(list.data.pages[0]).length ? (

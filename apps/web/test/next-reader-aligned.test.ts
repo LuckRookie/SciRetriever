@@ -239,12 +239,12 @@ it("pairs the reading copy's translation with its original, marks the original f
     await page.mouse.move(5, 450);
     await expect.poll(() => highlighted(page, "align-pair")).toEqual([]);
 
-    // A selection on the aligned translation: 划线, 笔记, 复制; the mark is
+    // A selection on the aligned translation: 划线, 写注, 复制; the mark is
     // the original's paired words.
     await select(page, translation, "缓慢加热", "其分解");
     const bar = page.getByRole("toolbar", { name: "选中文字" });
     await bar.waitFor();
-    expect(await bar.getByRole("button", { name: "写笔记" }).count()).toBe(1);
+    expect(await bar.getByRole("button", { name: "写注" }).count()).toBe(1);
     expect(await bar.getByRole("button", { name: "复制" }).count()).toBe(1);
     expect(await bar.getByRole("button", { name: "复制为引用" }).count()).toBe(
       0,

@@ -113,7 +113,7 @@ export function MarksPanel({
           label="搜索批注"
           value={query}
           onChange={setQuery}
-          placeholder="搜索批注、笔记、#标签"
+          placeholder="搜索本篇划线与批注"
         />
         <ChipGroup label="批注类型">
           {KINDS.map(([value, label]) => (
@@ -222,7 +222,7 @@ export function MarksPanel({
                       <span className="mark-card-tools">
                         {onNote ? (
                           <IconButton
-                            aria-label="编辑笔记"
+                            aria-label="改注"
                             size="inline"
                             variant="text"
                             onPress={() => onNote(m.mark_id)}

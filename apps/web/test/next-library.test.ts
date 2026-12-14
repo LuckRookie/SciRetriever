@@ -663,7 +663,7 @@ it("opens a paper from its row in the view it has: remembered, else full text, P
     await w.page
       .getByRole("article", { name: "书目", exact: true })
       .getByRole("group", { name: "全文", exact: true })
-      .getByText("尚无全文。", { exact: true })
+      .getByText("尚无 PDF。", { exact: true })
       .waitFor();
     expect(view()).toBe("doc");
     // The page says what is missing; the side panel stays as it was left

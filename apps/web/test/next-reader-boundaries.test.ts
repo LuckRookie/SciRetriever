@@ -472,7 +472,7 @@ it("keeps encrypted PDF rejection at ingestion and reports no accepted PDF", asy
     // opens as its bibliography page (plan 25 block 30).
     await w.page
       .locator(".reader-bibliography-fulltext")
-      .getByText("尚无全文。", { exact: true })
+      .getByText("尚无 PDF。", { exact: true })
       .waitFor();
     expect(new URL(w.page.url()).searchParams.get("reader")).toBe("doc");
     expect(await w.page.locator("canvas").count()).toBe(0);

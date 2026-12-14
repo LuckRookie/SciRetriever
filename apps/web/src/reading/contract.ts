@@ -1,6 +1,13 @@
-import type { TranslationLanguage } from "@sciretriever/contracts";
+import type { TextLevel, TranslationLanguage } from "@sciretriever/contracts";
 import type { ReadingLayer } from "./layers/model.js";
 import type { ReadingPosition } from "./state.js";
+
+/**
+ * The level of the full text shown (reading-experience 3.4). A long document
+ * (ADR 0055) is a proofread text by a simplified flow: “long”, not checked
+ * page by page.
+ */
+export type ShownTextLevel = TextLevel | "long";
 
 /** Framework-neutral access supplied by either application shell. */
 export interface ReadingContext {
@@ -315,7 +322,7 @@ export interface ReaderFrame {
   /** A one-line explanation under the page header (spec 1.2), or null to clear it. */
   onNote?: (text: string | null) => void;
   /** The level of the text being read (reading-experience 3.4). */
-  onTextLevel?: (level: import("@sciretriever/contracts").TextLevel) => void;
+  onTextLevel?: (level: ShownTextLevel) => void;
   /** The material has nothing to read: spec 3.9 says so on the sheet. */
   onEmpty?: (what: "text" | "pdf") => void;
   /** The remembered full-text place belongs to another text version (spec 4.5). */

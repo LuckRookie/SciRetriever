@@ -286,7 +286,7 @@ export function NoteSheet({
       : [
           {
             id: "new",
-            label: "新建笔记",
+            label: "新建整篇笔记",
             divider: true,
             onAction: () => onSwitch(null),
           },

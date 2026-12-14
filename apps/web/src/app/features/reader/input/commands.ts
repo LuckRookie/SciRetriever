@@ -332,7 +332,7 @@ export const COMMANDS = {
   },
   note: {
     group: "marks",
-    labels: ["写笔记", "编辑笔记"],
+    labels: ["写注", "改注"],
     keys: [letter("N")],
   },
   cite: {

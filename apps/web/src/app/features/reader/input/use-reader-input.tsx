@@ -549,7 +549,7 @@ export function useReaderInput() {
         else if (id === "note" && marks)
           c = command(id, {
             enabled: true,
-            label: mark?.note.trim() ? "编辑笔记" : "写笔记",
+            label: mark?.note.trim() ? "改注" : "写注",
             run: () => (markId ? marks.note(markId) : marks.noteOnSelection()),
           });
         else if (id === "cite" && marks)

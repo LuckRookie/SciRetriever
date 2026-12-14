@@ -58,7 +58,7 @@ export function AttachmentsTab({
    * and links open, and nothing is added, changed or removed.
    */
   readOnly?: boolean;
-  /** “新建笔记”: a blank sheet on the desk (page specs “笔记”). */
+  /** “新建整篇笔记”: a blank sheet on the desk (page specs “笔记”). */
   onNewNote?: () => void;
   /** The key of the child on the desk (`file:<id>`), if any. */
   onDesk: string | null;
@@ -86,7 +86,7 @@ export function AttachmentsTab({
       ? [
           {
             id: "note",
-            label: "新建笔记",
+            label: "新建整篇笔记",
             onAction: onNewNote,
             ...(actions.full
               ? { disabled: true, description: LIMIT_REASON }

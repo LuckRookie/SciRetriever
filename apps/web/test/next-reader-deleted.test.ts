@@ -127,7 +127,7 @@ it("reads a paper in 最近删除 with a restore line and no control that change
     await selectionBar.waitFor();
     expect(await selectionBar.locator(".mark-swatch").count()).toBe(0);
     expect(
-      await selectionBar.getByRole("button", { name: "写笔记" }).count(),
+      await selectionBar.getByRole("button", { name: "写注" }).count(),
     ).toBe(0);
     await page.keyboard.press("3");
     await page.waitForTimeout(300);
@@ -172,9 +172,7 @@ it("reads a paper in 最近删除 with a restore line and no control that change
     expect(await panel.getByRole("button", { name: "删除批注" }).count()).toBe(
       0,
     );
-    expect(await panel.getByRole("button", { name: "编辑笔记" }).count()).toBe(
-      0,
-    );
+    expect(await panel.getByRole("button", { name: "改注" }).count()).toBe(0);
     // The note opens for reading: no title box, nothing to write in.
     await panel.getByRole("tab", { name: /^附件/ }).click();
     await tab

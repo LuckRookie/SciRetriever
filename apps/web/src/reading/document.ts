@@ -194,19 +194,19 @@ export async function renderDocument(
         .toLowerCase();
     return !!plain(a) && plain(a) === plain(b);
   };
-  // Reading-experience 3.4: the text's level; a draft and a long document
-  // (ADR 0055) say so above the text, scrolling with it, never dismissed.
+  // Reading-experience 3.4: the text's level. A draft says so above the text,
+  // scrolling with it, never dismissed; a long document (ADR 0055) only in
+  // the page header, so the one fact is written once.
   const level = described.text_level ?? "proofread";
-  frame.onTextLevel?.(level);
-  if (level === "draft" || described.long_document) {
+  frame.onTextLevel?.(
+    level === "proofread" && described.long_document ? "long" : level,
+  );
+  if (level === "draft") {
     const note = document.createElement("p");
     note.className = "reading-long-document";
     note.dataset.origin = "machine";
     note.setAttribute("role", "note");
-    note.textContent =
-      level === "draft"
-        ? "全文 · 未校对：文字可能含解析错误；以 PDF 为准"
-        : `长文档：按简化流程解析全文，未逐页校对，文字可能含解析错误；以 PDF 为准（${described.long_document!.pages} 页）`;
+    note.textContent = "全文 · 未校对：文字可能含解析错误；以 PDF 为准";
     article.append(note);
   }
   layer.append(article);
