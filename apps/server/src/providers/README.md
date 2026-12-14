@@ -25,23 +25,23 @@ providers/
 
 ## 目录对应能力
 
-| 目录 | 元数据 | PDF | 其它文件/说明 |
-| --- | --- | --- | --- |
-| `arxiv/` | 搜索、查询 | 直接定位 | `locators.ts` |
-| `core/` | 搜索、查询、引用 | 授权 API | 两种能力共享 CORE 额度 |
-| `crossref/` | 搜索、查询 | 提供线索 | `record.ts`：记录转换 |
-| `datacite/` | 搜索、查询、引用 | 提供线索 | 不把线索包装成独立 PDF API |
-| `elsevier/` | 搜索、查询 | 授权 API | 多个 API 产品分别声明额度 |
-| `europe-pmc/` | 搜索、查询、引用 | PMCID 定位 | `locators.ts` |
-| `openalex/` | 搜索、查询、引用 | 提供线索 | Key 通过私密 query 注入 |
-| `opencitations/` | 查询、引用 | 无 | 不参加主题搜索 |
-| `sci-hub/` | 无 | 镜像页面定位 | `locators.ts`，builtin 镜像在 definition |
-| `semantic-scholar/` | 搜索、查询、引用 | 提供线索 | 可选 Key |
-| `springer/` | 搜索、查询 | 提供线索 | 没有独立主 PDF API |
-| `unpaywall/` | 无 | OA 位置查询 | `locators.ts` |
-| `web-of-science/` | 依产品支持搜索、查询、引用 | 无 | Starter/Expanded 定义就近维护 |
-| `wiley/` | 无 | TDM API | 只处理具备 Wiley 访问证据的目标 |
-| `plos/` | 无独立 adapter | 通用 HTTP | 仅声明已有网页访问政策 |
+| 目录                | 元数据                     | PDF          | 其它文件/说明                            |
+| ------------------- | -------------------------- | ------------ | ---------------------------------------- |
+| `arxiv/`            | 搜索、查询                 | 直接定位     | `locators.ts`                            |
+| `core/`             | 搜索、查询、引用           | 授权 API     | 两种能力共享 CORE 额度                   |
+| `crossref/`         | 搜索、查询                 | 提供线索     | `record.ts`：记录转换                    |
+| `datacite/`         | 搜索、查询、引用           | 提供线索     | 不把线索包装成独立 PDF API               |
+| `elsevier/`         | 搜索、查询                 | 授权 API     | 多个 API 产品分别声明额度                |
+| `europe-pmc/`       | 搜索、查询、引用           | PMCID 定位   | `locators.ts`                            |
+| `openalex/`         | 搜索、查询、引用           | 提供线索     | Key 通过私密 query 注入                  |
+| `opencitations/`    | 查询、引用                 | 无           | 不参加主题搜索                           |
+| `sci-hub/`          | 无                         | 镜像页面定位 | `locators.ts`，builtin 镜像在 definition |
+| `semantic-scholar/` | 搜索、查询、引用           | 提供线索     | 可选 Key                                 |
+| `springer/`         | 搜索、查询                 | 提供线索     | 没有独立主 PDF API                       |
+| `unpaywall/`        | 无                         | OA 位置查询  | `locators.ts`                            |
+| `web-of-science/`   | 依产品支持搜索、查询、引用 | 无           | Starter/Expanded 定义就近维护            |
+| `wiley/`            | 无                         | TDM API      | 只处理具备 Wiley 访问证据的目标          |
+| `plos/`             | 无独立 adapter             | 通用 HTTP    | 仅声明已有网页访问政策                   |
 
 ## 接口与责任
 

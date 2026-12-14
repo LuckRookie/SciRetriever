@@ -17,7 +17,7 @@
 
 ## 内容入口
 
-- [check-docs.mjs](check-docs.mjs)：独立运行 `node scripts/check-docs.mjs`；检查现行文档头部、本地链接、Markdown锚点和明确的归档现行依据引用；状态拒绝泛化套话，负责主题不能逐字复述标题（目录 README 与 Provider Notes 除外）。源码 README 只检查链接和源码树边界。未接入Quick。
+- [check-docs.mjs](check-docs.mjs)：`pnpm docs:check`，属于 Quick；只检查 Git 跟踪或未被忽略的文档，指向被忽略的本地材料（归档、`sandbox`）的链接不检查；检查现行文档头部、本地链接、Markdown锚点和明确的归档现行依据引用；状态拒绝泛化套话，负责主题不能逐字复述标题（目录 README 与 Provider Notes 除外）。源码 README 只检查链接和源码树边界。
 - [test-tiers.mjs](test-tiers.mjs)：`pnpm test:fast`、`test:related`、`test:slow`、`test:tiers` 的实现；按 `tests/test-tiers.json` 里各文件的实测耗时选出一级测试交给 Vitest，`measure` 从本机 Vitest 结果缓存更新这份耗时。分级的用法见 [tests/README.md](../tests/README.md#测试分级)。
 - [test-network-guard.mjs](test-network-guard.mjs)：Vitest 的 global setup；经 `NODE_OPTIONS --import` 预载进每个测试进程和继承环境的 Node 子进程，立即拒绝 localhost 以外的 DNS 名和公网地址连接，结束时列出被拒绝的访问并使本轮失败。测试配置用 `apps/server/test/offline-sources.ts` 把未设置的元数据与 PDF 来源固定为空。
 

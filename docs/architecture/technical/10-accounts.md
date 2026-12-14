@@ -12,7 +12,7 @@
   - 唯一对外的 HTTP 监听；
   - 账号库的唯一写入者；
   - 各库进程的监督者。
-  门户不打开任何文献库的 catalog。
+    门户不打开任何文献库的 catalog。
 - **库进程**：一个账号的库由一个库进程服务，它就是原来的 web worker（`cli/web-worker-runtime.ts`）。不同之处：
   - 不监听 TCP，只监听私有 unix socket；
   - 不自己做登录，信任门户转发来的身份。
@@ -22,13 +22,13 @@
 
 ## 2. 目录与文件
 
-| 路径 | 内容 | 谁写 |
-|---|---|---|
-| `~/.sciretriever/` | 系统配置目录。`config.toml`、`credentials.toml` 是系统层配置；`web-key` 是管理员的钥匙 | 管理员（经配置中心） |
-| `~/.sciretriever/accounts.sqlite` | 账号库（第 8 节） | 门户 |
-| `~/.sciretriever/run/` | 各库进程的 socket，`<账号 id>.sock`。目录 0700。路径超过 100 字节（Unix socket 上限 107）时改放 `$XDG_RUNTIME_DIR/sciretriever/`，没有它时放 `/tmp/sciretriever-<uid>/`：须是本用户的真实目录、0700，否则拒绝启动；文件名仍过长时用账号 id 的短哈希 | 门户建目录，库进程建 socket |
-| 管理员的库目录 | 就是 `~/.sciretriever/`。catalog 与文件位置照 `config.toml [paths]`，与现在相同 | — |
-| `<数据根>/<账号 id>/` | 成员的库目录，以及后来新建的管理员的库目录（迁移出的第一个管理员除外）。下设 `.sciretriever/`，放 `catalog.sqlite`、`artifacts/`、缓存与运行文件 | 门户建目录（0700），库进程写内容 |
+| 路径                              | 内容                                                                                                                                                                                                                                                | 谁写                             |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `~/.sciretriever/`                | 系统配置目录。`config.toml`、`credentials.toml` 是系统层配置；`web-key` 是管理员的钥匙                                                                                                                                                              | 管理员（经配置中心）             |
+| `~/.sciretriever/accounts.sqlite` | 账号库（第 8 节）                                                                                                                                                                                                                                   | 门户                             |
+| `~/.sciretriever/run/`            | 各库进程的 socket，`<账号 id>.sock`。目录 0700。路径超过 100 字节（Unix socket 上限 107）时改放 `$XDG_RUNTIME_DIR/sciretriever/`，没有它时放 `/tmp/sciretriever-<uid>/`：须是本用户的真实目录、0700，否则拒绝启动；文件名仍过长时用账号 id 的短哈希 | 门户建目录，库进程建 socket      |
+| 管理员的库目录                    | 就是 `~/.sciretriever/`。catalog 与文件位置照 `config.toml [paths]`，与现在相同                                                                                                                                                                     | —                                |
+| `<数据根>/<账号 id>/`             | 成员的库目录，以及后来新建的管理员的库目录（迁移出的第一个管理员除外）。下设 `.sciretriever/`，放 `catalog.sqlite`、`artifacts/`、缓存与运行文件                                                                                                    | 门户建目录（0700），库进程写内容 |
 
 - 数据根来自系统配置 `[accounts] data_root`，须是绝对路径；没设时，默认为 `~/.sciretriever/accounts`。
 - 数据根所在的文件系统必须是本机磁盘，用白名单判断（`workbench/data-root-fs.ts`，读 `/proc/self/mountinfo`，先解析符号链接）。NFS、SMB、FUSE 等网络或用户态文件系统，以及重启即丢的 tmpfs，都不在白名单内。门户启动时检查一次，建成员前再检查一次；不通过时拒绝创建成员库，返回 `accounts-data-root-unsupported`。
@@ -61,7 +61,7 @@
   - socket 路径；
   - 门户对外的地址，供库进程做 Host 与 Origin 检查；
   - 一次性的启动许可。
-  所有信息都不经 argv、环境变量或文件传递。
+    所有信息都不经 argv、环境变量或文件传递。
 - 库进程在 socket 上监听，并在 IPC 上报告 ready。60 秒内没有就绪，按启动失败处理。
 - 请求到达时，若该账号的库进程没有打开，就启动它，请求等它就绪，最多 60 秒。
   - 超时或启动失败时，返回 503 `library-unavailable`。
@@ -108,7 +108,7 @@
   - CSRF 前提：POST、同源 Origin、`x-workbench-init: 1`、JSON；
   - 请求体上限；
   - 每 IP 与全局的失败计数和 429 锁定。
-  另加一条：每个用户名在 60 秒内失败 10 次后锁定 60 秒。
+    另加一条：每个用户名在 60 秒内失败 10 次后锁定 60 秒。
 - 以下情况一律返回 401 `login-failed`，不区分原因，比对时间也不随原因变化：
   - 用户不存在；
   - 账号已停用；
@@ -133,13 +133,13 @@
 
 以下路由由门户处理，不转发：
 
-| 路由 | 谁能用 | 内容 |
-|---|---|---|
-| GET `/api/account` | 已登录者 | `{id, username, display_name, role, must_change_password}` |
-| POST `/api/account/password` | 已登录者 | `{current_password, new_password}`。成功后清除 `must_change_password`，并作废本账号的其他会话 |
-| GET `/api/auth/sessions` | 已登录者 | 本账号的会话列表，字段同原接口 |
-| POST `/api/auth/sessions/revoke`、`/revoke-all` | 已登录者 | 只作用于本账号的会话 |
-| `/api/accounts/*` | 管理员 | 账号管理（第 6 节） |
+| 路由                                            | 谁能用   | 内容                                                                                          |
+| ----------------------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
+| GET `/api/account`                              | 已登录者 | `{id, username, display_name, role, must_change_password}`                                    |
+| POST `/api/account/password`                    | 已登录者 | `{current_password, new_password}`。成功后清除 `must_change_password`，并作废本账号的其他会话 |
+| GET `/api/auth/sessions`                        | 已登录者 | 本账号的会话列表，字段同原接口                                                                |
+| POST `/api/auth/sessions/revoke`、`/revoke-all` | 已登录者 | 只作用于本账号的会话                                                                          |
+| `/api/accounts/*`                               | 管理员   | 账号管理（第 6 节）                                                                           |
 
 - 新密码规则：8 到 1024 字节，不能与用户名相同，不能与当前密码相同。
 - 这些路由的 CSRF 规则与库进程的写路由相同：同源 Origin，加上库进程签发的客户端与 CSRF 令牌。门户通过 IPC `verify-client` 请该账号的库进程核对，库进程不可用时返回 503。必须改密码期间的例外见 4.2。
@@ -152,13 +152,13 @@
 
 ### 5.1 谁的请求转到哪里
 
-| 请求 | 门户的处理 |
-|---|---|
-| `/agent/install.md`、`/agent/connection.py` | 原样转发给管理员的库进程，不需要认证 |
+| 请求                                             | 门户的处理                                                                      |
+| ------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `/agent/install.md`、`/agent/connection.py`      | 原样转发给管理员的库进程，不需要认证                                            |
 | 带 `Authorization` 的 `/mcp`、`/api/v1/intake/*` | 按钥匙核对。第一期只有管理员的 Web 密钥。核对通过后，转发给钥匙所属账号的库进程 |
-| 带 `Authorization` 的其他路径 | 403 `bearer-not-allowed`，同原规则 |
-| 有有效会话 Cookie 的请求 | 转发给会话所属账号的库进程 |
-| 其余 | 照原规则：GET `/` 重定向到登录页，其他返回 401 |
+| 带 `Authorization` 的其他路径                    | 403 `bearer-not-allowed`，同原规则                                              |
+| 有有效会话 Cookie 的请求                         | 转发给会话所属账号的库进程                                                      |
+| 其余                                             | 照原规则：GET `/` 重定向到登录页，其他返回 401                                  |
 
 - URL 里出现认证材料时，在路由前拒绝，返回 400 `credential-in-url`。
 - Host 地址检查在门户做，规则同原来，不信任转发头。
@@ -187,13 +187,13 @@
 
 ## 6. 账号管理（管理员）
 
-| 路由 | 内容 |
-|---|---|
-| GET `/api/accounts` | 账号列表：`id, username, display_name, role, status, created_at, last_login_at, library: {open, busy, failed}` |
-| POST `/api/accounts` | `{username, display_name, role, initial_password}`。建账号、建库目录（0700），`must_change_password=true`。库进程在第一次请求时启动并建空库 |
-| POST `/api/accounts/<id>/disable`、`/enable` | 停用时作废该账号全部会话，关闭它的库进程（忙也关，任务记为中断，照原恢复规则） |
-| POST `/api/accounts/<id>/reset-password` | `{new_password}`。设 `must_change_password=true`，作废该账号全部会话 |
-| POST `/api/accounts/<id>/reopen` | 清除 failed 状态 |
+| 路由                                         | 内容                                                                                                                                        |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET `/api/accounts`                          | 账号列表：`id, username, display_name, role, status, created_at, last_login_at, library: {open, busy, failed}`                              |
+| POST `/api/accounts`                         | `{username, display_name, role, initial_password}`。建账号、建库目录（0700），`must_change_password=true`。库进程在第一次请求时启动并建空库 |
+| POST `/api/accounts/<id>/disable`、`/enable` | 停用时作废该账号全部会话，关闭它的库进程（忙也关，任务记为中断，照原恢复规则）                                                              |
+| POST `/api/accounts/<id>/reset-password`     | `{new_password}`。设 `must_change_password=true`，作废该账号全部会话                                                                        |
+| POST `/api/accounts/<id>/reopen`             | 清除 failed 状态                                                                                                                            |
 
 - 管理员不能停用自己，不能把自己降为成员，系统里至少保留一个启用的管理员。
 - 第一期不提供删除账号与改角色。
@@ -212,6 +212,7 @@
    - `must_change_password=false`。
 
    Owner 用现在的密钥登录，之后可以自己改密码；改用户名尚未实现（第 6 节）。
+
 2. 把现有 Web 密钥登记为管理员的钥匙，名字为“原 web 钥匙”。第一期只在内存里登记，按密钥文件核对，规则同 [01 2.4.1](01-product-interface.md#241-机器接入web-密钥)。
 3. 原 `web-sessions.json` 不导入，所有浏览器重新登录一次。
 
@@ -306,12 +307,12 @@ CREATE UNIQUE INDEX agent_keys_active_name
 
 ### 9.3 路由（门户处理，不转发）
 
-| 路由 | 谁能用 | 内容 |
-|---|---|---|
-| GET `/api/account/keys` | 已登录者 | 本账号的钥匙：`key_id, name, created_at, last_used_at`；管理员另有一行原 web 钥匙，`kind: "key-file"`，带密钥文件的路径，不可吊销 |
-| POST `/api/account/keys` | 已登录者 | `{name}`，返回 `{key_id, name, key}`；`key` 只出现这一次 |
-| POST `/api/account/keys/<key_id>/revoke` | 已登录者 | 只能吊销本账号的钥匙 |
-| GET `/api/account/audit` | 已登录者 | 以本账号为对象的审计记录，最近的在前，分页；内容见 9.5 |
+| 路由                                     | 谁能用   | 内容                                                                                                                              |
+| ---------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| GET `/api/account/keys`                  | 已登录者 | 本账号的钥匙：`key_id, name, created_at, last_used_at`；管理员另有一行原 web 钥匙，`kind: "key-file"`，带密钥文件的路径，不可吊销 |
+| POST `/api/account/keys`                 | 已登录者 | `{name}`，返回 `{key_id, name, key}`；`key` 只出现这一次                                                                          |
+| POST `/api/account/keys/<key_id>/revoke` | 已登录者 | 只能吊销本账号的钥匙                                                                                                              |
+| GET `/api/account/audit`                 | 已登录者 | 以本账号为对象的审计记录，最近的在前，分页；内容见 9.5                                                                            |
 
 - CSRF 与客户端校验同 4.3。
 - 钥匙只能在网页上登录后建，不能凭钥匙再建钥匙。
@@ -351,7 +352,7 @@ CREATE UNIQUE INDEX agent_keys_active_name
 - 网页“设置 → 账号”给每个人一块“维护记录”，列出以本人为对象的审计行：
   - 管理员或服务器本机 CLI 的重置密码，以及停用、启用；
   - 维护命令进入本人的库。
-  只写时间、事项与操作者的名字。
+    只写时间、事项与操作者的名字。
 
 ## 10. 两层配置：放出与自选（第三期，ADR 0082 修订）
 
@@ -377,12 +378,12 @@ shared = true
 
 成员的账号层可以写这些，各项都可省略：
 
-| 项 | 普通配置（账号层 `config.toml`） | 凭据（账号层 `credentials.toml`） |
-|---|---|---|
-| 自己的模型 | `[providers.*]`、`[models.*]` | `[providers.<名字>]` |
-| 默认模型与每类工作的选择 | `[defaults].model`；`[analyze].model`、`[proofread].model`、`[tags].model`、`[tags].consolidation_model`、`[tags].backfill_model` | — |
-| 自己的解析服务 | `[parsing]` | `[mineru]` |
-| 解析服务的选择 | `[parsing].source = "shared"` 或 `"own"`（省略时：有自己的就是 `own`，否则 `shared`） | — |
+| 项                       | 普通配置（账号层 `config.toml`）                                                                                                  | 凭据（账号层 `credentials.toml`） |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| 自己的模型               | `[providers.*]`、`[models.*]`                                                                                                     | `[providers.<名字>]`              |
+| 默认模型与每类工作的选择 | `[defaults].model`；`[analyze].model`、`[proofread].model`、`[tags].model`、`[tags].consolidation_model`、`[tags].backfill_model` | —                                 |
+| 自己的解析服务           | `[parsing]`                                                                                                                       | `[mineru]`                        |
+| 解析服务的选择           | `[parsing].source = "shared"` 或 `"own"`（省略时：有自己的就是 `own`，否则 `shared`）                                             | —                                 |
 
 - **引用放出的模型**写成 `shared:<provider>/<model>`，例如 `[analyze].model = "shared:openai/gpt-x"`；不带前缀的引用只指本人的模型。所以两边同名也不会混淆。
 - 自己的服务必须是远程的：`[parsing].connection_mode` 只能是 `remote`（https、主机名、明确授权上传），`[providers.*].base_url` 只能是 https。主机名解析到内网地址的情形本期不拦，以后放开注册时补。
@@ -465,13 +466,13 @@ browser_sessions = 2                  # 同时打开的浏览器会话
 
 - 门户持有一个资源协调器，管理以下名额池：
 
-| 池 | 总量 | 谁申请 |
-|---|---|---|
-| `model` | `model_concurrency` | 用系统层 Agents 服务的每次模型请求 |
-| `parsing` | `parsing_concurrency` | 用系统层解析服务的每次解析请求 |
-| `browser` | `browser_sessions` | 每个浏览器会话，从打开到关闭 |
-| `lane1`、`lane2` | `ARCHIVE_LANE_CONCURRENCY` | 每篇进入建档第一道、第二道 |
-| `network:<AccessScope>` | ADR 0012 的规则 | 每次文献 Provider 与网页访问 |
+| 池                      | 总量                       | 谁申请                             |
+| ----------------------- | -------------------------- | ---------------------------------- |
+| `model`                 | `model_concurrency`        | 用系统层 Agents 服务的每次模型请求 |
+| `parsing`               | `parsing_concurrency`      | 用系统层解析服务的每次解析请求     |
+| `browser`               | `browser_sessions`         | 每个浏览器会话，从打开到关闭       |
+| `lane1`、`lane2`        | `ARCHIVE_LANE_CONCURRENCY` | 每篇进入建档第一道、第二道         |
+| `network:<AccessScope>` | ADR 0012 的规则            | 每次文献 Provider 与网页访问       |
 
 - **申请与归还**：
   - 库进程通过 IPC 发 `acquire {pool, request_id}`，拿到 `lease_id` 后才开始；做完发 `release {lease_id}`。
@@ -535,11 +536,11 @@ CREATE TABLE usage_entries(
 
 ### 11.4 路由
 
-| 路由 | 谁能用 | 内容 |
-|---|---|---|
-| GET `/api/account/usage` | 已登录者 | 本月：`{month, categories: [{category, used, limit, warning, exhausted}]}`，`limit` 为 null 表示不限；另带 `services`（10.2） |
-| GET `/api/accounts` | 管理员 | 在原字段上加 `usage`（同上，每类本月的已用与额度） |
-| POST `/api/accounts/<id>/quota` | 管理员 | `{agents?: number | null, parsing?: number | null, reset?: ["agents" | "parsing"]}`。`null` 表示不限；`reset` 表示回到默认额度 |
+| 路由                            | 谁能用   | 内容                                                                                                                              |
+| ------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| GET `/api/account/usage`        | 已登录者 | 本月：`{month, categories: [{category, used, limit, warning, exhausted}]}`，`limit` 为 null 表示不限；另带 `services`（10.2）     |
+| GET `/api/accounts`             | 管理员   | 在原字段上加 `usage`（同上，每类本月的已用与额度）                                                                                |
+| POST `/api/accounts/<id>/quota` | 管理员   | `{agents?: number \| null, parsing?: number \| null, reset?: ["agents" \| "parsing"]}`。`null` 表示不限；`reset` 表示回到默认额度 |
 
 - 改额度写审计。
 - CSRF 同 4.3。
@@ -590,13 +591,13 @@ CREATE TABLE usage_entries(
 
 ### 12.4 路由
 
-| 路由 | 谁能用 | 内容 |
-|---|---|---|
-| GET `/api/accounts` | 管理员 | 每个账号另带 `library_stats: {literatures, literatures_at, disk_bytes, disk_at, measuring}` |
-| GET `/api/accounts/<id>/usage-history` | 管理员 | `{months: [{month, agents, parsing}]}`，最近的在前，最多 12 个月 |
-| POST `/api/accounts/<id>/measure-disk` | 管理员 | 排队重新统计这个库的磁盘占用；已在统计或排队时照样返回成功 |
-| GET `/api/accounts/data-root` | 管理员 | `{path, total_bytes, free_bytes, supported}` |
-| POST `/api/accounts/data-root` | 管理员 | `{path}`，检查见 12.3 |
+| 路由                                   | 谁能用 | 内容                                                                                        |
+| -------------------------------------- | ------ | ------------------------------------------------------------------------------------------- |
+| GET `/api/accounts`                    | 管理员 | 每个账号另带 `library_stats: {literatures, literatures_at, disk_bytes, disk_at, measuring}` |
+| GET `/api/accounts/<id>/usage-history` | 管理员 | `{months: [{month, agents, parsing}]}`，最近的在前，最多 12 个月                            |
+| POST `/api/accounts/<id>/measure-disk` | 管理员 | 排队重新统计这个库的磁盘占用；已在统计或排队时照样返回成功                                  |
+| GET `/api/accounts/data-root`          | 管理员 | `{path, total_bytes, free_bytes, supported}`                                                |
+| POST `/api/accounts/data-root`         | 管理员 | `{path}`，检查见 12.3                                                                       |
 
 - CSRF 同 4.3。
 - 这些路由不经库进程，库进程没开时也能用。

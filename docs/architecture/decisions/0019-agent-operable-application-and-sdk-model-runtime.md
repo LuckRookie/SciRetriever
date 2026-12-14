@@ -35,7 +35,7 @@ SciRetriever 的产品结果是持续维护的统一文献数据库。外部发�
 | 概念                             | 责任                                                             |
 | -------------------------------- | ---------------------------------------------------------------- |
 | 外部 Agent Harness               | 面向用户的控制面；选择和组合 SciRetriever 产品操作               |
-| SciRetriever Application API/SDK | 稳定、领域中立、可供 CLI、Web 和 MCP 共用的产品能力合同       |
+| SciRetriever Application API/SDK | 稳定、领域中立、可供 CLI、Web 和 MCP 共用的产品能力合同          |
 | MCP                              | 把 Application API 映射为外部 Agent 可调用的类型化入口           |
 | Skill                            | 说明如何组合 MCP/CLI、何时审批以及如何根据结果恢复；不是权威 API |
 | 内嵌模型框架或 Provider SDK      | 在 `agents` 私有适配边界内完成模型协议与类型转换                 |
@@ -192,6 +192,7 @@ transport 边界必须满足：
 - 使用公开稳定的 transport 注入接口，不 monkey patch 私有实现。
 
 离线验证至少覆盖：
+
 - 全部 outbound request 只出现在 fake Network 中；
 - 至少一种 OpenAI 协议和一种非 OpenAI 协议完成结构化请求；
 - redirect、重复 POST、credential forwarding、响应上限、timeout、cancel、quota 与 `Retry-After` 语义不变；

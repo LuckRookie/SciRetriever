@@ -4,33 +4,33 @@
 
 ## 下级目录
 
-| 目录                                      | 职责                      |
-| ----------------------------------------- | ------------------------- |
-| [acquisition/](acquisition/README.md)     | PDF 获取与接纳            |
-| [agents/](agents/README.md)               | 单次模型与受控 Agent 执行 |
-| [analysis/](analysis/README.md)           | 知识分析与综合            |
-| [archive/](archive/README.md) | 已解析材料建档、问题与版本 |
-| [application/](application/README.md)     | 应用任务控制              |
-| [bootstrap/](bootstrap/README.md)         | 生产对象图组装            |
-| [browser/](browser/README.md)             | 浏览器会话与控制          |
-| [cli/](cli/README.md)                     | 命令行入口                |
-| [configuration/](configuration/README.md) | 配置与凭据                |
-| [document/](document/README.md)           | 可读文档与证据            |
-| [entry/](entry/README.md)                 | 统一业务操作入口          |
-| [extraction/](extraction/README.md)       | 调用方提取候选交付        |
-| [literature/](literature/README.md)       | 文献事实与身份            |
-| [layers/](layers/README.md)               | 阅读层：概览与脉络        |
-| [logging/](logging/README.md)             | 安全日志                  |
-| [mcp/](mcp/README.md)                     | MCP 入口适配              |
-| [metadata/](metadata/README.md)           | 中性元数据服务            |
-| [network/](network/README.md)             | 共享网络访问              |
-| [parsing/](parsing/README.md)             | PDF 解析                  |
+| 目录                                      | 职责                                     |
+| ----------------------------------------- | ---------------------------------------- |
+| [acquisition/](acquisition/README.md)     | PDF 获取与接纳                           |
+| [agents/](agents/README.md)               | 单次模型与受控 Agent 执行                |
+| [analysis/](analysis/README.md)           | 知识分析与综合                           |
+| [archive/](archive/README.md)             | 已解析材料建档、问题与版本               |
+| [application/](application/README.md)     | 应用任务控制                             |
+| [bootstrap/](bootstrap/README.md)         | 生产对象图组装                           |
+| [browser/](browser/README.md)             | 浏览器会话与控制                         |
+| [cli/](cli/README.md)                     | 命令行入口                               |
+| [configuration/](configuration/README.md) | 配置与凭据                               |
+| [document/](document/README.md)           | 可读文档与证据                           |
+| [entry/](entry/README.md)                 | 统一业务操作入口                         |
+| [extraction/](extraction/README.md)       | 调用方提取候选交付                       |
+| [literature/](literature/README.md)       | 文献事实与身份                           |
+| [layers/](layers/README.md)               | 阅读层：概览与脉络                       |
+| [logging/](logging/README.md)             | 安全日志                                 |
+| [mcp/](mcp/README.md)                     | MCP 入口适配                             |
+| [metadata/](metadata/README.md)           | 中性元数据服务                           |
+| [network/](network/README.md)             | 共享网络访问                             |
+| [parsing/](parsing/README.md)             | PDF 解析                                 |
 | [proofread/](proofread/README.md)         | 原始解析清理、对齐与确定性校订（实施中） |
-| [providers/](providers/README.md)         | 文献供应商适配器          |
-| [retrieval/](retrieval/README.md)         | 已有材料与知识检索        |
-| [storage/](storage/README.md)             | 持久化实现                |
-| [translation/](translation/README.md)     | 阅读页划词翻译与翻译缓存  |
-| [workbench/](workbench/README.md)         | 工作台服务端适配          |
+| [providers/](providers/README.md)         | 文献供应商适配器                         |
+| [retrieval/](retrieval/README.md)         | 已有材料与知识检索                       |
+| [storage/](storage/README.md)             | 持久化实现                               |
+| [translation/](translation/README.md)     | 阅读页划词翻译与翻译缓存                 |
+| [workbench/](workbench/README.md)         | 工作台服务端适配                         |
 
 ## 内容入口
 

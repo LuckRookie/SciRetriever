@@ -4,3 +4,9 @@ build
 coverage
 pnpm-lock.yaml
 /sandbox/
+
+# Markdown whose formatting would change what it renders, or must stay as written.
+# Frozen ADR: Prettier adds a blank line that turns its tight list loose.
+docs/architecture/decisions/0074-archive-steps-own-their-format-problems.md
+# Test fixtures are inputs, kept byte for byte.
+**/fixtures/**/*.md

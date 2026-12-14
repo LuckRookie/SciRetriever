@@ -1,4 +1,5 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -6,27 +7,8 @@ const posix = (value) => value.split(sep).join("/");
 const sourceReadme = (path) =>
   path.includes("/src/") && path.endsWith("/README.md");
 
-async function walk(root, directory) {
-  const result = [];
-  let entries;
-  try {
-    entries = await readdir(resolve(root, directory), { withFileTypes: true });
-  } catch (error) {
-    if (error.code === "ENOENT") return result;
-    throw error;
-  }
-  for (const entry of entries) {
-    if (
-      ["node_modules", "dist", "build", ".git", ".cache"].includes(entry.name)
-    )
-      continue;
-    const path = `${directory}/${entry.name}`;
-    if (entry.isDirectory()) {
-      if (path !== "docs/archive") result.push(...(await walk(root, path)));
-    } else if (entry.isFile() && path.endsWith(".md")) result.push(path);
-  }
-  return result;
-}
+const git = (root, ...args) =>
+  spawnSync("git", args, { cwd: root, encoding: "utf8" });
 
 /** Mask code while preserving offsets and line numbers. */
 function prose(text) {
@@ -162,18 +144,23 @@ function links(text) {
 
 export async function checkDocuments(root) {
   root = resolve(root);
-  const candidates = [
-    "README.md",
-    "AGENTS.md",
-    "HARNESS.md",
-    "scripts/README.md",
-    "docs/archive/README.md",
-    ...(await walk(root, "docs")),
-    ...[
-      ...(await walk(root, "apps")),
-      ...(await walk(root, "packages")),
-    ].filter((p) => p.endsWith("/README.md")),
-  ];
+  // Only documents Git tracks or would track; ignored local material is out of scope.
+  const listed = git(root, "ls-files", "-z", "-co", "--exclude-standard");
+  if (listed.status !== 0) throw new Error(`git ls-files: ${listed.stderr}`);
+  const inGit = listed.stdout.split("\0").filter(Boolean);
+  const known = new Set(
+    inGit.flatMap((f) =>
+      f.split("/").map((_, i, p) => p.slice(0, i + 1).join("/")),
+    ),
+  );
+  const candidates = inGit.filter(
+    (p) =>
+      ["README.md", "AGENTS.md", "HARNESS.md", "scripts/README.md"].includes(
+        p,
+      ) ||
+      (p.startsWith("docs/") && p.endsWith(".md")) ||
+      (/^(?:apps|packages)\//.test(p) && p.endsWith("/README.md")),
+  );
   const files = [...new Set(candidates)].sort(),
     issues = [],
     cache = new Map();
@@ -277,6 +264,11 @@ export async function checkDocuments(root) {
         issue("link-outside-repository", line, link.target);
         continue;
       }
+      // Links into ignored local material (archive, sandbox) cannot be checked
+      // where only the repository exists, so they are checked nowhere.
+      const target = posix(repositoryPath);
+      if (!known.has(target) && !git(root, "check-ignore", "-q", target).status)
+        continue;
       if (sourceReadme(path)) {
         const base = resolve(root, path.slice(0, path.indexOf("/src/") + 4));
         const distance = relative(base, destination);

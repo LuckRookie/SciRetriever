@@ -16,14 +16,14 @@
 
 ## 实现分工
 
-| 目录/入口                                 | 责任                                                                                |
-| ----------------------------------------- | ----------------------------------------------------------------------------------- |
-| [src/app/](src/app/README.md)             | React 数据层、应用壳、共享组件、动效和功能页面；只持有展示/草稿，不产生第二套库事实 |
-| [src/reading/](src/reading/README.md)     | PDF.js、Markdown/KaTeX、固定来源/字节验证、有界续读与会话位置；通过 ref 接入 React  |
-| [entry/](entry/README.md)                 | React 主入口、登录 HTML 和受控静态样式                                        |
-| [public/](public/README.md)               | 阅读器兼容构建所需的第三方许可源文件                                                |
-| `src/browser-platform.ts`                 | 普通 HTTP 下的明确复制和安全随机 ID 适配                                            |
-| [test/](test/README.md)                   | 临时合成库、生产静态资源与实际浏览器的离线回归                                      |
+| 目录/入口                             | 责任                                                                                |
+| ------------------------------------- | ----------------------------------------------------------------------------------- |
+| [src/app/](src/app/README.md)         | React 数据层、应用壳、共享组件、动效和功能页面；只持有展示/草稿，不产生第二套库事实 |
+| [src/reading/](src/reading/README.md) | PDF.js、Markdown/KaTeX、固定来源/字节验证、有界续读与会话位置；通过 ref 接入 React  |
+| [entry/](entry/README.md)             | React 主入口、登录 HTML 和受控静态样式                                              |
+| [public/](public/README.md)           | 阅读器兼容构建所需的第三方许可源文件                                                |
+| `src/browser-platform.ts`             | 普通 HTTP 下的明确复制和安全随机 ID 适配                                            |
+| [test/](test/README.md)               | 临时合成库、生产静态资源与实际浏览器的离线回归                                      |
 
 页面复用同一读取、任务、维护、配置与 Browser owner。读文献、检索和证据展开不隐式调用获取、解析或模型；加工从确认后的固定范围生成任务。独立 query/maintenance 入口保留其既有 HTTP 能力，不因共享 React 页面而获得混合工作台权限；例如独立读取支持 PDF/Markdown 下载，书目导出仍使用主工作台、CLI 或 MCP。
 

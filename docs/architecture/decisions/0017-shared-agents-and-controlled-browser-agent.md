@@ -49,14 +49,14 @@ Analysis 与受控 Browser 是两个需要模型能力的真实消费者，但�
 
 责任固定为：
 
-| Owner           | 责任                                                                                                                                      |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Owner           | 责任                                                                                                                                           |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agents`        | 单次模型执行、capability/readiness、role binding、Provider protocol、稳定失败与 usage；以及 ADR 0031 的受控 DSH 执行基础（单次调用与持续会话） |
-| `analysis`      | 各分析用例的 prompt、编排、schema、验收与 provenance；单篇、长文与综合按 ADR 0031 使用 DSH 阅读会话，建档中的模型调用见 ADR 0037                                           |
-| `acquisition`   | “取得当前文章主 PDF”的目标、Browser controller、允许动作、语义进展和 route outcome                                                        |
-| `network`       | CloakBrowser runtime、Browser snapshot/revision、动作执行、Network guard、capture 和 cleanup                                              |
-| `configuration` | Model Provider/Model 注册表、Analyze/Download 选择、controller、credential 和本地 readiness                                               |
-| `bootstrap`     | 按所选 Model Provider 共享构造 adapter/runtime、派生 role bindings 和作业选择的一个 Browser controller                                    |
+| `analysis`      | 各分析用例的 prompt、编排、schema、验收与 provenance；单篇、长文与综合按 ADR 0031 使用 DSH 阅读会话，建档中的模型调用见 ADR 0037               |
+| `acquisition`   | “取得当前文章主 PDF”的目标、Browser controller、允许动作、语义进展和 route outcome                                                             |
+| `network`       | CloakBrowser runtime、Browser snapshot/revision、动作执行、Network guard、capture 和 cleanup                                                   |
+| `configuration` | Model Provider/Model 注册表、Analyze/Download 选择、controller、credential 和本地 readiness                                                    |
+| `bootstrap`     | 按所选 Model Provider 共享构造 adapter/runtime、派生 role bindings 和作业选择的一个 Browser controller                                         |
 
 因此：
 

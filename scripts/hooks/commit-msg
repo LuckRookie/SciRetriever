@@ -1,0 +1,4 @@
+#!/bin/sh
+# After the message is written: a web design change carries a changelog line
+# or `Design-Change: none` (design-change.mjs). Offline, well under a second.
+exec node "$(git rev-parse --show-toplevel)/scripts/hooks/design-change.mjs" "$1"
