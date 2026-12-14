@@ -349,6 +349,7 @@ test("the hook refuses agents' own workflow dispatches and lets other commands t
     "node scripts/ci/run.mjs full",
     "gh run view 1 --log-failed",
     "git log",
+    "git commit -m 'a hook now refuses `gh workflow run` typed directly'",
   ])
     expect(hook(command), command).toBe(0);
   expect(node("hooks/ci-dispatch-guard.mjs", "not json").status).toBe(0);

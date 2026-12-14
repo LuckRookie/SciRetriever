@@ -17,12 +17,12 @@ try {
   process.exit(0);
 }
 
-// gh at a command position (line start, after ; & | ( or $( ), then a
-// subcommand that starts or reruns a workflow; or the same through gh api.
-// Quotes and backticks are not command positions here, so prose that names
-// the command (a commit message, a document) passes.
+// gh at a command position (line start, after ; & | ( $( or a shell's -c
+// quote), then a subcommand that starts or reruns a workflow; or the same
+// through gh api. Other quotes and backticks are not command positions here,
+// so prose that names the command (a commit message, a document) passes.
 const start =
-  /(?:^|[;&|(]|\$\()\s*(?:\w+=\S*\s+)*gh\s+(?:workflow\s+run|run\s+rerun)\b/m;
+  /(?:^|[;&|(]|\$\(|-c\s+['"])\s*(?:\w+=\S*\s+)*gh\s+(?:workflow\s+run|run\s+rerun)\b/m;
 const api =
   /\bgh\s+api\b[^\n;&|]*\/actions\/(?:workflows\/[^\s/]+\/dispatches|runs\/\d+\/rerun)/;
 if (start.test(command) || api.test(command)) {

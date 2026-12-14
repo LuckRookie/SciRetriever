@@ -1442,7 +1442,7 @@ export async function readConfigurationBytes(
         named.isSymbolicLink() ||
         !named.isFile() ||
         (named.mode & 0o777) !== 0o600 ||
-        named.nlink !== 1 ||
+        named.nlink > 1 ||
         named.size > MAX_CONFIGURATION_BYTES ||
         !ownerOnly(named.mode, named.uid)
       )
