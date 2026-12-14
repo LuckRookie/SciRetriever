@@ -1,0 +1,247 @@
+@layer pages {
+  /*
+   * The library's 找 ball (page specs “文献库 → ‘找’球”): at the main area's
+   * lower right, 20 px from both edges, left of the right column when it is
+   * docked. Over a floating preview (a narrow window) it stays at the
+   * window's corner and above it: the two never sit side by side. The ball
+   * is the shared floating ball (components/ball.css); its panel grows
+   * upward out of it with the soft spring, and the ball stays to close it.
+   */
+  .find-corner {
+    --find-right: 20px;
+    position: fixed;
+    right: var(--find-right);
+    bottom: 20px;
+    /* Above the right column's floating form (20) and its handles (21). */
+    z-index: 22;
+    width: var(--ball-size);
+    height: var(--ball-size);
+  }
+  .library-page[data-preview-docked] .find-corner {
+    --find-right: calc(var(--library-preview-width) + 20px);
+  }
+  /* “进行中” folded on the library stands in the ball's column: right
+     edges aligned, its chip 12 px above the ball (4 px of clearance here,
+     8 px of its own gap). */
+  .find-clearance {
+    position: absolute;
+    inset: -4px;
+    pointer-events: none;
+  }
+  body:has(.find-corner) .progress-area[data-collapsed] {
+    right: calc(var(--progress-clear, 0px) + 20px);
+  }
+  .find-ball {
+    font-size: 17px;
+  }
+
+  /* The panel: 12 px above the ball, right edges aligned, as wide as the
+     main area allows up to 400 px (--find-room, measured on opening). It
+     grows from the ball's circle below it to the whole of it. */
+  .find-panel {
+    --find-o: calc(var(--ball-size) / 2);
+    --find-at: calc(100% - var(--find-o)) calc(100% + 12px + var(--find-o));
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 12px);
+    width: min(400px, var(--find-room, 400px), calc(100vw - 32px));
+    max-height: calc(100vh - 120px);
+    overflow: auto;
+    padding: 16px 16px 14px;
+    border-radius: 18px;
+    background: var(--surface-raised);
+    box-shadow: var(--panel-shadow);
+    color: var(--fg);
+    font: 400 var(--text-secondary) / 1.5 var(--sans);
+    outline: none;
+    clip-path: circle(var(--find-o) at var(--find-at));
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      clip-path var(--dur-spring) var(--spring-soft),
+      opacity 120ms linear,
+      visibility 0s linear var(--dur-spring);
+  }
+  .find-corner[data-open] .find-panel {
+    clip-path: circle(160% at var(--find-at));
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition-delay: 0s;
+  }
+  /* What is in it follows, one part after another, 6 px up. */
+  .find-panel > * {
+    opacity: 0;
+    transform: translateY(6px);
+    transition:
+      opacity var(--dur-2) var(--ease-out),
+      transform var(--dur-spring) var(--spring);
+  }
+  .find-corner[data-open] .find-panel > * {
+    opacity: 1;
+    transform: none;
+  }
+  .find-corner[data-open] .find-panel > :nth-child(1) {
+    transition-delay: 90ms;
+  }
+  .find-corner[data-open] .find-panel > :nth-child(2) {
+    transition-delay: 130ms;
+  }
+  .find-corner[data-open] .find-panel > :nth-child(3) {
+    transition-delay: 170ms;
+  }
+  .find-corner[data-open] .find-panel > :nth-child(4) {
+    transition-delay: 210ms;
+  }
+  .find-panel header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .find-panel h2 {
+    margin: 0;
+    font: 600 14px / 1.4 var(--sans);
+  }
+  .find-panel header span {
+    color: var(--fg-quiet);
+    font-size: 12px;
+  }
+  .find-box {
+    margin: 10px 0 8px;
+    border: 1px solid var(--control-edge);
+    border-radius: 10px;
+    background: var(--field-fill);
+    transition: var(--feedback);
+  }
+  .find-box:hover {
+    border-color: var(--line3);
+  }
+  .find-box:focus-within {
+    border-color: var(--focus);
+    background: var(--surface);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+  .find-box input {
+    width: 100%;
+    padding: 9px 11px;
+    border: 0;
+    background: none;
+    color: var(--fg);
+    font: 400 13.5px / 1.5 var(--sans);
+    outline: none;
+  }
+  .find-box input::placeholder {
+    color: var(--placeholder);
+  }
+  .find-lines {
+    max-height: 168px;
+    margin: 0;
+    padding: 4px 6px 4px 11px;
+    overflow: auto;
+    border-bottom: 1px solid var(--line);
+    list-style: none;
+    font-size: 12.5px;
+  }
+  .find-lines li {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 2px 0;
+    animation: find-line-in 260ms var(--spring) backwards;
+  }
+  .find-lines li[data-state="stay"] {
+    animation: none;
+  }
+  .find-lines li[data-state="leave"] {
+    pointer-events: none;
+    animation: find-line-out 180ms var(--ease-out) forwards;
+  }
+  @keyframes find-line-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+  @keyframes find-line-out {
+    to {
+      opacity: 0;
+      transform: translateX(8px);
+    }
+  }
+  .find-line-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--fg2);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .find-lines em {
+    flex: none;
+    padding: 0 7px;
+    border-radius: 9px;
+    background: var(--tag-bg);
+    color: var(--fg);
+    font-size: 11.5px;
+    font-style: normal;
+  }
+  .find-lines li[data-bad] em {
+    background: var(--status-problem-bg);
+    color: var(--status-problem);
+  }
+  .find-lines button {
+    flex: none;
+    padding: 0 3px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: none;
+    color: var(--fg-quiet);
+    font-size: 14px;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: var(--feedback);
+  }
+  .find-lines button:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+  .find-lines button:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+  .find-hint {
+    min-height: 18px;
+    margin: 0;
+    color: var(--fg2);
+    font-size: 12px;
+  }
+  .find-hint[data-warning] {
+    color: var(--status-problem);
+  }
+  /* Handing on: nothing in the box can change until it ends. */
+  .find-box[data-locked] {
+    opacity: 0.6;
+  }
+  .find-panel .ui-error-notice {
+    margin: 0;
+    font-size: 12.5px;
+  }
+  .find-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 10px;
+  }
+  /* Reduced motion: the panel opens and closes at once. */
+  :root[data-reduced-motion="true"] :is(.find-panel, .find-panel > *) {
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :is(.find-panel, .find-panel > *) {
+      transition-duration: 0s !important;
+      transition-delay: 0s !important;
+    }
+  }
+}

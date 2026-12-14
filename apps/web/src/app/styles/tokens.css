@@ -216,6 +216,27 @@
       1
     );
     --dur-spring: 560ms;
+    /* The ball's light (design core “浮动物件”): three soft shadows, near,
+       middle and far, under a hairline rim; the hot set while hovered or
+       dragged onto. Each theme gives the paper's three tones and the ink's
+       (--ball-hi … --ball-ink-fg); the night themes their own shadows. */
+    --ball-size: 44px;
+    --ball-shadow:
+      0 0 0 0.5px rgb(var(--ink-rgb) / 0.1), 0 1px 1px rgb(40 30 15 / 0.05),
+      0 4px 10px -2px rgb(40 30 15 / 0.1),
+      0 14px 28px -10px rgb(40 30 15 / 0.16);
+    --ball-shadow-hot:
+      0 0 0 0.5px rgb(var(--ink-rgb) / 0.12), 0 2px 2px rgb(40 30 15 / 0.05),
+      0 8px 16px -4px rgb(40 30 15 / 0.14),
+      0 22px 40px -12px rgb(40 30 15 / 0.22);
+    --ball-gloss:
+      inset 0 1px 0 rgb(255 255 255 / 0.95),
+      inset 0 -2px 4px rgb(var(--ink-rgb) / 0.05);
+    --ball-glint: rgb(255 255 255 / 0.75);
+    --ball-glint-blend: soft-light;
+    --panel-shadow:
+      0 0 0 0.5px rgb(var(--ink-rgb) / 0.1),
+      0 18px 48px -12px rgb(40 30 15 / 0.28);
     --ease-in: cubic-bezier(0.4, 0, 1, 1);
     /* Interaction feedback: a hovered or focused control changes at once and
        fades back on leave; a press sinks quickly and settles with a slight
@@ -282,6 +303,18 @@
        paper sinks it instead; and the lightest hairline is the crease. */
     --seg-track: var(--bg);
     --crease: var(--line);
+    --ball-shadow:
+      0 0 0 0.5px rgb(255 255 255 / 0.08), 0 1px 1px rgb(0 0 0 / 0.4),
+      0 6px 14px -4px rgb(0 0 0 / 0.5), 0 16px 30px -12px rgb(0 0 0 / 0.6);
+    --ball-shadow-hot:
+      0 0 0 0.5px rgb(255 255 255 / 0.12), 0 2px 2px rgb(0 0 0 / 0.4),
+      0 10px 20px -6px rgb(0 0 0 / 0.55), 0 24px 44px -14px rgb(0 0 0 / 0.7);
+    --ball-gloss:
+      inset 0 1px 0 rgb(255 255 255 / 0.1), inset 0 -2px 4px rgb(0 0 0 / 0.25);
+    --ball-glint: rgb(255 255 255 / 0.35);
+    --ball-glint-blend: screen;
+    --panel-shadow:
+      0 0 0 0.5px rgb(255 255 255 / 0.08), 0 20px 52px -12px rgb(0 0 0 / 0.7);
   }
   /* 纸墨（默认白天）. `data-theme-preview` lets a preview card in “设置 →
      外观” wear a theme that is not the page's. */
@@ -339,6 +372,13 @@
     --reader-tick-evidence: #f0c41e;
     --reader-check-fail: #9a3a32;
     --reader-key: #8a5516;
+    --ball-hi: #ffffff;
+    --ball-mid: #fbfaf7;
+    --ball-lo: #efede7;
+    --ball-ink-hi: #5a5851;
+    --ball-ink-mid: #37352f;
+    --ball-ink-lo: #262521;
+    --ball-ink-fg: #fbfaf7;
   }
   /* 旧书 */
   :root[data-theme="oldbook"],
@@ -395,6 +435,13 @@
     --reader-tick-evidence: #d9a816;
     --reader-check-fail: #96392c;
     --reader-key: #7f4d14;
+    --ball-hi: #fffaf0;
+    --ball-mid: #f8f1e3;
+    --ball-lo: #ece2cd;
+    --ball-ink-hi: #5c4f40;
+    --ball-ink-mid: #3a3127;
+    --ball-ink-lo: #2a231b;
+    --ball-ink-fg: #f8f1e3;
   }
   /* 宣纸：石青作笔，藤黄作荧光，朱印作标志 */
   :root[data-theme="xuan"],
@@ -451,6 +498,13 @@
     --reader-tick-evidence: #dca51a;
     --reader-check-fail: #a5372a;
     --reader-key: #85501a;
+    --ball-hi: #fffdf7;
+    --ball-mid: #f9f6ee;
+    --ball-lo: #ebe6d8;
+    --ball-ink-hi: #55534d;
+    --ball-ink-mid: #2b2a27;
+    --ball-ink-lo: #1e1d1b;
+    --ball-ink-fg: #f9f6ee;
   }
   /* 豆绿 */
   :root[data-theme="bean"],
@@ -507,6 +561,13 @@
     --reader-tick-evidence: #e2b81c;
     --reader-check-fail: #94392f;
     --reader-key: #8a4f1c;
+    --ball-hi: #f8fbf5;
+    --ball-mid: #eef3ea;
+    --ball-lo: #dde6d7;
+    --ball-ink-hi: #545f56;
+    --ball-ink-mid: #2c382f;
+    --ball-ink-lo: #1f2922;
+    --ball-ink-fg: #eef3ea;
   }
   /* 墨水屏：没有彩色，笔也是墨色，荧光是灰带 */
   :root[data-theme="eink"],
@@ -567,6 +628,13 @@
     --reader-key: var(--fg);
     --reader-key-rule: rgb(var(--ink-rgb) / 0.55);
     --reader-key-rule-style: dotted;
+    --ball-hi: #f6f5f2;
+    --ball-mid: #edece8;
+    --ball-lo: #dedcd6;
+    --ball-ink-hi: #52514d;
+    --ball-ink-mid: #2c2c2a;
+    --ball-ink-lo: #1f1f1e;
+    --ball-ink-fg: #edece8;
   }
   /* 夜读（默认夜里） */
   :root[data-theme="dark"],
@@ -623,6 +691,13 @@
     --reader-tick-evidence: #e6c34a;
     --reader-check-fail: #f2726a;
     --reader-key: #d39a4e;
+    --ball-hi: #3a3834;
+    --ball-mid: #2c2a27;
+    --ball-lo: #221f1d;
+    --ball-ink-hi: #f4f1ea;
+    --ball-ink-mid: #e6e3dc;
+    --ball-ink-lo: #cfcbc2;
+    --ball-ink-fg: #1b1a18;
   }
   /* 烛光：琥珀色的字与笔，蓝光最少 */
   :root[data-theme="candle"],
@@ -680,5 +755,12 @@
     --reader-tick-evidence: #c99a45;
     --reader-check-fail: #ee8070;
     --reader-key: #d08d4c;
+    --ball-hi: #41382e;
+    --ball-mid: #322a23;
+    --ball-lo: #261f19;
+    --ball-ink-hi: #f2e5cc;
+    --ball-ink-mid: #e4d3b5;
+    --ball-ink-lo: #cbb999;
+    --ball-ink-fg: #231d18;
   }
 }

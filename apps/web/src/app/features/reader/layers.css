@@ -1286,8 +1286,9 @@
     color: var(--zhu) !important;
   }
   /*
-   * The two balls and the depth bar (reading-experience 1.9, ADR 0071).
-   * Controls, so sans; they float over the desk and take no room of it.
+   * The balls and the depth bar (reading-experience 1.9, ADR 0071). The
+   * balls are the shared floating ball (components/ball.css); here only
+   * where they stand. They float over the desk and take no room of it.
    */
   .reader-balls {
     position: absolute;
@@ -1317,68 +1318,36 @@
     display: none;
   }
   .reader-ball-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
     pointer-events: auto;
   }
-  .reader-ball {
-    min-width: 40px;
-    height: 40px;
-    padding: 0 9px;
-    border: 1px solid var(--line3);
-    border-radius: 20px;
-    background: var(--surface-raised);
-    box-shadow: var(--shadow-1);
-    color: var(--fg);
-    font: 500 15px / 1 var(--sans);
-    cursor: pointer;
-    user-select: none;
-  }
-  .reader-ball:hover {
-    border-color: var(--fg2);
-  }
-  .reader-ball:focus-visible,
-  .reader-ball-pair:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
-  }
-  .reader-ball[data-active] {
-    border-color: var(--fg);
-    background: var(--fg);
-    color: var(--bg);
-  }
-  .reader-ball[aria-disabled="true"] {
-    color: var(--fg-quiet);
-    box-shadow: none;
-    cursor: default;
-  }
-  .reader-ball-pair,
+  /* What is going on behind a ball: a slip of the same paper beside it. */
   .reader-ball-status {
-    height: 26px;
-    padding: 0 10px;
-    border: 1px solid var(--line3);
-    border-radius: 13px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 14px;
     background: var(--surface-raised);
+    box-shadow: var(--ball-shadow);
     color: var(--fg2);
-    font: 400 12.5px / 24px var(--sans);
+    font: 400 12.5px / 28px var(--sans);
     white-space: nowrap;
   }
   .reader-ball-pair {
     cursor: pointer;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--dur-1) var(--ease-out);
   }
   /* Why a pair cannot be had is said on a touch, not kept in view. */
-  .reader-ball-pair:enabled {
-    opacity: var(--untouched);
-    pointer-events: var(--untouched-events);
+  @media (hover: none), (pointer: coarse) {
+    .reader-ball-pair:enabled {
+      opacity: 1;
+      pointer-events: auto;
+      transform: none;
+    }
   }
-  .reader-ball-row:hover .reader-ball-pair,
-  .reader-ball-row:focus-within .reader-ball-pair {
-    opacity: 1;
-    pointer-events: auto;
+  .reader-ball-pair:hover:enabled {
+    color: var(--fg);
+  }
+  .reader-ball-pair:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
   }
   .reader-ball-pair:disabled {
     color: var(--fg-quiet);
@@ -1491,10 +1460,10 @@
   }
   /* A narrow desk (reading-experience 1.9): smaller balls, the bar on the edge. */
   @container reader-center (max-width: 639px) {
+    .reader-balls {
+      --ball-size: 36px;
+    }
     .reader-ball {
-      min-width: 36px;
-      height: 36px;
-      border-radius: 18px;
       font-size: 14px;
     }
     .reader-depth,

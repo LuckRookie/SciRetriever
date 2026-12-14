@@ -8,6 +8,9 @@ import "./styles/font-faces-cjk.css";
 import "./styles/font-faces-kai.css";
 import "./styles/base.css";
 import "./styles/components.css";
+// The floating ball is shared by pages in several chunks: its layer is
+// declared here, in order, not by whichever chunk loads first.
+import "./components/ball.css";
 import "./styles/motion.css";
 import "./styles/pages.css";
 import { createRoot } from "react-dom/client";

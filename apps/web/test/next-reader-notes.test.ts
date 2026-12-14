@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
+import { ballPair } from "./reader-controls.js";
 
 type Env = Parameters<
   NonNullable<Parameters<typeof nextWorkspace>[0]>["setup"] & {}
@@ -116,7 +117,7 @@ it("opens a note with the 记 ball, alone or beside the text, and writes it in p
     await page.keyboard.press("Shift+J");
     await expect.poll(() => param(page, "leaf")).toBe("beside");
     await page.locator('.reader-surface[data-leaf="beside"]').waitFor();
-    expect(await ball(page).textContent()).toBe("文/记");
+    expect(await ballPair(ball(page))).toEqual(["文", "记"]);
     await shoot(page, "note-beside");
 
     // A block pressed shows its Markdown; typing saves after a pause.

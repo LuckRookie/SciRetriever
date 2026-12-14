@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { Ball } from "../../components/index.js";
 import { readerProgressSlot } from "../../data/progress.js";
 import {
   ballLabel,
@@ -33,13 +34,12 @@ export interface ReaderBall {
     | undefined;
 }
 
-function Ball({ ball }: { ball: ReaderBall }) {
+function ReaderBallRow({ ball, order }: { ball: ReaderBall; order: number }) {
   const last = useRef<BallPress | null>(null);
   const canPair = !!ball.pair && ball.pair.reason === null;
-  const active = ball.state.paired || ball.state.side === "second";
   const label = ballLabel(ball.state, ball.names);
   return (
-    <div className="reader-ball-row" data-ball={ball.id}>
+    <div className="reader-ball-row ball-row" data-ball={ball.id}>
       {ball.status ? (
         <span className="reader-ball-status" role="status" aria-live="polite">
           {ball.status.text}
@@ -53,7 +53,7 @@ function Ball({ ball }: { ball: ReaderBall }) {
       {ball.pair ? (
         <button
           type="button"
-          className="reader-ball-pair"
+          className="reader-ball-pair ball-tag"
           disabled={!canPair || !!ball.disabled}
           title={ball.pair.reason ?? undefined}
           onClick={() => {
@@ -64,10 +64,12 @@ function Ball({ ball }: { ball: ReaderBall }) {
           {ball.state.paired ? "取消并排" : (ball.pair.reason ?? "并排")}
         </button>
       ) : null}
-      <button
-        type="button"
+      <Ball
         className="reader-ball"
-        data-active={active ? "true" : undefined}
+        order={order}
+        // Split in two while the pair shows: “原 | 译”, “看 | 读”.
+        face={ball.state.paired ? ball.names : label}
+        inked={ball.state.side === "second"}
         data-paired={ball.state.paired ? "true" : undefined}
         aria-label={`${ball.what}：${ball.state.paired ? "并排显示" : `切换到${label}`}`}
         aria-disabled={ball.disabled ? true : undefined}
@@ -90,9 +92,7 @@ function Ball({ ball }: { ball: ReaderBall }) {
           );
           ball.onChange(next.state);
         }}
-      >
-        {label}
-      </button>
+      />
     </div>
   );
 }
@@ -118,8 +118,8 @@ export function ReaderBalls({ balls }: { balls: readonly ReaderBall[] }) {
         role="group"
         aria-label="PDF、全文与译文"
       >
-        {balls.map((ball) => (
-          <Ball key={ball.id} ball={ball} />
+        {balls.map((ball, order) => (
+          <ReaderBallRow key={ball.id} ball={ball} order={order} />
         ))}
       </div>
     </div>

@@ -48,7 +48,9 @@ async function check(page: Page, origin: string, touch: boolean) {
   await shot(page, `reader-${touch ? "touch" : "desktop"}`);
   if (touch) return pair.tap();
   // The tag stands before its ball: one Shift+Tab back from the ball.
-  await pair.locator("xpath=following-sibling::button[1]").focus();
+  await pair
+    .locator("xpath=following-sibling::*[1]/descendant-or-self::button[1]")
+    .focus();
   await page.keyboard.press("Shift+Tab");
   expect(await pair.evaluate((e) => e === document.activeElement)).toBe(true);
   await expect.poll(() => shown(pair)).toBe(true);

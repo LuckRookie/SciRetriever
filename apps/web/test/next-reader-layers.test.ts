@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
-import { readerToLibrary, reopenPaper } from "./reader-controls.js";
+import { ballPair, readerToLibrary, reopenPaper } from "./reader-controls.js";
 import {
   LAYERS_PARAGRAPHS,
   LAYERS_KEYWORDS,
@@ -830,7 +830,7 @@ it("opens on the PDF and swaps or pairs with the two balls (reading-experience 1
     await page.waitForTimeout(500);
     await ball(page, "translate").dblclick();
     await expect.poll(mode).toBe("bilingual");
-    expect(await ball(page, "translate").textContent()).toBe("原/译");
+    expect(await ballPair(ball(page, "translate"))).toEqual(["原", "译"]);
     await shot(page, "13-balls-bilingual");
     // One more click takes the pair back to what showed before it.
     await page.waitForTimeout(500);
@@ -892,7 +892,7 @@ it("puts the PDF beside the reading copy with a double click on 读, each page f
       .first()
       .waitFor();
     await shows(page, "full");
-    expect(await ball(page, "read").textContent()).toBe("看/读");
+    expect(await ballPair(ball(page, "read"))).toEqual(["看", "读"]);
     const leftBox = await left.boundingBox();
     const rightBox = await page
       .locator(
@@ -952,15 +952,16 @@ it("puts the PDF beside the reading copy with a double click on 读, each page f
     await row.hover();
     await row.locator(".reader-ball-pair").click();
     await expect
-      .poll(() => ball(page, "translate").textContent())
-      .toBe("原/译");
+      .poll(() => ballPair(ball(page, "translate")))
+      .toEqual(["原", "译"]);
     await expect.poll(() => twin.count()).toBe(0);
     expect(await text()).toBe("translation");
     await shot(page, "16-pair-original-left-translation-right");
     await row.locator(".reader-ball-pair").click();
-    await expect
-      .poll(() => ball(page, "translate").textContent())
-      .not.toBe("原/译");
+    await expect.poll(() => ballPair(ball(page, "translate"))).toBe(null);
+    expect(await ball(page, "translate").getAttribute("data-paired")).toBe(
+      null,
+    );
     if ((await ball(page, "translate").textContent()) === "原") {
       await page.waitForTimeout(500);
       await ball(page, "translate").click();

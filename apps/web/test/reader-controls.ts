@@ -1,4 +1,4 @@
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 
 /**
  * The reader page's top bar (reading-experience 1.3): its menus and the PDF
@@ -12,6 +12,18 @@ export async function readerMore(page: Page, item: string | RegExp) {
       typeof item === "string" ? { name: item, exact: true } : { name: item },
     )
     .click();
+}
+/**
+ * A ball split in two while its pair shows (design core “浮动物件 · 并”):
+ * its name says so, and its halves say the two, left then right; nothing
+ * while it is whole.
+ */
+export async function ballPair(ball: Locator) {
+  const name = (await ball.getAttribute("aria-label")) ?? "";
+  if (!name.endsWith("：并排显示")) return null;
+  return ball
+    .locator('.ball-face[data-pair]:not([data-phase="out"]) > span')
+    .allTextContents();
 }
 /** One of the reader's two floating balls (reading-experience 1.9, ADR 0071). */
 export const readerBall = (page: Page, id: "read" | "translate") =>

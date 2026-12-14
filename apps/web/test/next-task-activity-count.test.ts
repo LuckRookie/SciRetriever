@@ -159,6 +159,15 @@ it("keeps “进行中” folded to its chip above the reader's balls while a ta
     const read = page.locator(
       '.reader-ball-row[data-ball="read"] .reader-ball',
     );
+    // The balls have popped in (design core “浮动物件 · 进场”).
+    await read.evaluate((ball) =>
+      Promise.all(
+        ball
+          .closest(".ball-wrap")!
+          .getAnimations()
+          .map((a) => a.finished),
+      ),
+    );
     const [c, b, r] = await Promise.all([
       chip.boundingBox(),
       read.boundingBox(),

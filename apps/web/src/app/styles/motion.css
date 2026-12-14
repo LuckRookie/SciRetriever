@@ -1,5 +1,5 @@
 /*
- * The four motion templates (design core “动效模版”). Every movement in the
+ * The motion templates (design core “动效模版”). Every movement in the
  * product is one of these; a new component picks one and adds nothing else.
  * The scripts are `motion/templates.tsx`.
  *
@@ -14,8 +14,12 @@
  * 增删  a new row unfolds (展开 on the row itself) and fades in; a removed
  *       row fades, then folds (`usePresenceList`, `data-presence`).
  *
+ * 弹簧  the fifth, for floating objects only (balls, the panel grown from a
+ *       ball, the tag beside one): --spring and --spring-soft on transform,
+ *       opacity and clip-path (`components/ball.css`).
+ *
  * Pressing scales to 0.98 (icon buttons 0.92) in 90 ms. Under reduced
- * motion all four are immediate.
+ * motion all five are immediate.
  */
 @layer components {
   :root {

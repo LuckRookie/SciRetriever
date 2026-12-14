@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { invalidateLibraryContents, useApi } from "../data/query.js";
 import { useUrlState } from "../data/url.js";
 import { droppedFiles } from "../data/intake-drop.js";
+import { useHeldFiles } from "../data/file-drag.js";
 import { importDropped, type FolderRef } from "../data/intake-progress.js";
 import {
   dropLabel,
@@ -85,7 +86,7 @@ export function FileDrop() {
     queries = useQueryClient(),
     route = useUrlState();
   const folders = useFolders();
-  const [holding, setHolding] = useState<Holding | null>(null);
+  const [holding, setHolding] = useHeldFiles<Holding>();
   // The window's own flash after a drop into the library (design core “拖放”).
   const [landed, setLanded] = useState(0);
   const enabled = api.kind === "workspace" && route.section !== "disc";
@@ -260,7 +261,7 @@ export function FileDrop() {
       window.removeEventListener("keydown", key);
       stop();
     };
-  }, [enabled, api, queries]);
+  }, [enabled, api, queries, setHolding]);
   if (!holding)
     return landed ? (
       <div key={landed} className="file-drop-landed" aria-hidden="true" />

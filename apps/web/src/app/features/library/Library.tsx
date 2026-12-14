@@ -161,6 +161,7 @@ import {
   useExpanded,
 } from "./PaperChildren.js";
 import { useLibraryRemoval } from "./Uncollect.js";
+import { FindBall } from "./FindBall.js";
 import {
   MAIN_MATERIAL_STATES,
   MORE_MATERIAL_STATES,
@@ -2999,6 +3000,7 @@ export default function Library() {
       {acquire && (
         <AcquireDialog scope={acquire} onClose={() => setAcquire(null)} />
       )}
+      {mutable && !trash ? <FindBall /> : null}
     </section>
   );
 }

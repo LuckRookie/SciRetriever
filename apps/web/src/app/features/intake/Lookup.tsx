@@ -1,16 +1,15 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Button, ErrorNotice, TextArea } from "../../components/index.js";
+import { Button, TextArea } from "../../components/index.js";
+import { LookupFailureNotice } from "./LookupFailureNotice.js";
 import { useApi } from "../../data/query.js";
 import { navigate } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import {
   LOOKUP_LINE_LIMIT,
-  LookupFailure,
   lookupLineCount,
   submitLookup,
 } from "../../data/intake-lookup.js";
-import { errorMessage } from "../../strings.js";
 
 const EXAMPLE = [
   "10.1000/example.2024.001",
@@ -81,21 +80,7 @@ export function Lookup() {
           查找文献
         </Button>
       </div>
-      {submit.isError ? (
-        <ErrorNotice
-          message={errorMessage(
-            submit.error instanceof LookupFailure
-              ? submit.error.error
-              : submit.error,
-          )}
-          retained={
-            submit.error instanceof LookupFailure &&
-            submit.error.library === "unconfirmed"
-              ? "输入内容已保留；本次查找的结果未能确认，请在批次记录中查看后再重新查找。"
-              : "输入内容已保留，修改后可重新查找；文献库未变化。"
-          }
-        />
-      ) : null}
+      {submit.isError ? <LookupFailureNotice error={submit.error} /> : null}
     </div>
   );
 }

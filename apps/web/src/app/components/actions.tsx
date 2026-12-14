@@ -237,12 +237,15 @@ export function ConfirmDialog({
   confirmLabel = "执行",
   isPending = false,
   errorMessage,
+  isConfirmDisabled = false,
 }: ConfirmOptions & {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void | Promise<void>;
   isPending?: boolean;
   errorMessage?: string;
+  /** Nothing can start (the description says why); only 取消 is left. */
+  isConfirmDisabled?: boolean;
 }) {
   return (
     <Dialog
@@ -263,7 +266,7 @@ export function ConfirmDialog({
           <AriaButton
             className="ui-button"
             data-variant="primary"
-            isDisabled={isPending}
+            isDisabled={isPending || isConfirmDisabled}
             aria-busy={isPending}
             onPress={() => {
               void onConfirm();

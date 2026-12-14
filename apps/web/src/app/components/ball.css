@@ -1,0 +1,334 @@
+@layer components {
+  /*
+   * A floating ball (design core “浮动物件”, the fifth motion template 弹簧):
+   * paper lit from the upper left on three soft shadows, the theme's
+   * --ball-* tokens. Only transform, opacity and clip-path move, on
+   * --spring; colours change in place. The wrap holds the ball's place in
+   * the page and pops in; the ring, the count and the ripples hang off it.
+   */
+  .ball-wrap {
+    position: relative;
+    z-index: 1;
+    display: inline-grid;
+    flex: none;
+    width: var(--ball-size);
+    height: var(--ball-size);
+    animation: ball-pop var(--dur-spring) var(--spring) backwards;
+    animation-delay: calc(var(--ball-order, 0) * 55ms);
+  }
+  @keyframes ball-pop {
+    from {
+      transform: scale(0.4);
+      opacity: 0;
+    }
+  }
+  .ball {
+    --mx: 0px;
+    --my: 0px;
+    --lift: 0px;
+    --s: 1;
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: var(--ball-size);
+    height: var(--ball-size);
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    overflow: hidden;
+    isolation: isolate;
+    background: radial-gradient(
+      circle at 34% 28%,
+      var(--ball-hi) 0%,
+      var(--ball-mid) 52%,
+      var(--ball-lo) 100%
+    );
+    box-shadow: var(--ball-shadow), var(--ball-gloss);
+    color: var(--fg);
+    font: 500 16px / 1 var(--sans);
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transform: translate(var(--mx), calc(var(--my) - var(--lift)))
+      scale(var(--s));
+    transition:
+      transform var(--dur-spring) var(--spring),
+      box-shadow var(--dur-2) var(--ease-out),
+      color var(--dur-3) var(--ease-out);
+  }
+  /* Its parts take no press: the ball is what is under the pointer. */
+  .ball > span {
+    pointer-events: none;
+  }
+  @media (hover: hover) {
+    .ball:hover:not([aria-disabled="true"]) {
+      --lift: 3px;
+      --s: 1.1;
+      box-shadow: var(--ball-shadow-hot), var(--ball-gloss);
+    }
+    .ball:hover:not([aria-disabled="true"]) .ball-glint {
+      opacity: 1;
+    }
+  }
+  /* Pressed: squashed in 90 ms; let go, the spring brings it back. */
+  .ball:active:not([aria-disabled="true"]) {
+    --lift: 0px;
+    --s: 0.9;
+    box-shadow: var(--ball-shadow), var(--ball-gloss);
+    transition-duration: var(--dur-press);
+    transition-timing-function: var(--ease-out);
+  }
+  .ball:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+  .ball[aria-disabled="true"] {
+    color: var(--fg-quiet);
+    cursor: default;
+  }
+  /* A glint that follows the pointer over the ball's face. */
+  .ball-glint {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: 50%;
+    background: radial-gradient(
+      circle at var(--gx, 30%) var(--gy, 25%),
+      var(--ball-glint) 0%,
+      transparent 42%
+    );
+    mix-blend-mode: var(--ball-glint-blend);
+    opacity: 0;
+    transition: opacity var(--dur-2) var(--ease-out);
+  }
+  /* The ink spreads from where the ball was pressed, and goes back there. */
+  .ball-ink {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: 50%;
+    background: radial-gradient(
+      circle at 34% 28%,
+      var(--ball-ink-hi) 0%,
+      var(--ball-ink-mid) 55%,
+      var(--ball-ink-lo) 100%
+    );
+    clip-path: circle(0% at var(--ink-x, 50%) var(--ink-y, 50%));
+    transition: clip-path 380ms var(--ease-out);
+  }
+  .ball[data-inked] {
+    color: var(--ball-ink-fg);
+  }
+  .ball[data-inked] .ball-ink {
+    clip-path: circle(150% at var(--ink-x, 50%) var(--ink-y, 50%));
+  }
+  /* The pair: the ball split in two, ink on the left half, paper on the
+     right, a hairline between; the ink opens from the left edge. */
+  .ball-half {
+    position: absolute;
+    inset: 0 50% 0 0;
+    z-index: -1;
+    background: radial-gradient(
+      circle at 68% 28%,
+      var(--ball-ink-hi) 0%,
+      var(--ball-ink-mid) 60%,
+      var(--ball-ink-lo) 100%
+    );
+    transform: scaleX(0);
+    transform-origin: left center;
+    transition: transform var(--dur-spring) var(--spring);
+  }
+  .ball[data-split] .ball-half {
+    transform: scaleX(1);
+  }
+  .ball[data-split]::after {
+    content: "";
+    position: absolute;
+    top: 22%;
+    bottom: 22%;
+    left: 50%;
+    width: 1px;
+    background: rgb(var(--ink-rgb) / 0.18);
+    pointer-events: none;
+  }
+  /* The word rolls: the old one rises out, the new one rises in. */
+  .ball-face {
+    grid-area: 1 / 1;
+    position: relative;
+    z-index: 2;
+    display: block;
+    white-space: nowrap;
+    transition:
+      transform var(--dur-spring) var(--spring),
+      opacity var(--dur-2) var(--ease-out);
+  }
+  .ball-face[data-phase="in"] {
+    transform: translateY(120%);
+    opacity: 0;
+    transition: none;
+  }
+  .ball-face[data-phase="out"] {
+    transform: translateY(-120%);
+    opacity: 0;
+  }
+  .ball-face [data-text]::before,
+  .ball-face[data-text]::before {
+    content: attr(data-text);
+  }
+  .ball-face[data-pair] {
+    display: flex;
+    align-self: stretch;
+    justify-self: stretch;
+    font-size: 14px;
+  }
+  .ball-face[data-pair] > span {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    color: var(--fg);
+    transition: color var(--dur-3) var(--ease-out);
+  }
+  .ball-face[data-pair] > span:first-child {
+    padding-left: 3px;
+    color: var(--ball-ink-fg);
+  }
+  .ball-face[data-pair] > span:last-child {
+    padding-right: 3px;
+  }
+  .ball[aria-disabled="true"] .ball-face[data-pair] > span {
+    color: var(--fg-quiet);
+  }
+  /* Work handed on is running: a thin ring turns outside the ball. */
+  .ball-ring {
+    position: absolute;
+    inset: -4px;
+    width: calc(100% + 8px);
+    height: calc(100% + 8px);
+    overflow: visible;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-3) var(--ease-out);
+  }
+  .ball-ring circle {
+    fill: none;
+    stroke: var(--reader-pen);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-dasharray: 100 160;
+    transform-origin: center;
+    transform: rotate(-90deg);
+  }
+  .ball-wrap[data-busy] .ball-ring {
+    opacity: 0.9;
+  }
+  .ball-wrap[data-busy] .ball-ring circle {
+    animation: ball-spin 1400ms linear infinite;
+  }
+  @keyframes ball-spin {
+    to {
+      transform: rotate(270deg);
+    }
+  }
+  /* What it added, at its corner, kept a while and then shrunk away. */
+  .ball-count {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    z-index: 2;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--zhu);
+    color: var(--bg);
+    font: 600 11px / 18px var(--sans);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    pointer-events: none;
+    transform: scale(0);
+    transition: transform var(--dur-spring) var(--spring);
+  }
+  .ball-count[data-on] {
+    transform: scale(1);
+  }
+  /* Files dragged in that it takes: it swells, two rings ripple out. */
+  .ball-wrap[data-catching] .ball {
+    --s: 1.28;
+    box-shadow: var(--ball-shadow-hot), var(--ball-gloss);
+  }
+  .ball-ripple {
+    position: absolute;
+    inset: 0;
+    border: 1.5px solid var(--fg2);
+    border-radius: 50%;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .ball-wrap[data-catching] .ball-ripple {
+    animation: ball-ripple 1500ms var(--ease-out) infinite;
+  }
+  .ball-wrap[data-catching] .ball-ripple + .ball-ripple {
+    animation-delay: 500ms;
+  }
+  @keyframes ball-ripple {
+    from {
+      transform: scale(1);
+      opacity: 0.45;
+    }
+    to {
+      transform: scale(2.1);
+      opacity: 0;
+    }
+  }
+  /*
+   * A tag that slides out from behind its ball (并排, the reader's 1.9):
+   * the pointer resting on the ball's row or the focus in it brings it out
+   * 80 ms later; `data-out` keeps it out.
+   */
+  .ball-tag {
+    position: relative;
+    z-index: 0;
+    height: 28px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 14px;
+    background: var(--surface-raised);
+    box-shadow: var(--ball-shadow);
+    color: var(--fg2);
+    font: 400 12.5px / 28px var(--sans);
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(14px) scale(0.92);
+    transition:
+      transform var(--dur-spring) var(--spring),
+      opacity 160ms var(--ease-out);
+  }
+  .ball-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .ball-row:is(:hover, :focus-within) > .ball-tag,
+  .ball-tag[data-out] {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+    transition-delay: 80ms;
+  }
+  /* Reduced motion: all of it at once (base.css keeps only colour and
+     opacity transitions; here those too are immediate). */
+  :root[data-reduced-motion="true"]
+    :is(.ball-wrap, .ball, .ball > span, .ball-ring, .ball-count, .ball-tag) {
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    animation: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :is(.ball-wrap, .ball, .ball > span, .ball-ring, .ball-count, .ball-tag) {
+      transition-duration: 0s !important;
+      transition-delay: 0s !important;
+      animation: none !important;
+    }
+  }
+}

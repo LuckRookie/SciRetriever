@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { SourceDirectory } from "@sciretriever/contracts";
 import {
   Button,
   Definition,
@@ -13,9 +12,13 @@ import {
 } from "../../components/index.js";
 import type { LiteratureChoice } from "../../data/library.js";
 import { useApi } from "../../data/query.js";
-import { isEnded, progress, useProgress } from "../../data/progress.js";
-import { trackTask } from "../../data/progress-tasks.js";
-import { navigate } from "../../data/url.js";
+import { isEnded, useProgress } from "../../data/progress.js";
+import {
+  discoveryConfirm,
+  discoverySources,
+  runDiscovery,
+  topicRunName,
+} from "./discovery-run.js";
 import { errorMessage } from "../../strings.js";
 import { useShell } from "../../shell/context.js";
 import { addSeeds, Seeds } from "./Seeds.js";
@@ -48,31 +51,6 @@ export function citationScope(
     `${depth} 层`,
     ...(limits.length ? limits : ["不限条数"]),
   ].join(" · ");
-}
-
-/**
- * The sources a discovery run will ask, by name (page specs “入库”): those in
- * use for topic search, or for citations. Without a bound runtime the saved,
- * ready selection is the best answer, as in the source directory.
- */
-export function discoverySources(
-  directory: SourceDirectory,
-  mode: "topic" | "cite",
-): string[] {
-  const bound = directory.runtime !== null;
-  return directory.rows
-    .filter((row) => {
-      const cell =
-        mode === "cite" ? row.uses.reference_query : row.uses.topic_search;
-      return (
-        cell.state === "active" ||
-        (!bound &&
-          cell.state === "available" &&
-          cell.pending_selected &&
-          cell.ready)
-      );
-    })
-    .map((row) => row.name);
 }
 
 /**
@@ -134,7 +112,7 @@ export function Discovery({
       const name =
         mode === "cite"
           ? `引用扩展 · ${seeds.length.toLocaleString()} 篇`
-          : `主题发现 · “${query.trim()}”`;
+          : topicRunName(query);
       const request =
         mode === "cite"
           ? {
@@ -153,29 +131,7 @@ export function Discovery({
               year_from: from ? Number(from) : null,
               year_to: to ? Number(to) : null,
             };
-      return trackTask(
-        { title: name, stage: "排队中", kind: "discovery" },
-        async () => {
-          const response = await api.request("/api/discovery", request);
-          return typeof response.job_id === "string" ? response.job_id : null;
-        },
-        {
-          ending: () => {
-            void queries.invalidateQueries({ queryKey: ["library"] });
-            return {
-              result: "已完成，结果见批次记录",
-              actions: [
-                {
-                  label: "查看",
-                  run: () =>
-                    navigate({ view: "disc", session: null, literature: null }),
-                },
-              ],
-            };
-          },
-          store: progress,
-        },
-      );
+      return runDiscovery(api, queries, name, request);
     },
     onSuccess: (id) => {
       setTask(id);
@@ -329,19 +285,13 @@ export function Discovery({
           <Button
             variant="primary"
             isDisabled={busy || unseeded || sourceless}
-            confirm={{
-              title: "确认发现文献",
-              description: "新找到的文献先列为候选，不自动下载 PDF。",
-              scope:
-                mode === "cite"
-                  ? citationScope(depth, resultLimit, citeScan, seeds.length)
-                  : `每个来源最多 ${limit} 条`,
-              // Page specs “入库”: the sources this run will ask, by name.
-              service: sources?.length
-                ? sources.join("、")
-                : "已配置的文献来源",
-              confirmLabel: mode === "cite" ? "开始扩展" : "开始发现",
-            }}
+            confirm={discoveryConfirm(
+              mode === "cite" ? "cite" : "topic",
+              mode === "cite"
+                ? citationScope(depth, resultLimit, citeScan, seeds.length)
+                : `每个来源最多 ${limit} 条`,
+              sources,
+            )}
             // Discovery can take minutes; the dialog closes at once, the
             // service answers with its task, followed in “进行中”.
             onPress={() => {
