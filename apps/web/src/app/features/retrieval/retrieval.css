@@ -8,9 +8,13 @@
   .retrieval-page[data-context="closed"] {
     grid-template-columns: minmax(0, 1fr);
   }
+  /* The site's page width (page specs “页面模板”): the query, its button and
+     the results share one column; a wider window's rest is the context
+     column's, so choosing a hit does not move the search box. */
   .retrieval-main {
     padding: var(--space-6) var(--page-gutter);
     min-width: 0;
+    max-width: var(--page-max);
   }
   .retrieval-query {
     display: flex;

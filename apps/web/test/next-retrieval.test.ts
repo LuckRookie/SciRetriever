@@ -397,6 +397,20 @@ it("groups hits by paper with their place in it, folds after three, opens the co
   const w = await workspace();
   try {
     const context = w.page.getByRole("complementary", { name: "上下文" });
+    // The paper read as a long document, which was not proofread page by page.
+    await w.page.route(
+      (url) => url.pathname.endsWith("/query/read"),
+      async (route) => {
+        const response = await route.fetch();
+        const value = await response.json();
+        value.detail.long_document = {
+          pages: 120,
+          arrange_input_bytes: 1000,
+          reasons: ["pages"],
+        };
+        await route.fulfill({ response, json: value });
+      },
+    );
     await search(w.page, "observation", "source");
     // One paper, one group: its title and its bibliography line.
     const groups = w.page.getByTestId("retrieval-group");
@@ -404,6 +418,10 @@ it("groups hits by paper with their place in it, folds after three, opens the co
     expect(
       await groups.first().getByTestId("retrieval-citation").textContent(),
     ).toMatch(/ · .+ · /u);
+    // Its hits say so in the reader's running-head words.
+    await expect
+      .poll(() => w.page.getByTestId("retrieval-level").allTextContents())
+      .toEqual(Array(3).fill("全文 · 未逐页校对"));
     // Every hit names where it sits: the section it is in.
     const locations = await w.page
       .getByTestId("retrieval-location")
@@ -441,7 +459,7 @@ it("groups hits by paper with their place in it, folds after three, opens the co
     expect(note).not.toBe(action);
     expect(
       await first
-        .getByRole("button", { name: "记下出处", exact: true })
+        .getByRole("button", { name: "核对出处", exact: true })
         .count(),
     ).toBe(1);
     expect(await first.getByRole("button", { name: "固定来源" }).count()).toBe(
@@ -867,8 +885,8 @@ it("marks a hit on the library's translation, shows that translation in sans and
       await page.screenshot({
         path: join(SHOTS, "retrieval-translation-hit.png"),
       });
-    // 记下出处 reads the original's fixed range, not the translation.
-    await translated.getByRole("button", { name: "记下出处" }).click();
+    // 核对出处 reads the original's fixed range, not the translation.
+    await translated.getByRole("button", { name: "核对出处" }).click();
     await expect
       .poll(() => translated.locator(".fixed-quote").textContent())
       .toContain("nanocrystal");
@@ -896,9 +914,18 @@ it("marks a hit on the library's translation, shows that translation in sans and
     expect(retrievalStrings.translatedNote("zh-Hans")).toBe(
       "译文（机器翻译，简体中文）；引用请以出处的原文为准。",
     );
-    expect(markdown).toMatch(
-      /^译文（机器翻译，简体中文）；引用请以出处的原文为准。\n\n纳米晶的合成与原始观测。\n\n来源：`\{"kind":"document"/u,
-    );
+    // For a person: the quote, the reference as the reader's “复制引用”
+    // writes it, and the place, where the translation says so.
+    const { title } = (
+      await w.env.app.library.detail(w.env.parseRequest.literature_id)
+    ).literature.metadata;
+    expect(markdown.split("\n\n")).toEqual([
+      "> 纳米晶的合成与原始观测。",
+      expect.stringContaining(`${title}.`),
+      expect.stringMatching(
+        /^\S.* · 译文（机器翻译，简体中文）；引用请以出处的原文为准。$/u,
+      ),
+    ]);
     // 在全文中查看 opens the original's passage in the full text view, its
     // reading left as chosen.
     await translated.getByTestId("retrieval-source").click();

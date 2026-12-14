@@ -715,7 +715,7 @@ export function RunOperatorDialog({
             <UsageEstimate request={confirmRequest(request)} />
           ) : null}
           <p className="ui-description">
-            开始后会调用已配置的模型；完整匹配的已有结果会复用，缺少材料的文献保留为缺口。
+            开始后会调用已配置的模型；完整匹配的已有结果会复用。
           </p>
           {outcome ? <p role="status">{outcome.note}</p> : null}
           {submit.isError ? (

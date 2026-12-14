@@ -83,7 +83,8 @@ export const archiveStrings = {
   empty: "无需处理的问题",
   stats: "解析全文的用量",
   snapshot: "快照",
-  createSnapshot: "从当前筛选生成快照",
+  createSnapshot: (selected: number) =>
+    selected ? `从已选 ${selected} 篇生成快照` : "从当前筛选生成快照",
   outcomes: {
     with_result: "有结果",
     empty: "结果为空",
@@ -511,15 +512,14 @@ export function valueCheckReason(code: string): string {
     valueCheckReasons[code] ?? "此结果无可识别的核对原因，请查看对应原文确认。"
   );
 }
-export const valueCheckLabels: Readonly<Record<ProcessorCheckStatus, string>> =
-  {
-    found: "可找到",
-    "not-found": "未找到",
-    "value-null": "值为空",
-    "no-citation": "无引用",
-    "citation-unavailable": "引用片段不可用",
-    derived: "综合值",
-  };
+export const valueCheckLabels = {
+  found: "引文中找到",
+  "not-found": "引文未对上",
+  "value-null": "原文未报告",
+  "no-citation": "未提供依据",
+  "citation-unavailable": "引用片段不可用",
+  derived: "综合值",
+} satisfies Readonly<Record<ProcessorCheckStatus, string>>;
 export const valueCheckBasisLabels: Readonly<Record<ProofreadBasis, string>> = {
   "text-layer": "PDF 自带的文字",
   "image-only": "图像页转写",

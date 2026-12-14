@@ -66,6 +66,7 @@ import {
 } from "./result-shape.js";
 import { processingError } from "./form.js";
 import { EvidencePeek, ResultEvidence } from "./Evidence.js";
+import { CoverageBadge } from "./CoverageBadge.js";
 // Also rendered inside 全文检索, which does not load the operator page.
 import "./processing.css";
 interface Filter {
@@ -729,17 +730,11 @@ function Detail({
             ? "partial"
             : "complete",
         render: (row) => (
-          <div className="result-coverage">
-            <Badge
-              status={
-                data.descriptions
-                  .get(row.result_id)!
-                  .coverage.some((item) => item.status !== "complete")
-                  ? "partial"
-                  : "completed"
-              }
-            />
-          </div>
+          <CoverageBadge
+            partial={data.descriptions
+              .get(row.result_id)!
+              .coverage.some((item) => item.status !== "complete")}
+          />
         ),
       },
     ];

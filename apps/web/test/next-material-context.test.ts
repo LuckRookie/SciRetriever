@@ -152,7 +152,7 @@ it("rebuilds the v4 index explicitly and searches Context in the real browser pa
       '[data-testid="retrieval-result"][data-kind="source"]',
     );
     await document
-      .getByRole("button", { name: "记下出处", exact: true })
+      .getByRole("button", { name: "核对出处", exact: true })
       .click();
     await expect
       .poll(() => document.locator(".fixed-source").textContent())
@@ -172,8 +172,11 @@ it("rebuilds the v4 index explicitly and searches Context in the real browser pa
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
       .toContain("Synthetic evidence paragraph.");
     const clipboard = await page.evaluate(() => navigator.clipboard.readText());
-    expect(clipboard).toContain(FIXTURE_LITERATURE.literature_id);
-    expect(clipboard).toContain("document_version_id");
+    // The Markdown is for a person: the quote and the paper's reference.
+    // The fixed references are the JSON export's, below.
+    expect(clipboard).toContain("> Synthetic evidence paragraph.");
+    expect(clipboard).toContain(String(FIXTURE_LITERATURE.metadata.title));
+    expect(clipboard).not.toContain("document_version_id");
     const downloaded = page.waitForEvent("download");
     await page.getByRole("button", { name: "导出 JSON", exact: true }).click();
     const file = await downloaded,

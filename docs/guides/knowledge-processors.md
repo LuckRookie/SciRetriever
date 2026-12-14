@@ -141,6 +141,6 @@ MCP `processor_query` 的参数为 `{action,request}`；`list`、`results`、`co
 
 ## 逐值文字核对
 
-结果发布前统一核对证据，`value_checks` 以 `record_id` 与 JSON Pointer 指向值（报告对应 claim，pointer 为空）。六种状态为 found（可找到）、not-found（找不到）、value-null（值为空）、no-citation（无引用）、citation-unavailable（引用不可用）、derived（综合值）。数字按规范化数字串比较，数值的原单位也必须出现；无数字的文本必须非空且在引用片段中出现，不会因数字列表为空而自动通过。核对不证明科学解释正确，也不改写或丢弃候选值。
+结果发布前统一核对证据，`value_checks` 以 `record_id` 与 JSON Pointer 指向值（报告对应 claim，pointer 为空）。六种状态为 found（引文中找到）、not-found（引文未对上）、value-null（原文未报告）、no-citation（未提供依据）、citation-unavailable（引用片段不可用）、derived（综合值）。数字按规范化数字串比较，数值的原单位也必须出现；无数字的文本必须非空且在引用片段中出现，不会因数字列表为空而自动通过。核对不证明科学解释正确，也不改写或丢弃候选值。
 
 引用片段一律文字比对，每个 sources 项保留 basis（text-layer/image-only/manual）；结果引用保留 result_id/content_sha256/record_id/pointer，链接来源结果而不继承其核对状态。视觉核对模型、预算与缓存调用已删除。`provenance.value_check_usage` 为零，不产生额外模型调用。分块和核对规则计入方法身份，旧方法结果显示过时且不会自动重算。

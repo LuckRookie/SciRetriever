@@ -42,6 +42,7 @@ import { readProcessorResult } from "../../data/processor-results.js";
 import { renameSnapshot } from "../../data/snapshots.js";
 import { RunOperatorDialog } from "../processing/RunOperator.js";
 import { PaperName, SnapshotDefinition } from "./SnapshotInfo.js";
+import { snapshotSource } from "./snapshot-source.js";
 import { ProcessingHeader } from "../processing/ProcessingPage.js";
 import "./archive.css";
 /** The stored display name; older servers without names fall back to time and size. */
@@ -250,6 +251,7 @@ export default function Snapshots() {
       setBusy(false);
     }
   };
+  const source = snapshotSource(shell.selected, route.query);
   const createSnapshot = (
     <Button
       isPending={action.isPending}
@@ -258,14 +260,7 @@ export default function Snapshots() {
         action.mutate(
           {
             name: "snapshots",
-            request:
-              rerun.data?.definition ??
-              (shell.selected.size
-                ? {
-                    kind: "literatures",
-                    literature_ids: [...shell.selected],
-                  }
-                : { kind: "query", query: route.query }),
+            request: rerun.data?.definition ?? source.definition,
           },
           {
             onSuccess: (v) => open(String(record(v, "snapshot").snapshot_id)),
@@ -273,7 +268,7 @@ export default function Snapshots() {
         )
       }
     >
-      {rerunId ? "按原结果范围生成新快照" : archiveStrings.createSnapshot}
+      {rerunId ? "按原结果范围生成新快照" : source.label}
     </Button>
   );
   return (

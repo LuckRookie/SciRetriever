@@ -240,6 +240,15 @@ it("validates human records, fixes source inputs, verifies numeric and missing v
     expect(
       await w.page.getByRole("table", { name: "提取结果" }).textContent(),
     ).toContain("not-reported");
+    // Each mark says what it qualifies: the cited passage, the original, or
+    // the reading of the inputs (page specs “算子”).
+    expect(await w.page.locator(".value-check").allTextContents()).toEqual([
+      "引文中找到",
+      "原文未报告",
+    ]);
+    expect(await w.page.locator(".result-coverage").textContent()).toBe(
+      "读取完成",
+    );
     await w.page.reload();
     await w.page.getByRole("table", { name: "提取结果" }).waitFor();
     const url = new URL(w.page.url());
@@ -288,7 +297,17 @@ it("submits enum labels on an explicit search scope and retains unparsed materia
       source_ids: [input.segments![0]!.segment_id],
       reason: null,
     }));
-    await submit(w.page);
+    await next(w.page);
+    // The gap is said once, in the summary's “缺口” row.
+    await expect
+      .poll(() => runner(w.page).locator(".run-operator-summary").textContent())
+      .toContain("缺口1 篇缺少解析正文，保留为缺口");
+    expect(
+      await runner(w.page).locator(".ui-dialog-footer").textContent(),
+    ).not.toContain("缺口");
+    await runner(w.page)
+      .getByRole("button", { name: /^运行 [\d,]+ 篇$/u })
+      .click();
     const collection = await completed(w);
     expect(w.submissions[0]!.inputs).toHaveLength(2);
     expect(collection.members).toHaveLength(2);
@@ -605,8 +624,9 @@ it("keeps cross-page selections and fixed evidence while exporting every origina
       .getByRole("button", { name: "选择来源文献", exact: true })
       .click();
     await openProcessingEntry(w.page.getByLabel("主导航"), "快照");
+    // The button names the papers it freezes: the chosen ones, not the filter.
     await w.page
-      .getByRole("button", { name: "从当前筛选生成快照", exact: true })
+      .getByRole("button", { name: "从已选 1 篇生成快照", exact: true })
       .click();
     await runFromSnapshot(w.page, "多篇综合", (dialog) =>
       dialog

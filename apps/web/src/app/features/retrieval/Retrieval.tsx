@@ -4,6 +4,7 @@ import {
   parseKnowledgeContextBundle,
   type KnowledgeContextItem,
   type KnowledgeContextRequest,
+  type LiteratureDetail,
 } from "@sciretriever/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -51,6 +52,15 @@ import {
   type AnswerIndex,
 } from "./IndexLine.js";
 import { retrievalRequest, type RetrievalDraft } from "./request.js";
+import {
+  contextMarkdown,
+  hitLevel,
+  hitPlace,
+  hitText,
+  kindOf,
+  textOf,
+  translatedHit,
+} from "./hits.js";
 import "./retrieval.css";
 // Saved operator results are searched here too; the list lives with the results.
 const ResultList = lazy(() =>
@@ -98,15 +108,6 @@ const initial = (): State => ({
   generation: 0,
 });
 const key = (item: KnowledgeContextItem) => JSON.stringify(item.reference);
-/** The translation language of a hit on the library's translation; null for any other. */
-const translatedHit = (item: KnowledgeContextItem) =>
-  "matched" in item && item.matched === "translation"
-    ? (item.language ?? "zh-Hans")
-    : null;
-const textOf = (item: KnowledgeContextItem) =>
-  item.kind === "generated-result"
-    ? item.text || "该结果超过本次预算，可打开完整结果。"
-    : item.text;
 export default function Retrieval() {
   const route = useUrlState(),
     // `results=all` on this page means saved operator results.
@@ -471,14 +472,10 @@ function TextRetrieval({ header }: { header: ReactNode }) {
             <Button
               onPress={() =>
                 void copyText(
-                  [...state.basket.values()]
-                    .map((item) => {
-                      // A translated hit says so before its text; the source
-                      // stays the original's (technical 04 §9.7).
-                      const language = translatedHit(item);
-                      return `${language ? `${retrievalStrings.translatedNote(language)}\n\n` : ""}${textOf(item)}\n\n来源：\`${JSON.stringify(item.reference)}\``;
-                    })
-                    .join("\n\n---\n\n"),
+                  // The papers' details are already cached by their groups.
+                  contextMarkdown([...state.basket.values()], (id) =>
+                    queries.getQueryData<LiteratureDetail>(["literature", id]),
+                  ),
                 ).then(
                   () => shell.notify("上下文已复制"),
                   (error: unknown) => shell.notify(errorMessage(error)),
@@ -577,6 +574,7 @@ function Group({
           key={`${generation}:${key(item)}:${index}`}
           item={item}
           paperTitle={title}
+          level={hitLevel(item, literature.data)}
           terms={terms}
           selected={basket.has(key(item))}
           onToggle={() => onToggle(item)}
@@ -659,73 +657,10 @@ function Highlighted({ text, terms }: { text: string; terms: string[] }) {
     </>
   );
 }
-/**
- * Where a hit sits in its paper: the section, and the PDF page when the
- * search answer carries one. Only the fields the answer already has are used.
- */
-export function hitLocation(item: KnowledgeContextItem): {
-  section: string | null;
-  pages: string | null;
-} {
-  if (item.kind !== "source-text") return { section: null, pages: null };
-  // The first evidence entry may be the section heading placed before the hit.
-  const evidence =
-    item.evidence.length > 1 ? item.evidence.slice(1) : item.evidence;
-  const pages = evidence
-    .map((entry) =>
-      "page_region" in entry && entry.page_region
-        ? entry.page_region.page
-        : null,
-    )
-    .filter((page): page is number => page !== null);
-  const first = pages.length ? Math.min(...pages) : null,
-    last = pages.length ? Math.max(...pages) : null;
-  return {
-    section: item.section_title?.trim() || null,
-    pages:
-      first === null
-        ? null
-        : first === last
-          ? `第 ${first} 页`
-          : `第 ${first}–${last} 页`,
-  };
-}
-/** The hit's own text, without a heading or title the line above already names. */
-export function hitText(
-  item: KnowledgeContextItem,
-  paperTitle: string | null,
-): string {
-  const lines = textOf(item).split("\n");
-  const plain = (line: string) =>
-    line
-      .replace(/^#{1,6}[ \t]+/u, "")
-      .trim()
-      .toLocaleLowerCase();
-  const repeated = new Set(
-    [item.kind === "source-text" ? item.section_title : null, paperTitle]
-      .filter((value): value is string => !!value)
-      .map((value) => value.trim().toLocaleLowerCase()),
-  );
-  // A metadata hit begins with the paper's title, which the group shows.
-  if (item.kind === "metadata") lines.shift();
-  while (
-    lines.length > 1 &&
-    (!plain(lines[0]!) || repeated.has(plain(lines[0]!)))
-  )
-    lines.shift();
-  return lines.join("\n");
-}
-const kindOf = (item: KnowledgeContextItem) =>
-  item.kind === "generated-result"
-    ? item.processor_id === "knowledge-synthesis"
-      ? "synthesis"
-      : "knowledge"
-    : item.kind === "metadata"
-      ? "metadata"
-      : "source";
 function Result({
   item,
   paperTitle,
+  level,
   terms,
   selected,
   onToggle,
@@ -733,33 +668,17 @@ function Result({
 }: {
   item: KnowledgeContextItem;
   paperTitle: string | null;
+  level: string | null;
   terms: string[];
   selected: boolean;
   onToggle: () => void;
   onOpen: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const kind = kindOf(item),
-    place = hitLocation(item);
+  const kind = kindOf(item);
   // Spec 9.7: the library's translation of the unit matched; the text is
   // that translation, the reference and evidence the original's.
   const translated = !!translatedHit(item);
-  // A “section” that is the paper's own title names nothing the group does not.
-  if (
-    place.section &&
-    paperTitle &&
-    place.section.toLocaleLowerCase() === paperTitle.trim().toLocaleLowerCase()
-  )
-    place.section = null;
-  // The location first, in words: section and page, or what kind of hit it is.
-  const location =
-    kind === "source"
-      ? [place.section, place.pages].filter(Boolean).join(" · ") || "正文"
-      : kind === "metadata"
-        ? "书目与摘要"
-        : kind === "synthesis"
-          ? "综合结果"
-          : "加工结果";
   return (
     <article
       className="retrieval-result"
@@ -782,11 +701,11 @@ function Result({
         {/* Notes in the secondary colour, then the actions in the pen's. */}
         <span className="retrieval-note-group">
           <span className="retrieval-location" data-testid="retrieval-location">
-            {location}
+            {hitPlace(item, paperTitle)}
           </span>
-          {"text_level" in item && item.text_level ? (
+          {level ? (
             <span className="retrieval-level" data-testid="retrieval-level">
-              {item.text_level === "draft" ? "全文 · 未校对" : "全文 · 已校对"}
+              {level}
             </span>
           ) : null}
           {translated ? (
@@ -807,7 +726,7 @@ function Result({
           aria-expanded={expanded}
           onPress={() => setExpanded(!expanded)}
         >
-          记下出处
+          核对出处
         </Button>
         <Button
           data-testid="retrieval-basket"
