@@ -1,6 +1,7 @@
 import {
   ContractValidationError,
   IMPORT_LIMITS,
+  INTAKE_BIBLIOGRAPHY_FORMATS,
   parseImportData,
   type ImportAdapter,
   type ImportAdapterResult,
@@ -99,17 +100,7 @@ export function importAdapters(
 ): ReadonlyMap<string, ImportAdapter> {
   const adapters: ImportAdapter[] = [
     nativeImportAdapter,
-    ...(
-      [
-        "bibtex",
-        "biblatex",
-        "ris",
-        "csl-json",
-        "endnote-tagged",
-        "endnote-xml",
-        "noteexpress",
-      ] as const
-    ).map(bibliographyAdapter),
+    ...INTAKE_BIBLIOGRAPHY_FORMATS.map(bibliographyAdapter),
     webPageAdapter,
     lookupAdapter,
     zoteroAdapter,

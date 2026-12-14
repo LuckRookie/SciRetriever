@@ -17,6 +17,13 @@ import { Lookup } from "./Lookup.js";
  * Zotero is an Agent's work, so it has no tab here. A batch opens on this
  * page, its id in the address.
  */
+export const INTAKE_TABS = [
+  { id: "search", label: "检索" },
+  { id: "lookup", label: "指定文献" },
+  { id: "files", label: "文件" },
+  { id: "web", label: "网页" },
+] as const;
+
 export default function Intake() {
   const api = useApi(),
     shell = useShell(),
@@ -52,12 +59,7 @@ export default function Intake() {
               // A discovery still waiting keeps its tab until it returns.
               if (!run.running) setTab(value);
             }}
-            items={[
-              { id: "search", label: "检索" },
-              { id: "lookup", label: "指定文献" },
-              { id: "files", label: "文件" },
-              { id: "web", label: "网页" },
-            ]}
+            items={INTAKE_TABS}
           >
             {tab === "search" ? (
               <Discovery

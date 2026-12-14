@@ -1,5 +1,6 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
+  INTAKE_BIBLIOGRAPHY_FORMATS,
   METADATA_FIELDS,
   DRAFT_FACT_SORTS,
   TRANSLATION_LANGUAGES,
@@ -1423,15 +1424,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     object(
       {
         format: {
-          enum: [
-            "bibtex",
-            "biblatex",
-            "ris",
-            "csl-json",
-            "endnote-tagged",
-            "endnote-xml",
-            "noteexpress",
-          ],
+          enum: [...INTAKE_BIBLIOGRAPHY_FORMATS],
         },
         content: { type: "string", maxLength: 786432 },
         file_name: nullable({ type: "string", minLength: 1, maxLength: 1024 }),

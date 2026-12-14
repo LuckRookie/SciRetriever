@@ -1,10 +1,19 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
-import { parseImportData } from "@sciretriever/contracts";
+import {
+  INTAKE_BIBLIOGRAPHY_FORMATS,
+  parseImportData,
+} from "@sciretriever/contracts";
 import {
   bibliographyAdapter,
   importAdapters,
 } from "../src/literature/import-adapters.js";
 import { decodeBibliography } from "../src/literature/bibliography-import.js";
+import { ImportSessionService } from "../src/entry/import-sessions.js";
+import { MAINTENANCE_TOOLS, QUERY_TOOLS } from "../src/mcp/tools.js";
+import { IMPORT_FORMATS } from "../../web/src/app/data/imports.js";
+import { INTAKE_TABS } from "../../web/src/app/features/intake/Intake.js";
 
 it("registers the server-side original web-page adapter without interpreting a PDF page as bibliography", () => {
   const page = {
@@ -293,4 +302,110 @@ it("does not interpret nonstandard CSL JSON file or attachment fields", () => {
   );
   expect(result.items[0]!.record!.files).toEqual([]);
   expect(result.excluded).toEqual([]);
+});
+
+it("aligns every intake pathway across Web, Agent (MCP or skill script) and skills/sciretriever", () => {
+  const repo = resolve(import.meta.dirname, "../../..");
+  const read = (p: string) => readFileSync(join(repo, p), "utf8");
+  const skillDoc = (f: string) => read(`skills/sciretriever/${f}`);
+  const mcp = new Map(
+    [...QUERY_TOOLS, ...MAINTENANCE_TOOLS].map((t) => [t.name, t]),
+  );
+  const webTabs = new Set<string>(INTAKE_TABS.map((t) => t.id));
+  const webFormats = new Set<string>(IMPORT_FORMATS.map((f) => f.value));
+  const adapters = importAdapters();
+  const svcFormats = ImportSessionService.prototype.formats.call({ adapters });
+
+  // Design exemptions (reason + source); new pathways must not enter without review.
+  const EXEMPT: Record<string, { web?: string; agent?: string }> = {
+    "zotero-api": { web: "Agent-owned import (Intake.tsx omits Zotero tab)" },
+    "web-page": { agent: "Extension only (SKILL.md forbids emulation)" },
+    records: {
+      web: "Neutral HTTP batch protocol (not a Web tab)",
+      agent: "Neutral HTTP batch protocol (import.md -> instructions)",
+    },
+  };
+
+  // 1. Bibliography formats: adapter, Web IMPORT_FORMATS, MCP enum, and import.md.
+  const bibProps = mcp.get("import_bibliography")!.inputSchema.properties;
+  const bibEnum = new Set(
+    (bibProps as { format: { enum: readonly string[] } }).format.enum,
+  );
+  const importMd = skillDoc("import.md");
+  expect(webTabs.has("files")).toBe(true);
+  expect(importMd).toContain("import_bibliography");
+  for (const f of INTAKE_BIBLIOGRAPHY_FORMATS) {
+    expect(adapters.has(f), `adapter:${f}`).toBe(true);
+    expect(webFormats.has(f), `web:${f}`).toBe(true);
+    expect(bibEnum.has(f), `mcp:${f}`).toBe(true);
+    expect(importMd, `skill:${f}`).toContain(f);
+  }
+
+  // 2. Remaining adapter/service formats + the 4 non-adapter pathways.
+  // [web (tab id or file:<rel>:<tok>), agent (py:<script> or <tool[.field],...>), skill (<md>:<tok>)]
+  const rows: Record<string, [string | null, string | null, string]> = {
+    lookup: ["lookup", "add_literatures.lines", "import.md:add_literatures"],
+    file: ["files", "py:import_files.py", "import.md:import_files.py"],
+    "zotero-api": [
+      null,
+      "py:zotero_import.py",
+      "source-zotero.md:zotero_import.py",
+    ],
+    "web-page": ["web", null, "SKILL.md:浏览器扩展"],
+    records: [null, null, "import.md:/api/v1/intake/instructions"],
+    topic: ["search", "discover_metadata", "use.md:discover_metadata"],
+    citation: ["search", "discover_citations", "use.md:discover_citations"],
+    from_reference: [
+      "file:reader/pdf-link-services.ts:/api/library/add-from-reference",
+      "add_literatures.from_reference",
+      "import.md:from_reference",
+    ],
+    supplement: [
+      "file:library/OperationDialog.tsx:supplementPdf",
+      "begin_pdf_upload,append_pdf_upload,supplement_pdf_upload,discard_pdf_upload",
+      "import.md:supplement_pdf_upload",
+    ],
+  };
+  const bibSet = new Set<string>(INTAKE_BIBLIOGRAPHY_FORMATS);
+  const nonAdapter = ["topic", "citation", "from_reference", "supplement"];
+  const all = new Set([
+    ...[...adapters.keys(), ...svcFormats].filter((f) => !bibSet.has(f)),
+    ...nonAdapter,
+  ]);
+  const coveredTabs = new Set(["files"]);
+  for (const name of all) {
+    const row = rows[name];
+    expect(row, `unregistered pathway:${name}`).toBeDefined();
+    const [web, agent, skill] = row!;
+    if (!web) expect(EXEMPT[name]?.web, `web exempt:${name}`).toBeTruthy();
+    else if (web.startsWith("file:")) {
+      const [, rel, tok] = web.split(":");
+      expect(read(`apps/web/src/app/features/${rel}`), `web:${name}`).toContain(
+        tok,
+      );
+    } else {
+      expect(webTabs.has(web), `web tab:${name}`).toBe(true);
+      coveredTabs.add(web);
+    }
+    if (!agent)
+      expect(EXEMPT[name]?.agent, `agent exempt:${name}`).toBeTruthy();
+    else if (agent.startsWith("py:")) {
+      const p = join(repo, `skills/sciretriever/scripts/${agent.slice(3)}`);
+      expect(existsSync(p), `script:${name}`).toBe(true);
+    } else {
+      for (const spec of agent.split(",")) {
+        const [tool, field] = spec.split(".");
+        const def = mcp.get(tool!);
+        expect(def, `mcp:${tool}`).toBeDefined();
+        if (field)
+          expect(def!.inputSchema.properties, `field:${spec}`).toHaveProperty(
+            field,
+          );
+      }
+    }
+    const [md, tok] = skill.split(":");
+    expect(skillDoc(md!), `skill:${name}`).toContain(tok);
+  }
+  for (const tab of INTAKE_TABS)
+    expect(coveredTabs.has(tab.id), `unmapped tab:${tab.id}`).toBe(true);
 });
