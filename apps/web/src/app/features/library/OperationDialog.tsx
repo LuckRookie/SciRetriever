@@ -11,7 +11,6 @@ import {
   TextArea,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
-import { archiveWrite } from "../../data/archive.js";
 import {
   identityOperation,
   processingTask,
@@ -23,12 +22,13 @@ import { randomId } from "../../../browser-platform.js";
 import { AcquireDialog } from "./AcquireDialog.js";
 import { errorMessage } from "../../strings.js";
 import { track } from "../../data/progress.js";
+import { paperSubject } from "../../data/progress-tasks.js";
 import {
-  answeredTask,
-  openPaperAction,
-  paperSubject,
-  trackTask,
-} from "../../data/progress-tasks.js";
+  ArchiveChoice,
+  archiveAction,
+  startArchive,
+  type ArchiveMode,
+} from "./ArchiveChoice.js";
 import { supplementActions, supplementPdf } from "../../data/supplement.js";
 import { download } from "../../data/download.js";
 
@@ -77,6 +77,7 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
     [purpose, setPurpose] = useState("overview"),
     [question, setQuestion] = useState(""),
     [format, setFormat] = useState("bibtex"),
+    [mode, setMode] = useState<ArchiveMode>("full"),
     [selectedFile, setSelectedFile] = useState<File | null>(file ?? null);
   const [status, setStatus] = useState(""),
     [skipped, setSkipped] = useState<string[]>([]),
@@ -148,37 +149,12 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
         return null;
       }
       if (kind === "archive") {
-        void trackTask(
-          {
-            ...paperSubject("解析全文", unique, label),
-            stage: "排队中",
-            kind: "parse",
-            literatureIds: unique,
-          },
-          async () =>
-            answeredTask(
-              await archiveWrite(api, "archive", {
-                operation: "build",
-                request: {
-                  schema_version: 2,
-                  selector: { kind: "literatures", literature_ids: unique },
-                  mode: "full",
-                  from_step: null,
-                  idempotency_key: key,
-                },
-              }),
-            ),
-          {
-            noTask: "无待解析的文献",
-            ending: () => ({
-              result: "已解析全文",
-              actions:
-                unique.length === 1
-                  ? [openPaperAction(unique[0]!, "打开", { reader: "doc" })]
-                  : [],
-            }),
-          },
-        )
+        void startArchive(operationContext, {
+          mode,
+          ids: unique,
+          idempotencyKey: key,
+          label,
+        })
           .then(changed)
           .catch(() => undefined);
         return null;
@@ -272,57 +248,48 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
                 ? `导出 ${count} 篇`
                 : kind === "upload"
                   ? "上传 PDF"
-                  : `${labels[kind] ?? "处理"} ${count} 篇`}
+                  : `${kind === "archive" ? archiveAction(mode) : (labels[kind] ?? "处理")} ${count} 篇`}
             </Button>
           )}
         </>
       }
     >
       <p>范围已固定：{ids.length} 篇文献。</p>
-      {(kind === "archive" || kind === "analyze") && !done ? (
+      {kind === "archive" ? (
+        <ArchiveChoice ids={[...new Set(ids)]} mode={mode} onChange={setMode} />
+      ) : null}
+      {kind === "analyze" && !done ? (
         // The estimate for the whole task, said before it starts, as the
         // translation dialog does (ADR 0072).
         <UsageEstimate
-          request={
-            kind === "archive"
-              ? {
-                  kind: "archive",
-                  request: {
-                    selector: {
-                      kind: "literatures",
-                      literature_ids: [...new Set(ids)],
-                    },
-                  },
-                }
-              : {
-                  kind: "processor",
-                  request: {
-                    schema_version: 1,
-                    idempotency_key: "estimate",
-                    name: "文献总结",
-                    processor: { id: "summary", version: "2" },
-                    spec: {
-                      purpose,
-                      question: purpose === "question" ? question : null,
-                    },
-                    inputs: [...new Set(ids)].map((literature_id) => ({
-                      kind: "literature",
-                      literature_id,
-                    })),
-                  },
-                }
-          }
+          request={{
+            kind: "processor",
+            request: {
+              schema_version: 1,
+              idempotency_key: "estimate",
+              name: "文献总结",
+              processor: { id: "summary", version: "2" },
+              spec: {
+                purpose,
+                question: purpose === "question" ? question : null,
+              },
+              inputs: [...new Set(ids)].map((literature_id) => ({
+                kind: "literature",
+                literature_id,
+              })),
+            },
+          }}
         />
       ) : null}
-      <p className="muted">
-        {kind === "export"
-          ? "导出已有书目信息，不改动文献库。"
-          : kind === "archive"
-            ? "尚未解析的 PDF 由解析服务读取版面与文字，已有解析结果将被复用；随后整理、逐页校订并补全书目与标签，需调用模型。"
+      {kind === "archive" ? null : (
+        <p className="muted">
+          {kind === "export"
+            ? "导出已有书目信息，不改动文献库。"
             : kind === "upload"
               ? "将该文件补充为所选文献的 PDF，现有主 PDF 不会被覆盖。"
               : "将使用已配置的模型处理已有材料；缺少的材料逐项说明，不会自动生成。"}
-      </p>
+        </p>
+      )}
       {kind === "export" && (
         <Select
           label="导出格式"

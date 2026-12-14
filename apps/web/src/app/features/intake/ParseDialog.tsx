@@ -11,6 +11,7 @@ import { navigate } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import { randomId } from "../../../browser-platform.js";
 import { errorMessage } from "../../strings.js";
+import { PARSE_DRAFT_NOTE, parseDraftTask } from "./parse-draft.js";
 
 /**
  * “解析并形成初稿” for one batch (page specs “批次页” 6): the scope is the
@@ -50,16 +51,12 @@ export function ParseDialog({
                 void queries.invalidateQueries({ queryKey: ["library"] });
               },
             },
-            {
-              kind: "parse-documents",
-              idempotency_key: key,
-              selector: {
-                kind: "query",
-                query: { ...emptyQuery(), intake_batch_ids: [batch.batch_id] },
-                sort: "intake-desc",
-                limit: null,
-              },
-            },
+            parseDraftTask(key, {
+              kind: "query",
+              query: { ...emptyQuery(), intake_batch_ids: [batch.batch_id] },
+              sort: "intake-desc",
+              limit: null,
+            }),
           ),
         {
           ending: () => ({
@@ -136,10 +133,7 @@ export function ParseDialog({
             <b>{count.toLocaleString()} 篇</b>有 PDF、尚未解析的文献（预估）
           </dd>
         </dl>
-        <p className="muted">
-          将调用 MinerU 解析
-          PDF，可能产生费用；解析完成后自动形成未校对的全文，不调用模型。
-        </p>
+        <p className="muted">{PARSE_DRAFT_NOTE}</p>
         {submit.isError ? (
           <ErrorNotice message={`任务未提交：${errorMessage(submit.error)}`} />
         ) : null}

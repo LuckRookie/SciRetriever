@@ -25,8 +25,9 @@ async function select(page: Page, label: string, option: string) {
     .click();
   await page.getByRole("option", { name: option, exact: true }).click();
 }
-it("offers archiving for an unparsed paper, and archiving parses it first", async () => {
-  const w = await nextWorkspace({
+/** A library whose one paper has a PDF and no full text yet. */
+const unparsedWorkspace = () =>
+  nextWorkspace({
     setup: async (e) => {
       await e.app.maintenance!.ingestPdf({
         literature_id: missingId,
@@ -34,6 +35,16 @@ it("offers archiving for an unparsed paper, and archiving parses it first", asyn
       });
     },
   });
+/** “解析全文” from the selection bar; its dialog. */
+async function openArchive(p: Page) {
+  await p
+    .getByRole("region", { name: "文献选择" })
+    .getByRole("button", { name: /^解析全文 \d+$/ })
+    .click();
+  return p.getByRole("dialog", { name: "解析全文", exact: true });
+}
+it("offers archiving for an unparsed paper, and archiving parses it first", async () => {
+  const w = await unparsedWorkspace();
   try {
     const p = w.page;
     await p.goto(`${w.origin}/?literature=${missingId}&reader=pdf`);
@@ -82,14 +93,7 @@ it("offers archiving for an unparsed paper, and archiving parses it first", asyn
   }
 }, 60000);
 it("archives a paper straight from its PDF, then exposes ready state and metadata locks", async () => {
-  const w = await nextWorkspace({
-    setup: async (e) => {
-      await e.app.maintenance!.ingestPdf({
-        literature_id: missingId,
-        bytes: workbenchPdf("10.1000/unparsed"),
-      });
-    },
-  });
+  const w = await unparsedWorkspace();
   try {
     const p = w.page;
     await libraryStatus(p, "有 PDF");
@@ -102,11 +106,7 @@ it("archives a paper straight from its PDF, then exposes ready state and metadat
         .getByRole("button", { name: /^解析 PDF/ })
         .count(),
     ).toBe(0);
-    await p
-      .getByRole("region", { name: "文献选择" })
-      .getByRole("button", { name: /^解析全文 \d+$/ })
-      .click();
-    const build = p.getByRole("dialog", { name: "解析全文", exact: true });
+    const build = await openArchive(p);
     await build.getByRole("button", { name: /^解析全文 \d+ 篇$/u }).click();
     // The dialog closes; the run goes on in “进行中”.
     await build.waitFor({ state: "detached" });
@@ -142,6 +142,43 @@ it("archives a paper straight from its PDF, then exposes ready state and metadat
         (s) => s.field === "title",
       )?.locked,
     ).toBe(true);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60000);
+it("parses into an unproofread full text only when that is chosen; full processing stays the default", async () => {
+  const w = await unparsedWorkspace();
+  try {
+    const p = w.page;
+    await libraryStatus(p, "有 PDF");
+    await selectAllLoaded(p);
+    const initial = w.env.parseCalls;
+    const build = await openArchive(p);
+    const way = (name: string) => build.getByRole("tab", { name, exact: true });
+    expect(await way("完整处理").getAttribute("aria-selected")).toBe("true");
+    await build.getByRole("button", { name: /^解析全文 \d+ 篇$/u }).waitFor();
+    await way("只形成未校对的全文").click();
+    await expect.poll(() => build.innerText()).toContain("不调用模型");
+    expect(await build.getByLabel("启动前用量预估").count()).toBe(0);
+    const sent = p.waitForRequest(
+      (r) =>
+        r.method() === "POST" && new URL(r.url()).pathname === "/api/tasks",
+    );
+    await build.getByRole("button", { name: /^解析 \d+ 篇$/u }).click();
+    const body: unknown = (await sent).postDataJSON();
+    expect(body).toMatchObject({
+      kind: "parse-documents",
+      selector: { kind: "literatures", literature_ids: [missingId] },
+    });
+    await build.waitFor({ state: "detached" });
+    // The parsing service reads the PDF; the full processing does not run.
+    await expect
+      .poll(() => w.env.parseCalls, { timeout: 20_000 })
+      .toBeGreaterThan(initial);
+    expect((await w.env.app.archive.status(missingId)).status).not.toBe(
+      "READY",
+    );
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -740,14 +777,7 @@ it("preserves summary reading position and presents evidence on demand across sc
 }, 60000);
 
 it("shows all states and styled ranked tags on a cold library entry", async () => {
-  const w = await nextWorkspace({
-    setup: async (e) => {
-      await e.app.maintenance!.ingestPdf({
-        literature_id: missingId,
-        bytes: workbenchPdf("10.1000/unparsed"),
-      });
-    },
-  });
+  const w = await unparsedWorkspace();
   try {
     const p = w.page;
     // No archive, vocabulary or reader route has been loaded in this browser.
