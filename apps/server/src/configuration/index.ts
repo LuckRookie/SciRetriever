@@ -1412,14 +1412,14 @@ export async function readConfigurationBytes(
   hooks: ConfigurationReadHooks = {},
 ): Promise<Uint8Array | null> {
   const path = configurationPath(home),
-    directoryPath = join(resolve(home), ".sciretriever"),
-    maxAttempts = hooks.beforeRead ? 1 : 6;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    end = performance.now() + (hooks.beforeRead ? 0 : 2_000);
+  for (let n = 0; n === 0 || performance.now() < end; n++) {
+    if (n) await new Promise((r) => setTimeout(r, Math.min(2 ** n, 20)));
     let directoryFile: Awaited<ReturnType<typeof open>> | undefined,
       file: Awaited<ReturnType<typeof open>> | undefined;
     try {
       directoryFile = await open(
-        directoryPath,
+        join(resolve(home), ".sciretriever"),
         fsConstants.O_RDONLY |
           (fsConstants.O_DIRECTORY ?? 0) |
           (fsConstants.O_NOFOLLOW ?? 0),

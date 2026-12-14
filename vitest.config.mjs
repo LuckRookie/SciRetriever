@@ -27,6 +27,8 @@ export default defineConfig({
     // 20 s); tests that state a longer limit keep it.
     testTimeout: 20_000,
     globalSetup: ["./scripts/test-network-guard.mjs"],
+    // vi.waitFor defaults to the same 20 s (scripts/test-wait-defaults.mjs).
+    setupFiles: ["./scripts/test-wait-defaults.mjs"],
     hookTimeout: 20_000,
   },
 });
