@@ -8,8 +8,13 @@ import { decodeWebPage } from "./web-page-adapter.js";
 import { isPlaceholderTitle } from "./import-clues.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { LiteratureIdentityService } from "./identity.js";
-import type { IntakeRecognitionService } from "./intake-recognition.js";
+import {
+  raceAbort,
+  type IntakeRecognitionService,
+} from "./intake-recognition.js";
 import { adoptRecognition } from "./recognition-adoption.js";
+
+const POST_PARSE_TIMEOUT_MS = 60_000;
 
 /** Runs after RawParse commits. Failure must never turn a successful parse into a failed parse. */
 export class PostParseRecognitionService {
@@ -59,11 +64,25 @@ export class PostParseRecognitionService {
       corroboration: text.slice(0, 20000),
       fallback: title,
     };
-    const result = await this.recognition.recognize(
-      clues,
-      signal ?? new AbortController().signal,
-      true,
-    );
+    const deadline = new AbortController(),
+      budget = signal
+        ? AbortSignal.any([signal, deadline.signal])
+        : deadline.signal,
+      timer = setTimeout(() => deadline.abort(), POST_PARSE_TIMEOUT_MS);
+    let result;
+    try {
+      result = await raceAbort(
+        this.recognition.recognize(clues, budget, true),
+        budget,
+      );
+    } catch (error) {
+      if (!deadline.signal.aborted || signal?.aborted) throw error;
+      result = this.recognition.fallback(clues);
+    } finally {
+      clearTimeout(timer);
+    }
+    signal?.throwIfAborted();
+    if (deadline.signal.aborted) result = this.recognition.fallback(clues);
     for (const literatureId of owners.value) {
       signal?.throwIfAborted();
       await adoptRecognition(
