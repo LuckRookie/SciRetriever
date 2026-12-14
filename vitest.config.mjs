@@ -1,9 +1,25 @@
+import process from "node:process";
+import { URL, fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
+import { quarantine, testGuard } from "./scripts/test-guard.mjs";
+
+const root = fileURLToPath(new URL(".", import.meta.url));
+// tests/quarantine.json: left out by default; SCIRETRIEVER_QUARANTINE=only
+// runs just them, =include runs them with the rest.
+const held = quarantine(root, process.env.SCIRETRIEVER_QUARANTINE);
 
 export default defineConfig({
+  // Time budget, repeat and total caps for every run (scripts/test-guard.mjs).
+  plugins: [testGuard(root)],
   test: {
+    ...(held.include && { include: held.include }),
     // Session worktrees under .claude/ are other checkouts, not this one.
-    exclude: [...configDefaults.exclude, "sandbox/**", ".claude/**"],
+    exclude: [
+      ...configDefaults.exclude,
+      "sandbox/**",
+      ".claude/**",
+      ...held.exclude,
+    ],
     // Many files start Chromium or servers; on a shared machine every core busy
     // turns the default 5 s limits into timeouts, so leave half the cores free.
     maxWorkers: "50%",

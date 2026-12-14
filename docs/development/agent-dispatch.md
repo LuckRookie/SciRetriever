@@ -28,7 +28,7 @@
 - 构建会在缺少 MuPDF 时自行下载源码。构建前确认工作树的 `build/vendor/` 已有所需文件；缺失时只从主检出的 `build/vendor/` 复制，仍缺则不启动构建，在回执中记为受阻并继续完成其他检查。
 - 不提交、不推送；改动留在工作树，由委派方收取。
 - 不访问正在运行的实例和真实文献库（`~/.sciretriever/`），不读密钥、Cookie、Token 或 `config.toml`，不联网，不调用真实模型或服务。
-- 不跑全量测试，不并行启动多轮 Vitest；不修改 `scripts/quality/ratchet-baseline.json`。
+- 测试按 [HARNESS](../../HARNESS.md) §6.1 的“改动”一级：只跑任务单点名的文件、快检与相关测试，一次一轮，不并行启动多轮 Vitest，不连跑。Vitest 的预算闸门拒绝的运行不要设环境变量放宽，写进回执由委派方决定。不触发 CI，不改隔离清单，不修改 `scripts/quality/ratchet-baseline.json`。
 - 按通用办法修复，不为个案打补丁；范围外的问题写进回执，不顺手修改。
 - 同时有其他执行者时，只动本任务的范围。
 

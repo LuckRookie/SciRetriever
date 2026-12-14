@@ -59,6 +59,7 @@ archive/
 /.impeccable/
 /.claude/*
 !/.claude/skills/
+!/.claude/settings.json
 
 # Test fixtures that are text exports by design.
 !/apps/server/test/fixtures/cnki/*.txt

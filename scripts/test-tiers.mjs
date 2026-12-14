@@ -3,15 +3,18 @@
 // their measured duration in tests/test-tiers.json, or refreshes those
 // durations from Vitest's local results cache.
 //
-//   node scripts/test-tiers.mjs fast [vitest args…]       files measured < fast_seconds, plus unmeasured ones
+//   node scripts/test-tiers.mjs fast [--measured-only] [vitest args…]
+//                                                         files measured < fast_seconds, plus unmeasured ones unless --measured-only
 //   node scripts/test-tiers.mjs related [--with-slow] [vitest args…]
 //                                                         tests importing the files changed against HEAD, slow ones left out
 //   node scripts/test-tiers.mjs slow [vitest args…]       files measured ≥ slow_seconds
 //   node scripts/test-tiers.mjs list                      how many files and minutes each tier holds
 //   node scripts/test-tiers.mjs measure                   rewrite tests/test-tiers.json from the last runs
+// No tier picks a file in tests/quarantine.json.
 import { spawnSync, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { quarantine } from "./test-guard.mjs";
 
 const root = new URL("..", import.meta.url).pathname;
 const tiersFile = join(root, "tests/test-tiers.json");
@@ -42,12 +45,17 @@ function readTiers() {
   return JSON.parse(readFileSync(tiersFile, "utf8"));
 }
 
-function select(tier, tiers, files) {
+const held = quarantine(root).held;
+
+function select(tier, tiers, all, measuredOnly = false) {
   const seconds = tiers.files;
   const fast = tiers.fast_seconds,
     slow = tiers.slow_seconds;
+  const files = all.filter((f) => !held.includes(f));
   if (tier === "fast")
-    return files.filter((f) => seconds[f] === undefined || seconds[f] < fast);
+    return files.filter((f) =>
+      seconds[f] === undefined ? !measuredOnly : seconds[f] < fast,
+    );
   if (tier === "slow")
     return files.filter((f) => seconds[f] !== undefined && seconds[f] >= slow);
   throw new Error(`unknown tier ${tier}`);
@@ -143,9 +151,13 @@ if (command === "measure") {
   say(
     `all: ${minutes(files, seconds)} min one after another; Vitest runs about four files at once`,
   );
+  say(
+    `quarantine (tests/quarantine.json): ${held.length} files, not in any tier`,
+  );
 } else if (command === "fast" || command === "slow") {
-  const list = select(command, readTiers(), testFiles());
-  run([...list, ...rest]);
+  const measuredOnly = command === "fast" && rest.includes("--measured-only");
+  const list = select(command, readTiers(), testFiles(), measuredOnly);
+  run([...list, ...rest.filter((a) => a !== "--measured-only")]);
 } else if (command === "related") {
   const withSlow = rest.includes("--with-slow");
   const args = rest.filter((a) => a !== "--with-slow");
@@ -166,7 +178,7 @@ if (command === "measure") {
       "--run",
       "--passWithNoTests",
       ...changed,
-      ...slow.flatMap((f) => ["--exclude", f]),
+      ...[...slow, ...held].flatMap((f) => ["--exclude", f]),
       ...args,
     ],
     { cwd: root, stdio: "inherit" },
@@ -174,7 +186,7 @@ if (command === "measure") {
   process.exit(result.status ?? 1);
 } else {
   process.stderr.write(
-    "usage: node scripts/test-tiers.mjs fast|related [--with-slow]|slow|list|measure [vitest args…]\n",
+    "usage: node scripts/test-tiers.mjs fast [--measured-only]|related [--with-slow]|slow|list|measure [vitest args…]\n",
   );
   process.exit(2);
 }

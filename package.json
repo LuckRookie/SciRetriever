@@ -17,6 +17,7 @@
     "test:related": "node scripts/test-tiers.mjs related",
     "test:slow": "node scripts/test-tiers.mjs slow",
     "test:tiers": "node scripts/test-tiers.mjs list",
+    "ci": "node scripts/ci/run.mjs",
     "quick": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm ratchet",
     "ratchet": "node scripts/quality/ratchet.mjs",
     "full": "pnpm quick && pnpm test && pnpm build",

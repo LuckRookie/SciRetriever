@@ -1,9 +1,21 @@
 name: ci
 
+# Three levels (HARNESS §6). Push and pull request: Quick, then the fast tier
+# as an early signal. Dispatched with no files: the Full, run once when a batch
+# of work is done. Dispatched with files: only those files, to rerun what a
+# Full failed. Start dispatched runs with `node scripts/ci/run.mjs full|rerun`.
+run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.files != '' && format('ci files: {0}', inputs.files) || 'ci full') || '' }}"
+
 on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      files:
+        description: "Test files to run, separated by spaces; empty runs the Full"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -14,6 +26,7 @@ jobs:
     name: TypeScript quick
     # Pinned: Playwright 1.55.0 cannot install Chromium on the Ubuntu 26.04 that ubuntu-latest now resolves to.
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
@@ -33,12 +46,34 @@ jobs:
       - name: Run quick checks
         run: pnpm quick
 
+      # The fast tier holds browser tests, tests of the built program and PDF
+      # tests, so it needs Chromium and the build (which brings MuPDF).
+      - name: Install locked Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Restore the compiled MuPDF
+        uses: actions/cache@v4
+        with:
+          path: build/vendor/mupdf
+          key: mupdf-${{ runner.os }}-${{ hashFiles('scripts/vendor/build-mupdf.mjs', 'scripts/vendor/ensure-mupdf.mjs') }}
+
+      - name: Select test browser
+        run: |
+          node --input-type=module -e 'import { chromium } from "playwright"; console.log("SCIRETRIEVER_BROWSER_EXECUTABLE=" + chromium.executablePath());' >> "$GITHUB_ENV"
+
+      - name: Build
+        run: pnpm build
+
+      - name: Run the fast tier (files measured under 10 s)
+        run: node scripts/test-tiers.mjs fast --measured-only
+
   full:
-    # Only on request (Owner 2026-12-13): before a deploy or when a batch of
-    # work closes, not on every push. Full = Quick + Test + build, the tests
-    # split over four runners (one runner took over two hours and its browser
-    # tests timed out under the load).
-    if: github.event_name == 'workflow_dispatch'
+    # Only on request (Owner 2026-12-13): when a batch of work closes, not on
+    # every push. Full = Quick + Test + build, the tests split over four
+    # runners (one runner took over two hours and its browser tests timed out
+    # under the load). Each shard keeps a JSON report for the summary and for
+    # `node scripts/ci/run.mjs rerun`.
+    if: github.event_name == 'workflow_dispatch' && inputs.files == ''
     name: TypeScript full (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
@@ -65,6 +100,12 @@ jobs:
       - name: Install locked Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
 
+      - name: Restore the compiled MuPDF
+        uses: actions/cache@v4
+        with:
+          path: build/vendor/mupdf
+          key: mupdf-${{ runner.os }}-${{ hashFiles('scripts/vendor/build-mupdf.mjs', 'scripts/vendor/ensure-mupdf.mjs') }}
+
       - name: Obtain the bundled MuPDF (PDF acceptance and clue tests)
         run: node scripts/vendor/ensure-mupdf.mjs
 
@@ -80,4 +121,158 @@ jobs:
         run: pnpm build
 
       - name: Run this shard's tests
-        run: pnpm test --shard=${{ matrix.shard }}/4
+        run: pnpm test --shard=${{ matrix.shard }}/4 --reporter=default --reporter=json --outputFile.json=reports/vitest-${{ matrix.shard }}.json
+
+      - name: Keep the test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest-report-${{ matrix.shard }}
+          path: reports/vitest-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  summary:
+    # Failed files, rerun commands and the slowest files on the run's page;
+    # fails when a new file (not in tests/test-tiers.json) took 120 s or more.
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.files == ''
+    needs: full
+    name: Test report summary
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+
+      - name: Fetch the shards' reports
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vitest-report-*
+          merge-multiple: true
+          path: reports
+
+      - name: Summarize
+        run: node scripts/ci/summary.mjs reports 4
+
+  quarantine:
+    # Files set aside in tests/quarantine.json run on their own and never fail
+    # the Full; an empty list succeeds at once.
+    if: github.event_name == 'workflow_dispatch' && inputs.files == ''
+    name: Quarantined tests (not blocking)
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Count quarantined files
+        id: list
+        run: |
+          node -e 'const fs = require("fs"); const p = "tests/quarantine.json"; const n = fs.existsSync(p) ? (JSON.parse(fs.readFileSync(p, "utf8")).files ?? []).length : 0; console.log("count=" + n);' >> "$GITHUB_OUTPUT"
+
+      - name: Install Node
+        if: steps.list.outputs.count != '0'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+
+      - name: Install pinned pnpm
+        if: steps.list.outputs.count != '0'
+        run: npm install --global pnpm@10.32.1
+
+      - name: Install locked dependencies
+        if: steps.list.outputs.count != '0'
+        run: pnpm install --frozen-lockfile
+
+      - name: Install locked Playwright Chromium
+        if: steps.list.outputs.count != '0'
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Restore the compiled MuPDF
+        if: steps.list.outputs.count != '0'
+        uses: actions/cache@v4
+        with:
+          path: build/vendor/mupdf
+          key: mupdf-${{ runner.os }}-${{ hashFiles('scripts/vendor/build-mupdf.mjs', 'scripts/vendor/ensure-mupdf.mjs') }}
+
+      - name: Select test browser
+        if: steps.list.outputs.count != '0'
+        run: |
+          node --input-type=module -e 'import { chromium } from "playwright"; console.log("SCIRETRIEVER_BROWSER_EXECUTABLE=" + chromium.executablePath());' >> "$GITHUB_ENV"
+
+      - name: Build
+        if: steps.list.outputs.count != '0'
+        run: pnpm build
+
+      - name: Run the quarantined files
+        if: steps.list.outputs.count != '0'
+        env:
+          SCIRETRIEVER_QUARANTINE: only
+        run: pnpm test
+
+  files:
+    # `node scripts/ci/run.mjs rerun` sends the failed files of a Full here.
+    if: github.event_name == 'workflow_dispatch' && inputs.files != ''
+    name: Selected test files
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Check the file list
+        env:
+          FILES: ${{ inputs.files }}
+        run: |
+          [ -n "${FILES// /}" ] || { echo "No files given"; exit 1; }
+          for file in $FILES; do
+            [[ "$file" =~ ^[A-Za-z0-9_./-]+\.test\.tsx?$ && "$file" != *..* && -f "$file" ]] || { echo "Not a test file in this commit: $file"; exit 1; }
+          done
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+
+      - name: Install pinned pnpm
+        run: npm install --global pnpm@10.32.1
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install locked Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Restore the compiled MuPDF
+        uses: actions/cache@v4
+        with:
+          path: build/vendor/mupdf
+          key: mupdf-${{ runner.os }}-${{ hashFiles('scripts/vendor/build-mupdf.mjs', 'scripts/vendor/ensure-mupdf.mjs') }}
+
+      - name: Select test browser
+        run: |
+          node --input-type=module -e 'import { chromium } from "playwright"; console.log("SCIRETRIEVER_BROWSER_EXECUTABLE=" + chromium.executablePath());' >> "$GITHUB_ENV"
+
+      - name: Build
+        run: pnpm build
+
+      - name: Run the selected files
+        env:
+          FILES: ${{ inputs.files }}
+        run: pnpm exec vitest run --passWithNoTests=false --reporter=default --reporter=json --outputFile.json=reports/vitest-files.json $FILES
+
+      - name: Keep the test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest-report-files
+          path: reports/vitest-files.json
+          if-no-files-found: ignore
+          retention-days: 30

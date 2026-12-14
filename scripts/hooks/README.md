@@ -5,6 +5,7 @@
 状态：现行
 
 - [pre-commit](pre-commit)：提交前对暂存的代码文件做格式检查，并运行 `pnpm ratchet`。规则见 [HARNESS](../../HARNESS.md) §5.5。
+- [ci-dispatch-guard.mjs](ci-dispatch-guard.mjs)：Claude Code 的 PreToolUse 钩子，由仓库的 `.claude/settings.json` 挂在 Bash 上；拒绝 Agent 直接发出的 `gh workflow run`、`gh run rerun` 及经 `gh api` 的同类调用，提示改用 `node scripts/ci/run.mjs full|rerun|status`。
 
 本机安装：`.git/hooks/pre-commit` 只调用本文件，不改 Git 配置，钩子内容随仓库更新。
 
