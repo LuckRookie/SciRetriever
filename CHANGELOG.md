@@ -124,7 +124,7 @@ pnpm sciretriever storage schema-apply --catalog ~/.sciretriever/catalog.sqlite 
 - “执行之后 0.1.0 还能打开”只对第 1 项有意义：第 2 项起 0.1.0 打不开这个库，要换回 0.1.0 就用升级前的备份。
 - 顺序不能乱：缺了前面的一项时，命令以 `catalog-addition-required` 拒绝并写出缺的那一项。
 - `document-translations` 重建建档步骤表，用时与已解析全文的文献数成正比，实测每 1 万篇约 2.5 秒，期间需要约两倍于这张表的空余磁盘。三项“要停服”的执行前务必先做一致性备份；执行之后换回 0.1.0 要先恢复执行前的备份。
-- 换上这一版之后，中文、日文、韩文改为按字检索，检索结果会标“索引不是最新”：执行一次 `maintenance rebuild-index` 重建全文索引，再执行一次 `maintenance rebuild-library-search` 重写书目检索。两条都可以在服务运行时执行。
+- 换上这一版之后，中文、日文、韩文改为按字检索，检索结果会标“索引不是最新”：执行一次 `maintenance rebuild-index` 重建全文索引，再执行一次 `maintenance rebuild-library-search` 重写书目检索。两条都可以在服务运行时执行。前一条在 35 万篇的库上约 2 小时，在 1110 万篇的库上约 49 小时（修正翻页之前的构建测得），大库请安排在空闲时段。
 - 每一项的说明见[初始化与恢复 · 结构追加](docs/guides/upgrade.md#结构追加)。
 
 ## 0.1.0（2026-11-25）

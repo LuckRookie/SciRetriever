@@ -82,7 +82,7 @@ node scripts/migrate-citation-limits-v19.mjs /absolute/path/to/offline-copy.sqli
 sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition <名字>
 ```
 
-命令只做追加，在一个事务里完成。已经追加过的一项再执行会以 `catalog-schema-refused`（原因 `catalog-addition-already-applied`）拒绝，库不受影响。追加之后旧版本仍能照常读写这个库，所以换回旧构建不需要撤销；例外是重建表的 `document-translations`、`web-key-intake` 与 `intake-auto-confirm-folders`，执行前都要先停服并做好备份，执行之后旧版本不能打开这个库，换回旧构建要先恢复执行前的备份。执行并换上新版本之后，检索结果会标“索引不是最新”，因为中文、日文、韩文改为按字检索：执行一次 `sciretriever maintenance rebuild-index` 重建全文索引，再执行一次 `sciretriever maintenance rebuild-library-search` 重写书目检索的行。两条命令都可以在服务运行时执行，重建完成之前检索照常可用，只是中文的部分词查不到。在一个 35 万篇、绝大多数只有书目的库上，前一条用了约 2 小时，后一条约 5 分钟。每个版本要追加哪一项，见[更新记录](../../CHANGELOG.md)。
+命令只做追加，在一个事务里完成。已经追加过的一项再执行会以 `catalog-schema-refused`（原因 `catalog-addition-already-applied`）拒绝，库不受影响。追加之后旧版本仍能照常读写这个库，所以换回旧构建不需要撤销；例外是重建表的 `document-translations`、`web-key-intake` 与 `intake-auto-confirm-folders`，执行前都要先停服并做好备份，执行之后旧版本不能打开这个库，换回旧构建要先恢复执行前的备份。执行并换上新版本之后，检索结果会标“索引不是最新”，因为中文、日文、韩文改为按字检索：执行一次 `sciretriever maintenance rebuild-index` 重建全文索引，再执行一次 `sciretriever maintenance rebuild-library-search` 重写书目检索的行。两条命令都可以在服务运行时执行，重建完成之前检索照常可用，只是中文的部分词查不到。在一个 35 万篇、绝大多数只有书目的库上，前一条用了约 2 小时，后一条约 5 分钟。库越大越久：在一个 1110 万篇、绝大多数只有书目的库上，前一条用了约 49 小时；那次用的是 0.2.0 修正翻页之前的构建，修正之后翻页不再随库变大而变慢，实际会短一些。大库请安排在空闲时段执行，进度在网页右下角的“进行中”里。每个版本要追加哪一项，见[更新记录](../../CHANGELOG.md)。
 
 `document-layers` 为概览与脉络新建一张登记表，是普通追加，不停服：先执行追加，再换上新版本（新版本在没有这张表的库上拒绝启动）。
 
@@ -147,7 +147,7 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 
 4. **启动并登录。** 照原来的命令启动 `sciretriever web --port 4174`。0.1.0 没有密钥文件：启动时设了 `SCIRETRIEVER_WEB_PASSWORD` 的，这个密码写进 `~/.sciretriever/web-key`；没设的，生成一把新密钥写进去。同一次启动建好管理员账号，用户名 `admin`，密码就是密钥文件里的内容。所有浏览器都要重新登录一次。登录后在“设置 → 账号”改密码。
 
-5. **重建检索。** 中文、日文、韩文改为按字检索，已有的索引要重建一次：执行 `sciretriever maintenance rebuild-index` 与 `sciretriever maintenance rebuild-library-search`。服务运行时即可执行，耗时见上文[结构追加](#结构追加)。
+5. **重建检索。** 中文、日文、韩文改为按字检索，已有的索引要重建一次：执行 `sciretriever maintenance rebuild-index` 与 `sciretriever maintenance rebuild-library-search`。服务运行时即可执行；百万篇以上的库要以小时到天计，耗时见上文[结构追加](#结构追加)。
 
 6. **重新接上 Agent 与浏览器扩展。** 0.1.0 的设备连接已经取消，原来接好的 Agent 与扩展会被拒绝。Agent 按[安装说明](../agent/install.md)重新接入；扩展从“找文献 → 网页”下载新的安装包，用密钥文件里的密钥或在“设置 → Agent 接入”新建的钥匙连接（[浏览器扩展指南](browser-extension.md)）。调用过 CLI 业务命令（如 `literature`、`folders`、`tags`）的脚本改用 MCP，见[更新记录](../../CHANGELOG.md)。
 
