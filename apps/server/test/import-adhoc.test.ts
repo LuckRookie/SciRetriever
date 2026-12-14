@@ -237,7 +237,7 @@ it.each(["bibtex", "biblatex", "ris"] as const)(
         async () =>
           expect(await f.app.importSessions.status(s.batch_id)).toMatchObject({
             state: "running",
-            progress: { files: { pending: 3 } },
+            progress: { phase: "files", files: { pending: 3 } },
           }),
         { timeout: 20_000 },
       );

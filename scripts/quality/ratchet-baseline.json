@@ -26,7 +26,7 @@
     "apps/server/src/bootstrap/workbench.ts": 1059,
     "apps/server/src/browser/article-flow.ts": 2679,
     "apps/server/src/browser/cdp-owner.ts": 1932,
-    "apps/server/src/browser/host.ts": 1632,
+    "apps/server/src/browser/host.ts": 1626,
     "apps/server/src/browser/page-runtime.ts": 777,
     "apps/server/src/cli/config-ui.ts": 1454,
     "apps/server/src/cli/main.ts": 1807,
@@ -45,7 +45,7 @@
     "apps/server/src/entry/database-completion.ts": 1392,
     "apps/server/src/entry/discovery.ts": 1755,
     "apps/server/src/entry/import-sessions.ts": 5630,
-    "apps/server/src/entry/intake-file-items.ts": 807,
+    "apps/server/src/entry/intake-file-items.ts": 806,
     "apps/server/src/entry/pdf-acquisition.ts": 1379,
     "apps/server/src/entry/query-operations.ts": 807,
     "apps/server/src/entry/suzuki-citation-recovery.ts": 1038,
@@ -561,7 +561,6 @@
       "IntakeTarget"
     ],
     "apps/server/src/acquisition/candidate-abandonment.ts": [
-      "AbandonCandidateCommand",
       "CandidateAbandonmentResult"
     ],
     "apps/server/src/acquisition/candidate-acceptance.ts": [

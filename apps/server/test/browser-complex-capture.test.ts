@@ -87,7 +87,12 @@ it("leaves background previews visible and captures selected native, popup, data
       .toContain("Preview ready");
     expect(captures).toEqual([]);
     let snapshot = await page.snapshot();
-    for (const name of ["Download PDF", "Data PDF", "Blob PDF", "Popup PDF"]) {
+    for (const [index, name] of [
+      "Download PDF",
+      "Data PDF",
+      "Blob PDF",
+      "Popup PDF",
+    ].entries()) {
       const element = snapshot.elements!.find((item) => item.name === name);
       expect(element, `missing ${name}`).toBeDefined();
       await page.apply(
@@ -95,6 +100,14 @@ it("leaves background previews visible and captures selected native, popup, data
         snapshot.document_generation!,
         () => true,
       );
+      if (name !== "Popup PDF") {
+        // Each session enforces one active transfer at a time (transfers.ts);
+        // settle each direct download before triggering the next one.
+        await expect
+          .poll(() => captures.length, { timeout: 20_000 })
+          .toBe(index + 1);
+        await page.settleCaptures!();
+      }
       snapshot = await page.snapshot();
     }
     const tabs = await host.listPages();

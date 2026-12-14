@@ -61,7 +61,9 @@ export async function storedTranslation(
   await page.route(
     (url) => url.pathname === "/api/v1/query/document-segments",
     async (route) => {
-      const response = await route.fetch();
+      // The page may close while a request is held: then there is no answer.
+      const response = await route.fetch().catch(() => null);
+      if (!response) return;
       const value = await response.json();
       for (const s of value.result.segments as Segment[])
         if (!segments.some((x) => x.segment_id === s.segment_id))
@@ -72,7 +74,9 @@ export async function storedTranslation(
   await page.route(
     (url) => url.pathname === "/api/v1/query/document-describe",
     async (route) => {
-      const response = await route.fetch();
+      // The page may close while a request is held: then there is no answer.
+      const response = await route.fetch().catch(() => null);
+      if (!response) return;
       const value = await response.json();
       reading = value.result.document;
       const all = units();

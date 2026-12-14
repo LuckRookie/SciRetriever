@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   EMPTY_METADATA,
   IMPORT_LIMITS,
+  type DurableCandidate,
   type ImportAdapterResult,
   type ImportFile,
   type IntakeBatchItem,
@@ -20,7 +21,10 @@ import {
   acceptPdfFile,
   PdfAcceptanceError,
 } from "../acquisition/pdf-acceptance.js";
-import { CandidateAbandonmentService } from "../acquisition/candidate-abandonment.js";
+import {
+  CandidateAbandonmentService,
+  type AbandonCandidateCommand,
+} from "../acquisition/candidate-abandonment.js";
 import { FileClueReader } from "../literature/file-clues.js";
 import {
   clueArxiv,
@@ -697,6 +701,7 @@ export class IntakeFileItems {
     await this.writes.run(() => this.markCancelledLocked(s));
   }
   async cleanup(batchId: string, itemId?: string, preservePending = false) {
+    const now = new Date(this.now()).toISOString();
     const items = await this.read<StoredIntakeItem[]>({
       kind: "all",
       batch_id: batchId,
@@ -706,7 +711,7 @@ export class IntakeFileItems {
         ? await this.read<string[]>({
             kind: "pending-resolution-files",
             batch_id: batchId,
-            now: new Date(this.now()).toISOString(),
+            now,
           })
         : [],
     );
@@ -719,7 +724,7 @@ export class IntakeFileItems {
               pendingFiles.has(i.item_id)) &&
             !!i.work?.record &&
             !!i.retain_until &&
-            i.retain_until > new Date(this.now()).toISOString(),
+            i.retain_until > now,
         )
         .flatMap((i) => [
           i.item_id,
@@ -727,46 +732,40 @@ export class IntakeFileItems {
         ]),
     );
     await this.writes.run(async () => {
-      for (const item of items) {
-        if (itemId && item.item_id !== itemId) continue;
-        if (kept.has(item.item_id)) continue;
-        const transferId =
-          item.candidate_transfer_id ?? item.work?.retiring_transfer_id;
-        if (!transferId) continue;
-        const candidate = await this.transfers.recover(transferId);
-        await this.write({
-          kind: "detach",
-          batch_id: batchId,
-          item_id: item.item_id,
-        });
-        if (candidate)
-          await this.abandonment.abandon({
-            article_id: item.item_id,
-            transfer_id: candidate.transfer_id,
-            sha256: candidate.sha256,
-          });
-        await this.write({
-          kind: "retired",
-          batch_id: batchId,
-          item_id: item.item_id,
-        });
-      }
-      // A process can stop after a transfer commits but before its item is linked.
-      // The immutable capture scope also owns these unpublished orphan candidates.
-      const orphans = await this.read<
-        import("@sciretriever/contracts").DurableCandidate[]
-      >({
+      const candidates = await this.read<DurableCandidate[]>({
         kind: "batch-candidates",
         batch_id: batchId,
         ...(itemId ? { item_id: itemId } : {}),
       });
-      for (const candidate of orphans)
-        if (candidate.capture && !kept.has(candidate.capture.article_id))
-          await this.abandonment.abandon({
-            article_id: candidate.capture.article_id,
-            transfer_id: candidate.transfer_id,
-            sha256: candidate.sha256,
-          });
+      const byTransfer = new Map(candidates.map((c) => [c.transfer_id, c]));
+      const toAbandon: AbandonCandidateCommand[] = [],
+        detachedIds: string[] = [];
+      const add = (article_id: string, c: DurableCandidate) =>
+        toAbandon.push({
+          article_id,
+          transfer_id: c.transfer_id,
+          sha256: c.sha256,
+        });
+      for (const item of items) {
+        const item_id = item.item_id;
+        if ((itemId && item_id !== itemId) || kept.has(item_id)) continue;
+        const transferId =
+          item.candidate_transfer_id ?? item.work?.retiring_transfer_id;
+        if (!transferId) continue;
+        const c =
+          byTransfer.get(transferId) ??
+          (await this.transfers.recover(transferId));
+        byTransfer.delete(transferId);
+        await this.write({ kind: "detach", batch_id: batchId, item_id });
+        detachedIds.push(item_id);
+        if (c) add(item_id, c);
+      }
+      for (const c of byTransfer.values())
+        if (c.capture && !kept.has(c.capture.article_id))
+          add(c.capture.article_id, c);
+      if (toAbandon.length) await this.abandonment.abandonMany(toAbandon);
+      for (const item_id of detachedIds)
+        await this.write({ kind: "retired", batch_id: batchId, item_id });
     });
   }
   async recognizeItem(item: StoredIntakeItem, signal: AbortSignal) {

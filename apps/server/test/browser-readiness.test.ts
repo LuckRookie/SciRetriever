@@ -11,9 +11,12 @@ import { chromium, type Page } from "playwright";
 const executablePath =
   process.env.SCIRETRIEVER_BROWSER_EXECUTABLE ?? chromium.executablePath();
 
-it.runIf(existsSync(executablePath))(
-  "observes a usable article with stalled scripts and fonts without exposing sensitive inputs",
-  async () => {
+it.runIf(existsSync(executablePath)).each([
+  ["immediate commit", 0],
+  ["delayed ownership commit", 120],
+] as const)(
+  "observes a usable article with stalled scripts and fonts without exposing sensitive inputs (%s)",
+  async (_label, commitDelayMs) => {
     const profile = await mkdtemp(join(tmpdir(), "sciretriever-readiness-"));
     const server = createServer((req, res) => {
       if (req.url === "/pending.js" || req.url === "/pending.woff2") return;
@@ -38,8 +41,24 @@ it.runIf(existsSync(executablePath))(
     });
     try {
       await host.start();
+      if (commitDelayMs > 0) {
+        const listeners = (
+          host as unknown as {
+            protocol: {
+              listeners: Map<string, Set<(event: unknown) => void>>;
+            };
+          }
+        ).protocol.listeners.get("Page.frameNavigated");
+        for (const fn of [...(listeners ?? [])]) {
+          listeners?.delete(fn);
+          listeners?.add((event) => {
+            setTimeout(() => fn(event), commitDelayMs);
+          });
+        }
+      }
       const page = await host.openPage(origin + "/article");
       const snapshot = await page.snapshot();
+      expect(page.navigationSucceeded?.(origin + "/article")).toBe(true);
       expect(snapshot.loading).toBe(true);
       expect(snapshot.text).toContain("Article ready");
       expect(snapshot.text).not.toContain("synthetic-private-input");

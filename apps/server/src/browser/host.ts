@@ -1333,22 +1333,25 @@ export class BrowserHost {
     });
     return this.runtimeShutdown;
   }
-  private async navigatePage(
-    page: Page,
-    url: string,
-    awaitRecovery = true,
-  ): Promise<void> {
+  private async navigatePage(page: Page, url: string): Promise<void> {
+    const id = this.pageIds.get(page)!;
+    const cdp = this.cdp;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const target = this.pageTargets.get(this.pageIds.get(page)!);
-      const generation = target
-        ? this.cdp?.documentGeneration(target)
-        : undefined;
-      const previousRecovery =
-        target !== undefined && generation !== undefined
-          ? this.cdp?.navigationRecovery(target, generation, url)
+      const target = this.pageTargets.get(id);
+      const gen = target && cdp ? cdp.documentGeneration(target) : undefined;
+      const previous =
+        target && gen !== undefined
+          ? cdp!.navigationRecovery(target, gen, url)
           : undefined;
       try {
-        await page.goto(url, { waitUntil: "commit", timeout: 0 });
+        const res = await page.goto(url, { waitUntil: "commit", timeout: 0 });
+        if (
+          target &&
+          gen !== undefined &&
+          res &&
+          ![204, 205].includes(res.status())
+        )
+          await cdp!.waitForDocumentChange(target, gen);
         return;
       } catch (error) {
         if (this.runtimeLost) throw new BrowserHostRuntimeError(error);
@@ -1356,23 +1359,18 @@ export class BrowserHost {
         if (networkFailure)
           throw new BrowserHostNavigationError(networkFailure, false, url);
         if (
-          awaitRecovery &&
+          target &&
+          gen !== undefined &&
           error instanceof Error &&
-          /net::ERR_ABORTED\b/u.test(error.message) &&
-          target !== undefined &&
-          generation !== undefined
+          /net::ERR_ABORTED\b/u.test(error.message)
         ) {
-          const recovery = this.cdp?.navigationRecovery(
-            target,
-            generation,
-            url,
-          );
-          if (recovery && recovery !== previousRecovery) {
+          const recovery = cdp!.navigationRecovery(target, gen, url);
+          if (recovery && recovery !== previous) {
             await recovery;
             return;
           }
         }
-        const session = this.pageSessions.get(this.pageIds.get(page)!);
+        const session = this.pageSessions.get(id);
         const temporary =
           error instanceof Error &&
           /net::ERR_(?:NAME_NOT_RESOLVED|DNS_TIMED_OUT|CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_REFUSED|TIMED_OUT|NETWORK_CHANGED|EMPTY_RESPONSE)\b/u.test(
@@ -1385,21 +1383,17 @@ export class BrowserHost {
           session.networkAllowed &&
           !session.controller.signal.aborted &&
           !this.closing &&
-          target !== undefined &&
-          generation !== undefined &&
-          this.cdp !== undefined
+          target &&
+          gen !== undefined
         ) {
-          await this.cdp.waitForDocumentChange(target, generation);
-          if (
-            attempt === 0 &&
-            this.cdp.canRetryNavigation(target, generation, url)
-          )
+          await cdp!.waitForDocumentChange(target, gen);
+          if (attempt === 0 && cdp!.canRetryNavigation(target, gen, url))
             continue;
         }
         // A failed redirect cannot authorize replaying its original start URL.
         throw new BrowserHostNavigationError(
           error,
-          temporary && !this.blockedNavigations.has(this.pageIds.get(page)!),
+          temporary && !this.blockedNavigations.has(id),
           url,
         );
       }

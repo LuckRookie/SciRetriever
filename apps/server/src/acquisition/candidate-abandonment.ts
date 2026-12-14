@@ -63,37 +63,61 @@ export class CandidateAbandonmentService {
     signal?: AbortSignal,
   ): Promise<CandidateAbandonmentResult> {
     const input = command(value);
+    return this.abandonMany([input], signal).then(({ reclamation }) =>
+      Object.freeze({ transfer_id: input.transfer_id, reclamation }),
+    );
+  }
+
+  abandonMany(
+    values: readonly unknown[],
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly transfer_ids: readonly string[];
+    readonly reclamation: CandidateAbandonmentResult["reclamation"];
+  }> {
+    const inputs = values.map(command);
+    if (!inputs.length)
+      return Promise.resolve(
+        Object.freeze({
+          transfer_ids: [],
+          reclamation: { deleted: [], preserved: [], missing: [] },
+        }),
+      );
     return this.writes.run(async () => {
       let committed = false;
       try {
         if (signal?.aborted) throw new Error("cancelled");
-        const candidate = await this.transfers.recover(input.transfer_id);
-        if (
-          !candidate ||
-          candidate.sha256 !== input.sha256 ||
-          candidate.capture?.article_id !== input.article_id
-        )
-          throw new Error("candidate mismatch");
-        const parsed = parseDurableCandidate(candidate);
-        const retired = {
-          reference: parsed.reference,
-          artifact: {
-            sha256: parsed.sha256,
-            byte_size: parsed.size_bytes,
-            media_type: "application/pdf",
-          },
-        } as const;
-        const ticket = await this.recovery.prepare([retired]);
+        const parsed = [];
+        for (const input of inputs) {
+          const c = await this.transfers.recover(input.transfer_id);
+          if (
+            !c ||
+            c.sha256 !== input.sha256 ||
+            c.capture?.article_id !== input.article_id
+          )
+            throw new Error("candidate mismatch");
+          parsed.push(parseDurableCandidate(c));
+        }
+        const ticket = await this.recovery.prepare(
+          parsed.map((p) => ({
+            reference: p.reference,
+            artifact: {
+              sha256: p.sha256,
+              byte_size: p.size_bytes,
+              media_type: "application/pdf" as const,
+            },
+          })),
+        );
         if (signal?.aborted) throw new Error("cancelled");
-        const removed = await this.database.retireCandidate(parsed);
-        if (!removed) throw new Error("candidate is in use or stale");
-        committed = true;
-        this.transfers.forgetRetired([parsed.transfer_id]);
+        for (const item of parsed) {
+          if (!(await this.database.retireCandidate(item)))
+            throw new Error("candidate is in use or stale");
+          committed = true;
+        }
+        const transfer_ids = parsed.map((p) => p.transfer_id);
+        this.transfers.forgetRetired(transfer_ids);
         const reclamation = await this.recovery.complete(ticket);
-        return Object.freeze({
-          transfer_id: parsed.transfer_id,
-          reclamation,
-        });
+        return Object.freeze({ transfer_ids, reclamation });
       } catch (cause) {
         throw new CandidateAbandonmentError(committed, cause);
       }
