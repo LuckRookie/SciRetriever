@@ -565,6 +565,13 @@ export class LibraryStatsService {
     }
   }
 
+  /** Remove a deleted account from the cache and pending queue. */
+  removeAccount(accountId: string): void {
+    const idx = this.queue.indexOf(accountId);
+    if (idx >= 0) this.queue.splice(idx, 1);
+    if (this.entries.delete(accountId) && !this.closed) void this.persist();
+  }
+
   /** Wait until all currently queued measurements and cache writes finish. */
   async waitForIdle(): Promise<void> {
     while (this.drainPromise) {

@@ -66,6 +66,10 @@ import {
   RequestContentTypeError,
 } from "./machine-http.js";
 import { PortalProxy } from "./portal-proxy.js";
+import {
+  handleManagedAccountMutation,
+  handleSelfAccountProfile,
+} from "./account-lifecycle.js";
 import { webKeyPath } from "./web-key.js";
 
 const CSP_HEADER =
@@ -136,7 +140,11 @@ export interface PortalAccountManager {
     | { readonly ok: false; readonly code: "accounts-data-root-unsupported" }
   >;
   cleanupFailedLibraryDir(libraryHome: string): Promise<void>;
-  closeLibraryNow(accountId: string): Promise<void>;
+  closeLibraryNow(
+    accountId: string,
+    options?: { readonly drop?: boolean; readonly reason?: string },
+  ): Promise<boolean | void>;
+  removeLibraryStats?(accountId: string): void;
   reopenLibrary(accountId: string): Promise<PortalLibraryStatus>;
   resetAccountServices?(
     accountId: string,
@@ -305,6 +313,14 @@ function json(response: ServerResponse, status: number, value: unknown): void {
     "Content-Length": Buffer.byteLength(body),
   });
   response.end(body);
+}
+
+function sendVerifyClientError(response: ServerResponse, reason: string): void {
+  json(
+    response,
+    reason === "client-required" ? 401 : reason === "csrf-required" ? 403 : 503,
+    { code: reason },
+  );
 }
 
 function redirect(response: ServerResponse, location: string): void {
@@ -577,6 +593,70 @@ export async function startPortalHttp(
       return;
     }
     await proxy.forwardHttp(request, response, resolved.socketPath, identity);
+  }
+
+  async function requireSessionClient(
+    response: ServerResponse,
+    auth: {
+      readonly account: AccountRecord;
+      readonly session: { readonly session_id: string };
+    },
+    clientId: string,
+  ): Promise<boolean> {
+    if (!clientId) {
+      json(response, 401, { code: "client-required" });
+      return false;
+    }
+    const verified = await options.verifyClient(
+      auth.account.account_id,
+      auth.session.session_id,
+      clientId,
+    );
+    if (!verified.ok) {
+      sendVerifyClientError(response, verified.reason);
+      return false;
+    }
+    return true;
+  }
+
+  async function requireSessionPostJson(
+    request: IncomingMessage,
+    response: ServerResponse,
+    origin: string,
+    auth: {
+      readonly account: AccountRecord;
+      readonly session: { readonly session_id: string };
+    },
+    clientId: string,
+    requireJsonType = true,
+  ): Promise<Record<string, unknown> | null> {
+    const csrfHeader = request.headers["x-workbench-csrf"];
+    if (
+      request.headers.origin !== origin ||
+      (requireJsonType &&
+        !isJsonContentType(request.headers["content-type"])) ||
+      typeof csrfHeader !== "string" ||
+      !csrfHeader
+    ) {
+      json(response, 403, { code: "csrf-required" });
+      return null;
+    }
+    const verified = await options.verifyClient(
+      auth.account.account_id,
+      auth.session.session_id,
+      clientId,
+      csrfHeader,
+    );
+    if (!verified.ok) {
+      sendVerifyClientError(response, verified.reason);
+      return null;
+    }
+    const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
+    if (!parsedBody.ok) {
+      json(response, parsedBody.status, { code: "invalid-command" });
+      return null;
+    }
+    return parsedBody.value;
   }
 
   async function handle(
@@ -981,15 +1061,7 @@ export async function startPortalHttp(
           csrfHeader,
         );
         if (!verified.ok) {
-          json(
-            response,
-            verified.reason === "client-required"
-              ? 401
-              : verified.reason === "csrf-required"
-                ? 403
-                : 503,
-            { code: verified.reason },
-          );
+          sendVerifyClientError(response, verified.reason);
           return;
         }
       }
@@ -1063,6 +1135,35 @@ export async function startPortalHttp(
       return;
     }
 
+    if (pathname === "/api/account/profile") {
+      if (request.method !== "POST") {
+        response.setHeader("Allow", "POST");
+        json(response, 405, { code: "method-not-allowed" });
+        return;
+      }
+      const clientId = url.searchParams.get("client_id") ?? "";
+      if (!clientId) {
+        json(response, 401, { code: "client-required" });
+        return;
+      }
+      const body = await requireSessionPostJson(
+        request,
+        response,
+        address.origin,
+        auth,
+        clientId,
+      );
+      if (!body) return;
+      const reply = handleSelfAccountProfile(
+        auth.account,
+        body,
+        options.store,
+        accountPayload,
+      );
+      json(response, reply.status, reply.body);
+      return;
+    }
+
     // 9a-0. Self-service account service reset (portal-handled so members are
     // never locked out when a broken account-layer config prevents library boot).
     if (pathname === "/api/account/services/reset") {
@@ -1098,15 +1199,7 @@ export async function startPortalHttp(
         );
         if (!verified.ok) {
           if (verified.reason !== "library-unavailable" || !hasInitHeader) {
-            json(
-              response,
-              verified.reason === "client-required"
-                ? 401
-                : verified.reason === "csrf-required"
-                  ? 403
-                  : 503,
-              { code: verified.reason },
-            );
+            sendVerifyClientError(response, verified.reason);
             return;
           }
         }
@@ -1165,23 +1258,7 @@ export async function startPortalHttp(
         return;
       }
       if (pathname === "/api/account/keys" && request.method === "GET") {
-        const verified = await options.verifyClient(
-          auth.account.account_id,
-          auth.session.session_id,
-          clientId,
-        );
-        if (!verified.ok) {
-          json(
-            response,
-            verified.reason === "client-required"
-              ? 401
-              : verified.reason === "csrf-required"
-                ? 403
-                : 503,
-            { code: verified.reason },
-          );
-          return;
-        }
+        if (!(await requireSessionClient(response, auth, clientId))) return;
         const primaryAdmin = options.store.findAdminAccount();
         const isPrimaryAdmin =
           primaryAdmin !== null &&
@@ -1221,39 +1298,15 @@ export async function startPortalHttp(
         json(response, 405, { code: "method-not-allowed" });
         return;
       }
-      const csrfHeader = request.headers["x-workbench-csrf"];
-      if (
-        request.headers.origin !== address.origin ||
-        !isJsonContentType(request.headers["content-type"]) ||
-        typeof csrfHeader !== "string" ||
-        !csrfHeader
-      ) {
-        json(response, 403, { code: "csrf-required" });
-        return;
-      }
-      const verified = await options.verifyClient(
-        auth.account.account_id,
-        auth.session.session_id,
+      const body = await requireSessionPostJson(
+        request,
+        response,
+        address.origin,
+        auth,
         clientId,
-        csrfHeader,
       );
-      if (!verified.ok) {
-        json(
-          response,
-          verified.reason === "client-required"
-            ? 401
-            : verified.reason === "csrf-required"
-              ? 403
-              : 503,
-          { code: verified.reason },
-        );
-        return;
-      }
-      const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
-      if (!parsedBody.ok) {
-        json(response, parsedBody.status, { code: "invalid-command" });
-        return;
-      }
+      if (!body) return;
+      const parsedBody = { value: body };
       if (pathname === "/api/account/keys") {
         const bodyKeys = Object.keys(parsedBody.value);
         const rawName = parsedBody.value.name;
@@ -1321,28 +1374,14 @@ export async function startPortalHttp(
         json(response, 405, { code: "method-not-allowed" });
         return;
       }
-      const clientId = url.searchParams.get("client_id") ?? "";
-      if (!clientId) {
-        json(response, 401, { code: "client-required" });
-        return;
-      }
-      const verified = await options.verifyClient(
-        auth.account.account_id,
-        auth.session.session_id,
-        clientId,
-      );
-      if (!verified.ok) {
-        json(
+      if (
+        !(await requireSessionClient(
           response,
-          verified.reason === "client-required"
-            ? 401
-            : verified.reason === "csrf-required"
-              ? 403
-              : 503,
-          { code: verified.reason },
-        );
+          auth,
+          url.searchParams.get("client_id") ?? "",
+        ))
+      )
         return;
-      }
       const rawLimit = url.searchParams.get("limit");
       if (rawLimit !== null && !/^[0-9]{1,3}$/u.test(rawLimit)) {
         json(response, 400, { code: "audit-query-invalid" });
@@ -1378,23 +1417,7 @@ export async function startPortalHttp(
           json(response, 405, { code: "method-not-allowed" });
           return;
         }
-        const verified = await options.verifyClient(
-          auth.account.account_id,
-          auth.session.session_id,
-          clientId,
-        );
-        if (!verified.ok) {
-          json(
-            response,
-            verified.reason === "client-required"
-              ? 401
-              : verified.reason === "csrf-required"
-                ? 403
-                : 503,
-            { code: verified.reason },
-          );
-          return;
-        }
+        if (!(await requireSessionClient(response, auth, clientId))) return;
         json(response, 200, {
           sessions: options.store.listSessionsForAccount(
             auth.account.account_id,
@@ -1408,38 +1431,16 @@ export async function startPortalHttp(
         json(response, 405, { code: "method-not-allowed" });
         return;
       }
-      const csrfHeader = request.headers["x-workbench-csrf"];
-      if (
-        request.headers.origin !== address.origin ||
-        typeof csrfHeader !== "string" ||
-        !csrfHeader
-      ) {
-        json(response, 403, { code: "csrf-required" });
-        return;
-      }
-      const verified = await options.verifyClient(
-        auth.account.account_id,
-        auth.session.session_id,
+      const body = await requireSessionPostJson(
+        request,
+        response,
+        address.origin,
+        auth,
         clientId,
-        csrfHeader,
+        false,
       );
-      if (!verified.ok) {
-        json(
-          response,
-          verified.reason === "client-required"
-            ? 401
-            : verified.reason === "csrf-required"
-              ? 403
-              : 503,
-          { code: verified.reason },
-        );
-        return;
-      }
-      const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
-      if (!parsedBody.ok) {
-        json(response, parsedBody.status, { code: "invalid-command" });
-        return;
-      }
+      if (!body) return;
+      const parsedBody = { value: body };
       if (pathname === "/api/auth/sessions/revoke") {
         const keys = Object.keys(parsedBody.value);
         const targetId = parsedBody.value.id;
@@ -1505,23 +1506,7 @@ export async function startPortalHttp(
           pathname === "/api/accounts/data-root" ||
           usageHistoryMatch !== null)
       ) {
-        const verified = await options.verifyClient(
-          auth.account.account_id,
-          auth.session.session_id,
-          clientId,
-        );
-        if (!verified.ok) {
-          json(
-            response,
-            verified.reason === "client-required"
-              ? 401
-              : verified.reason === "csrf-required"
-                ? 403
-                : 503,
-            { code: verified.reason },
-          );
-          return;
-        }
+        if (!(await requireSessionClient(response, auth, clientId))) return;
         if (pathname === "/api/accounts") {
           const accounts = options.store.listAccounts();
           options.accounts.scheduleAllLibraryStats?.(
@@ -1579,39 +1564,15 @@ export async function startPortalHttp(
         json(response, 405, { code: "method-not-allowed" });
         return;
       }
-      const csrfHeader = request.headers["x-workbench-csrf"];
-      if (
-        request.headers.origin !== address.origin ||
-        !isJsonContentType(request.headers["content-type"]) ||
-        typeof csrfHeader !== "string" ||
-        !csrfHeader
-      ) {
-        json(response, 403, { code: "csrf-required" });
-        return;
-      }
-      const verified = await options.verifyClient(
-        auth.account.account_id,
-        auth.session.session_id,
+      const body = await requireSessionPostJson(
+        request,
+        response,
+        address.origin,
+        auth,
         clientId,
-        csrfHeader,
       );
-      if (!verified.ok) {
-        json(
-          response,
-          verified.reason === "client-required"
-            ? 401
-            : verified.reason === "csrf-required"
-              ? 403
-              : 503,
-          { code: verified.reason },
-        );
-        return;
-      }
-      const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
-      if (!parsedBody.ok) {
-        json(response, parsedBody.status, { code: "invalid-command" });
-        return;
-      }
+      if (!body) return;
+      const parsedBody = { value: body };
 
       if (pathname === "/api/accounts") {
         const keys = Object.keys(parsedBody.value);
@@ -1723,7 +1684,7 @@ export async function startPortalHttp(
       }
 
       const subMatch =
-        /^\/api\/accounts\/([0-9a-f-]{36})\/(disable|enable|reset-password|reopen|reset-services|quota|measure-disk)$/iu.exec(
+        /^\/api\/accounts\/([0-9a-f-]{36})\/(disable|enable|reset-password|reopen|reset-services|quota|measure-disk|profile|role|delete)$/iu.exec(
           pathname,
         );
       if (!subMatch) {
@@ -1732,6 +1693,23 @@ export async function startPortalHttp(
       }
       const targetAccountId = subMatch[1]!;
       const action = subMatch[2]!;
+
+      if (action === "profile" || action === "role" || action === "delete") {
+        const reply = await handleManagedAccountMutation({
+          action,
+          targetAccountId,
+          actor: auth.account,
+          body: parsedBody.value,
+          store: options.store,
+          accounts: options.accounts,
+          managedPayload: managedAccountPayload,
+          revokeSession,
+          revokeAgentKey,
+          revokeAccount: (id) => proxy.revokeAccount(id),
+        });
+        json(response, reply.status, reply.body);
+        return;
+      }
 
       if (action === "disable") {
         if (Object.keys(parsedBody.value).length !== 0) {

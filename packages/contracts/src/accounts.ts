@@ -243,3 +243,59 @@ export function parseAccountsDataRootUpdateRequest(
   }
   return Object.freeze({ path: r.path });
 }
+
+export type AccountRole = "admin" | "member";
+export type AccountStatus = "active" | "disabled";
+export interface AccountLibrarySummary {
+  readonly open: boolean;
+  readonly busy: boolean;
+  readonly failed: boolean;
+  readonly failure_code?: string | null;
+  readonly failure_reason?: string | null;
+}
+export interface SelfAccountSummary {
+  readonly id: string;
+  readonly username: string;
+  readonly display_name: string;
+  readonly role: AccountRole;
+  readonly must_change_password: boolean;
+}
+export interface ManagedAccountSummary {
+  readonly id: string;
+  readonly username: string;
+  readonly display_name: string;
+  readonly role: AccountRole;
+  readonly status: AccountStatus;
+  readonly created_at: string;
+  readonly last_login_at: string | null;
+  readonly library: AccountLibrarySummary;
+}
+export interface AccountProfileUpdateRequest {
+  readonly username?: string;
+  readonly display_name?: string;
+}
+export interface AccountProfileUpdateResponse {
+  readonly account: ManagedAccountSummary;
+}
+export interface SelfAccountProfileUpdateRequest {
+  readonly display_name: string;
+}
+export interface SelfAccountProfileUpdateResponse {
+  readonly account: SelfAccountSummary;
+}
+export interface AccountRoleUpdateRequest {
+  readonly role: AccountRole;
+}
+export interface AccountRoleUpdateResponse {
+  readonly account: ManagedAccountSummary;
+  readonly library_restarted: boolean;
+}
+export interface AccountDeleteRequest {
+  readonly confirm_username: string;
+}
+export interface AccountDeleteResponse {
+  readonly deleted: true;
+  readonly id: string;
+  readonly username: string;
+  readonly library_home: string;
+}

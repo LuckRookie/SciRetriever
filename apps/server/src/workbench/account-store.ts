@@ -6,8 +6,16 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import {
   ACCOUNT_USAGE_HISTORY_MAX_MONTHS,
   type AccountMonthlyUsageEntry,
+  type AccountRole,
+  type AccountStatus,
   type AccountUsageHistory,
 } from "@sciretriever/contracts";
+import {
+  deleteAccountTx,
+  inImmediateTx,
+  setAccountRoleTx,
+  updateAccountProfileTx,
+} from "./account-lifecycle.js";
 import {
   WEB_SESSION_TOUCH_WRITE_INTERVAL_MS,
   WEB_SESSION_TTL_MS,
@@ -30,8 +38,7 @@ export const ADMIN_DEFAULT_USERNAME = "admin";
 export const ADMIN_DEFAULT_DISPLAY_NAME = "管理员";
 export const ADMIN_LEGACY_KEY_NAME = "原 web 钥匙";
 
-export type AccountRole = "admin" | "member";
-export type AccountStatus = "active" | "disabled";
+export type { AccountRole, AccountStatus };
 
 export interface AccountRecord {
   readonly account_id: string;
@@ -494,29 +501,19 @@ export class AccountStore {
     this.db = db;
     this.dbPath = dbPath;
     this.schemaVersion = schemaVersion;
+    const cols =
+      "account_id, username, username_key, display_name, role, status, library_home, password_salt, password_hash, must_change_password, created_at, password_changed_at, last_login_at";
     this.stmtFindByUsernameKey = db.prepare(
-      `SELECT account_id, username, username_key, display_name, role, status,
-              library_home, password_salt, password_hash, must_change_password,
-              created_at, password_changed_at, last_login_at
-       FROM accounts WHERE username_key = ?`,
+      `SELECT ${cols} FROM accounts WHERE username_key = ?`,
     );
     this.stmtFindById = db.prepare(
-      `SELECT account_id, username, username_key, display_name, role, status,
-              library_home, password_salt, password_hash, must_change_password,
-              created_at, password_changed_at, last_login_at
-       FROM accounts WHERE account_id = ?`,
+      `SELECT ${cols} FROM accounts WHERE account_id = ?`,
     );
     this.stmtFindAdmin = db.prepare(
-      `SELECT account_id, username, username_key, display_name, role, status,
-              library_home, password_salt, password_hash, must_change_password,
-              created_at, password_changed_at, last_login_at
-       FROM accounts WHERE role = 'admin' ORDER BY created_at ASC, account_id ASC LIMIT 1`,
+      `SELECT ${cols} FROM accounts WHERE role = 'admin' ORDER BY created_at ASC, account_id ASC LIMIT 1`,
     );
     this.stmtListAccounts = db.prepare(
-      `SELECT account_id, username, username_key, display_name, role, status,
-              library_home, password_salt, password_hash, must_change_password,
-              created_at, password_changed_at, last_login_at
-       FROM accounts ORDER BY created_at ASC, account_id ASC`,
+      `SELECT ${cols} FROM accounts ORDER BY created_at ASC, account_id ASC`,
     );
     this.stmtCountActiveAdmins = db.prepare(
       `SELECT count(*) AS n FROM accounts WHERE role = 'admin' AND status = 'active'`,
@@ -993,16 +990,12 @@ export class AccountStore {
     const tokenHash = sha256Buffer(token);
     const sessionId = randomUUID();
 
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    const created = inImmediateTx(this.db, () => {
       this.stmtDeleteExpiredForAccount.run(input.accountId, nowIso);
       const count = (
         this.stmtCountSessionsForAccount.get(input.accountId) as { n: number }
       ).n;
-      if (count >= ACCOUNT_SESSION_LIMIT) {
-        this.db.exec("ROLLBACK");
-        return { ok: false, code: "login-session-limit" };
-      }
+      if (count >= ACCOUNT_SESSION_LIMIT) return false;
       this.stmtInsertSession.run(
         sessionId,
         input.accountId,
@@ -1014,15 +1007,9 @@ export class AccountStore {
         expiresIso,
       );
       this.stmtUpdateLastLogin.run(nowIso, input.accountId);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw error;
-    }
+      return true;
+    });
+    if (!created) return { ok: false, code: "login-session-limit" };
     this.lastPersistedAt.set(sessionId, nowMs);
     return {
       ok: true,
@@ -1101,24 +1088,15 @@ export class AccountStore {
 
   revokeAllSessionsForAccount(accountId: string): readonly string[] {
     if (this.closed) return [];
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    const ids = inImmediateTx(this.db, () => {
       const rows = this.stmtListSessionIdsForAccount.all(accountId) as {
         session_id: string;
       }[];
       this.stmtDeleteAllSessionsForAccount.run(accountId);
-      this.db.exec("COMMIT");
-      const ids = rows.map((r) => r.session_id);
-      for (const id of ids) this.lastPersistedAt.delete(id);
-      return ids;
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw error;
-    }
+      return rows.map((r) => r.session_id);
+    });
+    for (const id of ids) this.lastPersistedAt.delete(id);
+    return ids;
   }
 
   /**
@@ -1134,12 +1112,11 @@ export class AccountStore {
     const hash = await derivePasswordHash(input.newPassword, salt);
     const nowIso = new Date().toISOString();
     try {
-      this.db.exec("BEGIN IMMEDIATE");
-      try {
+      const revokedIds = inImmediateTx(this.db, () => {
         const rows = this.stmtListSessionIdsForAccount.all(input.accountId) as {
           session_id: string;
         }[];
-        const revokedIds = rows
+        const ids = rows
           .map((r) => r.session_id)
           .filter((id) => id !== input.currentSessionId);
         this.stmtUpdatePassword.run(salt, hash, nowIso, input.accountId);
@@ -1153,19 +1130,12 @@ export class AccountStore {
           input.accountId,
           "account.change-password",
           input.accountId,
-          JSON.stringify({ revoked_other_sessions: revokedIds.length }),
+          JSON.stringify({ revoked_other_sessions: ids.length }),
         );
-        this.db.exec("COMMIT");
-        for (const id of revokedIds) this.lastPersistedAt.delete(id);
-        return revokedIds;
-      } catch (error) {
-        try {
-          this.db.exec("ROLLBACK");
-        } catch {
-          // Ignore rollback failure.
-        }
-        throw error;
-      }
+        return ids;
+      });
+      for (const id of revokedIds) this.lastPersistedAt.delete(id);
+      return revokedIds;
     } finally {
       salt.fill(0);
       hash.fill(0);
@@ -1177,8 +1147,7 @@ export class AccountStore {
   ): readonly { readonly accountId: string; readonly sessionId: string }[] {
     if (this.closed) return [];
     const nowIso = new Date(nowMs).toISOString();
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    return inImmediateTx(this.db, () => {
       const expired = this.stmtListExpiredSessions.all(nowIso) as {
         session_id: string;
         account_id: string;
@@ -1187,19 +1156,11 @@ export class AccountStore {
         this.stmtDeleteSessionById.run(row.session_id);
         this.lastPersistedAt.delete(row.session_id);
       }
-      this.db.exec("COMMIT");
       return expired.map((row) => ({
         accountId: row.account_id,
         sessionId: row.session_id,
       }));
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw error;
-    }
+    });
   }
 
   listAccounts(): readonly AccountRecord[] {
@@ -1225,13 +1186,12 @@ export class AccountStore {
     const hash = await derivePasswordHash(input.initialPassword, salt);
     const nowIso = new Date().toISOString();
     try {
-      this.db.exec("BEGIN IMMEDIATE");
-      try {
-        const existing = this.stmtFindByUsernameKey.get(input.usernameKey);
-        if (existing) {
-          this.db.exec("ROLLBACK");
-          return { ok: false, code: "account-username-exists" };
-        }
+      return inImmediateTx(this.db, () => {
+        if (this.stmtFindByUsernameKey.get(input.usernameKey))
+          return {
+            ok: false as const,
+            code: "account-username-exists" as const,
+          };
         this.stmtInsertAccount.run(
           input.accountId,
           input.username,
@@ -1260,16 +1220,8 @@ export class AccountStore {
           string,
           unknown
         >;
-        this.db.exec("COMMIT");
-        return { ok: true, account: mapAccountRow(created) };
-      } catch (error) {
-        try {
-          this.db.exec("ROLLBACK");
-        } catch {
-          // Ignore rollback failure.
-        }
-        throw error;
-      }
+        return { ok: true as const, account: mapAccountRow(created) };
+      });
     } finally {
       salt.fill(0);
       hash.fill(0);
@@ -1297,29 +1249,25 @@ export class AccountStore {
       return { ok: false, code: "cannot-disable-self" };
     }
     const nowIso = new Date().toISOString();
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    const res = inImmediateTx(this.db, () => {
       const row = this.stmtFindById.get(input.targetAccountId) as
         | Record<string, unknown>
         | undefined;
-      if (!row) {
-        this.db.exec("ROLLBACK");
-        return { ok: false, code: "account-not-found" };
-      }
+      if (!row)
+        return { ok: false as const, code: "account-not-found" as const };
       const target = mapAccountRow(row);
       if (target.role === "admin" && target.status === "active") {
         const activeAdmins = (this.stmtCountActiveAdmins.get() as { n: number })
           .n;
-        if (activeAdmins <= 1) {
-          this.db.exec("ROLLBACK");
-          return { ok: false, code: "last-admin-required" };
-        }
+        if (activeAdmins <= 1)
+          return { ok: false as const, code: "last-admin-required" as const };
       }
       this.stmtUpdateAccountStatus.run("disabled", input.targetAccountId);
-      const sessionRows = this.stmtListSessionIdsForAccount.all(
-        input.targetAccountId,
-      ) as { session_id: string }[];
-      const revokedIds = sessionRows.map((r) => r.session_id);
+      const revokedIds = (
+        this.stmtListSessionIdsForAccount.all(input.targetAccountId) as {
+          session_id: string;
+        }[]
+      ).map((r) => r.session_id);
       this.stmtDeleteAllSessionsForAccount.run(input.targetAccountId);
       this.stmtInsertAudit.run(
         randomUUID(),
@@ -1333,21 +1281,15 @@ export class AccountStore {
         string,
         unknown
       >;
-      this.db.exec("COMMIT");
-      for (const id of revokedIds) this.lastPersistedAt.delete(id);
       return {
-        ok: true,
+        ok: true as const,
         account: mapAccountRow(updated),
         revokedSessionIds: revokedIds,
       };
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw error;
-    }
+    });
+    if (res.ok)
+      for (const id of res.revokedSessionIds) this.lastPersistedAt.delete(id);
+    return res;
   }
 
   enableAccount(input: {
@@ -1358,15 +1300,9 @@ export class AccountStore {
     | { readonly ok: false; readonly code: "account-not-found" } {
     if (this.closed) return { ok: false, code: "account-not-found" };
     const nowIso = new Date().toISOString();
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const row = this.stmtFindById.get(input.targetAccountId) as
-        | Record<string, unknown>
-        | undefined;
-      if (!row) {
-        this.db.exec("ROLLBACK");
-        return { ok: false, code: "account-not-found" };
-      }
+    return inImmediateTx(this.db, () => {
+      if (!this.stmtFindById.get(input.targetAccountId))
+        return { ok: false as const, code: "account-not-found" as const };
       this.stmtUpdateAccountStatus.run("active", input.targetAccountId);
       this.stmtInsertAudit.run(
         randomUUID(),
@@ -1374,22 +1310,14 @@ export class AccountStore {
         input.actorAccountId,
         "account.enable",
         input.targetAccountId,
-        JSON.stringify({}),
+        "{}",
       );
       const updated = this.stmtFindById.get(input.targetAccountId) as Record<
         string,
         unknown
       >;
-      this.db.exec("COMMIT");
-      return { ok: true, account: mapAccountRow(updated) };
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw error;
-    }
+      return { ok: true as const, account: mapAccountRow(updated) };
+    });
   }
 
   async resetAccountPassword(input: {
@@ -1420,12 +1348,9 @@ export class AccountStore {
       hash = await derivePasswordHash(input.newPassword, salt),
       nowIso = new Date().toISOString();
     try {
-      this.db.exec("BEGIN IMMEDIATE");
-      try {
-        if (!this.stmtFindById.get(input.targetAccountId)) {
-          this.db.exec("ROLLBACK");
-          return { ok: false, code: "account-not-found" };
-        }
+      const res = inImmediateTx(this.db, () => {
+        if (!this.stmtFindById.get(input.targetAccountId))
+          return { ok: false as const, code: "account-not-found" as const };
         const revokedIds = (
           this.stmtListSessionIdsForAccount.all(input.targetAccountId) as {
             session_id: string;
@@ -1433,33 +1358,50 @@ export class AccountStore {
         ).map((r) => r.session_id);
         this.stmtResetPassword.run(salt, hash, nowIso, input.targetAccountId);
         this.stmtDeleteAllSessionsForAccount.run(input.targetAccountId);
-        const detail = JSON.stringify({
-          revoked_sessions: revokedIds.length,
-          ...input.auditDetail,
-        });
         this.stmtInsertAudit.run(
           randomUUID(),
           nowIso,
           input.actorAccountId,
           "account.reset-password",
           input.targetAccountId,
-          detail,
+          JSON.stringify({
+            revoked_sessions: revokedIds.length,
+            ...input.auditDetail,
+          }),
         );
-        this.db.exec("COMMIT");
-        for (const id of revokedIds) this.lastPersistedAt.delete(id);
-        return { ok: true, revokedSessionIds: revokedIds };
-      } catch (error) {
-        try {
-          this.db.exec("ROLLBACK");
-        } catch {
-          /* ignore */
-        }
-        throw error;
-      }
+        return { ok: true as const, revokedSessionIds: revokedIds };
+      });
+      if (res.ok)
+        for (const id of res.revokedSessionIds) this.lastPersistedAt.delete(id);
+      return res;
     } finally {
       salt.fill(0);
       hash.fill(0);
     }
+  }
+
+  updateAccountProfile(input: Parameters<typeof updateAccountProfileTx>[2]) {
+    if (this.closed)
+      return { ok: false as const, code: "account-not-found" as const };
+    return updateAccountProfileTx(this.db, mapAccountRow, input);
+  }
+
+  setAccountRole(input: Parameters<typeof setAccountRoleTx>[2]) {
+    if (this.closed)
+      return { ok: false as const, code: "account-not-found" as const };
+    return setAccountRoleTx(this.db, mapAccountRow, input);
+  }
+
+  deleteAccount(input: Parameters<typeof deleteAccountTx>[2]) {
+    if (this.closed)
+      return { ok: false as const, code: "account-not-found" as const };
+    const result = deleteAccountTx(this.db, mapAccountRow, input);
+    if (result.ok) {
+      for (const id of result.revokedSessionIds)
+        this.lastPersistedAt.delete(id);
+      for (const id of result.revokedKeyIds) this.lastKeyPersistedAt.delete(id);
+    }
+    return result;
   }
 
   listAgentKeysForAccount(accountId: string): readonly AgentKeyRecord[] {
@@ -1500,46 +1442,33 @@ export class AccountStore {
     const key = `${AGENT_KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
     const keySha256 = sha256Buffer(key);
     const nowIso = new Date().toISOString();
-    this.db.exec("BEGIN IMMEDIATE");
     try {
-      const activeCount = (
-        this.stmtCountActiveAgentKeys.get(input.accountId) as { n: number }
-      ).n;
-      if (activeCount >= AGENT_KEY_LIMIT) {
-        this.db.exec("ROLLBACK");
-        return { ok: false, code: "agent-key-limit" };
-      }
-      const existing = this.stmtFindActiveAgentKeyByName.get(
-        input.accountId,
-        input.nameKey,
-      );
-      if (existing) {
-        this.db.exec("ROLLBACK");
-        return { ok: false, code: "agent-key-name-exists" };
-      }
-      this.stmtInsertAgentKey.run(
-        keyId,
-        input.accountId,
-        input.name,
-        input.nameKey,
-        keySha256,
-        nowIso,
-      );
-      this.db.exec("COMMIT");
-      return {
-        ok: true,
-        key_id: keyId,
-        name: input.name,
-        key,
-        created_at: nowIso,
-      };
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw error;
+      return inImmediateTx(this.db, () => {
+        const activeCount = (
+          this.stmtCountActiveAgentKeys.get(input.accountId) as { n: number }
+        ).n;
+        if (activeCount >= AGENT_KEY_LIMIT)
+          return { ok: false as const, code: "agent-key-limit" as const };
+        if (
+          this.stmtFindActiveAgentKeyByName.get(input.accountId, input.nameKey)
+        )
+          return { ok: false as const, code: "agent-key-name-exists" as const };
+        this.stmtInsertAgentKey.run(
+          keyId,
+          input.accountId,
+          input.name,
+          input.nameKey,
+          keySha256,
+          nowIso,
+        );
+        return {
+          ok: true as const,
+          key_id: keyId,
+          name: input.name,
+          key,
+          created_at: nowIso,
+        };
+      });
     } finally {
       keySha256.fill(0);
     }
@@ -1860,8 +1789,7 @@ export class AccountStore {
       Number.isSafeInteger(input.amount) && input.amount >= 0
         ? input.amount
         : 0;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    return inImmediateTx(this.db, () => {
       this.stmtInsertUsageEntry.run(
         entryId,
         input.accountId,
@@ -1887,15 +1815,11 @@ export class AccountStore {
         input.month,
         input.category,
       ) as { amount: number } | undefined;
-      this.db.exec("COMMIT");
       return {
         entry_id: entryId,
         used: updated ? Number(updated.amount) : amount,
       };
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
   setAccountQuotas(input: {
@@ -1907,13 +1831,9 @@ export class AccountStore {
   }):
     | { readonly ok: true; readonly changed: readonly AccountQuotaCategory[] }
     | { readonly ok: false; readonly code: "account-not-found" } {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const target = this.stmtFindById.get(input.targetAccountId);
-      if (!target) {
-        this.db.exec("ROLLBACK");
-        return { ok: false, code: "account-not-found" };
-      }
+    return inImmediateTx(this.db, () => {
+      if (!this.stmtFindById.get(input.targetAccountId))
+        return { ok: false as const, code: "account-not-found" as const };
       const changed: AccountQuotaCategory[] = [];
       const detail: Record<string, unknown> = {};
       if (input.agents !== undefined) {
@@ -1946,12 +1866,8 @@ export class AccountStore {
         input.targetAccountId,
         JSON.stringify(detail),
       );
-      this.db.exec("COMMIT");
-      return { ok: true, changed };
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+      return { ok: true as const, changed };
+    });
   }
 
   close(): void {

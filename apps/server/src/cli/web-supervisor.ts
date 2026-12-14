@@ -2161,9 +2161,20 @@ export async function startWebSupervisor(
     },
     socketPath: string,
   ): ManagedLibraryProcess {
+    async function refreshAllOpenQuotas(): Promise<void> {
+      if (!(await refreshResourceLimits())) return;
+      for (const openLib of libraries.values()) {
+        if (openLib.isOpen)
+          await notifyQuotaAvailableForAccount(
+            openLib.accountId,
+            ACCOUNT_QUOTA_CATEGORIES,
+          );
+      }
+    }
     let lib = libraries.get(account.account_id);
     if (!lib) {
-      const alwaysOn = account.account_id === adminAccountId;
+      const alwaysOn =
+        account.account_id === adminAccountId && account.role === "admin";
       lib = new ManagedLibraryProcess({
         accountId: account.account_id,
         role: account.role,
@@ -2176,9 +2187,7 @@ export async function startWebSupervisor(
         resources,
         keyFile: resolvedKey.keyFile,
         options,
-        onOperatorStop: () => {
-          void stop();
-        },
+        onOperatorStop: () => void stop(),
         onProtocolFailure: () => {
           protocolFailed = true;
           void stop();
@@ -2191,62 +2200,35 @@ export async function startWebSupervisor(
         ...(alwaysOn
           ? {
               onAdminHandoffApplied: () => {
-                void refreshResourceLimits().then(async (ok) => {
-                  if (!ok) return;
-                  for (const openLib of libraries.values()) {
-                    if (openLib.isOpen) {
-                      await notifyQuotaAvailableForAccount(
-                        openLib.accountId,
-                        ACCOUNT_QUOTA_CATEGORIES,
-                      );
-                    }
-                  }
-                });
+                void refreshAllOpenQuotas();
                 markNonAdminLibrariesStale();
               },
+            }
+          : {}),
+        ...(account.role === "admin"
+          ? {
               onAdminConfigPublished: async (sections: readonly string[]) => {
-                if (sections.includes("accounts")) {
-                  if (await refreshResourceLimits()) {
-                    for (const openLib of libraries.values()) {
-                      if (openLib.isOpen) {
-                        await notifyQuotaAvailableForAccount(
-                          openLib.accountId,
-                          ACCOUNT_QUOTA_CATEGORIES,
-                        );
-                      }
-                    }
-                  }
-                }
-                // Any system-layer publish or credential update clears failed flags on
-                // member libraries so the next request reopens them on demand.
-                for (const lib of libraries.values()) {
-                  if (lib.alwaysOn) continue;
-                  if (lib.failed) {
-                    lib.reopen();
-                  }
-                }
-                if (
-                  sections.some((s) =>
-                    [
-                      "models",
-                      "parsing",
-                      "providers",
-                      "defaults",
-                      "analyze",
-                      "proofread",
-                      "tags",
-                      "credentials",
-                    ].includes(s),
-                  )
-                ) {
+                if (sections.includes("accounts")) await refreshAllOpenQuotas();
+                const isOther = (o: ManagedLibraryProcess) =>
+                  !o.alwaysOn && o.accountId !== account.account_id;
+                for (const o of libraries.values())
+                  if (isOther(o) && o.failed) o.reopen();
+                const staleKeys = [
+                  "models",
+                  "parsing",
+                  "providers",
+                  "defaults",
+                  "analyze",
+                  "proofread",
+                  "tags",
+                  "credentials",
+                ];
+                if (sections.some((s) => staleKeys.includes(s))) {
                   const recycles: Promise<boolean>[] = [];
-                  for (const lib of libraries.values()) {
-                    if (lib.alwaysOn) continue;
-                    if (lib.isOpen || lib.isStarting) {
-                      lib.configStale = true;
-                      recycles.push(
-                        recycleIfIdle(lib, "web-config-stale-close"),
-                      );
+                  for (const o of libraries.values()) {
+                    if (isOther(o) && (o.isOpen || o.isStarting)) {
+                      o.configStale = true;
+                      recycles.push(recycleIfIdle(o, "web-config-stale-close"));
                     }
                   }
                   await Promise.allSettled(recycles);
@@ -2616,11 +2598,19 @@ export async function startWebSupervisor(
             () => undefined,
           );
         },
-        closeLibraryNow: async (accountId) => {
+        closeLibraryNow: async (accountId, closeOpts) => {
           const lib = libraries.get(accountId);
-          if (!lib) return;
-          await lib.stopGracefully("web-account-disabled");
+          const active = Boolean(lib && (lib.isOpen || lib.isStarting));
+          await lib?.stopGracefully(
+            closeOpts?.reason ?? "web-account-disabled",
+          );
+          if (closeOpts?.drop) {
+            libraries.delete(accountId);
+            socketPathsByAccount.delete(accountId);
+          }
+          return active;
         },
+        removeLibraryStats: (id) => libraryStats.removeAccount(id),
         reopenLibrary: async (accountId) => {
           const lib = libraries.get(accountId);
           if (!lib) return { open: false, busy: false, failed: false };

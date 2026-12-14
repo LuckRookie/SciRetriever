@@ -32,7 +32,7 @@
 
 - 数据根来自系统配置 `[accounts] data_root`，须是绝对路径；没设时，默认为 `~/.sciretriever/accounts`。
 - 数据根所在的文件系统必须是本机磁盘，用白名单判断（`workbench/data-root-fs.ts`，读 `/proc/self/mountinfo`，先解析符号链接）。NFS、SMB、FUSE 等网络或用户态文件系统，以及重启即丢的 tmpfs，都不在白名单内。门户启动时检查一次，建成员前再检查一次；不通过时拒绝创建成员库，返回 `accounts-data-root-unsupported`。
-- 账号 id 是随机 UUID，创建后不变。改用户名不搬目录；改用户名与显示名是目标，尚未实现（第 6 节）。
+- 账号 id 是随机 UUID，创建后不变。改用户名不搬目录，删除账号不删目录（第 6 节）。
 - 成员库进程使用的配置：
   - 读系统层的 `config.toml` 与 `credentials.toml`；
   - 只有 catalog 路径与文件根，改为自己库目录下的默认位置；
@@ -133,13 +133,14 @@
 
 以下路由由门户处理，不转发：
 
-| 路由                                            | 谁能用   | 内容                                                                                          |
-| ----------------------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
-| GET `/api/account`                              | 已登录者 | `{id, username, display_name, role, must_change_password}`                                    |
-| POST `/api/account/password`                    | 已登录者 | `{current_password, new_password}`。成功后清除 `must_change_password`，并作废本账号的其他会话 |
-| GET `/api/auth/sessions`                        | 已登录者 | 本账号的会话列表，字段同原接口                                                                |
-| POST `/api/auth/sessions/revoke`、`/revoke-all` | 已登录者 | 只作用于本账号的会话                                                                          |
-| `/api/accounts/*`                               | 管理员   | 账号管理（第 6 节）                                                                           |
+| 路由                                            | 谁能用   | 内容                                                                                              |
+| ----------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------- |
+| GET `/api/account`                              | 已登录者 | `{id, username, display_name, role, must_change_password}`                                        |
+| POST `/api/account/profile`                     | 已登录者 | `{display_name}`，改本人的显示名；用户名只能由管理员改（成员带 `username` 返回 403 `admin-only`） |
+| POST `/api/account/password`                    | 已登录者 | `{current_password, new_password}`。成功后清除 `must_change_password`，并作废本账号的其他会话     |
+| GET `/api/auth/sessions`                        | 已登录者 | 本账号的会话列表，字段同原接口                                                                    |
+| POST `/api/auth/sessions/revoke`、`/revoke-all` | 已登录者 | 只作用于本账号的会话                                                                              |
+| `/api/accounts/*`                               | 管理员   | 账号管理（第 6 节）                                                                               |
 
 - 新密码规则：8 到 1024 字节，不能与用户名相同，不能与当前密码相同。
 - 这些路由的 CSRF 规则与库进程的写路由相同：同源 Origin，加上库进程签发的客户端与 CSRF 令牌。门户通过 IPC `verify-client` 请该账号的库进程核对，库进程不可用时返回 503。必须改密码期间的例外见 4.2。
@@ -187,19 +188,21 @@
 
 ## 6. 账号管理（管理员）
 
-| 路由                                         | 内容                                                                                                                                        |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| GET `/api/accounts`                          | 账号列表：`id, username, display_name, role, status, created_at, last_login_at, library: {open, busy, failed}`                              |
-| POST `/api/accounts`                         | `{username, display_name, role, initial_password}`。建账号、建库目录（0700），`must_change_password=true`。库进程在第一次请求时启动并建空库 |
-| POST `/api/accounts/<id>/disable`、`/enable` | 停用时作废该账号全部会话，关闭它的库进程（忙也关，任务记为中断，照原恢复规则）                                                              |
-| POST `/api/accounts/<id>/reset-password`     | `{new_password}`。设 `must_change_password=true`，作废该账号全部会话                                                                        |
-| POST `/api/accounts/<id>/reopen`             | 清除 failed 状态                                                                                                                            |
+| 路由                                         | 内容                                                                                                                                                                                                                                                                                                                        |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET `/api/accounts`                          | 账号列表：`id, username, display_name, role, status, created_at, last_login_at, library: {open, busy, failed}`                                                                                                                                                                                                              |
+| POST `/api/accounts`                         | `{username, display_name, role, initial_password}`。建账号、建库目录（0700），`must_change_password=true`。库进程在第一次请求时启动并建空库                                                                                                                                                                                 |
+| POST `/api/accounts/<id>/disable`、`/enable` | 停用时作废该账号全部会话，关闭它的库进程（忙也关，任务记为中断，照原恢复规则）                                                                                                                                                                                                                                              |
+| POST `/api/accounts/<id>/reset-password`     | `{new_password}`。设 `must_change_password=true`，作废该账号全部会话                                                                                                                                                                                                                                                        |
+| POST `/api/accounts/<id>/profile`            | `{username?, display_name?}`（至少一项），可改任何账号含自己；与建号同一校验（NFC、`username_key` 唯一），重名 409 `username-taken`；id、库目录、会话与钥匙不变                                                                                                                                                             |
+| POST `/api/accounts/<id>/role`               | `{role: "admin" \| "member"}`；不能降自己（409 `cannot-demote-self`），须保留至少一个启用管理员（409 `last-admin-required`）；库进程启动时固定身份，变更后按停用方式关闭、下次请求按新身份重开，响应带 `library_restarted`                                                                                                  |
+| POST `/api/accounts/<id>/delete`             | `{confirm_username}`（按 `username_key` 核对，否则 400 `confirm-username-mismatch`）；只能删已停用账号（409 `account-not-disabled`），不能删自己（409 `cannot-delete-self`）；删账号、会话、Agent 钥匙与额度覆盖行，关库进程，保留磁盘库目录、用量账本与审计行；响应带 `library_home`，删除后用户名可重建（新 id 与新目录） |
+| POST `/api/accounts/<id>/reopen`             | 清除 failed 状态                                                                                                                                                                                                                                                                                                            |
 
-- 管理员不能停用自己，不能把自己降为成员，系统里至少保留一个启用的管理员。
-- 第一期不提供删除账号与改角色。
-- 目标（尚未实现）：改账号的用户名与显示名，包括管理员改自己的用户名（第 7 节）。现在账号库、门户路由与设置页都没有这一入口，用户名与显示名在建账号时定下，目前之后改不了。
-- 每次管理操作写入审计表：谁、何时、做了什么、对象是谁。内容不含密码。
-- 这些路由不提供读取成员库内容的途径。
+- 管理员不能停用自己，不能把自己降为成员，不能删除自己，系统里至少保留一个启用的管理员。
+- 改名、改身份、删除与其它管理操作均写入审计表：谁、何时、做了什么、对象是谁（改名记旧值与新值，改身份记旧/新身份，删除记用户名、显示名、身份与 `library_home`，均不含密码）。
+- 改身份后，额度与“向成员提供”的规则直接按新身份生效（第 10、11 节）。
+- 这些路由不提供读取或删除成员库文件的途径。
 
 ## 7. 迁移：现有的单用户服务
 
@@ -211,7 +214,7 @@
    - 密码哈希由现有 Web 密钥算出：密钥文件的内容，或启动时给出的固定密码；
    - `must_change_password=false`。
 
-   Owner 用现在的密钥登录，之后可以自己改密码；改用户名尚未实现（第 6 节）。
+   Owner 用现在的密钥登录，之后可以自己改密码，也可以改用户名与显示名（第 6 节）。
 
 2. 把现有 Web 密钥登记为管理员的钥匙，名字为“原 web 钥匙”。第一期只在内存里登记，按密钥文件核对，规则同 [01 2.4.1](01-product-interface.md#241-机器接入web-密钥)。
 3. 原 `web-sessions.json` 不导入，所有浏览器重新登录一次。

@@ -10,7 +10,12 @@ import {
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  AccountStore,
+  accountsDbPath,
+} from "../src/workbench/account-store.js";
 import {
   startWebSupervisor,
   type WebSupervisor,
@@ -566,4 +571,175 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
       reasons: ["http-writes"],
     });
   });
+
+  it("supports profile edits, role promotion/demotion guards, and disabled account deletion", async () => {
+    const { home, dataRoot, server, origin } = await startPortalWithDataRoot();
+    const adminCookie = await portalLogin(
+      origin,
+      "admin",
+      WORKBENCH_TEST_PASSWORD,
+    );
+    const admin = await attachClient(origin, adminCookie);
+    const check = async <T = Record<string, unknown>>(
+      c: PortalClient,
+      path: string,
+      body: unknown,
+      status: number,
+      match?: Record<string, unknown>,
+    ): Promise<T> => {
+      const r = await c.call(path, body);
+      expect(r.status).toBe(status);
+      const data = (await r.json()) as T;
+      if (match) expect(data).toMatchObject(match);
+      return data;
+    };
+    const probeKey = (key: string) =>
+      fetch(`${origin}/api/v1/intake/account`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+          "X-Sciretriever-Protocol-Version": "1",
+        },
+        body: '{"protocol_version":1,"request":{}}',
+      });
+
+    const aliceId = (await createMember(admin, "alice", "alice-init-pass-1"))
+      .id;
+    const bobId = (await createMember(admin, "bob", "bob-init-pass-1")).id;
+    const aliceCookie = await loginAndChangeInitialPassword(
+      origin,
+      "alice",
+      "alice-init-pass-1",
+      "alice-new-pass-2",
+    );
+    let alice = await attachClient(origin, aliceCookie);
+    const { key: aliceKey } = await check<{ key: string }>(
+      alice,
+      "/api/account/keys",
+      { name: "agent-a" },
+      201,
+    );
+
+    // 1. Profile edits: admin rename, duplicate 409, self display_name, member username 403, key valid.
+    const aPath = `/api/accounts/${aliceId}`,
+      bPath = `/api/accounts/${bobId}`;
+    await check(
+      admin,
+      `${aPath}/profile`,
+      { username: "alice2", display_name: "Alice Two" },
+      200,
+      {
+        account: { id: aliceId, username: "alice2", display_name: "Alice Two" },
+      },
+    );
+    await check(admin, `${bPath}/profile`, { username: "ALICE2" }, 409, {
+      code: "username-taken",
+    });
+    await check(
+      alice,
+      "/api/account/profile",
+      { display_name: "Alice Self" },
+      200,
+      {
+        account: {
+          id: aliceId,
+          username: "alice2",
+          display_name: "Alice Self",
+        },
+      },
+    );
+    await check(alice, "/api/account/profile", { username: "hack" }, 403);
+    await check(alice, `${aPath}/profile`, { username: "hack" }, 403);
+    expect((await probeKey(aliceKey)).status).toBe(200);
+
+    // 2. Role changes: promote alice (restarts library -> admin routes work), self-demote 409, demote back.
+    await check(admin, `${aPath}/role`, { role: "admin" }, 200, {
+      account: { id: aliceId, role: "admin" },
+      library_restarted: true,
+    });
+    alice = await attachClient(origin, aliceCookie);
+    await check(alice, "/api/accounts", undefined, 200);
+    await check(
+      admin,
+      `/api/accounts/${server.accountId}/role`,
+      { role: "member" },
+      409,
+      { code: "cannot-demote-self" },
+    );
+    await check(admin, `${aPath}/role`, { role: "member" }, 200);
+
+    // 3. Delete guards & execution (with quota override + agent key), preserving library_home & audit.
+    await check(admin, `${aPath}/quota`, { agents: 1000 }, 200);
+    await check(admin, `${aPath}/delete`, { confirm_username: "alice2" }, 409, {
+      code: "account-not-disabled",
+    });
+    await check(admin, `${aPath}/disable`, {}, 200);
+    await check(admin, `${aPath}/delete`, { confirm_username: "wrong" }, 400, {
+      code: "confirm-username-mismatch",
+    });
+    const del = await check<{ library_home: string }>(
+      admin,
+      `${aPath}/delete`,
+      { confirm_username: "ALICE2" },
+      200,
+      {
+        deleted: true,
+        id: aliceId,
+        username: "alice2",
+        library_home: join(dataRoot, aliceId),
+      },
+    );
+    expect((await stat(del.library_home)).isDirectory()).toBe(true);
+    const list = await check<{ accounts: { id: string }[] }>(
+      admin,
+      "/api/accounts",
+      undefined,
+      200,
+    );
+    expect(list.accounts.map((a) => a.id)).not.toContain(aliceId);
+    const deadLogin = await fetch(`${origin}/auth/login`, {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        "X-Workbench-Init": "1",
+        "Content-Type": "application/json",
+      },
+      body: '{"username":"alice2","password":"alice-new-pass-2"}',
+    });
+    expect(deadLogin.status).toBe(401);
+    expect((await probeKey(aliceKey)).status).toBe(401);
+    const reused = await createMember(admin, "alice2", "alice-reborn-1");
+    expect(reused.id).not.toBe(aliceId);
+    expect((await stat(join(dataRoot, reused.id))).isDirectory()).toBe(true);
+
+    // 4. Verify last-admin-required directly on AccountStore & preserved audit rows.
+    await server.close();
+    const store = await AccountStore.open(home, {
+      initialKey: WORKBENCH_TEST_PASSWORD,
+      keySource: "configured-password",
+    });
+    try {
+      const r = store.setAccountRole({
+        targetAccountId: server.accountId,
+        actorAccountId: bobId,
+        role: "member",
+      });
+      expect(r).toEqual({ ok: false, code: "last-admin-required" });
+      const db = new DatabaseSync(accountsDbPath(home), { readOnly: true });
+      const sql =
+        "SELECT action FROM account_audit WHERE target_account_id = ?";
+      const rows = db.prepare(sql).all(aliceId) as { action: string }[];
+      db.close();
+      expect(rows.map((x) => x.action)).toEqual(
+        expect.arrayContaining([
+          "account.update-profile",
+          "account.change-role",
+          "account.delete",
+        ]),
+      );
+    } finally {
+      store.close();
+    }
+  }, 60_000);
 });
