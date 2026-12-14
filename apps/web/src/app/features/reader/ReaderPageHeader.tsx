@@ -15,7 +15,7 @@ import { fullTextStrings, layerStrings } from "../../strings.js";
  * The text's level as the page header writes it, alone or as what a reading
  * layer rests on (reading-experience 1.2, 3.4).
  */
-const levelWords: Record<ShownTextLevel, string> = {
+export const levelWords: Record<ShownTextLevel, string> = {
   draft: "未校对",
   proofread: "已校对",
   long: "未逐页校对",

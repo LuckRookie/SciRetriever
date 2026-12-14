@@ -3,7 +3,11 @@ import {
   openPaperAction,
   trackTask,
 } from "../../data/progress-tasks.js";
-import type { EvidenceRef, ProcessorCitation } from "@sciretriever/contracts";
+import type {
+  EvidenceRef,
+  LiteratureSearchItem,
+  ProcessorCitation,
+} from "@sciretriever/contracts";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { randomId } from "../../../browser-platform.js";
@@ -30,6 +34,7 @@ import { useApi } from "../../data/query.js";
 import { useUrlState } from "../../data/url.js";
 import { record } from "../../data/wire.js";
 import { useShell } from "../../shell/context.js";
+import { SummaryHead } from "./SummaryHead.js";
 import {
   errorMessage,
   processorName,
@@ -199,13 +204,13 @@ export function EvidencePreview({
 }
 export function SummaryView({
   id,
+  paper,
   search,
   position,
-  readOnly = false,
 }: {
   id: string;
-  /** The paper is in 最近删除 (page specs “删除的文献”): no generating. */
-  readOnly?: boolean;
+  /** The paper, for the running head (reading-experience 1.2). */
+  paper: LiteratureSearchItem;
   search: string;
   position: ReadingPosition;
 }) {
@@ -377,6 +382,7 @@ export function SummaryView({
       className="reading-article reader-summary"
       aria-label="文献总结"
     >
+      <SummaryHead paper={paper} saved={saved} busy={busy} run={generate} />
       {failure ? <ErrorNotice message={failure} /> : null}
       {!saved ? (
         <EmptyState
@@ -389,11 +395,6 @@ export function SummaryView({
           已过时：本文的内容版本已变化。现有总结仍可阅读与核对。
         </p>
       ) : null}
-      {readOnly ? null : (
-        <Button isDisabled={busy} onPress={() => void generate()}>
-          {busy ? "正在提交…" : saved ? "重新生成" : "生成总结"}
-        </Button>
-      )}
       {saved && content?.kind === "report" ? (
         <>
           {content.claims.length ? (

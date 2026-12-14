@@ -57,6 +57,10 @@ it("opens the summary of the row pressed, each row named by its angle", async ()
       .poll(() => summary.textContent())
       .toContain("EARLIER summary text.");
     expect(await summary.textContent()).not.toContain("LATER summary text.");
+    // Its running head says the machine wrote it, and to what end.
+    expect(
+      await summary.locator(".reader-page-header-view").textContent(),
+    ).toMatch(/^机器总结 · How was it measured\? · 依据\S*全文 · /u);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

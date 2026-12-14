@@ -1750,13 +1750,17 @@
   /* 书眉 (reading-experience 3.1): the book and its year, volume and issue
      at the left in italic, the section being read in the middle, the page
      at the right; under it a heavy and a hair rule of ink, 2 px and 1 px
-     with 3 px between (文武线). */
+     with 3 px between (文武线). The summary's head is written the same way. */
   .react-reader .reader-view[data-view="doc"] .reader-page-header {
     display: grid;
     /* What shows never wraps: the source and the section give way. */
     grid-template-columns:
       minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr)
       auto;
+  }
+  .react-reader
+    :is(.reader-view[data-view="doc"], .reader-summary)
+    .reader-page-header {
     border-bottom: 0;
     background:
       linear-gradient(var(--fg), var(--fg)) left bottom 4px / 100% 2px no-repeat,
@@ -1764,7 +1768,7 @@
       var(--reader-sheet);
   }
   .react-reader
-    .reader-view[data-view="doc"]
+    :is(.reader-view[data-view="doc"], .reader-summary)
     .reader-page-header-source[data-journal] {
     /* The running head is the 辅助 level, sans (spec 1.2): italic only. */
     font-style: italic;
@@ -2397,11 +2401,32 @@
     background: none;
     border-radius: 0;
   }
-  /* The summary is machine-written: left-aligned, unindented (spec 2.2, R9). */
+  /* The summary is machine-written: left-aligned, unindented (spec 2.2, R9),
+     in the machine's hand, ink (design core “三种话的写法”: 自己成文). */
   .react-reader .reader-summary p {
     text-align: left;
     text-indent: 0;
     hyphens: manual;
+  }
+  .react-reader .reader-summary > .reader-prose,
+  .react-reader .reader-summary .reader-statement > .reader-prose {
+    font-family: var(--kai);
+  }
+  /* Its running head (spec 1.2) across the sheet, stuck at the top as the
+     full text's is; the sheet then starts at the head, not below a gap. */
+  .react-reader .reader-plain-sheet:has(> .reader-summary) {
+    padding-top: 0;
+  }
+  .react-reader .reader-summary > .reader-summary-head {
+    top: -20px;
+    margin: 0 calc(-1 * var(--sheet-margin-right)) var(--space-6)
+      calc(-1 * var(--sheet-margin-left));
+  }
+  .react-reader [data-sheet="full"] .reader-summary > .reader-summary-head {
+    top: 0;
+  }
+  .react-reader .reader-summary-head .reader-page-header-action {
+    margin-inline-start: 0;
   }
   /* A sheet narrower than 420 px keeps only the view and page on its header. */
   .react-reader .reader-page-header {

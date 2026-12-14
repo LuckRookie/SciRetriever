@@ -4489,7 +4489,7 @@ export default function Reader() {
                 <div className="reader-plain-sheet">
                   <SummaryView
                     id={id}
-                    readOnly={readOnly}
+                    paper={detail.data}
                     search={search}
                     position={position}
                   />
