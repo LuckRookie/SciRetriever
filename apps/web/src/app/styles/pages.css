@@ -1494,10 +1494,11 @@
   }
   /* With a mouse, preview and the paper's menu go by double-click and
      right-click here; “加入文献库” stays. A touch screen keeps them, and
-     a focused row shows them, so Tab reaches them. */
+     a focused row shows them, so Tab reaches them; an open menu keeps
+     its button, which the menu hangs from. */
   @media (max-width: 1100px) and (hover: hover) and (pointer: fine) {
     .paper-row:not(:focus-within)
-      .paper-tools
+      .paper-tools:not([data-menu-open])
       > :not(.paper-collect, .paper-collected) {
       display: none;
     }
@@ -1562,13 +1563,19 @@
     .paper-row {
       grid-template-columns: 24px minmax(0, 1fr);
     }
-    /* A narrow table keeps title, year and materials. */
+    /* A narrow table keeps title, year, materials and one compact cell
+       for preview and the menu; “加入文献库” is in that menu. */
     .library-table-head,
     .paper-row[data-display="table"] {
-      grid-template-columns: 24px minmax(0, 1fr) 3em 7.5em;
+      --table-tools: calc(2 * var(--control-small-height));
+      grid-template-columns: 24px minmax(0, 1fr) 3em 7.5em var(--table-tools);
+      column-gap: var(--space-2);
     }
     :is(.library-table-head, .paper-row[data-display="table"])
-      > :is(.paper-author, .paper-venue, .paper-tools) {
+      > :is(.paper-author, .paper-venue),
+    .paper-row[data-display="table"]
+      .paper-tools
+      > :is(.paper-collect, .paper-collected) {
       display: none;
     }
     .library-filters-top {
@@ -1613,6 +1620,17 @@
     }
     .page-recovery {
       padding: var(--space-5);
+    }
+  }
+  /* On a phone the title takes the year's room. */
+  @media (max-width: 480px) {
+    .library-table-head,
+    .paper-row[data-display="table"] {
+      grid-template-columns: 24px minmax(0, 1fr) 7.5em var(--table-tools);
+    }
+    :is(.library-table-head, .paper-row[data-display="table"])
+      > .library-table-year {
+      display: none;
     }
   }
 }

@@ -54,6 +54,33 @@ async function check(page: Page, origin: string, touch: boolean) {
   await expect.poll(() => shown(pair)).toBe(true);
   await shot(page, "reader-keyboard");
 }
+/** The table on a phone keeps a compact action cell; a mouse reaches it by Tab. */
+async function phoneTable(page: Page, origin: string, touch: boolean) {
+  const key = "sciretriever:react:sciretriever:library:display:v1";
+  await page.evaluate((k) => localStorage.setItem(k, "table"), key);
+  const row = page.locator(
+    `.paper-row[data-display="table"][data-literature-id="${id}"]`,
+  );
+  const preview = row.locator(".paper-preview");
+  const menu = row.getByLabel("文献操作");
+  for (const width of touch ? [390] : [1440, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(origin);
+    expect(await shown(preview)).toBe(touch);
+    await shot(page, `table-${width}-${touch ? "touch" : "desktop"}`);
+  }
+  // At 390; at 1440 the docked right column stands in for “预览”.
+  if (!touch) await row.locator(".paper-open").focus();
+  for (const k of touch ? [] : ["Tab"]) await page.keyboard.press(k);
+  await expect.poll(() => shown(preview)).toBe(true);
+  expect(await shown(menu)).toBe(true);
+  if (touch) await menu.tap();
+  else for (const k of ["Tab", "Enter"]) await page.keyboard.press(k);
+  await page.getByRole("menuitem", { name: "打开阅读" }).waitFor();
+  // The menu hangs from its button, which stays while it is open.
+  expect(await shown(menu)).toBe(true);
+  await shot(page, `table-390-${touch ? "touch" : "keyboard"}-menu`);
+}
 
 it("keeps a row's preview and menu and the “并排” tag in view on touch, and reaches them by Tab", async () => {
   const w = await nextWorkspace();
@@ -61,6 +88,7 @@ it("keeps a row's preview and menu and the “并排” tag in view on touch, an
     await w.page.mouse.move(5, 795);
     await shot(w.page, "library-desktop");
     await check(w.page, w.origin, false);
+    await phoneTable(w.page, w.origin, false);
     const touch = await (
       await w.browser.newContext({ hasTouch: true })
     ).newPage();
@@ -72,6 +100,7 @@ it("keeps a row's preview and menu and the “并排” tag in view on touch, an
     await expect
       .poll(() => touch.locator(".reader-ball-pair").first().textContent())
       .toBe("取消并排");
+    await phoneTable(touch, w.origin, true);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
