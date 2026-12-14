@@ -190,6 +190,7 @@ import {
   usePaperFolders,
 } from "./Folders.js";
 import {
+  moveLabel,
   ROW_ACTIONS,
   rowMenuItems,
   type RowActionName,
@@ -1497,7 +1498,7 @@ export default function Library() {
       ...collectItem,
       {
         id: "folder",
-        label: "移动…",
+        label: moveLabel(route.query.folder?.id),
         ...unless(moveReason),
         onAction: () => setAdding([...shell.selected]),
       },
@@ -1629,7 +1630,7 @@ export default function Library() {
       : []),
     {
       id: "folder",
-      label: "移动…",
+      label: moveLabel(route.query.folder?.id),
       ...overLimit,
       onAction: () => {
         setMobileTools(false);
@@ -2729,7 +2730,7 @@ export default function Library() {
                         disabledReason={moveReason}
                         onPress={() => setAdding([...shell.selected])}
                       >
-                        移动…
+                        {moveLabel(route.query.folder?.id)}
                       </Button>
                       <Menu
                         label="更多"

@@ -348,7 +348,7 @@ it("makes the first usable of 获取 PDF and 解析全文 the selection bar's pr
     expect((await actions()).filter((text) => text !== "取消选择")).toEqual([
       "获取 PDF 1",
       "解析全文 0",
-      "移动…",
+      "放入文件夹…",
       "更多",
     ]);
     expect(await primary()).toEqual(["获取 PDF 1"]);
@@ -385,7 +385,7 @@ it("makes the first usable of 获取 PDF and 解析全文 the selection bar's pr
       .click();
     expect(await menuContent(page)).toEqual([
       "打开阅读",
-      "移动…",
+      "放入文件夹…",
       "导出…",
       "移出文献库…",
       "删除",

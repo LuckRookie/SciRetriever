@@ -307,7 +307,7 @@ it("opens every selected paper from the selection's menu and lets the selection 
     const labels = await p.getByRole("menuitem").allTextContents();
     expect(labels.slice(0, 5)).toEqual([
       "打开阅读 2 篇",
-      "移动…",
+      "放入文件夹…",
       "导出…",
       "移出文献库 2…",
       "删除 2 篇…",
@@ -382,7 +382,7 @@ it("takes a paper out of the library to the candidates and adds it back from a s
     await found.locator(".paper-citation").click({ button: "right" });
     const labels = await p.getByRole("menuitem").allTextContents();
     expect(labels.slice(0, 2)).toEqual(["打开阅读", "加入文献库"]);
-    expect(labels).not.toContain("移动…");
+    expect(labels).not.toContain("放入文件夹…");
     await p.keyboard.press("Escape");
     // Chosen, the bar's one primary button adds it, and 移动 says why not.
     await found.focus();
@@ -393,7 +393,7 @@ it("takes a paper out of the library to the candidates and adds it back from a s
     expect(
       await bar.locator('.ui-button[data-variant="primary"]').count(),
     ).toBe(1);
-    const move = bar.getByRole("button", { name: /^移动/ });
+    const move = bar.getByRole("button", { name: /^放入文件夹/ });
     expect(
       await move.evaluate((node) =>
         node.matches(":disabled,[aria-disabled=true],[data-disabled=true]"),

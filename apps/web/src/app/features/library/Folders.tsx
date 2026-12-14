@@ -839,7 +839,7 @@ export function MoveToFolderDialog({
   });
   return (
     <Dialog
-      title="移动到文件夹"
+      title={from ? "移动到文件夹" : "放入文件夹"}
       isOpen
       onOpenChange={(value) => {
         if (!value) onClose();
@@ -857,7 +857,7 @@ export function MoveToFolderDialog({
           }
           onPress={() => move.mutate()}
         >
-          移动
+          {from && !keep ? "移动" : "放入"}
         </Button>
       }
     >

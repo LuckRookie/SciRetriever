@@ -69,15 +69,15 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
     await p.keyboard.press("Space");
     await p
       .getByRole("region", { name: "文献选择" })
-      .getByRole("button", { name: "移动…", exact: true })
+      .getByRole("button", { name: "放入文件夹…", exact: true })
       .click();
-    const add = p.getByRole("dialog", { name: "移动到文件夹", exact: true });
+    const add = p.getByRole("dialog", { name: "放入文件夹", exact: true });
     await add
       .getByRole("button", { name: /文件夹/ })
       .and(p.locator('[aria-haspopup="listbox"]'))
       .click();
     await p.getByRole("option", { name: "表面界面", exact: true }).click();
-    await add.getByRole("button", { name: "移动", exact: true }).click();
+    await add.getByRole("button", { name: "放入", exact: true }).click();
     await add.waitFor({ state: "detached" });
     await p
       .getByRole("region", { name: "文献选择" })

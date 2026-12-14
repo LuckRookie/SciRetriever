@@ -74,7 +74,7 @@ export const ROW_ACTIONS = {
   },
   folder: {
     group: "paper",
-    label: "移动…",
+    label: ({ folder }) => moveLabel(folder),
     shown: (row) => !candidate(row),
     act: (page, id) => page.move([id]),
   },
@@ -210,3 +210,7 @@ export function rowMenuItems(
   }
   return items;
 }
+
+/** Inside a folder the default takes papers out of it; at the root they are only put in (D11). */
+export const moveLabel = (folder: string | null | undefined) =>
+  folder ? "移动…" : "放入文件夹…";
