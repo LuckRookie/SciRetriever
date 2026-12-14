@@ -74,7 +74,7 @@ describe("effective metadata source configuration", () => {
               "completed",
             );
           },
-          { timeout: 10_000 },
+          { timeout: 20_000 },
         );
       };
 

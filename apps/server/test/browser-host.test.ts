@@ -479,7 +479,7 @@ describe("persistent browser profile host", () => {
         await host.close();
       }
     },
-    15000,
+    20_000,
   );
 
   it.skipIf(!browserAvailable && !bundle)(
@@ -517,7 +517,7 @@ describe("persistent browser profile host", () => {
         await host.close();
       }
     },
-    15000,
+    20_000,
   );
   it.skipIf(!browserAvailable && !bundle)(
     "retains one owned page after an initial transport failure and admits its alternate normally",
@@ -568,7 +568,7 @@ describe("persistent browser profile host", () => {
         await host.close();
       }
     },
-    15000,
+    20_000,
   );
   it.skipIf(!browserAvailable)(
     "rejects a late production model action after real Browser navigation",

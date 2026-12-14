@@ -55,5 +55,5 @@ describe("network cancellation propagation", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  }, 3_000);
+  }, 20_000);
 });

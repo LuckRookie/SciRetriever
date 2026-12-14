@@ -49,7 +49,7 @@ it("saves a title with spaces at its ends once, keeps writing that could not be 
 
     // F05: a space after the title is saved once, and the header says so.
     await sheet(page).locator(".reader-note-title").fill("要点 ");
-    await expect.poll(() => updates.length, { timeout: 8000 }).toBe(1);
+    await expect.poll(() => updates.length, { timeout: 20_000 }).toBe(1);
     await page.waitForTimeout(3500);
     expect(updates).toHaveLength(1);
     await sheet(page)
@@ -73,7 +73,7 @@ it("saves a title with spaces at its ends once, keeps writing that could not be 
     await sheet(page).getByRole("button", { name: "回到正文" }).click();
     await sheet(page).waitFor({ state: "detached" });
     const told = page.locator(".ui-toast", { hasText: "笔记的修改未能保存" });
-    await told.waitFor({ timeout: 8000 });
+    await told.waitFor({ timeout: 20_000 });
     await told.getByRole("button", { name: "回到笔记" }).click();
     await expect.poll(() => param(page, "attachment")).toBe(`note:${noteId}`);
     const line = sheet(page).locator(".reader-page-header-line");

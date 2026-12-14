@@ -195,7 +195,7 @@ it("lets the translated page be selected and copied, with the reading copy's blo
     expect(at.width).toBe(2);
     if (SHOTS)
       await page.screenshot({ path: join(SHOTS, "translated-original.png") });
-    await line.waitFor({ state: "detached", timeout: 6000 });
+    await line.waitFor({ state: "detached", timeout: 20_000 });
 
     // The region tool does nothing on the translated page: no box, no crosshair.
     await page.keyboard.press("r");

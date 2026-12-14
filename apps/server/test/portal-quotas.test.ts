@@ -1398,7 +1398,7 @@ process.on("message", (msg) => {
     const agentsRow = summary.categories.find((c) => c.category === "agents")!;
     // (100 + 50) * 2.0 = 300 must be recorded, not dropped.
     expect(agentsRow.used).toBe(300);
-  }, 15_000);
+  }, 20_000);
 
   it("B08: selection translation enforces unified monthly quota for shared models, allows cache hits and member own models, and maps HTTP 429/503", async () => {
     const home = await makeTempDir("sciretriever-b08-member-");

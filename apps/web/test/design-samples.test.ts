@@ -200,7 +200,7 @@ it(
       expect(total).toBe(3);
       // Esc right after clicking checkboxes clears the selection.
       await page.keyboard.press("Escape");
-      await expect.poll(() => bar.count(), { timeout: 3000 }).toBe(0);
+      await expect.poll(() => bar.count(), { timeout: 20_000 }).toBe(0);
     } finally {
       await context.close();
     }

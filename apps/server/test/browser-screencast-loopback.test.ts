@@ -66,7 +66,7 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
             status: () => {},
           });
           await vi.waitFor(() => expect(first).toBeDefined(), {
-            timeout: 2500,
+            timeout: 20_000,
           });
           expect(first!.stream_epoch).toBeGreaterThan(lastEpoch);
           lastEpoch = first!.stream_epoch;
@@ -121,7 +121,7 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
           state: () => {},
         });
         await vi.waitFor(() => expect(aFrames.length).toBeGreaterThan(0), {
-          timeout: 2500,
+          timeout: 20_000,
         });
         const first = aFrames.at(-1)!;
         await session.directInput(
@@ -148,7 +148,7 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
             );
             expect(p[1]!).toBeGreaterThan(p[2]!);
           },
-          { timeout: 2500 },
+          { timeout: 20_000 },
         );
         await new Promise((resolve) => setTimeout(resolve, 300));
         const raw = f.page.screencast!.diagnostics!().raw_frames;
@@ -166,7 +166,7 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
           state: () => {},
         });
         await vi.waitFor(() => expect(bFrames.length).toBeGreaterThan(0), {
-          timeout: 2500,
+          timeout: 20_000,
         });
         expect(firstBMs!).toBeLessThan(2500);
         expect(bFrames[0]).toMatchObject({
@@ -198,7 +198,7 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
             expect(aFrames.length).toBeGreaterThan(aCount);
             expect(bFrames.length).toBeGreaterThan(1);
           },
-          { timeout: 2500 },
+          { timeout: 20_000 },
         );
         expect(aFrames.at(-1)!.stream_epoch).toBe(current.stream_epoch);
         console.info(

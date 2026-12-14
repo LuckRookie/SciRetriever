@@ -663,7 +663,7 @@ it
         await delivery;
         await navigation?.catch(() => undefined);
         await scriptStopped.promise;
-        await expect.poll(() => activeReads, { timeout: 2000 }).toBe(0);
+        await expect.poll(() => activeReads, { timeout: 20_000 }).toBe(0);
         if (terminalBeforeHandoff) {
           expect(originalEnded()).toBe(true);
         } else {

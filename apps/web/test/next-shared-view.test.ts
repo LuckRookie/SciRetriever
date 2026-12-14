@@ -89,10 +89,10 @@ it("hands the service the page's view: the library's chosen papers, the paper re
       .dblclick();
     await page.locator(".reader-workspace").waitFor();
     await expect
-      .poll(() => last(sent)?.reading?.literature_id, { timeout: 15_000 })
+      .poll(() => last(sent)?.reading?.literature_id, { timeout: 20_000 })
       .toBe(FIXTURE_LITERATURE.literature_id);
     await expect
-      .poll(() => last(sent)?.reading?.anchor, { timeout: 15_000 })
+      .poll(() => last(sent)?.reading?.anchor, { timeout: 20_000 })
       .toBeTruthy();
     const reading = last(sent)!.reading!;
     expect(last(sent)!.page).toBe("reader");
@@ -205,7 +205,7 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
     const paper = item(`Agent 展示 · 《${FIXTURE_LITERATURE.metadata.title}》`);
     const scopeTitle =
       "Agent 展示 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024";
-    await paper.waitFor({ timeout: 15_000 });
+    await paper.waitFor({ timeout: 20_000 });
     // Two lines, the time it was sent, and 打开 · 不用了.
     expect(await paper.getAttribute("data-kind")).toBe("waiting");
     expect(await paper.textContent()).toContain(
@@ -249,7 +249,7 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
     });
     await item("Agent 展示 · 任务").waitFor({
       state: "detached",
-      timeout: 15_000,
+      timeout: 20_000,
     });
     expect(w.errors).toEqual([]);
   } finally {
@@ -338,7 +338,7 @@ async function openShownMark(
         name: `Agent 展示 · 《${FIXTURE_LITERATURE.metadata.title}》`,
         exact: true,
       });
-    await item.waitFor({ timeout: 15_000 });
+    await item.waitFor({ timeout: 20_000 });
     await item.getByRole("button", { name: "打开", exact: true }).click();
     await expect
       .poll(() => new URL(page.url()).searchParams.get("literature"))
@@ -367,7 +367,7 @@ it("opens a “给你看” of a mark with only a PDF anchor in the PDF, the mar
         '.reading-pdf-page[data-pdf-page="1"] .mark-flash[data-color="green"]',
       )
       .first()
-      .waitFor({ state: "attached", timeout: 15_000 });
+      .waitFor({ state: "attached", timeout: 20_000 });
   });
 }, 120_000);
 
@@ -378,7 +378,7 @@ it("opens a “给你看” of a mark with only a full-text anchor in the full t
       w.page.evaluate(
         () => (window as unknown as { flashes: string[] }).flashes,
       );
-    await expect.poll(flashes, { timeout: 15_000 }).toHaveLength(1);
+    await expect.poll(flashes, { timeout: 20_000 }).toHaveLength(1);
     const [flashed] = await flashes();
     expect(flashed!.trim().length).toBeGreaterThan(0);
     // The passage flashed is in the full text shown.

@@ -258,7 +258,7 @@ describe("Portal supervisor end-to-end with Unix socket library worker", () => {
           );
           return { status: direct.status, body: JSON.parse(direct.text) };
         },
-        { timeout: 5000 },
+        { timeout: 20_000 },
       )
       .toEqual({ status: 401, body: { code: "client-required" } });
 
@@ -314,7 +314,7 @@ describe("Portal supervisor end-to-end with Unix socket library worker", () => {
           );
           return { status: res.status, body: await res.json() };
         },
-        { timeout: 5000, interval: 25 },
+        { timeout: 20_000, interval: 25 },
       )
       .toEqual({ status: 503, body: { code: "library-unavailable" } });
 

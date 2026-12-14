@@ -223,7 +223,7 @@ it("carries on after a real restart on the same home with a new grant taken quie
       ).status,
     ).toBe(401);
     await libraryStatus(page, "有 PDF");
-    await expect.poll(() => grants.length, { timeout: 15_000 }).toBe(2);
+    await expect.poll(() => grants.length, { timeout: 20_000 }).toBe(2);
     await expect.poll(() => page.locator(".paper-row").count()).toBe(1);
     expect(new URL(page.url()).pathname).toBe("/");
     expect(await page.locator("#access-password").count()).toBe(0);

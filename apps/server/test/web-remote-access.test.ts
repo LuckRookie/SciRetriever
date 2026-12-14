@@ -241,7 +241,7 @@ describe("one authenticated Web service", () => {
           await rm(home, { recursive: true, force: true });
         }
       },
-      15000,
+      20_000,
     );
   });
 

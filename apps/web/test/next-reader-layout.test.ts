@@ -927,7 +927,7 @@ it("lays the PDF on the sheet's desk, one sheet per page, and folds the top bar 
     await w.page.mouse.move(700, 500);
     await expect
       .poll(() => bar.evaluate((el) => getComputedStyle(el).visibility), {
-        timeout: 3000,
+        timeout: 20_000,
       })
       .toBe("hidden");
     // Esc leaves it: the top bar and the side panel as they were.

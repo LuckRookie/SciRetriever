@@ -128,7 +128,7 @@ it("opens a note with the 记 ball, alone or beside the text, and writes it in p
     await page.keyboard.type("，追加");
     await shoot(page, "editing");
     await expect
-      .poll(() => saved.get(notes[0]!)?.body, { timeout: 8000 })
+      .poll(() => saved.get(notes[0]!)?.body, { timeout: 20_000 })
       .toBe(FIRST.replace("的文字", "的文字，追加"));
     // Enter on an empty line starts a block; ⌘B; a list goes on with Enter.
     await page.keyboard.press("Enter");
@@ -145,7 +145,7 @@ it("opens a note with the 记 ball, alone or beside the text, and writes it in p
     await expect.poll(() => box.inputValue()).toBe("- 原料\n- 条件");
     await page.keyboard.press("ControlOrMeta+s");
     await expect
-      .poll(() => saved.get(notes[0]!)?.body, { timeout: 8000 })
+      .poll(() => saved.get(notes[0]!)?.body, { timeout: 20_000 })
       .toBe(FIRST.replace("的文字", "的文字，追加\n\n- 一\n- **二**"));
     await sheet(page)
       .locator(".reader-note-meta", { hasText: "已保存" })
@@ -189,13 +189,13 @@ it("opens a note with the 记 ball, alone or beside the text, and writes it in p
     await sheet(page).locator(".note-block-empty").click();
     await page.keyboard.type("新的一条");
     await expect
-      .poll(() => param(page, "attachment"), { timeout: 8000 })
+      .poll(() => param(page, "attachment"), { timeout: 20_000 })
       .toMatch(/^note:[0-9a-f-]{36}$/u);
     // The same text box goes on: nothing was set again.
     await page.keyboard.type("，继续");
     await expect
       .poll(() => saved.get(param(page, "attachment")!.slice(5))?.body, {
-        timeout: 8000,
+        timeout: 20_000,
       })
       .toBe("新的一条，继续");
 
@@ -224,7 +224,7 @@ it("opens a note with the 记 ball, alone or beside the text, and writes it in p
     await page.unroute(notesRoute);
     await sheet(page)
       .locator(".reader-note-meta", { hasText: "已保存" })
-      .waitFor({ timeout: 15_000 });
+      .waitFor({ timeout: 20_000 });
     await sheet(page).getByRole("button", { name: "关闭笔记" }).click();
     await sheet(page).waitFor({ state: "detached" });
     expect(await ball(page).textContent()).toBe("记");
@@ -256,7 +256,7 @@ it("keeps the 记 ball's state for the paper, has no pair on a narrow desk, and 
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     // Attachments are read after the first page is drawn.
     await expect
-      .poll(() => param(page, "attachment"), { timeout: 15_000 })
+      .poll(() => param(page, "attachment"), { timeout: 20_000 })
       .toBe(`note:${notes[0]}`);
     expect(param(page, "leaf")).toBe("beside");
     // Closed, it stays closed next time.

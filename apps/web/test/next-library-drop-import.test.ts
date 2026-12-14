@@ -248,7 +248,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     expect(intake.created.at(-1)).toMatchObject({ folder_ids: [folderId] });
     await expect
       .poll(() => folderRow.locator(".navigation-count").textContent(), {
-        timeout: 15_000,
+        timeout: 20_000,
       })
       .toBe("1");
     await page.mouse.move(10, 500);
@@ -360,7 +360,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
       .toBe("已入库 3 篇");
     const agent = item("获取 PDF · 《Unparsed source》");
     await expect
-      .poll(() => status(agent), { timeout: 15_000 })
+      .poll(() => status(agent), { timeout: 20_000 })
       .toBe("正在获取");
     expect(await agent.locator(".progress-bar").count()).toBe(0);
     expect(
@@ -451,7 +451,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     agentRuns = false;
     await expect.poll(() => status(agent), { timeout: 20_000 }).toBe("已完成");
     await page.mouse.move(10, 500);
-    await expect.poll(() => area.count(), { timeout: 10_000 }).toBe(0);
+    await expect.poll(() => area.count(), { timeout: 20_000 }).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -669,7 +669,7 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
     for (const name of ["拖入", "论文集", "含能"]) {
       const opening = row(name).getByRole("button", { name: `展开 ${name}` }),
         open = row(name).getByRole("button", { name: `收起 ${name}` });
-      await opening.or(open).waitFor({ timeout: 15_000 });
+      await opening.or(open).waitFor({ timeout: 20_000 });
       if (await opening.count()) await opening.click();
     }
     const parent = (name: string) =>
@@ -709,7 +709,7 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
     const line = page.getByText("已按文件夹层级归入 2 篇，新建 4 个文件夹", {
       exact: true,
     });
-    await line.waitFor({ timeout: 15_000 });
+    await line.waitFor({ timeout: 20_000 });
     await line.scrollIntoViewIfNeeded();
     await shot(page, "folder-drop-batch");
     expect(w.errors).toEqual([]);

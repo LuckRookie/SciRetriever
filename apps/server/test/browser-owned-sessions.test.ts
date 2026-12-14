@@ -702,6 +702,7 @@ it.runIf(available)(
         a.id,
       )!;
       // Prefer chrome://kill (SIGTERM, no Crashpad/core-dump stall on CI); fall back to Page.crash.
+      // eslint-disable-next-line no-restricted-syntax -- a 5 s try of chrome://kill before falling back to Page.crash, not a wait budget
       const waitCrash = () => raw.waitForEvent("crash", { timeout: 5_000 });
       const firstCrash = waitCrash();
       void raw.goto("chrome://kill").catch(() => undefined);

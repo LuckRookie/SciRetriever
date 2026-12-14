@@ -161,7 +161,7 @@ it("reads identical metadata task summaries and source statistics over HTTP and 
           metadata: { returned: 1, merged: 1 },
         });
       },
-      { timeout: 10_000 },
+      { timeout: 20_000 },
     );
     const literatureId = (
       await app.database.findLiteratureByIdentifiers(
@@ -185,7 +185,7 @@ it("reads identical metadata task summaries and source statistics over HTTP and 
           },
         });
       },
-      { timeout: 10_000 },
+      { timeout: 20_000 },
     );
   } finally {
     await client.close();

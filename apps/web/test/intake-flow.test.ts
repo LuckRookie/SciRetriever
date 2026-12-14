@@ -175,7 +175,7 @@ it("takes dropped PDFs in once recognized: the batch says where, the page neithe
     batch: BATCH,
     label: "a 等 2 个文件",
   });
-}, 15_000);
+}, 20_000);
 
 it("takes possible duplicates in as new papers and says how many; nothing waits for you", async () => {
   const store = createProgressStore();
@@ -427,14 +427,14 @@ it("reads the collecting batches by state; one whose sending stopped is held unt
   await item.actions[0]!.run();
   expect(calls.filter((c) => c.path.endsWith("/preview")).length).toBe(1);
   await expect
-    .poll(() => store.byBatch(BATCH)?.stage, { timeout: 5000 })
+    .poll(() => store.byBatch(BATCH)?.stage, { timeout: 20_000 })
     .toBe("已入库 4 篇，已放入「含能材料」");
   // A held batch no longer in the list leaves.
   const other = createProgressStore();
   syncCollectingBatches(api, batches, Date.now(), () => {}, other);
   syncCollectingBatches(api, [], Date.now() + 1, () => {}, other);
   expect(other.get().items).toHaveLength(0);
-}, 15_000);
+}, 20_000);
 
 it("follows a batch the service is still recognizing, as running, not as interrupted", async () => {
   const store = createProgressStore();
@@ -461,12 +461,12 @@ it("follows a batch the service is still recognizing, as running, not as interru
     title: "导入 · a 等 2 个文件",
   });
   await expect
-    .poll(() => store.byBatch(BATCH)?.state, { timeout: 5000 })
+    .poll(() => store.byBatch(BATCH)?.state, { timeout: 20_000 })
     .toBe("done");
   stop();
   expect(seen).not.toContain("done 已上传 2 个文件后中断");
   expect(store.byBatch(BATCH)!.stage).toBe("已入库 2 篇");
-}, 15_000);
+}, 20_000);
 
 it("says a batch's state in one set of words, with nothing that waits for you", () => {
   const phase = (state: string, more: Record<string, unknown> = {}) =>

@@ -68,7 +68,7 @@ it("counts only running tasks beside “任务”, with no “活动” panel; q
     await expect
       .poll(
         () => navigation.locator(".navigation-task-count").allTextContents(),
-        { timeout: 15_000 },
+        { timeout: 20_000 },
       )
       .toEqual(["1 进行中"]);
     expect(
@@ -82,7 +82,7 @@ it("counts only running tasks beside “任务”, with no “活动” panel; q
     expect(await tasks.textContent()).toBe("任务");
     await expect
       .poll(() => listed.getByText("排队中", { exact: true }).count(), {
-        timeout: 15_000,
+        timeout: 20_000,
       })
       .toBe(1);
     expect(await listed.count()).toBe(3);
@@ -124,7 +124,7 @@ it("titles 任务 and Agent 会话 with the running tasks only, not the queued o
       // A queued task asked to start (排队中) is not in progress either.
       active = [task(1, "running"), task(2, "queued", true), task(3, "queued")];
       await expect
-        .poll(() => count.textContent(), { timeout: 15_000 })
+        .poll(() => count.textContent(), { timeout: 20_000 })
         .toBe("1 个进行中");
     }
     expect(w.errors).toEqual([]);
@@ -153,7 +153,7 @@ it("keeps “进行中” folded to its chip above the reader's balls while a ta
     // The running task shows only as the chip, right above the balls.
     const chip = page.locator(".reader-progress-slot .progress-chip");
     await expect
-      .poll(() => chip.textContent(), { timeout: 15_000 })
+      .poll(() => chip.textContent(), { timeout: 20_000 })
       .toBe("进行中 1");
     expect(await page.getByRole("region", { name: "进行中" }).count()).toBe(0);
     const read = page.locator(

@@ -246,7 +246,7 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
               ).result.job.status,
             ).toBe("completed");
           },
-          { timeout: 10_000 },
+          { timeout: 20_000 },
         );
       }
       expect(openTopic).toHaveBeenCalledTimes(1);

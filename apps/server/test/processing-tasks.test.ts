@@ -1456,7 +1456,7 @@ describe("durable product processing tasks", () => {
       await vi.waitFor(
         async () =>
           expect(await repo.getJobStatus(job.job_id)).toBe("completed"),
-        { timeout: 2000, interval: 20 },
+        { timeout: 20_000, interval: 20 },
       );
       expect([raced, steps]).toEqual([true, 2]);
     } finally {

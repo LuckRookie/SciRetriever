@@ -533,4 +533,5 @@ it("times out stuck initial and redirect DNS lookups within timeoutMs without an
   } finally {
     await site.close();
   }
+  // eslint-disable-next-line no-restricted-syntax -- the limit is the assertion: timeoutMs (60/80 ms) must win over the 10 s default
 }, 2_000);

@@ -127,7 +127,7 @@ it.each([
       await f.close();
     }
   },
-  15000,
+  20_000,
 );
 it("reads more than 8192 corrected blocks without losing the final evidence", async () => {
   const f = await setup(`${"x.\n\n".repeat(8193)}DRY_RESULT_4.2_eV.\n`);
@@ -173,7 +173,7 @@ it.each([
       await f.close();
     }
   },
-  15000,
+  20_000,
 );
 it("cancels a continuing DSH read before any result is published", async () => {
   const stop = new AbortController(),

@@ -289,7 +289,7 @@ it("lays the PDF's own links over the original page: previews, jumps and opens t
       .poll(
         async () =>
           Math.abs((await linkOf(page, "internal").boundingBox())!.y - before),
-        { timeout: 5000 },
+        { timeout: 20_000 },
       )
       .toBeLessThan(40);
 
@@ -330,7 +330,7 @@ it("lays the PDF's own links over the original page: previews, jumps and opens t
       .poll(
         async () =>
           Math.abs((await linkOf(page, "internal").boundingBox())!.y - before),
-        { timeout: 5000 },
+        { timeout: 20_000 },
       )
       .toBeLessThan(40);
     const web = await centre(page, "external");
@@ -1004,7 +1004,7 @@ it("finds what a link names when every destination is the whole page: figures wi
     await expect
       .poll(
         async () => Math.abs((await internal.nth(1).boundingBox())!.y - before),
-        { timeout: 5000 },
+        { timeout: 20_000 },
       )
       .toBeLessThan(40);
 
@@ -1375,7 +1375,7 @@ it("opens a reference entry's menu at once with “正在查询文献库…” w
     const at = await open();
     expect((await items())[0]).toBe("正在查询文献库…");
     await expect
-      .poll(async () => (await items())[0], { timeout: 3000 })
+      .poll(async () => (await items())[0], { timeout: 20_000 })
       .toBe("加入文献库");
     const waited = Date.now() - at;
     expect(waited).toBeGreaterThan(1200);

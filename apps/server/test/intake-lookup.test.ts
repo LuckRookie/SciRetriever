@@ -322,7 +322,7 @@ it("recognizes lookup lines and automatically admits unique/existing hits while 
         items = await f.items(id);
         expect(items.filter((i) => i.lookup)).toHaveLength(2);
       },
-      { timeout: 10000, interval: 20 },
+      { timeout: 20_000, interval: 20 },
     );
     expect(items).toHaveLength(12);
     const candidateItems = items

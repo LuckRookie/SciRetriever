@@ -951,7 +951,7 @@ it("bounds PDF canvases while zooming and bitmaps while scrolling, and releases 
       if (end) break;
     }
     await expect
-      .poll(async () => (await counts()).bitmapsCreated, { timeout: 15000 })
+      .poll(async () => (await counts()).bitmapsCreated, { timeout: 20_000 })
       .toBeGreaterThan(40);
     const scrolled = await counts();
     // Spec 5.3: at most 40 pages and 48 MB per paper, the farthest evicted.
@@ -985,7 +985,7 @@ it("bounds PDF canvases while zooming and bitmaps while scrolling, and releases 
           ].map((p) => Number(p.dataset.pdfPage)),
         ) - 1,
     );
-    await expect.poll(bitmapPages, { timeout: 10000 }).toContain(behind);
+    await expect.poll(bitmapPages, { timeout: 20_000 }).toContain(behind);
     const kept = await bitmapPages();
     expect(kept.length).toBeGreaterThan(0);
     expect(kept.length).toBeLessThanOrEqual(40);

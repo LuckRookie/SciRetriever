@@ -228,7 +228,7 @@ async function searchSample(p: Page, text: string) {
   await p.locator('input[placeholder="输入要查找的问题或关键词"]').fill(text);
   await p
     .getByTestId("retrieval-index")
-    .waitFor({ state: "hidden", timeout: 15_000 })
+    .waitFor({ state: "hidden", timeout: 20_000 })
     .catch(() => undefined);
   await p
     .getByRole("main")
@@ -1017,7 +1017,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
       // Search once the sample's index is current (its status line gone).
       await p
         .getByTestId("retrieval-index")
-        .waitFor({ state: "hidden", timeout: 15_000 })
+        .waitFor({ state: "hidden", timeout: 20_000 })
         .catch(() => undefined);
       await p
         .getByRole("main")

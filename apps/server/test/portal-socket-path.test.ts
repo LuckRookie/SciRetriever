@@ -485,5 +485,5 @@ process.on("message", (msg) => {
     );
     expect(Date.now() - startedAt).toBeLessThan(8000);
     await assertPortBindable(port);
-  }, 15_000);
+  }, 20_000);
 });

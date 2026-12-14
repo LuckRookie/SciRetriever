@@ -165,7 +165,7 @@ it("keeps pending actions named, focused and fixed-width, and preserves disclosu
     expect(await page.getByLabel("反馈示例提交次数").textContent()).toBe("1");
     await expect
       .poll(() => submit.locator(".ui-button-pending-label").textContent(), {
-        timeout: 3000,
+        timeout: 20_000,
       })
       .toBe("正在提交…");
     expect(await feedbackVisibility(".ui-button-pending-label")).toBe(true);

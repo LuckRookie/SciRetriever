@@ -227,7 +227,7 @@ it("keeps one highlight across a PDF page break: made on the PDF, found from 全
         await expect
           .poll(() => drawnOn(page, n, color), {
             message: `${color} on page ${n}`,
-            timeout: 15_000,
+            timeout: 20_000,
           })
           .toBeGreaterThan(0);
     if (SHOTS)

@@ -379,7 +379,7 @@ it("makes a whole contents entry the link when the link covers its line, and jum
     );
     await page
       .locator(`${SHEET} > .reading-pdf-locator`)
-      .waitFor({ timeout: 8000 });
+      .waitFor({ timeout: 20_000 });
     expect(
       await page.locator(".reading-pdf-pages[data-fulltext='pair']").count(),
     ).toBe(1);

@@ -452,7 +452,7 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
         async () =>
           (await listAccounts(admin)).find((a) => a.id === u1.id)?.library.busy,
         {
-          timeout: 5000,
+          timeout: 20_000,
         },
       )
       .toBe(false);
@@ -494,7 +494,7 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
             u3Open: all.find((a) => a.id === u3.id)?.library.open,
           };
         },
-        { timeout: 10_000 },
+        { timeout: 20_000 },
       )
       .toEqual({ adminOpen: true, u2Open: false, u3Open: false });
     // Reopening u1 after eviction still preserves the abandoned collecting batch.

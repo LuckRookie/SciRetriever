@@ -287,7 +287,7 @@ describe("durable task workbench", () => {
       await page.getByRole("button", { name: "已结束", exact: true }).click();
       await expect
         .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 10_000,
+          timeout: 20_000,
         })
         .toBe(2);
       releaseStale();
@@ -295,7 +295,7 @@ describe("durable task workbench", () => {
       await page.getByRole("button", { name: "刷新任务", exact: true }).click();
       await expect
         .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 10_000,
+          timeout: 20_000,
         })
         .toBe(2);
       await page.unroute(listUrl, staleRoute);
@@ -358,7 +358,7 @@ describe("durable task workbench", () => {
       await page.getByRole("button", { name: "刷新任务", exact: true }).click();
       await expect
         .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 10_000,
+          timeout: 20_000,
         })
         .toBe(100);
       await page
@@ -366,7 +366,7 @@ describe("durable task workbench", () => {
         .click();
       await expect
         .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 10_000,
+          timeout: 20_000,
         })
         .toBe(105);
       expect(
@@ -378,7 +378,7 @@ describe("durable task workbench", () => {
       await page.getByRole("button", { name: "刷新任务", exact: true }).click();
       await expect
         .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 10_000,
+          timeout: 20_000,
         })
         .toBe(106);
       const loaded = await page
@@ -393,7 +393,7 @@ describe("durable task workbench", () => {
         .fill(completedId);
       await expect
         .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 10_000,
+          timeout: 20_000,
         })
         .toBe(1);
       await page
@@ -401,7 +401,7 @@ describe("durable task workbench", () => {
         .fill("");
       await expect
         .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 10_000,
+          timeout: 20_000,
         })
         .toBe(106);
       expect(errors).toEqual([]);

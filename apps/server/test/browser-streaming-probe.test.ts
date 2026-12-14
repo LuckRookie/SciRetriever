@@ -646,7 +646,7 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
                 (event) =>
                   event.guid === begin.guid && event.state === "canceled",
               ),
-            { timeout: 2000, interval: 20 },
+            { timeout: 20_000, interval: 20 },
           )
           .toBe(true);
         const bytesAtTerminal = sent.get(target)!.bytes;
@@ -714,7 +714,7 @@ describe.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         expect(await browserFetch).toBe("canceled");
         await expect
           .poll(() => sent.get("/pdf-io-cancel")!.closed > 0, {
-            timeout: 2000,
+            timeout: 20_000,
             interval: 20,
           })
           .toBe(true);

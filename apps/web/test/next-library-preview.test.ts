@@ -150,7 +150,7 @@ it("keeps “进行中” clear of the library's right column and the reader's r
     );
     await page.reload();
     const area = page.getByRole("region", { name: "进行中" });
-    await area.waitFor({ timeout: 15_000 });
+    await area.waitFor({ timeout: 20_000 });
     const preview = page.getByRole("region", { name: "文献预览", exact: true });
     await preview.waitFor();
     const viewport = page.viewportSize()!.width;

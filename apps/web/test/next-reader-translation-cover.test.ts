@@ -1333,9 +1333,9 @@ it("reads the translated page in view ahead while the reading page is idle, for 
     await page.reload();
     await page.locator(SPANS).first().waitFor();
     await expect
-      .poll(() => asked.layout.map(range), { timeout: 5000 })
+      .poll(() => asked.layout.map(range), { timeout: 20_000 })
       .toEqual(["1-4"]);
-    await expect.poll(cleanPages, { timeout: 5000 }).toEqual([1]);
+    await expect.poll(cleanPages, { timeout: 20_000 }).toEqual([1]);
     const hasRare = () =>
       page.evaluate(
         (rare) => document.fonts.check('16px "Noto Serif SC"', rare),

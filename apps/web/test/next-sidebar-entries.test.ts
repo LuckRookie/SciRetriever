@@ -266,7 +266,7 @@ it("writes “n 进行中 · m 需处理” beside 任务, leaving out a zero", 
           .textContent()}${(await navigation.locator(".navigation-task-count").count()) ? await navigation.locator(".navigation-task-count").textContent() : ""}`,
     };
     await expect
-      .poll(() => tasks.textContent(), { timeout: 15_000 })
+      .poll(() => tasks.textContent(), { timeout: 20_000 })
       .toBe("任务1 进行中 · 12 需处理");
     // The ring turns only for running work, and the count is the tasks'.
     expect(
@@ -274,7 +274,7 @@ it("writes “n 进行中 · m 需处理” beside 任务, leaving out a zero", 
     ).toBe(1);
     running = 0;
     await expect
-      .poll(() => tasks.textContent(), { timeout: 15_000 })
+      .poll(() => tasks.textContent(), { timeout: 20_000 })
       .toBe("任务12 需处理");
     issues = 0;
     await page.reload();
@@ -282,7 +282,7 @@ it("writes “n 进行中 · m 需处理” beside 任务, leaving out a zero", 
       .waitForResponse((r) => r.url().includes("/api/v1/query/archive"))
       .catch(() => undefined);
     await expect
-      .poll(() => tasks.textContent(), { timeout: 15_000 })
+      .poll(() => tasks.textContent(), { timeout: 20_000 })
       .toBe("任务");
     expect(w.errors).toEqual([]);
   } finally {

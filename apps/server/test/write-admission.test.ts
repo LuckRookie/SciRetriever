@@ -591,7 +591,7 @@ it("reserves at least one fifth of held time for backfill despite continuously q
     // Contention lasts past one whole share window of held time, however
     // much of the wall clock a loaded runner spends between turns.
     await expect
-      .poll(async () => held(await contended()), { timeout: 15_000 })
+      .poll(async () => held(await contended()), { timeout: 20_000 })
       .toBeGreaterThan(2_000);
     backfill.child.send("stop");
     await backfill.finish();

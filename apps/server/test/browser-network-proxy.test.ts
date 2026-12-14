@@ -341,4 +341,5 @@ it("returns 502 within timeoutMs when browser proxy DNS resolution hangs", async
   const p = await proxy([80], 1024, ["127.0.0.1"], 80, hang);
   const res = await through(p.connection, "http://stuck.example/paper.pdf");
   expect(res.status).toBe(502);
+  // eslint-disable-next-line no-restricted-syntax -- the limit is the assertion: the 502 comes within timeoutMs, not after a default
 }, 2_000);
