@@ -178,6 +178,7 @@ import {
   useRangeSelection,
   type SelectionGroup,
 } from "./selection.js";
+import { useSelectionAcquire } from "./acquire-selection.js";
 import {
   MoveToFolderDialog,
   LITERATURE_DRAG,
@@ -1399,7 +1400,16 @@ export default function Library() {
       : groups[group].length > 1000
         ? "一次最多处理 1,000 篇，请减少选择。"
         : undefined;
-  const acquireReason = batchReason("no-pdf", "所选文献都已有 PDF"),
+  const acquiring = useSelectionAcquire({
+    whole:
+      wholeScope?.key === scopeKey && wholeScope.size === shell.selected.size,
+    noPdf: groups["no-pdf"],
+    size: shell.selected.size,
+    query: effective,
+    sort: route.sort,
+    label: scopeLabel(),
+  });
+  const acquireReason = acquiring.reason,
     archivingReason = batchReason(
       "unarchived",
       "所选文献中无可解析全文者；解析全文须已有 PDF",
@@ -1442,24 +1452,7 @@ export default function Library() {
         },
       ]
     : [];
-  const acquireSelected = () =>
-    setAcquire(
-      wholeScope?.key === scopeKey && wholeScope.size === shell.selected.size
-        ? {
-            kind: "query",
-            query: effective,
-            sort: route.sort,
-            label: scopeLabel(),
-          }
-        : {
-            kind: "literatures",
-            ids: groups["no-pdf"],
-            label:
-              groups["no-pdf"].length === shell.selected.size
-                ? `已选的 ${shell.selected.size.toLocaleString()} 篇`
-                : `已选的 ${shell.selected.size.toLocaleString()} 篇中尚无 PDF 的 ${groups["no-pdf"].length.toLocaleString()} 篇`,
-          },
-    );
+  const acquireSelected = () => setAcquire(acquiring.scope);
   /** Restores the chosen papers, 1,000 a request (page specs “最近删除”). */
   const restoreSelected = () => restoration.request([...shell.selected]);
   selectionItemsRef.current = (on) => {
@@ -1536,7 +1529,7 @@ export default function Library() {
       ...recognizeItem.map((item) => ({ ...item, divider: true })),
       {
         id: "acquire",
-        label: `获取 PDF ${groups["no-pdf"].length.toLocaleString()}`,
+        label: `获取 PDF ${acquiring.count?.toLocaleString() ?? ""}`.trim(),
         ...(recognizeItem.length ? {} : { divider: true }),
         ...unless(acquireReason),
         onAction: acquireSelected,
@@ -2715,7 +2708,7 @@ export default function Library() {
                         disabledReason={acquireReason}
                         onPress={acquireSelected}
                       >
-                        获取 PDF <span>{groups["no-pdf"].length}</span>
+                        获取 PDF <span>{acquiring.count}</span>
                       </Button>
                       <Button
                         variant={
