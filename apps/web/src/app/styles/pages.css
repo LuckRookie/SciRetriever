@@ -1134,6 +1134,21 @@
     position: relative;
     width: 100%;
   }
+  /* A let-go row's place: the row's height, in the words and colour of
+     “正在读取” (.library-loading), until its page is read again. */
+  .library-row-pending {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0 var(--space-2);
+    border-bottom: 1px solid var(--line);
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
   .paper-row {
     position: absolute;
     top: 0;

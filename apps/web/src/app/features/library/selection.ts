@@ -10,6 +10,7 @@ import type {
   LiteratureStatus,
 } from "@sciretriever/contracts";
 
+import type { RowSlots } from "./held-pages.js";
 /** What a selection can be acted on for; each batch action takes only its own group. */
 export type SelectionGroup = "no-pdf" | "unarchived" | "ready" | "other";
 export const SELECTION_GROUPS: readonly {
@@ -84,16 +85,17 @@ const MARQUEE_START = 4;
  * selected row is not a marquee start: it is picked up and dragged to a folder.
  */
 export function useRangeSelection({
-  items,
+  rows,
   selected,
   setSelected,
 }: {
-  items: readonly LiteratureSearchItem[];
+  /** The list's places; a let-go row's place has no row and joins no run. */
+  rows: Pick<RowSlots, "at" | "indexOf">;
   selected: ReadonlySet<string>;
   setSelected: (next: Set<string>) => void;
 }) {
-  const latest = useRef({ items, selected, setSelected });
-  latest.current = { items, selected, setSelected };
+  const latest = useRef({ rows, selected, setSelected });
+  latest.current = { rows, selected, setSelected };
   const anchor = useRef<string | null>(null);
   const suppress = useRef(false);
   const drag = useRef<{
@@ -133,10 +135,10 @@ export function useRangeSelection({
   }, []);
   const apply = useCallback(
     (from: number, to: number, mode: boolean, base: ReadonlySet<string>) => {
-      const { items, setSelected } = latest.current;
+      const { rows, setSelected } = latest.current;
       const next = new Set(base);
       for (let i = Math.min(from, to); i <= Math.max(from, to); i++) {
-        const id = items[i]?.literature.literature_id;
+        const id = rows.at(i)?.literature.literature_id;
         if (!id) continue;
         if (mode) next.add(id);
         else next.delete(id);
@@ -253,17 +255,13 @@ export function useRangeSelection({
   const onPointerDown = useCallback(
     (index: number, event: ReactPointerEvent<HTMLElement>) => {
       if (event.button !== 0 || event.pointerType === "touch") return;
-      const { items, selected } = latest.current;
-      const id = items[index]?.literature.literature_id;
+      const { rows, selected } = latest.current;
+      const id = rows.at(index)?.literature.literature_id;
       if (!id) return;
       event.preventDefault();
       // The press already decided; the click that follows must not toggle again.
       suppress.current = true;
-      const from = anchor.current
-        ? items.findIndex(
-            (item) => item.literature.literature_id === anchor.current,
-          )
-        : -1;
+      const from = anchor.current ? rows.indexOf(anchor.current) : -1;
       if (event.shiftKey && from >= 0) {
         apply(from, index, !selected.has(id), selected);
         return;
@@ -291,7 +289,7 @@ export function useRangeSelection({
   const onRowPointerDown = useCallback(
     (index: number, event: ReactPointerEvent<HTMLElement>) => {
       if (event.button !== 0 || event.pointerType === "touch") return;
-      const id = latest.current.items[index]?.literature.literature_id;
+      const id = latest.current.rows.at(index)?.literature.literature_id;
       if (
         !id ||
         latest.current.selected.has(id) ||

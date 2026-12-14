@@ -26,12 +26,11 @@ import {
 } from "react";
 import {
   keepPreviousData,
-  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
+import type { VirtualItem } from "@tanstack/react-virtual";
 import {
   ARTICLE_KIND_LABELS,
   LIBRARY_SORT_SCOPE_LIMIT,
@@ -103,6 +102,13 @@ import { AcquireDialog, type AcquireScope } from "./AcquireDialog.js";
 import { ScopeTerms } from "./ScopeTerms.js";
 import { previewSubject, searchSections } from "./shown.js";
 import { keepListed, keepRecent } from "./shown.js";
+import {
+  HeldPlace,
+  rowSlots,
+  useHeldList,
+  useHeldPages,
+} from "./held-pages.js";
+import type { HeldJump, HeldPaging, RowSlots } from "./held-pages.js";
 import { useShell } from "../../shell/context.js";
 import { useProgressOf } from "../../data/progress.js";
 import {
@@ -611,23 +617,14 @@ export default function Library() {
   const listed = sectioned
     ? { ...effective, collection_scope: "candidates" as const }
     : effective;
-  const next = useInfiniteQuery({
+  // At most 1,000 rows are held; the rows scrolled past are read again.
+  const held = useHeldPages({
     queryKey: ["library", listed, route.sort, windowCursor],
-    queryFn: ({ pageParam, signal }) =>
-      searchLibrary(
-        api,
-        listed,
-        route.sort,
-        pageParam,
-        signal,
-        50,
-        windowCursor,
-      ),
-    initialPageParam: null as string | null,
-    getNextPageParam: (page) => page.cursor,
-    placeholderData: keepPreviousData,
+    read: (cursor, signal) =>
+      searchLibrary(api, listed, route.sort, cursor, signal, 50, windowCursor),
     enabled: api.workspace.readiness === "ready",
   });
+  const next = held.query;
   // Papers collected on this page: their rows say “已加入” in place of
   // the button (page specs “搜索结果”).
   const [collectedNow, setCollectedNow] = useState<ReadonlySet<string>>(
@@ -636,12 +633,12 @@ export default function Library() {
   const hits = useMemo(
     () => [
       ...new Map(
-        next.data?.pages
+        held.pages
           .flatMap((page) => page.items)
-          .map((item) => [item.literature.literature_id, item]) ?? [],
+          .map((item) => [item.literature.literature_id, item]),
       ).values(),
     ],
-    [next.data],
+    [held.pages],
   );
   const libraryScope = useMemo(
     () => inScope(effective, "collected"),
@@ -671,21 +668,27 @@ export default function Library() {
   const items = sections?.items ?? hits;
   /** Where the candidates begin among the rows; the library's hits come before. */
   const candidatesFrom = sections?.candidatesFrom ?? null;
-  // The current row: the one chosen here, else the one left for the reader;
-  // beside the right column, else the first. Never a paper that is not
-  // among the rows.
+  const { before, after, first: firstPage } = held;
+  const slots = useMemo(
+    () => rowSlots(items, candidatesFrom ?? 0, before, after),
+    [items, candidatesFrom, before, after],
+  );
+  // The current row: the one chosen here, else the one left for the reader
+  // (its page may be let go); beside the right column, else the first. Never
+  // a paper that is not among the rows.
   const current = useMemo(() => {
     const has = (id: string | null | undefined) =>
-      !!id && items.some((item) => item.literature.literature_id === id);
+      !!id && slots.indexOf(id) >= 0;
     const remembered = currents.get(scopeKey);
     return has(peek)
       ? peek
-      : has(remembered)
+      : has(remembered) || (remembered && slots.count > items.length)
         ? remembered!
         : docked
-          ? (items[0]?.literature.literature_id ?? null)
+          ? ((slots.at(0) ?? firstPage?.items[0])?.literature.literature_id ??
+            null)
           : null;
-  }, [docked, peek, items, currents, scopeKey]);
+  }, [docked, peek, items, slots, firstPage, currents, scopeKey]);
   // The paper shown beside or over the list: the current row, in the right
   // column or in the preview a row's “预览” opened.
   const shownPeek = docked || overlay ? current : null;
@@ -723,7 +726,6 @@ export default function Library() {
       chosen.slice(0, SHARED_SELECTION_LIMIT).join(" "),
     ].join("|"),
   );
-  const firstPage = next.data?.pages[0];
   // A search in two sections counts both.
   const total = (firstPage?.total ?? 0) + (library?.total ?? 0),
     truncated = !!firstPage?.truncated || !!library?.truncated;
@@ -827,7 +829,7 @@ export default function Library() {
   const known = useRef(new Map<string, LiteratureSearchItem>()).current;
   keepListed(known, items, shell.selected);
   const range = useRangeSelection({
-    items,
+    rows: slots,
     selected: shell.selected,
     setSelected: shell.setSelected,
   });
@@ -2163,9 +2165,9 @@ export default function Library() {
     trashControls
   ) : (
     <>
-      {(next.data?.pages[0]?.backfillPending ?? 0) > 0 ? (
+      {(firstPage?.backfillPending ?? 0) > 0 ? (
         <p role="status" className="library-notice">
-          此标签还有 {next.data!.pages[0]!.backfillPending} 篇待回溯。
+          此标签还有 {firstPage!.backfillPending} 篇待回溯。
           <Button
             variant="text"
             onPress={() =>
@@ -2446,7 +2448,7 @@ export default function Library() {
             key={display}
             display={display}
             deleted={trash}
-            items={items}
+            rows={slots}
             total={total}
             sort={route.sort}
             onSort={(sort) => updateQuery(route.query, sort)}
@@ -2577,7 +2579,7 @@ export default function Library() {
                 {firstPage?.relevanceLimit &&
                 route.sort === "relevance" &&
                 !next.hasNextPage &&
-                items.length >= firstPage.relevanceLimit ? (
+                slots.count >= firstPage.relevanceLimit ? (
                   <p className="library-relevance-end" role="status">
                     相关度排序只显示前{" "}
                     {firstPage.relevanceLimit.toLocaleString()}{" "}
@@ -2588,7 +2590,7 @@ export default function Library() {
                   candidate: said where the candidates would begin, above the
                   way on to the earlier hits. */}
                 {candidatesFrom !== null &&
-                items.length === candidatesFrom &&
+                slots.count === candidatesFrom &&
                 scanIncomplete &&
                 windowPhrase ? (
                   <p className="library-candidates-none" role="status">
@@ -2619,13 +2621,8 @@ export default function Library() {
             measurements={measurements}
             // Nothing is said to be empty until both sections are read.
             pending={next.isPending || (sectioned && libraryHits.isPending)}
-            fetching={next.isFetching}
-            failed={next.isError}
-            placeholder={next.isPlaceholderData}
-            hasNextPage={next.hasNextPage}
-            fetchingNextPage={next.isFetchingNextPage}
-            nextPageFailed={next.isFetchNextPageError}
-            loadNextPage={next.fetchNextPage}
+            paging={next}
+            jump={held.jump}
             onToggle={toggle}
             onCheckPointerDown={range.onPointerDown}
             onRowPointerDown={range.onRowPointerDown}
@@ -3025,6 +3022,17 @@ function trashMenuItems(act: (kind: RowAction) => void): MenuOption[] {
  * another row's preview is one press away; ↑ and ↓ move to the paper before
  * or after; Esc or the close button returns to the row.
  */
+/**
+ * The preview's read, made outside the component: the query a row leaves
+ * behind keeps the client and the id, not a render of the page and the rows
+ * it held then (page specs “页面上留着的行”).
+ */
+const paperQuery = (api: ApiClient, id: string) => ({
+  queryKey: ["literature", id],
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    readLiterature(api, id, signal),
+  placeholderData: keepPreviousData,
+});
 function LibraryPreview({
   id,
   docked,
@@ -3050,11 +3058,7 @@ function LibraryPreview({
 }) {
   const api = useApi();
   const panel = useRef<HTMLElement>(null);
-  const preview = useQuery({
-    queryKey: ["literature", id],
-    queryFn: ({ signal }) => readLiterature(api, id, signal),
-    placeholderData: keepPreviousData,
-  });
+  const preview = useQuery(paperQuery(api, id));
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
@@ -3308,7 +3312,7 @@ function TableHead({
 const LibraryList = memo(function LibraryList({
   display,
   deleted,
-  items,
+  rows: slots,
   total,
   sort,
   onSort,
@@ -3329,13 +3333,8 @@ const LibraryList = memo(function LibraryList({
   positions,
   measurements,
   pending,
-  fetching,
-  failed,
-  placeholder,
-  hasNextPage,
-  fetchingNextPage,
-  nextPageFailed,
-  loadNextPage,
+  paging,
+  jump,
   onToggle,
   onCheckPointerDown,
   onRowPointerDown,
@@ -3353,7 +3352,8 @@ const LibraryList = memo(function LibraryList({
   display: LibraryDisplay;
   /** The rows of 最近删除: read or restored only, each with its time. */
   deleted: boolean;
-  items: readonly LiteratureSearchItem[];
+  /** The places of the scope's rows: those at hand and those let go. */
+  rows: RowSlots;
   total: number;
   sort: LibrarySort;
   onSort: (sort: LibrarySort) => void;
@@ -3378,13 +3378,8 @@ const LibraryList = memo(function LibraryList({
   positions: Map<string, ScrollPosition>;
   measurements: Map<string, VirtualItem[]>;
   pending: boolean;
-  fetching: boolean;
-  failed: boolean;
-  placeholder: boolean;
-  hasNextPage: boolean;
-  fetchingNextPage: boolean;
-  nextPageFailed: boolean;
-  loadNextPage: () => Promise<unknown>;
+  paging: HeldPaging;
+  jump: HeldJump;
   onToggle: (id: string) => void;
   onCheckPointerDown: CheckPointerDown;
   onRowPointerDown: CheckPointerDown;
@@ -3433,10 +3428,6 @@ const LibraryList = memo(function LibraryList({
       if (!sibling.contains(element)) observer.observe(sibling);
     return () => observer.disconnect();
   }, [listOffset]);
-  const getItemKey = useCallback(
-    (index: number) => items[index]!.literature.literature_id,
-    [items],
-  );
   const initial = useMemo(
     () => ({
       offset: positions.get(scrollKey)?.top ?? 0,
@@ -3444,38 +3435,24 @@ const LibraryList = memo(function LibraryList({
     }),
     [positions, measurements, scrollKey],
   );
-  const virtual = useVirtualizer({
-    count: items.length,
+  const {
+    virtual,
+    shown: rows,
+    onMove,
+  } = useHeldList({
+    rows: slots,
+    estimate: table ? TABLE_ROW_SIZE : ROW_SIZE,
+    scrollKey,
     getScrollElement,
-    // Keep the scroll range and row positions in the same measured commit.
-    directDomUpdates: true,
-    estimateSize: table ? estimateTableRowSize : estimateRowSize,
-    overscan: 6,
     scrollMargin,
-    initialOffset: initial.offset,
-    initialMeasurementsCache: initial.measurements,
-    getItemKey,
+    initial,
+    paging,
+    jump,
+    list,
+    peek,
+    keepsKeys: KEEPS_KEYS,
+    onPreview,
   });
-  const rows = virtual.getVirtualItems(),
-    last = rows.at(-1)?.index ?? -1;
-  useEffect(() => {
-    if (
-      last >= items.length - 6 &&
-      hasNextPage &&
-      !fetching &&
-      !failed &&
-      !placeholder
-    )
-      void loadNextPage();
-  }, [
-    last,
-    items.length,
-    hasNextPage,
-    fetching,
-    failed,
-    placeholder,
-    loadNextPage,
-  ]);
   // Ignore scroll events until the remembered position is back in place.
   const restored = useRef(false);
   useEffect(() => {
@@ -3508,58 +3485,6 @@ const LibraryList = memo(function LibraryList({
     container.addEventListener("scroll", remember, { passive: true });
     return () => container.removeEventListener("scroll", remember);
   }, [scrollKey, positions, measurements, virtual, listOffset]);
-  // While a preview is open, moving through the rows moves the preview too.
-  const previewing = useRef(peek !== null);
-  previewing.current = peek !== null;
-  const onMove = useCallback(
-    (index: number) => {
-      const target = Math.max(0, Math.min(items.length - 1, index));
-      virtual.scrollToIndex(target);
-      if (previewing.current)
-        onPreview(items[target]!.literature.literature_id);
-      requestAnimationFrame(() =>
-        list.current
-          ?.querySelector<HTMLElement>(`[data-index="${target}"]`)
-          ?.focus(),
-      );
-    },
-    [virtual, items, onPreview],
-  );
-  // ↑ and ↓ outside the rows (the preview, a row's buttons) step the preview.
-  useEffect(() => {
-    if (peek === null) return;
-    const key = (event: KeyboardEvent) => {
-      if (
-        (event.key !== "ArrowUp" && event.key !== "ArrowDown") ||
-        event.defaultPrevented ||
-        event.altKey ||
-        event.metaKey ||
-        event.ctrlKey
-      )
-        return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target?.matches?.(".paper-row") ||
-        target?.closest?.(KEEPS_KEYS) ||
-        document.querySelector("[role='dialog'], [role='menu']")
-      )
-        return;
-      const at = items.findIndex(
-        (item) => item.literature.literature_id === peek,
-      );
-      if (at < 0) return;
-      event.preventDefault();
-      const to = Math.max(
-        0,
-        Math.min(items.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)),
-      );
-      if (to === at) return;
-      virtual.scrollToIndex(to);
-      onPreview(items[to]!.literature.literature_id);
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [peek, items, virtual, onPreview]);
   const containerRef = virtual.containerRef;
   const setRowsBox = useCallback(
     (element: HTMLDivElement | null) => {
@@ -3568,22 +3493,23 @@ const LibraryList = memo(function LibraryList({
     },
     [containerRef],
   );
-  const shown = !pending && items.length > 0;
+  const shown = !pending && slots.count > 0;
   return (
     <div
       className="library-scroll"
       ref={list}
       aria-label="文献列表"
       tabIndex={-1}
-      aria-busy={fetching}
-      // For tests and measurement: how many rows are loaded of how many.
-      data-loaded={items.length}
+      aria-busy={paging.isFetching || jump.pending}
+      // For tests and measurement: the rows read through, those held, of how many.
+      data-loaded={slots.end}
+      data-held={slots.items.length}
       data-total={total}
       {...(table
         ? { role: "table", "aria-rowcount": total + 1, "data-display": "table" }
         : {})}
     >
-      {!pending && !items.length ? (
+      {!pending && !slots.count ? (
         <div className="library-empty">{empty}</div>
       ) : null}
       {table && shown ? (
@@ -3599,72 +3525,87 @@ const LibraryList = memo(function LibraryList({
         ref={setRowsBox}
         {...(table ? { role: "rowgroup" } : {})}
       >
-        {rows.map((row) => (
-          <LibraryRow
-            key={row.key}
-            display={display}
-            deleted={deleted}
-            row={row}
-            offset={scrollMargin}
-            item={items[row.index]!}
-            sort={sort}
-            collectedNow={collectedNow.has(
-              items[row.index]!.literature.literature_id,
-            )}
-            // Where the ranked rows end, among the loaded ones.
-            unrankedStart={
-              !table &&
-              unrankedFrom !== null &&
-              unrankedFrom > 0 &&
-              row.index === unrankedFrom
-            }
-            // The two sections of a whole-library search open with a line.
-            head={
-              candidatesFrom === null
-                ? null
-                : row.index === candidatesFrom
-                  ? candidatesHead
-                  : row.index === 0
-                    ? libraryHead
-                    : null
-            }
-            // Under “候选” the rows need not each say so again.
-            underCandidates={
-              candidatesOnly ||
-              (candidatesFrom !== null && row.index >= candidatesFrom)
-            }
-            onCollect={onCollect}
-            selected={selected.has(items[row.index]!.literature.literature_id)}
-            previewed={peek === items[row.index]!.literature.literature_id}
-            mutable={mutable}
-            measure={virtual.measureElement}
-            onToggle={onToggle}
-            onCheckPointerDown={onCheckPointerDown}
-            onRowPointerDown={onRowPointerDown}
-            onCheckClickCapture={onCheckClickCapture}
-            selectingRange={selectingRange}
-            onOpen={onOpen}
-            onPreview={onPreview}
-            onPeek={onPeek}
-            onRowAction={onRowAction}
-            rowFolder={rowFolder}
-            onRowMenu={onRowMenu}
-            onMove={onMove}
-            onDragRow={onDragRow}
-          />
-        ))}
+        {rows.map((row) => {
+          const item = slots.at(row.index);
+          return item ? (
+            <LibraryRow
+              key={row.key}
+              display={display}
+              deleted={deleted}
+              row={row}
+              offset={scrollMargin}
+              item={item}
+              sort={sort}
+              collectedNow={collectedNow.has(item.literature.literature_id)}
+              // Where the ranked rows end, among the loaded ones.
+              unrankedStart={
+                !table &&
+                unrankedFrom !== null &&
+                unrankedFrom > 0 &&
+                row.index === unrankedFrom
+              }
+              // The two sections of a whole-library search open with a line.
+              head={
+                candidatesFrom === null
+                  ? null
+                  : row.index === candidatesFrom
+                    ? candidatesHead
+                    : row.index === 0
+                      ? libraryHead
+                      : null
+              }
+              // Under “候选” the rows need not each say so again.
+              underCandidates={
+                candidatesOnly ||
+                (candidatesFrom !== null && row.index >= candidatesFrom)
+              }
+              onCollect={onCollect}
+              selected={selected.has(item.literature.literature_id)}
+              previewed={peek === item.literature.literature_id}
+              mutable={mutable}
+              measure={virtual.measureElement}
+              onToggle={onToggle}
+              onCheckPointerDown={onCheckPointerDown}
+              onRowPointerDown={onRowPointerDown}
+              onCheckClickCapture={onCheckClickCapture}
+              selectingRange={selectingRange}
+              onOpen={onOpen}
+              onPreview={onPreview}
+              onPeek={onPeek}
+              onRowAction={onRowAction}
+              rowFolder={rowFolder}
+              onRowMenu={onRowMenu}
+              onMove={onMove}
+              onDragRow={onDragRow}
+            />
+          ) : (
+            <HeldPlace
+              key={row.key}
+              row={row}
+              offset={scrollMargin}
+              table={table}
+              above={row.index < slots.end}
+              paging={paging}
+              jump={jump}
+              measure={virtual.measureElement}
+              onMove={onMove}
+            />
+          );
+        })}
       </div>
-      {fetchingNextPage && <p role="status">正在读取下一批…</p>}
-      {shown && !hasNextPage ? footer : null}
-      {nextPageFailed && (
-        <Button onPress={() => void loadNextPage()}>重试读取下一批</Button>
+      {paging.isFetchingNextPage && <p role="status">正在读取下一批…</p>}
+      {shown && !paging.hasNextPage ? footer : null}
+      {paging.isFetchNextPageError && (
+        <Button onPress={() => void paging.fetchNextPage()}>
+          重试读取下一批
+        </Button>
       )}
     </div>
   );
 });
-const estimateRowSize = () => 62;
+const ROW_SIZE = 62;
 /** Table rows are one line, 32 px (page specs “文献库”). */
-const estimateTableRowSize = () => 32;
+const TABLE_ROW_SIZE = 32;
 type CheckPointerDown = (
   index: number,
   event: ReactPointerEvent<HTMLElement>,

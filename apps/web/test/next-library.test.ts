@@ -393,34 +393,43 @@ it("paginates a 30,000-record library, bounds rendered rows, restores scroll and
   }
 }, 180000);
 
+/**
+ * Every scope an endless list whose titles name the scope and the row,
+ * “Seen 1000000” onwards; a read waits for `hold.until` when it is set.
+ */
+async function serveEndless(p: Page, hold: { until?: Promise<void> } = {}) {
+  const scopes: string[] = [];
+  let template: {
+    literature: { literature_id: string; metadata: { title: string } };
+  };
+  await p.route(
+    (url) => url.pathname === "/api/v1/query/search",
+    async (route) => {
+      const { request } = route.request().postDataJSON();
+      template ??= (await (await route.fetch()).json()).page.items[0];
+      const key = JSON.stringify([request.query, request.sort]);
+      if (!scopes.includes(key)) scopes.push(key);
+      const from = Number(request.cursor ?? 0);
+      const items = Array.from({ length: request.limit }, (_, i) => {
+        const n = (scopes.indexOf(key) + 1) * 1e6 + from + i;
+        const item = structuredClone(template);
+        item.literature.literature_id = `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+        item.literature.metadata.title = `Seen ${n}`;
+        return item;
+      });
+      const page = { items, total_count: 9999, next_cursor: `${from + 50}` };
+      await hold.until;
+      await route.fulfill({ json: { protocol_version: 1, page } });
+    },
+  );
+  return scopes;
+}
+
 it("lets go of a scope's rows once it is left and its cache expires, so a long session does not keep every row it listed", async () => {
   const w = await nextWorkspace();
   try {
     const p = w.page;
-    // Every scope is an endless list whose titles name the scope and the row.
-    const scopes: string[] = [];
-    let template: {
-      literature: { literature_id: string; metadata: { title: string } };
-    };
-    await p.route(
-      (url) => url.pathname === "/api/v1/query/search",
-      async (route) => {
-        const { request } = route.request().postDataJSON();
-        template ??= (await (await route.fetch()).json()).page.items[0];
-        const key = JSON.stringify([request.query, request.sort]);
-        if (!scopes.includes(key)) scopes.push(key);
-        const from = Number(request.cursor ?? 0);
-        const items = Array.from({ length: request.limit }, (_, i) => {
-          const n = (scopes.indexOf(key) + 1) * 1e6 + from + i;
-          const item = structuredClone(template);
-          item.literature.literature_id = `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
-          item.literature.metadata.title = `Seen ${n}`;
-          return item;
-        });
-        const page = { items, total_count: 9999, next_cursor: `${from + 50}` };
-        await route.fulfill({ json: { protocol_version: 1, page } });
-      },
-    );
+    const scopes = await serveEndless(p);
     await p.clock.install();
     await p.reload();
     // A row's place in the list is not animated: a row unmounted mid-slide
@@ -467,6 +476,156 @@ it("lets go of a scope's rows once it is left and its cache expires, so a long s
     const seen = [...new Set(snapshot.match(/Seen \d{7}/gu))];
     expect(seen.filter((t) => t >= "Seen 1000050" && t < "Seen 2")).toEqual([]);
     expect(seen.filter((t) => t.startsWith("Seen 3"))).toHaveLength(50);
+  } finally {
+    await w.close();
+  }
+}, 120000);
+
+it("holds at most 1,000 rows of a scope: past 20 pages the top page is let go without moving the list, read again going back by scrolling or ↑; chosen rows stay chosen and “全选已加载” takes the held rows (page specs “页面上留着的行”)", async () => {
+  const w = await nextWorkspace();
+  try {
+    const p = w.page;
+    const hold: { until?: Promise<void> } = {};
+    await serveEndless(p, hold);
+    let release = () => {};
+    const gate = () => {
+      hold.until = new Promise<void>((done) => (release = done));
+    };
+    await p.reload();
+    const list = p.locator(".library-scroll"),
+      box = p.locator(".workspace-content");
+    const loaded = async () => Number(await list.getAttribute("data-loaded"));
+    const held = async () => Number(await list.getAttribute("data-held"));
+    const wait = { timeout: 20_000 };
+    const check = (n: number) =>
+      p.getByRole("checkbox", { name: `选择 Seen ${1e6 + n}`, exact: true });
+    const bar = p.getByRole("region", { name: "文献选择" }).locator("b");
+    await check(0).focus();
+    await p.keyboard.press("Space");
+    await expect.poll(() => bar.textContent()).toBe("已选 1 篇");
+    const scrolled = async () => {
+      await box.evaluate((el) => (el.scrollTop = el.scrollHeight));
+      return loaded();
+    };
+    await expect.poll(scrolled, wait).toBeGreaterThanOrEqual(1000);
+    // The next page waits while a row in view is measured; once it is read,
+    // the top page is let go and the row has not moved.
+    gate();
+    await box.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    const where = (title?: string) =>
+      box.evaluate((el, title) => {
+        const row = [...el.querySelectorAll<HTMLElement>(".paper-row")].find(
+          (row) =>
+            title
+              ? row.getAttribute("aria-label") === title
+              : row.getBoundingClientRect().top >
+                el.getBoundingClientRect().top + 100,
+        )!;
+        return {
+          title: row.getAttribute("aria-label")!,
+          top: row.getBoundingClientRect().top,
+          loaded: Number(
+            el.querySelector(".library-scroll")!.getAttribute("data-loaded"),
+          ),
+        };
+      }, title);
+    const was = await where();
+    release();
+    await expect.poll(loaded, wait).toBe(was.loaded + 50);
+    expect((await where(was.title)).top).toBeCloseTo(was.top, 0);
+    expect(await held()).toBe(1000);
+    // The chosen row, let go, is still chosen.
+    expect(await check(0).count()).toBe(0);
+    expect(await bar.textContent()).toBe("已选 1 篇");
+    // “全选已加载” takes the 1,000 held rows, beside the one chosen before.
+    // Pressed where it is, without scrolling the list to it.
+    await p
+      .getByRole("checkbox", { name: "全选已加载", exact: true })
+      .evaluate((box: HTMLElement) => box.click());
+    await expect.poll(() => bar.textContent()).toBe("已选 1001 篇");
+    // Down again; ↑ from the first held row onto a let-go place reads its
+    // page again and focuses the row above.
+    await expect.poll(scrolled, wait).toBeGreaterThanOrEqual(was.loaded + 100);
+    gate();
+    const first = await box.evaluate(async (el) => {
+      const list = el.querySelector<HTMLElement>(".library-scroll")!;
+      for (let i = 0; i < 100; i++) {
+        const first = Number(list.dataset.loaded) - Number(list.dataset.held);
+        const row = el.querySelector(`.paper-row[data-index="${first}"]`);
+        // The page above it is being read, held until released.
+        if (row && list.getAttribute("aria-busy") === "true") {
+          row.scrollIntoView({ block: "center" });
+          return first;
+        }
+        const shown = el.querySelector<HTMLElement>("[data-index]")!;
+        el.scrollTop += (first - 3 - Number(shown.dataset.index)) * 40;
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+      }
+      return -1;
+    });
+    expect(first).toBeGreaterThan(0);
+    await p.locator(`.paper-row[data-index="${first}"]`).focus();
+    await p.keyboard.press("ArrowUp");
+    const focused = () =>
+      p.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+    await expect
+      .poll(() =>
+        p.evaluate(() =>
+          document.activeElement?.classList.contains("library-row-pending"),
+        ),
+      )
+      .toBe(true);
+    release();
+    await expect.poll(focused, wait).toBe(`Seen ${1e6 + first - 1}`);
+    // Back at the top, the first row is read again, still chosen.
+    await box.evaluate((el) => (el.scrollTop = 0));
+    await expect
+      .poll(
+        () =>
+          check(0)
+            .isChecked()
+            .catch(() => false),
+        wait,
+      )
+      .toBe(true);
+    expect(await held()).toBeLessThanOrEqual(1000);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 120000);
+
+it("goes back to the top of a long scroll by reading the first page alone, not every page let go on the way (page specs “页面上留着的行”)", async () => {
+  const w = await nextWorkspace();
+  try {
+    const p = w.page;
+    await serveEndless(p);
+    await p.reload();
+    const list = p.locator(".library-scroll"),
+      box = p.locator(".workspace-content");
+    const loaded = async () => Number(await list.getAttribute("data-loaded"));
+    const scrolled = async () => {
+      await box.evaluate((el) => (el.scrollTop = el.scrollHeight));
+      return loaded();
+    };
+    await expect
+      .poll(scrolled, { timeout: 60_000 })
+      .toBeGreaterThanOrEqual(3000);
+    await expect.poll(() => list.getAttribute("aria-busy")).toBe("false");
+    const reads: string[] = [];
+    p.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/v1/query/search")
+        reads.push(request.url());
+    });
+    await p.getByRole("button", { name: "回到顶部", exact: true }).click();
+    await p
+      .getByRole("article", { name: "Seen 1000000", exact: true })
+      .waitFor({ timeout: 20_000 });
+    await expect.poll(() => list.getAttribute("aria-busy")).toBe("false");
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.length).toBeLessThanOrEqual(3);
+    expect(w.errors).toEqual([]);
   } finally {
     await w.close();
   }
