@@ -53,6 +53,12 @@ export function PaperResults({ id }: { id: string }) {
         ),
     })),
   });
+  // The default summary view shows the newest one: opening that row without
+  // an address keeps the place read in it (the position follows the address).
+  const newest = summaries.reduce<(typeof summaries)[number] | null>(
+    (a, b) => (!a || String(b.created_at) > String(a.created_at) ? b : a),
+    null,
+  );
   const angle = new Map(
     summaries.map((r, index) => [r.result_id, angles[index]?.data ?? null]),
   );
@@ -87,7 +93,9 @@ export function PaperResults({ id }: { id: string }) {
                     shell.openPaper(
                       id,
                       "know",
-                      resultAddress(resultReference(r)),
+                      r === newest
+                        ? undefined
+                        : resultAddress(resultReference(r)),
                     )
                   }
                 >
