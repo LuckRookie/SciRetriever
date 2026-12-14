@@ -1,23 +1,24 @@
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
 import { password } from "@inquirer/prompts";
 import { fixedConfigurationHome } from "../configuration/owner.js";
-import * as lockApi from "../storage/write-admission.js";
 import * as storeApi from "../workbench/account-store.js";
+import {
+  acquireHomeLock,
+  HomeInUseError,
+  type HomeLock,
+} from "../workbench/web-key.js";
 import type { CliOptions, CliResult } from "./main.js";
 
 /** Open AccountStore while holding the cross-process accounts.sqlite lock. */
 export async function openLockedAccountStore(
   home: string,
   opts: storeApi.OpenAccountStoreOptions,
+  existingLock?: HomeLock,
 ) {
-  const dbPath = storeApi.accountsDbPath(home);
-  await mkdir(dirname(dbPath), { recursive: true, mode: 0o700 });
-  const lock = await lockApi.acquireCatalogWriteLock(dbPath);
+  const lock = existingLock ?? (await acquireHomeLock(home));
   try {
     return { store: await storeApi.AccountStore.open(home, opts), lock };
   } catch (e) {
-    await lock.release().catch(() => undefined);
+    if (!existingLock) await lock.release().catch(() => undefined);
     throw e;
   }
 }
@@ -39,8 +40,7 @@ export async function executeAccountsResetPassword(
   await storeApi.assertAccountsDbFile(storeApi.accountsDbPath(home));
   const openOpts = { initialKey: "", keySource: "web-key-file" as const };
   const opened = await openLockedAccountStore(home, openOpts).catch((e) => {
-    const Err = lockApi.WriteAdmissionError;
-    if (e instanceof Err && e.code === "write-admission-conflict") return null;
+    if (e instanceof HomeInUseError) return null;
     throw e;
   });
   if (!opened) return fail(3, "portal-running", "服务正在运行，请先停服务。");

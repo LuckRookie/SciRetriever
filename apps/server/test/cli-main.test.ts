@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, stat, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -500,4 +500,23 @@ describe("TypeScript CLI", () => {
       expect(errors.join("")).toBe('{"code":"invalid-command-input"}\n');
     },
   );
+
+  it("rejects SCIRETRIEVER_HOME pointing elsewhere without touching files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sciretriever-env-")),
+      home = join(dir, "h"),
+      other = join(dir, "o");
+    try {
+      vi.stubEnv("SCIRETRIEVER_HOME", other);
+      let err = "";
+      const o = { home, stdout: () => {}, stderr: (t: string) => (err += t) };
+      expect((await runCli(["config", "status", "--json"], o)).code).toBe(2);
+      expect(err).toMatch(/SCIRETRIEVER_HOME.*ADR 0025.*HOME=/u);
+      expect(existsSync(home) || existsSync(other)).toBe(false);
+      vi.stubEnv("SCIRETRIEVER_HOME", `${home}/`);
+      expect((await runCli(["--help"], o)).code).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

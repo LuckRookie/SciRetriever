@@ -80,7 +80,11 @@ import {
   resolveAccountSocketPath,
   type PortalSocketRuntimeEnv,
 } from "../workbench/socket-path.js";
-import { resolveWebKeyFile, WebKeyFileError } from "../workbench/web-key.js";
+import {
+  acquireHomeLock,
+  resolveWebKeyFile,
+  WebKeyFileError,
+} from "../workbench/web-key.js";
 
 export const WEB_LIFECYCLE_PROTOCOL = 1;
 /** Spec §3.3: idle shutdown timeout (30 min) and open member library cap (40, excluding admin). */
@@ -1744,23 +1748,13 @@ export async function startWebSupervisor(
   validateWorkbenchAccess(options.access);
   delete process.env.SCIRETRIEVER_WEB_PASSWORD;
 
-  const systemHome = resolve(options.home);
-  const host = options.access.host ?? "0.0.0.0";
-  const idleTimeoutMs = options.idleTimeoutMs ?? LIBRARY_IDLE_TIMEOUT_MS,
+  const systemHome = resolve(options.home),
+    host = options.access.host ?? "0.0.0.0",
+    idleTimeoutMs = options.idleTimeoutMs ?? LIBRARY_IDLE_TIMEOUT_MS,
     maxOpenLibraries = options.maxOpenLibraries ?? MAX_OPEN_MEMBER_LIBRARIES,
     idleCheckIntervalMs =
       options.idleCheckIntervalMs ??
       Math.min(60_000, Math.max(50, Math.floor(idleTimeoutMs / 2)));
-  const resolvedKey = await resolveWebKeyFile(
-      systemHome,
-      options.access.password,
-    ),
-    keySource =
-      options.access.password !== undefined
-        ? "configured-password"
-        : resolvedKey.generated
-          ? "generated"
-          : "web-key-file";
   const entry =
     options.workerEntry ??
     fileURLToPath(
@@ -1771,13 +1765,9 @@ export async function startWebSupervisor(
         import.meta.url,
       ),
     );
-
-  // Spec §3.5: portal never caches configuration; read system config dynamically when needed.
-  // Missing config.toml returns defaults inside loadConfiguration(); parse/permission/IO errors
-  // fail closed instead of falling back to defaults (B07).
   const getNow = options.now ?? (() => new Date());
-  let lastSystemConfigError: PortalSystemConfigErrorInfo | null = null;
-  let lastValidSystemConfig: OrdinaryConfiguration | undefined;
+  let lastSystemConfigError: PortalSystemConfigErrorInfo | null = null,
+    lastValidSystemConfig: OrdinaryConfiguration | undefined;
 
   async function readSystemConfiguration(
     operation: string,
@@ -1806,98 +1796,108 @@ export async function startWebSupervisor(
     }
   }
 
-  async function readEffectiveDataRoot(operation: string): Promise<string> {
-    const configuration = await readSystemConfiguration(operation);
-    return resolveAccountsDataRoot(configuration, systemHome);
-  }
-
-  let startupConfig: OrdinaryConfiguration;
-  try {
-    startupConfig = await readSystemConfiguration("startup");
-  } catch (error: unknown) {
-    if (error instanceof PortalSystemConfigurationError) {
-      throw new WebSupervisorError("configuration-invalid", error.reason);
-    }
-    throw error;
-  }
-  const resources = new PortalResourceCoordinator({
-    limits: {
-      model: startupConfig.accounts.model_concurrency,
-      parsing: startupConfig.accounts.parsing_concurrency,
-      browser: startupConfig.accounts.browser_sessions,
-    },
-    ...(options.networkClock ? { networkClock: options.networkClock } : {}),
-  });
-
-  async function refreshResourceLimits(): Promise<boolean> {
-    let fresh: OrdinaryConfiguration;
-    try {
-      fresh = await readSystemConfiguration("refresh-resource-limits");
-    } catch (error: unknown) {
-      if (error instanceof PortalSystemConfigurationError) return false;
-      throw error;
-    }
-    resources.updateLimits({
-      model: fresh.accounts.model_concurrency,
-      parsing: fresh.accounts.parsing_concurrency,
-      browser: fresh.accounts.browser_sessions,
-    });
-    return true;
-  }
-
-  // Spec §2: check data_root filesystem at startup (refuses member library creation if unsupported).
-  const startupDataRoot = resolveAccountsDataRoot(startupConfig, systemHome);
-  const startupFsCheck = await checkDataRootFilesystem(startupDataRoot, {
-    ...(options.readMountInfo ? { readMountInfo: options.readMountInfo } : {}),
-  });
-  if (!startupFsCheck.supported) {
-    log.warn(
-      `Member library data_root ${startupDataRoot} is on an unsupported filesystem (${startupFsCheck.reason}); member creation will be rejected`,
+  const readEffectiveDataRoot = async (operation: string): Promise<string> =>
+    resolveAccountsDataRoot(
+      await readSystemConfiguration(operation),
+      systemHome,
     );
-  }
 
-  // 1. Open or create accounts.sqlite under cross-process lock; migrate admin if empty.
-  const { store, lock: accountLock } = await openLockedAccountStore(
-    systemHome,
-    {
+  const accountLock = await acquireHomeLock(systemHome);
+  let resolvedKey!: Awaited<ReturnType<typeof resolveWebKeyFile>>,
+    resources!: PortalResourceCoordinator,
+    store!: Awaited<ReturnType<typeof openLockedAccountStore>>["store"],
+    libraryStats!: LibraryStatsService;
+  try {
+    resolvedKey = await resolveWebKeyFile(systemHome, options.access.password);
+    const keySource =
+      options.access.password !== undefined
+        ? ("configured-password" as const)
+        : resolvedKey.generated
+          ? ("generated" as const)
+          : ("web-key-file" as const);
+    const startupConfig = await readSystemConfiguration("startup").catch(
+      (error: unknown) => {
+        if (error instanceof PortalSystemConfigurationError)
+          throw new WebSupervisorError("configuration-invalid", error.reason);
+        throw error;
+      },
+    );
+    resources = new PortalResourceCoordinator({
+      limits: {
+        model: startupConfig.accounts.model_concurrency,
+        parsing: startupConfig.accounts.parsing_concurrency,
+        browser: startupConfig.accounts.browser_sessions,
+      },
+      ...(options.networkClock ? { networkClock: options.networkClock } : {}),
+    });
+    const startupDataRoot = resolveAccountsDataRoot(startupConfig, systemHome);
+    const fsCheck = await checkDataRootFilesystem(
+      startupDataRoot,
+      options.readMountInfo ? { readMountInfo: options.readMountInfo } : {},
+    );
+    if (!fsCheck.supported)
+      log.warn(
+        `Member library data_root ${startupDataRoot} is on an unsupported filesystem (${fsCheck.reason}); member creation will be rejected`,
+      );
+    const opts = {
       initialKey: resolvedKey.key,
       keySource,
       ...(options.beforeMigrationCommit
         ? { beforeMigrationCommit: options.beforeMigrationCommit }
         : {}),
-    },
-  );
+    };
+    store = (await openLockedAccountStore(systemHome, opts, accountLock)).store;
+    libraryStats = await LibraryStatsService.open({
+      home: systemHome,
+      now: getNow,
+      ...(options.diskMeasureIntervalMs !== undefined && {
+        minIntervalMs: options.diskMeasureIntervalMs,
+      }),
+      ...(options.diskMeasureBatchSize !== undefined && {
+        batchSize: options.diskMeasureBatchSize,
+      }),
+      resolveRoots: async (accountId) => {
+        const account = store.findAccountById(accountId);
+        if (!account) return null;
+        try {
+          const fresh = await readSystemConfiguration("library-disk-roots");
+          return resolveAccountDiskRoots(account, systemHome, fresh);
+        } catch (error: unknown) {
+          if (error instanceof PortalSystemConfigurationError) return null;
+          throw error;
+        }
+      },
+    });
+  } catch (error) {
+    resources?.close();
+    store?.close();
+    await accountLock.release().catch(() => undefined);
+    throw error;
+  }
+
+  async function refreshResourceLimits(): Promise<boolean> {
+    try {
+      const fresh = await readSystemConfiguration("refresh-resource-limits");
+      resources.updateLimits({
+        model: fresh.accounts.model_concurrency,
+        parsing: fresh.accounts.parsing_concurrency,
+        browser: fresh.accounts.browser_sessions,
+      });
+      return true;
+    } catch (error: unknown) {
+      if (error instanceof PortalSystemConfigurationError) return false;
+      throw error;
+    }
+  }
 
   const systemConfigOwner = new TypeScriptConfigurationOwner(systemHome);
-  const libraryStats = await LibraryStatsService.open({
-    home: systemHome,
-    now: getNow,
-    ...(options.diskMeasureIntervalMs !== undefined
-      ? { minIntervalMs: options.diskMeasureIntervalMs }
-      : {}),
-    ...(options.diskMeasureBatchSize !== undefined
-      ? { batchSize: options.diskMeasureBatchSize }
-      : {}),
-    resolveRoots: async (accountId) => {
-      const account = store.findAccountById(accountId);
-      if (!account) return null;
-      try {
-        const fresh = await readSystemConfiguration("library-disk-roots");
-        return resolveAccountDiskRoots(account, systemHome, fresh);
-      } catch (error: unknown) {
-        if (error instanceof PortalSystemConfigurationError) return null;
-        throw error;
-      }
-    },
-  });
 
   async function buildDataRootInfo(path: string): Promise<AccountsDataRoot> {
     const [fsCheck, space] = await Promise.all([
-      checkDataRootFilesystem(path, {
-        ...(options.readMountInfo
-          ? { readMountInfo: options.readMountInfo }
-          : {}),
-      }),
+      checkDataRootFilesystem(
+        path,
+        options.readMountInfo ? { readMountInfo: options.readMountInfo } : {},
+      ),
       readDataRootDiskSpace(path),
     ]);
     return {

@@ -30,6 +30,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
 import * as applicationBootstrap from "../bootstrap/application.js";
@@ -87,7 +88,7 @@ import { ArticleIdentityError } from "../parsing/article-identity.js";
 import { ParsingFailure } from "../parsing/ports.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { WorkbenchAccessError } from "../workbench/access.js";
-import { WebKeyFileError } from "../workbench/web-key.js";
+import { HomeInUseError, WebKeyFileError } from "../workbench/web-key.js";
 import {
   AccountStoreError,
   enterAccountMaintenance,
@@ -1563,6 +1564,16 @@ function maintenanceCommandName(args: readonly string[]): string {
   return `${group} ${sub}`;
 }
 
+function rejectUnsupportedEnvHome(options: CliOptions): CliResult | null {
+  const envHome = process.env.SCIRETRIEVER_HOME?.trim();
+  if (!envHome || resolve(envHome) === resolve(configurationHome(options)))
+    return null;
+  options.stderr?.(
+    `${JSON.stringify({ code: "unsupported-sciretriever-home", message: "SCIRETRIEVER_HOME 不受支持（ADR 0025）；隔离实例请设 HOME=<临时目录>。" })}\n`,
+  );
+  return { code: 2 };
+}
+
 export async function runCli(
   args: readonly string[],
   options: CliOptions = {},
@@ -1571,6 +1582,8 @@ export async function runCli(
     ...options,
     json: options.json ?? args.includes("--json"),
   };
+  const rejectedEnv = rejectUnsupportedEnvHome(effective);
+  if (rejectedEnv) return rejectedEnv;
   try {
     const strippedJson = args.filter((argument) => argument !== "--json");
     const { account, rest } = extractGlobalAccountArg(strippedJson);
@@ -1633,6 +1646,7 @@ export async function runCli(
       error instanceof SourceConfigurationError ||
       error instanceof RestartAdmissionError ||
       error instanceof WebSupervisorError ||
+      error instanceof HomeInUseError ||
       error instanceof MachineWorkbenchError ||
       isQueryFailure(error) ||
       isMaintenanceFailure(error) ||
@@ -1658,105 +1672,90 @@ export async function runCli(
               ? 3
               : 70;
     const failure =
-      error instanceof NetworkConfigurationError
+      error instanceof NetworkConfigurationError ||
+      error instanceof WorkbenchAccessError ||
+      error instanceof WebKeyFileError ||
+      error instanceof HomeInUseError ||
+      error instanceof AccountStoreError ||
+      error instanceof AccountConfigurationError ||
+      error instanceof SourceConfigurationError ||
+      error instanceof RestartAdmissionError ||
+      error instanceof WebSupervisorError ||
+      isQueryFailure(error) ||
+      isMaintenanceFailure(error) ||
+      error instanceof MachineWorkbenchError ||
+      error instanceof DocumentProcessingError ||
+      error instanceof ParsingFailure ||
+      error instanceof ArticleIdentityError ||
+      error instanceof ProcessingTaskError ||
+      error instanceof applicationBootstrap.QueryApplicationError
         ? error.code
-        : error instanceof WorkbenchAccessError ||
-            error instanceof WebKeyFileError ||
-            error instanceof AccountStoreError ||
-            error instanceof AccountConfigurationError
-          ? error.code
-          : error instanceof SourceConfigurationError ||
-              error instanceof RestartAdmissionError ||
-              error instanceof WebSupervisorError
-            ? error.code
-            : error instanceof LiteratureNotFoundError &&
-                !args.includes("--request")
-              ? "business-failed"
-              : isQueryFailure(error) ||
-                  isMaintenanceFailure(error) ||
-                  error instanceof MachineWorkbenchError
-                ? error.code
-                : error instanceof DocumentProcessingError ||
-                    error instanceof ParsingFailure ||
-                    error instanceof ArticleIdentityError ||
-                    error instanceof ProcessingTaskError
-                  ? error.code
-                  : error instanceof applicationBootstrap.QueryApplicationError
+        : error instanceof LiteratureNotFoundError &&
+            !args.includes("--request")
+          ? "business-failed"
+          : probeCancelled
+            ? "configuration-test-cancelled"
+            : interrupted
+              ? "operation-interrupted"
+              : input
+                ? "invalid-command-input"
+                : configuration
+                  ? "configuration-failed"
+                  : catalog
                     ? error.code
-                    : probeCancelled
-                      ? "configuration-test-cancelled"
-                      : interrupted
-                        ? "operation-interrupted"
-                        : input
-                          ? "invalid-command-input"
-                          : configuration
-                            ? "configuration-failed"
-                            : catalog
-                              ? error.code
-                              : business
-                                ? "business-failed"
-                                : "internal-failed";
-    effective.stderr?.(
-      `${JSON.stringify({
-        code: failure,
-        ...(error instanceof SourceConfigurationError
-          ? {
-              problem: {
-                display: "error",
-                technical_details: sourceDetails(error.code),
-              },
-              ...(error.current_revision
-                ? { current_revision: error.current_revision }
-                : {}),
-            }
-          : {}),
-        ...(error instanceof CliInputError && error.nextAction
-          ? { next_action: error.nextAction }
-          : {}),
-        ...(error instanceof WebKeyFileError
-          ? { key_file: error.keyFile, reason: error.reason }
-          : {}),
-        ...(error instanceof WebSupervisorError && error.reason
-          ? { reason: error.reason }
-          : {}),
-        ...(args[0] === "web"
-          ? {
-              next_action:
-                error instanceof WebKeyFileError
-                  ? `Web 密钥文件无效（${error.keyFile}，${error.reason}）；请删掉这个文件后重新启动服务。`
-                  : error instanceof WebSupervisorError &&
-                      error.code === "socket-dir-invalid"
-                    ? "Check ownership, symlink status and 0700 permissions of the private runtime socket directory before restarting Web."
-                    : error instanceof WorkbenchAccessError
-                      ? error.code === "web-password-required"
-                        ? "Set SCIRETRIEVER_WEB_PASSWORD to at least 12 characters, or unset it to use or generate web-key."
-                        : "Use web --port 4174. Optional --host accepts an IPv4 listening address. --origin is no longer needed or supported."
-                      : configuration ||
-                          (error instanceof WebSupervisorError &&
-                            (error.code === "configuration-invalid" ||
-                              error.code ===
-                                "configuration-credential-invalid" ||
-                              error.code === "account-configuration-invalid"))
-                        ? "Check sciretriever config status and the configured catalog/artifact paths."
-                        : catalog
-                          ? "Check the configured catalog parent directory and inspect any existing catalog with sciretriever storage schema-inspect; only the current catalog layout is supported."
-                          : "Check the local port, build assets and configuration before restarting Web.",
-            }
-          : {}),
-        ...(isQueryFailure(error) &&
-        "details" in error &&
-        error.details &&
-        typeof error.details === "object"
-          ? error.details
-          : {}),
-        ...(error instanceof CatalogSchemaError
-          ? {
-              reason: error.reason,
-              ...(error.addition ? { addition: error.addition } : {}),
-            }
-          : {}),
-      })}\n`,
-    );
+                    : business
+                      ? "business-failed"
+                      : "internal-failed";
+    const body: Record<string, unknown> = { code: failure };
+    if (error instanceof SourceConfigurationError) {
+      body.problem = {
+        display: "error",
+        technical_details: sourceDetails(error.code),
+      };
+      if (error.current_revision)
+        body.current_revision = error.current_revision;
+    }
+    if (error instanceof CliInputError && error.nextAction)
+      body.next_action = error.nextAction;
+    if (error instanceof WebKeyFileError)
+      Object.assign(body, { key_file: error.keyFile, reason: error.reason });
+    if (error instanceof WebSupervisorError && error.reason)
+      body.reason = error.reason;
+    if (args[0] === "web") {
+      body.next_action =
+        error instanceof WebKeyFileError
+          ? `Web 密钥文件无效（${error.keyFile}，${error.reason}）；请删掉这个文件后重新启动服务。`
+          : error instanceof HomeInUseError
+            ? "另一个 SciRetriever 实例正在使用这个 home；请先停掉已有实例，或用 HOME=<临时目录> 隔离启动。"
+            : error instanceof WebSupervisorError &&
+                error.code === "socket-dir-invalid"
+              ? "Check ownership, symlink status and 0700 permissions of the private runtime socket directory before restarting Web."
+              : error instanceof WorkbenchAccessError
+                ? error.code === "web-password-required"
+                  ? "Set SCIRETRIEVER_WEB_PASSWORD to at least 12 characters, or unset it to use or generate web-key."
+                  : "Use web --port 4174. Optional --host accepts an IPv4 listening address. --origin is no longer needed or supported."
+                : configuration ||
+                    (error instanceof WebSupervisorError &&
+                      (error.code === "configuration-invalid" ||
+                        error.code === "configuration-credential-invalid" ||
+                        error.code === "account-configuration-invalid"))
+                  ? "Check sciretriever config status and the configured catalog/artifact paths."
+                  : catalog
+                    ? "Check the configured catalog parent directory and inspect any existing catalog with sciretriever storage schema-inspect; only the current catalog layout is supported."
+                    : "Check the local port, build assets and configuration before restarting Web.";
+    }
+    if (
+      isQueryFailure(error) &&
+      "details" in error &&
+      error.details &&
+      typeof error.details === "object"
+    )
+      Object.assign(body, error.details);
+    if (error instanceof CatalogSchemaError) {
+      body.reason = error.reason;
+      if (error.addition) body.addition = error.addition;
+    }
+    effective.stderr?.(`${JSON.stringify(body)}\n`);
     return { code };
   }
 }

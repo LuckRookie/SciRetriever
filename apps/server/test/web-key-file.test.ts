@@ -15,6 +15,10 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli as runBuiltCli } from "../dist/cli/main.js";
+import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
+import { startWebSupervisor } from "../src/cli/web-supervisor.js";
+import { acquireCatalogWriteLock } from "../src/storage/write-admission.js";
+import { accountsDbPath } from "../src/workbench/account-store.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
@@ -291,4 +295,34 @@ describe("Web key file (ADR 0077)", () => {
     expect(errPayload.key_file).toBe(webKeyPath(badHome));
     expect(errPayload.next_action).toContain(webKeyPath(badHome));
   }, 30_000);
+
+  it("refuses a second instance when home is locked without modifying web-key", async () => {
+    const home = await makeTempHome();
+    const { keyFile } = await resolveWebKeyFile(home, "first-secret-pass-1234");
+    const lock = await acquireCatalogWriteLock(accountsDbPath(home));
+    const before = await readFile(keyFile);
+    const mtime = (await stat(keyFile)).mtimeMs;
+    await new Promise((r) => setTimeout(r, 20));
+    const a = (password: string) => ({ host: "127.0.0.1", password });
+    const runs = [
+      () =>
+        startWebSupervisor({ home, port: 0, access: a("second-pass-5678") }),
+      () =>
+        startProductionWorkbench({
+          home,
+          port: 0,
+          access: a("third-pass-9012"),
+          assets,
+        }),
+    ];
+    try {
+      for (const run of runs) {
+        await expect(run()).rejects.toMatchObject({ code: "home-in-use" });
+        expect(await readFile(keyFile)).toEqual(before);
+        expect((await stat(keyFile)).mtimeMs).toBe(mtime);
+      }
+    } finally {
+      await lock.release();
+    }
+  });
 });

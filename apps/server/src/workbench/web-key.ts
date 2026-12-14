@@ -3,6 +3,11 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createLogger } from "../logging/index.js";
+import {
+  acquireCatalogWriteLock,
+  WriteAdmissionError,
+} from "../storage/write-admission.js";
+import { accountsDbPath } from "./account-store.js";
 
 export const WEB_KEY_FILE = "web-key";
 const MAX_KEY_FILE_BYTES = 2048;
@@ -13,6 +18,31 @@ const log = createLogger("workbench.web-key");
 
 export function webKeyPath(home: string): string {
   return join(resolve(home), ".sciretriever", WEB_KEY_FILE);
+}
+
+export class HomeInUseError extends Error {
+  readonly code = "home-in-use" as const;
+  constructor(readonly home: string) {
+    super(`Another SciRetriever instance is already using home ${home}.`);
+    this.name = "HomeInUseError";
+  }
+}
+
+export type HomeLock = Awaited<ReturnType<typeof acquireCatalogWriteLock>>;
+
+export async function acquireHomeLock(home: string): Promise<HomeLock> {
+  const dbPath = accountsDbPath(home);
+  await mkdir(dirname(dbPath), { recursive: true, mode: 0o700 });
+  try {
+    return await acquireCatalogWriteLock(dbPath);
+  } catch (error) {
+    if (
+      error instanceof WriteAdmissionError &&
+      error.code === "write-admission-conflict"
+    )
+      throw new HomeInUseError(resolve(home));
+    throw error;
+  }
 }
 
 export class WebKeyFileError extends Error {

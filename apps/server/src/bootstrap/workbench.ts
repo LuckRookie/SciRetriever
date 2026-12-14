@@ -22,7 +22,7 @@ import {
   validateWorkbenchAccess,
   type WorkbenchAccessOptions,
 } from "../workbench/access.js";
-import { resolveWebKeyFile } from "../workbench/web-key.js";
+import { acquireHomeLock, resolveWebKeyFile } from "../workbench/web-key.js";
 import {
   SharedViewService,
   createSharedShowValidator,
@@ -557,9 +557,7 @@ async function startProductionWorkbenchOwned(
   if (configurationOwner.home !== configHome)
     throw new Error("workbench configuration identity mismatch");
   let query: Awaited<ReturnType<typeof createQueryApplication>> | undefined;
-  // The application closes this lane just before its writer. Closing the query
-  // reader first keeps the writer last, so SQLite removes the WAL. The close
-  // below reports a query failure; here it must not keep the lane open.
+  // Close query reader before writer so SQLite removes the WAL cleanly.
   const readLane = new (class extends SqliteReadLane {
     override async close() {
       await query?.close().catch(() => undefined);
@@ -570,13 +568,12 @@ async function startProductionWorkbenchOwned(
   const session = new ProductionWorkbenchSession(literatureId, undefined);
   let sharedView: SharedViewService | undefined;
   let http: Awaited<ReturnType<typeof startWorkbenchHttp>> | undefined;
+  let homeLock: Awaited<ReturnType<typeof acquireHomeLock>> | undefined;
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
     // Publish the shared result before a resource callback can reenter close.
     closing ??= Promise.resolve().then(async () => {
       const failures: unknown[] = [];
-      // Abort and drain foreground HTTP work while its owners and catalog remain open.
-      // Detached durable tasks are cancelled by Application.close below.
       try {
         await http?.close();
       } catch (error) {
@@ -593,6 +590,7 @@ async function startProductionWorkbenchOwned(
       ]);
       for (const result of settled)
         if (result.status === "rejected") failures.push(result.reason);
+      await homeLock?.release().catch((e: unknown) => failures.push(e));
       if (failures.length)
         throw new AggregateError(
           failures,
@@ -602,10 +600,10 @@ async function startProductionWorkbenchOwned(
     return closing;
   };
   try {
-    // Validate and ensure web-key before initializing catalog or storage paths.
-    // In portal mode, the portal parent owns web-key resolution and authentication.
-    if (!options.portal)
+    if (!options.portal) {
+      homeLock = await acquireHomeLock(options.home);
       await resolveWebKeyFile(options.home, options.access?.password);
+    }
     const configuration =
       options.applicationOptions?.configurationSnapshot ??
       (await configurationOwner.ensureStoragePaths());
