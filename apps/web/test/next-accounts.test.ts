@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { WORKBENCH_TEST_PASSWORD } from "../../server/test/workbench-auth-fixture.js";
-import { startPortal } from "./portal-fixture.js";
+import { startPortal, type Portal } from "./portal-fixture.js";
 
 /**
  * A service with accounts (page specs “登录”, “设置 → 账号”; technical 10,
@@ -26,6 +26,19 @@ async function signIn(page: Page, username: string, password: string) {
 }
 const settings = (page: Page, origin: string, section: string) =>
   page.goto(`${origin}/?view=set&setting=${section}`);
+/** The administrator signed in at 1440 px, page errors collected. */
+async function signedInAdmin(portal: Portal, errors: string[]) {
+  const context = await portal.browser.newContext({
+    viewport: { width: 1440, height: 900 },
+  });
+  const admin = await context.newPage();
+  admin.on("pageerror", (error) => errors.push(error.message));
+  await admin.goto(portal.origin);
+  await signIn(admin, "admin", WORKBENCH_TEST_PASSWORD);
+  await admin.waitForURL((url) => url.pathname === "/");
+  await admin.getByLabel("主导航").waitFor();
+  return admin;
+}
 
 it("signs in by user name, lets the administrator make a member who sets a new password first, shows a member the model page without the administrator's settings, and signs a disabled member out (page specs “登录”, “设置 → 账号”)", async () => {
   const portal = await startPortal();
@@ -331,15 +344,7 @@ it("shows each library's size, its last 12 months' use and disk use with 重新�
   const portal = await startPortal();
   const errors: string[] = [];
   try {
-    const context = await portal.browser.newContext({
-      viewport: { width: 1440, height: 900 },
-    });
-    const admin = await context.newPage();
-    admin.on("pageerror", (error) => errors.push(error.message));
-    await admin.goto(portal.origin);
-    await signIn(admin, "admin", WORKBENCH_TEST_PASSWORD);
-    await admin.waitForURL((url) => url.pathname === "/");
-    await admin.getByLabel("主导航").waitFor();
+    const admin = await signedInAdmin(portal, errors);
 
     // The phase-5 routes, stubbed to the shapes of technical 10, 12.4: the
     // administrator's library is measured, “reader” not yet, “writer”'s
@@ -583,6 +588,151 @@ it("shows each library's size, its last 12 months' use and disk use with 重新�
     await history.waitFor();
     await people.scrollIntoViewIfNeeded();
     await shoot(admin, "F28-member-open-2000");
+    expect(errors).toEqual([]);
+  } finally {
+    await portal.close();
+  }
+}, 300_000);
+
+it("changes one's own display name, renames a member and says when the user name is taken, changes a role after asking, and deletes a disabled account, saying where its files stay (page specs “设置 → 账号”, “设置 → 成员”; technical 10, 6)", async () => {
+  const portal = await startPortal();
+  const errors: string[] = [];
+  try {
+    const admin = await signedInAdmin(portal, errors);
+    // 我的账号: the display name opens in place; saved, the row closes on
+    // the new name with “已保存” beside it. An administrator's user name
+    // opens the same way.
+    await settings(admin, portal.origin, "account");
+    const mine = admin.getByRole("group", { name: "修改显示名" });
+    await admin.getByRole("button", { name: "显示名", exact: true }).click();
+    await mine.getByLabel("显示名").fill("管理者");
+    await mine.getByRole("button", { name: "保存", exact: true }).click();
+    await admin.getByText("已保存", { exact: true }).waitFor();
+    await mine.waitFor({ state: "hidden" });
+    await admin.getByText("管理者", { exact: true }).waitFor();
+    await admin.getByRole("button", { name: "用户名", exact: true }).waitFor();
+    const records = admin.getByRole("group", { name: "维护记录" });
+    await records
+      .locator('[data-item="audit"]', { hasText: "你修改了显示名" })
+      .waitFor();
+
+    // Two members, made in “＋ 新建成员”.
+    await settings(admin, portal.origin, "members");
+    const people = admin.getByRole("group", { name: "成员", exact: true });
+    for (const username of ["reader", "writer"]) {
+      await people.getByRole("button", { name: "新建成员" }).click();
+      const form = admin.getByRole("group", { name: "新建成员" });
+      await form.getByLabel("用户名").fill(username);
+      await form.getByLabel("初始密码").fill("initial-pass-1");
+      await form.getByLabel("再输一次").fill("initial-pass-1");
+      await form.getByRole("button", { name: "新建", exact: true }).click();
+      await people.locator(`[data-item="member:${username}"]`).waitFor();
+    }
+    // Renamed with the editor's 保存: a name taken is said under the user
+    // name; only the profile route is called, the limits left alone.
+    const sent: string[] = [];
+    admin.on("request", (request) => {
+      if (request.method() === "POST")
+        sent.push(new URL(request.url()).pathname);
+    });
+    await people.getByRole("button", { name: "reader", exact: true }).click();
+    let editor = admin.getByRole("group", { name: "成员：reader" });
+    const username = editor.getByLabel("用户名");
+    await username.fill("writer");
+    await editor.getByRole("button", { name: "保存", exact: true }).click();
+    await editor.getByText("用户名已被使用。", { exact: true }).waitFor();
+    expect(await username.getAttribute("aria-invalid")).toBe("true");
+    await username.fill("reader2");
+    await editor.getByLabel("显示名").fill("读者二");
+    await editor.getByRole("button", { name: "保存", exact: true }).click();
+    const row = people.locator('[data-item="member:reader2"]');
+    await row.waitFor();
+    expect(await row.locator(".ui-row-name").first().textContent()).toBe(
+      "读者二reader2",
+    );
+    expect(sent.filter((path) => /\/(profile|quota)$/u.test(path))).toEqual([
+      expect.stringMatching(/\/profile$/u),
+      expect.stringMatching(/\/profile$/u),
+    ]);
+    editor = admin.getByRole("group", { name: "成员：reader2" });
+
+    // 身份: asked first. The library reopened under the new role is said
+    // in the line; a refusal puts the role back and says why.
+    const role = (name: string) => editor.getByRole("radio", { name });
+    const roleRoute = (url: URL) => url.pathname.endsWith("/role");
+    await admin.route(roleRoute, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({
+        response,
+        json: { ...body, library_restarted: true },
+      });
+    });
+    await role("管理员").click({ force: true });
+    const ask = admin.getByRole("dialog");
+    await ask
+      .getByRole("heading", { name: "把 读者二 设为管理员？" })
+      .waitFor();
+    await ask.getByText("此后他能管理成员、服务与系统设置。").waitFor();
+    await ask.getByRole("button", { name: "设为管理员" }).click();
+    await editor
+      .getByText("已切换。他的文献库已重新打开，进行中的任务会自动接着做。")
+      .waitFor();
+    await expect.poll(() => role("管理员").isChecked()).toBe(true);
+    await shoot(admin, "accounts-role-changed");
+    await admin.unroute(roleRoute);
+    await admin.route(roleRoute, (route) =>
+      route.fulfill({ status: 409, json: { code: "last-admin-required" } }),
+    );
+    await role("成员").click({ force: true });
+    await ask.getByRole("heading", { name: "把 读者二 改为成员？" }).waitFor();
+    await ask.getByText("此后他只能管理自己的账号与文献库。").waitFor();
+    await ask.getByRole("button", { name: "改为成员" }).click();
+    await editor.getByText("至少要保留一位启用的管理员。").waitFor();
+    expect(await role("管理员").isChecked()).toBe(true);
+    await admin.unroute(roleRoute);
+
+    // One's own row: 成员 is not offered, and there is no 删除账号.
+    await people.getByRole("button", { name: "admin", exact: true }).click();
+    const own = admin.getByRole("group", { name: "成员：admin" });
+    expect(await own.getByRole("radio", { name: "成员" }).isDisabled()).toBe(
+      true,
+    );
+    await own.getByText("不能降低自己的身份").waitFor();
+    expect(await own.getByRole("button", { name: "删除账号" }).count()).toBe(0);
+
+    // 删除账号 waits for 停用; then the dialog waits for the user name.
+    await people.getByRole("button", { name: "reader2", exact: true }).click();
+    const remove = editor.getByRole("button", { name: "删除账号" });
+    expect(await remove.isDisabled()).toBe(true);
+    await editor.getByText("停用后才能删除").waitFor();
+    await editor.getByRole("button", { name: "停用", exact: true }).click();
+    await ask.getByRole("button", { name: "停用", exact: true }).click();
+    await expect.poll(() => remove.isDisabled()).toBe(false);
+    await remove.click();
+    await ask
+      .getByRole("heading", { name: "删除 读者二（reader2）？" })
+      .waitFor();
+    const confirm = ask.getByRole("button", { name: "删除", exact: true });
+    expect(await confirm.isDisabled()).toBe(true);
+    await ask.getByLabel("输入用户名以确认").fill("reader");
+    expect(await confirm.isDisabled()).toBe(true);
+    await ask.getByLabel("输入用户名以确认").fill("reader2");
+    expect(await confirm.isDisabled()).toBe(false);
+    await shoot(admin, "accounts-delete-dialog");
+    await confirm.click();
+    await row.waitFor({ state: "detached" });
+    const notice = admin.locator(".settings-notice");
+    await notice.waitFor();
+    expect(await notice.textContent()).toMatch(
+      new RegExp(
+        `^已删除 reader2。文献库文件仍在 ${portal.dataRoot}/[0-9a-f-]{36}`,
+        "u",
+      ),
+    );
+    await notice.getByRole("button", { name: "复制路径" }).waitFor();
+    await notice.getByRole("button", { name: "关闭这条提示" }).click();
+    await notice.waitFor({ state: "detached" });
     expect(errors).toEqual([]);
   } finally {
     await portal.close();

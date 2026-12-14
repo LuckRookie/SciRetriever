@@ -388,15 +388,22 @@ export function changePassword(
 export function accountFailure(code: string): string {
   switch (code) {
     case "account-username-exists":
-      return "这个用户名已被使用。";
+    case "username-taken":
+      return "用户名已被使用。";
     case "account-input-invalid":
       return "用户名或显示名不符合要求。";
     case "accounts-data-root-unsupported":
       return "账号数据目录所在的文件系统不受支持，无法建立文献库。";
     case "last-admin-required":
-      return "系统里至少要保留一个启用的管理员。";
+      return "至少要保留一位启用的管理员。";
     case "cannot-disable-self":
       return "不能停用自己的账号。";
+    case "cannot-demote-self":
+      return "不能降低自己的身份。";
+    case "account-not-disabled":
+      return "停用后才能删除。";
+    case "confirm-username-mismatch":
+      return "输入的用户名与这个账号不一致。";
     case "password-invalid":
       return "密码不符合要求：至少 8 个字节，不能与用户名相同。";
     default:
@@ -517,6 +524,7 @@ const AUDIT_TEXT: Readonly<Record<string, string>> = {
   "account.enable": "管理员启用了账号",
   "account.reopen": "管理员重新打开了文献库",
   "account.set-quota": "管理员调整了额度",
+  "account.change-role": "管理员更改了你的身份",
 };
 export function auditText(
   item: AuditItem,
@@ -530,6 +538,15 @@ export function auditText(
           ? "你恢复为统一配置"
           : "管理员把你的服务恢复为统一配置",
     };
+  if (item.action === "account.update-profile") {
+    const { detail } = item;
+    const names = [
+      detail.previous_username !== detail.username ? "用户名" : "",
+      detail.previous_display_name !== detail.display_name ? "显示名" : "",
+    ].filter(Boolean);
+    const who = me && item.actorUsername === me ? "你" : "管理员";
+    return { text: `${who}修改了${names.join("与") || "名称"}` };
+  }
   if (item.action === "maintenance-enter") {
     const command = text(item.detail.command);
     return {

@@ -1,14 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { copyText } from "../../../browser-platform.js";
 import {
   Button,
   ErrorNotice,
   ExpandRow,
   FormLine,
   FormNote,
-  Icon,
-  IconButton,
   NumberField,
   Radio,
   RadioGroup,
@@ -19,8 +16,6 @@ import {
 } from "../../components/index.js";
 import {
   createAccount,
-  dataRoot,
-  dataRootFailure,
   diskText,
   LIMIT_SOURCES,
   listAccounts,
@@ -28,7 +23,6 @@ import {
   measureDisk,
   resetPassword,
   resetServices,
-  setDataRoot,
   setQuota,
   usageHistory,
   usedMonths,
@@ -38,11 +32,10 @@ import {
   type ManagedAccount,
   type QuotaCategory,
 } from "../../data/accounts.js";
-import { ApiError } from "../../data/api.js";
+import type { DeletedAccount } from "../../data/account-changes.js";
 import { OWN_SERVICE_FAILURES } from "../../data/auth.js";
 import { useApi } from "../../data/query.js";
 import { usePresenceList } from "../../motion/templates.js";
-import { useShell } from "../../shell/context.js";
 import { errorMessage, localTime, shortTime } from "../../strings.js";
 import {
   accountsKey,
@@ -54,6 +47,13 @@ import {
   usageKey,
 } from "./Account.js";
 import { ConfigNumberRow } from "./ConfigRows.js";
+import {
+  AccountLines,
+  DeletedNotice,
+  MemberActions,
+  useNameDraft,
+} from "./MemberAccount.js";
+import { NewLibraryPlace } from "./NewLibraryPlace.js";
 
 const CATEGORIES: readonly QuotaCategory[] = ["agents", "parsing"];
 const QUOTA_FIELDS: Readonly<Record<QuotaCategory, string>> = {
@@ -205,26 +205,30 @@ function UsageHistoryLines({ id }: { id: string }) {
 }
 
 /**
- * One member opened (page specs “设置 → 成员”): the two monthly limits, each
- * “默认” or “单独设置” with 恢复默认; the last 12 months' use; the library's
- * disk use and 重新统计; their own services and 恢复为统一配置; 停用 or 启用
- * and 重置密码 bottom left, 保存 bottom right. A save sets only the kinds
- * changed here, so an untouched default stays the default.
+ * One member opened (page specs “设置 → 成员”): the names and role; the two
+ * monthly limits, each “默认” or “单独设置” with 恢复默认; the last 12
+ * months' use; the library's disk use and 重新统计; their own services and
+ * 恢复为统一配置; 停用 or 启用, 重置密码 and 删除账号 bottom left, 保存
+ * bottom right. A save sends only what changed here, so an untouched
+ * default stays the default.
  */
 function MemberEditor({
   account,
   self,
   measuring,
   onMeasure,
+  onDeleted,
 }: {
   account: ManagedAccount;
   self: boolean;
   /** The disk is being measured, or 重新统计 was pressed and no new figure came yet. */
   measuring: boolean;
   onMeasure: () => void;
+  onDeleted: (gone: DeletedAccount) => void;
 }) {
   const api = useApi(),
     queries = useQueryClient();
+  const names = useNameDraft(account);
   const limit = (category: QuotaCategory) =>
     account.usage?.categories.find((row) => row.category === category)?.limit ??
     null;
@@ -259,7 +263,7 @@ function MemberEditor({
             ),
       ),
     onSuccess: (_, change) => {
-      setDone("额度已保存。");
+      setDone("已保存。");
       if (change.kind === "default")
         setValues((current) => ({ ...current, [change.category]: null }));
       settle();
@@ -308,40 +312,17 @@ function MemberEditor({
       label={`成员：${account.username}`}
       start={
         resetting ? null : (
-          <>
-            {account.status === "disabled" ? (
-              <Button
-                variant="text"
-                isPending={busy("enable")}
-                onPress={() => act.mutate("enable")}
-              >
-                启用
-              </Button>
-            ) : self ? null : (
-              <Button
-                variant="text"
-                className="ui-button-danger"
-                isPending={busy("disable")}
-                confirm={{
-                  title: `停用「${account.username}」？`,
-                  description: "停用后此人立即退出登录，文献库原样保留。",
-                  confirmLabel: "停用",
-                }}
-                onPress={() => act.mutate("disable")}
-              >
-                停用
-              </Button>
-            )}
-            <Button
-              variant="text"
-              onPress={() => {
-                setDone("");
-                setResetting(true);
-              }}
-            >
-              重置密码
-            </Button>
-          </>
+          <MemberActions
+            account={account}
+            self={self}
+            pending={act.isPending ? act.variables : undefined}
+            onAct={act.mutate}
+            onResetPassword={() => {
+              setDone("");
+              setResetting(true);
+            }}
+            onDeleted={onDeleted}
+          />
         )
       }
       end={
@@ -373,11 +354,22 @@ function MemberEditor({
         ) : (
           <Button
             variant="primary"
-            isPending={quota.isPending && quota.variables?.kind === "values"}
-            disabledReason={changed.length ? undefined : "尚无改动"}
-            onPress={() => {
+            isPending={
+              names.pending ||
+              (quota.isPending && quota.variables?.kind === "values")
+            }
+            disabledReason={
+              !names.filled
+                ? "填写用户名"
+                : changed.length || names.changed
+                  ? undefined
+                  : "尚无改动"
+            }
+            onPress={async () => {
               setDone("");
-              quota.mutate({ kind: "values" });
+              if (names.changed && !(await names.save())) return;
+              if (changed.length) quota.mutate({ kind: "values" });
+              else setDone("已保存。");
             }}
           >
             保存
@@ -394,6 +386,7 @@ function MemberEditor({
         />
       ) : (
         <>
+          <AccountLines account={account} self={self} names={names} />
           {CATEGORIES.map((category) => (
             <FormLine key={category} label={QUOTA_FIELDS[category]}>
               <NumberField
@@ -616,7 +609,8 @@ function NewMember({ onCreated }: { onCreated: () => void }) {
  */
 function MemberList({ me }: { me: Account }) {
   const api = useApi();
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null),
+    [gone, setGone] = useState<DeletedAccount | null>(null);
   // 重新统计 pressed: the disk figure each library had then. Its row says
   // 统计中 until the list shows another.
   const [asked, setAsked] = useState<Readonly<Record<string, string | null>>>(
@@ -649,6 +643,9 @@ function MemberList({ me }: { me: Account }) {
       title="成员"
       aside={accounts.data ? `${accounts.data.length} 人` : undefined}
     >
+      {gone ? (
+        <DeletedNotice gone={gone} onClose={() => setGone(null)} />
+      ) : null}
       {accounts.isError ? (
         <ErrorNotice
           message={errorMessage(accounts.error)}
@@ -693,6 +690,7 @@ function MemberList({ me }: { me: Account }) {
                       [account.id]: account.libraryStats.diskAt,
                     }));
                   }}
+                  onDeleted={setGone}
                 />
               }
             >
@@ -706,143 +704,6 @@ function MemberList({ me }: { me: Account }) {
             onOpenChange={(value) => setOpen(value ? "new" : null)}
             body={<NewMember onCreated={() => setOpen(null)} />}
           />
-        </Rows>
-      )}
-    </RowSection>
-  );
-}
-
-const dataRootKey = [...accountsKey, "data-root"] as const;
-
-/**
- * 新成员的库位置 (page specs “设置 → 成员”; technical 10, 12.3): the data
- * root, one line with 复制, and the room left on its disk; opened, the path
- * and 保存. Libraries already made stay where they are.
- */
-function NewLibraryPlace() {
-  const api = useApi(),
-    shell = useShell(),
-    queries = useQueryClient();
-  const root = useQuery({
-    queryKey: dataRootKey,
-    queryFn: ({ signal }) => dataRoot(api, signal),
-  });
-  const [open, setOpen] = useState(false),
-    [value, setValue] = useState(""),
-    [done, setDone] = useState(false);
-  const save = useMutation({
-    mutationFn: () => setDataRoot(api, value.trim()),
-    onSuccess: () => {
-      setDone(true);
-      void queries.invalidateQueries({ queryKey: dataRootKey });
-    },
-  });
-  const saved = root.data?.path ?? "";
-  const refused =
-    save.error instanceof ApiError ? dataRootFailure(save.error.code) : "";
-  const room =
-    root.data && root.data.freeBytes !== null && root.data.totalBytes !== null
-      ? `剩余 ${diskText(root.data.freeBytes)} / 共 ${diskText(root.data.totalBytes)}`
-      : "";
-  return (
-    <RowSection title="新成员的库位置">
-      {root.isError ? (
-        <ErrorNotice
-          message={errorMessage(root.error)}
-          onRetry={() => void root.refetch()}
-        />
-      ) : root.isPending ? (
-        <p role="status" className="settings-quiet">
-          正在读取…
-        </p>
-      ) : (
-        <Rows>
-          <ExpandRow
-            plain
-            item="data-root"
-            label="新成员的库位置"
-            name={
-              saved ? (
-                <span className="settings-path">
-                  <code title={saved}>
-                    <bdi>{saved}</bdi>
-                  </code>
-                  <IconButton
-                    size="inline"
-                    variant="text"
-                    aria-label="复制新成员的库位置"
-                    icon={<Icon name="copy" />}
-                    onPress={() =>
-                      void copyText(saved).then(() =>
-                        shell.notify("新成员的库位置已复制"),
-                      )
-                    }
-                  />
-                </span>
-              ) : (
-                <span className="settings-quiet">未设置</span>
-              )
-            }
-            open={open}
-            onOpenChange={(next) => {
-              setOpen(next);
-              setValue(saved);
-              setDone(false);
-              save.reset();
-            }}
-            body={
-              <RowForm
-                label="新成员的库位置"
-                end={
-                  <Button
-                    variant="primary"
-                    isPending={save.isPending}
-                    disabledReason={
-                      value.trim() && value.trim() !== saved
-                        ? undefined
-                        : "尚无改动"
-                    }
-                    onPress={() => {
-                      setDone(false);
-                      save.mutate();
-                    }}
-                  >
-                    保存
-                  </Button>
-                }
-              >
-                <FormLine label="位置">
-                  <TextField
-                    label="新成员的库位置"
-                    width="long"
-                    value={value}
-                    onChange={(next) => {
-                      setValue(next);
-                      setDone(false);
-                      save.reset();
-                    }}
-                    description="只影响以后新建的成员，已有的库不搬"
-                    {...(refused ? { errorMessage: refused } : {})}
-                  />
-                </FormLine>
-                {done ? (
-                  <FormNote tone="done" role="status">
-                    已保存。
-                  </FormNote>
-                ) : null}
-                {save.isError && !refused ? (
-                  <FormNote tone="problem" role="alert">
-                    {errorMessage(save.error)}
-                  </FormNote>
-                ) : null}
-              </RowForm>
-            }
-          >
-            {root.data.supported ? null : (
-              <span className="settings-member-problem">不是本机磁盘</span>
-            )}
-            {room ? <span data-room="">{room}</span> : null}
-          </ExpandRow>
         </Rows>
       )}
     </RowSection>

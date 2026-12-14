@@ -16,8 +16,13 @@ import {
   RowSection,
   Rows,
   TextField,
+  useRowSave,
 } from "../../components/index.js";
 import { ApiError } from "../../data/api.js";
+import {
+  renameAccount,
+  setOwnDisplayName,
+} from "../../data/account-changes.js";
 import {
   accountFailure,
   accountUsage,
@@ -111,8 +116,111 @@ export function NewPasswordLines({
   );
 }
 
+type Name = "用户名" | "显示名";
+type Save = (next: string) => Promise<unknown>;
+
 /**
- * 我的账号: who this is; 密码 opens its change in place. Once changed it
+ * A name in 我的账号 (page specs “设置 → 账号”): read only without `save`;
+ * with it, the row opens a field and 保存.
+ */
+function NameRow({
+  name,
+  value,
+  save,
+}: {
+  name: Name;
+  value: string;
+  save?: Save | undefined;
+}) {
+  return save ? (
+    <EditableName name={name} value={value} save={save} />
+  ) : (
+    <Row name={name}>
+      <strong>{value}</strong>
+    </Row>
+  );
+}
+
+/**
+ * Saved, the row closes and “已保存” shows beside the new name for a
+ * moment; refused, the reason is under the field.
+ */
+function EditableName({
+  name,
+  value,
+  save,
+}: {
+  name: Name;
+  value: string;
+  save: Save;
+}) {
+  const queries = useQueryClient();
+  const row = useRowSave();
+  const [open, setOpen] = useState(false),
+    [draft, setDraft] = useState(value);
+  const change = useMutation({
+    mutationFn: save,
+    // The row closes on the name read again, not the old one.
+    onSuccess: () =>
+      Promise.all([
+        queries.invalidateQueries({ queryKey: ["account"] }),
+        queries.invalidateQueries({ queryKey: accountsKey }),
+      ]),
+  });
+  const next = draft.trim();
+  return (
+    <ExpandRow
+      name={name}
+      save={row.state}
+      open={open}
+      onOpenChange={(opened) => {
+        setOpen(opened);
+        setDraft(value);
+        change.reset();
+      }}
+      body={
+        <RowForm
+          label={`修改${name}`}
+          end={
+            <Button
+              variant="primary"
+              isPending={change.isPending}
+              disabledReason={next && next !== value ? undefined : "尚无改动"}
+              onPress={() =>
+                void row
+                  .run(() => change.mutateAsync(next))
+                  .then((ok) => ok && setOpen(false))
+              }
+            >
+              保存
+            </Button>
+          }
+        >
+          <FormLine label={name}>
+            <TextField
+              label={name}
+              autoComplete="off"
+              value={draft}
+              onChange={(text) => {
+                setDraft(text);
+                change.reset();
+              }}
+              {...(change.isError
+                ? { errorMessage: failureText(change.error) }
+                : {})}
+            />
+          </FormLine>
+        </RowForm>
+      }
+    >
+      <strong>{value}</strong>
+    </ExpandRow>
+  );
+}
+
+/**
+ * 我的账号: who this is; the names open their change in place, the user
+ * name only for an administrator; 密码 opens its change in place. Once changed it
  * says so, and that the other devices sign in again.
  */
 function MyAccount({ me }: { me: Account }) {
@@ -135,12 +243,20 @@ function MyAccount({ me }: { me: Account }) {
   return (
     <RowSection title="我的账号">
       <Rows>
-        <Row name="用户名">
-          <strong>{me.username}</strong>
-        </Row>
-        <Row name="显示名">
-          <strong>{me.displayName || me.username}</strong>
-        </Row>
+        <NameRow
+          name="用户名"
+          value={me.username}
+          save={
+            me.role === "admin"
+              ? (username) => renameAccount(api, me.id, { username })
+              : undefined
+          }
+        />
+        <NameRow
+          name="显示名"
+          value={me.displayName || me.username}
+          save={(name) => setOwnDisplayName(api, name)}
+        />
         <Row name="身份">{ROLES[me.role]}</Row>
         <ExpandRow
           name="密码"

@@ -127,6 +127,36 @@
   .settings-member-problem {
     color: var(--t-red);
   }
+  .settings-done {
+    color: var(--status-done);
+  }
+  /* Someone deleted (page specs “设置 → 成员”): one quiet line above the
+     list, where their files stay, 复制路径 and its close. */
+  .settings-notice {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+    /* The block's 6 px and a row's 14 px: its words start where names do. */
+    padding: var(--space-2) 20px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-sunken);
+    color: var(--fg2);
+  }
+  .settings-notice > span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  /* 复制路径 is quiet ink, as text buttons in rows are. */
+  .settings-notice .ui-button[data-variant="text"]:not(.ui-icon-button) {
+    color: var(--fg2);
+  }
+  .settings-notice
+    .ui-button[data-variant="text"]:not(.ui-icon-button)[data-hovered] {
+    color: var(--fg);
+    background: var(--hover);
+  }
   .settings-mono,
   .settings-path code {
     font-family: var(--mono);
