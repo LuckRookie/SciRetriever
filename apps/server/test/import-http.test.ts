@@ -1,5 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -165,13 +165,21 @@ it("shares the exact import handlers between authenticated Web and Web-key Beare
     expect((await send("/api/v1/intake/folders", {}, {})).status).toBe(401);
     // A single library has no accounts: the key's account is null; the
     // route answers keys only, and a wrong key is refused (technical 10 §9.4).
+    const manifestVersion = (
+      JSON.parse(
+        await readFile(
+          resolve("apps/browser-extension/src/manifest.json"),
+          "utf8",
+        ),
+      ) as { version: string }
+    ).version;
     const account = await send("/api/v1/intake/account", {}, keyHeaders);
     expect(account.status).toBe(200);
     expect(await account.json()).toEqual({
       protocol_version: 1,
       result: {
         account: null,
-        extension: { current: "0.1.0", update: "none" },
+        extension: { current: manifestVersion, update: "none" },
       },
     });
     expect(

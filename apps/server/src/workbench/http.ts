@@ -234,6 +234,7 @@ export interface WorkbenchHttpOptions {
   readonly artifactDirectory?: URL;
   readonly access?: WorkbenchAccessOptions;
   readonly now?: () => Date;
+  readonly uploadIdleTimeoutMs?: number;
   /** When set, listen only on the private Unix socket and trust portal identity headers (ADR 0081). */
   readonly portal?: WorkbenchPortalOptions;
   /** Shared view coordinator (also borrowed by HTTP MCP when present). */
@@ -1071,20 +1072,18 @@ export interface WorkbenchHttpServer {
 }
 
 /** Deadlines cover receiving the body, never the duration of an admitted operation. */
-function guardRequestBody(request: IncomingMessage, response: ServerResponse) {
+function guardRequestBody(
+  request: IncomingMessage,
+  response: ServerResponse,
+  idleTimeoutMs = 60000,
+) {
   if (request.complete) return;
   const path = (request.url ?? "").split("?")[0];
   const idle =
     request.method === "POST" &&
-    (path === "/mcp" ||
-      path === "/api/v1/maintenance/ingest-pdf" ||
-      path === "/api/maintenance/ingest-pdf" ||
-      /^\/api\/v1\/intake\/literatures\/[^/]+\/(?:pdf|attachments)$/u.test(
-        path!,
-      ) ||
-      /^\/api\/v1\/intake\/batches\/[^/]+\/(?:data|file-items|files\/[^/]+\/bytes)$/u.test(
-        path!,
-      ));
+    /^\/(?:mcp|api\/(?:v1\/)?maintenance\/ingest-pdf|api\/v1\/intake\/(?:literatures\/[^/]+\/(?:pdf|attachments)|batches\/[^/]+\/(?:data|file-items|files\/[^/]+\/bytes)))$/u.test(
+      path ?? "",
+    );
   let timer: ReturnType<typeof setTimeout>;
   let draining = false;
   const finished = () => {
@@ -1141,7 +1140,7 @@ function guardRequestBody(request: IncomingMessage, response: ServerResponse) {
   };
   const arm = () => {
     clearTimeout(timer);
-    timer = setTimeout(expire, idle && !draining ? 60000 : 5000);
+    timer = setTimeout(expire, idle && !draining ? idleTimeoutMs : 5000);
     timer.unref();
   };
   const received = () => {
@@ -1256,7 +1255,7 @@ export async function startWorkbenchHttp(
   const server = createServer(
     { requestTimeout: 0, headersTimeout: 5000, maxHeaderSize: 8192 },
     (request, response) => {
-      guardRequestBody(request, response);
+      guardRequestBody(request, response, options.uploadIdleTimeoutMs);
       const isWriteRequest =
         request.method === "POST" || request.method === "DELETE";
       if (isWriteRequest) activeHttpWrites++;

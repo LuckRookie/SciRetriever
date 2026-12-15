@@ -333,6 +333,50 @@
     background: var(--chart-ink);
     transition: width var(--dur-3) var(--ease-out);
   }
+  /* A step without a count: a short stroke that keeps passing, no made-up share. */
+  .task-summary-progress[data-indeterminate] > i {
+    width: 30%;
+    animation: task-progress-pass 1.6s var(--ease-out) infinite;
+  }
+  @keyframes task-progress-pass {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(340%);
+    }
+  }
+  :root[data-reduced-motion="true"]
+    .task-summary-progress[data-indeterminate]
+    > i {
+    animation: none;
+    width: 100%;
+    opacity: 0.35;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .task-summary-progress[data-indeterminate] > i {
+      animation: none;
+      width: 100%;
+      opacity: 0.35;
+    }
+  }
+  /* This run's steps in a line: done in ink, the current one bold, the rest quieter. */
+  .task-summary-steps,
+  .task-summary-doing {
+    margin: 0;
+    font-size: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .task-summary-doing {
+    color: var(--fg2);
+  }
+  .task-summary-step-gap,
+  .task-summary-steps > [data-status="pending"] {
+    color: var(--fg2);
+  }
+  .task-summary-steps > [data-status="live"] {
+    font-weight: 600;
+  }
   .task-papers h3 {
     display: flex;
     align-items: baseline;

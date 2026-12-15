@@ -9,14 +9,20 @@ import { navigate } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import {
   archiveReason,
-  archiveStrings,
   errorMessage,
-  processorName,
   processorMapStatus,
   skipReasons,
 } from "../../strings.js";
 import { targetStatusLabel } from "../../data/tasks.js";
-import { duration } from "./TaskSummary.js";
+import { duration, useNow } from "./TaskSummary.js";
+import {
+  allReused,
+  livePhrase,
+  liveStep,
+  paperElapsed,
+  paperTitle,
+  stepLines,
+} from "./run-steps.js";
 
 const ENDED = ["completed", "cancelled", "failed", "interrupted", "paused"];
 const count = new Intl.NumberFormat("zh-CN");
@@ -53,20 +59,25 @@ export function useTaskRun(id: string) {
   });
 }
 
-/** “模型用量 输入 a · 输出 b token” (or “模型用量 未记录” when calls had no usage); null when no model was called. */
-function usageLine(value: unknown): string | null {
+/**
+ * “模型用量 输入 a · 输出 b token” (or “模型用量 未记录” when calls had no
+ * usage), with “（进行中）” while the task runs; null when no model was called.
+ */
+function usageLine(page: JsonRecord | null | undefined): string | null {
+  const value = page?.usage;
   if (!value || typeof value !== "object") return null;
   const { calls, input_tokens: i, output_tokens: o } = value as JsonRecord;
   if (typeof i !== "number" || typeof o !== "number")
     return Number(calls) > 0 ? "模型用量 未记录" : null;
   if (!(Number(calls) > 0 || i > 0 || o > 0)) return null;
-  return `模型用量 输入 ${count.format(i)} · 输出 ${count.format(o)} token`;
+  const status = record(page.job, "job").status;
+  return `模型用量 输入 ${count.format(i)} · 输出 ${count.format(o)} token${ENDED.includes(String(status)) ? "" : "（进行中）"}`;
 }
 
 /** The task-level usage line under the summary block (page specs “解析全文与加工任务的逐篇结果”). */
 export function TaskUsage({ id }: { id: string }) {
   const run = useTaskRun(id);
-  const line = usageLine(run.data?.pages[0]?.usage);
+  const line = usageLine(run.data?.pages[0]);
   return line ? <p className="task-usage">{line}</p> : null;
 }
 
@@ -89,7 +100,7 @@ export function TaskRun({
   const first = query.data?.pages[0];
   if (!first) return <p>未找到该次运行。</p>;
   const job = record(first.job, "job"),
-    usage = targets ? null : usageLine(first.usage);
+    usage = targets ? null : usageLine(first);
   const ended = ENDED.includes(String(job.status));
   const items = query.data!.pages.flatMap((p) => (p ? rows(p) : []));
   return (
@@ -108,8 +119,9 @@ export function TaskRun({
                 id={id}
                 item={item}
                 ended={ended}
-                // One paper is shown opened.
-                opened={items.length === 1 && !query.hasNextPage}
+                // One paper is shown opened once ended; while it runs, the
+                // summary block above already lists its steps.
+                opened={ended && items.length === 1 && !query.hasNextPage}
               />
             ))}
           </ul>
@@ -149,27 +161,24 @@ function RunRow({
   opened: boolean;
 }) {
   const shell = useShell();
-  const [open, setOpen] = useState(opened);
+  // Opened follows the task (a paper opens once it ends) until a person toggles it.
+  const [chosen, setChosen] = useState<boolean | null>(null),
+    open = chosen ?? opened;
   const literatures = rows(item, "literatures"),
     sessions = rows(item, "sessions"),
     result = item.result ? record(item.result, "result") : null;
   const paper = literatures[0] ? String(literatures[0].literature_id) : null;
-  const title = literatures[0]?.title
-    ? String(literatures[0].title)
-    : item.processor
-      ? processorName(String(item.processor))
-      : "文献处理";
-  const parts = stepLines(item, ended);
-  const ran = rows(item, "steps");
-  const elapsed = ran.reduce((sum, s) => sum + (Number(s.elapsed_ms) || 0), 0);
+  const title = paperTitle(item);
+  const parts = stepLines(item, ended),
+    live = liveStep(parts),
+    now = useNow(live !== null);
+  const elapsed = paperElapsed(item, live, now);
   const failed = !!item.failure,
     code = failureCode(item.failure);
   const reused =
     !failed &&
     item.status === "completed" &&
-    (result?.reused === true ||
-      (parts.length > 0 &&
-        parts.every((p) => p.steps.every((s) => s.text === "复用"))));
+    (result?.reused === true || allReused(parts));
   // The step that stopped says why in its own words (“书目缺少出版形式”);
   // the task-level code (“archive-failed”) only says that something did.
   const stopped = parts.flatMap((p) => p.steps).find((s) => s.failed);
@@ -185,6 +194,8 @@ function RunRow({
     "复用已有结果"
   ) : item.status === "completed" || result ? (
     "完成"
+  ) : live ? (
+    livePhrase(live, now)
   ) : (
     (targetStatusLabel(item.status) ?? "处理中")
   );
@@ -196,7 +207,7 @@ function RunRow({
           type="button"
           className="task-run-toggle"
           aria-expanded={open}
-          onClick={() => setOpen(!open)}
+          onClick={() => setChosen(!open)}
         >
           <Icon name="chevron" />
           <span>{title}</span>
@@ -315,135 +326,6 @@ function RunRow({
       </div>
     </li>
   );
-}
-
-/** The archive's steps in the order they run; the last three only when this task ran them. */
-const STEP_ORDER = [
-  "parse",
-  "arrange",
-  "proofread",
-  "render",
-  "metadata",
-  "references",
-  "tags",
-  "layers",
-  "translate",
-  "align",
-];
-const ON_REQUEST = new Set(["layers", "translate", "align"]);
-/** Steps that call a model; the rest are named without a time (page specs). */
-const MODEL_STEPS = new Set([
-  "arrange",
-  "proofread",
-  "metadata",
-  "tags",
-  "layers",
-  "translate",
-  "align",
-]);
-/** `translate-ja` is a translation like any other. */
-const canonical = (step: unknown) =>
-  String(step).replace(/^(translate|align)-.+$/u, "$1");
-const SEVERITY = ["failed", "running", "pending", "unavailable", "done"];
-interface StepView {
-  readonly step: string;
-  readonly name: string;
-  readonly text: string;
-  readonly status: string;
-  readonly failed: boolean;
-}
-/**
- * Each material's steps for this task: what ran here (task steps, with the
- * time this task spent), else whether an earlier result was reused, and
- * why a step stopped. No call counts or tokens (design core rule 8).
- */
-function stepLines(
-  item: JsonRecord,
-  ended: boolean,
-): { asset: string; steps: StepView[] }[] {
-  const ran = rows(item, "steps"),
-    current =
-      item.archive && item.status !== "skipped"
-        ? rows(record(item.archive, "archive steps"), "steps")
-        : [];
-  const assets = [
-    ...new Set([...ran, ...current].map((s) => String(s.asset_id))),
-  ];
-  return assets.map((asset) => {
-    const mine = ran.filter((s) => String(s.asset_id) === asset),
-      saved = current.filter((s) => String(s.asset_id) === asset);
-    const order = item.archive
-      ? STEP_ORDER
-      : [...new Set(mine.map((s) => canonical(s.step)))];
-    const steps: StepView[] = [];
-    for (const step of order) {
-      const runs = mine.filter((s) => canonical(s.step) === step),
-        last = saved.find((s) => canonical(s.step) === step);
-      if (ON_REQUEST.has(step) && !runs.length) continue;
-      const status =
-        SEVERITY.find((value) => runs.some((s) => s.status === value)) ?? null;
-      const elapsed = runs.reduce(
-        (sum, s) => sum + (Number(s.elapsed_ms) || 0),
-        0,
-      );
-      const pages = last?.pages ? record(last.pages, "pages") : null;
-      const stop = last?.stop ? record(last.stop, "stop") : null;
-      let name: string =
-        archiveStrings.steps[step as keyof typeof archiveStrings.steps] ??
-        "处理";
-      if (step === "proofread" && pages && Number(pages.required) > 0)
-        name = `校订（${count.format(Number(pages.required))} 页）`;
-      let text = "",
-        failed = false;
-      if (status === "failed") {
-        failed = true;
-        const reason = runs.find((s) => s.reason)?.reason ?? last?.reason;
-        text = stop
-          ? `已停止：${archiveReason(String(stop.code))}${typeof stop.page_index === "number" ? `（第 ${stop.page_index + 1} 页）` : ""}`
-          : reason
-            ? archiveReason(String(reason))
-            : "已停止";
-      } else if (status === "unavailable")
-        text = last?.reason ? archiveReason(String(last.reason)) : "暂不可用";
-      else if (status === "running")
-        text =
-          pages && Number(pages.required) > 0
-            ? `进行中 ${Number(pages.accepted)} / ${Number(pages.required)} 页`
-            : "进行中";
-      else if (status === "pending") text = ended ? "未运行" : "等待";
-      else if (status === "done")
-        text =
-          elapsed <= 0
-            ? "复用"
-            : MODEL_STEPS.has(step)
-              ? duration(elapsed)
-              : "";
-      // Not run by this task: an earlier result is reused, or it never ran.
-      else if (
-        last?.status === "done" ||
-        (step === "parse" && (saved.length > 0 || mine.length > 0))
-      )
-        text = "复用";
-      else text = ended ? "未运行" : "等待";
-      if (
-        step === "proofread" &&
-        pages &&
-        Number(pages.unreviewed) > 0 &&
-        !failed
-      ) {
-        name = "校订";
-        text = `长文档，未逐页校对（${count.format(Number(pages.unreviewed))} 页）`;
-      }
-      steps.push({
-        step,
-        name,
-        text,
-        status: status ?? (text === "复用" ? "done" : "pending"),
-        failed,
-      });
-    }
-    return { asset, steps };
-  });
 }
 
 function MappedPapers({ id, target }: { id: string; target: string }) {

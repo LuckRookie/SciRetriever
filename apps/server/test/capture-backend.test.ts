@@ -1,6 +1,7 @@
 import { syntheticCaptureRequest } from "./intake-page-fixture.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile, symlink } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,10 +11,13 @@ import {
   EMPTY_METADATA,
   parseMetadataObservation,
 } from "@sciretriever/contracts";
+import { DirectPdfSource } from "../src/acquisition/sources/public.js";
 import { createApplication } from "../src/bootstrap/application.js";
+import { CaptureService } from "../src/entry/capture.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
+import { encodePortalHeaderValue } from "../src/workbench/access.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
@@ -330,11 +334,29 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
     expect(a.missing_folder_ids).toEqual([
       "00000000-0000-4000-8000-000000000007",
     ]);
-    expect(f.calls()).toBe(1);
-    expect(a.metadata).toMatchObject({
-      status: "completed",
-      job_id: expect.any(String),
+    expect(a.metadata).toEqual({
+      status: "pending",
+      job_id: null,
+      code: null,
     });
+    let completed: Awaited<ReturnType<typeof f.call>> | undefined;
+    await vi.waitFor(
+      async () => {
+        const next = await f.call(f.key, "pages/save", r);
+        expect(next.metadata).toMatchObject({
+          status: "completed",
+          job_id: expect.any(String),
+        });
+        completed = next;
+      },
+      { timeout: 20000 },
+    );
+    expect(f.calls()).toBe(1);
+    expect(
+      f.sql(
+        `SELECT actor FROM job_origins WHERE job_id='${completed.metadata.job_id}'`,
+      ),
+    ).toEqual([{ actor: "web-key" }]);
     const detail = await f.app.library.detail(a.literature_id);
     expect(detail.collected).toBe(true);
     expect(detail.literature.metadata).toMatchObject({
@@ -396,7 +418,7 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
     });
     f.setNow(new Date(2026, 10, 11, 0, 1).getTime());
     expect((await f.call(f.key, "pages/save", r)).batch_id).toBe(a.batch_id);
-    expect(f.calls()).toBe(2);
+    await vi.waitFor(() => expect(f.calls()).toBe(2), { timeout: 20000 });
     const next = await f.call(
       f.key,
       "pages/save",
@@ -445,7 +467,8 @@ it("recovers a committed identity and its original batch classification after th
     ]);
     const result = await f.call(f.key, "pages/save", value);
     expect(result.disposition).toBe("created");
-    expect(f.calls()).toBe(1);
+    expect(result.metadata.status).toBe("pending");
+    await vi.waitFor(() => expect(f.calls()).toBe(1), { timeout: 20000 });
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
     expect(
       await f.app.library.intakeBatches({
@@ -654,8 +677,16 @@ it("streams valid unverified PDFs through the shared import channel and never re
 it("keeps captured facts when metadata fails and serves the fixed extension artifact to Web key or authenticated Web", async () => {
   const f = await fixture(true);
   try {
-    const r = await f.call(f.key, "pages/save", request(undefined, false));
-    expect(r.metadata.status).toBe("failed");
+    const req = request(undefined, false);
+    const r = await f.call(f.key, "pages/save", req);
+    expect(r.metadata).toEqual({ status: "pending", job_id: null, code: null });
+    await vi.waitFor(
+      async () =>
+        expect((await f.call(f.key, "pages/save", req)).metadata.status).toBe(
+          "failed",
+        ),
+      { timeout: 20000 },
+    );
     expect(
       (await f.app.library.detail(r.literature_id)).literature.metadata.title,
     ).toBe("Captured page title");
@@ -985,5 +1016,397 @@ it("treats suspected duplicates as existing in page capture, collects candidates
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
   } finally {
     await f.close();
+  }
+}, 30000);
+
+it("completes identified captures in the background, replays the final status, deduplicates pending work, and waits/cancels on close()", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-capture-bg-"));
+  const app = await createApplication(home, {
+    indexRefreshIntervalMs: null,
+    importSessions: { maintain: false },
+    metadata: { lookup_ports: [] },
+  });
+  let finishFirst!: (
+    v: Awaited<ReturnType<CaptureService["save"]>>["metadata"],
+  ) => void;
+  let startedFirst!: () => void;
+  let startedSecond!: () => void;
+  let secondAborted = false;
+  let finishSecond!: () => void;
+  const firstStarted = new Promise<void>((r) => {
+    startedFirst = r;
+  });
+  const secondStarted = new Promise<void>((r) => {
+    startedSecond = r;
+  });
+  const calls: string[] = [];
+  const capture = new CaptureService(
+    app.database,
+    app.writes,
+    app.identity,
+    app.folders,
+    async (literatureId, captureId, signal) => {
+      calls.push(`${literatureId}:${captureId}`);
+      if (calls.length === 1) {
+        startedFirst();
+        return await new Promise((resolve) => {
+          finishFirst = resolve;
+        });
+      }
+      startedSecond();
+      return await new Promise((resolve) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            secondAborted = true;
+            setTimeout(() => {
+              finishSecond?.();
+              resolve({ status: "failed", job_id: null, code: "cancelled" });
+            }, 30);
+          },
+          { once: true },
+        );
+      });
+    },
+    {},
+    app.importSessions,
+  );
+  try {
+    const req1 = syntheticCaptureRequest(request("10.5555/bg-1", false));
+    const initial = await capture.save(req1);
+    expect(initial.metadata).toEqual({
+      status: "pending",
+      job_id: null,
+      code: null,
+    });
+    await firstStarted;
+    // Replay while still pending returns pending and does NOT launch a second completion.
+    expect((await capture.save(req1)).metadata.status).toBe("pending");
+    expect(calls).toHaveLength(1);
+    finishFirst({ status: "completed", job_id: "job-bg-1", code: null });
+    await vi.waitFor(async () =>
+      expect((await capture.save(req1)).metadata).toEqual({
+        status: "completed",
+        job_id: "job-bg-1",
+        code: null,
+      }),
+    );
+    expect(calls).toHaveLength(1);
+
+    // Second capture stays in flight while close() is called: close() aborts signal and waits for settle.
+    const req2 = syntheticCaptureRequest(request("10.5555/bg-2", false));
+    expect((await capture.save(req2)).metadata.status).toBe("pending");
+    await secondStarted;
+    let settled = false;
+    finishSecond = () => {
+      settled = true;
+    };
+    await capture.close();
+    expect(secondAborted).toBe(true);
+    expect(settled).toBe(true);
+  } finally {
+    await capture.close();
+    await app.close();
+    await rm(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("records non-PDF page pdf_url as an AssetHint visible to DirectPdfSource, and omits it for PDF pages", async () => {
+  const f = await fixture();
+  try {
+    const pdfHintUrl = "https://journal.test/papers/hinted-article.pdf";
+    const saved = await f.app.capture.save({
+      request_id: randomUUID(),
+      page: {
+        url: "https://journal.test/articles/hinted",
+        title: "Hinted Article",
+        meta: [
+          {
+            attribute: "name",
+            key: "citation_title",
+            content: "Hinted Article",
+          },
+          {
+            attribute: "name",
+            key: "citation_doi",
+            content: "10.5555/hinted",
+          },
+          {
+            attribute: "name",
+            key: "citation_pdf_url",
+            content: pdfHintUrl,
+          },
+        ],
+        json_ld: [],
+        is_pdf: false,
+      },
+    });
+    const detail = await f.app.library.detail(saved.literature_id!);
+    const captureObs = detail.metadata_observations.find(
+      (o) => o.provenance.source_name === "web-capture",
+    );
+    expect(captureObs?.asset_hints).toEqual([
+      {
+        url: pdfHintUrl,
+        kind: "direct-file",
+        media_type: "application/pdf",
+        asset_role: "primary-pdf",
+        version_role: null,
+        access_status: null,
+        license: null,
+      },
+    ]);
+    // Offline check: direct PDF route sees the hint via the same request shape pdf-acquisition.ts uses.
+    const candidates = await new DirectPdfSource().discover({
+      identifiers: detail.literature.metadata.identifiers,
+      observations: detail.metadata_observations,
+      asset_hints: detail.metadata_observations.flatMap((o) => o.asset_hints),
+      target_version: detail.literature.version_role,
+    });
+    expect(candidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          locator: pdfHintUrl,
+          requester: "web-capture",
+        }),
+      ]),
+    );
+
+    // Current page IS a PDF: no AssetHint is recorded on its observation.
+    const bytes = workbenchPdf("10.5555/direct-pdf-page");
+    const pdfReq = {
+      request_id: randomUUID(),
+      page: {
+        url: "https://repository.test/files/10.5555/direct-pdf-page.pdf",
+        title: null,
+        meta: [],
+        json_ld: [],
+        is_pdf: true,
+      },
+      file: {
+        file_name: "direct-pdf-page.pdf",
+        size_bytes: bytes.byteLength,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        source_url: "https://repository.test/files/10.5555/direct-pdf-page.pdf",
+      },
+    };
+    const pendingPdf = await f.app.capture.save(pdfReq);
+    const upload = await fetch(
+      `${f.server.origin}/api/v1/intake/batches/${pendingPdf.batch_id}/files/${pendingPdf.file!.file_id}/bytes`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${f.key}`,
+          "Content-Type": "application/pdf",
+          "X-Sciretriever-Protocol-Version": "1",
+        },
+        body: Buffer.from(bytes),
+      },
+    );
+    expect(upload.status).toBe(200);
+    const finalPdf = await f.app.capture.save(pdfReq);
+    const pdfDetail = await f.app.library.detail(finalPdf.literature_id!);
+    const pdfObs = pdfDetail.metadata_observations.find(
+      (o) => o.provenance.source_name === "web-capture",
+    );
+    expect(pdfObs?.asset_hints).toEqual([]);
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+it("attributes portal-forwarded capture metadata jobs to the Agent key actor while keeping batch initiated_by as web-key", async () => {
+  const f = await fixture();
+  const socketPath = join(f.home, "portal-capture.sock");
+  const portalServer = await startWorkbenchHttp({
+    session: new ProductionWorkbenchSession(null, undefined),
+    assets: new Map([["/", { contentType: "text/html", body: "fixture" }]]),
+    portal: {
+      socketPath,
+      accountId: "acct-42",
+      role: "member",
+      externalHost: "127.0.0.1",
+      externalPort: 4174,
+    },
+    machine: { routes: machineBusinessRoutes(f.app) },
+  });
+  const portalActor = "account:acct-42/agent:浏览器扩展 · Chrome";
+  const postUnix = (body: unknown) =>
+    new Promise<{ status: number; body: Record<string, unknown> }>(
+      (resolveReq, rejectReq) => {
+        const payload = JSON.stringify({
+          protocol_version: 1,
+          request: syntheticCaptureRequest(body),
+        });
+        const req = httpRequest(
+          {
+            socketPath,
+            path: "/api/v1/intake/pages/save",
+            method: "POST",
+            headers: {
+              Host: "127.0.0.1:4174",
+              "Content-Type": "application/json",
+              "Content-Length": String(Buffer.byteLength(payload)),
+              "X-Sciretriever-Protocol-Version": "1",
+              "x-sciretriever-bearer": "1",
+              "x-sciretriever-account": "acct-42",
+              "x-sciretriever-role": "member",
+              "x-sciretriever-actor": encodePortalHeaderValue(portalActor),
+            },
+          },
+          (res) => {
+            const out: Buffer[] = [];
+            res.on("data", (c) => out.push(Buffer.from(c)));
+            res.on("end", () =>
+              resolveReq({
+                status: res.statusCode ?? 0,
+                body: JSON.parse(Buffer.concat(out).toString("utf8")),
+              }),
+            );
+          },
+        );
+        req.on("error", rejectReq);
+        req.end(payload);
+      },
+    );
+  try {
+    const reqBody = request("10.5555/portal-actor", false);
+    const saved = await postUnix(reqBody);
+    expect(saved.status).toBe(200);
+    const first = saved.body.result as {
+      batch_id: string;
+      metadata: { status: string; job_id: string | null };
+    };
+    expect(first.metadata.status).toBe("pending");
+    let jobId = "";
+    await vi.waitFor(
+      async () => {
+        const replay = await postUnix(reqBody);
+        const r = replay.body.result as {
+          metadata: { status: string; job_id: string | null };
+        };
+        expect(r.metadata.status).toBe("completed");
+        jobId = r.metadata.job_id!;
+      },
+      { timeout: 20000 },
+    );
+    expect(
+      f.sql(`SELECT actor FROM job_origins WHERE job_id='${jobId}'`),
+    ).toEqual([{ actor: portalActor }]);
+    expect(
+      await f.app.library.intakeBatches({
+        operation: "get",
+        request: { batch_id: first.batch_id },
+      }),
+    ).toMatchObject({ initiated_by: "web-key" });
+  } finally {
+    await portalServer.close();
+    await f.close();
+  }
+}, 30000);
+
+it("waits for an item's in-flight background completion before accepting its PDF upload, including when completion fails", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-capture-wait-"));
+  const app = await createApplication(home, {
+    indexRefreshIntervalMs: null,
+    importSessions: { maintain: false },
+    metadata: { lookup_ports: [] },
+  });
+  let startedOk!: () => void;
+  let releaseOk!: () => void;
+  let startedFail!: () => void;
+  let releaseFail!: () => void;
+  const okStarted = new Promise<void>((r) => {
+    startedOk = r;
+  });
+  const okGate = new Promise<void>((r) => {
+    releaseOk = r;
+  });
+  const failStarted = new Promise<void>((r) => {
+    startedFail = r;
+  });
+  const failGate = new Promise<void>((r) => {
+    releaseFail = r;
+  });
+  let completionWroteMetadata = false;
+  let runIndex = 0;
+  const capture = new CaptureService(
+    app.database,
+    app.writes,
+    app.identity,
+    app.folders,
+    async (literatureId) => {
+      runIndex++;
+      if (runIndex === 1) {
+        startedOk();
+        await okGate;
+        // Advance metadata_revision while the PDF upload is already waiting.
+        const current = await app.metadataFields.read(literatureId);
+        await app.metadataFields.edit({
+          literature_id: literatureId,
+          expected_revision: current.metadata_revision,
+          set: [{ field: "abstract", value: "Completed before PDF accept" }],
+          unlock: [],
+        });
+        completionWroteMetadata = true;
+        return { status: "completed", job_id: "job-wait-1", code: null };
+      }
+      startedFail();
+      await failGate;
+      throw new Error("Synthetic completion failure");
+    },
+    {},
+    app.importSessions,
+  );
+  try {
+    // 1) Successful completion writes metadata while upload is waiting -> upload waits, then succeeds as uploaded.
+    const saved1 = await capture.save(
+      syntheticCaptureRequest(request("10.5555/wait-ok", true)),
+    );
+    await okStarted;
+    let upload1Done = false;
+    const upload1Promise = app.importSessions
+      .upload(saved1.batch_id, saved1.file!.file_id, chunks(workbenchPdf()))
+      .then((res) => {
+        upload1Done = true;
+        return res;
+      });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(upload1Done).toBe(false);
+    expect(completionWroteMetadata).toBe(false);
+    releaseOk();
+    const uploaded1 = await upload1Promise;
+    expect(completionWroteMetadata).toBe(true);
+    expect(uploaded1.status).toBe("uploaded");
+    expect(
+      (await app.library.detail(saved1.literature_id!)).literature.metadata
+        .abstract,
+    ).toBe("Completed before PDF accept");
+
+    // 2) Failed completion -> upload still waits until failure settles, then succeeds as uploaded.
+    const saved2 = await capture.save(
+      syntheticCaptureRequest(request("10.5555/wait-fail", true)),
+    );
+    await failStarted;
+    let upload2Done = false;
+    const upload2Promise = app.importSessions
+      .upload(
+        saved2.batch_id,
+        saved2.file!.file_id,
+        chunks(workbenchPdf("10.5555/wait-fail")),
+      )
+      .then((res) => {
+        upload2Done = true;
+        return res;
+      });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(upload2Done).toBe(false);
+    releaseFail();
+    const uploaded2 = await upload2Promise;
+    expect(uploaded2.status).toBe("uploaded");
+  } finally {
+    await capture.close();
+    await app.close();
+    await rm(home, { recursive: true, force: true });
   }
 }, 30000);

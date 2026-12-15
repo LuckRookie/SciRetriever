@@ -293,3 +293,94 @@ it("uses the adapter at the single-page boundary and preserves page fields as we
     await rm(home, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("falls back to page links for pdf_url by application/pdf type then .pdf pathname, keeping citation_pdf_url and arXiv ahead", () => {
+  // Without links, pdf_url remains null.
+  expect(decodeWebPage(page()).pdf_url).toBeNull();
+
+  // First link with type=application/pdf beats an earlier .pdf pathname link.
+  expect(
+    decodeWebPage(
+      page(undefined, [], {
+        links: [
+          {
+            kind: "a",
+            url: "https://journal.test/files/first.pdf",
+            type: null,
+            text: "PDF",
+          },
+          {
+            kind: "link",
+            url: "https://journal.test/download/article",
+            type: "Application/PDF; charset=utf-8",
+            text: null,
+          },
+          {
+            kind: "a",
+            url: "https://journal.test/download/second",
+            type: "application/pdf",
+            text: "Second PDF",
+          },
+        ],
+      }),
+    ).pdf_url,
+  ).toBe("https://journal.test/download/article");
+
+  // Otherwise picks first link whose pathname ends with .pdf (case-insensitive, ignoring query/fragment).
+  expect(
+    decodeWebPage(
+      page(undefined, [], {
+        links: [
+          {
+            kind: "a",
+            url: "https://journal.test/viewer?file=paper.pdf",
+            type: "text/html",
+            text: "Viewer PDF",
+          },
+          {
+            kind: "embed",
+            url: "https://journal.test/assets/Article.PDF?download=1#page=2",
+            type: null,
+            text: null,
+          },
+          {
+            kind: "a",
+            url: "https://journal.test/assets/later.pdf",
+            type: null,
+            text: "Later",
+          },
+        ],
+      }),
+    ).pdf_url,
+  ).toBe("https://journal.test/assets/Article.PDF?download=1#page=2");
+
+  // citation_pdf_url and arxiv.org take precedence over links.
+  expect(
+    decodeWebPage(
+      page(undefined, [["citation_pdf_url", "/meta-pdf"]], {
+        links: [
+          {
+            kind: "a",
+            url: "https://journal.test/link.pdf",
+            type: "application/pdf",
+            text: "PDF",
+          },
+        ],
+      }),
+    ).pdf_url,
+  ).toBe("https://journal.test/meta-pdf");
+  expect(
+    decodeWebPage(
+      page("https://arxiv.org/abs/2401.01234", [], {
+        links: [
+          {
+            kind: "a",
+            url: "https://mirror.test/other.pdf",
+            type: "application/pdf",
+            text: "PDF",
+          },
+        ],
+      }),
+    ).pdf_url,
+  ).toBe("https://arxiv.org/pdf/2401.01234");
+});

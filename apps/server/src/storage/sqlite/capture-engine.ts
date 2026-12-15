@@ -107,6 +107,60 @@ export type CaptureWrite =
       connection_id: string;
       result: Omit<CaptureResult, "file">;
     };
+export function makeCaptureBatch(
+  batch_id: IntakeBatch["batch_id"],
+  day: string,
+  at: string,
+): IntakeBatch {
+  return {
+    batch_id,
+    kind: "import",
+    label: `网页收藏 ${day}`,
+    default_label: `网页收藏 ${day}`,
+    renamed: false,
+    origin: "web",
+    created_at: at,
+    finished_at: null,
+    state: "running",
+    result: null,
+    confirmation: "per-item",
+    folder_ids: [],
+    confirmed_at: at,
+    initiated_by: "web-key",
+    source: {
+      system: "web-page",
+      library_id: "",
+      identity: "adhoc",
+      name: "网页收藏",
+    },
+    progress: {
+      phase: "files",
+      processed_items: 0,
+      total_items: 0,
+      files: { uploaded: 0, existing: 0, conflicts: 0, pending: 0 },
+    },
+    file_items: 0,
+    recognition: null,
+    request: { format: "web-page", file_name: null },
+    counts: {
+      hits: 0,
+      created: 0,
+      enriched: 0,
+      matched: 0,
+      rejected: 0,
+      restored: 0,
+      conflicts: 0,
+      possible_duplicates: 0,
+      pending_decision: 0,
+      needs_metadata: 0,
+    },
+    full_text: { total: 0, obtained: 0, missing: 0, exhausted: 0 },
+    estimates: { acquire_pdf: 0, parse: 0 },
+    pdf: { has_pdf: 0, unavailable: 0, pending: 0 },
+    discovery_run_id: null,
+    source_failures: 0,
+  };
+}
 function fail(code: string): never {
   throw Object.assign(new Error("Intake page storage rejected"), { code });
 }
@@ -167,6 +221,15 @@ export function readCapture(db: DatabaseSync, r: CaptureRead): StoredCapture {
           }
         : null,
   };
+}
+function readStoredCapture(
+  db: DatabaseSync,
+  r: { item_id: string; connection_id: string },
+): StoredCapture {
+  return readCapture(db, {
+    item_id: r.item_id,
+    connection_id: r.connection_id,
+  }) as StoredCapture;
 }
 export function writeCapture(
   db: DatabaseSync,
@@ -246,7 +309,7 @@ export function writeCapture(
         ).run(r.now, batchId);
       }
     } else {
-      const old = readCapture(db, r);
+      const old = readStoredCapture(db, r);
       if (r.op === "decision") {
         if (
           db
@@ -358,7 +421,7 @@ export function writeCapture(
         ).run(JSON.stringify(r.result), r.item_id, r.connection_id);
       }
     }
-    const value = readCapture(db, r);
+    const value = readStoredCapture(db, r);
     commitCatalogWrite(db);
     return value;
   } catch (error) {

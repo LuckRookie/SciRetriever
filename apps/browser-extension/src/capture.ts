@@ -57,9 +57,9 @@ export const pageBytes = (page: WebPageData) =>
 /**
  * The page with the identifier the user typed, as the tag a publisher would
  * have put there (`citation_doi`, `citation_arxiv_id`); the library reads it
- * like any other. The page stays within the library's limit: JSON-LD goes
- * first, from the last block, then the page's own `meta` from the end, as
- * `readPage` trims; the typed identifier is kept.
+ * like any other. The page stays within the library's limit as `readPage`
+ * trims it: the links go first, then JSON-LD, then the page's own `meta`,
+ * each from the end; the typed identifier is kept.
  */
 export function withIdentifier(
   page: WebPageData,
@@ -74,7 +74,10 @@ export function withIdentifier(
     ...page,
     meta: [typed, ...page.meta.slice(0, 499)],
     json_ld: [...page.json_ld],
+    ...(page.links ? { links: [...page.links] } : {}),
   };
+  while (pageBytes(out) > PAGE_BYTES && out.links?.length) out.links.pop();
+  if (out.links?.length === 0) delete out.links;
   while (pageBytes(out) > PAGE_BYTES && out.json_ld.length) out.json_ld.pop();
   while (pageBytes(out) > PAGE_BYTES && out.meta.length > 1) out.meta.pop();
   return out;

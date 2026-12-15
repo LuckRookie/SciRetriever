@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SciRetriever 收藏",
   "description": "在出版社或预印本页面上，将文献连同 PDF 收藏到 SciRetriever 文献库。",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "action": { "default_title": "收藏到文献库", "default_popup": "popup.html" },
   "background": { "service_worker": "background.js", "type": "module" },
   "permissions": ["activeTab", "scripting", "storage"],

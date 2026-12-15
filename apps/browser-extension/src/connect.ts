@@ -130,3 +130,22 @@ export async function claimPending(pending: Pending): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * The library's address and its key, kept in the extension's own local
+ * storage, never synced (ADR 0075, revised 2026-12-04): the key handed over
+ * when allowed in the library's page, or one typed in by an earlier
+ * version, kept as it is. A device token kept by an earlier version is no
+ * longer accepted and is dropped.
+ */
+export interface Connection {
+  address: string;
+  key: string;
+}
+export async function storedConnection(): Promise<Connection | null> {
+  const value = await chrome.storage.local.get(["address", "key", "token"]);
+  if (value.token !== undefined) await chrome.storage.local.remove(["token"]);
+  return typeof value.address === "string" && typeof value.key === "string"
+    ? { address: value.address, key: value.key }
+    : null;
+}

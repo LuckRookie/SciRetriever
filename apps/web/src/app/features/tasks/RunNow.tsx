@@ -1,0 +1,88 @@
+import { Fragment } from "react";
+import { rows } from "../../data/archive.js";
+import { record } from "../../data/wire.js";
+import { useTaskRun } from "./TaskRun.js";
+import {
+  activeLive,
+  liveShort,
+  livePhrase,
+  liveStep,
+  stepLines,
+} from "./run-steps.js";
+
+const count = new Intl.NumberFormat("zh-CN");
+
+function useRunItems(id: string) {
+  const run = useTaskRun(id);
+  return run.data?.pages.flatMap((p) => (p ? rows(p) : [])) ?? [];
+}
+
+/**
+ * A one-paper task in progress (page specs “进行中”): the step it is on, a
+ * bar by pages or an indeterminate one, and the steps of this run in a line.
+ * Without a step yet (or a run with no steps) it says only that it is working.
+ */
+export function PaperNow({ id, now }: { id: string; now: number }) {
+  const item = useRunItems(id)[0];
+  const part = (item ? stepLines(item, false) : []).find((p) =>
+      p.steps.some((s) => s.live),
+    ),
+    live = part ? liveStep([part]) : null;
+  if (!part || !live) return <p className="task-summary-headline">正在处理</p>;
+  return (
+    <>
+      <p className="task-summary-headline">{livePhrase(live, now)}</p>
+      <span
+        className="task-summary-progress"
+        aria-hidden="true"
+        data-indeterminate={live.pages ? undefined : ""}
+      >
+        <i
+          style={
+            live.pages
+              ? { width: `${(live.pages.done / live.pages.total) * 100}%` }
+              : undefined
+          }
+        />
+      </span>
+      <p className="task-summary-steps" aria-label="各步">
+        {part.steps.map((s, i) => (
+          <Fragment key={s.step}>
+            {i ? <span className="task-summary-step-gap"> › </span> : null}
+            <span data-status={s.live ? "live" : s.status}>
+              {s.name}
+              {s.failed ? (
+                <span className="problem-label"> {s.text}</span>
+              ) : s.status === "done" || s.status === "unavailable" ? (
+                s.text && ` ${s.text}`
+              ) : null}
+            </span>
+          </Fragment>
+        ))}
+      </p>
+    </>
+  );
+}
+
+/**
+ * “正在：《标题》 校订 5 / 18 页 · 《标题》 整理 · 等 2 篇” for a task over many
+ * papers, from the whole task's targets at work (task-run's `active`), not
+ * from the page of papers loaded below.
+ */
+export function PapersNow({ id }: { id: string }) {
+  const run = useTaskRun(id);
+  const first = run.data?.pages[0];
+  const active = first?.active ? record(first.active, "active") : null;
+  const named = active ? rows(active).map(activeLive) : [];
+  if (!active || !named.length) return null;
+  const rest = Number(active.count) - named.length;
+  return (
+    <p className="task-summary-doing">
+      正在：
+      {[
+        ...named.map(({ title, live }) => `《${title}》 ${liveShort(live)}`),
+        ...(rest > 0 ? [`等 ${count.format(rest)} 篇`] : []),
+      ].join(" · ")}
+    </p>
+  );
+}

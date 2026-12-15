@@ -112,3 +112,96 @@ it("enforces all counts and byte limits before interpretation", () => {
     parseWebPageData({ ...page, title: "x".repeat(WEB_PAGE_LIMITS.bytes) }),
   ).toThrow();
 });
+
+it("accepts optional links within limits and rejects malformed or oversized links", () => {
+  expect(Object.hasOwn(parseWebPageData(page), "links")).toBe(false);
+  const sampleLink = {
+    kind: "a" as const,
+    url: "https://synthetic.invalid/paper.pdf",
+    type: "application/pdf",
+    text: "Download PDF",
+  };
+  const allKinds = (["a", "link", "embed", "object", "iframe"] as const).map(
+    (kind, index) => ({
+      kind,
+      url: `https://synthetic.invalid/${index}.pdf`,
+      type: index === 0 ? "application/pdf" : null,
+      text: index === 0 ? "x".repeat(WEB_PAGE_LIMITS.link_text_chars) : null,
+    }),
+  );
+  expect(parseWebPageData({ ...page, links: allKinds }).links).toEqual(
+    allKinds,
+  );
+  expect(
+    parseWebPageData({
+      ...page,
+      links: Array.from({ length: WEB_PAGE_LIMITS.links }, () => sampleLink),
+    }).links,
+  ).toHaveLength(WEB_PAGE_LIMITS.links);
+  const maxUrl =
+    "https://synthetic.invalid/" +
+    "a".repeat(
+      WEB_PAGE_LIMITS.link_url_chars - "https://synthetic.invalid/".length,
+    );
+  expect(
+    parseWebPageData({ ...page, links: [{ ...sampleLink, url: maxUrl }] })
+      .links![0]!.url,
+  ).toBe(maxUrl);
+
+  // Bad URLs and unknown kinds are dropped per entry without rejecting the page.
+  expect(
+    parseWebPageData({
+      ...page,
+      links: [
+        { ...sampleLink, kind: "script" },
+        { ...sampleLink, url: "file:///synthetic.pdf" },
+        { ...sampleLink, url: "javascript:void(0)" },
+        { ...sampleLink, url: "/relative.pdf" },
+        { ...sampleLink, url: "https://user:pass@synthetic.invalid/a.pdf" },
+        {
+          ...sampleLink,
+          url: "https://synthetic.invalid/signed.pdf?sig=secret&token=abc",
+        },
+        {
+          ...sampleLink,
+          url: "https://synthetic.invalid/s3.pdf?X-Amz-Signature=deadbeef",
+        },
+        sampleLink,
+      ],
+    }).links,
+  ).toEqual([sampleLink]);
+
+  for (const bad of [
+    { ...page, links: "not-an-array" },
+    {
+      ...page,
+      links: Array.from(
+        { length: WEB_PAGE_LIMITS.links + 1 },
+        () => sampleLink,
+      ),
+    },
+    { ...page, links: [{ ...sampleLink, extra: true }] },
+    { ...page, links: [{ ...sampleLink, url: maxUrl + "b" }] },
+    {
+      ...page,
+      links: [
+        {
+          ...sampleLink,
+          text: "x".repeat(WEB_PAGE_LIMITS.link_text_chars + 1),
+        },
+      ],
+    },
+    // Total 512 KiB page budget is enforced BEFORE dropping invalid links.
+    {
+      ...page,
+      title: "t".repeat(WEB_PAGE_LIMITS.bytes - 1024),
+      links: [
+        {
+          ...sampleLink,
+          url: "https://synthetic.invalid/signed.pdf?sig=" + "s".repeat(1500),
+        },
+      ],
+    },
+  ])
+    expect(() => parseWebPageData(bad)).toThrow();
+});

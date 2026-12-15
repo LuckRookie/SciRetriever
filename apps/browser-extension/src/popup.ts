@@ -1,53 +1,52 @@
+import { folderPicker } from "./folder-picker.js";
 import { readPage, type WebPageData } from "./page.js";
 import {
   CaptureError,
-  folderTree,
   KEY_REFUSED,
   LibraryClient,
   manualIdentifier,
   normalizeAddress,
   originPattern,
-  pdfName,
-  sha256,
   withIdentifier,
   type AccountAnswer,
-  type CaptureResult,
-  type FileOutcome,
   type Folder,
   type Lookup,
 } from "./capture.js";
-import { beginConnect, claimPending, readPending } from "./connect.js";
+import {
+  downloads,
+  dropCapture,
+  dropCaptures,
+  onCapture,
+  readCapture,
+  recentFolders,
+  sentence,
+  takeKeyRefused,
+  titleOf,
+  type Capture,
+  type CollectRequest,
+  type Outcome,
+} from "./collect.js";
+import {
+  beginConnect,
+  claimPending,
+  readPending,
+  storedConnection,
+  type Connection,
+} from "./connect.js";
 
 const app = document.getElementById("app")!;
 const footer = document.getElementById("footer")!;
 
-/**
- * The library's address and its key, kept in the extension's own local
- * storage, never synced (ADR 0075, revised 2026-12-04): the key handed over
- * when allowed in the library's page (technical 10 §9.6), or one typed in
- * by an earlier version, kept as it is. A device token kept by an earlier
- * version is no longer accepted and is dropped.
- */
-interface Connection {
-  address: string;
-  key: string;
-}
 const DEFAULT_ADDRESS = "http://localhost:4174";
-async function stored(): Promise<Connection | null> {
-  const value = await chrome.storage.local.get(["address", "key", "token"]);
-  if (value.token !== undefined) await chrome.storage.local.remove(["token"]);
-  return typeof value.address === "string" && typeof value.key === "string"
-    ? { address: value.address, key: value.key }
-    : null;
-}
 async function storedAddress(): Promise<string> {
   const { address } = await chrome.storage.local.get(["address"]);
   return typeof address === "string" ? address : DEFAULT_ADDRESS;
 }
+const TAKEN_BACK = "连接已被收回，请重新连接";
 /** The key was refused (revoked, or the account stopped): connect again. */
 async function keyExpired() {
   await chrome.storage.local.remove(["key"]);
-  await connect("连接已被收回，请重新连接");
+  await connect(TAKEN_BACK);
 }
 const refused = (error: unknown) =>
   error instanceof CaptureError && error.code === KEY_REFUSED;
@@ -172,6 +171,7 @@ function connectButton(label: string, input: HTMLInputElement, status: Node) {
       }
       submit.disabled = true;
       await chrome.storage.local.remove(["key"]);
+      await dropCaptures();
       await beginConnect(origin);
       window.close();
     },
@@ -226,6 +226,7 @@ function settings(connection: Connection) {
       button("返回", start, "text"),
       button("断开连接", async () => {
         await chrome.storage.local.remove(["key"]);
+        await dropCaptures();
         await connect(
           accountKnown
             ? "已断开。这把钥匙仍列在文献库“设置 → Agent 接入”里，可以在那里吊销。"
@@ -261,12 +262,10 @@ function unreachable(connection: Connection, error: unknown) {
   );
 }
 
-async function readCurrentPage(): Promise<WebPageData | null> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.id === undefined) return null;
+async function readCurrentPage(tabId: number): Promise<WebPageData | null> {
   try {
     const [frame] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
+      target: { tabId },
       func: readPage,
     });
     return frame?.result ?? null;
@@ -278,16 +277,21 @@ async function readCurrentPage(): Promise<WebPageData | null> {
 
 async function start() {
   // Allowed while the service worker was not there to take the key.
-  const pending = (await stored()) ? null : await readPending();
+  const pending = (await storedConnection()) ? null : await readPending();
   if (pending) await claimPending(pending);
-  const connection = await stored();
-  if (!connection) return connect();
-  setFooter(connection);
-  showAccount(connection);
+  const connection = await storedConnection();
+  if (connection) {
+    setFooter(connection);
+    showAccount(connection);
+  }
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  tabUrl = tab?.url;
+  if (tab?.id !== undefined && (await resume(tab.id))) return;
+  if (!connection) return connect((await takeKeyRefused()) ? TAKEN_BACK : null);
   show(h("p", { class: "note", role: "status" }, "正在读取页面…"));
   // The page is read once, as it is; the library reads its bibliography.
-  const page = await readCurrentPage();
-  if (!page) {
+  const page = tab?.id === undefined ? null : await readCurrentPage(tab.id);
+  if (!page || tab?.id === undefined) {
     show(
       h("h1", {}, "无法读取此页面"),
       h(
@@ -298,10 +302,14 @@ async function start() {
     );
     return;
   }
-  await lookup(connection, page);
+  await lookup(connection, page, tab.id);
 }
 
-function askIdentifier(connection: Connection, page: WebPageData) {
+function askIdentifier(
+  connection: Connection,
+  page: WebPageData,
+  tabId: number,
+) {
   const input = h("input", {
     id: "identifier",
     type: "text",
@@ -324,7 +332,7 @@ function askIdentifier(connection: Connection, page: WebPageData) {
             status.textContent = "无法识别 DOI 或 arXiv 号，请检查。";
             return;
           }
-          await lookup(connection, withIdentifier(page, identifier));
+          await lookup(connection, withIdentifier(page, identifier), tabId);
         },
         "primary",
       ),
@@ -349,43 +357,22 @@ const authorsLine = (metadata: Lookup["metadata"]) => {
     .join(" · ");
 };
 
-/** “文件夹”: not filed by default, the tree indented by level. */
-function folderSelect(folders: Folder[]) {
-  return h(
-    "select",
-    { id: "folder" },
-    h("option", { value: "" }, "不放入文件夹"),
-    ...folderTree(folders).map(({ folder, depth }) =>
-      h(
-        "option",
-        { value: folder.folder_id },
-        `${"\u3000".repeat(depth)}${folder.name}`,
-      ),
-    ),
-  );
-}
-
-/**
- * What “收藏” sends. A page that is itself a PDF is saved as that PDF: the
- * library refuses it without the file (product interface 2.4.2), so the
- * PDF is not optional there and a failed download is not saved.
- */
-interface Collect {
-  folder_ids: string[];
-  folderName: string | null;
-  withPdf: boolean;
-}
-
-async function lookup(connection: Connection, page: WebPageData) {
+async function lookup(
+  connection: Connection,
+  page: WebPageData,
+  tabId: number,
+) {
   const client = new LibraryClient(connection.address, connection.key);
   show(h("p", { class: "note", role: "status" }, "正在查询文献库…"));
   let found: Lookup;
   let folders: Folder[] = [];
+  let recent: string[] = [];
   try {
-    [found, folders] = await Promise.all([
+    [found, folders, recent] = await Promise.all([
       client.lookup(page),
       // The folder list is a convenience: without it the page goes unfiled.
       client.folders().catch(() => []),
+      recentFolders(),
     ]);
   } catch (error) {
     return unreachable(connection, error);
@@ -393,15 +380,13 @@ async function lookup(connection: Connection, page: WebPageData) {
   const identifiers = found.metadata.identifiers;
   // A title is enough to collect; only a page with neither asks for an identifier.
   if (!found.found && !identifiers.length && !found.metadata.title?.trim())
-    return askIdentifier(connection, page);
+    return askIdentifier(connection, page, tabId);
   const ids = identifiers.length
     ? identifiers.map((id) =>
         h("li", {}, `${id.namespace === "doi" ? "DOI" : "arXiv"} ${id.value}`),
       )
     : [h("li", {}, "未读取到 DOI 或 arXiv 号")];
-  const folder = folderSelect(folders);
-  const folderName = () =>
-    folders.find((f) => f.folder_id === folder.value)?.name ?? null;
+  const folder = folderPicker(folders, recent, () => idle());
   const withPdf = h("input", {
     id: "with-pdf",
     type: "checkbox",
@@ -418,28 +403,33 @@ async function lookup(connection: Connection, page: WebPageData) {
   const collect = button(
     pdfPage ? "收藏此 PDF" : "收藏",
     () =>
-      save(client, page, found, {
+      collectPage({
+        tabId,
+        page,
+        preview: found,
         folder_ids: folder.value ? [folder.value] : [],
-        folderName: folderName(),
+        folderName: folder.name,
         withPdf: sendsPdf(),
       }),
     "primary",
   );
   // ADR 0067 §2: found may be the library's paper or a candidate.
   const inLibrary = found.found && found.collected !== false;
+  // ADR 0079 §3: the same paper, or the most similar one, is taken for the
+  // library's; collecting files it, adds the PDF it lacks, and takes a
+  // candidate into the library (ADR 0067 §3). One capture per tab: while
+  // the tab is still collecting the page it showed before, “收藏” waits.
+  const idle = () => {
+    const nothing = inLibrary && !folder.value && !(newPdf && sendsPdf());
+    collect.disabled = earlier || nothing;
+    if (earlier) collect.title = "这个标签页正在收藏上一页";
+    else if (nothing) collect.title = "已在库；选择文件夹后可将其放入";
+    else collect.removeAttribute("title");
+  };
+  withPdf.addEventListener("change", idle);
+  idle();
+  earlierDone = idle;
   if (found.found) {
-    // ADR 0079 §3: the same paper, or the most similar one, is taken for
-    // the library's; collecting files it, adds the PDF it lacks, and takes
-    // a candidate into the library (ADR 0067 §3).
-    const idle = () => {
-      const nothing = inLibrary && !folder.value && !(newPdf && sendsPdf());
-      collect.disabled = nothing;
-      if (nothing) collect.title = "已在库；选择文件夹后可将其放入";
-      else collect.removeAttribute("title");
-    };
-    folder.addEventListener("change", idle);
-    withPdf.addEventListener("change", idle);
-    idle();
     const pdfState = found.has_pdf ? "已有 PDF" : "尚无 PDF";
     show(
       inLibrary
@@ -450,7 +440,7 @@ async function lookup(connection: Connection, page: WebPageData) {
         ? h("p", { class: "note" }, "按书目相似度匹配到文献库中的文献")
         : null,
       h("label", { for: "folder" }, "文件夹"),
-      folder,
+      folder.element,
       pdfChoice,
       h("div", { class: "actions" }, collect),
     );
@@ -463,7 +453,7 @@ async function lookup(connection: Connection, page: WebPageData) {
       : null,
     h("ul", { class: "identifiers" }, ...ids),
     h("label", { for: "folder" }, "文件夹"),
-    folder,
+    folder.element,
     pdfPage
       ? null
       : (pdfChoice ??
@@ -471,40 +461,6 @@ async function lookup(connection: Connection, page: WebPageData) {
     h("div", { class: "actions" }, collect),
   );
 }
-
-/** Downloads with the browser's own network and sign-in; nothing of it goes to the library. */
-async function downloadPdf(
-  url: string,
-): Promise<{ bytes: ArrayBuffer; source_url: string } | { failure: string }> {
-  const origin = originPattern(url);
-  if (!(await chrome.permissions.request({ origins: [origin] })))
-    return { failure: `未获得访问 ${new URL(url).host} 的权限` };
-  try {
-    const response = await fetch(url, {
-      credentials: "include",
-      redirect: "follow",
-    });
-    if (!response.ok) return { failure: `网站返回 ${response.status}` };
-    const bytes = await response.arrayBuffer();
-    const head = new TextDecoder().decode(new Uint8Array(bytes.slice(0, 5)));
-    return head === "%PDF-"
-      ? { bytes, source_url: response.url || url }
-      : { failure: "下载内容不是 PDF，可能需要登录，或无全文权限" };
-  } catch {
-    return { failure: "网络请求失败，请检查网络后重试" };
-  }
-}
-
-/** Every way the library settles the PDF (`IntakeFileStatus.status`). */
-const FILE_RESULTS: Record<FileOutcome, string> = {
-  uploaded: "PDF 已上传。",
-  existing: "文献库已有相同的 PDF。",
-  attached: "文献库已有另一份 PDF，这份已存为附件。",
-  conflict: "文献库已有另一份 PDF，未替换。",
-  pending: "PDF 尚未上传，可重试。",
-};
-/** A reason as one sentence: the library's messages end with “。” already. */
-const sentence = (text: string) => `${text.replace(/[。.]$/u, "")}。`;
 
 /** Nothing was collected: what went wrong, and 重试. */
 function notCollected(title: string | null, reason: string, retry: () => void) {
@@ -516,141 +472,164 @@ function notCollected(title: string | null, reason: string, retry: () => void) {
   );
 }
 
-async function save(
-  client: LibraryClient,
-  page: WebPageData,
-  preview: Lookup,
-  choice: Collect,
-) {
-  const { folder_ids, folderName, withPdf } = choice;
-  const retry = () => void save(client, page, preview, choice);
-  const title = preview.metadata.title ?? page.title;
-  const status = h("p", { class: "note", role: "status" }, "正在收藏…");
-  show(h("h1", {}, title ?? "收藏"), status);
-  let pdf: { bytes: ArrayBuffer; sha256: string; source_url: string } | null =
-      null,
-    pdfFailure: string | null = null;
-  if (withPdf && preview.pdf_url) {
-    status.textContent = "正在下载 PDF…";
-    const downloaded = await downloadPdf(preview.pdf_url);
-    if ("bytes" in downloaded)
-      pdf = {
-        bytes: downloaded.bytes,
-        sha256: await sha256(downloaded.bytes),
-        source_url: downloaded.source_url,
-      };
-    else pdfFailure = downloaded.failure;
-  }
-  // A PDF page without its file is refused by the library: not sent.
-  if (page.is_pdf && !pdf)
+/**
+ * “收藏”: the PDF's site is asked for here, inside the click (the browser
+ * grants only on a user gesture, and only to a page), and the rest is
+ * handed to the service worker, which finishes it when the popup closes.
+ * Refused, the bibliography is saved without the PDF; a PDF page is not
+ * saved at all.
+ */
+async function collectPage(request: Omit<CollectRequest, "pdfAllowed">) {
+  const title = titleOf(request);
+  const retry = () => void collectPage(request);
+  const url = downloads(request) ? request.preview.pdf_url : null;
+  const pdfAllowed = url
+    ? await chrome.permissions.request({ origins: [originPattern(url)] })
+    : true;
+  if (url && !pdfAllowed && request.page.is_pdf)
     return notCollected(
       title,
-      `PDF 未能下载：${pdfFailure ?? "页面上未找到 PDF"}`,
+      `PDF 未能下载：未获得访问 ${new URL(url).host} 的权限`,
       retry,
     );
-  const request = {
-    request_id: crypto.randomUUID(),
-    page,
-    folder_ids,
-    file: pdf
-      ? {
-          file_name: pdfName(pdf.source_url, preview.metadata.identifiers),
-          size_bytes: pdf.bytes.byteLength,
-          sha256: pdf.sha256,
-          source_url: pdf.source_url,
-        }
-      : null,
+  tabUrl ??= request.page.url;
+  follow(request.tabId, retry);
+  progress(title, url && pdfAllowed ? "download" : "save");
+  const accepted = await chrome.runtime
+    .sendMessage({ type: "collect", request: { ...request, pdfAllowed } })
+    .catch(() => null);
+  // false: this tab's capture was already running, and is followed.
+  if (accepted !== true && accepted !== false && following) {
+    following = null;
+    notCollected(title, "收藏失败，请重试", retry);
+  }
+}
+
+/**
+ * The capture the popup is showing, and what 重试 does on its result: the
+ * same collect when this popup began it, else reading the page anew.
+ */
+let following: { tabId: number; retry: () => void } | null = null;
+let listening = false;
+/** The page in the tab the popup was opened on: captures of others are not its own. */
+let tabUrl: string | undefined;
+/**
+ * The tab is still collecting a page it showed before: its progress and
+ * result are not shown here, and “收藏” waits until it ends.
+ */
+let earlier = false;
+let earlierDone: (() => void) | null = null;
+function follow(tabId: number, retry: () => void) {
+  following = { tabId, retry };
+  if (listening) return;
+  listening = true;
+  onCapture(tabId, settle);
+}
+
+/**
+ * Opened on a tab with a capture of this page: still running, its step,
+ * with no “收藏” to press; finished, its result once. One of the page the
+ * tab showed before: still running, this page's own preview, “收藏”
+ * waiting; finished, dropped as another page's. The
+ * worker is woken first: one the browser stopped midway marks its capture
+ * interrupted before it answers. A refused key is said where the popup
+ * asks to connect again.
+ */
+async function resume(tabId: number) {
+  await chrome.runtime.sendMessage({ type: "ready" }).catch(() => undefined);
+  follow(tabId, () => void start());
+  const capture = await readCapture(tabId);
+  if (capture?.state === "running" && !samePage(capture.url, tabUrl)) {
+    earlier = true;
+    return false;
+  }
+  if (
+    capture?.state === "done" &&
+    (capture.outcome.kind === "refused" || !samePage(capture.url, tabUrl))
+  ) {
+    following = null;
+    await dropCapture(tabId);
+    return false;
+  }
+  if (!capture) following = null;
+  else settle(capture);
+  return capture !== null;
+}
+const samePage = (a: string, b: string | undefined) => {
+  const page = (url: string) => {
+    try {
+      const parsed = new URL(url);
+      parsed.hash = "";
+      return parsed.href;
+    } catch {
+      return url;
+    }
   };
-  let result: CaptureResult;
-  try {
-    status.textContent = "正在收藏…";
-    result = await client.save(request);
-  } catch (error) {
-    if (refused(error)) return keyExpired();
-    status.textContent = message("收藏失败，请重试。")(error);
+  return b !== undefined && page(a) === page(b);
+};
+
+/** A change of the followed capture: its step, or its result, shown once. */
+function settle(capture: Capture) {
+  const current = following;
+  if (!current) return;
+  // Another page's capture in this tab: its result is left for that page.
+  if (!samePage(capture.url, tabUrl)) {
+    if (capture.state === "done" && earlier) {
+      earlier = false;
+      earlierDone?.();
+    }
     return;
   }
-  let file = result.file;
-  if (pdf && file?.status === "pending") {
-    try {
-      status.textContent = "正在上传 PDF…";
-      if (file.action === "hash") file = await client.hash(result, pdf.sha256);
-      // A different PDF than the library's is asked for in full (ADR 0080).
-      if (file.status === "pending" && file.action === "upload")
-        file = await client.bytes(
-          result,
-          new Blob([pdf.bytes], { type: "application/pdf" }),
-        );
-    } catch (error) {
-      if (refused(error)) return keyExpired();
-      pdfFailure = message("PDF 上传失败，请重试。")(error);
-    }
-  }
-  if (page.is_pdf) {
-    // The PDF is the item: nothing is in the library until it is accepted.
-    if (pdfFailure || !file || file.status === "pending")
-      return notCollected(
-        title,
-        `PDF 未收藏：${pdfFailure ?? FILE_RESULTS.pending}`,
-        retry,
-      );
-    // The first receipt came before recognition; the same request now
-    // returns what the library made of it.
-    try {
-      result = await client.save(request);
-    } catch (error) {
-      if (refused(error)) return keyExpired();
-    }
-  }
-  // Already in the library before this: the paper the preview showed, not
-  // a candidate. A new paper or a collected candidate is newly collected.
-  const known =
-    result.disposition !== null &&
-    result.disposition !== "created" &&
-    preview.found &&
-    preview.collected !== false &&
-    result.literature_id === preview.literature_id;
-  const existing =
-    result.disposition !== null && result.disposition !== "created";
-  const shown = (existing ? result.library_title : null) ?? title;
-  const named = `《${shown ?? "无标题"}》`;
-  const filed = folderName && !result.missing_folder_ids.length;
-  const added =
-    file && (file.status === "uploaded" || file.status === "attached");
+  if (capture.state === "running") return progress(capture.title, capture.step);
+  following = null;
+  void dropCapture(current.tabId);
+  if (capture.outcome.kind === "refused")
+    return void takeKeyRefused().then(() => connect(TAKEN_BACK));
+  outcome(capture.outcome, current.retry);
+}
+
+const STEPS = {
+  download: "正在下载 PDF…",
+  save: "正在收藏…",
+  upload: "正在上传 PDF…",
+} as const;
+function progress(title: string | null, step: keyof typeof STEPS) {
   show(
-    badge(known ? "已在库" : "已收藏", "done"),
-    h("h1", {}, shown ?? "已收藏"),
-    h(
-      "p",
-      {},
-      known
-        ? filed
-          ? `已将${named}放入文件夹「${folderName}」。`
-          : added && !pdfFailure
-            ? `已为${named}添加 PDF。`
-            : `文献库已有${named}。`
-        : // The library forms one batch of collected pages per day, named
-          // by its own date.
-          `已收藏到当天的「网页收藏」${filed ? `，并放入文件夹「${folderName}」` : ""}。`,
-    ),
-    result.missing_folder_ids.length
-      ? h("p", { class: "note" }, "所选文件夹已不存在，未放入。")
-      : null,
-    h(
-      "p",
-      { class: "note" },
-      pdfFailure
-        ? `PDF 未收藏：${sentence(pdfFailure)}`
-        : file
-          ? (FILE_RESULTS[file.status] ?? "")
-          : withPdf
-            ? ""
-            : "仅收藏书目。",
-    ),
-    ["completed", "pending"].includes(result.metadata.status)
-      ? null
-      : h("p", { class: "note" }, "文献来源暂时无法补全书目，现有书目已保存。"),
+    h("h1", {}, title ?? "收藏"),
+    h("p", { role: "status" }, STEPS[step]),
+    h("p", { class: "note" }, "可以关掉弹窗，收藏会在后台完成。"),
   );
+}
+
+function outcome(result: Outcome, retry: () => void) {
+  switch (result.kind) {
+    case "collected":
+      return show(
+        badge(result.known ? "已在库" : "已收藏", "done"),
+        h("h1", {}, result.title ?? "已收藏"),
+        h("p", {}, result.summary),
+        ...result.notes.map((note) => h("p", { class: "note" }, note)),
+      );
+    case "not-collected":
+      return notCollected(result.title, result.reason, retry);
+    case "interrupted":
+      return show(
+        badge("收藏中断", "problem"),
+        h("h1", {}, result.title ?? "收藏中断"),
+        h(
+          "p",
+          {},
+          "收藏中断。已保存的照常在库里；PDF 没交上的，再收藏一次即可补上。",
+        ),
+        h("div", { class: "actions" }, button("重试", start, "primary")),
+      );
+    case "refused":
+      return void connect(TAKEN_BACK);
+    default: {
+      const unhandled: never = result;
+      return unhandled;
+    }
+  }
 }
 
 void start();

@@ -22,6 +22,8 @@ const {
   projectTaskUsage: projectUsage,
   readModelUsage,
   readTaskSteps: taskSteps,
+  readArchiveRunSteps: archiveRunSteps,
+  readActiveTargets: activeTargets,
 }: typeof import("./task-steps.js") = await import(
   new URL(
     import.meta.url.endsWith(".ts") ? "./task-steps.ts" : "./task-steps.js",
@@ -32,7 +34,6 @@ import { performance } from "node:perf_hooks";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
   PROCESSOR_METHOD_REVISION,
-  archivePageCursor,
   parseProcessorOutcomeCounts,
 } from "@sciretriever/contracts";
 
@@ -1025,78 +1026,7 @@ function taskRun(db: DatabaseSync, r: Record<string, unknown>) {
       );
     const archiveRows =
       op.operation === "build-archive"
-        ? db
-            .prepare(
-              "SELECT asset_id,step,status,output_json,reason FROM archive_steps WHERE literature_id=? AND json_extract(output_json,'$.schema_version')=2 ORDER BY asset_id,updated_at",
-            )
-            .all(request.literature_id)
-            .map(({ output_json, ...s }) => {
-              // The row's own status wins over any status inside a step's output; source maps stay in the document.
-              const {
-                pages,
-                source_map: _sourceMap,
-                ...output
-              } = JSON.parse(String(output_json));
-              void _sourceMap;
-              return {
-                ...output,
-                ...s,
-                pages: Array.isArray(pages)
-                  ? {
-                      ...(pages.some((p) => p.status === "unreviewed")
-                        ? {
-                            unreviewed: pages.filter(
-                              (p) => p.status === "unreviewed",
-                            ).length,
-                          }
-                        : {}),
-                      required: pages.filter((p) => p.status !== "not-required")
-                        .length,
-                      accepted: pages.filter((p) => p.status === "accepted")
-                        .length,
-                      failed: pages.filter((p) => p.status === "failed").length,
-                      pending: pages.filter((p) => p.status === "pending")
-                        .length,
-                    }
-                  : null,
-                page_status: Array.isArray(pages)
-                  ? {
-                      items: pages.slice(0, 200),
-                      next_cursor:
-                        pages.length > 200
-                          ? archivePageCursor(String(output.proofread_id), 200)
-                          : null,
-                    }
-                  : null,
-              };
-            })
-            // Parsing ran as this task's first step (Owner 2026-10-30); it has no archive_steps row.
-            .concat(
-              steps
-                .filter(
-                  (row) =>
-                    row.literature_id === request.literature_id &&
-                    row.step === "parse",
-                )
-                .map((r) => ({
-                  asset_id: r.asset_id,
-                  step: r.step,
-                  status: r.status,
-                  reason: r.reason,
-                  elapsed_ms: r.elapsed_ms,
-                  ...(r.receipt ? { receipt: r.receipt } : {}),
-                  usage: {
-                    calls: 0,
-                    compaction_calls: 0,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    usage_complete: true,
-                    elapsed_ms: Number(r.elapsed_ms),
-                  },
-                  pages: null,
-                  page_status: null,
-                })),
-            )
+        ? archiveRunSteps(db, id, String(request.literature_id), steps)
         : null;
     return {
       ...(archiveRows
@@ -1150,6 +1080,8 @@ function taskRun(db: DatabaseSync, r: Record<string, unknown>) {
       finished_at: job.finished_at,
     },
     usage: totalUsage,
+    // The first page names the targets at work over the whole task (page specs “进行中”).
+    ...(offset === 0 && !targetId ? { active: activeTargets(db, id) } : {}),
     batch_steps: taskSteps(db, id, ""),
     items: members,
     total_count: count,

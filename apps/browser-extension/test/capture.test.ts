@@ -27,6 +27,7 @@ import type {
 import {
   parseIntakeFileName,
   parseWebPageData,
+  type WebPageData as LibraryWebPageData,
 } from "../../../packages/contracts/src/intake-page.js";
 
 /** A publisher's page as the extension hands it over: original tags only. */
@@ -61,6 +62,12 @@ const titled = (url: string, title: string): WebPageData => ({
 
 /** Both ways assignable: the same shape, `readonly` aside. */
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+/** The contract's shape without `readonly`, arrays included. */
+type Writable<T> = T extends readonly (infer U)[]
+  ? Writable<U>[]
+  : T extends object
+    ? { -readonly [K in keyof T]: Writable<T[K]> }
+    : T;
 type Answer = Awaited<ReturnType<LibraryClient["account"]>>;
 /**
  * The extension is built on its own and does not depend on the contracts
@@ -78,9 +85,10 @@ const agree: [
     Parameters<LibraryClient["claim"]>[0],
     ExtensionConnectClaimRequest["secret"]
   >,
-] = [true, true, true, true];
+  Same<WebPageData, Writable<LibraryWebPageData>>,
+] = [true, true, true, true, true];
 it("keeps the shapes it reads in step with the library's contract", () => {
-  expect(agree).toEqual([true, true, true, true]);
+  expect(agree).toEqual([true, true, true, true, true]);
 });
 
 it("reads addresses, typed identifiers and page fields", () => {
@@ -171,6 +179,51 @@ it("keeps a page with a typed identifier within the library's page limit, the id
     value: "10.5555/two",
   });
   expect(small.meta).toHaveLength(3);
+});
+
+it("gives up a page's links before its JSON-LD to make room for a typed identifier, as `readPage` trims", () => {
+  const link = (n: number) => ({
+    kind: "a" as const,
+    url: `https://journal.test/files/${n}.pdf`,
+    type: null,
+    text: `PDF ${n}`,
+  });
+  const near: WebPageData = {
+    url: "https://journal.test/p",
+    title: null,
+    meta: [tag("example", "")],
+    json_ld: ['{"@type":"WebPage"}'],
+    is_pdf: false,
+    links: [link(1), link(2), link(3)],
+  };
+  near.meta[0] = tag(
+    "example",
+    "x".repeat(512 * 1024 - JSON.stringify(near).length - 2),
+  );
+  const typed = withIdentifier(near, {
+    namespace: "doi",
+    value: "10.5555/one",
+  });
+  // From the end, only as many as the typed tag needs.
+  expect(typed.links).toEqual([link(1), link(2)]);
+  expect(typed.json_ld).toEqual(near.json_ld);
+  expect(typed.meta.map((m) => m.key)).toEqual(["citation_doi", "example"]);
+  expect(near.links).toHaveLength(3);
+  // The last link given up: no `links` left at all.
+  const one: WebPageData = { ...near, links: [link(1)] };
+  one.meta = [
+    tag(
+      "example",
+      "x".repeat(
+        512 * 1024 -
+          JSON.stringify({ ...one, meta: [tag("example", "")] }).length -
+          2,
+      ),
+    ),
+  ];
+  expect(
+    "links" in withIdentifier(one, { namespace: "doi", value: "10.5555/one" }),
+  ).toBe(false);
 });
 
 /**
@@ -341,7 +394,7 @@ it("builds the popup and the service worker that takes the key once allowed, wit
     // it is also what lets the worker see the allow page's address.
     expect(manifest).toMatchObject({
       manifest_version: 3,
-      version: "0.2.0",
+      version: "0.3.0",
       permissions: ["activeTab", "scripting", "storage"],
       optional_host_permissions: ["http://*/*", "https://*/*"],
       background: { service_worker: "background.js", type: "module" },

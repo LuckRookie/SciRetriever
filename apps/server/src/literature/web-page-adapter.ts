@@ -6,6 +6,7 @@ import {
   parseWebPageData,
   type IntakeAdapter,
   type IntakeExcluded,
+  type WebPageLink,
 } from "@sciretriever/contracts";
 import {
   clueArxiv,
@@ -95,6 +96,26 @@ function dateOf(value: string | null) {
         : year,
   };
 }
+function linkPdfUrl(links: readonly WebPageLink[] | undefined): string | null {
+  if (!links?.length) return null;
+  for (const link of links) {
+    if (
+      link.type !== null &&
+      link.type.trim().toLowerCase().split(";")[0]?.trim() === "application/pdf"
+    )
+      return link.url;
+  }
+  for (const link of links) {
+    try {
+      if (new URL(link.url).pathname.toLowerCase().endsWith(".pdf"))
+        return link.url;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 /** Pure conversion of original tags. It never fetches the page or its PDF. */
 export function decodeWebPage(value: unknown) {
   const page = parseWebPageData(value),
@@ -189,13 +210,12 @@ export function decodeWebPage(value: unknown) {
       return null;
     }
   };
-  const url = new URL(page.url),
-    pdf_url = page.is_pdf
-      ? page.url
-      : (absolute(first("citation_pdf_url")) ??
-        (arxivValue && /(^|\.)arxiv\.org$/u.test(url.hostname)
-          ? `https://arxiv.org/pdf/${arxivValue.value}`
-          : null));
+  const pdf_url = page.is_pdf
+    ? page.url
+    : (absolute(first("citation_pdf_url")) ??
+      (arxivValue && /(^|\.)arxiv\.org$/u.test(new URL(page.url).hostname)
+        ? `https://arxiv.org/pdf/${arxivValue.value}`
+        : linkPdfUrl(page.links)));
   const authors = [
       ...new Set(
         [

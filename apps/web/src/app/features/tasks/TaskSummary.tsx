@@ -16,6 +16,7 @@ import { useApi } from "../../data/query.js";
 import { navigate } from "../../data/url.js";
 import { record, type JsonRecord } from "../../data/wire.js";
 import {
+  acquisitionTask,
   taskLiteratureId,
   taskNotStarted,
   taskScope,
@@ -27,6 +28,7 @@ import { TaskUsage } from "./TaskRun.js";
 import { problemText } from "../sources/problem.js";
 import { CitationScope, TaskScope } from "./TaskScope.js";
 import { CitationSources } from "./CitationSources.js";
+import { PaperNow, PapersNow } from "./RunNow.js";
 
 const count = new Intl.NumberFormat("zh-CN");
 const TERMINAL = ["completed", "cancelled", "failed", "interrupted"];
@@ -67,7 +69,7 @@ function span(start: string, end: string | null) {
   };
 }
 /** A running task's elapsed time moves once a second; a finished one stays still. */
-function useNow(running: boolean) {
+export function useNow(running: boolean) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!running) return;
@@ -171,6 +173,8 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
       <div className="ui-block task-summary-block">
         {pdf ? (
           <PdfSummary pdf={pdf} papers={papers} running={running} />
+        ) : running && total <= 1 && !acquisitionTask(task.job) ? (
+          <PaperNow id={String(task.job.job_id)} now={now} />
         ) : (
           <p className="task-summary-headline">
             {idle
@@ -219,6 +223,9 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
               style={{ width: `${((done + failed + skipped) / total) * 100}%` }}
             />
           </span>
+        ) : null}
+        {running && total > 1 && !pdf ? (
+          <PapersNow id={String(task.job.job_id)} />
         ) : null}
       </div>
       {task.acquisition_traces?.length ? null : (

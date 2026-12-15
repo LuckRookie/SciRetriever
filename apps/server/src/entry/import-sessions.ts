@@ -20,6 +20,7 @@ import {
   parseAddFromReferenceResult,
   type AddFromReferenceRequest,
   type AddFromReferenceResult,
+  type CandidatePublicationReceipt,
   type IntakeAttachmentsSummary,
   type IntakeNoteKeptLocalItem,
   type IntakeNoteTooLongItem,
@@ -617,10 +618,16 @@ export class ImportSessionService extends ImportSessionReadService {
     chunks: AsyncIterable<Uint8Array>,
     signal: AbortSignal,
   ) => Promise<ImportFileStatus>;
+  private waitPageCompletion?: (
+    id: string,
+    signal: AbortSignal,
+  ) => Promise<void>;
   setPagePdfHandler(
     handler: NonNullable<ImportSessionService["pagePdfHandler"]>,
+    waitCompletion?: (id: string, signal: AbortSignal) => Promise<void>,
   ) {
     this.pagePdfHandler = handler;
+    if (waitCompletion) this.waitPageCompletion = waitCompletion;
   }
   private readonly logger = createLogger("import-sessions");
   private readonly marks: Pick<MarkService, "manageForIntake">;
@@ -4864,21 +4871,18 @@ export class ImportSessionService extends ImportSessionReadService {
     chunks: AsyncIterable<Uint8Array>,
     signal?: AbortSignal,
     cancelSource?: () => void,
-    onAccepted?: (
-      receipt: import("@sciretriever/contracts").CandidatePublicationReceipt,
-    ) => void,
+    onAccepted?: (receipt: CandidatePublicationReceipt) => void,
   ) {
-    const control = new AbortController();
-    const active = AbortSignal.any([
-      control.signal,
-      this.stop.signal,
-      ...(signal ? [signal] : []),
-    ]);
-    const abortSource = () => cancelSource?.();
+    const control = new AbortController(),
+      active = AbortSignal.any([
+        control.signal,
+        this.stop.signal,
+        ...(signal ? [signal] : []),
+      ]),
+      abortSource = () => cancelSource?.(),
+      stops = this.uploadStops.get(id) ?? new Set<AbortController>();
     active.addEventListener("abort", abortSource, { once: true });
-    const stops = this.uploadStops.get(id) ?? new Set<AbortController>();
-    stops.add(control);
-    this.uploadStops.set(id, stops);
+    this.uploadStops.set(id, stops.add(control));
     const operation = this.tracked(async () => {
       if (this.stopping.has(id))
         throw new ImportSessionError("intake-batch-state");
@@ -4890,64 +4894,65 @@ export class ImportSessionService extends ImportSessionReadService {
           file_id: fileId,
         });
       } catch (error) {
-        if (
-          !(error instanceof ImportSessionError) ||
-          error.code !== "intake-file-missing" ||
-          !this.pagePdfHandler
-        )
-          throw error;
-        let item: StoredIntakeItem;
-        try {
-          item = await this.fileItems.read<StoredIntakeItem>({
+        const missing =
+          error instanceof ImportSessionError &&
+          error.code === "intake-file-missing";
+        if (!missing || !this.pagePdfHandler) throw error;
+        const item = await this.fileItems
+          .read<StoredIntakeItem>({
             kind: "one",
             batch_id: id,
             item_id: fileId,
+          })
+          .catch((e) => {
+            throw e instanceof ImportSessionError &&
+              e.code === "intake-item-missing"
+              ? error
+              : e;
           });
-        } catch (itemError) {
-          if (
-            itemError instanceof ImportSessionError &&
-            itemError.code === "intake-item-missing"
-          )
-            throw error;
-          throw itemError;
-        }
         if (item.origin !== "page" || !item.work?.page?.is_pdf) throw error;
         if (item.disposition !== null)
           throw new ImportSessionError("intake-file-conflict");
         return this.pagePdfHandler(await this.stored(id), item, chunks, active);
       }
-      const file = fileDetail.file;
-      const session = await this.stored(id);
-      const sourceRef =
-        fileDetail.source_ref ?? sourceRefOf(session, file.external_id);
+      const { file } = fileDetail,
+        session = await this.stored(id),
+        sourceRef =
+          fileDetail.source_ref ?? sourceRefOf(session, file.external_id);
       let checkedBeforeUpload = false;
+      const source =
+        session.format === "web-page"
+          ? "web-capture"
+          : session.format === "pdf"
+            ? "manual-pdf"
+            : "import";
       return this.fileChannel.upload(
         id,
         file,
         chunks,
         active,
         async () => {
-          if (this.stopping.has(id))
-            throw new ImportSessionError("intake-batch-state");
           const current = checkedBeforeUpload ? await this.stored(id) : session;
           checkedBeforeUpload = true;
           if (
-            current.state !== "running" &&
-            !(await this.resolutionFile(id, fileId))
+            this.stopping.has(id) ||
+            (current.state !== "running" &&
+              !(await this.resolutionFile(id, fileId)))
           )
             throw new ImportSessionError("intake-batch-state");
         },
-        (file, sha, asset, uploaded, outcome) =>
-          this.settleFile(id, file, sha, asset, uploaded, outcome),
-        session.format === "web-page"
-          ? "web-capture"
-          : session.format === "pdf"
-            ? "manual-pdf"
-            : "import",
+        (f, sha, asset, uploaded, outcome) =>
+          this.settleFile(id, f, sha, asset, uploaded, outcome),
+        source,
         onAccepted,
         {
           media_type: fileDetail.media_type,
           source_ref: sourceRef,
+          beforeAccept:
+            session.format === "web-page" && this.waitPageCompletion
+              ? (s: AbortSignal) =>
+                  this.waitPageCompletion!(file.record_external_id, s)
+              : undefined,
           recordPendingReason: async (reason) => {
             await this.writes.run(() =>
               this.write({
@@ -4963,14 +4968,11 @@ export class ImportSessionService extends ImportSessionReadService {
       );
     });
     const uploads = this.uploads.get(id) ?? new Set<Promise<unknown>>();
-    uploads.add(operation);
-    this.uploads.set(id, uploads);
+    this.uploads.set(id, uploads.add(operation));
     const done = () => {
       active.removeEventListener("abort", abortSource);
-      stops.delete(control);
-      if (!stops.size) this.uploadStops.delete(id);
-      uploads.delete(operation);
-      if (!uploads.size) this.uploads.delete(id);
+      if (stops.delete(control) && !stops.size) this.uploadStops.delete(id);
+      if (uploads.delete(operation) && !uploads.size) this.uploads.delete(id);
     };
     void operation.then(done, done);
     return operation;
@@ -4981,9 +4983,7 @@ export class ImportSessionService extends ImportSessionReadService {
     originOrActor: "web" | "cli" | "mcp" | ImportActor,
     signal?: AbortSignal,
     cancelSource?: () => void,
-    onAccepted?: (
-      receipt: import("@sciretriever/contracts").CandidatePublicationReceipt,
-    ) => void,
+    onAccepted?: (receipt: CandidatePublicationReceipt) => void,
     descriptor: {
       file_name?: string;
       size_bytes?: number;

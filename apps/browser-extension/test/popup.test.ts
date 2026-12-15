@@ -1,307 +1,34 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
-import { chromium, type Browser, type Page, type Route } from "playwright";
-import { buildBrowserExtension } from "../../../scripts/build-browser-extension.mjs";
+import { expect, it } from "vitest";
+import type { Page } from "playwright";
 import type { WebPageData } from "../src/page.js";
+import {
+  extensionOf,
+  library,
+  lookup,
+  memory,
+  metadata,
+  ORIGIN,
+  page,
+  PDF,
+  popup,
+  refuse,
+  chooseFolder,
+} from "./extension-harness.js";
 
 /**
- * The popup in Chromium with a stand-in for the extension API. The popup,
- * the library it talks to and the publisher's PDF share one test origin, so
- * the browser's own rules (cookies, credentials) still apply to each request.
+ * The popup in Chromium over the built service worker, with a stand-in for
+ * the extension API (`extension-harness.ts`). Collecting in the background
+ * once the popup is closed is in `background.test.ts`.
  */
-// Localhost counts as a secure context, as an extension page does: the
-// popup hashes the PDF and makes request IDs with Web Crypto.
-const ORIGIN = "http://localhost:4199";
-const PDF = `${ORIGIN}/article/abc/pdf`;
-let browser: Browser, directory: string;
-beforeAll(async () => {
-  browser = await chromium.launch({ headless: true });
-  directory = await buildBrowserExtension(
-    await mkdtemp(join(tmpdir(), "sciretriever-popup-")),
-  );
-});
-afterAll(async () => {
-  await browser?.close();
-  if (directory) await rm(directory, { recursive: true, force: true });
-});
-
-const page: WebPageData = {
-  url: "https://journal.test/article/abc",
-  title: "Argyrodite electrolyte one | Journal",
-  meta: [{ attribute: "name", key: "citation_doi", content: "10.5555/abc" }],
-  json_ld: [],
-  is_pdf: false,
-};
-const metadata = {
-  title: "Argyrodite electrolyte one",
-  authors: ["Smith", "Lee", "Wang", "Zhao"].map((display_name) => ({
-    display_name,
-  })),
-  publication_year: 2021,
-  identifiers: [{ namespace: "doi", value: "10.5555/abc" }],
-};
-const lookup = (patch: Record<string, unknown> = {}) => ({
-  found: false,
-  literature_id: null,
-  library_title: null,
-  metadata,
-  has_pdf: false,
-  pdf_url: PDF,
-  matched_by: null,
-  ...patch,
-});
-const folders = [
-  {
-    folder_id: "00000000-0000-4000-8000-0000000000f1",
-    parent_id: null,
-    name: "电解质",
-  },
-  {
-    folder_id: "00000000-0000-4000-8000-0000000000f2",
-    parent_id: "00000000-0000-4000-8000-0000000000f1",
-    name: "硫化物",
-  },
-];
-const ok = (result: unknown) => ({
-  status: 200,
-  contentType: "application/json",
-  body: JSON.stringify({ protocol_version: 1, result }),
-});
-
-interface Seen {
-  path: string;
-  body: unknown;
-  cookie: string | null;
-  authorization: string | null;
-  /** `X-Sciretriever-Extension-Version`, and the protocol version beside it. */
-  versions: [string | null, string | null];
-}
 /** The version the build puts into every request: the manifest's. */
 const VERSION = JSON.parse(
   await readFile(new URL("../src/manifest.json", import.meta.url), "utf8"),
 ).version as string;
-/**
- * Opens the popup with `stored` as the extension's saved connection; the
- * library answers through `library`, the PDF through `pdf`. `entry`
- * "background" runs the service worker's script in the page instead.
- */
-async function popup(options: {
-  stored?: Record<string, unknown> | null;
-  entry?: "popup" | "background";
-  permission?: boolean;
-  library?: (path: string, body: unknown) => unknown;
-  pdf?: (route: Route) => Promise<void>;
-  /** The page the popup reads; the publisher's article page by default. */
-  current?: WebPageData;
-}): Promise<{ tab: Page; seen: Seen[] }> {
-  const context = await browser.newContext();
-  // A publisher's sign-in cookie: it goes with the PDF, never to the library.
-  await context.addCookies([
-    { name: "session", value: "publisher", url: ORIGIN },
-  ]);
-  const tab = await context.newPage();
-  const seen: Seen[] = [];
-  await tab.addInitScript(
-    ({ stored, permission, current }) => {
-      const memory: Record<string, unknown> = { ...(stored ?? {}) };
-      const asked: string[][] = [];
-      // What the extension did with tabs, and its tab listener.
-      const tabs = {
-        created: [] as string[],
-        removed: [] as number[],
-        activated: [] as number[],
-        listener: null as null | ((id: number, change: object) => void),
-      };
-      // The brand list Edge gives, with the noise brands around it.
-      Object.defineProperty(Navigator.prototype, "userAgentData", {
-        get: () => ({
-          brands: [
-            { brand: "Not)A;Brand", version: "8" },
-            { brand: "Chromium", version: "138" },
-            { brand: "Microsoft Edge", version: "138" },
-          ],
-        }),
-      });
-      Object.assign(window, {
-        __memory: memory,
-        __asked: asked,
-        __tabs: tabs,
-        chrome: {
-          storage: {
-            local: {
-              get: async (keys: string[]) =>
-                Object.fromEntries(
-                  keys.filter((k) => k in memory).map((k) => [k, memory[k]]),
-                ),
-              set: async (items: Record<string, unknown>) => {
-                Object.assign(memory, items);
-              },
-              remove: async (keys: string[]) => {
-                for (const key of keys) delete memory[key];
-              },
-            },
-          },
-          permissions: {
-            request: async ({ origins }: { origins: string[] }) => {
-              asked.push(origins);
-              return permission;
-            },
-            contains: async () => permission,
-          },
-          tabs: {
-            query: async () => [{ id: 1, url: current.url }],
-            create: async ({ url }: { url: string }) => {
-              tabs.created.push(url);
-              return { id: 7, url };
-            },
-            remove: async (id: number) => {
-              tabs.removed.push(id);
-            },
-            update: async (id: number) => {
-              tabs.activated.push(id);
-              return { id };
-            },
-            onUpdated: {
-              addListener: (listener: typeof tabs.listener) => {
-                tabs.listener = listener;
-              },
-            },
-          },
-          scripting: {
-            executeScript: async () => [{ result: current }],
-          },
-        },
-      });
-    },
-    {
-      stored:
-        options.stored === undefined
-          ? { address: ORIGIN, key: "web-key-1" }
-          : options.stored,
-      permission: options.permission ?? true,
-      current: options.current ?? page,
-    },
-  );
-  await tab.route(`${ORIGIN}/**`, async (route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname === "/article/abc/pdf")
-      return (
-        options.pdf?.(route) ??
-        route.fulfill({
-          status: 200,
-          contentType: "application/pdf",
-          body: Buffer.from("%PDF-1.7\nsynthetic\n"),
-        })
-      );
-    if (url.pathname.startsWith("/api/")) {
-      const headers = route.request().headers();
-      const type = headers["content-type"] ?? "";
-      const body = type.includes("json")
-        ? route.request().postDataJSON()
-        : null;
-      seen.push({
-        path: url.pathname,
-        body,
-        cookie: headers.cookie ?? null,
-        authorization: headers.authorization ?? null,
-        versions: [
-          headers["x-sciretriever-extension-version"] ?? null,
-          headers["x-sciretriever-protocol-version"] ?? null,
-        ],
-      });
-      const reply = options.library?.(url.pathname, body);
-      return route.fulfill(
-        reply && typeof reply === "object" && "status" in reply
-          ? (reply as Parameters<Route["fulfill"]>[0])
-          : ok(reply ?? {}),
-      );
-    }
-    if (url.pathname === "/background.html")
-      return route.fulfill({
-        status: 200,
-        contentType: "text/html",
-        body: '<script type="module" src="background.js"></script>',
-      });
-    const name = url.pathname.slice(1) || "popup.html";
-    return route.fulfill({
-      status: 200,
-      contentType: name.endsWith(".js")
-        ? "text/javascript"
-        : name.endsWith(".css")
-          ? "text/css"
-          : "text/html",
-      body: await readFile(join(directory, name)),
-    });
-  });
-  await tab.goto(`${ORIGIN}/${options.entry ?? "popup"}.html`);
-  return { tab, seen };
-}
-/** The library of these tests: the preview given, folders, saving. */
-const library =
-  (preview: unknown, save: Record<string, unknown> = {}) =>
-  (path: string) => {
-    if (path === "/api/v1/intake/pages/preview") return preview;
-    if (path === "/api/v1/intake/folders") return { items: folders };
-    if (path === "/api/v1/intake/pages/save")
-      return {
-        item_id: "item-1",
-        batch_id: "00000000-0000-4000-8000-0000000000b1",
-        literature_id: "00000000-0000-4000-8000-0000000000a1",
-        disposition: "created",
-        metadata: { status: "completed", job_id: null, code: null },
-        missing_folder_ids: [],
-        file: {
-          file_id: "00000000-0000-4000-8000-0000000000c1",
-          action: "upload",
-          status: "pending",
-          reason: null,
-        },
-        ...save,
-      };
-    if (path.endsWith("/bytes"))
-      return {
-        file: {
-          file_id: "00000000-0000-4000-8000-0000000000c1",
-          action: "upload",
-          status: "uploaded",
-          reason: null,
-        },
-      };
-    return {};
-  };
-
-/** What the popup keeps in the extension's local storage. */
-const memory = (tab: Page) =>
-  tab.evaluate(
-    () => (window as unknown as { __memory: Record<string, unknown> }).__memory,
-  );
-const refuse = (status: 401 | 404 | 429) => ({
-  status,
-  contentType: "application/json",
-  body: JSON.stringify({
-    protocol_version: 1,
-    code:
-      status === 401
-        ? "login-failed"
-        : status === 404
-          ? "extension-request-unknown"
-          : "login-rate-limited",
-    message: "refused",
-  }),
-});
 /** What the extension did with tabs. */
-const tabsOf = (tab: Page) =>
-  tab.evaluate(() => {
-    const { created, removed, activated } = (
-      window as unknown as {
-        __tabs: { created: string[]; removed: number[]; activated: number[] };
-      }
-    ).__tabs;
-    return { created, removed, activated };
-  });
+const tabsOf = (tab: Page) => extensionOf(tab).tabs;
 /** R for S, as the library computes it (technical 10 §9.6). */
 const requestOf = (secret: string) =>
   createHash("sha256").update(secret).digest("base64url");
@@ -353,11 +80,7 @@ it("asks for the address alone when not connected, and needs the browser's permi
     await tab
       .getByText("未获得访问 http://localhost:4174 的权限，无法连接")
       .waitFor();
-    expect(
-      await tab.evaluate(
-        () => (window as unknown as { __asked: string[][] }).__asked,
-      ),
-    ).toEqual([["http://localhost:4174/*"]]);
+    expect(extensionOf(tab).asked).toEqual([["http://localhost:4174/*"]]);
     expect(seen).toEqual([]);
     expect(await memory(tab)).toEqual({});
     expect((await tabsOf(tab)).created).toEqual([]);
@@ -415,24 +138,7 @@ it("takes the key in the service worker as soon as the allow page says allowed, 
   });
   try {
     const request = asked().connecting.request;
-    const fire = (url: string) =>
-      tab.evaluate((url) => {
-        const { listener } = (
-          window as unknown as {
-            __tabs: { listener: (id: number, change: object) => void };
-          }
-        ).__tabs;
-        listener(7, { url });
-      }, url);
-    await expect
-      .poll(() =>
-        tab.evaluate(
-          () =>
-            (window as unknown as { __tabs: { listener: unknown } }).__tabs
-              .listener !== null,
-        ),
-      )
-      .toBe(true);
+    const fire = (url: string) => extensionOf(tab).fire("updated", 7, { url });
     // Not yet allowed, another request, another address: left alone.
     await fire(`${ORIGIN}/connect/extension?request=${request}&browser=Edge`);
     await fire(`${ORIGIN}/connect/extension?request=other&done=1`);
@@ -704,7 +410,7 @@ it("takes a paper already in the library, or one similar to it, for that paper: 
       await tab.getByText("按书目相似度匹配到文献库中的文献").count(),
     ).toBe(0);
     expect(await tab.getByText(/并入|作为新文献/u).count()).toBe(0);
-    await tab.getByLabel("文件夹").selectOption({ label: "电解质" });
+    await chooseFolder(tab, "电解质");
     expect(await collect.isDisabled()).toBe(false);
     expect(await tab.locator("footer").textContent()).toContain(
       `已连接 ${ORIGIN}`,
@@ -733,7 +439,7 @@ it("takes a paper already in the library, or one similar to it, for that paper: 
     await tab.getByText("已在库 · 尚无 PDF").waitFor();
     await tab.getByText("按书目相似度匹配到文献库中的文献").waitFor();
     expect(await tab.getByLabel("连同 PDF").isChecked()).toBe(true);
-    await tab.getByLabel("文件夹").selectOption({ label: "电解质" });
+    await chooseFolder(tab, "电解质");
     const shots = process.env.SCIRETRIEVER_WEB_0079_SHOTS;
     if (shots) {
       await tab.setViewportSize({ width: 360, height: 420 });
@@ -771,9 +477,14 @@ it("shows a paper not in the library: title, three authors and “等”, year, 
     expect(await tab.locator(".identifiers").textContent()).toBe(
       "DOI 10.5555/abc",
     );
+    // Not filed by default; one top-level folder opens by itself.
+    const folder = tab.getByLabel("文件夹", { exact: true });
+    expect(await folder.textContent()).toContain("不放入文件夹");
+    await folder.click();
     expect(
-      await tab.getByLabel("文件夹").locator("option").allTextContents(),
-    ).toEqual(["不放入文件夹", "电解质", "　硫化物"]);
+      await tab.locator(".picker-row .picker-name").allTextContents(),
+    ).toEqual(["不放入文件夹", "电解质", "硫化物"]);
+    await tab.keyboard.press("Escape");
     expect(await tab.getByLabel("连同 PDF").isChecked()).toBe(true);
     await tab.getByRole("button", { name: "收藏", exact: true }).waitFor();
     // The page went to the library as it is, with the Web key only.
@@ -805,7 +516,7 @@ it("collects the page with its PDF into the day's batch and uploads the PDF, the
     },
   });
   try {
-    await tab.getByLabel("文件夹").selectOption({ label: "　硫化物" });
+    await chooseFolder(tab, "硫化物");
     await tab.getByRole("button", { name: "收藏", exact: true }).click();
     await tab
       .getByText("已收藏到当天的「网页收藏」，并放入文件夹「硫化物」。")
@@ -1077,7 +788,7 @@ it("files a PDF page's paper already in the library only with the PDF, and waits
       exact: true,
     });
     expect(await collect.isDisabled()).toBe(true);
-    await tab.getByLabel("文件夹").selectOption({ label: "电解质" });
+    await chooseFolder(tab, "电解质");
     await collect.click();
     await tab.getByText("已将《In library》放入文件夹「电解质」。").waitFor();
     await tab.getByText("文献库已有相同的 PDF。").waitFor();
@@ -1185,6 +896,221 @@ it("sends the DOI typed for a PDF page with its save (E06)", async () => {
     ).toEqual([
       { attribute: "name", key: "citation_doi", content: "10.5555/typed" },
     ]);
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+/**
+ * A library like the Owner's: one top-level folder and about forty below
+ * it, three and four levels deep (page specs “选文件夹”).
+ */
+const tree: [string, string[]][] = [
+  [
+    "我的文库",
+    [
+      "合成路径",
+      "含能材料",
+      "表征方法",
+      "计算化学",
+      "综述",
+      "待读",
+      "写作素材",
+    ],
+  ],
+  ["合成路径", ["逆合成规划", "产率预测", "反应条件", "催化剂"]],
+  ["反应条件", ["溶剂筛选", "温度优化", "压力"]],
+  ["含能材料", ["四唑类", "呋咱类", "硝胺类", "叠氮类", "三唑类"]],
+  ["四唑类", ["合成", "表征", "安全性"]],
+  ["呋咱类", ["呋咱合成", "爆轰性能"]],
+  ["表征方法", ["晶体结构", "热分析", "光谱", "质谱"]],
+  ["热分析", ["DSC", "TGA"]],
+  ["计算化学", ["DFT", "分子动力学", "机器学习"]],
+  ["机器学习", ["产率预测模型", "性质预测", "数据集"]],
+  ["写作素材", ["引言", "方法", "讨论"]],
+];
+const ownerFolders = (() => {
+  const ids = new Map<string, string>();
+  const id = (name: string) => {
+    if (!ids.has(name))
+      ids.set(
+        name,
+        `00000000-0000-4000-8000-${String(ids.size + 1).padStart(12, "0")}`,
+      );
+    return ids.get(name)!;
+  };
+  const out: { folder_id: string; parent_id: string | null; name: string }[] = [
+    { folder_id: id("我的文库"), parent_id: null, name: "我的文库" },
+  ];
+  for (const [parent, children] of tree)
+    for (const name of children)
+      out.push({ folder_id: id(name), parent_id: id(parent), name });
+  return { folders: out, id };
+})();
+const ownerLibrary = (path: string) =>
+  path === "/api/v1/intake/folders"
+    ? { items: ownerFolders.folders }
+    : library(lookup())(path);
+const rowNames = (tab: Page) =>
+  tab.locator(".picker-row .picker-name").allTextContents();
+
+it("chooses a folder among forty from a panel: search with paths, recent ones still there, the tree folded but the only top folder (page specs “选文件夹”)", async () => {
+  const { id } = ownerFolders;
+  expect(ownerFolders.folders.length).toBeGreaterThanOrEqual(40);
+  const { tab, seen } = await popup({
+    stored: {
+      address: ORIGIN,
+      key: "web-key-1",
+      // The second was deleted in the library since: not listed.
+      "recent-folders": [
+        id("产率预测"),
+        "00000000-0000-4000-8000-00000000dead",
+        id("DSC"),
+      ],
+    },
+    library: ownerLibrary,
+  });
+  const shots = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
+  try {
+    const folder = tab.getByLabel("文件夹", { exact: true });
+    await folder.click();
+    expect(await folder.getAttribute("aria-expanded")).toBe("true");
+    // The search box has the focus; the recent folders by their paths.
+    expect(
+      await tab.evaluate(() => document.activeElement?.getAttribute("role")),
+    ).toBe("combobox");
+    expect(await tab.locator(".picker-heading").textContent()).toBe("最近用过");
+    expect((await rowNames(tab)).slice(0, 4)).toEqual([
+      "我的文库 › 合成路径 › 产率预测",
+      "我的文库 › 表征方法 › 热分析 › DSC",
+      "不放入文件夹",
+      "我的文库",
+    ]);
+    // The only top folder is open, the rest folded.
+    expect((await rowNames(tab)).slice(4)).toEqual(tree[0]![1]);
+    if (shots) {
+      await tab.setViewportSize({ width: 360, height: 600 });
+      await tab.screenshot({ path: join(shots, "11-folder-panel-recent.png") });
+    }
+    // Search: by name, any case, each with its path.
+    await tab.keyboard.type("产率");
+    expect(await rowNames(tab)).toEqual([
+      "产率预测 · 我的文库 › 合成路径",
+      "产率预测模型 · 我的文库 › 计算化学 › 机器学习",
+    ]);
+    if (shots)
+      await tab.screenshot({ path: join(shots, "12-folder-search.png") });
+    await tab.keyboard.press("ArrowDown");
+    await tab.keyboard.press("Enter");
+    expect(await folder.textContent()).toContain("产率预测模型");
+    expect(await folder.getAttribute("aria-expanded")).toBe("false");
+    await folder.click();
+    await tab.keyboard.type("dsc");
+    expect(await rowNames(tab)).toEqual(["DSC · 我的文库 › 表征方法 › 热分析"]);
+    await tab.keyboard.press("Backspace");
+    await tab.keyboard.press("Backspace");
+    await tab.keyboard.press("Backspace");
+    await tab.keyboard.type("不存在");
+    await tab.getByText("没有名为“不存在”的文件夹").waitFor();
+    // Esc folds it and keeps the choice.
+    await tab.keyboard.press("Escape");
+    expect(await folder.textContent()).toContain("产率预测模型");
+    // Opened again: the chosen folder's branch is open and it is in view.
+    await folder.click();
+    const names = await rowNames(tab);
+    expect(names).toContain("机器学习");
+    expect(names).toContain("产率预测模型");
+    const selected = tab.locator(
+      '.picker-row[aria-selected="true"]:not([aria-label])',
+    );
+    expect(await selected.textContent()).toContain("产率预测模型");
+    expect(await selected.isVisible()).toBe(true);
+    // Collected into it, it is the most recent folder.
+    await tab.keyboard.press("Escape");
+    await tab.getByRole("button", { name: "收藏", exact: true }).click();
+    await tab.getByText(/并放入文件夹「产率预测模型」/u).waitFor();
+    const save = seen.find((r) => r.path === "/api/v1/intake/pages/save")!;
+    expect(
+      (save.body as { request: { folder_ids: string[] } }).request.folder_ids,
+    ).toEqual([id("产率预测模型")]);
+    expect(extensionOf(tab).local["recent-folders"]).toEqual([
+      id("产率预测模型"),
+      id("产率预测"),
+      "00000000-0000-4000-8000-00000000dead",
+    ]);
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("moves through the folder tree with the keys: down and up, right opens, left folds or goes up, Enter chooses; a click outside keeps the choice", async () => {
+  const { tab } = await popup({ library: ownerLibrary });
+  const shots = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
+  try {
+    const folder = tab.getByLabel("文件夹", { exact: true });
+    await folder.click();
+    const active = () =>
+      tab.locator(".picker-row[data-active] .picker-name").textContent();
+    // 不放入文件夹, 我的文库, 合成路径.
+    await tab.keyboard.press("ArrowDown");
+    await tab.keyboard.press("ArrowDown");
+    expect(await active()).toBe("合成路径");
+    await tab.keyboard.press("ArrowRight");
+    expect(await rowNames(tab)).toContain("反应条件");
+    await tab.keyboard.press("ArrowDown");
+    await tab.keyboard.press("ArrowDown");
+    await tab.keyboard.press("ArrowDown");
+    expect(await active()).toBe("反应条件");
+    await tab.keyboard.press("ArrowRight");
+    expect(await rowNames(tab)).toContain("温度优化");
+    if (shots) {
+      await tab.setViewportSize({ width: 360, height: 600 });
+      await tab.screenshot({ path: join(shots, "13-folder-third-level.png") });
+    }
+    await tab.keyboard.press("ArrowLeft");
+    expect(await rowNames(tab)).not.toContain("温度优化");
+    // Folded already: left goes up to the parent.
+    await tab.keyboard.press("ArrowLeft");
+    expect(await active()).toBe("合成路径");
+    await tab.keyboard.press("ArrowUp");
+    expect(await active()).toBe("我的文库");
+    await tab.keyboard.press("Enter");
+    expect(await folder.textContent()).toContain("我的文库");
+    // A click on a ▸ opens without choosing; a click outside folds the panel.
+    await folder.click();
+    await tab
+      .locator(".picker-row", { hasText: "含能材料" })
+      .locator(".picker-twisty")
+      .click();
+    expect(await rowNames(tab)).toContain("四唑类");
+    await tab.locator("h1").click();
+    expect(await folder.getAttribute("aria-expanded")).toBe("false");
+    expect(await folder.textContent()).toContain("我的文库");
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("leaves the keys to an input method while it composes: Enter takes the candidate, not a folder (R04)", async () => {
+  const { tab } = await popup({ library: library(lookup()) });
+  try {
+    const folder = tab.getByLabel("文件夹", { exact: true });
+    await folder.click();
+    const search = tab.getByRole("combobox", { name: "搜索文件夹" });
+    await search.fill("电");
+    for (const init of [
+      { key: "Enter", isComposing: true },
+      { key: "ArrowDown", isComposing: true },
+      { key: "Escape", isComposing: true },
+      { key: "Enter", keyCode: 229 },
+    ])
+      await search.dispatchEvent("keydown", { bubbles: true, ...init });
+    expect(await folder.getAttribute("aria-expanded")).toBe("true");
+    expect(await folder.textContent()).toContain("不放入文件夹");
+    // Composed: a plain Enter chooses.
+    await search.press("Enter");
+    expect(await folder.getAttribute("aria-expanded")).toBe("false");
+    expect(await folder.textContent()).toContain("电解质");
   } finally {
     await tab.context().close();
   }

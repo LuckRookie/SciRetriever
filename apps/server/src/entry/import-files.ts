@@ -133,6 +133,7 @@ export interface UploadAttachmentHooks {
   readonly media_type?: string | null;
   readonly source_ref?: string | null;
   readonly recordPendingReason?: (reason: string) => Promise<void>;
+  readonly beforeAccept?: ((signal: AbortSignal) => Promise<void>) | undefined;
 }
 /** Import and capture share byte streaming, replay, disk guards, PDF acceptance and CAS. */
 export class ImportFileChannel {
@@ -454,26 +455,34 @@ export class ImportFileChannel {
       await assertActive();
       if (active.aborted)
         throw new ImportSessionError("intake-upload-cancelled");
+      if (hooks?.beforeAccept) {
+        await hooks.beforeAccept(active);
+        if (active.aborted)
+          throw new ImportSessionError("intake-upload-cancelled");
+      }
       const facts = await this.database.currentFacts(file.literature_id);
       if (!facts) throw new ImportSessionError("intake-literature-missing");
-      if (facts.primary_asset) {
-        if (facts.primary_asset.sha256 === candidate.sha256)
-          return await settle(
-            file,
-            candidate.sha256,
-            facts.primary_asset,
-            false,
-            { status: "existing", reason: null },
-          );
-        return await attachFromCompletedCandidate(candidate);
-      }
+      const snapshot = hooks?.beforeAccept
+        ? facts.metadata_snapshot
+        : baseline.metadata_snapshot;
+      const settleExistingPrimary = (
+        primary: NonNullable<typeof facts.primary_asset>,
+      ) =>
+        primary.sha256 === candidate.sha256
+          ? settle(file, candidate.sha256, primary, false, {
+              status: "existing",
+              reason: null,
+            })
+          : attachFromCompletedCandidate(candidate);
+      if (facts.primary_asset)
+        return await settleExistingPrimary(facts.primary_asset);
       try {
         const receipt = await acceptance.accept(
           {
             receipt_id: `${source}-${randomUUID()}`,
             literature_id: file.literature_id,
             transfer_id: transferId,
-            metadata_snapshot: baseline.metadata_snapshot,
+            metadata_snapshot: snapshot,
             ...(source === "web-capture"
               ? {
                   source_url: (
@@ -504,51 +513,28 @@ export class ImportFileChannel {
           { status: "uploaded", reason: null },
         );
       } catch (acceptError) {
-        if (
+        const isPrimaryConflict =
           acceptError instanceof LiteraturePublicationError &&
-          acceptError.code === "primary-asset-conflict"
-        ) {
-          const latest = await this.database.currentFacts(file.literature_id);
-          if (latest?.primary_asset) {
-            if (latest.primary_asset.sha256 === candidate.sha256)
-              return await settle(
-                file,
-                candidate.sha256,
-                latest.primary_asset,
-                false,
-                { status: "existing", reason: null },
-              );
-            return await attachFromCompletedCandidate(candidate);
-          }
-        }
-        if (
+          acceptError.code === "primary-asset-conflict";
+        const isCandidateRace =
           acceptError instanceof CandidatePublicationError &&
           !acceptError.bytes_published &&
-          !active.aborted
-        ) {
+          !active.aborted;
+        if (isPrimaryConflict || isCandidateRace) {
           const latest = await this.database.currentFacts(file.literature_id);
-          if (!latest)
-            throw new ImportSessionError("intake-literature-missing");
-          if (latest.primary_asset) {
-            if (latest.primary_asset.sha256 === candidate.sha256)
-              return await settle(
-                file,
-                candidate.sha256,
-                latest.primary_asset,
-                false,
-                { status: "existing", reason: null },
-              );
-            return await attachFromCompletedCandidate(candidate);
+          if (latest?.primary_asset)
+            return await settleExistingPrimary(latest.primary_asset);
+          if (isCandidateRace) {
+            if (!latest)
+              throw new ImportSessionError("intake-literature-missing");
+            if (
+              latest.metadata_snapshot.revision !== snapshot.revision ||
+              latest.metadata_snapshot.sha256 !== snapshot.sha256
+            )
+              throw new ImportSessionError("intake-source-stale", {
+                cause: acceptError,
+              });
           }
-          if (
-            latest.metadata_snapshot.revision !==
-              baseline.metadata_snapshot.revision ||
-            latest.metadata_snapshot.sha256 !==
-              baseline.metadata_snapshot.sha256
-          )
-            throw new ImportSessionError("intake-source-stale", {
-              cause: acceptError,
-            });
         }
         throw acceptError;
       }

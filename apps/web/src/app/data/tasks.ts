@@ -16,12 +16,12 @@ import {
   type JsonRecord as Json,
 } from "./wire.js";
 
-/** A target's stage in a task's run; its plain states read as `statusLabels`. */
+/**
+ * A target's stage in a task's run; its plain states read as `statusLabels`.
+ * The working stages have no name of their own: a paper at work says its
+ * step, or “处理中” (page specs “进行中”).
+ */
 const targetStageLabels: Readonly<Record<string, string>> = {
-  acquisition: "获取 PDF",
-  parsing: "解析材料",
-  analysis: "分析材料",
-  literature: "保存结果",
   open: "待处理",
   resolved: "已处理",
 };

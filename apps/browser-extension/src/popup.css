@@ -187,3 +187,87 @@ footer p {
   flex-basis: 100%;
   margin: 0;
 }
+/* “文件夹” (page specs “选文件夹”): a button and a panel of its own, not the
+   browser's drop-down. Rows are as tall as the popup's text, indented a
+   twisty's width per level. */
+.picker {
+  display: grid;
+  gap: 6px;
+}
+.picker-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  text-align: left;
+}
+.picker-button > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picker-caret {
+  color: var(--fg2);
+  font-size: 12px;
+}
+.picker-panel {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.picker-panel[hidden] {
+  display: none;
+}
+.picker-panel [role="tree"] {
+  max-height: 300px;
+  overflow-y: auto;
+  outline: none;
+}
+.picker-heading {
+  padding: 2px 6px;
+  color: var(--fg2);
+  font-size: 12px;
+}
+.picker-rule {
+  margin: 4px 0;
+  border-top: 1px solid var(--line);
+}
+.picker-row {
+  display: flex;
+  align-items: baseline;
+  padding: 3px 6px 3px calc(6px + var(--level) * 16px);
+  border-radius: 4px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.picker-row:hover,
+.picker-row[data-active] {
+  background: var(--sunken);
+}
+.picker-row[aria-selected="true"] .picker-name {
+  font-weight: 600;
+}
+.picker-twisty {
+  flex: none;
+  width: 16px;
+  color: var(--fg2);
+  font-size: 11px;
+}
+.picker-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.picker-path,
+.picker-empty {
+  color: var(--fg2);
+  font-size: 12px;
+}
+.picker-empty {
+  margin: 4px 6px;
+}

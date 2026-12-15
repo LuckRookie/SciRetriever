@@ -16,9 +16,10 @@ import {
 } from "@sciretriever/contracts";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { CatalogWriteAdmission } from "../storage/write-admission.js";
-import type {
-  StoredCapture,
-  CaptureWrite,
+import {
+  makeCaptureBatch,
+  type StoredCapture,
+  type CaptureWrite,
 } from "../storage/sqlite/capture-engine.js";
 import type { LiteratureIdentityService } from "../literature/identity.js";
 import { FolderError, type FolderService } from "../literature/folders.js";
@@ -48,20 +49,45 @@ export interface CaptureOptions {
     signal: AbortSignal,
   ) => Promise<CaptureCompletion>;
 }
-/** A PDF page's identifiers for recognition: the address's, then the page's other kinds. */
-function pdfPageIdentifiers(
-  url: string,
-  page: readonly Identifier[],
-): Identifier[] {
+function pdfPageIdentifiers(url: string, page: readonly Identifier[]) {
   const address = [...clueDois(url), ...clueArxiv(url)];
   return [
     ...address,
     ...page.filter(
-      (identifier) =>
-        (identifier.namespace === "doi" || identifier.namespace === "arxiv") &&
-        !address.some((own) => own.namespace === identifier.namespace),
+      (i) =>
+        (i.namespace === "doi" || i.namespace === "arxiv") &&
+        !address.some((own) => own.namespace === i.namespace),
     ),
   ];
+}
+function pendingPdfFile(
+  itemId: string,
+  literatureId: string,
+  file: {
+    readonly file_id: string;
+    readonly file_name: string;
+    readonly size_bytes: number | null;
+    readonly sha256: string | null;
+  },
+  primarySha256: string | undefined,
+): ImportFileStatus {
+  const differs = Boolean(
+    primarySha256 && file.sha256 !== null && file.sha256 !== primarySha256,
+  );
+  return {
+    file_id: file.file_id,
+    external_id: `${itemId}/pdf`,
+    record_external_id: itemId,
+    literature_id: literatureId,
+    file_name: file.file_name,
+    use: "primary-pdf",
+    size_bytes: file.size_bytes,
+    expected_sha256: file.sha256,
+    action: primarySha256 && !differs ? "hash" : "upload",
+    status: "pending",
+    sha256: null,
+    reason: differs ? "differs-from-primary" : null,
+  };
 }
 export class CaptureService {
   private readonly stop = new AbortController();
@@ -71,7 +97,7 @@ export class CaptureService {
     { hash: string; promise: Promise<CaptureResult> }
   >();
   private readonly now: () => number;
-  private readonly recognizing = new Set<string>();
+  private readonly completing = new Map<string, Promise<void>>();
   private readonly pdfUploads = new Map<string, Promise<ImportFileStatus>>();
   private readonly duplicates: PossibleDuplicateService;
   constructor(
@@ -88,75 +114,73 @@ export class CaptureService {
     private readonly intake?: ImportSessionService,
   ) {
     this.now = options.now ?? Date.now;
+    const dupRead = async <T>(
+      query:
+        | { kind: "possible-duplicate-candidates"; title: string }
+        | { kind: "possible-duplicate-revision" },
+    ) => {
+      const value = await database.run<{ ok: boolean; value: T }>({
+        kind: "import_read",
+        action: { op: "items-read", query },
+      });
+      if (!value.ok) throw new CaptureError("intake-unavailable");
+      return value.value;
+    };
     this.duplicates =
       intake?.possibleDuplicates ??
       new PossibleDuplicateService(
-        async (title) => {
-          const value = await database.run<{
-            ok: boolean;
-            value: PossibleDuplicateCandidateQueryResult;
-          }>({
-            kind: "import_read",
-            action: {
-              op: "items-read",
-              query: { kind: "possible-duplicate-candidates", title },
-            },
-          });
-          if (!value.ok) throw new CaptureError("intake-unavailable");
-          return value.value;
-        },
+        (title) =>
+          dupRead<PossibleDuplicateCandidateQueryResult>({
+            kind: "possible-duplicate-candidates",
+            title,
+          }),
         identity,
-        async () => {
-          const value = await database.run<{ ok: boolean; value: number }>({
-            kind: "import_read",
-            action: {
-              op: "items-read",
-              query: { kind: "possible-duplicate-revision" },
-            },
-          });
-          if (!value.ok) throw new CaptureError("intake-unavailable");
-          return value.value;
-        },
+        () => dupRead<number>({ kind: "possible-duplicate-revision" }),
       );
-    intake?.setPagePdfHandler((s, item, chunks, signal) => {
-      const previous = this.pdfUploads.get(item.item_id);
-      const operation = this.tracked(async () => {
-        if (previous) await previous.catch(() => undefined);
-        signal.throwIfAborted();
-        const current = await this.intake!.fileItems.read<StoredIntakeItem>({
-          kind: "one",
-          batch_id: s.batch_id,
-          item_id: item.item_id,
+    intake?.setPagePdfHandler(
+      (s, item, chunks, signal) => {
+        const previous = this.pdfUploads.get(item.item_id),
+          active = AbortSignal.any([signal, this.stop.signal]);
+        const operation = this.tracked(async () => {
+          try {
+            if (previous) await previous.catch(() => undefined);
+            active.throwIfAborted();
+            const current = await this.intake!.fileItems.read<StoredIntakeItem>(
+              { kind: "one", batch_id: s.batch_id, item_id: item.item_id },
+            );
+            if (current.literature_id)
+              return this.intake!.upload(
+                s.batch_id,
+                item.item_id,
+                chunks,
+                active,
+              );
+            if (current.candidate_transfer_id)
+              await this.intake!.fileItems.cleanup(s.batch_id, item.item_id);
+            try {
+              return await this.receivePdf(s, current, chunks, active);
+            } finally {
+              if (active.aborted)
+                await this.intake!.fileItems.cleanup(s.batch_id, item.item_id);
+            }
+          } finally {
+            if (this.pdfUploads.get(item.item_id) === operation)
+              this.pdfUploads.delete(item.item_id);
+          }
         });
-        if (current.literature_id)
-          return this.intake!.upload(s.batch_id, item.item_id, chunks, signal);
-        if (current.candidate_transfer_id)
-          await this.intake!.fileItems.cleanup(s.batch_id, item.item_id);
-        try {
-          return await this.receivePdf(s, current, chunks, signal);
-        } finally {
-          if (signal.aborted)
-            await this.intake!.fileItems.cleanup(s.batch_id, item.item_id);
-        }
-      });
-      this.pdfUploads.set(item.item_id, operation);
-      const done = () => {
-        if (this.pdfUploads.get(item.item_id) === operation)
-          this.pdfUploads.delete(item.item_id);
-      };
-      void operation.then(done, done);
-      return operation;
-    });
+        this.pdfUploads.set(item.item_id, operation);
+        return operation;
+      },
+      (itemId, signal) => this.waitForCompletion(itemId, signal),
+    );
   }
   private tracked<T>(fn: () => Promise<T>): Promise<T> {
     if (this.stop.signal.aborted)
       return Promise.reject(new CaptureError("intake-closed"));
     const p = Promise.resolve().then(fn);
     this.pending.add(p);
-    void p.then(
-      () => this.pending.delete(p),
-      () => this.pending.delete(p),
-    );
+    const del = () => this.pending.delete(p);
+    void p.then(del, del);
     return p;
   }
   private async write(r: CaptureWrite): Promise<StoredCapture> {
@@ -172,6 +196,7 @@ export class CaptureService {
     metadata: LiteratureMetadata,
     captureId: string,
     at: string,
+    pdfUrl: string | null = null,
   ) {
     return parseMetadataObservation({
       observation_id: id([captureId, "observation"]),
@@ -199,16 +224,51 @@ export class CaptureService {
       reference_texts: [],
       reference_count: null,
       cited_by_count: null,
-      asset_hints: [],
+      asset_hints: pdfUrl
+        ? [
+            {
+              url: pdfUrl,
+              kind: "direct-file",
+              media_type: "application/pdf",
+              asset_role: "primary-pdf",
+              version_role: null,
+              access_status: null,
+              license: null,
+            },
+          ]
+        : [],
     });
   }
-  /**
-   * Whether a found paper is in the library or only a candidate (ADR 0067
-   * §2): the extension offers to collect a candidate, which a save does.
-   */
+  private async addFolders(
+    folderIds: readonly string[],
+    literatureId: string,
+    batchId: string,
+  ): Promise<string[]> {
+    const missing: string[] = [];
+    for (const folder_id of folderIds) {
+      try {
+        await this.folders.manage(
+          {
+            operation: "add",
+            request: { folder_id, literature_ids: [literatureId] },
+          },
+          undefined,
+          batchId,
+        );
+      } catch (error) {
+        if (
+          !(error instanceof FolderError) ||
+          error.code !== "folder-not-found"
+        )
+          throw error;
+        missing.push(folder_id);
+      }
+    }
+    return missing;
+  }
   private async collected(literatureId: string): Promise<boolean> {
-    const snapshot = await this.database.literatureDetailSnapshot(literatureId);
-    const detail = snapshot?.detail as { collected?: unknown } | undefined;
+    const detail = (await this.database.literatureDetailSnapshot(literatureId))
+      ?.detail as { collected?: unknown } | undefined;
     return detail?.collected === true;
   }
   lookup(value: unknown): Promise<IntakePagePreview> {
@@ -247,28 +307,24 @@ export class CaptureService {
         has_pdf: false,
         pdf_url,
       };
-      if (page.is_pdf) {
-        const candidates = await this.duplicates.find(obs, false);
+      const similar = async (
+        options?: Parameters<PossibleDuplicateService["find"]>[2],
+      ) => {
+        const candidates = await this.duplicates.find(obs, false, options);
         return (
           (candidates.length
             ? await held(candidates[0]!.literature_id, "similarity")
             : null) ?? absent
         );
-      }
+      };
+      if (page.is_pdf) return similar();
       const decision = await this.identity.preview(obs);
       if (decision.disposition === "conflict")
         throw new CaptureError("intake-identity-conflict");
-      const identical = decision.literature_id
-        ? await held(decision.literature_id, "identity")
-        : null;
-      if (identical) return identical;
-      const candidates = await this.duplicates.find(obs, false, {
-        assessment: decision,
-      });
       return (
-        (candidates.length
-          ? await held(candidates[0]!.literature_id, "similarity")
-          : null) ?? absent
+        (decision.literature_id
+          ? await held(decision.literature_id, "identity")
+          : null) ?? (await similar({ assessment: decision }))
       );
     });
   }
@@ -338,54 +394,7 @@ export class CaptureService {
           now: at,
           title: r.metadata.title,
           file_name: r.file?.file_name ?? null,
-          batch: {
-            batch_id: batchId,
-            kind: "import",
-            label: `网页收藏 ${day}`,
-            default_label: `网页收藏 ${day}`,
-            renamed: false,
-            origin: "web",
-            created_at: at,
-            finished_at: null,
-            state: "running",
-            result: null,
-            confirmation: "per-item",
-            folder_ids: [],
-            confirmed_at: at,
-            initiated_by: "web-key",
-            source: {
-              system: "web-page",
-              library_id: "",
-              identity: "adhoc",
-              name: "网页收藏",
-            },
-            progress: {
-              phase: "files",
-              processed_items: 0,
-              total_items: 0,
-              files: { uploaded: 0, existing: 0, conflicts: 0, pending: 0 },
-            },
-            file_items: 0,
-            recognition: null,
-            request: { format: "web-page", file_name: null },
-            counts: {
-              hits: 0,
-              created: 0,
-              enriched: 0,
-              matched: 0,
-              rejected: 0,
-              restored: 0,
-              conflicts: 0,
-              possible_duplicates: 0,
-              pending_decision: 0,
-              needs_metadata: 0,
-            },
-            full_text: { total: 0, obtained: 0, missing: 0, exhausted: 0 },
-            estimates: { acquire_pdf: 0, parse: 0 },
-            pdf: { has_pdf: 0, unavailable: 0, pending: 0 },
-            discovery_run_id: null,
-            source_failures: 0,
-          },
+          batch: makeCaptureBatch(batchId, day, at),
         });
         if (stored.disposition !== null && stored.literature_id === null)
           throw new CaptureError("intake-literature-missing");
@@ -452,15 +461,15 @@ export class CaptureService {
         let matchedBy: IntakePageMatchedBy | null = null;
         let existingTitle: string | null = null;
         if (!stored.literature_id) {
-          const observation = this.observation(
+          const obs = this.observation(
             r.metadata,
             captureId,
             stored.created_at,
+            decoded.pdf_url,
           );
           const replay =
-            (await this.database.getObservation(observation.observation_id)) !==
-            null;
-          const preview = await this.identity.preview(observation);
+            (await this.database.getObservation(obs.observation_id)) !== null;
+          const preview = await this.identity.preview(obs);
           if (preview.disposition === "conflict")
             throw new CaptureError("intake-identity-conflict");
           let targetId: string | undefined;
@@ -470,7 +479,7 @@ export class CaptureService {
               (await this.database.currentFacts(preview.literature_id))
                 ?.literature.metadata.title ?? null;
           } else {
-            const candidates = await this.duplicates.find(observation, false, {
+            const candidates = await this.duplicates.find(obs, false, {
               assessment: preview,
               prefetched: prefetchedDuplicates,
             });
@@ -492,7 +501,7 @@ export class CaptureService {
               });
             }
           }
-          const decision = await this.identity.observe(observation, {
+          const decision = await this.identity.observe(obs, {
             intake_batch_id: parseIntakeBatchId(stored.batch_id),
             ...(targetId ? { target_literature_id: targetId } : {}),
           });
@@ -520,106 +529,64 @@ export class CaptureService {
             source_url: r.file?.source_url ?? null,
             excluded: r.excluded,
             file: r.file
-              ? (() => {
-                  const differsFromPrimary = Boolean(
-                    facts?.primary_asset &&
-                      r.file.sha256 !== null &&
-                      r.file.sha256 !== facts.primary_asset.sha256,
-                  );
-                  return {
-                    file_id: id([captureId, "pdf"]),
-                    external_id: `${captureId}/pdf`,
-                    record_external_id: captureId,
-                    literature_id: decision.literature_id,
-                    file_name: r.file.file_name,
-                    use: "primary-pdf" as const,
-                    size_bytes: r.file.size_bytes,
-                    expected_sha256: r.file.sha256,
-                    action:
-                      facts?.primary_asset && !differsFromPrimary
-                        ? ("hash" as const)
-                        : ("upload" as const),
-                    status: "pending" as const,
-                    sha256: null,
-                    reason: differsFromPrimary ? "differs-from-primary" : null,
-                  };
-                })()
+              ? pendingPdfFile(
+                  captureId,
+                  decision.literature_id,
+                  { ...r.file, file_id: id([captureId, "pdf"]) },
+                  facts?.primary_asset?.sha256,
+                )
               : null,
           });
         }
         return { stored, ready: false, matchedBy, libraryTitle: existingTitle };
       });
       let stored = admitted.stored;
+      const recognizeInput = r.metadata.identifiers.length ? null : r.page;
       if (admitted.ready) {
         if (
+          !r.page.is_pdf &&
           stored.result?.metadata.status === "pending" &&
-          stored.literature_id &&
-          !r.metadata.identifiers.length
+          stored.literature_id
         )
-          this.recognizePage(stored, r.page);
+          this.scheduleCompletion(stored, recognizeInput);
         return this.present(stored);
       }
-      const missing: string[] = [];
-      for (const folder_id of r.folder_ids) {
-        try {
-          await this.folders.manage(
-            {
-              operation: "add",
-              request: { folder_id, literature_ids: [stored.literature_id!] },
-            },
-            undefined,
-            stored.batch_id,
-          );
-        } catch (error) {
-          if (
-            !(error instanceof FolderError) ||
-            error.code !== "folder-not-found"
-          )
-            throw error;
-          missing.push(folder_id);
-        }
-      }
-      const completion: CaptureCompletion =
-        !r.metadata.identifiers.length && this.options.recognizePage
-          ? { status: "pending", job_id: null, code: null }
-          : await this.complete(
-              stored.literature_id!,
-              captureId,
-              this.stop.signal,
-            );
+      const missing = await this.addFolders(
+        r.folder_ids,
+        stored.literature_id!,
+        stored.batch_id,
+      );
       const isExisting =
-        stored.disposition !== null && stored.disposition !== "created";
-      const finalFacts =
-        isExisting && admitted.libraryTitle === null
-          ? await this.database.currentFacts(stored.literature_id!)
-          : null;
-      const result: Omit<CaptureResult, "file"> = {
-        item_id: captureId,
-        batch_id: stored.batch_id,
-        literature_id: stored.literature_id!,
-        disposition: stored.disposition!,
-        matched_by: isExisting ? (admitted.matchedBy ?? "identity") : null,
-        library_title: isExisting
-          ? (admitted.libraryTitle ??
-            finalFacts?.literature.metadata.title ??
-            null)
-          : null,
-        metadata: completion,
-        missing_folder_ids: missing,
-      };
+          stored.disposition !== null && stored.disposition !== "created",
+        finalFacts =
+          isExisting && admitted.libraryTitle === null
+            ? await this.database.currentFacts(stored.literature_id!)
+            : null;
       stored = await this.write({
         op: "result",
         item_id: captureId,
         connection_id: connection,
-        result,
+        result: {
+          item_id: captureId,
+          batch_id: stored.batch_id,
+          literature_id: stored.literature_id!,
+          disposition: stored.disposition!,
+          matched_by: isExisting ? (admitted.matchedBy ?? "identity") : null,
+          library_title: isExisting
+            ? (admitted.libraryTitle ??
+              finalFacts?.literature.metadata.title ??
+              null)
+            : null,
+          metadata: { status: "pending", job_id: null, code: null },
+          missing_folder_ids: missing,
+        },
       });
-      if (completion.status === "pending" && !r.metadata.identifiers.length)
-        this.recognizePage(stored, r.page);
+      this.scheduleCompletion(stored, recognizeInput);
       return this.present(stored);
     });
     this.saves.set(captureId, { hash: requestHash, promise });
-    const done = () => this.saves.delete(captureId);
-    void promise.then(done, done);
+    const clear = () => this.saves.delete(captureId);
+    void promise.then(clear, clear);
     return promise;
   }
   private async present(stored: StoredCapture): Promise<CaptureResult> {
@@ -639,10 +606,7 @@ export class CaptureService {
         (primary != null &&
           file.expected_sha256 !== null &&
           file.expected_sha256 !== primary.sha256);
-      file = {
-        ...file,
-        action: primary && !differs ? "hash" : "upload",
-      };
+      file = { ...file, action: primary && !differs ? "hash" : "upload" };
     }
     return {
       ...stored.result,
@@ -651,35 +615,59 @@ export class CaptureService {
       file,
     };
   }
-  private recognizePage(stored: StoredCapture, page: WebPageData) {
-    if (!this.options.recognizePage || this.recognizing.has(stored.item_id))
-      return;
-    this.recognizing.add(stored.item_id);
-    const pending = this.tracked(async () => {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      let completion: CaptureCompletion;
-      try {
-        completion = await this.options.recognizePage!(
-          stored.literature_id!,
-          page,
-          this.stop.signal,
-        );
-      } catch {
-        completion = {
-          status: "failed",
-          job_id: null,
-          code: "metadata-source-failed",
-        };
-      }
-      await this.write({
-        op: "completion",
-        item_id: stored.item_id,
-        connection_id: stored.connection_id,
-        completion,
-      });
+  private waitForCompletion(itemId: string, signal: AbortSignal) {
+    const running = this.completing.get(itemId);
+    if (!running || signal.aborted) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      signal.addEventListener("abort", done, { once: true });
+      void running.then(done, done);
     });
-    const done = () => this.recognizing.delete(stored.item_id);
-    void pending.then(done, done);
+  }
+  private scheduleCompletion(
+    stored: Pick<StoredCapture, "item_id" | "connection_id" | "literature_id">,
+    page: WebPageData | null,
+  ) {
+    const literatureId = stored.literature_id;
+    if (
+      page?.is_pdf ||
+      this.stop.signal.aborted ||
+      !literatureId ||
+      this.completing.has(stored.item_id)
+    )
+      return;
+    const { recognizePage } = this.options;
+    const pending: Promise<void> = this.tracked(async () => {
+      try {
+        await new Promise<void>((r) => setImmediate(r));
+        if (this.stop.signal.aborted) return;
+        const completion: CaptureCompletion = await (
+          page !== null && recognizePage
+            ? recognizePage(literatureId, page, this.stop.signal)
+            : this.complete(literatureId, stored.item_id, this.stop.signal)
+        ).catch(
+          (): CaptureCompletion => ({
+            status: "failed",
+            job_id: null,
+            code: "metadata-source-failed",
+          }),
+        );
+        if (!this.stop.signal.aborted)
+          await this.write({
+            op: "completion",
+            item_id: stored.item_id,
+            connection_id: stored.connection_id,
+            completion,
+          });
+      } finally {
+        if (this.completing.get(stored.item_id) === pending)
+          this.completing.delete(stored.item_id);
+      }
+    });
+    this.completing.set(stored.item_id, pending);
   }
   private async receivePdf(
     s: StoredImportSession,
@@ -717,36 +705,29 @@ export class CaptureService {
       staged.candidate_transfer_id!,
     );
     if (!candidate) throw new CaptureError("intake-unavailable");
-    const declared = item.work?.declared_file;
-    if (
-      (declared?.sha256 && declared.sha256 !== candidate.sha256) ||
-      (declared?.size_bytes !== undefined &&
-        declared.size_bytes !== null &&
-        declared.size_bytes !== candidate.size_bytes)
-    ) {
+    const declared = item.work?.declared_file,
+      badHash = Boolean(
+        declared?.sha256 && declared.sha256 !== candidate.sha256,
+      ),
+      badSize =
+        declared?.size_bytes != null &&
+        declared.size_bytes !== candidate.size_bytes;
+    if (badHash || badSize) {
       await intake.fileItems.cleanup(s.batch_id, item.item_id);
       throw new CaptureError(
-        declared?.sha256 && declared.sha256 !== candidate.sha256
-          ? "intake-file-hash-mismatch"
-          : "intake-file-size-mismatch",
+        badHash ? "intake-file-hash-mismatch" : "intake-file-size-mismatch",
       );
     }
     const recognized = await intake.fileItems.recognizeItem(staged, signal);
-    // The file did not establish the paper (a scan, say): the identifiers
-    // the page gave (its address, its tags, one the user typed) stand for
-    // it, as a page's do when it is not a PDF. A recognized file keeps its own.
-    const pageIds = staged.work?.url_identifiers ?? [];
-    const metadata: LiteratureMetadata =
-      recognized.recognition.state !== "recognized" &&
-      !recognized.metadata.identifiers.length &&
-      pageIds.length
-        ? { ...recognized.metadata, identifiers: [...pageIds] }
-        : recognized.metadata;
-    const prefetchedDuplicates = await this.duplicates.prefetch(
-      metadata,
-      false,
-    );
-    const { owner, accepted, file, matchedBy, libraryTitle } =
+    const pageIds = staged.work?.url_identifiers ?? [],
+      metadata: LiteratureMetadata =
+        recognized.recognition.state !== "recognized" &&
+        !recognized.metadata.identifiers.length &&
+        pageIds.length
+          ? { ...recognized.metadata, identifiers: [...pageIds] }
+          : recognized.metadata,
+      prefetchedDuplicates = await this.duplicates.prefetch(metadata, false);
+    const { owner, accepted, disposition, file, matchedBy, libraryTitle } =
       await this.writes.run(async () => {
         const owner = await intake.fileItems.read<{
           literature_id: string;
@@ -847,40 +828,32 @@ export class CaptureService {
             batch_id: s.batch_id,
             now: new Date(this.now()).toISOString(),
           });
-        const facts = await this.database.currentFacts(accepted.literature_id);
-        const disposition =
-          owner && accepted.outcome !== "restored"
-            ? "matched"
-            : accepted.outcome;
-        const matchedBy: IntakePageMatchedBy | null =
-          disposition === "created"
-            ? null
-            : bestDuplicate
-              ? "similarity"
-              : "identity";
-        const libraryTitle =
-          disposition === "created"
-            ? null
-            : (preExistingTitle ?? facts?.literature.metadata.title ?? null);
-        const differsFromPrimary = Boolean(
-          facts?.primary_asset &&
-            candidate.sha256 !== facts.primary_asset.sha256,
-        );
-        const file: ImportFileStatus = {
-          file_id: item.item_id,
-          external_id: `${item.item_id}/pdf`,
-          record_external_id: item.item_id,
-          literature_id: accepted.literature_id,
-          file_name: item.file_name!,
-          use: "primary-pdf",
-          size_bytes: candidate.size_bytes,
-          expected_sha256: candidate.sha256,
-          action:
-            facts?.primary_asset && !differsFromPrimary ? "hash" : "upload",
-          status: "pending",
-          sha256: null,
-          reason: differsFromPrimary ? "differs-from-primary" : null,
-        };
+        const facts = await this.database.currentFacts(accepted.literature_id),
+          disposition =
+            owner && accepted.outcome !== "restored"
+              ? ("matched" as const)
+              : accepted.outcome,
+          matchedBy: IntakePageMatchedBy | null =
+            disposition === "created"
+              ? null
+              : bestDuplicate
+                ? "similarity"
+                : "identity",
+          libraryTitle =
+            disposition === "created"
+              ? null
+              : (preExistingTitle ?? facts?.literature.metadata.title ?? null),
+          file = pendingPdfFile(
+            item.item_id,
+            accepted.literature_id,
+            {
+              file_id: item.item_id,
+              file_name: item.file_name!,
+              size_bytes: candidate.size_bytes,
+              sha256: candidate.sha256,
+            },
+            facts?.primary_asset?.sha256,
+          );
         await this.write({
           op: "accepted",
           item_id: item.item_id,
@@ -893,28 +866,13 @@ export class CaptureService {
           excluded: item.work?.excluded ?? [],
           now: new Date(this.now()).toISOString(),
         });
-        return { owner, accepted, file, matchedBy, libraryTitle };
+        return { owner, accepted, disposition, file, matchedBy, libraryTitle };
       }, signal);
-    const missing: string[] = [];
-    for (const folder_id of item.work?.folder_ids ?? []) {
-      try {
-        await this.folders.manage(
-          {
-            operation: "add",
-            request: { folder_id, literature_ids: [accepted.literature_id] },
-          },
-          undefined,
-          item.batch_id,
-        );
-      } catch (error) {
-        if (
-          !(error instanceof FolderError) ||
-          error.code !== "folder-not-found"
-        )
-          throw error;
-        missing.push(folder_id);
-      }
-    }
+    const missing = await this.addFolders(
+      item.work?.folder_ids ?? [],
+      accepted.literature_id,
+      item.batch_id,
+    );
     const result = owner
       ? await intake.settleRetainedHash(
           s.batch_id,
@@ -932,10 +890,7 @@ export class CaptureService {
         item_id: item.item_id,
         batch_id: s.batch_id,
         literature_id: accepted.literature_id,
-        disposition:
-          owner && accepted.outcome !== "restored"
-            ? "matched"
-            : accepted.outcome,
+        disposition,
         matched_by: matchedBy,
         library_title: libraryTitle,
         metadata: {

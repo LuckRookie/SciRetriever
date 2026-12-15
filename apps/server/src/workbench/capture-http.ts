@@ -10,7 +10,7 @@ import {
 import { CaptureError, type CaptureService } from "../entry/capture.js";
 import { importHttpBody, importHttpFailure } from "./import-http.js";
 import { type MachineRoute } from "./machine-http.js";
-import { withActivity } from "../logging/activity.js";
+import { activityContext, withActivity } from "../logging/activity.js";
 import {
   EXTENSION_VERSION_HEADER,
   resolveExtensionVersionInfo,
@@ -65,12 +65,13 @@ export function captureHttpRoutes(service: CaptureService): MachineRoute[] {
           req,
           INTAKE_PAGE_MAX_REQUEST_BYTES,
         );
+        const actor = activityContext().actor.startsWith("account:")
+          ? activityContext().actor
+          : "web-key";
         const result =
           operation === "page-preview"
             ? await service.lookup(request)
-            : await withActivity({ actor: "web-key" }, () =>
-                service.save(request),
-              );
+            : await withActivity({ actor }, () => service.save(request));
         if (!res.destroyed) {
           res.writeHead(200, {
             "Content-Type": "application/json; charset=utf-8",

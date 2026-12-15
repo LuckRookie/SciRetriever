@@ -67,6 +67,7 @@ export async function runMetadataTask(
       idempotency_key: idempotencyKey,
       operations: [{ operation: "acquire-metadata", request }],
     });
+  if (job.status === "interrupted") await runtime.control(job.job_id, "resume");
   await runtime.run(job.job_id, signal);
   const task = await runtime.read(job.job_id);
   const payload = [...task.results, ...task.partial_results].find(
