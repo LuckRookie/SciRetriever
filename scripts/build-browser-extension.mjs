@@ -74,12 +74,20 @@ export function zip(files) {
 export async function buildBrowserExtension(target = output) {
   await rm(target, { recursive: true, force: true });
   await mkdir(target, { recursive: true });
+  // Every request names the version the manifest gives (technical 10 §9.6).
+  const { version } = JSON.parse(
+    await readFile(join(source, "manifest.json"), "utf8"),
+  );
   await build({
-    entryPoints: [join(source, "popup.ts")],
-    outfile: join(target, "popup.js"),
+    entryPoints: ["popup", "background"].map((name) => ({
+      in: join(source, `${name}.ts`),
+      out: name,
+    })),
+    outdir: target,
     bundle: true,
     format: "esm",
     target: "chrome116",
+    define: { EXTENSION_VERSION: JSON.stringify(version) },
     legalComments: "none",
     logLevel: "warning",
   });
@@ -101,6 +109,15 @@ export async function packageBrowserExtension(
   );
   await mkdir(resolve(destination, ".."), { recursive: true });
   await writeFile(destination, zip(files));
+  // The version the library carries, read by the service to say when an
+  // extension is older (technical 10 §9.6) without opening the package.
+  const { version } = JSON.parse(
+    await readFile(join(directory, "manifest.json"), "utf8"),
+  );
+  await writeFile(
+    join(resolve(destination, ".."), "browser-extension.version.json"),
+    `${JSON.stringify({ version })}\n`,
+  );
   return destination;
 }
 

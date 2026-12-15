@@ -1,4 +1,4 @@
-/** The parts of the extension API the popup uses (Chrome and Edge, Manifest V3). */
+/** The parts of the extension API the popup and the service worker use (Chrome and Edge, Manifest V3). */
 declare namespace chrome {
   namespace storage {
     const local: {
@@ -20,6 +20,18 @@ declare namespace chrome {
       active: boolean;
       currentWindow: boolean;
     }): Promise<Tab[]>;
+    function create(properties: { url: string }): Promise<Tab>;
+    function remove(tabId: number): Promise<void>;
+    function update(
+      tabId: number,
+      properties: { active: boolean },
+    ): Promise<Tab>;
+    /** `url` is given only for pages on a host the extension may reach. */
+    const onUpdated: {
+      addListener(
+        listener: (tabId: number, change: { url?: string }, tab: Tab) => void,
+      ): void;
+    };
   }
   namespace scripting {
     function executeScript<T>(injection: {

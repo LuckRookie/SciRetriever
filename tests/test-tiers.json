@@ -479,7 +479,6 @@
     "apps/web/test/next-independent.test.ts": 12.9,
     "apps/web/test/next-intake-batch.test.ts": 85,
     "apps/web/test/next-intake-contract.test.ts": 18.5,
-    "apps/web/test/next-intake-extension-accounts.test.ts": 7.3,
     "apps/web/test/next-intake-import.test.ts": 89.2,
     "apps/web/test/next-intake-lookup.test.ts": 15.6,
     "apps/web/test/next-intake-seeds.test.ts": 28.9,

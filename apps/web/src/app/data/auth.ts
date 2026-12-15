@@ -1,11 +1,18 @@
-/** Authentication transport is shared by the independent login entry. */
+import { CONNECT_PATH } from "./extension-connect.js";
+
+/**
+ * Authentication transport is shared by the independent login entry. After
+ * signing in it returns to the workbench, or to the page allowing the
+ * browser extension (technical 10 §9.6), with its address as it was.
+ */
 export function loginDestination(search: string, origin: string): string {
   try {
     const next = new URL(
       new URLSearchParams(search).get("next") ?? "/",
       origin,
     );
-    return next.origin === origin && next.pathname === "/"
+    return next.origin === origin &&
+      (next.pathname === "/" || next.pathname === CONNECT_PATH)
       ? `${next.pathname}${next.search}`
       : "/";
   } catch {

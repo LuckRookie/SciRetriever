@@ -13,7 +13,9 @@ import {
   signIn,
   signOut,
 } from "../../data/auth.js";
-import { readTheme, bindTheme } from "../../data/preferences.js";
+import { CONNECT_PATH } from "../../data/extension-connect.js";
+import { AuthPage } from "./AuthPage.js";
+import { ConnectExtension } from "./ConnectExtension.js";
 import "../../styles/tokens.css";
 import "../../styles/font-faces.css";
 import "../../styles/font-faces-cjk.css";
@@ -296,7 +298,6 @@ function Login() {
   const enter = () =>
     location.replace(loginDestination(location.search, location.origin));
   useEffect(() => {
-    const unbindTheme = bindTheme(readTheme());
     const stop = controller.current;
     check.current = () => {
       setChecking(true);
@@ -341,154 +342,143 @@ function Login() {
         });
     };
     check.current();
-    return () => {
-      unbindTheme();
-      stop.abort();
-    };
+    return () => stop.abort();
   }, []);
   const accounts = status?.accounts ?? false;
   return (
-    <div className="auth-page">
-      <header className="auth-brand">
-        <span aria-hidden="true" className="auth-logo">
-          S
-        </span>
-        SciRetriever
-      </header>
-      <main className="auth-main" data-accounts={accounts ? "" : undefined}>
-        {status?.change ? (
-          <NewPassword onDone={enter} />
-        ) : status?.library ? (
-          <LibraryUnavailable problem={status.library} onEnter={enter} />
-        ) : unknown && !status ? (
-          <>
-            <h1>打开文献库</h1>
-            <p className="auth-error" role="alert">
-              暂时无法确认登录方式。
+    <AuthPage accounts={accounts}>
+      {status?.change ? (
+        <NewPassword onDone={enter} />
+      ) : status?.library ? (
+        <LibraryUnavailable problem={status.library} onEnter={enter} />
+      ) : unknown && !status ? (
+        <>
+          <h1>打开文献库</h1>
+          <p className="auth-error" role="alert">
+            暂时无法确认登录方式。
+          </p>
+          <Button
+            variant="primary"
+            isPending={checking}
+            onPress={() => check.current()}
+          >
+            {checking ? "正在确认…" : "重试"}
+          </Button>
+        </>
+      ) : (
+        <>
+          <h1>打开文献库</h1>
+          <p className="auth-intro">
+            {accounts
+              ? "用你的账号登录。"
+              : "输入访问密码，或启动终端显示的 API key，继续阅读与处理文献。"}
+          </p>
+          <form
+            aria-busy={status === null}
+            onSubmit={(event) => {
+              event.preventDefault();
+              // Until the status is known, which credentials to send is not.
+              if (
+                busy.current ||
+                !status ||
+                !password ||
+                (accounts && !username)
+              )
+                return;
+              busy.current = true;
+              setPending(true);
+              setError("");
+              void signIn(
+                accounts ? { username, password } : { password },
+                controller.current.signal,
+              )
+                .then((result) => {
+                  setPassword("");
+                  if (result.mustChangePassword)
+                    setStatus({ accounts, change: true });
+                  else enter();
+                })
+                .catch((failure) => {
+                  if (!controller.current.signal.aborted) {
+                    setError(
+                      failure instanceof Error
+                        ? failure.message
+                        : "登录失败，请重试。",
+                    );
+                    input.current?.focus();
+                    input.current?.select();
+                  }
+                })
+                .finally(() => {
+                  busy.current = false;
+                  setPending(false);
+                });
+            }}
+          >
+            {accounts ? (
+              <>
+                <label className="ui-label" htmlFor="access-username">
+                  用户名
+                </label>
+                <div className="auth-input">
+                  <input
+                    id="access-username"
+                    name="username"
+                    type="text"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    required
+                    autoFocus
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                    aria-describedby="login-error"
+                    aria-invalid={!!error}
+                  />
+                </div>
+                <div className="auth-gap" />
+              </>
+            ) : null}
+            <PasswordInput
+              id="access-password"
+              label={accounts ? "密码" : "密码或 API key"}
+              value={password}
+              onChange={setPassword}
+              autoComplete="current-password"
+              autoFocus={!accounts}
+              invalid={!!error}
+              inputRef={input}
+            />
+            <p
+              id="login-error"
+              className="auth-error"
+              role="alert"
+              aria-live="polite"
+            >
+              {error}
             </p>
             <Button
+              id="login-submit"
+              type="submit"
               variant="primary"
-              isPending={checking}
-              onPress={() => check.current()}
+              isPending={pending}
+              isDisabled={!status}
             >
-              {checking ? "正在确认…" : "重试"}
+              {pending ? "正在登录…" : "进入文献库"}
             </Button>
-          </>
-        ) : (
-          <>
-            <h1>打开文献库</h1>
-            <p className="auth-intro">
-              {accounts
-                ? "用你的账号登录。"
-                : "输入访问密码，或启动终端显示的 API key，继续阅读与处理文献。"}
-            </p>
-            <form
-              aria-busy={status === null}
-              onSubmit={(event) => {
-                event.preventDefault();
-                // Until the status is known, which credentials to send is not.
-                if (
-                  busy.current ||
-                  !status ||
-                  !password ||
-                  (accounts && !username)
-                )
-                  return;
-                busy.current = true;
-                setPending(true);
-                setError("");
-                void signIn(
-                  accounts ? { username, password } : { password },
-                  controller.current.signal,
-                )
-                  .then((result) => {
-                    setPassword("");
-                    if (result.mustChangePassword)
-                      setStatus({ accounts, change: true });
-                    else enter();
-                  })
-                  .catch((failure) => {
-                    if (!controller.current.signal.aborted) {
-                      setError(
-                        failure instanceof Error
-                          ? failure.message
-                          : "登录失败，请重试。",
-                      );
-                      input.current?.focus();
-                      input.current?.select();
-                    }
-                  })
-                  .finally(() => {
-                    busy.current = false;
-                    setPending(false);
-                  });
-              }}
-            >
-              {accounts ? (
-                <>
-                  <label className="ui-label" htmlFor="access-username">
-                    用户名
-                  </label>
-                  <div className="auth-input">
-                    <input
-                      id="access-username"
-                      name="username"
-                      type="text"
-                      autoComplete="username"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      required
-                      autoFocus
-                      value={username}
-                      onChange={(event) => setUsername(event.target.value)}
-                      aria-describedby="login-error"
-                      aria-invalid={!!error}
-                    />
-                  </div>
-                  <div className="auth-gap" />
-                </>
-              ) : null}
-              <PasswordInput
-                id="access-password"
-                label={accounts ? "密码" : "密码或 API key"}
-                value={password}
-                onChange={setPassword}
-                autoComplete="current-password"
-                autoFocus={!accounts}
-                invalid={!!error}
-                inputRef={input}
-              />
-              <p
-                id="login-error"
-                className="auth-error"
-                role="alert"
-                aria-live="polite"
-              >
-                {error}
-              </p>
-              <Button
-                id="login-submit"
-                type="submit"
-                variant="primary"
-                isPending={pending}
-                isDisabled={!status}
-              >
-                {pending ? "正在登录…" : "进入文献库"}
-              </Button>
-            </form>
-            <p className="auth-note">
-              文献与任务保存在服务器上。登录有效期为 30 天，可在设置中退出。
-            </p>
-          </>
-        )}
-      </main>
-    </div>
+          </form>
+          <p className="auth-note">
+            文献与任务保存在服务器上。登录有效期为 30 天，可在设置中退出。
+          </p>
+        </>
+      )}
+    </AuthPage>
   );
 }
 const root = document.getElementById("auth-root");
 if (!root) throw new Error("Authentication root is missing");
 createRoot(root).render(
   <MotionProvider>
-    <Login />
+    {location.pathname === CONNECT_PATH ? <ConnectExtension /> : <Login />}
   </MotionProvider>,
 );

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { inflateRawSync } from "node:zlib";
 import {
   importObject,
   intakeAccountResult,
@@ -49,73 +48,40 @@ interface PendingGrant {
 
 let cachedBundledVersion: string | undefined;
 
-function readManifestVersionFromZip(buf: Buffer): string | null {
-  let off = 0;
-  while (off + 30 <= buf.length && buf.readUInt32LE(off) === 0x04034b50) {
-    const method = buf.readUInt16LE(off + 8);
-    const compSize = buf.readUInt32LE(off + 18);
-    const nameLen = buf.readUInt16LE(off + 26);
-    const extraLen = buf.readUInt16LE(off + 28);
-    const dataStart = off + 30 + nameLen + extraLen;
-    if (dataStart + compSize > buf.length) break;
-    const name = buf.subarray(off + 30, off + 30 + nameLen).toString("utf8");
-    if (name === "manifest.json") {
-      const slice = buf.subarray(dataStart, dataStart + compSize);
-      const raw =
-        method === 0 ? slice : method === 8 ? inflateRawSync(slice) : null;
-      if (!raw) return null;
-      const parsed = JSON.parse(raw.toString("utf8")) as { version?: unknown };
-      return typeof parsed.version === "string" ? parsed.version : null;
-    }
-    off = dataStart + compSize;
+/** `{"version": …}` of a JSON file, or null when it cannot be read. */
+function versionIn(url: URL): string | null {
+  try {
+    const parsed = JSON.parse(readFileSync(url, "utf8")) as {
+      version?: unknown;
+    };
+    return typeof parsed.version === "string" ? parsed.version : null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
-/** Read the bundled browser-extension version from the packaged ZIP manifest (cached in memory). */
+/**
+ * The browser-extension version this service carries (cached): the file the
+ * build writes beside the package; from source, the extension's manifest;
+ * "0.0.0" when neither can be read.
+ */
 function readBundledExtensionVersion(): string {
-  if (cachedBundledVersion !== undefined) return cachedBundledVersion;
-  const zipCandidates = [
-    new URL("../agent-access/browser-extension.zip", import.meta.url),
-    ...(import.meta.url.endsWith(".ts")
-      ? [
+  cachedBundledVersion ??=
+    versionIn(
+      new URL(
+        "../agent-access/browser-extension.version.json",
+        import.meta.url,
+      ),
+    ) ??
+    (import.meta.url.endsWith(".ts")
+      ? versionIn(
           new URL(
-            "../../dist/agent-access/browser-extension.zip",
+            "../../../../apps/browser-extension/src/manifest.json",
             import.meta.url,
           ),
-        ]
-      : []),
-  ];
-  for (const url of zipCandidates) {
-    try {
-      const version = readManifestVersionFromZip(readFileSync(url));
-      if (version) {
-        cachedBundledVersion = version;
-        return version;
-      }
-    } catch {
-      /* try next candidate */
-    }
-  }
-  if (import.meta.url.endsWith(".ts")) {
-    try {
-      const raw = readFileSync(
-        new URL(
-          "../../../../apps/browser-extension/src/manifest.json",
-          import.meta.url,
-        ),
-        "utf8",
-      );
-      const parsed = JSON.parse(raw) as { version?: unknown };
-      if (typeof parsed.version === "string") {
-        cachedBundledVersion = parsed.version;
-        return parsed.version;
-      }
-    } catch {
-      /* fallback below */
-    }
-  }
-  cachedBundledVersion = "0.0.0";
+        )
+      : null) ??
+    "0.0.0";
   return cachedBundledVersion;
 }
 

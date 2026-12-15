@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -24,6 +24,15 @@ import {
 } from "./workbench-auth-fixture.js";
 
 const cleanups: (() => Promise<void>)[] = [];
+/** The version the service carries: from source, the extension's manifest. */
+const CURRENT = (
+  JSON.parse(
+    await readFile(
+      new URL("../../browser-extension/src/manifest.json", import.meta.url),
+      "utf8",
+    ),
+  ) as { version: string }
+).version;
 
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
@@ -324,8 +333,8 @@ describe("browser extension web connect (technical 10 §9.6)", () => {
     // Extension version comparison & Protocol 1 compatibility (no extension header).
     for (const [header, expectedUpdate] of [
       ["0.0.9", "suggested"],
-      ["0.1.0", "none"],
-      ["0.2.0", "none"],
+      [CURRENT, "none"],
+      ["99.0.0", "none"],
       [undefined, "none"],
     ] as const) {
       const res = await intakePost(
@@ -340,7 +349,7 @@ describe("browser extension web connect (technical 10 §9.6)", () => {
         protocol_version: 1,
         result: {
           account: { display_name: "爱丽丝", username: "alice" },
-          extension: { current: "0.1.0", update: expectedUpdate },
+          extension: { current: CURRENT, update: expectedUpdate },
         },
       });
     }
@@ -538,7 +547,7 @@ describe("browser extension web connect (technical 10 §9.6)", () => {
       protocol_version: 1,
       result: {
         account: null,
-        extension: { current: "0.1.0", update: "suggested" },
+        extension: { current: CURRENT, update: "suggested" },
       },
     });
     const legacyExt = await intakePost(
@@ -552,7 +561,7 @@ describe("browser extension web connect (technical 10 §9.6)", () => {
       protocol_version: 1,
       result: {
         account: null,
-        extension: { current: "0.1.0", update: "none" },
+        extension: { current: CURRENT, update: "none" },
       },
     });
     expect(

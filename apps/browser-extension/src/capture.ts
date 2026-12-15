@@ -154,15 +154,37 @@ export interface CaptureResult {
 }
 
 /** The account a key belongs to, on a service with accounts (technical 10 §9.4). */
-export interface Account {
+interface Account {
   display_name: string;
   username: string;
 }
+/** Whether the library would have a newer extension used (technical 10 §9.6). */
+type ExtensionUpdate = "none" | "suggested" | "required";
+const UPDATES: readonly ExtensionUpdate[] = ["none", "suggested", "required"];
+/** `/api/v1/intake/account`: whose key it is, and what the library says of this version. */
+export interface AccountAnswer {
+  account: Account | null;
+  update: ExtensionUpdate;
+}
+/** `/api/v1/intake/connect/claim`: the key the library made when the person allowed it. */
+interface Claimed {
+  key: string;
+  account: Account | null;
+}
 
-/** The library's answer when the Web key is wrong (product interface 2.4.1). */
+/** The library's answer when the key is refused (product interface 2.4.1). */
 export const KEY_REFUSED = "login-failed";
+/** No allowed request for this secret: not yet allowed, expired, or taken. */
+export const REQUEST_UNKNOWN = "extension-request-unknown";
+/**
+ * The extension's version, put in by the build from the manifest; a
+ * client outside the build (the tests of this module) sends none.
+ */
+declare const EXTENSION_VERSION: string | undefined;
+const version =
+  typeof EXTENSION_VERSION === "string" ? EXTENSION_VERSION : null;
 const MESSAGES: Record<string, string> = {
-  [KEY_REFUSED]: "密钥已失效，请重新填写",
+  [KEY_REFUSED]: "连接已被收回，请重新连接",
   "login-rate-limited": "尝试次数过多，请 1 分钟后重试",
   "credential-in-url": "地址里不能带密钥，请只填写地址。",
   "intake-item-empty": "未在此页面读取到书目，无法收藏。",
@@ -177,16 +199,27 @@ const MESSAGES: Record<string, string> = {
   "intake-upload-cancelled": "PDF 上传中断，请重试。",
 };
 
+const readAccount = (value: unknown): Account | null => {
+  const account = (value && typeof value === "object" ? value : {}) as Partial<
+    Record<keyof Account, unknown>
+  >;
+  return typeof account.display_name === "string" &&
+    typeof account.username === "string"
+    ? { display_name: account.display_name, username: account.username }
+    : null;
+};
+
 /**
  * The library's intake routes, over the browser's own fetch. Every request
- * carries the Web key as `Authorization: Bearer` and leaves the page's
- * cookies behind (`credentials: "omit"`): the key is the only credential
- * (ADR 0075, revised 2026-12-04).
+ * carries the key as `Authorization: Bearer` and leaves the page's cookies
+ * behind (`credentials: "omit"`): the key is the only credential (ADR 0075,
+ * revised 2026-12-04). Only the claim goes without one: it carries the
+ * secret the key is handed over against (technical 10 §9.6).
  */
 export class LibraryClient {
   constructor(
     readonly address: string,
-    private readonly key: string,
+    private readonly key: string | null,
     private readonly fetcher: typeof fetch = (...args) => fetch(...args),
   ) {}
   private async send(
@@ -201,7 +234,8 @@ export class LibraryClient {
         headers: {
           ...(init.headers as Record<string, string>),
           "X-Sciretriever-Protocol-Version": "1",
-          Authorization: `Bearer ${this.key}`,
+          ...(version ? { "X-Sciretriever-Extension-Version": version } : {}),
+          ...(this.key ? { Authorization: `Bearer ${this.key}` } : {}),
         },
       });
     } catch {
@@ -238,16 +272,27 @@ export class LibraryClient {
   }
   /**
    * Whose key this is (`/api/v1/intake/account`): the account on a service
-   * with accounts, null on a single library.
+   * with accounts, null on a single library; and whether this version
+   * should give way to a newer one. A value not known here is no update.
    */
-  async account(): Promise<Account | null> {
-    const { account } = (await this.call("/api/v1/intake/account", {})) as {
-      account?: Partial<Account> | null;
+  async account(): Promise<AccountAnswer> {
+    const result = await this.call("/api/v1/intake/account", {});
+    const extension = (
+      result.extension && typeof result.extension === "object"
+        ? result.extension
+        : {}
+    ) as { update?: unknown };
+    return {
+      account: readAccount(result.account),
+      update: UPDATES.find((update) => update === extension.update) ?? "none",
     };
-    return typeof account?.display_name === "string" &&
-      typeof account.username === "string"
-      ? { display_name: account.display_name, username: account.username }
-      : null;
+  }
+  /** Takes the key allowed in the library's page, once, against the secret. */
+  async claim(secret: string): Promise<Claimed> {
+    const result = await this.call("/api/v1/intake/connect/claim", { secret });
+    if (typeof result.key !== "string" || !result.key)
+      throw new CaptureError("文献库的回复无法识别。", "invalid-reply");
+    return { key: result.key, account: readAccount(result.account) };
   }
   /** The folder tree to file the page into (`/api/v1/intake/folders`). */
   async folders(): Promise<Folder[]> {

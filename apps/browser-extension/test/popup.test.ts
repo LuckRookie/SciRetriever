@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,13 +76,21 @@ interface Seen {
   body: unknown;
   cookie: string | null;
   authorization: string | null;
+  /** `X-Sciretriever-Extension-Version`, and the protocol version beside it. */
+  versions: [string | null, string | null];
 }
+/** The version the build puts into every request: the manifest's. */
+const VERSION = JSON.parse(
+  await readFile(new URL("../src/manifest.json", import.meta.url), "utf8"),
+).version as string;
 /**
  * Opens the popup with `stored` as the extension's saved connection; the
- * library answers through `library`, the PDF through `pdf`.
+ * library answers through `library`, the PDF through `pdf`. `entry`
+ * "background" runs the service worker's script in the page instead.
  */
 async function popup(options: {
-  stored?: Record<string, string> | null;
+  stored?: Record<string, unknown> | null;
+  entry?: "popup" | "background";
   permission?: boolean;
   library?: (path: string, body: unknown) => unknown;
   pdf?: (route: Route) => Promise<void>;
@@ -99,9 +108,27 @@ async function popup(options: {
     ({ stored, permission, current }) => {
       const memory: Record<string, unknown> = { ...(stored ?? {}) };
       const asked: string[][] = [];
+      // What the extension did with tabs, and its tab listener.
+      const tabs = {
+        created: [] as string[],
+        removed: [] as number[],
+        activated: [] as number[],
+        listener: null as null | ((id: number, change: object) => void),
+      };
+      // The brand list Edge gives, with the noise brands around it.
+      Object.defineProperty(Navigator.prototype, "userAgentData", {
+        get: () => ({
+          brands: [
+            { brand: "Not)A;Brand", version: "8" },
+            { brand: "Chromium", version: "138" },
+            { brand: "Microsoft Edge", version: "138" },
+          ],
+        }),
+      });
       Object.assign(window, {
         __memory: memory,
         __asked: asked,
+        __tabs: tabs,
         chrome: {
           storage: {
             local: {
@@ -124,7 +151,25 @@ async function popup(options: {
             },
             contains: async () => permission,
           },
-          tabs: { query: async () => [{ id: 1, url: current.url }] },
+          tabs: {
+            query: async () => [{ id: 1, url: current.url }],
+            create: async ({ url }: { url: string }) => {
+              tabs.created.push(url);
+              return { id: 7, url };
+            },
+            remove: async (id: number) => {
+              tabs.removed.push(id);
+            },
+            update: async (id: number) => {
+              tabs.activated.push(id);
+              return { id };
+            },
+            onUpdated: {
+              addListener: (listener: typeof tabs.listener) => {
+                tabs.listener = listener;
+              },
+            },
+          },
           scripting: {
             executeScript: async () => [{ result: current }],
           },
@@ -162,6 +207,10 @@ async function popup(options: {
         body,
         cookie: headers.cookie ?? null,
         authorization: headers.authorization ?? null,
+        versions: [
+          headers["x-sciretriever-extension-version"] ?? null,
+          headers["x-sciretriever-protocol-version"] ?? null,
+        ],
       });
       const reply = options.library?.(url.pathname, body);
       return route.fulfill(
@@ -170,6 +219,12 @@ async function popup(options: {
           : ok(reply ?? {}),
       );
     }
+    if (url.pathname === "/background.html")
+      return route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: '<script type="module" src="background.js"></script>',
+      });
     const name = url.pathname.slice(1) || "popup.html";
     return route.fulfill({
       status: 200,
@@ -181,7 +236,7 @@ async function popup(options: {
       body: await readFile(join(directory, name)),
     });
   });
-  await tab.goto(`${ORIGIN}/popup.html`);
+  await tab.goto(`${ORIGIN}/${options.entry ?? "popup"}.html`);
   return { tab, seen };
 }
 /** The library of these tests: the preview given, folders, saving. */
@@ -223,23 +278,56 @@ const memory = (tab: Page) =>
   tab.evaluate(
     () => (window as unknown as { __memory: Record<string, unknown> }).__memory,
   );
-const refuse = (status: 401 | 429) => ({
+const refuse = (status: 401 | 404 | 429) => ({
   status,
   contentType: "application/json",
   body: JSON.stringify({
     protocol_version: 1,
-    code: status === 401 ? "login-failed" : "login-rate-limited",
+    code:
+      status === 401
+        ? "login-failed"
+        : status === 404
+          ? "extension-request-unknown"
+          : "login-rate-limited",
     message: "refused",
   }),
 });
-/** Fills in the address and the Web key, and presses “连接”. */
-async function fillIn(tab: Page, address: string, key: string) {
-  await tab.getByLabel("文献库地址").fill(address);
-  await tab.getByLabel("密钥", { exact: true }).fill(key);
-  await tab.getByRole("button", { name: "连接", exact: true }).click();
-}
+/** What the extension did with tabs. */
+const tabsOf = (tab: Page) =>
+  tab.evaluate(() => {
+    const { created, removed, activated } = (
+      window as unknown as {
+        __tabs: { created: string[]; removed: number[]; activated: number[] };
+      }
+    ).__tabs;
+    return { created, removed, activated };
+  });
+/** R for S, as the library computes it (technical 10 §9.6). */
+const requestOf = (secret: string) =>
+  createHash("sha256").update(secret).digest("base64url");
+/** A connection asked for a minute ago, from tab 1. */
+const asked = (at = Date.now() - 60_000) => {
+  const secret = "c".repeat(43);
+  return {
+    address: ORIGIN,
+    connecting: {
+      secret,
+      request: requestOf(secret),
+      address: ORIGIN,
+      opener: 1,
+      at,
+    },
+  };
+};
+/** The library hands over the key against the secret, once. */
+const claiming =
+  (then: (path: string, body: unknown) => unknown) =>
+  (path: string, body: unknown) =>
+    path === "/api/v1/intake/connect/claim"
+      ? { key: "sra_allowed", account: null }
+      : then(path, body);
 
-it("asks for the address and the Web key when not connected, and needs the browser's permission for the address", async () => {
+it("asks for the address alone when not connected, and needs the browser's permission for the address", async () => {
   const { tab, seen } = await popup({ stored: null, permission: false });
   try {
     await tab.getByRole("heading", { name: "连接文献库" }).waitFor();
@@ -247,25 +335,21 @@ it("asks for the address and the Web key when not connected, and needs the brows
     expect(await tab.getByLabel("文献库地址").inputValue()).toBe(
       "http://localhost:4174",
     );
-    expect(
-      await tab.getByLabel("密钥", { exact: true }).getAttribute("type"),
-    ).toBe("password");
-    // One secondary line under the key: where it comes from. On a service
-    // with accounts each person makes their own (technical 10 §9.4); only a
-    // single library points at the key file (ADR 0077).
-    const where = tab.locator("#key + p.note");
-    expect(await where.textContent()).toBe(
-      "用账号登录文献库的，在网页“设置 → Agent 接入”中新建钥匙；只用密码登录的，密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。",
+    // No key box (page specs “浏览器扩展弹窗 → 未连接”): one line under
+    // “连接” says where it goes on.
+    expect(await tab.locator("input").count()).toBe(1);
+    expect(await tab.locator(".actions + p.note").textContent()).toBe(
+      "按“连接”后会打开文献库的网页，在那里登录并允许。",
     );
-    expect(await tab.locator("main").textContent()).not.toContain("api_key");
+    expect(await tab.locator("main").textContent()).not.toMatch(/密钥|钥匙/u);
     const output = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
     if (output) {
       await mkdir(output, { recursive: true });
-      await tab.setViewportSize({ width: 360, height: 320 });
+      await tab.setViewportSize({ width: 360, height: 240 });
       await tab.screenshot({ path: join(output, "popup-not-connected.png") });
     }
     // The browser asks for the library's address; refused, it cannot connect.
-    await fillIn(tab, "http://localhost:4174", "secret");
+    await tab.getByRole("button", { name: "连接", exact: true }).click();
     await tab
       .getByText("未获得访问 http://localhost:4174 的权限，无法连接")
       .waitFor();
@@ -276,52 +360,152 @@ it("asks for the address and the Web key when not connected, and needs the brows
     ).toEqual([["http://localhost:4174/*"]]);
     expect(seen).toEqual([]);
     expect(await memory(tab)).toEqual({});
+    expect((await tabsOf(tab)).created).toEqual([]);
   } finally {
     await tab.context().close();
   }
 }, 60000);
 
-it("tries the Web key once and keeps it only when the library accepts it; a wrong key and too many tries say so", async () => {
-  let answer: 200 | 401 | 429 = 401;
+it("opens the library's allow page on “连接” with the request number of a secret it keeps, and the browser's name (technical 10 §9.6)", async () => {
+  const { tab, seen } = await popup({ stored: null });
+  try {
+    await tab.getByLabel("文献库地址").fill(`${ORIGIN}/`);
+    await tab.getByRole("button", { name: "连接", exact: true }).click();
+    await expect.poll(async () => (await tabsOf(tab)).created).toHaveLength(1);
+    const kept = (await memory(tab)) as {
+      address: string;
+      connecting: Record<string, unknown>;
+    };
+    const { secret, request } = kept.connecting as {
+      secret: string;
+      request: string;
+    };
+    // 32 random bytes in Base64url; R is the Base64url of its SHA-256.
+    expect(Buffer.from(secret, "base64url")).toHaveLength(32);
+    expect(request).toBe(requestOf(secret));
+    expect(kept).toEqual({
+      address: ORIGIN,
+      connecting: {
+        secret,
+        request,
+        address: ORIGIN,
+        opener: 1,
+        at: expect.any(Number),
+      },
+    });
+    const [opened] = (await tabsOf(tab)).created;
+    const url = new URL(opened!);
+    expect(url.origin + url.pathname).toBe(`${ORIGIN}/connect/extension`);
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      request,
+      browser: "Microsoft Edge",
+    });
+    // Nothing goes to the library from the popup: the page does the rest.
+    expect(seen).toEqual([]);
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("takes the key in the service worker as soon as the allow page says allowed, closes it and goes back to the page it came from", async () => {
   const { tab, seen } = await popup({
-    stored: null,
-    library: (path) =>
-      answer === 200 ? library(lookup())(path) : refuse(answer),
+    entry: "background",
+    stored: asked(),
+    library: claiming(() => ({})),
   });
   try {
-    await fillIn(tab, ORIGIN, "wrong");
-    await tab.getByText("密钥无效，请重新填写", { exact: true }).waitFor();
-    expect(await memory(tab)).toEqual({});
-    answer = 429;
-    await fillIn(tab, ORIGIN, "wrong");
-    await tab
-      .getByText("尝试次数过多，请 1 分钟后重试", { exact: true })
-      .waitFor();
-    expect(await memory(tab)).toEqual({});
-    answer = 200;
-    await fillIn(tab, ORIGIN, "web-key-2");
-    await tab
-      .getByRole("heading", { name: "Argyrodite electrolyte one" })
-      .waitFor();
-    expect(await memory(tab)).toEqual({ address: ORIGIN, key: "web-key-2" });
-    // Each try carried the key it was given, and nothing else did.
-    expect(seen.slice(0, 3).map((r) => [r.path, r.authorization])).toEqual([
-      ["/api/v1/intake/folders", "Bearer wrong"],
-      ["/api/v1/intake/folders", "Bearer wrong"],
-      ["/api/v1/intake/folders", "Bearer web-key-2"],
+    const request = asked().connecting.request;
+    const fire = (url: string) =>
+      tab.evaluate((url) => {
+        const { listener } = (
+          window as unknown as {
+            __tabs: { listener: (id: number, change: object) => void };
+          }
+        ).__tabs;
+        listener(7, { url });
+      }, url);
+    await expect
+      .poll(() =>
+        tab.evaluate(
+          () =>
+            (window as unknown as { __tabs: { listener: unknown } }).__tabs
+              .listener !== null,
+        ),
+      )
+      .toBe(true);
+    // Not yet allowed, another request, another address: left alone.
+    await fire(`${ORIGIN}/connect/extension?request=${request}&browser=Edge`);
+    await fire(`${ORIGIN}/connect/extension?request=other&done=1`);
+    await fire(
+      `http://localhost:1/connect/extension?request=${request}&done=1`,
+    );
+    await fire(
+      `${ORIGIN}/connect/extension?request=${request}&browser=Edge&done=1`,
+    );
+    await expect.poll(async () => (await tabsOf(tab)).removed).toEqual([7]);
+    expect((await tabsOf(tab)).activated).toEqual([1]);
+    expect(await memory(tab)).toEqual({ address: ORIGIN, key: "sra_allowed" });
+    // Once, with the secret and no key; the version beside the protocol.
+    expect(seen.map((r) => [r.path, r.body, r.authorization])).toEqual([
+      [
+        "/api/v1/intake/connect/claim",
+        { protocol_version: 1, request: { secret: asked().connecting.secret } },
+        null,
+      ],
     ]);
-    expect(seen.every((r) => r.cookie === null)).toBe(true);
-    expect(seen.some((r) => r.path.includes("device-connections"))).toBe(false);
+    expect(seen[0]!.versions).toEqual([VERSION, "1"]);
   } finally {
     await tab.context().close();
   }
 }, 60000);
 
-it("goes back to asking for the key when the library no longer accepts it, and keeps the address", async () => {
+it("takes the key on opening when it was allowed with no service worker there; not yet allowed, it stays unconnected and keeps the secret for ten minutes", async () => {
+  const allowed = await popup({
+    stored: asked(),
+    library: claiming(library(lookup())),
+  });
+  try {
+    await allowed.tab
+      .getByRole("heading", { name: "Argyrodite electrolyte one" })
+      .waitFor();
+    expect(await memory(allowed.tab)).toEqual({
+      address: ORIGIN,
+      key: "sra_allowed",
+    });
+    expect(allowed.seen[0]!.path).toBe("/api/v1/intake/connect/claim");
+    // Every request after it carries the key it took, and the version.
+    for (const r of allowed.seen.slice(1)) {
+      expect(r.authorization).toBe("Bearer sra_allowed");
+      expect(r.versions).toEqual([VERSION, "1"]);
+    }
+  } finally {
+    await allowed.tab.context().close();
+  }
+  for (const [at, kept] of [
+    [Date.now() - 60_000, true],
+    [Date.now() - 11 * 60_000, false],
+  ] as const) {
+    const waiting = await popup({
+      stored: asked(at),
+      library: () => refuse(404),
+    });
+    try {
+      await waiting.tab.getByRole("heading", { name: "连接文献库" }).waitFor();
+      expect(await waiting.tab.getByLabel("文献库地址").inputValue()).toBe(
+        ORIGIN,
+      );
+      expect("connecting" in (await memory(waiting.tab))).toBe(kept);
+    } finally {
+      await waiting.tab.context().close();
+    }
+  }
+}, 60000);
+
+it("goes back to unconnected when the library takes the connection back, and keeps the address", async () => {
   const { tab } = await popup({ library: () => refuse(401) });
   try {
     await tab.getByRole("heading", { name: "连接文献库" }).waitFor();
-    await tab.getByText("密钥已失效，请重新填写", { exact: true }).waitFor();
+    await tab.getByText("连接已被收回，请重新连接", { exact: true }).waitFor();
     expect(await tab.getByLabel("文献库地址").inputValue()).toBe(ORIGIN);
     expect(await memory(tab)).toEqual({ address: ORIGIN });
   } finally {
@@ -329,7 +513,7 @@ it("goes back to asking for the key when the library no longer accepts it, and k
   }
 }, 60000);
 
-it("drops a device token kept by an earlier version and asks for the Web key", async () => {
+it("drops a device token kept by an earlier version and asks to connect", async () => {
   const { tab, seen } = await popup({
     stored: { address: ORIGIN, token: "srd1_old" },
   });
@@ -342,13 +526,45 @@ it("drops a device token kept by an earlier version and asks for the Web key", a
   }
 }, 60000);
 
-it("forgets the key on “断开连接” and keeps the address", async () => {
+it("forgets the key on “断开连接” and keeps the address; on a service with accounts it says the key is still there to revoke (page specs “设置”)", async () => {
+  for (const [account, said] of [
+    [null, "已断开。"],
+    [
+      { display_name: "张三", username: "zhangsan" },
+      "已断开。这把钥匙仍列在文献库“设置 → Agent 接入”里，可以在那里吊销。",
+    ],
+  ] as const) {
+    const { tab } = await popup({
+      library: (path) =>
+        path === "/api/v1/intake/account"
+          ? { account, extension: { current: VERSION, update: "none" } }
+          : library(lookup())(path),
+    });
+    try {
+      await tab.locator("footer span").getByText(`已连接 `).waitFor();
+      await tab.waitForTimeout(200);
+      await tab.getByRole("button", { name: "设置", exact: true }).click();
+      await tab.getByRole("button", { name: "断开连接", exact: true }).click();
+      await tab.getByText(said, { exact: true }).waitFor();
+      expect(await memory(tab)).toEqual({ address: ORIGIN });
+    } finally {
+      await tab.context().close();
+    }
+  }
+}, 60000);
+
+it("connects again when the address changes in 设置: the old key forgotten, the new library's allow page opened", async () => {
   const { tab } = await popup({ library: library(lookup()) });
   try {
     await tab.getByRole("button", { name: "设置", exact: true }).click();
-    await tab.getByRole("button", { name: "断开连接", exact: true }).click();
-    await tab.getByText("已删除本机保存的密钥。", { exact: true }).waitFor();
-    expect(await memory(tab)).toEqual({ address: ORIGIN });
+    await tab.getByLabel("文献库地址").fill("http://localhost:5174");
+    await tab.getByRole("button", { name: "重新连接", exact: true }).click();
+    await expect.poll(async () => (await tabsOf(tab)).created).toHaveLength(1);
+    const [opened] = (await tabsOf(tab)).created;
+    expect(new URL(opened!).origin).toBe("http://localhost:5174");
+    const kept = await memory(tab);
+    expect(kept.key).toBeUndefined();
+    expect(kept.address).toBe("http://localhost:5174");
   } finally {
     await tab.context().close();
   }
@@ -406,6 +622,56 @@ it("names the account it collects into on a service with accounts; a single libr
       )
     ).text,
   ).toBe(`已连接 ${ORIGIN}`);
+}, 60000);
+
+it("says a newer extension can be downloaded under “已连接” when the library suggests it, and nothing else when it requires it (technical 10 §9.6)", async () => {
+  const answering = (update: string) => (path: string) =>
+    path === "/api/v1/intake/account"
+      ? {
+          account: { display_name: "张三", username: "zhangsan" },
+          extension: { current: "0.3.0", update },
+        }
+      : library(lookup())(path);
+  const NEWER = "有新版扩展，可在文献库“找文献 → 网页”下载";
+  const suggested = await popup({ library: answering("suggested") });
+  try {
+    const { tab } = suggested;
+    await tab.locator("footer p").getByText(NEWER, { exact: true }).waitFor();
+    expect(await tab.locator("footer span").textContent()).toBe(
+      `已连接 张三（zhangsan） · ${ORIGIN}`,
+    );
+    await tab
+      .getByRole("heading", { name: "Argyrodite electrolyte one" })
+      .waitFor();
+    const shots = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
+    if (shots) {
+      await tab.setViewportSize({ width: 360, height: 400 });
+      await tab.screenshot({ path: join(shots, "popup-connected.png") });
+    }
+  } finally {
+    await suggested.tab.context().close();
+  }
+  const required = await popup({ library: answering("required") });
+  try {
+    const { tab } = required;
+    await tab.locator("main").getByText(NEWER, { exact: true }).waitFor();
+    // The page's answer may come later; it does not replace the sentence.
+    await tab.waitForTimeout(300);
+    expect(await tab.locator("main").textContent()).toBe(NEWER);
+    expect(await tab.locator("footer").textContent()).toBe("");
+  } finally {
+    await required.tab.context().close();
+  }
+  // Nothing to update, or a word this version does not know: no line.
+  for (const update of ["none", "someday"]) {
+    const { tab } = await popup({ library: answering(update) });
+    try {
+      await tab.locator("footer span").getByText(/张三/u).waitFor();
+      expect(await tab.locator("footer p").count()).toBe(0);
+    } finally {
+      await tab.context().close();
+    }
+  }
 }, 60000);
 
 it("takes a paper already in the library, or one similar to it, for that paper: no choice to make, its folder and PDF on “收藏” (ADR 0079 §3)", async () => {

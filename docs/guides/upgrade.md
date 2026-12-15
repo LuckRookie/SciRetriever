@@ -149,7 +149,7 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 
 5. **重建检索。** 中文、日文、韩文改为按字检索，已有的索引要重建一次：执行 `sciretriever maintenance rebuild-index` 与 `sciretriever maintenance rebuild-library-search`。服务运行时即可执行；百万篇以上的库要以小时到天计，耗时见上文[结构追加](#结构追加)。
 
-6. **重新接上 Agent 与浏览器扩展。** 0.1.0 的设备连接已经取消，原来接好的 Agent 与扩展会被拒绝。Agent 按[安装说明](../agent/install.md)重新接入；扩展从“找文献 → 网页”下载新的安装包，用密钥文件里的密钥或在“设置 → Agent 接入”新建的钥匙连接（[浏览器扩展指南](browser-extension.md)）。调用过 CLI 业务命令（如 `literature`、`folders`、`tags`）的脚本改用 MCP，见[更新记录](../../CHANGELOG.md)。
+6. **重新接上 Agent 与浏览器扩展。** 0.1.0 的设备连接已经取消，原来接好的 Agent 与扩展会被拒绝。Agent 按[安装说明](../agent/install.md)重新接入；扩展从“找文献 → 网页”下载新的安装包，按“连接”后在打开的网页里允许（[浏览器扩展指南](browser-extension.md#连接)）。调用过 CLI 业务命令（如 `literature`、`folders`、`tags`）的脚本改用 MCP，见[更新记录](../../CHANGELOG.md)。
 
 7. **预热任务详情**，见下一节。
 

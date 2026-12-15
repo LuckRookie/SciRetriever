@@ -213,7 +213,7 @@ it("records each import as a batch, narrows it by its keywords and gets PDFs for
   }
 }, 120000);
 
-it("gives the extension's three steps on 网页 without a connection state, the key's file under the third; 文件 says a Zotero export is dropped there (ADR 0063 §10, ADR 0077)", async () => {
+it("gives the extension's three steps on 网页 without a connection state or a key, the third allowing it in the library's page; 文件 says a Zotero export is dropped there (ADR 0063 §10; technical 10 §9.6)", async () => {
   const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
   try {
     const page = w.page;
@@ -254,17 +254,15 @@ it("gives the extension's three steps on 网页 without a connection state, the 
     const address = new URL(w.origin);
     const shown = `${address.protocol}//${address.hostname}:${address.port}`;
     expect(await steps.nth(2).textContent()).toContain(
-      `在扩展中填写文献库地址 ${shown} 与 Web 密钥。`,
+      `在扩展里填文献库地址 ${shown} 后按“连接”，在打开的网页里允许。`,
     );
     await steps
       .nth(2)
       .getByRole("button", { name: "复制文献库地址", exact: true })
       .waitFor();
-    // Under the third step, where the key is; the key itself is never shown.
-    const where = steps.nth(2).locator("p.ui-description");
-    expect(await where.textContent()).toBe(
-      "密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。",
-    );
+    // No key to find (technical 10, 9.6): the extension is allowed in the
+    // library's own page.
+    expect(await panel.textContent()).not.toMatch(/密钥|钥匙|web-key/u);
     expect(await panel.getByText(/已连接|没有连接|连接码|设备/u).count()).toBe(
       0,
     );

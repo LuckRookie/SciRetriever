@@ -10,20 +10,23 @@ import {
   pdfName,
   sha256,
   withIdentifier,
-  type Account,
+  type AccountAnswer,
   type CaptureResult,
   type FileOutcome,
   type Folder,
   type Lookup,
 } from "./capture.js";
+import { beginConnect, claimPending, readPending } from "./connect.js";
 
 const app = document.getElementById("app")!;
 const footer = document.getElementById("footer")!;
 
 /**
- * The library's address and the Web key, kept in the extension's own local
- * storage, never synced (ADR 0075, revised 2026-12-04). A device token kept
- * by an earlier version is no longer accepted and is dropped.
+ * The library's address and its key, kept in the extension's own local
+ * storage, never synced (ADR 0075, revised 2026-12-04): the key handed over
+ * when allowed in the library's page (technical 10 §9.6), or one typed in
+ * by an earlier version, kept as it is. A device token kept by an earlier
+ * version is no longer accepted and is dropped.
  */
 interface Connection {
   address: string;
@@ -41,10 +44,10 @@ async function storedAddress(): Promise<string> {
   const { address } = await chrome.storage.local.get(["address"]);
   return typeof address === "string" ? address : DEFAULT_ADDRESS;
 }
-/** The key was refused: forget it and ask for it again. */
+/** The key was refused (revoked, or the account stopped): connect again. */
 async function keyExpired() {
   await chrome.storage.local.remove(["key"]);
-  await connect("密钥已失效，请重新填写");
+  await connect("连接已被收回，请重新连接");
 }
 const refused = (error: unknown) =>
   error instanceof CaptureError && error.code === KEY_REFUSED;
@@ -63,7 +66,10 @@ function h<K extends keyof HTMLElementTagNameMap>(
     if (child !== null && child !== undefined) element.append(child);
   return element;
 }
+/** The library asks for a newer extension: nothing else is shown. */
+let retired = false;
 function show(...children: (Node | string | null | undefined)[]) {
+  if (retired) return;
   app.replaceChildren(
     ...children.filter(
       (child): child is Node | string => child !== null && child !== undefined,
@@ -75,13 +81,15 @@ const message = (text: string) => (error: unknown) =>
 
 /** The connection the footer shows, so a late answer does not outlive it. */
 let footerFor: Connection | null = null;
+/** The key is an account's (a service with accounts), as the library said. */
+let accountKnown = false;
 /**
  * “已连接”: the address, and on a service with accounts whose library it
  * is (technical 10 §9.4), the account first so a narrow footer keeps it.
  */
 function setFooter(
   connection: Connection | null,
-  account: Account | null = null,
+  { account, update }: AccountAnswer = { account: null, update: "none" },
 ) {
   footerFor = connection;
   const who = account
@@ -97,20 +105,29 @@ function setFooter(
       ? [
           h("span", { title: text }, text),
           button("设置", () => settings(connection), "text"),
-        ]
+          update === "suggested" ? h("p", {}, NEWER) : null,
+        ].filter((child) => child !== null)
       : []),
   );
 }
+const NEWER = "有新版扩展，可在文献库“找文献 → 网页”下载";
 /**
- * Asks whose key it is and adds the account to the footer. A library that
- * cannot say, or refuses, leaves the footer as it is: the page's own
- * requests report the error.
+ * Asks whose key it is and adds the account to the footer, with a line when
+ * a newer extension is worth having; one this version cannot do without
+ * is the only thing shown. A library that cannot say, or refuses, leaves
+ * the footer as it is: the page's own requests report the error.
  */
 function showAccount(connection: Connection) {
   new LibraryClient(connection.address, connection.key)
     .account()
-    .then((account) => {
-      if (account && footerFor === connection) setFooter(connection, account);
+    .then((answer) => {
+      if (footerFor !== connection) return;
+      accountKnown = answer.account !== null;
+      if (answer.update === "required") {
+        show(h("p", {}, NEWER));
+        retired = true;
+        footer.replaceChildren();
+      } else setFooter(connection, answer);
     })
     .catch(() => undefined);
 }
@@ -128,45 +145,23 @@ function button(
   return element;
 }
 
-/** Where the key comes from, on a service with accounts and on a single library. */
-const KEY_WHERE =
-  "用账号登录文献库的，在网页“设置 → Agent 接入”中新建钥匙；只用密码登录的，密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。";
-
 /**
- * Not connected: the library's address and the Web key. The key is tried
- * once against the library and kept only when it is accepted.
+ * “连接” to the address typed in `input`: the browser is asked for that
+ * address inside the click (it grants only on a user gesture), then the
+ * library's page opens to sign in and allow it (technical 10 §9.6), any
+ * key kept for the old address is forgotten, and the popup closes.
  */
-async function connect(note: string | null = null) {
-  setFooter(null);
-  const address = h("input", {
-    id: "address",
-    type: "url",
-    value: await storedAddress(),
-    autocomplete: "off",
-    spellcheck: "false",
-  });
-  const key = h("input", {
-    id: "key",
-    type: "password",
-    autocomplete: "off",
-  });
-  const status = h("p", { class: "note", role: "status" }, note ?? "");
+function connectButton(label: string, input: HTMLInputElement, status: Node) {
   const submit = button(
-    "连接",
+    label,
     async () => {
       let origin: string;
       try {
-        origin = normalizeAddress(address.value);
+        origin = normalizeAddress(input.value);
       } catch (error) {
         status.textContent = message("地址格式有误。")(error);
         return;
       }
-      if (!key.value) {
-        status.textContent = "请填写密钥。";
-        key.focus();
-        return;
-      }
-      // Asked inside the click: the browser only grants it on a user gesture.
       if (
         !(await chrome.permissions.request({
           origins: [originPattern(origin)],
@@ -176,82 +171,68 @@ async function connect(note: string | null = null) {
         return;
       }
       submit.disabled = true;
-      status.textContent = "正在连接…";
-      try {
-        await new LibraryClient(origin, key.value).folders();
-        await chrome.storage.local.set({ address: origin, key: key.value });
-        await start();
-      } catch (error) {
-        submit.disabled = false;
-        status.textContent =
-          error instanceof CaptureError && error.code === "unreachable"
-            ? `${error.message}。文献库部署在服务器上时，请检查端口映射是否已开启。`
-            : refused(error)
-              ? "密钥无效，请重新填写"
-              : message("连接失败。")(error);
-      }
+      await chrome.storage.local.remove(["key"]);
+      await beginConnect(origin);
+      window.close();
     },
     "primary",
   );
+  return submit;
+}
+const addressInput = (value: string) =>
+  h("input", {
+    id: "address",
+    type: "url",
+    value,
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+
+/** Not connected: the library's address alone. */
+async function connect(note: string | null = null) {
+  setFooter(null);
+  const address = addressInput(await storedAddress());
+  const status = h("p", { class: "note", role: "status" }, note ?? "");
   show(
     h("h1", {}, "连接文献库"),
     h("label", { for: "address" }, "文献库地址"),
     address,
-    h("label", { for: "key" }, "密钥"),
-    key,
-    // Technical 10 §9.4: on a service with accounts each person makes their
-    // own key; the key file on the server is the administrator's alone.
-    h("p", { class: "note" }, KEY_WHERE),
-    h("div", { class: "actions" }, submit),
+    h("div", { class: "actions" }, connectButton("连接", address, status)),
+    h(
+      "p",
+      { class: "note" },
+      "按“连接”后会打开文献库的网页，在那里登录并允许。",
+    ),
     status,
   );
-  (address.value ? key : address).focus();
+  address.focus();
 }
 
-/** Address and disconnect; the key stays when only the address changes. */
+/**
+ * The address and disconnect. Changing the address is connecting again,
+ * allowed anew in that library's page. Disconnecting forgets the key here
+ * only: on a service with accounts it is still listed to be revoked there.
+ */
 function settings(connection: Connection) {
-  const input = h("input", {
-    id: "address",
-    type: "url",
-    value: connection.address,
-  });
+  const input = addressInput(connection.address);
   const status = h("p", { class: "note", role: "status" });
   show(
     h("h1", {}, "设置"),
     h("label", { for: "address" }, "文献库地址"),
     input,
-    h("p", { class: "note" }, "端口映射变更后在此修改地址，无需重新连接。"),
     h(
       "div",
       { class: "actions" },
       button("返回", start, "text"),
       button("断开连接", async () => {
         await chrome.storage.local.remove(["key"]);
-        await connect("已删除本机保存的密钥。");
+        await connect(
+          accountKnown
+            ? "已断开。这把钥匙仍列在文献库“设置 → Agent 接入”里，可以在那里吊销。"
+            : "已断开。",
+        );
       }),
-      button(
-        "保存地址",
-        async () => {
-          let address: string;
-          try {
-            address = normalizeAddress(input.value);
-          } catch (error) {
-            status.textContent = message("地址格式有误。")(error);
-            return;
-          }
-          if (
-            !(await chrome.permissions.request({
-              origins: [originPattern(address)],
-            }))
-          ) {
-            status.textContent = `未获得访问 ${address} 的权限。`;
-            return;
-          }
-          await chrome.storage.local.set({ address });
-          await start();
-        },
-        "primary",
-      ),
+      connectButton("重新连接", input, status),
     ),
     status,
   );
@@ -296,6 +277,9 @@ async function readCurrentPage(): Promise<WebPageData | null> {
 }
 
 async function start() {
+  // Allowed while the service worker was not there to take the key.
+  const pending = (await stored()) ? null : await readPending();
+  if (pending) await claimPending(pending);
   const connection = await stored();
   if (!connection) return connect();
   setFooter(connection);

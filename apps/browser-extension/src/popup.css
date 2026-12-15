@@ -162,6 +162,7 @@ select:focus-visible {
 }
 footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -175,7 +176,14 @@ footer:empty {
   display: none;
 }
 footer span {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A newer extension is worth downloading: a line of its own under it. */
+footer p {
+  flex-basis: 100%;
+  margin: 0;
 }

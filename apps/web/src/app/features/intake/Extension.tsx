@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { Button } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
-import { useAccount } from "../../data/accounts.js";
 import { ApiError, type ApiClient } from "../../data/api.js";
 import { copyText } from "../../../browser-platform.js";
-import { errorMessage, intakeStrings } from "../../strings.js";
+import { errorMessage } from "../../strings.js";
 
 /** The page's own address with an explicit port, as the owner requires. */
 function libraryAddress(origin = location.origin): string {
@@ -72,17 +71,13 @@ function CopyButton({
  * extension's toolbar button, and three steps set the extension up, each
  * with its own button. This is the one place the page offers the package;
  * the library does not register extensions, so no connection state is
- * shown. The key is not shown either: a single library's is in the file it
- * wrote at startup (ADR 0077); on a service with accounts each person makes
- * an Agent 钥匙 of their own under “设置 → Agent 接入” (technical 10, 9.4),
- * the key file being the administrator's alone (ADR 0081 §4).
+ * shown. No key is asked for: the extension opens this library's page to
+ * be allowed there (technical 10, 9.6).
  */
 export function WebIntake() {
   const api = useApi();
   const [note, setNote] = useState("");
   const address = libraryAddress();
-  const account = useAccount();
-  const accounts = !!account.data;
   return (
     <div className="intake-extension">
       <p>在出版社或预印本的文献页面，点击浏览器工具栏中的扩展按钮即可收藏。</p>
@@ -107,21 +102,13 @@ export function WebIntake() {
         </li>
         <li>
           <span>
-            在扩展中填写文献库地址 {address} 与{accounts ? "钥匙" : " Web 密钥"}
-            。
+            在扩展里填文献库地址 {address} 后按“连接”，在打开的网页里允许。
           </span>
           <CopyButton
             text={address}
             label="复制文献库地址"
             done="已复制文献库地址"
           />
-          {account.isLoading ? null : (
-            <p className="ui-description">
-              {accounts
-                ? intakeStrings.agentKeyWhere
-                : intakeStrings.webKeyWhere}
-            </p>
-          )}
         </li>
       </ol>
     </div>

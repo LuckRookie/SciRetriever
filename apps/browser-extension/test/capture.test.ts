@@ -18,6 +18,12 @@ import {
   withIdentifier,
 } from "../src/capture.js";
 import type { WebPageData } from "../src/page.js";
+import type {
+  ExtensionConnectClaimRequest,
+  ExtensionConnectClaimResult,
+  ExtensionUpdateStatus,
+  IntakeAccountResult,
+} from "../../../packages/contracts/src/capture.js";
 import {
   parseIntakeFileName,
   parseWebPageData,
@@ -51,6 +57,30 @@ const titled = (url: string, title: string): WebPageData => ({
   meta: [tag("citation_title", title), tag("citation_author", "Smith, Alice")],
   json_ld: [],
   is_pdf: false,
+});
+
+/** Both ways assignable: the same shape, `readonly` aside. */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type Answer = Awaited<ReturnType<LibraryClient["account"]>>;
+/**
+ * The extension is built on its own and does not depend on the contracts
+ * package, so it keeps the few shapes it reads; this fails to compile when
+ * they part from the library's (technical 10 §9.6).
+ */
+const agree: [
+  Same<Answer["update"], ExtensionUpdateStatus>,
+  Same<Answer["account"], IntakeAccountResult["account"]>,
+  Same<
+    Awaited<ReturnType<LibraryClient["claim"]>>,
+    ExtensionConnectClaimResult
+  >,
+  Same<
+    Parameters<LibraryClient["claim"]>[0],
+    ExtensionConnectClaimRequest["secret"]
+  >,
+] = [true, true, true, true];
+it("keeps the shapes it reads in step with the library's contract", () => {
+  expect(agree).toEqual([true, true, true, true]);
 });
 
 it("reads addresses, typed identifiers and page fields", () => {
@@ -274,7 +304,7 @@ it("sends the Web key as Bearer on every request, never a cookie, and says what 
     const wrong = new LibraryClient(library.address, "wrong");
     await expect(wrong.folders()).rejects.toMatchObject({
       code: KEY_REFUSED,
-      message: "密钥已失效，请重新填写",
+      message: "连接已被收回，请重新连接",
     });
     await wrong.folders().catch(() => undefined);
     await expect(wrong.lookup(page)).rejects.toMatchObject({
@@ -293,11 +323,12 @@ it("sends the Web key as Bearer on every request, never a cookie, and says what 
   }
 }, 60000);
 
-it("builds a popup-only package: no background, no permission beyond the active tab, scripting and storage", async () => {
+it("builds the popup and the service worker that takes the key once allowed, with no permission beyond the active tab, scripting and storage (technical 10 §9.6)", async () => {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-extension-"));
   try {
     const built = await buildBrowserExtension(join(home, "extension"));
     expect((await readdir(built)).sort()).toEqual([
+      "background.js",
       "manifest.json",
       "popup.css",
       "popup.html",
@@ -306,11 +337,16 @@ it("builds a popup-only package: no background, no permission beyond the active 
     const manifest = JSON.parse(
       await readFile(join(built, "manifest.json"), "utf8"),
     );
+    // The library's address is the only host, asked for when connecting:
+    // it is also what lets the worker see the allow page's address.
     expect(manifest).toMatchObject({
       manifest_version: 3,
+      version: "0.2.0",
       permissions: ["activeTab", "scripting", "storage"],
+      optional_host_permissions: ["http://*/*", "https://*/*"],
+      background: { service_worker: "background.js", type: "module" },
     });
-    expect(manifest.background).toBeUndefined();
+    expect(manifest.host_permissions).toBeUndefined();
     const zipped = await packageBrowserExtension(
       built,
       join(home, "browser-extension.zip"),
