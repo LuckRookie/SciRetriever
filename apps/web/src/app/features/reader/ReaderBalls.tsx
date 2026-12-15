@@ -15,7 +15,7 @@ import {
  * and 读.
  */
 export interface ReaderBall {
-  id: "read" | "translate" | "note";
+  id: "read" | "translate";
   names: readonly [string, string];
   state: BallState;
   onChange(state: BallState): void;

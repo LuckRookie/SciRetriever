@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerPanel } from "./reader-controls.js";
@@ -14,10 +15,10 @@ const shots = process.env.SCIRETRIEVER_WEB_DELETED_SHOTS;
 /** A note and a link on the fixture paper, set before it is built. */
 async function fill(env: Env) {
   const id = env.parseRequest.literature_id;
-  await env.app.notes.manage({
+  const note = (await env.app.notes.manage({
     operation: "create",
     request: { literature_id: id, title: "读书笔记", body: "第一条。" },
-  });
+  })) as { note_id: string };
   await env.app.attachments.manage({
     operation: "add-link",
     request: {
@@ -26,7 +27,16 @@ async function fill(env: Env) {
       label: "数据集",
     },
   });
-  return id;
+  return { id, note: note.note_id };
+}
+const param = (page: Page, key: string) =>
+  new URL(page.url()).searchParams.get(key);
+/** J and Shift+J go to the reading area: nothing focused takes them. */
+async function press(page: Page, keys: string) {
+  await page.evaluate(() =>
+    (document.activeElement as HTMLElement | null)?.blur(),
+  );
+  await page.keyboard.press(keys);
 }
 /** A mark on its PDF, then the built paper goes to 最近删除. */
 async function markAndDelete(env: Env) {
@@ -52,11 +62,12 @@ async function markAndDelete(env: Env) {
 }
 
 it("reads a paper in 最近删除 with a restore line and no control that changes it, and restoring brings them back in place (page specs “删除的文献”)", async () => {
-  let id = "";
+  let id = "",
+    noteId = "";
   const w = await nextWorkspace({
     ready: "body",
     setup: async (env) => {
-      id = await fill(env);
+      ({ id, note: noteId } = await fill(env));
     },
   });
   try {
@@ -88,9 +99,22 @@ it("reads a paper in 最近删除 with a restore line and no control that change
     // Its mark shows; nothing makes, changes or removes one.
     await page.locator(".mark-highlight").first().waitFor();
     expect(await page.getByRole("button", { name: "高亮" }).count()).toBe(0);
-    expect(
-      await page.locator('.reader-ball-row[data-ball="note"]').count(),
-    ).toBe(0);
+    // J opens the note it has, for reading (page specs “删除的文献”), once
+    // the attachments are read (after the first page is drawn).
+    await expect
+      .poll(
+        async () => {
+          if (!param(page, "attachment")) await press(page, "j");
+          return param(page, "attachment");
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(`note:${noteId}`);
+    const read = page.locator('.reader-leaf[data-kind="note"]');
+    await read.getByText("第一条。").waitFor();
+    expect(await read.locator("input, textarea").count()).toBe(0);
+    await read.getByRole("button", { name: "回到正文" }).click();
+    await read.waitFor({ state: "detached" });
     const box = (await page.locator(".mark-highlight").first().boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
@@ -206,7 +230,8 @@ it("reads a paper in 最近删除 with a restore line and no control that change
       )
       .toBe(0);
     await page.getByRole("button", { name: "高亮" }).waitFor();
-    await page.locator('.reader-ball-row[data-ball="note"]').waitFor();
+    await press(page, "j");
+    await expect.poll(() => param(page, "attachment")).toBe(`note:${noteId}`);
     await tab.getByRole("button", { name: /^添加/ }).waitFor();
     await panel.getByRole("tab", { name: /^信息/ }).click();
     await panel.getByRole("button", { name: "编辑书目" }).waitFor();
@@ -216,6 +241,25 @@ it("reads a paper in 最近删除 with a restore line and no control that change
       request: {},
     })) as { total_count: number };
     expect(listed.total_count).toBe(0);
+
+    // Read only with no note: J opens nothing, not a blank sheet.
+    await w.env.app.notes.manage({
+      operation: "remove",
+      request: { note_id: noteId },
+    });
+    await markAndDelete(w.env);
+    // The attachments tab reads the same list the keys use.
+    await page.goto(
+      `${w.origin}/?literature=${id}&reader=pdf&side=attachments`,
+    );
+    await tab.locator(".attachments-row", { hasText: "数据集" }).waitFor();
+    await expect
+      .poll(() => line.locator(".reader-page-header-line-text").textContent())
+      .toMatch(/^这篇在最近删除里/u);
+    await press(page, "j");
+    await press(page, "Shift+J");
+    await page.waitForTimeout(500);
+    expect(param(page, "attachment")).toBeNull();
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

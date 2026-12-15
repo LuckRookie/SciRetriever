@@ -68,6 +68,7 @@ import { preferences } from "../../data/preferences.js";
 import { invalidateMaterials, useApi } from "../../data/query.js";
 import {
   navigate,
+  navigationAllowed,
   sourceParameterKeys,
   useUrlState,
   type ReaderMode,
@@ -236,11 +237,13 @@ export default function Reader() {
   const id = route.literature ?? "",
     // Spec 6.4: an open without a view leaves the choice to the reader.
     chosen = route.readerChosen,
-    // The reading layer is a way of showing the same material: it is no
-    // part of what the engine is built for.
+    // The reading layer, the side panel's tab and a leaf on the desk are
+    // ways of showing the same material: no part of what the engine is
+    // built for, so none of them reads the text again.
     sourceKey = (() => {
       const parameters = new URLSearchParams(route.parameters);
-      parameters.delete("layer");
+      for (const key of ["layer", "side", "attachment", "leaf"])
+        parameters.delete(key);
       return parameters.toString();
     })();
   // The material a reader engine is built for: the paper and its fixed source,
@@ -1760,12 +1763,16 @@ export default function Reader() {
       information: layoutPosition.information,
     });
   };
-  const sourceParameters = () =>
-    Object.fromEntries(
+  // Read from the address as it is now: a leaf closed in the same press
+  // (a ball pressed with a leaf alone, 1.9) is gone from it already.
+  const sourceParameters = () => {
+    const now = new URL(location.href).searchParams;
+    return Object.fromEntries(
       sourceParameterKeys.flatMap((key) =>
-        route.parameters.has(key) ? [[key, route.parameters.get(key)!]] : [],
+        now.has(key) ? [[key, now.get(key)!]] : [],
       ),
     );
+  };
   changeModeRef.current = (value: string) => changeMode(value);
   // Page specs “删除的文献”: a paper in 最近删除 is not edited; an address
   // asking for its editor shows the full text.
@@ -2148,24 +2155,27 @@ export default function Reader() {
   /** “回到正文”, and the close button of a leaf beside the text. */
   const closeLeaf = () => navigate({ attachment: null, leaf: null });
   /**
-   * The 记 ball (reading-experience 1.9; page specs “笔记”): the note last
+   * J and Shift+J (reading-experience 1.9; page specs “笔记”): the note last
    * on the desk for this paper, else the one changed last, else a blank
-   * sheet; alone, or beside the text.
+   * sheet; alone, or beside the text. Read only, there is no blank sheet.
    */
+  const liveNotes = (attachmentList.data?.notes ?? []).filter(
+    (note) => !note.removed_at,
+  );
   const openNote = (beside: boolean) => {
-    const notes = (attachmentList.data?.notes ?? []).filter(
-      (note) => !note.removed_at,
-    );
     const kept = recallReading(catalog, id).note?.id;
     const chosen =
-      notes.find((note) => note.note_id === kept) ??
-      [...notes].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+      liveNotes.find((note) => note.note_id === kept) ??
+      [...liveNotes].sort((a, b) =>
+        b.updated_at.localeCompare(a.updated_at),
+      )[0];
+    if (!chosen && readOnly) return;
     navigate({
       attachment: `note:${chosen?.note_id ?? "new"}`,
       leaf: beside ? "beside" : null,
     });
   };
-  // Reading-experience 4.5: the 记 ball's state is kept for the paper.
+  // Reading-experience 4.5: the note on the desk is kept for the paper.
   const noteOnDesk = leafKindNow === "note";
   useEffect(() => {
     if (!noteOnDesk || !leafNoteId || leafNoteId === "new") return;
@@ -2249,8 +2259,6 @@ export default function Reader() {
       },
     });
   const [noteOutline, setNoteOutline] = useState<ReaderOutlineEntry[]>([]);
-  /** Which page the 记 ball goes back to from the pair (1.9). */
-  const noteBack = useRef<"first" | "second">("first");
   /** How wide the text is beside a leaf, in per cent of the desk. */
   const [leafLeft, setLeafLeftState] = useState(() => {
     const kept = Number(preferences.read(LEAF_LEFT));
@@ -2738,56 +2746,30 @@ export default function Reader() {
   const readFolded = showPair && leafBeside,
     languageFolded = leafBeside && mode === "pdf" && shownText === "bilingual";
   const FOLDED = "案头上同时最多两页";
-  // A note alone on the desk: 读 and 译 still act on the text, which comes
-  // back first (1.9); any other leaf alone leaves only 记.
   const noteAlone = leafAlone && noteOnDesk;
+  // A leaf alone on the desk: 读 and 译 still act on the text, which comes
+  // back first (1.9). Leaving is asked once (a note's unsaved writing); the
+  // swap follows only once the leaf has gone, or it would bring it back.
   const textFirst =
     (change: (next: BallState) => void) => (next: BallState) => {
-      if (noteAlone) closeLeaf();
-      change(next);
+      if (!leafAlone) return change(next);
+      void navigationAllowed().then((allowed) => {
+        if (!allowed) return;
+        navigate({ attachment: null, leaf: null }, { force: true });
+        change(next);
+      });
     };
-  const noteBall: ReaderBall[] =
+  // J and Shift+J: notes belong to papers in the library; read only, to
+  // those that have one (page specs “删除的文献”).
+  const notesOffered =
     collected &&
-    !readOnly &&
+    (!readOnly || liveNotes.length > 0) &&
     api.kind === "workspace" &&
     mode !== "know" &&
     mode !== "results" &&
-    mode !== "edit"
-      ? [
-          {
-            id: "note",
-            names: ["文", "记"],
-            what: "正文与笔记",
-            keys: "J",
-            state:
-              noteOnDesk && leafBeside
-                ? { side: noteBack.current, paired: true }
-                : { side: noteAlone ? "second" : "first", paired: false },
-            // 导图 takes a single press only (1.9).
-            pair: mapOn
-              ? undefined
-              : {
-                  reason: pairFits ? null : "窗口过窄，无法并排显示两页",
-                },
-            onChange: (next: BallState) => {
-              if (next.paired) {
-                noteBack.current = noteAlone ? "second" : "first";
-                if (noteOnDesk)
-                  return navigate({ leaf: "beside" }, { replace: true });
-                return openNote(true);
-              }
-              if (next.side === "second") {
-                if (noteOnDesk)
-                  return navigate({ leaf: null }, { replace: true });
-                return openNote(false);
-              }
-              closeLeaf();
-            },
-          },
-        ]
-      : [];
+    mode !== "edit";
   const balls: ReaderBall[] = [
-    ...(!onPaper || bibliographyPage || lacking || (leafAlone && !noteOnDesk)
+    ...(!onPaper || bibliographyPage || lacking
       ? []
       : [
           ...(hasPdf && hasText && !mapOn
@@ -2873,7 +2855,6 @@ export default function Reader() {
               ]
             : []),
         ]),
-    ...noteBall,
   ];
   // Reading-experience 3.10: alone on the desk, a PDF leaf is looked in;
   // other leaves are not (yet) — the button says so.
@@ -3027,13 +3008,13 @@ export default function Reader() {
           if (mode !== "doc") changeMode("doc");
         },
       },
-    noteBall.length > 0 && {
+    notesOffered && {
       id: "note-swap",
       label: noteAlone ? "回到正文" : "打开笔记",
       checked: noteAlone,
       run: () => (noteAlone ? closeLeaf() : openNote(false)),
     },
-    noteBall.length > 0 && {
+    notesOffered && {
       id: "note-pair",
       label: noteOnDesk && leafBeside ? "取消并排" : "正文与笔记并排",
       checked: noteOnDesk && leafBeside,

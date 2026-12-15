@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import type { Page } from "playwright";
+import type { Page, Request } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { paperPdf } from "./paper-pdf-fixture.js";
@@ -184,6 +184,18 @@ it("lists a paper's attachments in its side panel and opens each kind as a leaf 
     expect(await mark("出版社页面.html")).not.toBe(await mark("数据集"));
     await shoot(page, "tab");
 
+    // A leaf comes and goes without the text read again or the balls set up
+    // again: the desk is no part of the material (1.9).
+    const readBall = readerBall(page, "read");
+    await readBall.waitFor();
+    await readBall.evaluate((ball) => ball.setAttribute("data-probe", "kept"));
+    const textReads: string[] = [];
+    const countRead = (request: Request) => {
+      if (/\/query\/(material-evidence|document-default)$/u.test(request.url()))
+        textReads.push(request.url());
+    };
+    page.on("request", countRead);
+
     // A table, alone in the text's place: at most 1,000 rows.
     await row(page, "数据表.csv").locator(".attachments-open").click();
     await expect.poll(() => param(page, "attachment")).toMatch(/^file:/u);
@@ -196,15 +208,17 @@ it("lists a paper's attachments in its side panel and opens each kind as a leaf 
     expect(await row(page, "数据表.csv").getAttribute("data-current")).toBe(
       "true",
     );
-    // Alone on the desk: no 读/译 ball (only 记), no 导图; 目录 and 高亮
+    // Alone on the desk: 读 and 译 as usual (1.9), no 导图; 目录 and 高亮
     // say why not.
-    expect(
-      await page
-        .locator(".reader-ball-row")
-        .evaluateAll((rows) =>
-          rows.map((r) => (r as HTMLElement).dataset.ball),
-        ),
-    ).toEqual(["note"]);
+    await expect
+      .poll(() =>
+        page
+          .locator(".reader-ball-row")
+          .evaluateAll((rows) =>
+            rows.map((r) => (r as HTMLElement).dataset.ball),
+          ),
+      )
+      .toEqual(["read", "translate"]);
     expect(await page.getByRole("button", { name: "导图" }).count()).toBe(0);
     expect(await page.getByRole("button", { name: "目录" }).isDisabled()).toBe(
       true,
@@ -228,6 +242,9 @@ it("lists a paper's attachments in its side panel and opens each kind as a leaf 
     await leaf.getByRole("button", { name: "回到正文" }).click();
     await expect.poll(() => param(page, "attachment")).toBeNull();
     await leaf.waitFor({ state: "detached" });
+    page.off("request", countRead);
+    expect(textReads).toEqual([]);
+    expect(await readBall.getAttribute("data-probe")).toBe("kept");
 
     // The PDF: the PDF view, its own header.
     await row(page, "附录.pdf").locator(".attachments-open").click();
@@ -315,6 +332,11 @@ it("lists a paper's attachments in its side panel and opens each kind as a leaf 
     expect(await plate.getAttribute("data-actual")).toBe("true");
     await plate.getByRole("button", { name: "适合宽度" }).click();
     await shoot(page, "image");
+    // 读 pressed with a leaf alone: back to the text first, then the swap.
+    await readBall.click();
+    await expect.poll(() => param(page, "attachment")).toBeNull();
+    await expect.poll(() => param(page, "reader")).toBe("doc");
+    await plate.waitFor({ state: "detached" });
 
     // Text that is Markdown, read only.
     await row(page, "实验记录.md").locator(".attachments-open").click();

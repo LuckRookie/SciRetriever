@@ -3,7 +3,6 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
-import { ballPair } from "./reader-controls.js";
 
 type Env = Parameters<
   NonNullable<Parameters<typeof nextWorkspace>[0]>["setup"] & {}
@@ -37,8 +36,17 @@ async function fill(env: Env) {
 }
 const param = (page: Page, key: string) =>
   new URL(page.url()).searchParams.get(key);
-const ball = (page: Page) =>
-  page.locator('.reader-ball-row[data-ball="note"] .reader-ball');
+const balls = (page: Page) =>
+  page
+    .locator(".reader-ball-row")
+    .evaluateAll((rows) => rows.map((r) => (r as HTMLElement).dataset.ball));
+/** J and Shift+J go to the reading area: nothing focused takes them. */
+async function press(page: Page, keys: string) {
+  await page.evaluate(() =>
+    (document.activeElement as HTMLElement | null)?.blur(),
+  );
+  await page.keyboard.press(keys);
+}
 const sheet = (page: Page) => page.locator('.reader-leaf[data-kind="note"]');
 type Note = {
   note_id: string;
@@ -47,7 +55,7 @@ type Note = {
   revision: number;
 };
 
-it("opens a note with the 记 ball, alone or beside the text, and writes it in place with autosave (page specs “笔记”, reading-experience 1.9, 3.10)", async () => {
+it("opens a note with J, alone or beside the text, and writes it in place with autosave (page specs “笔记”, reading-experience 1.9, 3.10)", async () => {
   let id = "",
     notes: string[] = [];
   const w = await nextWorkspace({
@@ -74,25 +82,16 @@ it("opens a note with the 记 ball, alone or beside the text, and writes it in p
     await page.setViewportSize({ width: 2000, height: 1100 });
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
-    // 记 is the lowest ball. 读 and 译 join once the full text is read,
-    // which may be after the PDF is ready.
-    await expect
-      .poll(() =>
-        page
-          .locator(".reader-ball-row")
-          .evaluateAll((rows) =>
-            rows.map((r) => (r as HTMLElement).dataset.ball),
-          ),
-      )
-      .toEqual(["read", "translate", "note"]);
-    expect(await ball(page).textContent()).toBe("记");
-    // One press: the note changed last, alone on the desk.
-    await ball(page).click();
+    // Notes take no ball (Owner 2026-12-15). 读 and 译 join once the full
+    // text is read, which may be after the PDF is ready.
+    await expect.poll(() => balls(page)).toEqual(["read", "translate"]);
+    // J: the note changed last, alone on the desk; 读 and 译 stay.
+    await press(page, "j");
     await expect.poll(() => param(page, "attachment")).toBe(`note:${notes[1]}`);
     expect(param(page, "leaf")).toBeNull();
     await sheet(page).getByText("第一条。").waitFor();
     await sheet(page).getByText("回到正文").waitFor();
-    expect(await ball(page).textContent()).toBe("文");
+    await expect.poll(() => balls(page)).toEqual(["read", "translate"]);
     expect(await sheet(page).locator(".reader-note-title").inputValue()).toBe(
       "读书笔记",
     );
@@ -109,15 +108,11 @@ it("opens a note with the 记 ball, alone or beside the text, and writes it in p
       .waitFor();
     await sheet(page).locator(".note-block .katex").first().waitFor();
     expect(await set.count()).toBe(4);
-    // Beside the text: 文/记.
+    // Shift+J: beside the text.
     await page.keyboard.press("Escape");
-    await page.evaluate(() =>
-      (document.activeElement as HTMLElement | null)?.blur(),
-    );
-    await page.keyboard.press("Shift+J");
+    await press(page, "Shift+J");
     await expect.poll(() => param(page, "leaf")).toBe("beside");
     await page.locator('.reader-surface[data-leaf="beside"]').waitFor();
-    expect(await ballPair(ball(page))).toEqual(["文", "记"]);
     await shoot(page, "note-beside");
 
     // A block pressed shows its Markdown; typing saves after a pause.
@@ -228,13 +223,12 @@ it("opens a note with the 记 ball, alone or beside the text, and writes it in p
       .waitFor({ timeout: 20_000 });
     await sheet(page).getByRole("button", { name: "关闭笔记" }).click();
     await sheet(page).waitFor({ state: "detached" });
-    expect(await ball(page).textContent()).toBe("记");
   } finally {
     await w.close();
   }
 }, 240_000);
 
-it("keeps the 记 ball's state for the paper, has no pair on a narrow desk, and opens a library child note beside the text (reading-experience 4.5, page specs “打开”)", async () => {
+it("keeps the note on the desk for the paper, has no pair on a narrow desk, and opens a library child note beside the text (reading-experience 4.5, page specs “打开”)", async () => {
   let id = "",
     notes: string[] = [];
   const w = await nextWorkspace({
@@ -268,16 +262,7 @@ it("keeps the 记 ball's state for the paper, has no pair on a narrow desk, and 
     expect(param(page, "attachment")).toBeNull();
     // Narrow: no pair; J opens the note in the text's place.
     await page.setViewportSize({ width: 900, height: 900 });
-    await ball(page).hover();
-    expect(
-      await page
-        .locator('.reader-ball-row[data-ball="note"] .reader-ball-pair')
-        .textContent(),
-    ).toBe("窗口过窄，无法并排显示两页");
-    await page.evaluate(() =>
-      (document.activeElement as HTMLElement | null)?.blur(),
-    );
-    await page.keyboard.press("j");
+    await press(page, "j");
     await expect.poll(() => param(page, "attachment")).toBe(`note:${notes[0]}`);
     await page
       .locator('.reader-leaf[data-kind="note"][data-placement="alone"]')

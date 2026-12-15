@@ -90,8 +90,8 @@ export interface ReadingMemory {
   /** The PDF and the reading copy were side by side (ADR 0071). */
   pair: boolean | null;
   /**
-   * The 记 ball's state (reading-experience 4.5): which note was last on the
-   * desk, and whether it stood beside the text.
+   * The note kept for the paper (reading-experience 4.5): which note was last
+   * on the desk, and whether it stood beside the text.
    */
   note: { id: string | null; beside: boolean } | null;
 }

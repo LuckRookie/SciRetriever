@@ -2,12 +2,11 @@ import type { Page, Response } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
+import { readerBall } from "./reader-controls.js";
 
 const param = (page: Page, key: string) =>
   new URL(page.url()).searchParams.get(key);
 const sheet = (page: Page) => page.locator('.reader-leaf[data-kind="note"]');
-const ball = (page: Page) =>
-  page.locator('.reader-ball-row[data-ball="note"] .reader-ball');
 const notesPath = (url: URL) => url.pathname === "/api/v1/maintenance/notes";
 /** A notes write: `{ protocol_version, request: { operation, request } }`. */
 const operation = (body: string | null) =>
@@ -105,7 +104,10 @@ it("saves a title with spaces at its ends once, keeps writing that could not be 
 
     // …and answered after another paper was shown: it stays on its paper.
     held = new Promise<void>((resolve) => (release = resolve));
-    await ball(page).click();
+    await page.evaluate(() =>
+      (document.activeElement as HTMLElement | null)?.blur(),
+    );
+    await page.keyboard.press("j");
     await sheet(page).getByRole("button", { name: "笔记" }).click();
     await page.getByRole("menuitem", { name: "新建整篇笔记" }).click();
     await expect.poll(() => param(page, "attachment")).toBe("note:new");
@@ -127,6 +129,44 @@ it("saves a title with spaces at its ends once, keeps writing that could not be 
     expect(param(page, "literature")).toBe(missingId);
     expect(param(page, "attachment")).toBeNull();
     expect(await sheet(page).count()).toBe(0);
+
+    // 读 pressed over writing not saved: leaving is asked once. 继续编辑
+    // keeps the note; 放弃修改 goes back to the text, then swaps (1.9).
+    await page.goto(
+      `${w.origin}/?literature=${id}&reader=pdf&attachment=note:${noteId}`,
+    );
+    await sheet(page).getByText("别处改过的正文").click();
+    await sheet(page).locator("textarea.note-block-source").waitFor();
+    await page.route(notesPath, (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({
+          protocol_version: 1,
+          code: "operation-unavailable",
+        }),
+      }),
+    );
+    await page.keyboard.press("End");
+    await page.keyboard.type("！");
+    await sheet(page)
+      .locator(".reader-note-meta", { hasText: "未能保存，正在重试" })
+      .waitFor();
+    const read = readerBall(page, "read");
+    const ask = page.getByRole("dialog", { name: "此笔记有未保存的修改" });
+    await read.click();
+    await ask.getByRole("button", { name: "继续编辑" }).click();
+    await ask.waitFor({ state: "detached" });
+    expect(param(page, "attachment")).toBe(`note:${noteId}`);
+    expect(param(page, "reader")).toBe("pdf");
+    // Past the double click's 400 ms, so the next press is a press.
+    await page.waitForTimeout(500);
+    await read.click();
+    await ask.getByRole("button", { name: "放弃修改" }).click();
+    await expect.poll(() => param(page, "attachment")).toBeNull();
+    await expect.poll(() => param(page, "reader")).toBe("doc");
+    await sheet(page).waitFor({ state: "detached" });
+    await page.unroute(notesPath);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

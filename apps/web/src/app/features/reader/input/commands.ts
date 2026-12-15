@@ -113,7 +113,7 @@ export const COMMANDS = {
     labels: ["原文与译文对照", "取消对照"],
     keys: [{ keys: ["t", "T"], shift: true, scope: "text", label: "Shift+T" }],
   },
-  // ADR 0080: the 记 ball — the text and a note, swapped or side by side.
+  // ADR 0080: the text and a note, swapped or side by side (reading-experience 1.9).
   "note-swap": {
     group: "view",
     labels: ["打开笔记", "回到正文"],
