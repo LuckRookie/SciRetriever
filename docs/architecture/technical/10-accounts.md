@@ -361,7 +361,7 @@ CREATE UNIQUE INDEX agent_keys_active_name
 
 Owner 2026-12-15：分了账号之后，扩展不该再让人找密钥、粘贴密钥；扩展“最好做好之后就不再改了，要不然来回改还需要用户来回安装”。扩展不填密钥，在文献库的网页上登录并点“允许”，文献库把钥匙直接交给扩展。单库服务与多账号服务走同一条路。
 
-- **发起**（扩展）：生成 32 字节随机数 S（Base64url），请求号 R = Base64url(SHA-256(S))；S 只留在扩展的本地存储里。先取得访问文献库地址的权限，再在新标签页打开 `<地址>/connect/extension?request=<R>&browser=<浏览器名>`。浏览器名取 `navigator.userAgentData` 的品牌（Chrome、Edge 等），取不到写“浏览器”。
+- **发起**（扩展）：生成 32 字节随机数 S（Base64url），请求号 R = Base64url(SHA-256(S 的 Base64url 文本))，Base64url 都不带填充；S 只留在扩展的本地存储里。先取得访问文献库地址的权限，再在新标签页打开 `<地址>/connect/extension?request=<R>&browser=<浏览器名>`。浏览器名取 `navigator.userAgentData` 的品牌（Chrome、Edge 等），取不到写“浏览器”。
 - **允许**（网页，要登录；没登录先走登录页，登录后回到这一页）：POST `/api/extension/grant` `{request, browser}`，CSRF 与客户端校验同 4.3。
   - 多账号服务：为本账号新建一把 Agent 钥匙（9.1），名字“浏览器扩展 · <浏览器名> · <M月D日>”，重名时后加“ (2)”“ (3)”；钥匙数到上限时返回 `agent-key-limit`。
   - 单库服务：交出原 web 钥匙（第 7 节的密钥文件）。
