@@ -1268,8 +1268,9 @@ CLI 与 stdio MCP 的书目导入，以及旧 Web `/api/import`，内部都用�
 - 页面字段接纳为 `user/web-capture` observation。输入补齐空默认值，使用同一元数据合同。
 - 条目至少要有标识、标题、文件三者之一（[6.4.1](#641-条目与格式)）：没有 DOI 或 arXiv 号、有标题的页面也可以收藏。
 - 服务端不下载页面或 PDF，不接收页面 Cookie、凭据、自选来源和 provenance。
+- 页面给出的 PDF 地址（6.4.5）记为这条来源记录的 `AssetHint`（`direct-file`、`application/pdf`、`primary-pdf`），当前页就是 PDF 时不记。收藏时不下载它；扩展没能交来 PDF 时，之后“获取 PDF”的 direct 路线照常消费这条线索（2026-12-15）。
 - `source_record_id` 为按 namespace 排序的 DOI/arXiv 标识 JSON，没有标识时为 null。`input_sha256` 为规范化页面元数据的 hash，`parameters_sha256` 为空。原 observation 不被后续补全改写。
-- 有标识时，保存后照现在的做法同步调用既有的 acquire-metadata/lookup 持久任务：冻结当前来源选择，每个来源 `scan_limit=1`，使用收藏 ID 派生的任务幂等键。结果为 completed、partial、failed 或 unavailable；失败时保留已接纳的页面书目。
+- 有标识时，保存后在后台调用既有的 acquire-metadata/lookup 持久任务：冻结当前来源选择，每个来源 `scan_limit=1`，使用收藏 ID 派生的任务幂等键。保存不等它，第一次回执的结果为 pending；之后记为 completed、partial、failed 或 unavailable，同一请求重放读到它。失败时保留已接纳的页面书目（2026-12-15 起不再同步等待）。
 - 没有标识时，保存后由后台执行认篇的第 3、4 步（[6.4.6](#646-认出是哪一篇)），保存的结果先为 pending。
 - 像库里已有的，就当作那一篇（按 [ADR 0079](../decisions/0079-runs-do-not-stop-for-people.md) 第 3 节修订）：
   - 标识相同，或没有标识时严格后备键相同（[2.4](#24-身份收敛)）：已在库，按标识或后备键对应到那一篇，照旧只补它未填的字段。
@@ -1513,9 +1514,10 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 - 页面标题；
 - 全部带 `name` 或 `property` 的 `meta`，最多 500 条；
 - schema.org 的 JSON-LD 原文，最多 5 块，每块最多 64 KiB；
-- 当前页是否就是 PDF。
+- 当前页是否就是 PDF；
+- 页面上像 PDF 的链接，最多 50 条（2026-12-15 起，0.3.0 扩展交；更早的扩展不交）。扩展只按下面的宽条件挑，不判断哪一条是：`a`、`link` 的 `href`，`embed`、`iframe` 的 `src`，`object` 的 `data`，解析成绝对的 http(s) 地址后，`type` 属性含 `pdf`，或地址含 `pdf`（不分大小写），或链接文字含 `PDF`。每条交 `kind`、`url`（最多 2048 字符，超过的不交）、`type` 与链接文字（去掉首尾空白、合并连续空白，最多 200 字符，超过截断），同一地址只交第一条。
 
-规范 JSON 共不超过 512 KiB。服务端的 `web-page` 适配器负责解读，规则如下：
+规范 JSON 共不超过 512 KiB；超出时扩展先从末尾去掉链接，再去 JSON-LD，最后去 `meta`。服务端的 `web-page` 适配器负责解读，规则如下：
 
 - **标识**：
   - DOI 依次取 `citation_doi`、`prism.doi`、`dc.identifier`、`dc.identifier.doi`、`bepress_citation_doi`、JSON-LD 的 `identifier`/`sameAs` 中的 DOI，最后取网址；
@@ -1530,7 +1532,8 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 - **PDF 地址**：
   - 当前页就是 PDF 时，取网址；
   - 否则取 `citation_pdf_url`；
-  - 都没有，而页面在 arxiv.org 上时，取 `https://arxiv.org/pdf/<arXiv 号>`。
+  - 都没有，而页面在 arxiv.org 上时，取 `https://arxiv.org/pdf/<arXiv 号>`；
+  - 仍没有时，按链接的顺序，先取第一条 `type` 为 `application/pdf` 的，再取第一条地址路径以 `.pdf` 结尾的（不分大小写）。挑链接的规则只在服务端，以后可以加，扩展不用改。
   - 服务端在 `IntakePagePreview.pdf_url` 中给出，扩展照它下载。
 - **来源记录**：读到的字段照 ADR 0057 第 5 节保存为一条 `user/web-capture` 来源记录，文献信息来源只补它没有的字段。
 - **PDF 的来源地址**：扩展在 `IntakePageFile.source_url` 中报告实际下载的地址，记为这个文件的 `LiteratureAsset.source_url`。不再编造地址。
