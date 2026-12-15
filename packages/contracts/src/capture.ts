@@ -18,10 +18,15 @@ import {
 
 export const INTAKE_PAGE_MAX_REQUEST_BYTES = 640 * 1024;
 
+export type ExtensionUpdateStatus = "none" | "suggested" | "required";
+export interface IntakeExtensionInfo {
+  readonly current: string;
+  readonly update: ExtensionUpdateStatus;
+}
 /**
  * The account a key belongs to (`/api/v1/intake/account`, technical 10
- * §9.4): its display name and username, nothing else. A single library has
- * no accounts and answers null.
+ * §§9.4, 9.6): its display name and username, plus bundled extension version
+ * status. A single library has no accounts and answers `account: null`.
  */
 export interface IntakeAccount {
   readonly display_name: string;
@@ -29,21 +34,41 @@ export interface IntakeAccount {
 }
 export interface IntakeAccountResult {
   readonly account: IntakeAccount | null;
+  readonly extension: IntakeExtensionInfo;
 }
-/** The answer for one account, or none; no other field of the account goes out. */
+/** The answer for one account (or none) plus extension version status. */
 export function intakeAccountResult(
   account: IntakeAccount | null,
+  extension: IntakeExtensionInfo,
 ): IntakeAccountResult {
   return {
     account: account && {
       display_name: account.display_name,
       username: account.username,
     },
+    extension: { current: extension.current, update: extension.update },
   };
 }
 /** The request is `{}`. */
 export function parseIntakeAccountRequest(request: unknown): void {
   importObject(request, []);
+}
+/** Request payload of `POST /api/v1/intake/connect/claim` (technical 10 §9.6). */
+export interface ExtensionConnectClaimRequest {
+  readonly secret: string;
+}
+/** Result payload of `POST /api/v1/intake/connect/claim`. */
+export interface ExtensionConnectClaimResult {
+  readonly key: string;
+  readonly account: IntakeAccount | null;
+}
+export function parseExtensionConnectClaimRequest(
+  request: unknown,
+): ExtensionConnectClaimRequest {
+  const { secret } = importObject(request, ["secret"]);
+  if (typeof secret !== "string" || !secret.length || secret.length > 256)
+    throw new ContractValidationError(["secret"]);
+  return { secret };
 }
 export type IntakePageMatchedBy = "identity" | "similarity";
 export class IntakeItemEmptyError extends Error {

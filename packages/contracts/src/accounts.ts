@@ -299,3 +299,22 @@ export interface AccountDeleteResponse {
   readonly username: string;
   readonly library_home: string;
 }
+/** Request body of `POST /api/extension/grant` (technical 10-accounts.md §9.6). */
+export interface ExtensionGrantRequest {
+  readonly request: string;
+  readonly browser?: string;
+}
+/** Response body of `POST /api/extension/grant`. */
+export interface ExtensionGrantResponse {
+  readonly granted: true;
+  readonly key_name: string | null;
+  readonly expires_at: string;
+}
+export type ExtensionGrantErrorCode =
+  | "extension-grant-invalid"
+  | "extension-request-used"
+  | "agent-key-limit";
+export type ExtensionConnectClaimErrorCode =
+  | "extension-request-unknown"
+  | "login-rate-limited"
+  | "intake-input-invalid";

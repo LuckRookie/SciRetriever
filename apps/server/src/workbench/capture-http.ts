@@ -11,6 +11,10 @@ import { CaptureError, type CaptureService } from "../entry/capture.js";
 import { importHttpBody, importHttpFailure } from "./import-http.js";
 import { type MachineRoute } from "./machine-http.js";
 import { withActivity } from "../logging/activity.js";
+import {
+  EXTENSION_VERSION_HEADER,
+  resolveExtensionVersionInfo,
+} from "./extension-connect.js";
 export function captureHttpRoutes(service: CaptureService): MachineRoute[] {
   return INTAKE_HTTP_ENDPOINTS.filter(
     (e) =>
@@ -47,7 +51,12 @@ export function captureHttpRoutes(service: CaptureService): MachineRoute[] {
           res.end(
             JSON.stringify({
               protocol_version: 1,
-              result: intakeAccountResult(null),
+              result: intakeAccountResult(
+                null,
+                resolveExtensionVersionInfo(
+                  req.headers[EXTENSION_VERSION_HEADER],
+                ),
+              ),
             }),
           );
           return;

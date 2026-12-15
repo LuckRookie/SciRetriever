@@ -220,7 +220,7 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 
 **封套**
 
-- JSON POST 要求 `X-Sciretriever-Protocol-Version: 1` 与 `Content-Type: application/json`（参数规则见 [2.4.3](#243-传输请求时长与-content-type)）。
+- JSON POST 要求 `X-Sciretriever-Protocol-Version: 1` 与 `Content-Type: application/json`（参数规则见 [2.4.3](#243-传输请求时长与-content-type)）。浏览器扩展可另带 `X-Sciretriever-Extension-Version` 告知自身版本，规则见[账号 9.6](10-accounts.md#96-浏览器扩展在网页上允许连接)。
 - 输入为 `{protocol_version:1,request}`，成功为 `{protocol_version:1,result}`；未知字段拒绝。
 - 请求含封套的上限：`/data` 为 8 MiB；`/pages/preview` 与 `/pages/save` 为 640 KiB；其余为 64 KiB。
 - 字节路由不带 JSON 封套，只接受 `application/pdf` 或 `application/octet-stream`，不接受压缩正文。
@@ -249,6 +249,8 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 | POST `/batches/:batch_id/cancel`                | `{}`                                                                                                                                                                                                | `{batch}`                                              |
 | POST `/batches/:batch_id/report`                | `{cursor?:"sequence:record_index"\|null,limit?:number}`                                                                                                                                             | `{batch,estimated:false,summary,items,next_cursor}`    |
 | POST `/folders`                                 | `{}`                                                                                                                                                                                                | `{items:[{folder_id,parent_id,name,position}]}`        |
+| POST `/account`                                 | `{}`；只接受钥匙，可选 `X-Sciretriever-Extension-Version`（[账号 9.4](10-accounts.md#94-agent-接入)、[9.6](10-accounts.md#96-浏览器扩展在网页上允许连接)）                                          | `{account,extension:{current,update}}`                 |
+| POST `/connect/claim`                           | `{secret}`；不带钥匙，按来源地址限流，一次性取走网页允许产生的钥匙（[账号 9.6](10-accounts.md#96-浏览器扩展在网页上允许连接)）                                                                      | `{key,account}`                                        |
 | POST `/pages/preview`                           | `{page:WebPageData}`                                                                                                                                                                                | `IntakePagePreview`                                    |
 | POST `/pages/save`                              | `{request_id,page:WebPageData,folder_ids?:UUID[],file?:IntakePageFile\|null}`                                                                                                                       | `IntakePageResult`                                     |
 | POST `/literatures/:literature_id/pdf`          | 原始 PDF 字节；接受网页登录与 Web 密钥                                                                                                                                                              | `{batch_id,file}`                                      |

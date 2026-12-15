@@ -870,7 +870,10 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
     expect(member.status).toBe(200);
     expect(await member.json()).toEqual({
       protocol_version: 1,
-      result: { account: { display_name: "爱丽丝", username: "alice" } },
+      result: {
+        account: { display_name: "爱丽丝", username: "alice" },
+        extension: { current: "0.1.0", update: "none" },
+      },
     });
     // The operator's Web key belongs to the administrator.
     const operator = await whose(WORKBENCH_TEST_PASSWORD);
@@ -882,6 +885,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
           display_name: adminSelf.display_name,
           username: "admin",
         },
+        extension: { current: "0.1.0", update: "none" },
       },
     });
     expect((await whose(key.key, { username: "admin" })).status).toBe(400);

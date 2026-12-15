@@ -347,7 +347,11 @@ export function isCrossSitePageNavigation(
  */
 export function parseBrowserRequestAddress(
   request: IncomingMessage,
-  allowedCrossSitePagePaths: readonly string[] = ["/", "/auth"],
+  allowedCrossSitePagePaths: readonly string[] = [
+    "/",
+    "/auth",
+    "/connect/extension",
+  ],
 ): { origin: string; host: string; url: URL } | null {
   const address = parseHostAddress(request);
   if (!address) return null;
@@ -589,6 +593,7 @@ export class WorkbenchAccess {
   readonly apiKey: string | undefined;
   /** Path to `<home>/.sciretriever/web-key` when `home` is provided. */
   readonly keyFile: string | undefined;
+  private webSecret: string | undefined;
   private readonly salt = randomBytes(16);
   private passwordHash: Buffer | undefined;
   private fingerprintSalt: Buffer | undefined;
@@ -599,14 +604,7 @@ export class WorkbenchAccess {
   private readonly cookieName: string;
   private readonly storePath: string | undefined;
   private readonly sessions = new Map<string, StoredWebSession>();
-  private readonly attempts = new Map<
-    string,
-    { start: number; count: number }
-  >();
-  private windowStart = 0;
-  private windowCount = 0;
-  private activeLogins = 0;
-  private readonly loginWaiters: (() => void)[] = [];
+  private readonly limiter = new LoginRateLimiter();
   private writeQueue: Promise<void> = Promise.resolve();
   origin = "";
   listenAddress = "";
@@ -647,6 +645,7 @@ export class WorkbenchAccess {
       secret = options.password ?? apiKey!;
     }
     const access = new WorkbenchAccess(options, revoked, apiKey, keyFile);
+    access.webSecret = secret;
     access.passwordHash = await derive(secret, access.salt);
     access.fingerprintSalt = Buffer.from(access.salt);
     access.fingerprintDigest = Buffer.from(access.passwordHash);
@@ -930,33 +929,17 @@ export class WorkbenchAccess {
     await this.persist();
     return ids.length;
   }
+  currentWebKey(): string | undefined {
+    return this.closed ? undefined : this.webSecret;
+  }
+  canAttempt(address: string): boolean {
+    return !this.closed && this.limiter.canAttempt(address);
+  }
+  recordFailure(address: string): void {
+    this.limiter.recordFailure(address);
+  }
   clearCookieHeader(): string {
     return this.cookie("", 0);
-  }
-  private loginBucket(
-    address: string,
-  ): { start: number; count: number } | null {
-    const now = Date.now();
-    if (now - this.windowStart >= LOGIN_WINDOW_MS) {
-      this.windowStart = now;
-      this.windowCount = 0;
-    }
-    for (const [ip, bucket] of this.attempts)
-      if (now - bucket.start >= LOGIN_WINDOW_MS) this.attempts.delete(ip);
-    let bucket = this.attempts.get(address);
-    if (!bucket) {
-      if (this.attempts.size >= 256) return null;
-      bucket = { start: now, count: 0 };
-      this.attempts.set(address, bucket);
-    }
-    if (bucket.count >= 10 || this.windowCount >= 60) return null;
-    return bucket;
-  }
-  private recordFailedAttempt(address: string): void {
-    const bucket = this.loginBucket(address);
-    if (!bucket) return;
-    bucket.count++;
-    this.windowCount++;
   }
   /** Shared constant-time verification (scrypt + timingSafeEqual) and lockout for Web login and HTTP MCP. */
   async verifySecret(
@@ -964,7 +947,7 @@ export class WorkbenchAccess {
     address: string,
   ): Promise<WorkbenchSecretCheck> {
     if (this.closed || !this.passwordHash) return "invalid";
-    if (!this.loginBucket(address)) return "rate-limited";
+    if (!this.limiter.canAttempt(address)) return "rate-limited";
     if (
       this.verifiedMac &&
       typeof secret === "string" &&
@@ -975,39 +958,34 @@ export class WorkbenchAccess {
       mac.fill(0);
       if (ok) return "ok";
     }
-    if (this.activeLogins >= 2) {
-      if (this.loginWaiters.length >= 16) return "rate-limited";
-      await new Promise<void>((resolve) => this.loginWaiters.push(resolve));
-      if (this.closed || !this.passwordHash) return "invalid";
-      if (!this.loginBucket(address)) return "rate-limited";
-    }
-    if (
-      typeof secret !== "string" ||
-      !secret.length ||
-      Buffer.byteLength(secret) > 1024
-    ) {
-      this.recordFailedAttempt(address);
-      return "invalid";
-    }
-    this.activeLogins++;
-    let candidate: Buffer | undefined;
-    try {
-      candidate = await derive(secret, this.salt);
-      const ok =
-        !this.closed &&
-        !!this.passwordHash &&
-        timingSafeEqual(candidate, this.passwordHash);
-      if (!ok) {
-        this.recordFailedAttempt(address);
-        return "invalid";
+    const run = await this.limiter.runScrypt(address, undefined, async () => {
+      if (this.closed || !this.passwordHash) return "invalid" as const;
+      if (
+        typeof secret !== "string" ||
+        !secret.length ||
+        Buffer.byteLength(secret) > 1024
+      ) {
+        this.limiter.recordFailure(address);
+        return "invalid" as const;
       }
-      this.verifiedMac ??= this.mac(secret);
-      return "ok";
-    } finally {
-      candidate?.fill(0);
-      this.activeLogins--;
-      this.loginWaiters.shift()?.();
-    }
+      let candidate: Buffer | undefined;
+      try {
+        candidate = await derive(secret, this.salt);
+        const ok =
+          !this.closed &&
+          !!this.passwordHash &&
+          timingSafeEqual(candidate, this.passwordHash);
+        if (!ok) {
+          this.limiter.recordFailure(address);
+          return "invalid" as const;
+        }
+        this.verifiedMac ??= this.mac(secret);
+        return "ok" as const;
+      } finally {
+        candidate?.fill(0);
+      }
+    });
+    return run.rateLimited ? "rate-limited" : run.value;
   }
   private mac(secret: string): Buffer {
     return createHmac("sha256", this.verifiedKey).update(secret).digest();
@@ -1060,7 +1038,7 @@ export class WorkbenchAccess {
       return null;
     }
     if (
-      url.pathname === "/auth" &&
+      (url.pathname === "/auth" || url.pathname === "/connect/extension") &&
       (request.method === "GET" || request.method === "HEAD")
     ) {
       const asset = assets.get("/auth");
@@ -1092,7 +1070,7 @@ export class WorkbenchAccess {
         return null;
       }
       const peer = request.socket.remoteAddress ?? "unknown";
-      if (!this.loginBucket(peer) || this.activeLogins >= 2) {
+      if (!this.limiter.canAttempt(peer) || this.limiter.isBusy()) {
         response.setHeader("Retry-After", "60");
         json(response, 429, { code: "login-rate-limited" });
         return null;
@@ -1103,7 +1081,7 @@ export class WorkbenchAccess {
         const bytes = Buffer.from(chunk as Uint8Array);
         size += bytes.length;
         if (size > LOGIN_BODY_BYTES) {
-          this.recordFailedAttempt(peer);
+          this.limiter.recordFailure(peer);
           json(response, 413, { code: "login-input-invalid" });
           return null;
         }
@@ -1113,7 +1091,7 @@ export class WorkbenchAccess {
       try {
         value = parseStrictJsonObject(Buffer.concat(chunks));
       } catch {
-        this.recordFailedAttempt(peer);
+        this.limiter.recordFailure(peer);
         json(response, 400, { code: "login-input-invalid" });
         return null;
       }
@@ -1122,7 +1100,7 @@ export class WorkbenchAccess {
         typeof value.password !== "string" ||
         Buffer.byteLength(value.password) > 1024
       ) {
-        this.recordFailedAttempt(peer);
+        this.limiter.recordFailure(peer);
         json(response, 400, { code: "login-input-invalid" });
         return null;
       }
@@ -1194,16 +1172,19 @@ export class WorkbenchAccess {
   }
   async close(): Promise<void> {
     this.closed = true;
-    while (this.loginWaiters.length) this.loginWaiters.shift()!();
+    this.webSecret = undefined;
+    this.limiter.close();
     for (const id of this.sessions.keys()) this.revoked(id);
     this.sessions.clear();
-    this.attempts.clear();
     await this.writeQueue.catch(() => {});
-    this.passwordHash?.fill(0);
-    this.fingerprintSalt?.fill(0);
-    this.fingerprintDigest?.fill(0);
-    this.verifiedMac?.fill(0);
+    for (const b of [
+      this.passwordHash,
+      this.fingerprintSalt,
+      this.fingerprintDigest,
+      this.verifiedMac,
+      this.verifiedKey,
+    ])
+      b?.fill(0);
     this.verifiedMac = undefined;
-    this.verifiedKey.fill(0);
   }
 }

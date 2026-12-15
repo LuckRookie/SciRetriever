@@ -15,6 +15,7 @@ import {
 } from "./machine-http.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import { ScreencastRelay } from "./screencast-relay.js";
+import * as extConnect from "./extension-connect.js";
 import {
   RestartAdmissionError,
   withoutRestartAdmission,
@@ -232,6 +233,7 @@ export interface WorkbenchHttpOptions {
   /** Override for built agent-access artifacts (defaults to dist/agent-access). */
   readonly artifactDirectory?: URL;
   readonly access?: WorkbenchAccessOptions;
+  readonly now?: () => Date;
   /** When set, listen only on the private Unix socket and trust portal identity headers (ADR 0081). */
   readonly portal?: WorkbenchPortalOptions;
   /** Shared view coordinator (also borrowed by HTTP MCP when present). */
@@ -1155,6 +1157,20 @@ function guardRequestBody(request: IncomingMessage, response: ServerResponse) {
   arm();
 }
 
+function parseHostUrl(
+  request: IncomingMessage,
+  hostAddress: (req: IncomingMessage) => { origin: string } | null,
+): URL | null {
+  const address = hostAddress(request);
+  if (!address) return null;
+  try {
+    const u = new URL(request.url ?? "/", address.origin);
+    return u.origin === address.origin ? u : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Authenticated UI transport. Startup credentials stay with the process owner. */
 export async function startWorkbenchHttp(
   input: WorkbenchHttpOptions,
@@ -1165,9 +1181,10 @@ export async function startWorkbenchHttp(
     session instanceof ProductionWorkbenchSession
       ? session.view(clientId)
       : session.view();
-  const cookieName = `sr_workbench_${randomBytes(8).toString("hex")}`;
-  const cookie = randomBytes(32).toString("hex");
-  const clients = new Map<string, ClientGrant>();
+  const cookieName = `sr_workbench_${randomBytes(8).toString("hex")}`,
+    cookie = randomBytes(32).toString("hex"),
+    clients = new Map<string, ClientGrant>(),
+    extensionGrants = new extConnect.ExtensionGrantStore(options.now);
   // Without a production workspace, the reader is looked up once, on first read.
   let pdfReaderAvailable: Promise<boolean> | undefined;
   const streams = new Set<ServerResponse>();
@@ -1427,25 +1444,17 @@ export async function startWorkbenchHttp(
       json(response, 400, { protocol_version: 1, code: "credential-in-url" });
       return;
     }
-    const publicAgentArtifact: "install" | "connection" | null = (() => {
-      const address = hostAddress(request);
-      if (!address) return null;
-      let url: URL;
-      try {
-        url = new URL(request.url ?? "/", address.origin);
-      } catch {
-        return null;
-      }
-      if (url.origin !== address.origin) return null;
-      if (url.pathname === "/agent/install.md") return "install";
-      if (url.pathname === "/agent/connection.py") return "connection";
-      return null;
-    })();
+    const hostUrl = parseHostUrl(request, hostAddress);
+    const publicAgentArtifact =
+      hostUrl?.pathname === "/agent/install.md"
+        ? ("install" as const)
+        : hostUrl?.pathname === "/agent/connection.py"
+          ? ("connection" as const)
+          : null;
     if (publicAgentArtifact) {
       if (request.method !== "GET" && request.method !== "HEAD") {
         response.setHeader("Allow", "GET, HEAD");
-        json(response, 405, { code: "method-not-allowed" });
-        return;
+        return json(response, 405, { code: "method-not-allowed" });
       }
       try {
         await downloadArtifact(
@@ -1488,22 +1497,12 @@ export async function startWorkbenchHttp(
         return;
       }
       if (bearerHeader === "1") {
-        const address = hostAddress(request);
-        let url: URL;
-        try {
-          url = new URL(request.url ?? "/", address?.origin);
-        } catch {
-          json(response, 403, { code: "origin-not-allowed" });
-          return;
-        }
-        if (!address || url.origin !== address.origin) {
-          json(response, 403, { code: "origin-not-allowed" });
-          return;
-        }
+        if (!hostUrl)
+          return json(response, 403, { code: "origin-not-allowed" });
         await handleMachineRequest(
           request,
           response,
-          url,
+          hostUrl,
           options.machine,
           undefined,
           { actor: portalActor },
@@ -1528,27 +1527,26 @@ export async function startWorkbenchHttp(
         ),
       };
     } else {
+      const rawUrl = request.url ?? "";
       if (
         request.headers.authorization !== undefined ||
-        /^\/mcp(?:\?|$)/u.test(request.url ?? "")
+        /^\/(?:mcp|api\/v1\/intake\/connect\/claim)(?:\?|$)/u.test(rawUrl)
       ) {
-        const address = hostAddress(request);
-        let url: URL;
-        try {
-          url = new URL(request.url ?? "/", address?.origin);
-        } catch {
-          json(response, 403, { code: "origin-not-allowed" });
-          return;
-        }
-        if (!address || url.origin !== address.origin) {
-          json(response, 403, { code: "origin-not-allowed" });
-          return;
-        }
+        if (!hostUrl)
+          return json(response, 403, { code: "origin-not-allowed" });
+        if (access && hostUrl.pathname === extConnect.EXTENSION_CLAIM_PATH)
+          return extConnect.handleExtensionClaimHttp(
+            request,
+            response,
+            hostUrl,
+            extensionGrants,
+            access,
+          );
         if (
           await handleMachineRequest(
             request,
             response,
-            url,
+            hostUrl,
             options.machine,
             access,
           )
@@ -2173,29 +2171,29 @@ export async function startWorkbenchHttp(
         return;
       }
       if (access && pathname === "/api/auth/sessions/revoke") {
-        const value = object(await body(request), ["id"]);
-        if (
-          typeof value.id !== "string" ||
-          !value.id.length ||
-          value.id.length > 128
-        )
+        const { id } = object(await body(request), ["id"]);
+        if (typeof id !== "string" || !id.length || id.length > 128)
           invalidInput();
-        const result = await access.revokeSession(value.id, authSessionId);
-        if (!result.found) {
-          json(response, 404, { code: "auth-session-not-found" });
-          return;
-        }
-        if (result.current)
+        const r = await access.revokeSession(id, authSessionId);
+        if (!r.found)
+          return json(response, 404, { code: "auth-session-not-found" });
+        if (r.current)
           response.appendHeader("Set-Cookie", access.clearCookieHeader());
-        json(response, 200, { revoked: true, current: result.current });
-        return;
+        return json(response, 200, { revoked: true, current: r.current });
       }
       if (access && pathname === "/api/auth/sessions/revoke-all") {
         object(await body(request), []);
         const revoked = await access.revokeAllSessions();
         response.appendHeader("Set-Cookie", access.clearCookieHeader());
-        json(response, 200, { revoked, authenticated: false });
-        return;
+        return json(response, 200, { revoked, authenticated: false });
+      }
+      if (access && pathname === extConnect.EXTENSION_GRANT_PATH) {
+        const reply = extConnect.grantExtensionForSingleLibrary(
+          await body(request),
+          access.currentWebKey(),
+          extensionGrants,
+        );
+        return json(response, reply.status, reply.body);
       }
       if (
         await handleSharedViewPost(
@@ -3248,6 +3246,7 @@ export async function startWorkbenchHttp(
         options.machine?.routes?.close(),
       ]);
       await access?.close();
+      extensionGrants.clear();
       await ownedSharedView?.close();
       stopUploads.abort();
       queryHandler?.close();

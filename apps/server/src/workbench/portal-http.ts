@@ -12,9 +12,6 @@ import {
 } from "node:http";
 import type { Duplex } from "node:stream";
 import {
-  importObject,
-  intakeAccountResult,
-  parseIntakeAccountRequest,
   parseStrictJsonObject,
   type AccountLibraryStats,
   type AccountsDataRoot,
@@ -60,16 +57,21 @@ import {
 } from "./account-store.js";
 import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
 import type { WorkbenchStaticAsset } from "./http.js";
-import {
-  assertRequestContentType,
-  credentialInUrl,
-  RequestContentTypeError,
-} from "./machine-http.js";
+import { credentialInUrl } from "./machine-http.js";
 import { PortalProxy } from "./portal-proxy.js";
 import {
   handleManagedAccountMutation,
   handleSelfAccountProfile,
 } from "./account-lifecycle.js";
+import {
+  answerPortalIntakeAccount,
+  EXTENSION_CLAIM_PATH,
+  EXTENSION_GRANT_PATH,
+  ExtensionGrantStore,
+  grantExtensionForAccount,
+  handleExtensionClaimHttp,
+  INTAKE_ACCOUNT_PATH,
+} from "./extension-connect.js";
 import { webKeyPath } from "./web-key.js";
 
 const CSP_HEADER =
@@ -381,55 +383,6 @@ function accountPayload(account: AccountRecord) {
   };
 }
 
-const INTAKE_ACCOUNT_PATH = "/api/v1/intake/account";
-
-/**
- * `POST /api/v1/intake/account` with a key: the display name and username
- * of the account the key belongs to, so the browser extension can show
- * whose library it collects into (technical 10 §9.4). Read-only; no other
- * account and nothing of the key goes out. The envelope is checked as the
- * library checks its intake requests.
- */
-async function answerIntakeAccount(
-  request: IncomingMessage,
-  response: ServerResponse,
-  account: AccountRecord,
-): Promise<void> {
-  const refuse = (status: number, code: string) =>
-    json(response, status, { protocol_version: 1, code });
-  try {
-    assertRequestContentType(request);
-  } catch (error) {
-    request.resume();
-    if (error instanceof RequestContentTypeError)
-      return refuse(415, error.code);
-    throw error;
-  }
-  if (
-    request.headers["x-sciretriever-protocol-version"] !== "1" ||
-    request.headers["content-encoding"] !== undefined
-  ) {
-    request.resume();
-    return refuse(400, "intake-input-invalid");
-  }
-  const body = await readBoundedJsonBody(request, 4096);
-  if (!body.ok)
-    return body.status === 413
-      ? refuse(413, "intake-request-too-large")
-      : refuse(400, "intake-input-invalid");
-  try {
-    const envelope = importObject(body.value, ["protocol_version", "request"]);
-    if (envelope.protocol_version !== 1) throw new Error("protocol_version");
-    parseIntakeAccountRequest(envelope.request);
-  } catch {
-    return refuse(400, "intake-input-invalid");
-  }
-  json(response, 200, {
-    protocol_version: 1,
-    result: intakeAccountResult(account),
-  });
-}
-
 function sessionActor(accountId: string, sessionId: string): string {
   return `account:${accountId}/web-session:${sessionId}`;
 }
@@ -550,6 +503,7 @@ export async function startPortalHttp(
     measuring: false,
   });
   const getNow = options.now ?? (() => new Date());
+  const extensionGrants = new ExtensionGrantStore(getNow);
 
   async function resolveAccountUsage(
     accountId: string,
@@ -702,6 +656,18 @@ export async function startPortalHttp(
       return;
     }
 
+    // 1b. Unauthenticated extension connect claim (spec §9.6).
+    if (url.pathname === EXTENSION_CLAIM_PATH) {
+      await handleExtensionClaimHttp(
+        request,
+        response,
+        url,
+        extensionGrants,
+        limiter,
+      );
+      return;
+    }
+
     // 2. Bearer / /mcp path handling (spec §5.1).
     const authorizationHeader = request.headers.authorization;
     const isMcp = url.pathname === "/mcp";
@@ -748,7 +714,7 @@ export async function startPortalHttp(
           return;
         }
         if (accountRequest) {
-          await answerIntakeAccount(request, response, admin);
+          await answerPortalIntakeAccount(request, response, admin, json);
           return;
         }
         await forwardToLibrary(request, response, admin.account_id, {
@@ -765,7 +731,7 @@ export async function startPortalHttp(
           const { key, account } = keyLookup.authenticated;
           options.store.touchAgentKeyIfDue(key.key_id);
           if (accountRequest) {
-            await answerIntakeAccount(request, response, account);
+            await answerPortalIntakeAccount(request, response, account, json);
             return;
           }
           await forwardToLibrary(request, response, account.account_id, {
@@ -855,7 +821,7 @@ export async function startPortalHttp(
       return;
     }
     if (
-      url.pathname === "/auth" &&
+      (url.pathname === "/auth" || url.pathname === "/connect/extension") &&
       (request.method === "GET" || request.method === "HEAD")
     ) {
       const asset = options.authAssets.get("/auth");
@@ -1135,7 +1101,10 @@ export async function startPortalHttp(
       return;
     }
 
-    if (pathname === "/api/account/profile") {
+    if (
+      pathname === "/api/account/profile" ||
+      pathname === EXTENSION_GRANT_PATH
+    ) {
       if (request.method !== "POST") {
         response.setHeader("Allow", "POST");
         json(response, 405, { code: "method-not-allowed" });
@@ -1154,12 +1123,21 @@ export async function startPortalHttp(
         clientId,
       );
       if (!body) return;
-      const reply = handleSelfAccountProfile(
-        auth.account,
-        body,
-        options.store,
-        accountPayload,
-      );
+      const reply =
+        pathname === EXTENSION_GRANT_PATH
+          ? grantExtensionForAccount({
+              account: auth.account,
+              body,
+              store: options.store,
+              grants: extensionGrants,
+              now: getNow(),
+            })
+          : handleSelfAccountProfile(
+              auth.account,
+              body,
+              options.store,
+              accountPayload,
+            );
       json(response, reply.status, reply.body);
       return;
     }
@@ -2120,6 +2098,7 @@ export async function startPortalHttp(
     closePromise = (async () => {
       closed = true;
       clearInterval(sweepTimer);
+      extensionGrants.clear();
       limiter.close();
       keyVerifier.close();
       proxy.close();

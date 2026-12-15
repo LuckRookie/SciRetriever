@@ -316,11 +316,12 @@ CREATE UNIQUE INDEX agent_keys_active_name
 | POST `/api/account/keys`                 | 已登录者 | `{name}`，返回 `{key_id, name, key}`；`key` 只出现这一次                                                                          |
 | POST `/api/account/keys/<key_id>/revoke` | 已登录者 | 只能吊销本账号的钥匙                                                                                                              |
 | GET `/api/account/audit`                 | 已登录者 | 以本账号为对象的审计记录，最近的在前，分页；内容见 9.5                                                                            |
+| POST `/api/extension/grant`              | 已登录者 | `{request, browser}`，允许浏览器扩展连接；单库服务亦提供同路径；规则见 [9.6](#96-浏览器扩展在网页上允许连接)                      |
 
 - CSRF 与客户端校验同 4.3。
 - 钥匙只能在网页上登录后建，不能凭钥匙再建钥匙。
 - 钥匙列表每行带 `kind`（`agent-key` 或 `key-file`）与 `revocable`；原 web 钥匙一行的 `key_id`、时间为 null，另带 `key_file`。
-- 错误码：`agent-key-input-invalid`、`agent-key-name-exists`、`agent-key-limit`、`agent-key-not-found`、`audit-query-invalid`。
+- 错误码：`agent-key-input-invalid`、`agent-key-name-exists`、`agent-key-limit`、`agent-key-not-found`、`audit-query-invalid`、`extension-grant-invalid`、`extension-request-used`、`extension-request-unknown`。
 - 审计读取用 `limit`（默认 20，上限 100）与不透明的 `cursor`，返回 `{items: [{audit_id, at, action, actor_name, actor_username, detail}], next_cursor}`。
 
 ### 9.4 Agent 接入

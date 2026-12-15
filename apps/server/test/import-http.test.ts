@@ -169,7 +169,10 @@ it("shares the exact import handlers between authenticated Web and Web-key Beare
     expect(account.status).toBe(200);
     expect(await account.json()).toEqual({
       protocol_version: 1,
-      result: { account: null },
+      result: {
+        account: null,
+        extension: { current: "0.1.0", update: "none" },
+      },
     });
     expect(
       (await send("/api/v1/intake/account", { who: "x" }, keyHeaders)).status,
