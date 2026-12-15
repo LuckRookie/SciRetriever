@@ -638,14 +638,15 @@
   .library-toolbar-actions .ui-button.library-pin[aria-pressed="true"] {
     color: var(--blue);
   }
-  /* “回到顶部”: a round button at the list's lower right once the page has
-     scrolled, above the selection bar when there is one. */
+  /* “回到顶部”: a round button at the middle of the list's foot once the
+     page has scrolled (the lower right is the 找 ball's), above the
+     selection bar when there is one. */
   .library-top-wrap {
     position: sticky;
     bottom: var(--space-5);
     z-index: 6;
     display: flex;
-    justify-content: flex-end;
+    justify-content: center;
     height: 0;
     pointer-events: none;
     visibility: hidden;

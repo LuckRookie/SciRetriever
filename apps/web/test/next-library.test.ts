@@ -371,6 +371,14 @@ it("paginates a 30,000-record library, bounds rendered rows, restores scroll and
     expect(await toTop.isVisible()).toBe(false);
     await list.evaluate((el) => (el.scrollTop = 2000));
     await expect.poll(() => toTop.isVisible()).toBe(true);
+    // At the middle of the list's foot, clear of the 找 ball at its corner.
+    const [topBox, rowBox] = await Promise.all([
+      toTop.boundingBox(),
+      p.locator('.paper-row[data-display="list"]').first().boundingBox(),
+    ]);
+    expect(
+      Math.abs(topBox!.x + topBox!.width / 2 - (rowBox!.x + rowBox!.width / 2)),
+    ).toBeLessThan(24);
     expect(await inView(box)).toBe(false);
     expect(await inView(pageTitle)).toBe(true);
     await toTop.click();
