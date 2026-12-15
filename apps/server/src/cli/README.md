@@ -6,6 +6,7 @@
 
 - [main.ts](main.ts)：命令树、参数解析和按职责拆分的入口分派。仅保留启动与连接（`web`、`mcp`、`browser session`、`jobs runtime`、`doctor`）、账号运维（`accounts reset-password`）、存储与维护（`storage …`、`maintenance …`、`document parse`）、配置（`config …`）、批量导入导出与建档（`import …`、`export …`、`archive build|status|resume|translate|issues|issue-count|stats|events|resolve`）以及任务运维（`jobs list|show|inspect|pause|cancel|resume|retry`）；未列出的命令返回 `invalid-command-input`（退出码 2）。`web` 在读取配置、打开或创建 catalog 之前核对 MuPDF、`flock` 与 `prlimit`（与 `doctor` 共用 `entry/doctor.ts` 的 `startupParts`），缺任何一样就以退出码 4 拒绝启动并逐项列出取得的办法。
 - [accounts.ts](accounts.ts)：账号库跨进程排他锁打开（供 `web-supervisor.ts` 与停服运维共用）以及 `accounts reset-password` 本机停服重设密码命令。
+- [upgrade-libraries.ts](upgrade-libraries.ts)：多库增补集升级与 `storage upgrade-libraries` / `schema-*` 命令实现，同时供 [web-supervisor.ts](web-supervisor.ts) 在库进程因 `catalog-addition-required` 退出时自动补库并重启一次。
 - [web-supervisor.ts](web-supervisor.ts)：门户前台父进程，持有对外 TCP 监听与带排他锁的账号库，按账号 ID 管理库进程 Map、处理配置换代与异常退避，并在关闭时并行收尾。
 - [web-worker.ts](web-worker.ts)、[web-worker-runtime.ts](web-worker-runtime.ts)：私有 IPC 库子进程入口与生产生命周期；只在私有 Unix socket 上监听并信任门户身份头，不是用户子命令。
 - [portal-resource-ipc.ts](portal-resource-ipc.ts)：库进程侧的资源总闸 IPC 客户端与经 IPC 转发的 `PortalNetworkBudgetCoordinator`（继承 `NetworkBudgetCoordinator`），用于把名额与网络预算请求转发至门户父进程。
@@ -19,7 +20,7 @@
 命令分派复用 Application/Entry，配置规则归 `configuration/`；不要在命令分支中复制下载、解析或业务查询实现。
 
 - `jobs runtime` 操作显式连接的 Web 执行器，`browser session` 可持续观察和控制其 Browser。
-- `storage schema-inspect --catalog PATH` 列出增补集、回填进度和额外对象。缺少本版本需要的增补集时返回 `catalog-addition-required` 和 `addition`。`storage schema-apply --catalog PATH --addition NAME` 只接受本版本声明的增补集。
+- `storage schema-inspect --catalog PATH` 列出增补集、回填进度和额外对象。缺少本版本需要的增补集时返回 `catalog-addition-required` 和 `addition`。`storage schema-apply --catalog PATH --addition NAME` 只接受本版本声明的增补集。`storage upgrade-libraries`（不接受 `--account`）只读 `config.toml` 与 `accounts.sqlite`，列出管理员与所有成员（含已停用）的库并逐库补齐缺失的声明增补集，逐库输出 JSON，占用时立即报 `write-admission` 错误而不等待，任一库失败退出码非 0 且其余库继续完成。
 - `import metadata` 在本进程同步完成书目入库，不恢复或过期其它批次；`import bibliography --request FILE|-` 与 `import lookup --request FILE|-` 同样同步完成，输出 `{protocol_version:1,result}`；`import pdf` 与 `import supplement-pdf` 流式读取显式路径或 stdin，没有 16 MiB 上限。
 - `export metadata` 导出 BibTeX/BibLaTeX/RIS/CSL JSON 或单篇元数据；`export pdf` 导出主 PDF 到显式路径或 stdout。
 - `archive build|resume|resolve|translate` 提交建档任务并在本进程等待其完成；`archive status|issues|issue-count|stats|events` 通过只读 `QueryApplication` 查询。

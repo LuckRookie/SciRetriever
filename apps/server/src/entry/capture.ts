@@ -17,9 +17,12 @@ import {
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { CatalogWriteAdmission } from "../storage/write-admission.js";
 import {
+  hasNewIdentifiers,
   makeCaptureBatch,
+  pendingPdfFile,
   type StoredCapture,
   type CaptureWrite,
+  type RecentCaptureCompletion,
 } from "../storage/sqlite/capture-engine.js";
 import type { LiteratureIdentityService } from "../literature/identity.js";
 import { FolderError, type FolderService } from "../literature/folders.js";
@@ -41,6 +44,7 @@ export class CaptureError extends Error {
 }
 import { intakeDigest as hash } from "./intake-digest.js";
 const id = (value: unknown) => hash(value, "uuid");
+const CAPTURE_RECENT_COMPLETION_WINDOW_MS = 24 * 60 * 60 * 1000;
 export interface CaptureOptions {
   readonly now?: () => number;
   readonly recognizePage?: (
@@ -59,35 +63,6 @@ function pdfPageIdentifiers(url: string, page: readonly Identifier[]) {
         !address.some((own) => own.namespace === i.namespace),
     ),
   ];
-}
-function pendingPdfFile(
-  itemId: string,
-  literatureId: string,
-  file: {
-    readonly file_id: string;
-    readonly file_name: string;
-    readonly size_bytes: number | null;
-    readonly sha256: string | null;
-  },
-  primarySha256: string | undefined,
-): ImportFileStatus {
-  const differs = Boolean(
-    primarySha256 && file.sha256 !== null && file.sha256 !== primarySha256,
-  );
-  return {
-    file_id: file.file_id,
-    external_id: `${itemId}/pdf`,
-    record_external_id: itemId,
-    literature_id: literatureId,
-    file_name: file.file_name,
-    use: "primary-pdf",
-    size_bytes: file.size_bytes,
-    expected_sha256: file.sha256,
-    action: primarySha256 && !differs ? "hash" : "upload",
-    status: "pending",
-    sha256: null,
-    reason: differs ? "differs-from-primary" : null,
-  };
 }
 export class CaptureService {
   private readonly stop = new AbortController();
@@ -183,6 +158,28 @@ export class CaptureService {
     void p.then(del, del);
     return p;
   }
+  private async recentCompletion(
+    literatureId: string,
+    excludeItemId: string,
+  ): Promise<RecentCaptureCompletion | null> {
+    const now = this.now(),
+      res = await this.database.run<{
+        ok: boolean;
+        value: RecentCaptureCompletion | null;
+      }>({
+        kind: "capture_read",
+        action: {
+          op: "recent-completion",
+          literature_id: literatureId,
+          exclude_item_id: excludeItemId,
+          since: new Date(
+            now - CAPTURE_RECENT_COMPLETION_WINDOW_MS,
+          ).toISOString(),
+          now: new Date(now).toISOString(),
+        },
+      });
+    return res.ok ? res.value : null;
+  }
   private async write(r: CaptureWrite): Promise<StoredCapture> {
     const v = await this.database.run<{
       ok: boolean;
@@ -266,10 +263,22 @@ export class CaptureService {
     }
     return missing;
   }
-  private async collected(literatureId: string): Promise<boolean> {
+  /**
+   * Whether the paper is in the library, and the folders it is directly in
+   * (withdrawn folders and memberships left out by the detail); none for a
+   * candidate.
+   */
+  private async standing(literatureId: string) {
     const detail = (await this.database.literatureDetailSnapshot(literatureId))
-      ?.detail as { collected?: unknown } | undefined;
-    return detail?.collected === true;
+      ?.detail as { collected?: unknown; folder_ids?: unknown } | undefined;
+    const collected = detail?.collected === true;
+    const folders = collected ? detail?.folder_ids : undefined;
+    return {
+      collected,
+      folder_ids: Array.isArray(folders)
+        ? folders.filter((id): id is string => typeof id === "string")
+        : [],
+    };
   }
   lookup(value: unknown): Promise<IntakePagePreview> {
     return this.tracked(async () => {
@@ -288,7 +297,7 @@ export class CaptureService {
         if (facts === null) return null;
         return {
           found: true,
-          collected: await this.collected(facts.literature.literature_id),
+          ...(await this.standing(facts.literature.literature_id)),
           matched_by: matchedBy,
           literature_id: facts.literature.literature_id,
           library_title: facts.literature.metadata.title,
@@ -300,6 +309,7 @@ export class CaptureService {
       const absent: IntakePagePreview = {
         found: false,
         collected: false,
+        folder_ids: [],
         matched_by: null,
         literature_id: null,
         library_title: null,
@@ -377,6 +387,7 @@ export class CaptureService {
             ready: true,
             matchedBy: prior.value.result.matched_by ?? null,
             libraryTitle: prior.value.result.library_title ?? null,
+            hasNewIdentifier: true,
           };
         if (!prior.ok && prior.code !== "intake-item-missing")
           throw new CaptureError(prior.code ?? "intake-unavailable");
@@ -404,6 +415,7 @@ export class CaptureService {
             ready: true,
             matchedBy: stored.result.matched_by ?? null,
             libraryTitle: stored.result.library_title ?? null,
+            hasNewIdentifier: true,
           };
         if (r.page.is_pdf) {
           if (!r.file || !this.intake)
@@ -456,10 +468,17 @@ export class CaptureService {
               missing_folder_ids: [],
             },
           });
-          return { stored, ready: true, matchedBy: null, libraryTitle: null };
+          return {
+            stored,
+            ready: true,
+            matchedBy: null,
+            libraryTitle: null,
+            hasNewIdentifier: true,
+          };
         }
         let matchedBy: IntakePageMatchedBy | null = null;
         let existingTitle: string | null = null;
+        let hasNewIdentifier = true;
         if (!stored.literature_id) {
           const obs = this.observation(
             r.metadata,
@@ -473,11 +492,14 @@ export class CaptureService {
           if (preview.disposition === "conflict")
             throw new CaptureError("intake-identity-conflict");
           let targetId: string | undefined;
+          let priorIdentifiers: readonly Identifier[] | null = null;
           if (preview.literature_id) {
             matchedBy = "identity";
-            existingTitle =
-              (await this.database.currentFacts(preview.literature_id))
-                ?.literature.metadata.title ?? null;
+            const prior = await this.database.currentFacts(
+              preview.literature_id,
+            );
+            existingTitle = prior?.literature.metadata.title ?? null;
+            priorIdentifiers = prior?.literature.metadata.identifiers ?? null;
           } else {
             const candidates = await this.duplicates.find(obs, false, {
               assessment: preview,
@@ -486,11 +508,12 @@ export class CaptureService {
             if (candidates.length) {
               targetId = candidates[0]!.literature_id;
               matchedBy = "similarity";
+              const prior = await this.database.currentFacts(targetId);
               existingTitle =
                 candidates[0]!.title ??
-                (await this.database.currentFacts(targetId))?.literature
-                  .metadata.title ??
+                prior?.literature.metadata.title ??
                 null;
+              priorIdentifiers = prior?.literature.metadata.identifiers ?? null;
               await this.write({
                 op: "decision",
                 item_id: captureId,
@@ -512,6 +535,10 @@ export class CaptureService {
             existingTitle = null;
           } else {
             matchedBy ??= "identity";
+            hasNewIdentifier = hasNewIdentifiers(
+              obs.metadata.identifiers,
+              priorIdentifiers,
+            );
           }
           const facts = await this.database.currentFacts(
             decision.literature_id,
@@ -538,7 +565,13 @@ export class CaptureService {
               : null,
           });
         }
-        return { stored, ready: false, matchedBy, libraryTitle: existingTitle };
+        return {
+          stored,
+          ready: false,
+          matchedBy,
+          libraryTitle: existingTitle,
+          hasNewIdentifier,
+        };
       });
       let stored = admitted.stored;
       const recognizeInput = r.metadata.identifiers.length ? null : r.page;
@@ -562,6 +595,10 @@ export class CaptureService {
           isExisting && admitted.libraryTitle === null
             ? await this.database.currentFacts(stored.literature_id!)
             : null;
+      const recent =
+        isExisting && !admitted.hasNewIdentifier
+          ? await this.recentCompletion(stored.literature_id!, captureId)
+          : null;
       stored = await this.write({
         op: "result",
         item_id: captureId,
@@ -577,11 +614,13 @@ export class CaptureService {
               finalFacts?.literature.metadata.title ??
               null)
             : null,
-          metadata: { status: "pending", job_id: null, code: null },
+          metadata: recent
+            ? { status: "completed", job_id: recent.job_id, code: null }
+            : { status: "pending", job_id: null, code: null },
           missing_folder_ids: missing,
         },
       });
-      this.scheduleCompletion(stored, recognizeInput);
+      if (!recent) this.scheduleCompletion(stored, recognizeInput);
       return this.present(stored);
     });
     this.saves.set(captureId, { hash: requestHash, promise });

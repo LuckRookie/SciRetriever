@@ -158,6 +158,12 @@ export interface IntakePagePreview {
    * (ADR 0067 §3) and for a page not found.
    */
   readonly collected: boolean;
+  /**
+   * In the library: the folders it is directly in, not their ancestors;
+   * empty for a candidate and a page not found. Optional: a library
+   * before extension 0.3.1 does not send it.
+   */
+  readonly folder_ids?: readonly string[];
   readonly matched_by: IntakePageMatchedBy | null;
   readonly literature_id: string | null;
   readonly library_title: string | null;

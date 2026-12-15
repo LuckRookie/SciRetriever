@@ -42,6 +42,7 @@ const EXPECTED_CATALOG_ADDITION_ORDER = [
   "intake-auto-confirm-folders",
   "literature-attachments",
   "job-source-statistics",
+  "library-added-at-order",
 ] as const;
 
 type ExpectedCatalogAdditionName =
@@ -107,16 +108,19 @@ export async function applyExpectedAdditionsInOrder(
 }
 
 /**
- * Initialize a catalog at `path` with every current addition except
+ * Initialize a catalog at `path` with every declared addition strictly before
  * `omittedAdditionName`, simulating an older catalog ready for that addition.
  */
 export function initializeCatalogWithoutAddition(
   path: string,
   omittedAdditionName: string,
 ): void {
-  const previousAdditions = CATALOG_ADDITIONS.filter(
-    (entry) => entry.name !== omittedAdditionName,
+  const index = CATALOG_ADDITIONS.findIndex(
+    (entry) => entry.name === omittedAdditionName,
   );
+  if (index < 0)
+    throw new Error(`Unknown catalog addition: ${omittedAdditionName}`);
+  const previousAdditions = CATALOG_ADDITIONS.slice(0, index);
   const db = new DatabaseSync(path);
   try {
     db.exec("BEGIN IMMEDIATE");

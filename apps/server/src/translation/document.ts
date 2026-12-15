@@ -596,6 +596,7 @@ export interface TranslateStepInput {
   readonly force_layers?: boolean;
   /** The language to translate into; absent is the library default (ADR 0072). */
   readonly target_language?: TranslationLanguage;
+  readonly onTextReady?: () => void;
 }
 type StepUsage = {
   readonly calls: number;
@@ -658,23 +659,22 @@ export class DocumentTranslationService {
   get language() {
     return this.options.store.language;
   }
-  /** The stored translation's status for a content version in a language, or null. */
+  get concurrency() {
+    return this.options.concurrency;
+  }
   async existing(
     document_version_id: string,
     content_version: string,
     language: TranslationLanguage,
     signal?: AbortSignal,
   ): Promise<DocumentTranslationFile["status"] | null> {
-    return (
-      (
-        await this.options.store.row(
-          document_version_id,
-          content_version,
-          language,
-          signal,
-        )
-      )?.status ?? null
+    const row = await this.options.store.row(
+      document_version_id,
+      content_version,
+      language,
+      signal,
     );
+    return row?.status ?? null;
   }
   /**
    * The step: the full text first (spec 9.3), then, in the library language,
@@ -690,10 +690,13 @@ export class DocumentTranslationService {
     );
   }
   private async buildTracked(input: TranslateStepInput, signal?: AbortSignal) {
-    const layers = this.options.layers,
-      language = input.target_language ?? this.options.store.language;
-    if (!layers || language !== this.options.store.language)
-      return this.text(input, signal);
+    const { layers, store } = this.options,
+      language = input.target_language ?? store.language;
+    if (!layers || language !== store.language) {
+      const done = await this.text(input, signal);
+      input.onTextReady?.();
+      return done;
+    }
     let text: Record<string, unknown>,
       failure: TranslationStepError | null = null;
     try {
@@ -707,30 +710,25 @@ export class DocumentTranslationService {
       failure = error;
       text = error.output;
     }
+    input.onTextReady?.();
     let part: { layers: Record<string, unknown>; usage: StepUsage },
       incomplete = false;
     try {
       part = await layers.translate(
-        {
-          literature_id: input.literature_id,
-          asset_id: input.asset_id,
-          document_version_id: input.document_version_id,
-          annotation_id: input.annotation_id,
-          force: input.force_layers ?? input.force,
-        },
+        { ...input, force: input.force_layers ?? input.force },
         signal,
       );
     } catch (error) {
-      const output = (error as { output?: unknown }).output;
+      const out = (error as { output?: unknown }).output;
       if (
         !(error instanceof Error) ||
         (error as { code?: unknown }).code !==
           "layers-translation-incomplete" ||
-        !output ||
-        typeof output !== "object"
+        !out ||
+        typeof out !== "object"
       )
         throw error;
-      part = output as typeof part;
+      part = out as typeof part;
       incomplete = true;
     }
     const output = {

@@ -13,6 +13,27 @@ const encode = (value: object) => encodeURIComponent(JSON.stringify(value));
 const query = (page: Page) =>
   JSON.parse(new URL(page.url()).searchParams.get("query") ?? "{}");
 const sort = (page: Page) => new URL(page.url()).searchParams.get("sort");
+/** The list's heads that still sort, and the one in use (page specs “表头、列与排序”). */
+const sortHeads = async (page: Page) => {
+  const list = page.locator(".library-list-head .library-head-sort");
+  await list.first().waitFor();
+  const all = await list.evaluateAll((items) =>
+    items.map((item) => ({
+      name: (item.textContent ?? "").replace(/[↑↓]/gu, ""),
+      // The order in use stays in ink even where it cannot turn round.
+      open:
+        item.getAttribute("aria-disabled") !== "true" ||
+        item.hasAttribute("data-on"),
+      on: item.hasAttribute("data-on"),
+      title: item.getAttribute("title"),
+    })),
+  );
+  return {
+    open: all.filter((head) => head.open).map((head) => head.name),
+    on: all.find((head) => head.on)?.name ?? null,
+    reasons: new Set(all.filter((head) => !head.open).map((h) => h.title)),
+  };
+};
 const DISCOVERED = [
   ["00000000-0000-0000-0000-000000006201", "Discovered sulfide interphase"],
   ["00000000-0000-0000-0000-000000006202", "Discovered sulfide cathodes"],
@@ -152,12 +173,8 @@ it("tops the library with one search box and no band, counts the collected in th
       .getByRole("heading", { level: 1, name: "搜索“Discovered sulfide”" })
       .waitFor();
     expect(sort(page)).toBeNull();
-    expect(
-      await page
-        .getByRole("button", { name: /排序/u })
-        .and(page.locator('[aria-haspopup="listbox"]'))
-        .textContent(),
-    ).toBe("排序：相关度");
+    // Relevance has no head: none is in use.
+    expect((await sortHeads(page)).on).toBeNull();
     // No switch over the whole library: the results name what the library
     // holds, then the candidates (page specs “搜索结果”). Neither of the two
     // is in the library, so the candidates open the list.
@@ -572,7 +589,7 @@ it("beyond 10,000 keeps only the view's own sort, and offers it in words when th
             request: { sort: string; query: { text: string | null } };
           }
         ).request;
-        if (request.sort !== "collected-desc" && !request.query.text)
+        if (request.sort !== "added-desc" && !request.query.text)
           return route.fulfill({
             status: 400,
             json: { protocol_version: 1, code: "library-sort-scope-limit" },
@@ -591,50 +608,36 @@ it("beyond 10,000 keeps only the view's own sort, and offers it in words when th
     const notice = page.locator(".library-sort-limit");
     await notice.waitFor();
     expect(await notice.locator("p").textContent()).toBe(
-      "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
+      "超过 1 万篇时只能按添加时间排序；请添加条件或缩小范围",
     );
     expect(sort(page)).toBe("title-asc");
     await notice
-      .getByRole("button", { name: "改按最近加入", exact: true })
+      .getByRole("button", { name: "改按添加时间", exact: true })
       .click();
-    await expect.poll(() => sort(page)).toBe("collected-desc");
+    await expect.poll(() => sort(page)).toBe("added-desc");
     await page.locator(".paper-row").first().waitFor();
-    // The menu keeps the other sorts, disabled, saying why.
-    await page
-      .getByRole("button", { name: /排序/u })
-      .and(page.locator('[aria-haspopup="listbox"]'))
-      .click();
-    const options = page.getByRole("option");
-    await options.first().waitFor();
-    const states = await options.evaluateAll((items) =>
-      items.map((item) => [
-        item.querySelector('[slot="label"]')?.textContent ?? "",
-        item.getAttribute("aria-disabled") === "true",
-      ]),
-    );
-    expect(states.find(([label]) => label === "最近加入")?.[1]).toBe(false);
+    // The other heads are grey, saying why, in the list and the table.
+    await expect
+      .poll(async () => (await sortHeads(page)).open)
+      .toEqual(["添加时间"]);
+    expect([...(await sortHeads(page)).reasons]).toEqual([
+      "超过 1 万篇时只能按添加时间排序；请添加条件或缩小范围",
+    ]);
+    await page.getByRole("button", { name: "显示", exact: true }).click();
+    await page.getByRole("menuitem", { name: "表格", exact: true }).click();
+    const tableHeads = page.locator(".library-table-head .library-head-sort");
+    await tableHeads.first().waitFor();
     expect(
-      states
-        .filter(([label]) => label !== "最近加入")
-        .every(([, disabled]) => disabled),
-    ).toBe(true);
-    expect(await page.locator(".ui-select-note").textContent()).toBe(
-      "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
-    );
-    // Said once at the top, not under every disabled item.
-    expect(
-      await page.getByRole("listbox").locator(".ui-description").count(),
-    ).toBe(0);
-    await page.keyboard.press("Escape");
-    // The table's heads do not sort either.
-    await page.getByRole("tab", { name: "表格", exact: true }).click();
-    const heads = page.locator(".library-table-sort");
-    await heads.first().waitFor();
-    expect(
-      await heads.evaluateAll((items) =>
-        items.every((item) => (item as HTMLButtonElement).disabled),
+      await tableHeads.evaluateAll((items) =>
+        items
+          .filter(
+            (item) =>
+              item.getAttribute("aria-disabled") !== "true" ||
+              item.hasAttribute("data-on"),
+          )
+          .map((item) => (item.textContent ?? "").replace(/[↑↓]/gu, "")),
       ),
-    ).toBe(true);
+    ).toEqual(["添加时间"]);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -836,12 +839,8 @@ it("saves a filter in the order “最近加入” and reads it back unchanged",
       .click();
     await expect.poll(() => sort(page)).toBe("collected-desc");
     expect(query(page).publication_year_from).toBe(2000);
-    expect(
-      await page
-        .getByRole("button", { name: /排序/u })
-        .and(page.locator('[aria-haspopup="listbox"]'))
-        .textContent(),
-    ).toBe("排序：最近加入");
+    // “最近加入” is 添加时间 now.
+    expect((await sortHeads(page)).on).toBe("添加时间");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -983,27 +982,11 @@ it("says a search with older hits unread finds at least so many, goes on to the 
     const end = page.locator(".library-window-end");
     await end.getByRole("button", { name: "继续查更早的" }).waitFor();
 
-    // Only relevance can be paged: the others are disabled, saying why.
-    await page
-      .getByRole("button", { name: /排序/u })
-      .and(page.locator('[aria-haspopup="listbox"]'))
-      .click();
-    const options = page.getByRole("option");
-    await options.first().waitFor();
-    const states = await options.evaluateAll((items) =>
-      items.map((item) => [
-        item.querySelector('[slot="label"]')?.textContent ?? "",
-        item.getAttribute("aria-disabled") === "true",
-      ]),
-    );
-    expect(states.find(([label]) => label === "相关度")?.[1]).toBe(false);
-    expect(
-      states.filter(([label]) => label !== "相关度").every(([, off]) => off),
-    ).toBe(true);
-    expect(await page.locator(".ui-select-note").textContent()).toBe(
-      "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
-    );
-    await page.keyboard.press("Escape");
+    // Only relevance can be paged: every head is grey, saying why.
+    await expect.poll(async () => (await sortHeads(page)).open).toEqual([]);
+    expect([...(await sortHeads(page)).reasons]).toEqual([
+      "超过 1 万篇时只能按相关度排序；请添加条件或缩小范围",
+    ]);
 
     // On to the earlier hits: the list and the counts move together.
     asked.length = 0;
@@ -1253,19 +1236,15 @@ it("says when relevance ranked only part of a working set, with the set's own or
       "以下未按相关度排序",
     );
     expect(await page.locator(".paper-unranked").count()).toBe(1);
-    // Other sorts stay open.
-    await page
-      .getByRole("button", { name: /排序/u })
-      .and(page.locator('[aria-haspopup="listbox"]'))
-      .click();
-    const options = page.getByRole("option");
-    await options.first().waitFor();
-    expect(
-      await options.evaluateAll((items) =>
-        items.some((item) => item.getAttribute("aria-disabled") === "true"),
-      ),
-    ).toBe(false);
-    await page.keyboard.press("Escape");
+    // Every head still sorts.
+    expect((await sortHeads(page)).open).toEqual([
+      "标题",
+      "作者",
+      "期刊",
+      "年份",
+      "添加时间",
+      "最近阅读",
+    ]);
 
     // None ranked, said too; no line at the top.
     scored = 0;
@@ -1320,22 +1299,9 @@ it("says what a large working set's window reads: its newest members in its own 
       .poll(() => line.textContent())
       .toBe("只查了最近新增的 8,000 篇 · 继续查更早的");
     // Relevance and the set's own order can be paged; the others cannot.
-    await page
-      .getByRole("button", { name: /排序/u })
-      .and(page.locator('[aria-haspopup="listbox"]'))
-      .click();
-    const options = page.getByRole("option");
-    await options.first().waitFor();
-    const open = await options.evaluateAll((items) =>
-      items
-        .filter((item) => item.getAttribute("aria-disabled") !== "true")
-        .map((item) => item.querySelector('[slot="label"]')?.textContent),
-    );
-    expect(open.sort()).toEqual(["最近新增", "相关度"].sort());
-    expect(await page.locator(".ui-select-note").textContent()).toBe(
-      "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
-    );
-    await page.keyboard.press("Escape");
+    await expect
+      .poll(async () => (await sortHeads(page)).open)
+      .toEqual(["添加时间"]);
     // The earlier members, and back.
     await line
       .getByRole("button", { name: "继续查更早的", exact: true })

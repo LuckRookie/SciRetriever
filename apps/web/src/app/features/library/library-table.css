@@ -1,0 +1,214 @@
+@layer pages {
+  /*
+   * The library's heads (page specs “表头、列与排序”). The table's grid
+   * comes from the chosen columns (LibraryHead.tsx sets
+   * --library-table-columns and --library-table-width on the table); the
+   * head and every row share it. Wider than the page, the rows scroll
+   * sideways under a fixed box and title, and the head follows them.
+   */
+  /* The row's end keeps room for its two tools (预览, 文献操作); where a
+     row can be a candidate, for “加入文献库” too. The title takes the rest. */
+  .library-scroll[data-display="table"] {
+    --table-check: 26px;
+    --table-title-min: 240px;
+    --table-tools: calc(2 * var(--control-small-height) + var(--space-1));
+  }
+  @media (min-width: 1101px) {
+    .library-page[data-collect] .library-scroll[data-display="table"] {
+      --table-tools: 136px;
+    }
+  }
+  @media (min-width: 721px) and (max-width: 1100px) {
+    .library-page[data-collect] .library-scroll[data-display="table"] {
+      --table-tools: 88px;
+    }
+  }
+  @media (max-width: 720px) {
+    .library-scroll[data-display="table"] {
+      --table-check: 24px;
+      /* Room for a few words of the title; narrower, the table scrolls. */
+      --table-title-min: 96px;
+      --table-tools: calc(2 * var(--control-small-height));
+    }
+  }
+  .library-table-head,
+  .paper-row[data-display="table"] {
+    display: grid;
+    grid-template-columns: var(--library-table-columns);
+    align-items: center;
+    column-gap: var(--space-3);
+    padding: 0 var(--space-2);
+  }
+  .paper-row[data-display="table"] {
+    min-width: var(--library-table-width);
+  }
+  .library-scroll[data-display="table"] > .virtual-list {
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  .library-table-head {
+    position: sticky;
+    top: var(--library-controls-height, 0px);
+    z-index: 4;
+    min-height: 32px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  /* Its edge stands in the gap after it, outside its box: the head lets
+     it show, and its words clip themselves. */
+  .library-table-head > [role="columnheader"] {
+    position: relative;
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    overflow: visible;
+  }
+  .library-table-head > [data-align="end"],
+  .paper-row[data-display="table"] > [data-align="end"] {
+    justify-content: flex-end;
+    text-align: right;
+  }
+  .paper-row[data-display="table"] > [role="cell"] {
+    font-variant-numeric: tabular-nums;
+  }
+  /* A column being dragged over: where it will land, as a pen line. */
+  .library-table-head > [data-drop] {
+    box-shadow: inset 2px 0 0 var(--blue);
+  }
+  .library-table-head > [draggable="true"] {
+    cursor: grab;
+  }
+  /* The edge between two heads: a few pixels to take, a hairline on hover. */
+  .library-column-edge {
+    position: absolute;
+    top: 6px;
+    bottom: 6px;
+    right: calc(-1 * var(--space-3) / 2 - 3px);
+    z-index: 1;
+    width: 6px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .library-column-edge:is(:hover, :focus-visible)::after {
+    content: "";
+    position: absolute;
+    inset: 0 2px;
+    background: var(--line2);
+  }
+  .library-column-edge:focus-visible {
+    outline: none;
+  }
+  /* The box and the title stay at the left while the rest scroll past;
+     only then do they need a ground of their own. */
+  .library-table-head > :is(.paper-check, .library-table-title),
+  .paper-row[data-display="table"] > :is(.paper-check, .library-table-title) {
+    position: sticky;
+    z-index: 1;
+  }
+  :is(.library-table-head, .paper-row[data-display="table"]) > .paper-check {
+    left: 0;
+  }
+  :is(.library-table-head, .paper-row[data-display="table"])
+    > .library-table-title {
+    left: calc(var(--table-check) + var(--space-3));
+  }
+  .paper-row[data-display="table"]:hover {
+    --row-tint: var(--hover);
+  }
+  .paper-row[data-display="table"][data-previewed]:not(:hover) {
+    --row-tint: var(--hover-soft);
+  }
+  .paper-row[data-display="table"][data-selected] {
+    --row-tint: var(--sel);
+  }
+  .library-scroll[data-overflowing]
+    :is(.library-table-head, .paper-row[data-display="table"])
+    > :is(.paper-check, .library-table-title) {
+    background:
+      linear-gradient(
+        var(--row-tint, transparent),
+        var(--row-tint, transparent)
+      ),
+      var(--bg);
+  }
+  /* The gap between the box and the title is covered too. */
+  .library-scroll[data-overflowing]
+    :is(.library-table-head, .paper-row[data-display="table"])
+    > .paper-check {
+    box-shadow: var(--space-3) 0 0 var(--bg);
+  }
+
+  .library-display-menu {
+    display: inline-flex;
+  }
+
+  /* A head that sorts: secondary until it is the order, then ink with its
+     arrow; grey where a large scope leaves no other order. */
+  .library-head-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .library-head-sort[data-on] {
+    color: var(--fg);
+  }
+  .library-head-sort:hover {
+    color: var(--fg);
+  }
+  .library-head-sort[aria-disabled="true"]:not([data-on]) {
+    opacity: var(--disabled-opacity);
+    cursor: default;
+  }
+  .library-head-sort:focus-visible {
+    border-radius: var(--radius-sm);
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+  .library-head-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The list's heads: one quiet line over its rows, sticking where the
+     table's head does. */
+  .library-list-head {
+    position: sticky;
+    top: var(--library-controls-height, 0px);
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0 var(--space-2);
+    min-height: 32px;
+    padding: 0 var(--space-2);
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .library-list-head > span {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .library-head-dot {
+    color: var(--fg3);
+  }
+}

@@ -44,9 +44,16 @@ import {
 import { createHash } from "node:crypto";
 import {
   compareLibraryMemberPositions,
+  isWorksetTimeSort,
   libraryWorksetTimeSort,
   type LibraryMemberPosition,
 } from "./library-workset-order.js";
+import {
+  sortCursorSpec,
+  sortItemValue,
+  sortPositionPayload,
+  validSortCursorValue,
+} from "./library-sort-keys.js";
 import { ftsQueryPhrases, normalizeQueryText } from "./unicode-casefold.js";
 import type {
   CompletionCandidateRow,
@@ -441,22 +448,7 @@ function position(
     };
   return {
     literature_id: l.literature_id,
-    value:
-      sort === "deleted-desc"
-        ? (row.item.deleted_at ?? null)
-        : sort === "opened-desc"
-          ? (row.item.last_opened_at ?? null)
-          : sort === "intake-desc"
-            ? (row.item.intake_at ?? null)
-            : sort === "collected-desc"
-              ? (row.item.collected_at ?? null)
-              : sort.startsWith("publication-year")
-                ? l.metadata.publication_year
-                : sort.startsWith("title")
-                  ? l.metadata.title === null
-                    ? null
-                    : normalizeQueryText(l.metadata.title)
-                  : row.relevance,
+    value: sortItemValue(row.item, row.relevance, sort),
   };
 }
 function compare(a: Position, b: Position, sort: LibraryEffectiveSort): number {
@@ -492,45 +484,7 @@ function positionPayload(p: Position, sort: LibraryEffectiveSort): object {
       ...(fields.length === 2 ? { secondary: p.secondary } : {}),
       facts_is_null: p.value === null,
     };
-  if (sort === "deleted-desc")
-    return {
-      literature_id: p.literature_id,
-      deleted_at: p.value,
-      deleted_is_null: p.value === null,
-    };
-  if (sort === "opened-desc")
-    return {
-      literature_id: p.literature_id,
-      last_opened_at: p.value,
-      opened_is_null: p.value === null,
-    };
-  if (sort === "intake-desc")
-    return {
-      literature_id: p.literature_id,
-      intake_at: p.value,
-      intake_is_null: p.value === null,
-    };
-  if (sort === "collected-desc")
-    return {
-      literature_id: p.literature_id,
-      collected_at: p.value,
-      collected_is_null: p.value === null,
-    };
-  if (sort.startsWith("publication-year"))
-    return {
-      literature_id: p.literature_id,
-      publication_year: p.value,
-      year_is_null: p.value === null,
-    };
-  if (sort.startsWith("title"))
-    return {
-      literature_id: p.literature_id,
-      normalized_title: p.value,
-      title_is_null: p.value === null,
-    };
-  return p.workset_at !== undefined
-    ? { literature_id: p.literature_id, workset_at: p.workset_at }
-    : { literature_id: p.literature_id, bm25: p.value };
+  return sortPositionPayload(p.literature_id, p.value, p.workset_at, sort);
 }
 function encodePosition(
   p: Position,
@@ -842,7 +796,7 @@ function decodePosition(
       ((searchWindow || legacy) && query.text === null) ||
       (searchWindow?.scan_incomplete &&
         sort !== "relevance" &&
-        !(memberWindow && sort === timeSort)) ||
+        !(memberWindow && isWorksetTimeSort(query, sort))) ||
       (total &&
         (total.status_updating ||
           total.counts_backfill_pending ||
@@ -884,39 +838,10 @@ function decodePosition(
           : {}),
       };
     }
-    const field =
-      sort === "deleted-desc"
-        ? "deleted_at"
-        : sort === "opened-desc"
-          ? "last_opened_at"
-          : sort === "intake-desc"
-            ? "intake_at"
-            : sort === "collected-desc"
-              ? "collected_at"
-              : sort.startsWith("publication-year")
-                ? "publication_year"
-                : sort.startsWith("title")
-                  ? "normalized_title"
-                  : unscored
-                    ? "workset_at"
-                    : "bm25";
-    const flag =
-      field === "deleted_at"
-        ? "deleted_is_null"
-        : field === "last_opened_at"
-          ? "opened_is_null"
-          : field === "intake_at"
-            ? "intake_is_null"
-            : field === "collected_at"
-              ? "collected_is_null"
-              : field === "publication_year"
-                ? "year_is_null"
-                : "title_is_null";
+    const { field, flag, kind } = sortCursorSpec(sort, unscored);
     const p = object(
       payload.position,
-      field === "bm25" || field === "workset_at"
-        ? ["literature_id", field]
-        : ["literature_id", field, flag],
+      flag ? ["literature_id", field, flag] : ["literature_id", field],
     );
     if (
       typeof p.literature_id !== "string" ||
@@ -924,45 +849,8 @@ function decodePosition(
     )
       fail();
     const value = p[field];
-    if (
-      ["intake_at", "collected_at", "last_opened_at", "deleted_at"].includes(
-        field,
-      ) &&
-      value !== null &&
-      (typeof value !== "string" ||
-        !Number.isFinite(Date.parse(value)) ||
-        new Date(value).toISOString() !== value)
-    )
-      fail();
-    if (field === "workset_at" && value !== null) parseUtcTimestamp(value);
-    if (
-      field !== "bm25" &&
-      field !== "workset_at" &&
-      p[flag] !== (value === null)
-    )
-      fail();
-    if (
-      field === "publication_year" &&
-      value !== null &&
-      (typeof value !== "number" ||
-        !Number.isSafeInteger(value) ||
-        value < 1 ||
-        value > 9999)
-    )
-      fail();
-    if (
-      field === "normalized_title" &&
-      value !== null &&
-      (typeof value !== "string" ||
-        !value ||
-        normalizeQueryText(value) !== value)
-    )
-      fail();
-    if (
-      field === "bm25" &&
-      (typeof value !== "number" || !Number.isFinite(value))
-    )
-      fail();
+    if (flag && p[flag] !== (value === null)) fail();
+    if (!validSortCursorValue(kind, value, parseUtcTimestamp)) fail();
     return {
       literature_id: p.literature_id,
       value: unscored ? null : (value as Position["value"]),
@@ -1427,13 +1315,15 @@ export class LiteratureQueryService {
       !Object.hasOwn(value as object, "sort") &&
       mode !== "selection";
     const relevanceForLargeScope = defaultSort && query.text !== null;
+    const worksetDefault =
+      defaultSort && query.text === null
+        ? libraryWorksetTimeSort(query)
+        : undefined;
     let sort: LibraryEffectiveSort =
       explicitDeletedSort || (defaultSort && query.deleted)
         ? "deleted-desc"
-        : defaultSort &&
-            query.text === null &&
-            libraryWorksetTimeSort(query) === "collected-desc"
-          ? "collected-desc"
+        : worksetDefault === "collected-desc" || worksetDefault === "added-desc"
+          ? worksetDefault
           : request.sort;
     let after: Position | null = null;
     if (request.cursor !== null) {
@@ -1444,10 +1334,15 @@ export class LiteratureQueryService {
         // cursor from a large text query with an implicit sort.
         if (
           !defaultSort ||
-          (sort !== "collected-desc" && !relevanceForLargeScope)
+          (sort !== "collected-desc" &&
+            sort !== "added-desc" &&
+            !relevanceForLargeScope)
         )
           throw error;
-        sort = sort === "collected-desc" ? "intake-desc" : "relevance";
+        sort =
+          sort === "collected-desc" || sort === "added-desc"
+            ? "intake-desc"
+            : "relevance";
         after = decodePosition(request.cursor, query, sort);
       }
     }
@@ -1474,7 +1369,7 @@ export class LiteratureQueryService {
     signal?.throwIfAborted();
     const window = result.search_window;
     const memberTime =
-      window && "side" in window && sort === libraryWorksetTimeSort(query);
+      window && "side" in window && isWorksetTimeSort(query, sort);
     if (
       result.ranking_id ||
       (relevanceForLargeScope &&

@@ -176,7 +176,8 @@ it("opens a paper up as a container: its primary PDF, notes, files and links und
     await row.locator(".paper-child").first().waitFor();
     expect(await arrow.getAttribute("aria-expanded")).toBe("true");
     // The table opens the same, its children across the row.
-    await page.getByRole("tab", { name: "表格", exact: true }).click();
+    await page.getByRole("button", { name: "显示", exact: true }).click();
+    await page.getByRole("menuitem", { name: "表格", exact: true }).click();
     const tableRow = page.locator(
       `.paper-row[data-display="table"][data-literature-id="${id}"]`,
     );

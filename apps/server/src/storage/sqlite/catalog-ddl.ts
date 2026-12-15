@@ -22,6 +22,10 @@ export interface CatalogAddition extends CatalogAdditionRequirement {
    * consent); older releases no longer open the catalog afterwards.
    */
   readonly rebuilds: readonly string[];
+  /** Existing object keys (`type:name`) dropped and recreated by `statements`. */
+  readonly replaces: readonly string[];
+  /** Obsolete object keys (`type:name`) removed by this addition. */
+  readonly drops: readonly string[];
 }
 
 export function defineCatalogAddition(
@@ -30,17 +34,25 @@ export function defineCatalogAddition(
   backfill_steps: readonly string[] = [],
   manifest = statements,
   rebuilds: readonly string[] = [],
+  replaces: readonly string[] = [],
+  drops: readonly string[] = [],
 ): CatalogAddition {
+  const fingerprintInput =
+    replaces.length || drops.length
+      ? { statements, rebuilds, replaces, drops }
+      : rebuilds.length
+        ? { statements, rebuilds }
+        : statements;
   return Object.freeze({
     name,
     statements,
     manifest,
     backfill_steps,
     rebuilds: Object.freeze([...rebuilds]),
+    replaces: Object.freeze([...replaces]),
+    drops: Object.freeze([...drops]),
     ddl_fingerprint: createHash("sha256")
-      .update(
-        JSON.stringify(rebuilds.length ? { statements, rebuilds } : statements),
-      )
+      .update(JSON.stringify(fingerprintInput))
       .digest("hex"),
   });
 }
@@ -127,11 +139,12 @@ export function manifestWithAdditions(
 ): readonly string[] {
   // An ALTER statement has the table's full resulting CREATE in its manifest.
   const objects = new Map<string, string>();
-  for (const sql of [
-    ...base,
-    ...additions.flatMap((addition) => addition.manifest),
-  ])
-    objects.set(objectKey(manifestObject(sql)), sql);
+  for (const sql of base) objects.set(objectKey(manifestObject(sql)), sql);
+  for (const addition of additions) {
+    for (const key of addition.drops) objects.delete(key);
+    for (const sql of addition.manifest)
+      objects.set(objectKey(manifestObject(sql)), sql);
+  }
   return [...objects.values()];
 }
 

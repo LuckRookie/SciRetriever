@@ -247,6 +247,45 @@ export interface ArchiveIssueCount {
   readonly total_count: number;
 }
 
+/** One real working interval of a step inside a task run (spec 07 task-run). */
+export interface TaskRunStepInterval {
+  readonly started_at: string;
+  readonly ended_at: string | null;
+}
+
+/** Page counts reported for a running per-page step in task-run `active`. */
+export interface TaskRunActiveStepPages {
+  readonly unreviewed?: number;
+  readonly required: number;
+  readonly accepted: number;
+  readonly reused?: number;
+  readonly failed?: number;
+  readonly pending?: number;
+}
+
+/** One running step of a target named in task-run first-page `active.items`. */
+export interface TaskRunActiveStep {
+  readonly step: string;
+  readonly pages?: TaskRunActiveStepPages | null;
+}
+
+/** One active target summary in task-run first-page `active.items`. */
+export interface TaskRunActiveItem {
+  readonly target_id: string;
+  readonly literature_id: string;
+  readonly title: string | null;
+  readonly step: string;
+  readonly started_at: string;
+  readonly pages: TaskRunActiveStepPages | null;
+  readonly steps: readonly TaskRunActiveStep[];
+}
+
+/** Task-wide summary of targets currently running in task-run first page. */
+export interface TaskRunActiveSummary {
+  readonly count: number;
+  readonly items: readonly TaskRunActiveItem[];
+}
+
 export function parseArchiveIssueCount(value: unknown): ArchiveIssueCount {
   const r = tagRecord(value, ["total_count"]);
   return { total_count: tagInteger(r.total_count) };

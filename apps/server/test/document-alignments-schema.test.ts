@@ -16,14 +16,15 @@ import {
   DOCUMENT_ALIGNMENTS_ADDITION,
   DOCUMENT_LAYERS_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
-  INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
-  JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
-  LITERATURE_ATTACHMENTS_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
+import {
+  applyExpectedAdditionsInOrder,
+  expectedAdditionsFrom,
+} from "./catalog-schema-apply-fixture.js";
 import { archiveFixture } from "./archive-fixture.js";
 import { withoutDocumentAlignments } from "./document-alignments-fixture.js";
 
@@ -174,25 +175,11 @@ it("upgrades a catalog without alignment columns by the plain document-alignment
     expect(again.code).not.toBe(0);
 
     // Apply later additions so the current release can reopen the catalog.
-    for (const addition of [
-      WEB_KEY_INTAKE_ADDITION,
-      INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
-      LITERATURE_ATTACHMENTS_ADDITION,
-      JOB_SOURCE_STATISTICS_ADDITION,
-    ])
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            catalogPath,
-            "--addition",
-            addition.name,
-          ],
-          { home: e.home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({ code: 0 });
+    await applyExpectedAdditionsInOrder(
+      e.home,
+      catalogPath,
+      expectedAdditionsFrom("web-key-intake"),
+    );
     await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({
       status: "ready",
     });

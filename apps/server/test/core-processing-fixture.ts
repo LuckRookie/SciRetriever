@@ -569,7 +569,7 @@ export async function coreProcessingFixture(
         typeof system === "string" ? system : (system?.[0]?.text ?? "");
       const userText = wire.messages[1]!.content[0]!.text;
       const layers = layersCallOf(systemText, userText);
-      const value = layers
+      const value = await (layers
         ? layers.kind.startsWith("translation-")
           ? layersTranslationReply(layers)
           : layersReply(layers)
@@ -585,10 +585,7 @@ export async function coreProcessingFixture(
               ? alignmentReply(
                   JSON.parse(userText) as Parameters<typeof alignmentReply>[0],
                 )
-              : await modelReply(
-                  JSON.parse(userText) as ModelInput,
-                  request.signal,
-                );
+              : modelReply(JSON.parse(userText) as ModelInput, request.signal));
       return {
         status: 200,
         headers: [],

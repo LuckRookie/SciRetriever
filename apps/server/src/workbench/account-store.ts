@@ -1911,6 +1911,76 @@ export async function assertAccountsDbFile(dbPath: string): Promise<void> {
     throw new AccountStoreError("accounts-db-invalid", dbPath);
 }
 
+export interface ReadOnlyAccountLibrary {
+  readonly account_id: string;
+  readonly username: string;
+  readonly role: AccountRole;
+  readonly status: AccountStatus;
+  readonly library_home: string;
+}
+
+/**
+ * List every registered account's library home directly from accounts.sqlite in
+ * read-only mode (returns null when accounts.sqlite does not exist yet).
+ * Reads no password hashes, sessions, or agent keys.
+ */
+export async function listAccountsReadOnly(
+  systemHome: string,
+): Promise<readonly ReadOnlyAccountLibrary[] | null> {
+  const dbPath = accountsDbPath(resolve(systemHome));
+  try {
+    await assertAccountsDbFile(dbPath);
+  } catch (error) {
+    if (
+      error instanceof AccountStoreError &&
+      error.code === "accounts-db-missing"
+    )
+      return null;
+    throw error;
+  }
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout=5000;");
+    const versionRow = db
+      .prepare(
+        "SELECT value FROM account_schema_meta WHERE key = 'schema_version'",
+      )
+      .get() as { value?: string } | undefined;
+    const parsedVersion = Number(versionRow?.value);
+    if (
+      !Number.isInteger(parsedVersion) ||
+      parsedVersion < 1 ||
+      parsedVersion > ACCOUNTS_SCHEMA_VERSION
+    ) {
+      throw new AccountStoreError(
+        "accounts-schema-unsupported",
+        `Unsupported accounts schema version: ${String(versionRow?.value)}`,
+      );
+    }
+    const rows = db
+      .prepare(
+        "SELECT account_id, username, role, status, library_home FROM accounts ORDER BY created_at ASC, account_id ASC",
+      )
+      .all() as {
+      account_id: string;
+      username: string;
+      role: AccountRole;
+      status: AccountStatus;
+      library_home: string;
+    }[];
+    return rows.map((row) => ({
+      account_id: String(row.account_id),
+      username: String(row.username),
+      role: row.role,
+      status: row.status,
+      library_home: resolve(String(row.library_home)),
+    }));
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Resolve an account by username from the existing accounts.sqlite and append a
  * `maintenance-enter` audit entry (spec §9.5).

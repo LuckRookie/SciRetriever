@@ -15,6 +15,8 @@ import {
 import { createApplication } from "../src/bootstrap/application.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { CaptureService } from "../src/entry/capture.js";
+import { runMetadataTask } from "../src/entry/metadata-task.js";
+import { withActivity } from "../src/logging/activity.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
@@ -588,6 +590,441 @@ it("cancels an in-flight PDF-page upload on close() without waiting for the clie
     );
     expect(stagingFiles).toEqual([]);
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+async function createRecentCaptureHarness(prefix: string, startIso: string) {
+  const home = await mkdtemp(join(tmpdir(), prefix));
+  let now = Date.parse(startIso);
+  let calls = 0;
+  let failLookup = false;
+  const pageReq = (
+    identifiers: readonly Identifier[],
+    title = "Recent paper",
+  ) =>
+    syntheticCaptureRequest({
+      request_id: randomUUID(),
+      metadata: { ...EMPTY_METADATA, title, identifiers },
+      folder_ids: [],
+    });
+  const app = await createApplication(home, {
+    indexRefreshIntervalMs: null,
+    importSessions: { maintain: false, now: () => now },
+    capture: { now: () => now },
+    metadata: {
+      lookup_ports: [
+        {
+          provider_name: "crossref" as const,
+          open_lookup(key: { readonly identifiers: readonly Identifier[] }) {
+            calls++;
+            if (failLookup) throw new Error("Synthetic lookup failure");
+            return makeLookupPort(
+              "Provider title",
+              "Provider abstract",
+            ).open_lookup(key);
+          },
+        },
+      ],
+    },
+  });
+  const saveAndWait = async (
+    req: unknown,
+    expected: "completed" | "failed" = "completed",
+  ) => {
+    const first = await app.capture!.save(req);
+    expect(first.metadata.status).toBe("pending");
+    let final = first;
+    await vi.waitFor(async () => {
+      final = await app.capture!.save(req);
+      expect(final.metadata.status).toBe(expected);
+    });
+    return final;
+  };
+  return {
+    home,
+    app,
+    pageReq,
+    saveAndWait,
+    calls: () => calls,
+    setNow: (v: number) => {
+      now = v;
+    },
+    advance: (ms: number) => {
+      now += ms;
+    },
+    setFail: (v: boolean) => {
+      failLookup = v;
+    },
+    async close() {
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    },
+  };
+}
+
+it("skips web-capture background completion within 24h when no new identifiers arrive, but runs on new identifiers, expiry, prior failure, or explicit lookup", async () => {
+  const HOUR = 60 * 60 * 1000;
+  const h = await createRecentCaptureHarness(
+    "sciretriever-capture-recent-",
+    "2026-11-10T23:59:00.000Z",
+  );
+  const jobCount = () =>
+    Number(
+      (
+        readSql(h.home, "SELECT COUNT(*) AS c FROM execution_jobs")[0] as {
+          c: number;
+        }
+      ).c,
+    );
+  try {
+    const doiOnly: Identifier[] = [
+      { namespace: "doi", value: "10.5555/recent-skip" },
+    ];
+    const done1 = await h.saveAndWait(h.pageReq(doiOnly));
+    expect(done1.metadata.job_id).toBeTruthy();
+    expect(h.calls()).toBe(1);
+    const jobsAfter1 = jobCount();
+
+    h.advance(2 * HOUR);
+    const skipped1 = await h.app.capture!.save(h.pageReq(doiOnly));
+    expect(skipped1.metadata).toEqual({
+      status: "completed",
+      job_id: done1.metadata.job_id,
+      code: null,
+    });
+    expect(h.calls()).toBe(1);
+    expect(jobCount()).toBe(jobsAfter1);
+
+    h.advance(HOUR);
+    const done2 = await h.saveAndWait(
+      h.pageReq([...doiOnly, { namespace: "arxiv", value: "2501.00001" }]),
+    );
+    expect(done2.metadata.job_id).not.toBe(done1.metadata.job_id);
+    expect(h.calls()).toBe(2);
+
+    h.advance(17 * HOUR);
+    const skipped2 = await h.app.capture!.save(h.pageReq(doiOnly));
+    expect(skipped2.metadata).toEqual({
+      status: "completed",
+      job_id: done2.metadata.job_id,
+      code: null,
+    });
+    expect(h.calls()).toBe(2);
+
+    h.advance(8 * HOUR);
+    await h.saveAndWait(h.pageReq(doiOnly));
+    expect(h.calls()).toBe(3);
+
+    const explicit = await withActivity({ actor: "cli:test" }, () =>
+      runMetadataTask(h.app, {
+        kind: "lookup",
+        literature_ids: [done1.literature_id!],
+      }),
+    );
+    expect(explicit).toMatchObject({ status: "COMPLETED" });
+    expect(h.calls()).toBe(4);
+
+    h.setFail(true);
+    const failDoi: Identifier[] = [
+      { namespace: "doi", value: "10.5555/recent-fail" },
+    ];
+    await h.saveAndWait(h.pageReq(failDoi), "failed");
+    expect(h.calls()).toBe(5);
+    h.advance(HOUR);
+    await h.saveAndWait(h.pageReq(failDoi), "failed");
+    expect(h.calls()).toBe(6);
+  } finally {
+    await h.close();
+  }
+}, 30000);
+
+it("M04: lets a newer failure or interruption override an earlier successful completion", async () => {
+  const HOUR = 60 * 60 * 1000;
+  const h = await createRecentCaptureHarness(
+    "sciretriever-m04-",
+    "2026-11-10T00:00:00.000Z",
+  );
+  try {
+    const doiA: Identifier[] = [{ namespace: "doi", value: "10.5555/m04-a" }];
+    const doiArxivA: Identifier[] = [
+      ...doiA,
+      { namespace: "arxiv", value: "2501.00044" },
+    ];
+    const ok1 = await h.saveAndWait(h.pageReq(doiA, "M04 paper"));
+    expect(h.calls()).toBe(1);
+    h.advance(2 * HOUR);
+    h.setFail(true);
+    await h.saveAndWait(h.pageReq(doiArxivA, "M04 paper"), "failed");
+    expect(h.calls()).toBe(2);
+    h.advance(2 * HOUR);
+    h.setFail(false);
+    const retryAfterFail = await h.saveAndWait(
+      h.pageReq(doiArxivA, "M04 paper"),
+    );
+    expect(retryAfterFail.metadata.job_id).not.toBe(ok1.metadata.job_id);
+    expect(h.calls()).toBe(3);
+
+    const doiB: Identifier[] = [{ namespace: "doi", value: "10.5555/m04-b" }];
+    const doiArxivB: Identifier[] = [
+      ...doiB,
+      { namespace: "arxiv", value: "2501.00045" },
+    ];
+    const ok2 = await h.saveAndWait(h.pageReq(doiB, "M04b paper"));
+    expect(h.calls()).toBe(4);
+    h.advance(2 * HOUR);
+    const doneForInt = await h.saveAndWait(h.pageReq(doiArxivB, "M04b paper"));
+    expect(h.calls()).toBe(5);
+    const dbInt = new DatabaseSync(join(h.home, "catalog.sqlite"));
+    try {
+      dbInt
+        .prepare(
+          "UPDATE execution_jobs SET status='interrupted' WHERE job_id=?",
+        )
+        .run(doneForInt.metadata.job_id);
+      dbInt
+        .prepare(
+          "UPDATE intake_page_requests SET result_json=json_set(result_json,'$.metadata.status','failed') WHERE item_id=?",
+        )
+        .run(doneForInt.item_id);
+    } finally {
+      dbInt.close();
+    }
+    h.advance(2 * HOUR);
+    const retryAfterInt = await h.saveAndWait(
+      h.pageReq(doiArxivB, "M04b paper"),
+    );
+    expect(retryAfterInt.metadata.job_id).not.toBe(ok2.metadata.job_id);
+    expect(h.calls()).toBe(6);
+  } finally {
+    await h.close();
+  }
+}, 30000);
+
+it("M05: requires a verifiable job_id anchor and does not extend 24h via null-job or intake-needs-metadata at 20/40/60h", async () => {
+  const HOUR = 60 * 60 * 1000;
+  const start = Date.parse("2026-11-12T00:00:00.000Z");
+  const h = await createRecentCaptureHarness(
+    "sciretriever-m05-",
+    "2026-11-12T00:00:00.000Z",
+  );
+  try {
+    const doiB: Identifier[] = [
+      { namespace: "doi", value: "10.5555/m05-null" },
+    ];
+    const seeded = await h.saveAndWait(h.pageReq(doiB, "M05 paper"));
+    expect(h.calls()).toBe(1);
+    const dbM05 = new DatabaseSync(join(h.home, "catalog.sqlite"));
+    try {
+      dbM05
+        .prepare(
+          "UPDATE intake_page_requests SET result_json=json_set(result_json,'$.metadata.status','partial','$.metadata.job_id',NULL,'$.metadata.code','intake-needs-metadata') WHERE item_id=?",
+        )
+        .run(seeded.item_id);
+      dbM05
+        .prepare("DELETE FROM execution_jobs WHERE job_id=?")
+        .run(seeded.metadata.job_id);
+    } finally {
+      dbM05.close();
+    }
+    for (const hours of [20, 40, 60]) {
+      h.setNow(start + hours * HOUR);
+      const beforeCalls = h.calls();
+      const res = await h.saveAndWait(h.pageReq(doiB, "M05 paper"));
+      expect(h.calls()).toBe(beforeCalls + 1);
+      const dbW = new DatabaseSync(join(h.home, "catalog.sqlite"));
+      try {
+        dbW
+          .prepare(
+            "UPDATE intake_page_requests SET result_json=json_set(result_json,'$.metadata.status','completed','$.metadata.job_id',NULL,'$.metadata.code',NULL) WHERE item_id=?",
+          )
+          .run(res.item_id);
+        dbW
+          .prepare("DELETE FROM execution_jobs WHERE job_id=?")
+          .run(res.metadata.job_id);
+      } finally {
+        dbW.close();
+      }
+    }
+  } finally {
+    await h.close();
+  }
+}, 30000);
+
+it("M04-153: orders attempts by initiation time across interleaved completions and ignores uncommitted web-capture jobs in fallback", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-m04-153-"));
+  const seenKeys: (readonly Identifier[])[] = [];
+  type Control = {
+    started: Promise<void>;
+    markStarted: () => void;
+    release: (fail?: boolean) => void;
+    wait: Promise<boolean>;
+  };
+  const makeControl = (): Control => {
+    let markStarted!: () => void;
+    let release!: (fail?: boolean) => void;
+    const started = new Promise<void>((r) => {
+      markStarted = r;
+    });
+    const wait = new Promise<boolean>((r) => {
+      release = (fail = false) => r(fail);
+    });
+    return { started, markStarted, release, wait };
+  };
+  const queue: Control[] = [];
+  const pageReq = (identifiers: readonly Identifier[], title: string) =>
+    syntheticCaptureRequest({
+      request_id: randomUUID(),
+      metadata: { ...EMPTY_METADATA, title, identifiers },
+      folder_ids: [],
+    });
+  const app = await createApplication(home, {
+    indexRefreshIntervalMs: null,
+    importSessions: { maintain: false },
+    metadata: {
+      lookup_ports: [
+        {
+          provider_name: "crossref" as const,
+          open_lookup(key: { readonly identifiers: readonly Identifier[] }) {
+            seenKeys.push(key.identifiers);
+            const ctrl = queue.shift();
+            let sent = false;
+            return {
+              async pull_raw_item() {
+                if (sent) return null;
+                sent = true;
+                if (ctrl) {
+                  ctrl.markStarted();
+                  const shouldFail = await ctrl.wait;
+                  if (shouldFail) throw new Error("Synthetic B failure");
+                }
+                return { raw_item: {}, source_exhausted_after: true };
+              },
+              convert_raw_item: () => ({
+                relations: [],
+                observations: [
+                  makeObservation(
+                    { kind: "metadata-provider", name: "crossref" },
+                    `r-${seenKeys.length}`,
+                    "Provider title",
+                    key.identifiers,
+                    "Provider abstract",
+                  ),
+                ],
+              }),
+            };
+          },
+        },
+      ],
+    },
+  });
+  const waitStatus = async (req: unknown, status: "completed" | "failed") => {
+    let cur!: Awaited<ReturnType<NonNullable<typeof app.capture>["save"]>>;
+    await vi.waitFor(async () => {
+      cur = await app.capture!.save(req);
+      expect(cur.metadata.status).toBe(status);
+    });
+    return cur;
+  };
+  const pendingControls: Control[] = [];
+  try {
+    // 1) Interleaving A (DOI only, starts first, succeeds last) vs B (DOI+arXiv, starts later, fails earlier).
+    const doi1: Identifier[] = [
+      { namespace: "doi", value: "10.5555/m04-int1" },
+    ];
+    const doiArxiv1: Identifier[] = [
+      ...doi1,
+      { namespace: "arxiv", value: "2501.00153" },
+    ];
+    const ctrlA1 = makeControl();
+    const ctrlB1 = makeControl();
+    pendingControls.push(ctrlA1, ctrlB1);
+    queue.push(ctrlA1, ctrlB1);
+    const reqA1 = pageReq(doi1, "Interleave 1");
+    expect((await app.capture!.save(reqA1)).metadata.status).toBe("pending");
+    await ctrlA1.started;
+    expect(seenKeys[0]).toEqual(doi1);
+
+    await new Promise((r) => setTimeout(r, 25));
+    const reqB1 = pageReq(doiArxiv1, "Interleave 1");
+    expect((await app.capture!.save(reqB1)).metadata.status).toBe("pending");
+    await ctrlB1.started;
+    expect(seenKeys[1]).toEqual(expect.arrayContaining(doiArxiv1));
+    ctrlB1.release(true);
+    await waitStatus(reqB1, "failed");
+
+    await new Promise((r) => setTimeout(r, 25));
+    ctrlA1.release(false);
+    const doneA1 = await waitStatus(reqA1, "completed");
+
+    const reqC1 = pageReq(doiArxiv1, "Interleave 1");
+    const firstC1 = await app.capture!.save(reqC1);
+    expect(firstC1.metadata.status).toBe("pending");
+    const doneC1 = await waitStatus(reqC1, "completed");
+    expect(doneC1.metadata.job_id).not.toBe(doneA1.metadata.job_id);
+    expect(seenKeys).toHaveLength(3);
+    expect(seenKeys[2]).toEqual(expect.arrayContaining(doiArxiv1));
+
+    // 2) Interleaving A (DOI only, starts first, succeeds) while B (DOI+arXiv, starts later) is still pending.
+    const doi2: Identifier[] = [
+      { namespace: "doi", value: "10.5555/m04-int2" },
+    ];
+    const doiArxiv2: Identifier[] = [
+      ...doi2,
+      { namespace: "arxiv", value: "2501.00154" },
+    ];
+    const ctrlA2 = makeControl();
+    const ctrlB2 = makeControl();
+    pendingControls.push(ctrlA2, ctrlB2);
+    queue.push(ctrlA2, ctrlB2);
+    const reqA2 = pageReq(doi2, "Interleave 2");
+    expect((await app.capture!.save(reqA2)).metadata.status).toBe("pending");
+    await ctrlA2.started;
+
+    await new Promise((r) => setTimeout(r, 25));
+    const reqB2 = pageReq(doiArxiv2, "Interleave 2");
+    expect((await app.capture!.save(reqB2)).metadata.status).toBe("pending");
+    await ctrlB2.started;
+
+    await new Promise((r) => setTimeout(r, 25));
+    ctrlA2.release(false);
+    const doneA2 = await waitStatus(reqA2, "completed");
+
+    const reqC2 = pageReq(doiArxiv2, "Interleave 2");
+    const firstC2 = await app.capture!.save(reqC2);
+    expect(firstC2.metadata.status).toBe("pending");
+    const doneC2 = await waitStatus(reqC2, "completed");
+    expect(doneC2.metadata.job_id).not.toBe(doneA2.metadata.job_id);
+    expect(seenKeys).toHaveLength(6);
+    expect(seenKeys[5]).toEqual(expect.arrayContaining(doiArxiv2));
+    ctrlB2.release(false);
+    await waitStatus(reqB2, "completed");
+
+    // 3) Late receipt writeback: web-capture job is already completed in execution_jobs while receipt is still pending/null.
+    const doi3: Identifier[] = [
+      { namespace: "doi", value: "10.5555/m04-late" },
+    ];
+    const reqA3 = pageReq(doi3, "Late receipt");
+    expect((await app.capture!.save(reqA3)).metadata.status).toBe("pending");
+    const doneA3 = await waitStatus(reqA3, "completed");
+    const db = new DatabaseSync(join(home, "catalog.sqlite"));
+    try {
+      db.prepare(
+        "UPDATE intake_page_requests SET result_json=json_set(result_json,'$.metadata.status','pending','$.metadata.job_id',NULL) WHERE item_id=?",
+      ).run(doneA3.item_id);
+    } finally {
+      db.close();
+    }
+    const reqC3 = pageReq(doi3, "Late receipt");
+    const firstC3 = await app.capture!.save(reqC3);
+    expect(firstC3.metadata.status).toBe("pending");
+    const doneC3 = await waitStatus(reqC3, "completed");
+    expect(doneC3.metadata.job_id).not.toBe(doneA3.metadata.job_id);
+    expect(seenKeys).toHaveLength(8);
+    expect(seenKeys[7]).toEqual(doi3);
+  } finally {
+    for (const c of pendingControls) c.release(false);
+    await app.close();
     await rm(home, { recursive: true, force: true });
   }
 }, 30000);

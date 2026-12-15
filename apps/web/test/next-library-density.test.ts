@@ -23,6 +23,11 @@ async function menuContent(page: Page) {
     );
 }
 const ready = FIXTURE_LITERATURE.metadata.title!;
+/** List or table, from the toolbar's “显示” menu. */
+async function display(page: Page, name: "列表" | "表格") {
+  await page.getByRole("button", { name: "显示", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
 const query = (page: Page) =>
   JSON.parse(new URL(page.url()).searchParams.get("query") ?? "{}");
 
@@ -88,15 +93,14 @@ it("keeps the toolbar on one line and leaves the search words out of the filter 
     const toolbar = page.locator(".library-toolbar-actions");
     const filter = toolbar.getByRole("button", { name: /^筛选/u });
     expect(await filter.textContent()).toBe("筛选");
-    // “排序：最近加入”, “显示：列表 / 表格”, 批量操作.
+    // No sort menu: the heads sort (page specs “表头、列与排序”); “显示”
+    // and 批量操作 are menus.
+    expect(await toolbar.getByRole("button", { name: /排序/u }).count()).toBe(
+      0,
+    );
     expect(
-      await toolbar
-        .getByRole("button", { name: /排序/u })
-        .and(page.locator('[aria-haspopup="listbox"]'))
-        .textContent(),
-    ).toBe("排序：最近加入");
-    const display = toolbar.locator(".library-display");
-    expect(await display.innerText()).toMatch(/^显示\s*列表\s*表格$/u);
+      await toolbar.locator(".library-display").getAttribute("aria-haspopup"),
+    ).toBe("true");
     const batch = toolbar.getByRole("button", {
       name: "批量操作",
       exact: true,
@@ -109,7 +113,7 @@ it("keeps the toolbar on one line and leaves the search words out of the filter 
     expect(await colour(batch)).toBe(await colour(filter));
     const tops = await toolbar
       .locator(
-        ".library-filter-toggle, .ui-select, .library-display, .ui-button:last-child",
+        ".library-filter-toggle, .library-display, .ui-button:last-child",
       )
       .evaluateAll((items) =>
         items.map((item) => Math.round(item.getBoundingClientRect().top)),
@@ -311,7 +315,7 @@ it("shows a table display that selects, sorts by its heads and is remembered in 
   const w = await nextWorkspace();
   try {
     const page = w.page;
-    await page.getByRole("tab", { name: "表格", exact: true }).click();
+    await display(page, "表格");
     const table = page.getByRole("table", { name: "文献列表" });
     await table.waitFor();
     const heads = await table
@@ -322,8 +326,9 @@ it("shows a table display that selects, sorts by its heads and is remembered in 
     expect(heads.filter(Boolean)).toEqual([
       "标题",
       "作者",
-      "期刊",
       "年份",
+      "期刊",
+      "添加时间",
       "材料",
     ]);
     const rows = table.locator('.paper-row[data-display="table"]');
@@ -332,7 +337,7 @@ it("shows a table display that selects, sorts by its heads and is remembered in 
       items.map((item) => item.getBoundingClientRect().height),
     ))
       expect(height).toBe(32);
-    // Only title and year sort: the service has those orders.
+    // Every head but the materials sorts (page specs “能排序的列”).
     const sortable = await table
       .getByRole("columnheader")
       .evaluateAll((items) =>
@@ -340,7 +345,7 @@ it("shows a table display that selects, sorts by its heads and is remembered in 
           .filter((item) => item.querySelector("button"))
           .map((item) => (item.textContent ?? "").replace(/[↑↓]/gu, "")),
       );
-    expect(sortable).toEqual(["标题", "年份"]);
+    expect(sortable).toEqual(["标题", "作者", "年份", "期刊", "添加时间"]);
     const head = (name: string) =>
       table.getByRole("columnheader", { name: new RegExp(`^${name}`) });
     await head("标题").getByRole("button").click();
@@ -363,8 +368,7 @@ it("shows a table display that selects, sorts by its heads and is remembered in 
     const material = (title: string) =>
       table
         .getByRole("row", { name: title, exact: true })
-        .getByRole("cell")
-        .nth(5);
+        .locator("[data-column='material']");
     expect(await material(ready).innerText()).toBe("有全文");
     expect(await material("Unparsed source").innerText()).toBe("");
     // The selection is the list's: keyboard, Shift+click, the bar.
@@ -402,7 +406,7 @@ it("shows a table display that selects, sorts by its heads and is remembered in 
     await page.locator(".reader-workspace").waitFor();
     await page.goBack();
     await table.waitFor();
-    await page.getByRole("tab", { name: "列表", exact: true }).click();
+    await display(page, "列表");
     await page.getByRole("article", { name: ready, exact: true }).waitFor();
     expect(await page.getByRole("table", { name: "文献列表" }).count()).toBe(0);
     expect(w.errors).toEqual([]);

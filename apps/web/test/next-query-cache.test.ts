@@ -93,6 +93,10 @@ it("parses current view links and fixed sources without mapping retired workspac
   expect(route.reader).toBe("doc");
   expect(route.parameters.get("document")).toBe("fixed-version");
   expect(parseUrl('?query={"statuses":["invented"]}').error).not.toBeNull();
+  // The heads' sorts (technical 06 2.1.2); 添加时间 when the address has none.
+  expect(parseUrl("?view=lib").sort).toBe("added-desc");
+  expect(parseUrl("?view=lib&sort=author-desc").sort).toBe("author-desc");
+  expect(parseUrl("?view=lib&sort=invented").error).not.toBeNull();
 });
 
 it("keeps a newer pushed Browser session when an older view read finishes late", async () => {

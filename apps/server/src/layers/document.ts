@@ -27,6 +27,7 @@ import {
   type TranslationLanguage,
 } from "@sciretriever/contracts";
 import { remoteRetryDelayMs } from "../archive/text-session.js";
+import { withLane2ModelSlot } from "../archive/lane2-parallel.js";
 import {
   LEGACY_ARRANGED_DOCUMENT_BUILDER,
   isArrangedBuilder,
@@ -938,21 +939,13 @@ export class DocumentLayersService {
     signal?: AbortSignal,
   ): Promise<Reply> {
     let reply: Reply;
+    const { version, language, ...rest } = request;
+    const input_sha256 = sha(
+      JSON.stringify([version, language ?? null, rest.user]),
+    );
     try {
-      reply = await this.options.model.structured(
-        {
-          system: request.system,
-          user: request.user,
-          media_type: request.media_type,
-          schema: request.schema,
-          input_sha256: sha(
-            JSON.stringify([
-              request.version,
-              request.language ?? null,
-              request.user,
-            ]),
-          ),
-        },
+      reply = await withLane2ModelSlot(
+        () => this.options.model.structured({ ...rest, input_sha256 }, signal),
         signal,
       );
     } catch (error) {

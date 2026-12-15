@@ -18,7 +18,7 @@ import {
   Rows,
   TextField,
 } from "../../components/index.js";
-import { invalidateLibraryContents, useApi } from "../../data/query.js";
+import { useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import type { ApiClient } from "../../data/api.js";
 import { navigate } from "../../data/url.js";
@@ -47,10 +47,7 @@ import {
   type BatchFile,
   type BatchSummary,
 } from "../../data/imports.js";
-import {
-  readIntakeBatch,
-  renameIntakeBatch,
-} from "../../data/intake-batches.js";
+import { renameIntakeBatch } from "../../data/intake-batches.js";
 import { lookupItems, lookupParts } from "../../data/intake-lookup.js";
 import {
   failedLine,
@@ -66,6 +63,7 @@ import { BatchBadge, Counts, MergedLine, PartsBar } from "./batch-parts.js";
 import { skippedByBatch } from "../../data/intake-drop.js";
 import { ParseDialog } from "./ParseDialog.js";
 import { LookupCounts, LookupLines, LookupReport } from "./LookupBatch.js";
+import { batchKey, batchReadMs, useBatchStatus } from "./batch-reads.js";
 import {
   WithdrawalReport,
   WithdrawDialog,
@@ -120,7 +118,6 @@ function Annotations({
   );
 }
 
-const batchKey = (id: string) => ["library", "intake-batches", "page", id];
 /** PDF folders chosen on this page, kept until the page is reloaded. */
 const folders = new Map<string, File[]>();
 
@@ -567,27 +564,8 @@ function RuledPart({
 export function BatchPage({ id }: { id: string }) {
   const api = useApi(),
     queries = useQueryClient();
-  const status = useQuery({
-    queryKey: batchKey(id),
-    queryFn: ({ signal }) => readIntakeBatch(api, id, signal),
-    refetchInterval: (query) =>
-      pacedInterval(
-        query,
-        query.state.data && !isActive(query.state.data) ? false : 3000,
-      ),
-  });
+  const { status, since } = useBatchStatus(id);
   const batch = status.data;
-  // The service takes a batch in by itself (ADR 0079): once this page sees
-  // it ended — on the way or already on the first read — the library and
-  // folder counts are read again, once.
-  const wasActive = useRef<boolean | null>(null);
-  useEffect(() => {
-    if (!batch) return;
-    const active = isActive(batch);
-    if (wasActive.current !== false && !active)
-      invalidateLibraryContents(queries);
-    wasActive.current = active;
-  }, [batch, queries]);
   const imported = batch?.kind === "import";
   // Named lines (page specs “找文献 · 指定文献”) show line by line.
   const named = imported && batch?.request.format === "lookup";
@@ -614,7 +592,8 @@ export function BatchPage({ id }: { id: string }) {
     enabled: imported && collecting && started,
     // Recognition goes on in the service; its progress is read until the
     // batch is taken in.
-    refetchInterval: (query) => pacedInterval(query, collecting ? 3000 : false),
+    refetchInterval: (query) =>
+      pacedInterval(query, collecting ? batchReadMs(batch, since) : false),
   });
   const ended = !!batch && !collecting;
   const report = useQuery({
@@ -629,7 +608,7 @@ export function BatchPage({ id }: { id: string }) {
     },
     enabled: imported && ended && batch?.state !== "withdrawn",
     refetchInterval: (query) =>
-      pacedInterval(query, batch && isActive(batch) ? 3000 : false),
+      pacedInterval(query, batch ? batchReadMs(batch, since) : false),
   });
   const files = useQuery({
     queryKey: [...batchKey(id), "files"],
@@ -1124,7 +1103,11 @@ export function BatchPage({ id }: { id: string }) {
           {layoutLine(report.data?.summary.path_folders ?? null)}
           <p className="intake-batch-line">{fullTextLine(batch.full_text)}</p>
           {named ? (
-            <LookupReport items={report.data?.items ?? []} />
+            <LookupReport
+              items={report.data?.items ?? []}
+              batch={id}
+              state={state}
+            />
           ) : problems.length ? (
             <DataTable
               label="冲突与未入库"

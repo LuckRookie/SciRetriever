@@ -51,8 +51,18 @@ it("opens keyboard search and the task page without starting work, and preserves
       // “只有书目” is the papers without a primary PDF whose automatic routes
       // are not exhausted; those are “没找到 PDF” (page specs “界面用词”).
     ).toMatchObject({ statuses: ["UNREVIEWED"], needs_manual_pdf: false });
-    await select(page, "排序", "标题：Z–A");
-    expect(new URL(page.url()).searchParams.get("sort")).toBe("title-desc");
+    // The heads sort (page specs “表头、列与排序”): A to Z, then Z to A.
+    const titleHead = page
+      .locator(".library-list-head")
+      .getByRole("button", { name: "标题", exact: true });
+    await titleHead.click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("sort"))
+      .toBe("title-asc");
+    await titleHead.click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("sort"))
+      .toBe("title-desc");
     // The right column shows the current row, without a veil (page specs “右栏”).
     const preview = page.getByRole("region", { name: "文献预览", exact: true });
     await preview
@@ -456,29 +466,20 @@ it("marks draft rows, filters and sorts by the draft facts, and hands the result
     expect(await draftRow.locator(".paper-status").innerText()).not.toContain(
       "未校对",
     );
-    // The sort menu offers the two draft facts processing does not need.
-    await page
-      .getByRole("button", { name: /排序/ })
-      .and(page.locator('[aria-haspopup="listbox"]'))
-      .click();
-    const sorts = await page.getByRole("option").allInnerTexts();
-    expect(sorts).toEqual(
-      expect.arrayContaining([
-        "与 PDF 自带文字的差异：多到少",
-        "扫描页：多到少",
-      ]),
-    );
-    expect(sorts).not.toContain("被结果引用：多到少");
-    expect(sorts).not.toContain("未找到的引用：多到少");
-    await page.keyboard.press("Escape");
-    await select(page, "排序", "与 PDF 自带文字的差异：多到少");
-    expect(new URL(page.url()).searchParams.get("sort")).toBe(
-      "draft-differences-desc",
-    );
+    // Sorted by a draft fact (its column comes with its condition; an
+    // address can ask too), the row's note carries the count.
+    const sortBy = async (value: string) => {
+      const url = new URL(page.url());
+      url.searchParams.set("sort", value);
+      await page.goto(url.href);
+      // The page is read anew; its rows first, then their notes.
+      await page.locator(".paper-row").first().waitFor();
+    };
+    await sortBy("draft-differences-desc");
     await expect
       .poll(() => draftRow.locator(".paper-status-note").allInnerTexts())
       .toContain("未校对 · 差异 0 段");
-    await select(page, "排序", "扫描页：多到少");
+    await sortBy("image-only-pages-desc");
     await expect
       .poll(() => draftRow.locator(".paper-status-note").allInnerTexts())
       .toContain("未校对 · 扫描 0 页");

@@ -3,13 +3,20 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const { nameCatalogInsertColumns }: typeof import("./catalog-ddl.js") =
   await import(new URL("./catalog-ddl" + suffix, import.meta.url).href);
+const { catalogBackfillPending }: typeof import("./catalog-backfill.js") =
+  await import(new URL("./catalog-backfill" + suffix, import.meta.url).href);
 const {
   refreshDiscoveryIntegrity,
-  refreshDiscoveryMembers,
-  refreshFolderMembers,
-  refreshIntakeMembers,
 }: typeof import("./library-paging-schema.js") = await import(
   new URL("./library-paging-schema" + suffix, import.meta.url).href
+);
+const {
+  LIBRARY_ADDED_AT_ORDER_ADDITION,
+  refreshDiscoveryMembersAdded,
+  refreshFolderMembersAdded,
+  refreshIntakeMembersAdded,
+}: typeof import("./library-added-at-schema.js") = await import(
+  new URL("./library-added-at-schema" + suffix, import.meta.url).href
 );
 const { historicalCollectionTimeSql }: typeof import("./schema.js") =
   await import(new URL("./schema" + suffix, import.meta.url).href);
@@ -28,13 +35,13 @@ const stages = [
   },
   {
     table: "folder_members",
-    writes: refreshFolderMembers(
+    writes: refreshFolderMembersAdded(
       `SELECT DISTINCT literature_id FROM folder_members ${range}`,
     ),
   },
   {
     table: "intake_batch_members",
-    writes: refreshIntakeMembers(
+    writes: refreshIntakeMembersAdded(
       `SELECT batch_id AS scope_id,literature_id FROM intake_batch_members ${range}`,
     ),
   },
@@ -42,7 +49,7 @@ const stages = [
     (table) => ({
       table,
       writes: [
-        ...refreshDiscoveryMembers(
+        ...refreshDiscoveryMembersAdded(
           `SELECT DISTINCT discovery_run_id AS scope_id,actual_literature_id AS literature_id FROM ${table} ${range}`,
         ),
         ...refreshDiscoveryIntegrity(
@@ -65,6 +72,13 @@ export function libraryPagingReady(db: DatabaseSync): boolean {
       "SELECT 1 FROM library_paging_progress WHERE singleton=1 AND stage=?",
     )
     .get(stages.length);
+}
+
+export function orderedMembersReady(db: DatabaseSync): boolean {
+  return (
+    libraryPagingReady(db) &&
+    !catalogBackfillPending(db, LIBRARY_ADDED_AT_ORDER_ADDITION)
+  );
 }
 
 export function initializeLibraryPaging(db: DatabaseSync) {

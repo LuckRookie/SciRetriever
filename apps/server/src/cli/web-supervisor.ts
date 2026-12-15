@@ -43,6 +43,7 @@ import { createLogger } from "../logging/index.js";
 import type { BudgetClock, BudgetLimits } from "../network/budget.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { openLockedAccountStore } from "./accounts.js";
+import { handleWorkerStartupFailure } from "./upgrade-libraries.js";
 import {
   validateWorkbenchAccess,
   type WorkbenchAccessOptions,
@@ -329,6 +330,8 @@ class ManagedLibraryProcess {
   private hasBeenReady = false;
   /** Monotonic epoch incremented on reopen() so a stale failing worker's exit cannot re-mark failed. */
   private reopenEpoch = 0;
+  private autoUpgradeAttempted = false;
+  private autoUpgrade: ReturnType<typeof handleWorkerStartupFailure> = null;
 
   constructor(private readonly ctx: ManagedLibraryContext) {
     this.accountId = ctx.accountId;
@@ -817,6 +820,7 @@ class ManagedLibraryProcess {
       can_cancel: false,
     });
     let startupFailed = false,
+      autoUpgradeHandled = false,
       operatorStopped = false,
       workerReady = false;
     const worker = fork(this.ctx.entry, [], {
@@ -951,6 +955,7 @@ class ManagedLibraryProcess {
           socket_path: this.socketPath,
         };
         workerReady = true;
+        this.autoUpgradeAttempted = false;
         this.readyWorkers.add(worker);
         this.hasBeenReady = true;
         this.ready = r;
@@ -1366,70 +1371,15 @@ class ManagedLibraryProcess {
           accepted,
         });
       } else if (message.event === "startup-failed") {
-        this.clearStartupTimer();
-        startupFailed = true;
-        if (this.child === worker) {
-          this.child = undefined;
-        }
-        const staleReopen = launchEpoch !== this.reopenEpoch;
-        if (!staleReopen) {
-          this.failed = true;
-        }
-        const code =
-          typeof message.code === "string" &&
-          /^[a-z0-9][a-z0-9._-]{0,95}$/iu.test(message.code)
-            ? message.code
-            : "web-startup-failed";
-        const reason =
-          typeof message.reason === "string" && message.reason.trim().length > 0
-            ? message.reason.trim().slice(0, 256)
-            : "Library process failed during startup.";
-        if (!staleReopen) {
-          this.failureCode = code;
-          this.failureReason = reason;
-          void this.releaseLocks();
-        }
-        log.error("library-startup-failed", {
-          account_id: this.accountId,
+        autoUpgradeHandled = this.handleStartupFailed(
+          worker,
           generation,
-          failure_code: code,
-          failure_reason: reason,
-        });
-        if (
-          code === "web-key-file-invalid" &&
-          typeof message.key_file === "string"
-        ) {
-          this.diagnostic(code, undefined, undefined, undefined, {
-            failure_code: code,
-            reason,
-          });
-          this.settleStartupWaiter(null);
-          this.rejectFirst(new WebKeyFileError(message.key_file, reason));
-        } else if (
-          code === "catalog-addition-required" &&
-          typeof message.addition === "string"
-        ) {
-          this.diagnostic(code, undefined, undefined, undefined, {
-            failure_code: code,
-            reason,
-          });
-          this.settleStartupWaiter(null);
-          this.rejectFirst(
-            new CatalogSchemaError(code, undefined, message.addition),
-          );
-        } else {
-          this.diagnostic(
-            code === "account-configuration-invalid"
-              ? code
-              : "web-startup-failed",
-            undefined,
-            undefined,
-            undefined,
-            { failure_code: code, reason },
-          );
-          this.settleStartupWaiter(null);
-          this.rejectFirst(new WebSupervisorError(code, reason));
-        }
+          launchEpoch,
+          handoffBootstrap,
+          target,
+          message,
+        );
+        startupFailed = !autoUpgradeHandled;
       } else if (message.event === "operator-stop") {
         operatorStopped = true;
         if (this.alwaysOn) {
@@ -1508,6 +1458,7 @@ class ManagedLibraryProcess {
     worker.once("exit", (code, signal) => {
       resolveExit();
       this.ctx.resources.releaseOwner(ownerKey);
+      if (autoUpgradeHandled) return;
       if (launchEpoch !== this.reopenEpoch) {
         if (worker === this.child) {
           this.clearStartupTimer();
@@ -1626,6 +1577,69 @@ class ManagedLibraryProcess {
     this.post(worker, start);
   }
 
+  private cancelStartupAndPending() {
+    this.backingOff = false;
+    this.applyCancelled = true;
+    this.autoUpgrade?.abort.abort();
+    this.clearStartupTimer();
+    this.cancelPending();
+    this.settleStartupWaiter(null);
+  }
+
+  private handleStartupFailed(
+    worker: ChildProcess,
+    generation: number,
+    launchEpoch: number,
+    handoff: boolean,
+    target: string | null,
+    message: Record<string, unknown>,
+  ): boolean {
+    this.clearStartupTimer();
+    if (this.child === worker) this.child = undefined;
+    const isActive = () =>
+      launchEpoch === this.reopenEpoch &&
+      !this.portalStopping &&
+      !this.gracefulStopping;
+    const upgrade = handleWorkerStartupFailure({
+      accountId: this.accountId,
+      generation,
+      systemHome: this.ctx.systemHome,
+      libraryHome: this.libraryHome,
+      message,
+      canAutoUpgrade: isActive() && !this.autoUpgradeAttempted,
+      isActive,
+      waitForExit: () => this.waitForChildExit(worker, 2000),
+      onRestart: () => this.launch(handoff, target),
+      onTerminalFailure: (f) => {
+        if (launchEpoch === this.reopenEpoch) {
+          this.failed = true;
+          this.failureCode = f.code;
+          this.failureReason = f.reason;
+          void this.releaseLocks();
+        }
+        this.diagnostic(f.diagCode, undefined, undefined, undefined, {
+          failure_code: f.code,
+          reason: f.reason,
+        });
+        this.settleStartupWaiter(null);
+        this.rejectFirst(
+          f.keyFile
+            ? new WebKeyFileError(f.keyFile, f.reason)
+            : f.addition
+              ? new CatalogSchemaError(f.code, undefined, f.addition)
+              : new WebSupervisorError(f.code, f.reason),
+        );
+      },
+    });
+    if (!upgrade) return false;
+    this.autoUpgradeAttempted = true;
+    this.autoUpgrade = upgrade;
+    void upgrade.run.finally(() => {
+      if (this.autoUpgrade === upgrade) this.autoUpgrade = null;
+    });
+    return true;
+  }
+
   /** Gracefully stop a single library (idle close, capacity eviction, stale config, or disable). */
   async stopGracefully(reason: string): Promise<void> {
     if (this.portalStopping) return this.stop(false);
@@ -1637,12 +1651,8 @@ class ManagedLibraryProcess {
     }
     this.closingRun = (async () => {
       this.gracefulStopping = true;
-      this.backingOff = false;
       this.configStale = false;
-      this.applyCancelled = true;
-      this.clearStartupTimer();
-      this.cancelPending();
-      this.settleStartupWaiter(null);
+      this.cancelStartupAndPending();
       this.diagnostic(reason);
       const worker = this.child;
       if (worker) {
@@ -1656,11 +1666,13 @@ class ManagedLibraryProcess {
         worker,
         this.ctx.options.stopTimeoutMs ?? 5000,
       );
+      await this.autoUpgrade?.run;
       await this.applyRun;
       await this.releaseLocks();
       this.ready = undefined;
       this.child = undefined;
       this.hasBeenReady = false;
+      this.autoUpgradeAttempted = false;
       this.gracefulStopping = false;
     })().finally(() => {
       this.closingRun = undefined;
@@ -1678,10 +1690,9 @@ class ManagedLibraryProcess {
     this.failureCode = null;
     this.failureReason = null;
     this.backingOff = false;
+    this.autoUpgradeAttempted = false;
     this.failures.length = 0;
-    if (!this.isOpen && !this.startupWaiter) {
-      this.child = undefined;
-    }
+    if (!this.isOpen && !this.startupWaiter) this.child = undefined;
     if (
       this.alwaysOn &&
       !this.isOpen &&
@@ -1697,11 +1708,7 @@ class ManagedLibraryProcess {
     if (!this.portalStopping) {
       this.portalStopping = true;
       this.gracefulStopping = true;
-      this.backingOff = false;
-      this.applyCancelled = true;
-      this.clearStartupTimer();
-      this.cancelPending();
-      this.settleStartupWaiter(null);
+      this.cancelStartupAndPending();
       this.update({
         state: protocolFailed ? "failed" : "stopping",
         can_cancel: false,
@@ -1725,12 +1732,14 @@ class ManagedLibraryProcess {
         });
       }
     }
+    this.rejectFirst(new WebSupervisorError("web-stopped-before-ready"));
     await this.closingRun;
     await this.waitForChildExit(
       worker ?? this.child,
       this.ctx.options.stopTimeoutMs ??
         (protocolFailed || this.failed ? 2000 : 5000),
     );
+    await this.autoUpgrade?.run;
     await this.applyRun;
     await this.releaseLocks();
   }

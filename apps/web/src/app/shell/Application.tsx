@@ -1138,7 +1138,6 @@ function Workspace({ api }: { api: ApiClient }) {
     <header
       className={`workspace-header top-bar${readerPage ? " reader-topbar" : ""}`}
       ref={topBar}
-      data-tabs={allTabs ? "all" : noTabs ? "none" : "current"}
     >
       <span className="brand-mark" title="SciRetriever" aria-hidden="true">
         S

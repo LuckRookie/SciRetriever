@@ -297,6 +297,7 @@ WebPageData                         # 规则见文献与材料 6.4.5
 IntakePagePreview
   found: bool                       # 库里有这一篇（文献库或候选），含按相似认定
   collected: bool                   # found 且在文献库；候选为 false，收藏会把它收进文献库（ADR 0067 第 3 节）
+  folder_ids?: tuple[FolderId, ...] # collected 时它直接所在的文件夹（不含上级，撤回的文件夹与成员不算）；候选与没找到为空；2026-12-15 之前的服务不返回
   matched_by: "identity" | "similarity" | None   # 已在库时：按标识（含严格后备键）或按相似（疑似重复）
   literature_id: LiteratureId | None
   library_title: str | None         # 已在库时为库里那一篇的当前标题

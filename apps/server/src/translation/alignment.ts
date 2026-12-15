@@ -18,6 +18,7 @@ import {
   type TranslationLanguage,
 } from "@sciretriever/contracts";
 import { remoteRetryDelayMs } from "../archive/text-session.js";
+import { withLane2ModelSlot } from "../archive/lane2-parallel.js";
 import {
   LEGACY_ARRANGED_DOCUMENT_BUILDER,
   isArrangedBuilder,
@@ -438,6 +439,18 @@ interface PreparedAlignUnit {
 const formatChunks = (chunks: readonly AlignChunk[]) =>
   chunks.map((c, i) => `[${i + 1}]${c.text}`).join(" ");
 
+const alignBatchHash = (language: TranslationLanguage, body: unknown) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify([
+        DOCUMENT_ALIGNMENT_PROMPT_VERSION,
+        ALIGN_CHUNK_RULE,
+        language,
+        body,
+      ]),
+    )
+    .digest("hex");
+
 /**
  * The archive step `align` (ADR 0076, spec 9.9): chunk-level alignment of a
  * stored full-text translation against the proofread Markdown.
@@ -467,24 +480,23 @@ export class DocumentAlignmentService {
   get language() {
     return this.options.store.language;
   }
+  get concurrency() {
+    return this.options.concurrency;
+  }
 
-  /** Current stored translation sha256 for this content version and language, or null. */
   async translationSha256(
-    document_version_id: string,
-    content_version: string,
+    docId: string,
+    contentVersion: string,
     language: TranslationLanguage = this.options.store.language,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    return (
-      (
-        await this.options.store.row(
-          document_version_id,
-          content_version,
-          language,
-          signal,
-        )
-      )?.sha256 ?? null
+    const row = await this.options.store.row(
+      docId,
+      contentVersion,
+      language,
+      signal,
     );
+    return row?.sha256 ?? null;
   }
 
   build(input: AlignStepInput, signal?: AbortSignal) {
@@ -514,11 +526,10 @@ export class DocumentAlignmentService {
       version.builder_version === LEGACY_ARRANGED_DOCUMENT_BUILDER ||
       version.source_material_ref.literature_id !== input.literature_id ||
       version.source_material_ref.asset_id !== input.asset_id
-    ) {
+    )
       throw new AlignmentStepError("alignment-unavailable", {
         failure_code: "alignment-not-archived",
       });
-    }
     const text = await new SqliteArchiveTextStorage(database, files).load(
       version.proofread_id,
       signal,
@@ -531,20 +542,25 @@ export class DocumentAlignmentService {
       !text ||
       !annotation ||
       annotation.document_version_id !== version.document_version_id
-    ) {
+    )
       throw new AlignmentStepError("alignment-unavailable", {
         failure_code: "alignment-not-archived",
       });
-    }
     const content_version = await archiveContentVersion(
       version.document_version_id,
       annotation.annotation_id,
     );
-    const noneUsage = {
-      calls: 0,
-      input_tokens: 0,
-      output_tokens: 0,
-      usage_complete: true,
+    const emptyCounts = {
+      units: 0,
+      aligned: 0,
+      unaligned: 0,
+      reused: 0,
+      batches: 0,
+      repair_rounds: 0,
+      source_chunks: 0,
+      translation_chunks: 0,
+      matched_source_chunks: 0,
+      matched_translation_chunks: 0,
     };
     const emptyOutput = (
       status: "no-translation" | "same-language",
@@ -555,39 +571,26 @@ export class DocumentAlignmentService {
       target_language: language,
       alignment: {
         status,
-        units: 0,
-        aligned: 0,
-        unaligned: 0,
-        reused: 0,
+        ...emptyCounts,
         direct: 0,
         requested: 0,
-        batches: 0,
         truncated: 0,
-        repair_rounds: 0,
         repaired: 0,
-        source_chunks: 0,
-        translation_chunks: 0,
-        matched_source_chunks: 0,
-        matched_translation_chunks: 0,
         sha256: null,
       },
-      usage: noneUsage,
+      usage: {
+        calls: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        usage_complete: true,
+      },
       stats: {
         pages: text.bundle.page_count,
-        units: 0,
-        aligned: 0,
-        unaligned: 0,
-        reused: 0,
+        ...emptyCounts,
         direct_units: 0,
         requested_units: 0,
-        batches: 0,
         truncated_units: 0,
-        repair_rounds: 0,
         repaired_units: 0,
-        source_chunks: 0,
-        translation_chunks: 0,
-        matched_source_chunks: 0,
-        matched_translation_chunks: 0,
         status,
       },
     });
@@ -856,26 +859,18 @@ export class DocumentAlignmentService {
           translation: formatChunks(u.translationChunks),
         })),
       };
-      const user = JSON.stringify(body);
+      const user = JSON.stringify(body),
+        req = {
+          system,
+          user,
+          media_type: "application/json" as const,
+          schema: alignmentBatchSchema,
+          input_sha256: alignBatchHash(language, body),
+        };
       let result;
       try {
-        result = await this.options.translation.structured(
-          {
-            system,
-            user,
-            media_type: "application/json",
-            schema: alignmentBatchSchema,
-            input_sha256: createHash("sha256")
-              .update(
-                JSON.stringify([
-                  DOCUMENT_ALIGNMENT_PROMPT_VERSION,
-                  ALIGN_CHUNK_RULE,
-                  language,
-                  body,
-                ]),
-              )
-              .digest("hex"),
-          },
+        result = await withLane2ModelSlot(
+          () => this.options.translation.structured(req, signal),
           signal,
         );
       } catch (error) {

@@ -481,26 +481,18 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   },
   {
     id: "search-window-sort",
-    name: "搜索 · 更早的命中还没查时的排序",
+    name: "搜索 · 更早的命中还没查时的表头",
     route: route("lib", `&query=${query({ text: "Synthetic" })}`),
     interaction:
-      "扫描未完时展开排序菜单：只有相关度可选（扫描窗口按合同样式模拟）",
+      "扫描未完时表头全部变灰：只能按相关度（扫描窗口按合同样式模拟）",
     prepare: async (p) => {
       await scanWindows(p);
       await p
         .locator(".library-search-scope .library-relevance-limit .ui-button")
         .first()
         .waitFor();
-      // On a narrow screen the sort is in “更多操作”.
-      const more = p.getByRole("button", { name: "更多操作", exact: true });
-      if (await more.isVisible()) await more.click();
-      await p
-        .getByRole("button", { name: /排序/u })
-        .and(p.locator('[aria-haspopup="listbox"]'))
-        .filter({ visible: true })
-        .click();
     },
-    ready: '[role="listbox"]',
+    ready: '.library-list-head .library-head-sort[aria-disabled="true"]',
   },
   {
     id: "library-folder-scored",

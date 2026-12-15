@@ -1,13 +1,36 @@
-import type { IntakeLookupSummary } from "@sciretriever/contracts";
-import { Definition, Definitions } from "../../components/index.js";
+import type { ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  parseLibrarySearchRequest,
+  type IntakeLookupSummary,
+} from "@sciretriever/contracts";
+import {
+  Button,
+  Definition,
+  Definitions,
+  RichTitle,
+} from "../../components/index.js";
 import {
   candidateText,
   type BatchItemResult,
   type BatchSummary,
 } from "../../data/imports.js";
-import type { LookupItem, LookupParts } from "../../data/intake-lookup.js";
+import {
+  LOOKUP_LINE_LIMIT,
+  type LookupItem,
+  type LookupParts,
+} from "../../data/intake-lookup.js";
+import {
+  literatureChoice,
+  paperTitle,
+  searchLibrary,
+  type LiteratureChoice,
+} from "../../data/library.js";
+import { useApi } from "../../data/query.js";
+import { useShell } from "../../shell/context.js";
 import { lookupReason } from "../../strings.js";
 import { Counts, MergedLine } from "./batch-parts.js";
+import { batchKey } from "./batch-reads.js";
 
 /** A `lookup` batch's line counts (literature materials 6.4.10), zeros left out. */
 const lineItems = (l: IntakeLookupSummary) =>
@@ -178,11 +201,14 @@ function ReportPart({
   title,
   items,
   side,
+  literature = false,
 }: {
   id: string;
   title: string;
   items: readonly BatchItemResult[];
-  side?: (item: BatchItemResult) => string;
+  side?: (item: BatchItemResult) => ReactNode;
+  /** The side names the paper taken in, set as literature. */
+  literature?: boolean;
 }) {
   if (!items.length) return null;
   return (
@@ -208,12 +234,96 @@ function ReportPart({
               </span>
             </span>
             {side ? (
-              <span className="intake-lookup-side">{side(item)}</span>
+              <span
+                className="intake-lookup-side"
+                data-literature={literature || undefined}
+              >
+                {side(item)}
+              </span>
             ) : null}
           </li>
         ))}
       </ul>
     </section>
+  );
+}
+
+interface TakenIn {
+  readonly choice: LiteratureChoice;
+  readonly name: string;
+  /** The first author, “等” after when there are more; "" when none is known. */
+  readonly author: string;
+}
+/**
+ * The papers a lookup batch took in, by their ids: one read of the batch's
+ * papers (technical 06 `intake_batch_ids`, those already in the library
+ * included), so a reload or a batch ended before this page opened names
+ * them as well as one watched to its end.
+ */
+function useTakenIn(
+  batch: string,
+  state: string,
+  items: readonly BatchItemResult[],
+) {
+  const api = useApi();
+  return useQuery({
+    queryKey: [...batchKey(batch), "papers", state],
+    queryFn: async ({ signal }) => {
+      const { query } = parseLibrarySearchRequest({
+        query: { intake_batch_ids: [batch] },
+      });
+      const page = await searchLibrary(
+        api,
+        query,
+        "intake-desc",
+        null,
+        signal,
+        LOOKUP_LINE_LIMIT,
+      );
+      return new Map<string, TakenIn>(
+        page.items.map((item) => {
+          const choice = literatureChoice(item);
+          return [
+            item.literature.literature_id,
+            {
+              choice,
+              name: paperTitle(item),
+              author: item.literature.metadata.authors.length
+                ? choice.author
+                : "",
+            },
+          ];
+        }),
+      );
+    },
+    enabled: items.some((item) => item.literature_id),
+  }).data;
+}
+
+/**
+ * “标题 · 第一作者 等 · 年份” of the paper a line was taken in as, the title
+ * opening it; nothing while it is read or when it is no longer in the list.
+ */
+function TakenInLine({ paper }: { paper: TakenIn | undefined }) {
+  const shell = useShell();
+  if (!paper) return null;
+  const { choice } = paper;
+  return (
+    <>
+      <Button
+        variant="text"
+        className="intake-lookup-title"
+        onPress={() =>
+          shell.openPaper(choice.id, undefined, undefined, paper.name)
+        }
+      >
+        <RichTitle parts={choice.title} />
+      </Button>
+      {[paper.author, choice.year ? String(choice.year) : ""]
+        .filter(Boolean)
+        .map((part) => ` · ${part}`)
+        .join("")}
+    </>
   );
 }
 
@@ -225,9 +335,24 @@ const byLine = (a: BatchItemResult, b: BatchItemResult) =>
  * line with no buttons — possible works with their candidates (a DOI is
  * asked for), lines not recognized with why, and what could not be handled.
  */
-export function LookupReport({ items }: { items: readonly BatchItemResult[] }) {
+export function LookupReport({
+  items,
+  batch,
+  state,
+}: {
+  items: readonly BatchItemResult[];
+  batch: string;
+  /** The batch's state: its papers are read again when it changes. */
+  state: string;
+}) {
+  const papers = useTakenIn(batch, state, items);
   const sorted = [...items].sort(byLine);
   const of = (test: (item: BatchItemResult) => boolean) => sorted.filter(test);
+  const paper = (item: BatchItemResult) => (
+    <TakenInLine
+      paper={item.literature_id ? papers?.get(item.literature_id) : undefined}
+    />
+  );
   return (
     <>
       <ReportPart
@@ -236,6 +361,8 @@ export function LookupReport({ items }: { items: readonly BatchItemResult[] }) {
         items={of(
           (i) => i.disposition === "created" || i.disposition === "restored",
         )}
+        side={paper}
+        literature
       />
       <ReportPart
         id="lookup-report-existing"
@@ -243,6 +370,8 @@ export function LookupReport({ items }: { items: readonly BatchItemResult[] }) {
         items={of(
           (i) => i.disposition === "matched" || i.disposition === "enriched",
         )}
+        side={paper}
+        literature
       />
       <ReportPart
         id="lookup-report-candidates"

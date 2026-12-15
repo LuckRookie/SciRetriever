@@ -2,7 +2,7 @@
  * static. In particular the trigger bodies need no application SQL functions. */
 export type WorksetKind = "folder" | "folder-tree" | "intake" | "discovery";
 
-const active = (kind: string, id: string) =>
+export const active = (kind: string, id: string) =>
   "NOT EXISTS(SELECT 1 FROM intake_withdrawn_objects w WHERE w.object_kind='" +
   kind +
   "' AND w.object_id=" +
@@ -11,7 +11,7 @@ const active = (kind: string, id: string) =>
 const alive = (id: string) => active("literature", id);
 type Visible = (id: string) => string;
 /** A paper is shown when neither withdrawn nor in recently deleted (addition library-trash). */
-const shown: Visible = (id) =>
+export const shown: Visible = (id) =>
   alive(id) +
   " AND NOT EXISTS(SELECT 1 FROM library_trash t WHERE t.literature_id=" +
   id +
@@ -206,10 +206,10 @@ export function refreshDiscoveryIntegrity(keys: string) {
   ];
 }
 
-const sides = ["INSERT", "UPDATE", "DELETE"] as const;
+export const sides = ["INSERT", "UPDATE", "DELETE"] as const;
 type Event = (typeof sides)[number];
 type Side = "new" | "old";
-const trigger = (
+export const trigger = (
   name: string,
   action: string,
   body: readonly string[],
@@ -226,7 +226,7 @@ const trigger = (
   " BEGIN " +
   body.join("; ") +
   "; END";
-const changes = (
+export const changes = (
   table: string,
   select: (side: Side) => string,
   body: (keys: string) => string[],
@@ -263,13 +263,13 @@ const updateMemberTime = (side: Side, time: string, condition = "") =>
   `UPDATE library_ordered_members SET intake_at=${time}
    WHERE literature_id=${side}.literature_id AND intake_at IS NOT ${time}${condition}`;
 
-const lit = (side: Side) =>
+export const lit = (side: Side) =>
   "SELECT " + side + ".literature_id AS literature_id";
-const keysForIntake = (owners: string) =>
+export const keysForIntake = (owners: string) =>
   "SELECT batch_id AS scope_id,literature_id FROM intake_batch_members WHERE literature_id IN (" +
   owners +
   ")";
-const findDiscovery = (ids: string, fields: string, distinct = true) =>
+export const findDiscovery = (ids: string, fields: string, distinct = true) =>
   [
     "SELECT " +
       fields +
@@ -293,14 +293,14 @@ const findDiscovery = (ids: string, fields: string, distinct = true) =>
       ids +
       ")",
   ].join(distinct ? " UNION " : " UNION ALL ");
-const discoveryMemberFields =
+export const discoveryMemberFields =
   "discovery_run_id AS scope_id,actual_literature_id AS literature_id";
-const discoveryGroupFields = "discovery_run_id,meta_literature_id";
-const subtreeOwners = (side: Side) =>
+export const discoveryGroupFields = "discovery_run_id,meta_literature_id";
+export const subtreeOwners = (side: Side) =>
   "SELECT DISTINCT m.literature_id FROM (WITH RECURSIVE subtree(id) AS (SELECT " +
   side +
   ".folder_id UNION SELECT f.folder_id FROM subtree s JOIN folders f ON f.parent_id=s.id) SELECT id FROM subtree) s JOIN folder_members m ON m.folder_id=s.id";
-const withdrawalFolders = (side: Side) =>
+export const withdrawalFolders = (side: Side) =>
   "SELECT literature_id FROM folder_members WHERE " +
   side +
   ".object_kind='folder' AND folder_id=" +
@@ -318,7 +318,7 @@ const withdrawalFolders = (side: Side) =>
   ".object_id WHERE " +
   side +
   ".object_kind='literature'";
-const withdrawalLiterature = (side: Side) =>
+export const withdrawalLiterature = (side: Side) =>
   "SELECT " + side + ".object_id WHERE " + side + ".object_kind='literature'";
 
 /** The cause unique keys can implicitly replace a row even with recursive_triggers disabled. */

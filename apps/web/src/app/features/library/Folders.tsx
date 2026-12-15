@@ -472,7 +472,7 @@ export function LibraryFolders({
         const nested = (tree.get(node.folder_id) ?? []).length > 0,
           isOpen = expanded.has(node.folder_id);
         return (
-          <li key={node.folder_id}>
+          <li key={node.folder_id} title={node.name}>
             <div
               className="folder-row"
               style={{

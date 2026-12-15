@@ -4,7 +4,8 @@ import { folderTree, type Folder } from "./capture.js";
  * “文件夹” (page specs “选文件夹”): a button with the current choice that
  * opens a panel in the popup, not the browser's own drop-down, which lays
  * a library's whole tree out at once. The panel has a search box, the
- * folders chosen last, “不放入文件夹” and the folder tree, folded.
+ * folders chosen last, “不放入文件夹” and the folder tree, folded; a
+ * folder the paper is already in says “已在” after its name.
  *
  * It is one ARIA tree: rows are tree items (the recent ones and the search
  * results at the first level), and the search box is a combobox over it,
@@ -66,6 +67,26 @@ function shape(folders: Folder[]) {
 }
 type Shape = ReturnType<typeof shape>;
 
+/**
+ * “已在：…” under the badge (page specs “已在库”): the folders the paper is
+ * in, in tree order, each as its parents' path and its name; two named,
+ * “等 n 个” for more. Folders not in the list are not named; none, no line.
+ */
+export function heldLine(
+  folders: Folder[],
+  held: readonly string[],
+): string | null {
+  const tree = shape(folders);
+  const named = tree.ordered
+    .filter(({ folder }) => held.includes(folder.folder_id))
+    .map(({ folder }) =>
+      [tree.path(folder), folder.name].filter(Boolean).join(" › "),
+    );
+  if (!named.length) return null;
+  const more = named.length > 2 ? ` 等 ${named.length} 个` : "";
+  return `已在：${named.slice(0, 2).join("、")}${more}`;
+}
+
 const row = (folder: Folder | null, extra: Partial<Row> = {}): Row => ({
   id: folder?.folder_id ?? "",
   folder,
@@ -124,11 +145,13 @@ function rowElement(
     chosen,
     active,
     open,
+    held,
   }: {
     id: string;
     chosen: boolean;
     active: boolean;
     open: boolean;
+    held: boolean;
   },
 ): HTMLElement {
   const item = document.createElement("div");
@@ -155,12 +178,21 @@ function rowElement(
     if (r.path) text.append(span("picker-path", ` · ${r.path}`));
   }
   item.append(text);
+  if (held) {
+    // Said to assistive technology apart from the name, which stays the folder's.
+    const mark = span("picker-held", "已在");
+    mark.setAttribute("aria-hidden", "true");
+    item.setAttribute("aria-description", "已在");
+    item.append(mark);
+  }
   return item;
 }
 
 export function folderPicker(
   folders: Folder[],
   recentIds: string[],
+  /** The folders the paper is already in. */
+  held: readonly string[],
   onChange: () => void,
 ): FolderPicker {
   const tree = shape(folders);
@@ -186,6 +218,7 @@ export function folderPicker(
         chosen: r.id === state.chosen,
         active: index === state.active,
         open: expanded.has(r.id),
+        held: held.includes(r.id),
       });
       item.addEventListener("click", (event) => {
         state.active = index;

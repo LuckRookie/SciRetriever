@@ -33,6 +33,14 @@ const MODEL_STEPS = new Set([
 const canonical = (step: unknown) =>
   String(step).replace(/^(translate|align)-.+$/u, "$1");
 const SEVERITY = ["failed", "running", "pending", "unavailable", "done"];
+/** A step as “正在 …” says it, where its own name is a noun (“译文对应”). */
+const LIVE_NAMES: Readonly<Record<string, string>> = {
+  render: "发布全文",
+  metadata: "补全书目",
+  references: "关联引用",
+  tags: "标注标签",
+  align: "对应译文",
+};
 /** Where the step running now is (page specs “进行中”). */
 interface LiveStep {
   /** The step's own name, “校订”, without its page count. */
@@ -143,7 +151,7 @@ export function stepLines(
         live:
           status === "running" && !ended
             ? {
-                name: plain,
+                name: LIVE_NAMES[step] ?? plain,
                 pages:
                   pages && Number(pages.required) > 0
                     ? {
@@ -168,19 +176,34 @@ function started(runs: readonly JsonRecord[]): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
-/** The step one paper is on now, in whichever of its materials. */
-export function liveStep(parts: ReturnType<typeof stepLines>): LiveStep | null {
-  for (const part of parts)
-    for (const s of part.steps) if (s.live) return s.live;
-  return null;
+/**
+ * The steps one paper is on now, in whichever of its materials: usually one,
+ * two when its second lane runs a translation and its alignment together.
+ */
+export function liveSteps(parts: ReturnType<typeof stepLines>): LiveStep[] {
+  return parts.flatMap((part) =>
+    part.steps.flatMap((s) => (s.live ? [s.live] : [])),
+  );
 }
 
 /** Page n of the step: the accepted pages and one, never past the last. */
 const page = (pages: NonNullable<LiveStep["pages"]>) =>
   Math.min(pages.done + 1, pages.total);
 
-/** “正在校订 · 第 5 / 18 页”, “正在整理 · 已 38 秒” (page specs “进行中”). */
-export function livePhrase(live: LiveStep, now: number): string {
+/**
+ * “正在校订 · 第 5 / 18 页”, “正在整理 · 已 38 秒” (page specs “进行中”);
+ * steps running together each said, without seconds: “正在翻译 · 正在对应译文”.
+ */
+export function livePhrase(lives: readonly LiveStep[], now: number): string {
+  const [live] = lives;
+  if (!live) return "";
+  if (lives.length > 1)
+    return lives
+      .map(
+        (l) =>
+          `正在${l.name}${l.pages ? ` 第 ${count.format(page(l.pages))} / ${count.format(l.pages.total)} 页` : ""}`,
+      )
+      .join(" · ");
   if (live.pages)
     return `正在${live.name} · 第 ${count.format(page(live.pages))} / ${count.format(live.pages.total)} 页`;
   const spent = live.since === null ? 0 : now - live.since;
@@ -196,17 +219,53 @@ export function liveShort(live: LiveStep): string {
     : live.name;
 }
 
-/** One paper's time in this task: its finished steps and the running one so far. */
+/**
+ * One paper's time in this task (batch review 2026-12-15 M09): the union of
+ * the real working intervals of its steps (task-run `intervals`, one per try,
+ * none for a reused step), so steps that ran together count once and a pause
+ * counts nothing; the open interval of a step at work (`running`) runs to
+ * `now`. A step without intervals (recorded before them) adds its summed time,
+ * and, at work, the time since it began.
+ */
 export function paperElapsed(
   item: JsonRecord,
-  live: LiveStep | null,
   now: number,
+  running: boolean,
 ): number {
-  const ran = rows(item, "steps").reduce(
-    (sum, s) => sum + (Number(s.elapsed_ms) || 0),
-    0,
-  );
-  return ran + (live?.since ? Math.max(0, now - live.since) : 0);
+  const spans: [number, number][] = [];
+  let unplaced = 0;
+  for (const s of rows(item, "steps")) {
+    const intervals = Array.isArray(s.intervals)
+      ? s.intervals.map((i) => record(i, "step interval"))
+      : [];
+    if (!intervals.length) {
+      const since = Date.parse(String(s.updated_at));
+      unplaced += Math.max(0, Number(s.elapsed_ms) || 0);
+      if (running && s.status === "running" && !Number.isNaN(since))
+        unplaced += Math.max(0, now - since);
+      continue;
+    }
+    for (const i of intervals) {
+      const from = Date.parse(String(i.started_at)),
+        to =
+          i.ended_at === null
+            ? running && s.status === "running"
+              ? now
+              : NaN
+            : Date.parse(String(i.ended_at));
+      if (!Number.isNaN(from) && !Number.isNaN(to) && to > from)
+        spans.push([from, to]);
+    }
+  }
+  spans.sort((x, y) => x[0] - y[0]);
+  let total = unplaced,
+    end = -Infinity;
+  for (const [from, to] of spans) {
+    if (to <= end) continue;
+    total += to - Math.max(from, end);
+    end = to;
+  }
+  return total;
 }
 
 /** A paper's title in the run, or the processor's name for a run over many. */
@@ -229,26 +288,34 @@ export function allReused(parts: ReturnType<typeof stepLines>): boolean {
 
 /**
  * A target at work as task-run's first page names it for the whole task
- * (`active.items`): its title and the step it is on.
+ * (`active.items`): its title and every step it is on (`steps`; one `step`
+ * from servers before them), the first one timed from when it began.
  */
 export function activeLive(entry: JsonRecord): {
   title: string;
-  live: LiveStep;
+  lives: LiveStep[];
 } {
-  const step = canonical(entry.step),
-    pages = entry.pages ? record(entry.pages, "pages") : null,
-    since = Date.parse(String(entry.started_at));
+  const since = Date.parse(String(entry.started_at));
+  const steps =
+    Array.isArray(entry.steps) && entry.steps.length
+      ? entry.steps.map((v) => record(v, "active step"))
+      : [{ step: entry.step, pages: entry.pages }];
   return {
     title: entry.title ? String(entry.title) : "未命名文献",
-    live: {
-      name:
-        archiveStrings.steps[step as keyof typeof archiveStrings.steps] ??
-        "处理",
-      pages:
-        pages && Number(pages.required) > 0
-          ? { done: Number(pages.accepted), total: Number(pages.required) }
-          : null,
-      since: Number.isNaN(since) ? null : since,
-    },
+    lives: steps.map((value, i) => {
+      const step = canonical(value.step),
+        pages = value.pages ? record(value.pages, "pages") : null;
+      return {
+        name:
+          LIVE_NAMES[step] ??
+          archiveStrings.steps[step as keyof typeof archiveStrings.steps] ??
+          "处理",
+        pages:
+          pages && Number(pages.required) > 0
+            ? { done: Number(pages.accepted), total: Number(pages.required) }
+            : null,
+        since: i === 0 && !Number.isNaN(since) ? since : null,
+      };
+    }),
   };
 }

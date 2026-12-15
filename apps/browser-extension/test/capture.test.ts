@@ -394,7 +394,7 @@ it("builds the popup and the service worker that takes the key once allowed, wit
     // it is also what lets the worker see the allow page's address.
     expect(manifest).toMatchObject({
       manifest_version: 3,
-      version: "0.3.0",
+      version: "0.3.1",
       permissions: ["activeTab", "scripting", "storage"],
       optional_host_permissions: ["http://*/*", "https://*/*"],
       background: { service_worker: "background.js", type: "module" },

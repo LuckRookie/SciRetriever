@@ -44,6 +44,7 @@ import {
   DOCUMENT_TRANSLATIONS_ADDITION,
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   JOB_SOURCE_STATISTICS_ADDITION,
+  LIBRARY_ADDED_AT_ORDER_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
@@ -356,6 +357,7 @@ it("installs the unresolved-issue index on the existing layout while old readers
           { name: DOCUMENT_TRANSLATIONS_ADDITION.name },
           { name: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name },
           { name: JOB_SOURCE_STATISTICS_ADDITION.name },
+          { name: LIBRARY_ADDED_AT_ORDER_ADDITION.name },
           { name: LIBRARY_SCALE_ADDITION.name },
           {
             name: LIBRARY_TRASH_ADDITION.name,
@@ -400,6 +402,50 @@ it("keeps known DDL exact and refuses an incompatible or non-additive applicatio
           ),
         ),
       ).rejects.toMatchObject({ reason: "catalog-addition-not-additive" });
+      for (const bad of [
+        defineCatalogAddition(
+          "drop-non-projection",
+          [extra],
+          [],
+          [extra],
+          [],
+          [],
+          ["table:reading_history"],
+        ),
+        defineCatalogAddition(
+          "replace-non-projection",
+          [
+            "CREATE TABLE reading_history(literature_id TEXT PRIMARY KEY) STRICT",
+          ],
+          [],
+          [
+            "CREATE TABLE reading_history(literature_id TEXT PRIMARY KEY) STRICT",
+          ],
+          [],
+          ["table:reading_history"],
+          [],
+        ),
+        defineCatalogAddition(
+          "drop-non-paging-trigger",
+          [extra],
+          [],
+          [extra],
+          [],
+          [],
+          ["trigger:library_state_literatures_insert"],
+        ),
+      ]) {
+        await expect(applyCatalogAddition(path, bad)).rejects.toMatchObject({
+          reason: "catalog-addition-not-additive",
+        });
+      }
+      expect(
+        db
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE name='reading_history'",
+          )
+          .get(),
+      ).toEqual({ name: "reading_history" });
       expect(
         db
           .prepare(
@@ -418,6 +464,7 @@ it("keeps known DDL exact and refuses an incompatible or non-additive applicatio
         { name: DOCUMENT_TRANSLATIONS_ADDITION.name },
         { name: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name },
         { name: JOB_SOURCE_STATISTICS_ADDITION.name },
+        { name: LIBRARY_ADDED_AT_ORDER_ADDITION.name },
         { name: LIBRARY_SCALE_ADDITION.name },
         { name: LIBRARY_TRASH_ADDITION.name },
         // ADR 0080 / commit 758c4254: literature-attachments catalog addition.

@@ -57,12 +57,8 @@ import {
   IconButton,
   Menu,
   PageHeader,
-  Radio,
-  RadioGroup,
   SearchField,
-  SegmentedControl,
   Select,
-  Switch,
   TextField,
   RichTitle,
 } from "../../components/index.js";
@@ -76,7 +72,6 @@ import {
   CITATION_SEED_LIMIT,
   collectLiteratures,
   emptyQuery,
-  exactSearchTotal,
   libraryCount,
   libraryView,
   overCountLimit,
@@ -86,7 +81,6 @@ import {
   literatureChoice,
   metadataTitleParts,
   paperAuthors,
-  paperFirstAuthor,
   paperTitle,
   paperTitleParts,
   readLibraryCounts,
@@ -94,9 +88,31 @@ import {
   searchLibrary,
   scopeIds,
   scopeItems,
-  SORT_LABELS,
-  LIBRARY_MENU_SORTS,
 } from "../../data/library.js";
+import {
+  addedMeaning,
+  conditionSort,
+  sortLimitReason,
+  useTableColumns,
+  type ColumnId,
+  type TableColumns,
+} from "./columns.js";
+import {
+  ColumnMenu,
+  DisplayMenu,
+  ListHead,
+  TableHead,
+  tableStyle,
+  type HeadSorting,
+} from "./LibraryHead.js";
+import { TableCells } from "./table-cells.js";
+import {
+  CountFigure,
+  SearchScope,
+  SortRefused,
+  inScope,
+  type SearchOrigin,
+} from "./library-heading.js";
 import { useIntakeBatch } from "../../data/intake-batches.js";
 import { AcquireDialog, type AcquireScope } from "./AcquireDialog.js";
 import { ScopeTerms } from "./ScopeTerms.js";
@@ -404,6 +420,7 @@ export default function Library() {
     setDisplay(value);
     preferences.write(DISPLAY_KEY, value);
   };
+  const columns = useTableColumns(view, route.query);
   // A whole-library text search reads the newest window of raw hits first;
   // the earlier windows it went on to, for this query and sort only (page
   // specs “搜索结果”). Kept on the page, not in the address.
@@ -628,6 +645,11 @@ export default function Library() {
     enabled: api.workspace.readiness === "ready",
   });
   const next = held.query;
+  // The service refused the sort for a scope over 10,000 papers; it never
+  // picks another one itself (page specs “超过一万篇”). A read again after
+  // an answer keeps that answer beside the refusal: none of it shows.
+  const sortRefused = isSortRefused(next.error);
+  const shownHeld = sortRefused ? REFUSED_PAGES : held;
   // Papers collected on this page: their rows say “已加入” in place of
   // the button (page specs “搜索结果”).
   const [collectedNow, setCollectedNow] = useState<ReadonlySet<string>>(
@@ -636,12 +658,12 @@ export default function Library() {
   const hits = useMemo(
     () => [
       ...new Map(
-        held.pages
+        shownHeld.pages
           .flatMap((page) => page.items)
           .map((item) => [item.literature.literature_id, item]),
       ).values(),
     ],
-    [held.pages],
+    [shownHeld.pages],
   );
   const libraryScope = useMemo(
     () => inScope(effective, "collected"),
@@ -661,9 +683,13 @@ export default function Library() {
     placeholderData: keepPreviousData,
     enabled: sectioned && api.workspace.readiness === "ready",
   });
-  const library = sectioned ? libraryHits.data : undefined;
+  // Each section may be refused the sort on its own (page specs “超过一万篇”);
+  // a refused section shows none of an earlier answer.
+  const libraryRefused = sectioned && isSortRefused(libraryHits.error);
+  const library = sectioned && !libraryRefused ? libraryHits.data : undefined;
   // The library's section could not be read: said there, never “无符合条件”.
-  const libraryFailed = sectioned && libraryHits.isError && !libraryHits.data;
+  const libraryFailed =
+    sectioned && libraryHits.isError && !libraryHits.data && !libraryRefused;
   const sections = useMemo(
     () => (sectioned ? searchSections(hits, library?.items) : null),
     [sectioned, hits, library],
@@ -671,7 +697,7 @@ export default function Library() {
   const items = sections?.items ?? hits;
   /** Where the candidates begin among the rows; the library's hits come before. */
   const candidatesFrom = sections?.candidatesFrom ?? null;
-  const { before, after, first: firstPage } = held;
+  const { before, after, first: firstPage } = shownHeld;
   const slots = useMemo(
     () => rowSlots(items, candidatesFrom ?? 0, before, after),
     [items, candidatesFrom, before, after],
@@ -732,11 +758,8 @@ export default function Library() {
   // A search in two sections counts both.
   const total = (firstPage?.total ?? 0) + (library?.total ?? 0),
     truncated = !!firstPage?.truncated || !!library?.truncated;
-  // The service refused the sort for a scope over 10,000 papers; it never
-  // picks another one itself (page specs “超过一万篇”).
-  const sortRefused =
-    next.error instanceof ApiError &&
-    next.error.code === LIBRARY_SORT_SCOPE_LIMIT;
+  // Either section refused: no count, no “nothing matched”, the heads grey.
+  const anyRefused = sortRefused || libraryRefused;
   // A read of the list that failed, said above it (the refused sort and a
   // lost window have their own ways back).
   const listFailed =
@@ -754,9 +777,7 @@ export default function Library() {
       : "新增";
   const worksetSort: LibrarySort = route.query.recently_opened
     ? "opened-desc"
-    : route.query.collection_scope === "collected"
-      ? "collected-desc"
-      : "intake-desc";
+    : "added-desc";
   // Older raw hits wait outside this window: the count is a lower bound,
   // and only relevance can be paged (page specs “搜索结果”).
   // While another window loads, the last one's receipt is no guide to it.
@@ -825,9 +846,10 @@ export default function Library() {
       : ` ${libraryCount(Math.max(0, total - relevanceScored), false)} 篇`;
     return `${ranked}，其余${rest}按${order}时间排列`;
   })();
-  const sortLimited = firstPage
-    ? overCountLimit(total, truncated) || scanIncomplete || windowNumber > 1
-    : sortRefused;
+  const sortLimited =
+    anyRefused ||
+    (!!firstPage &&
+      (overCountLimit(total, truncated) || scanIncomplete || windowNumber > 1));
   // Statuses of the listed and chosen rows, to split a selection by action.
   const known = useRef(new Map<string, LiteratureSearchItem>()).current;
   keepListed(known, items, shell.selected);
@@ -917,6 +939,7 @@ export default function Library() {
   const updateQuery = (query: LibraryQuery, sort?: LibrarySort) => {
     const chosen =
       sort ??
+      (sortLimited ? null : conditionSort(query, route.query)) ??
       (route.sort === viewSort(route.query) ||
       (route.sort === "relevance" && !query.text)
         ? null
@@ -1778,6 +1801,20 @@ export default function Library() {
       onPress={() => setControlsPinned(!controlsPinned)}
     />
   );
+  const sorting: HeadSorting = {
+    sort: route.sort,
+    onSort: (sort) => updateQuery(route.query, sort),
+    // Beyond 10,000 papers only the view's own order has an index (page
+    // specs “超过一万篇”); a window pages relevance and its set's own order.
+    limit: sortLimited
+      ? {
+          allowed:
+            scanIncomplete || windowNumber > 1 ? windowSorts : [allowedSort],
+          reason: sortLimitReason(allowedSort),
+        }
+      : null,
+    addedMeaning: addedMeaning(view, route.query),
+  };
   const toolbarActions = trash ? (
     pinButton
   ) : (
@@ -1801,53 +1838,20 @@ export default function Library() {
               : ""
         }`}
       </Button>
-      <Select
-        label="排序"
-        prefix="排序"
-        value={route.sort}
-        onChange={(sort) =>
-          updateQuery(
-            route.query,
-            parseLibrarySearchRequest({ query: route.query, sort }).sort,
-          )
+      {/* No sort menu: the heads sort (page specs “表头、列与排序”). */}
+      <DisplayMenu
+        display={display}
+        onDisplay={chooseDisplay}
+        columns={columns}
+        layer={folder ? !folder.include_descendants : null}
+        onLayer={(only) =>
+          folder &&
+          updateQuery({
+            ...route.query,
+            folder: { id: folder.id, include_descendants: !only },
+          })
         }
-        // Why the others are off, once at the top of the menu.
-        {...(sortLimited ? { note: SORT_LIMIT_REASON } : {})}
-        options={LIBRARY_MENU_SORTS.filter(
-          (value) =>
-            value === route.sort ||
-            (value === "relevance"
-              ? view === "search"
-              : value !== "collected-desc" ||
-                (view !== "search" &&
-                  route.query.collection_scope !== "candidates")),
-        ).map((value) => ({
-          value,
-          label: SORT_LABELS[value],
-          // Beyond 10,000 papers only the view's own sort has an index
-          // (page specs “超过一万篇”).
-          // The chosen one stays as it is: the list says why it fails.
-          ...(sortLimited &&
-          value !== route.sort &&
-          (scanIncomplete || windowNumber > 1
-            ? !windowSorts.includes(value)
-            : value !== allowedSort)
-            ? { disabled: true }
-            : {}),
-        }))}
       />
-      <span className="library-display">
-        <span aria-hidden>显示</span>
-        <SegmentedControl
-          label="显示方式"
-          value={display}
-          onChange={(value) => chooseDisplay(value as LibraryDisplay)}
-          items={[
-            { id: "list", label: "列表" },
-            { id: "table", label: "表格" },
-          ]}
-        />
-      </span>
       {mutable && total > 0 ? (
         <Menu label="批量操作" indicator variant="text" items={batchItems} />
       ) : null}
@@ -1971,9 +1975,11 @@ export default function Library() {
       (scanIncomplete || windowNumber > 1)
     )
       return undefined;
+    // A refused section leaves no total to give.
+    if (anyRefused) return undefined;
     if (view === "search")
       return !next.data || (sectioned && !library) ? (
-        counting(next.isError || libraryFailed)
+        counting(next.isError || libraryFailed || libraryRefused)
       ) : (
         <CountFigure
           key={`${JSON.stringify(effective)}:${windowCursor ?? ""}`}
@@ -2098,66 +2104,140 @@ export default function Library() {
         }
         onFirstWindow={windowNumber > 1 ? firstWindow : null}
         onContinue={emptyWindow ? null : continueWindow}
+        onRelevance={
+          route.sort === "relevance"
+            ? null
+            : () => updateQuery(route.query, "relevance")
+        }
         onChange={updateQuery}
       />
     ) : null;
-  // Under the title row and its tools: the notices, the material classes,
-  // the conditions with the words of the results, and the filter panel.
-  // They stay with the title only when the reader pins the top.
-  // In 最近删除, under the title: its two kinds, each with its number, in
-  // place of the material classes (page specs “最近删除”).
-  const trashControls = (
+  // The material classes (in 最近删除 its two kinds, page specs “最近删除”)
+  // on the left, the tools on the right, on the line under the title.
+  const quickLine = trash ? (
     <>
-      <div className="library-quick">
-        <div className="library-status-filters" aria-label="按种类筛选">
-          {[
-            { id: "papers" as const, label: "文献", count: deletedPapers },
-            {
-              id: "attachments" as const,
-              label: "附件与笔记",
-              count: removedItems,
-            },
-          ]
-            .filter((kind) => kind.count > 0)
-            .map((kind) => (
-              <FilterChip
-                key={kind.id}
-                isSelected={shownKind === kind.id}
-                onChange={() => {
-                  setTrashKind(kind.id);
-                  // Removed attachments are not searched: the words go.
-                  if (kind.id === "attachments" && route.query.text) {
-                    setText("");
-                    updateQuery({ ...route.query, text: null });
-                  }
-                }}
-              >
-                {kind.label}{" "}
-                <span className="filter-count">
-                  {kind.count.toLocaleString()}
-                </span>
-              </FilterChip>
-            ))}
+      <div className="library-status-filters" aria-label="按种类筛选">
+        {[
+          { id: "papers" as const, label: "文献", count: deletedPapers },
+          {
+            id: "attachments" as const,
+            label: "附件与笔记",
+            count: removedItems,
+          },
+        ]
+          .filter((kind) => kind.count > 0)
+          .map((kind) => (
+            <FilterChip
+              key={kind.id}
+              isSelected={shownKind === kind.id}
+              onChange={() => {
+                setTrashKind(kind.id);
+                // Removed attachments are not searched: the words go.
+                if (kind.id === "attachments" && route.query.text) {
+                  setText("");
+                  updateQuery({ ...route.query, text: null });
+                }
+              }}
+            >
+              {kind.label}{" "}
+              <span className="filter-count">
+                {kind.count.toLocaleString()}
+              </span>
+            </FilterChip>
+          ))}
+      </div>
+      {shownKind === "papers" &&
+      ((items.length > 0 && shell.selected.size > 0) || selectWhole) ? (
+        <div className="library-select-all">
+          {items.length > 0 && shell.selected.size > 0 ? selectAll(true) : null}
+          {selectWhole}
         </div>
-        {shownKind === "papers" &&
-        ((items.length > 0 && shell.selected.size > 0) || selectWhole) ? (
-          <div className="library-select-all">
-            {items.length > 0 && shell.selected.size > 0
-              ? selectAll(true)
-              : null}
-            {selectWhole}
-          </div>
+      ) : null}
+    </>
+  ) : (
+    <>
+      <div className="library-status-filters" aria-label="按材料状态筛选">
+        {[
+          { id: "" as const, label: "全部" },
+          ...MAIN_MATERIAL_STATES,
+          // A category from “更多状态” shows as a chip while selected.
+          ...MORE_MATERIAL_STATES.filter(
+            (filter) => statusFilter === filter.id,
+          ),
+        ]
+          .filter(
+            (filter) =>
+              filter.id === "" ||
+              statusFilter === filter.id ||
+              countFor(filter.id) !== 0,
+          )
+          .map((filter) => (
+            <FilterChip
+              key={filter.id}
+              isSelected={statusFilter === filter.id}
+              onChange={() => setStatusFilter(filter.id)}
+            >
+              {filter.label}
+              {countFor(filter.id) !== null && quickCount(filter.id)
+                ? " "
+                : null}
+              {countFor(filter.id) !== null && quickCount(filter.id) ? (
+                <span className="filter-count">{quickCount(filter.id)}</span>
+              ) : null}
+            </FilterChip>
+          ))}
+        {MORE_MATERIAL_STATES.some(
+          (filter) => statusFilter !== filter.id && countFor(filter.id) !== 0,
+        ) ? (
+          <Menu
+            label="更多状态"
+            indicator
+            variant="text"
+            items={MORE_MATERIAL_STATES.filter(
+              (filter) =>
+                statusFilter !== filter.id && countFor(filter.id) !== 0,
+            ).map((filter) => ({
+              id: filter.id,
+              label:
+                countFor(filter.id) === null
+                  ? filter.label
+                  : [filter.label, quickCount(filter.id)]
+                      .filter(Boolean)
+                      .join(" "),
+              onAction: () => setStatusFilter(filter.id),
+            }))}
+          />
+        ) : null}
+        {/* Statuses recomputed in the background after a settings
+                change (page specs “超过一万篇”). */}
+        {counts.data?.status_updating || firstPage?.statusUpdating ? (
+          <span className="library-status-updating" role="status">
+            状态正在更新，数字可能不准确
+          </span>
         ) : null}
       </div>
-      {shownKind === "papers" && next.isPending ? (
-        <p role="status" className="library-loading">
-          正在读取文献…
-        </p>
+      {/* “全选已加载” joins this line once a selection has begun, so the
+              rows below never move (page specs “勾选框”). */}
+      {(display === "list" && items.length > 0 && shell.selected.size > 0) ||
+      selectWhole ? (
+        <div className="library-select-all">
+          {display === "list" && items.length > 0 && shell.selected.size > 0
+            ? selectAll(true)
+            : null}
+          {selectWhole}
+        </div>
       ) : null}
     </>
   );
+  // Under the title and the tools: the notices, the conditions with the
+  // words of the results, and the filter panel. They stay with the title
+  // only when the reader pins the top.
   const controlsRest = trash ? (
-    trashControls
+    shownKind === "papers" && next.isPending ? (
+      <p role="status" className="library-loading">
+        正在读取文献…
+      </p>
+    ) : null
   ) : (
     <>
       {(firstPage?.backfillPending ?? 0) > 0 ? (
@@ -2180,92 +2260,6 @@ export default function Library() {
       {archiveAction.error ? (
         <ErrorNotice message={errorMessage(archiveAction.error)} />
       ) : null}
-      <div className="library-quick">
-        <div className="library-status-filters" aria-label="按材料状态筛选">
-          {[
-            { id: "" as const, label: "全部" },
-            ...MAIN_MATERIAL_STATES,
-            // A category from “更多状态” shows as a chip while selected.
-            ...MORE_MATERIAL_STATES.filter(
-              (filter) => statusFilter === filter.id,
-            ),
-          ]
-            .filter(
-              (filter) =>
-                filter.id === "" ||
-                statusFilter === filter.id ||
-                countFor(filter.id) !== 0,
-            )
-            .map((filter) => (
-              <FilterChip
-                key={filter.id}
-                isSelected={statusFilter === filter.id}
-                onChange={() => setStatusFilter(filter.id)}
-              >
-                {filter.label}
-                {countFor(filter.id) !== null && quickCount(filter.id)
-                  ? " "
-                  : null}
-                {countFor(filter.id) !== null && quickCount(filter.id) ? (
-                  <span className="filter-count">{quickCount(filter.id)}</span>
-                ) : null}
-              </FilterChip>
-            ))}
-          {MORE_MATERIAL_STATES.some(
-            (filter) => statusFilter !== filter.id && countFor(filter.id) !== 0,
-          ) ? (
-            <Menu
-              label="更多状态"
-              indicator
-              variant="text"
-              items={MORE_MATERIAL_STATES.filter(
-                (filter) =>
-                  statusFilter !== filter.id && countFor(filter.id) !== 0,
-              ).map((filter) => ({
-                id: filter.id,
-                label:
-                  countFor(filter.id) === null
-                    ? filter.label
-                    : [filter.label, quickCount(filter.id)]
-                        .filter(Boolean)
-                        .join(" "),
-                onAction: () => setStatusFilter(filter.id),
-              }))}
-            />
-          ) : null}
-          {/* Statuses recomputed in the background after a settings
-                change (page specs “超过一万篇”). */}
-          {counts.data?.status_updating || firstPage?.statusUpdating ? (
-            <span className="library-status-updating" role="status">
-              状态正在更新，数字可能不准确
-            </span>
-          ) : null}
-        </div>
-        {/* “全选已加载” joins this line once a selection has begun, so the
-              rows below never move (page specs “勾选框”). */}
-        {(display === "list" && items.length > 0 && shell.selected.size > 0) ||
-        selectWhole ? (
-          <div className="library-select-all">
-            {display === "list" && items.length > 0 && shell.selected.size > 0
-              ? selectAll(true)
-              : null}
-            {selectWhole}
-          </div>
-        ) : null}
-        {folder ? (
-          <Switch
-            isSelected={!folder.include_descendants}
-            onChange={(only) =>
-              updateQuery({
-                ...route.query,
-                folder: { id: folder.id, include_descendants: !only },
-              })
-            }
-          >
-            仅显示本层
-          </Switch>
-        ) : null}
-      </div>
       {chips.length > 0 && (
         <div className="library-applied">
           <ChipGroup label="当前筛选">
@@ -2329,6 +2323,10 @@ export default function Library() {
       ref={page}
       className="library-page"
       data-wide={wide || undefined}
+      // Rows that may be candidates keep room for “加入文献库” (table).
+      data-collect={
+        ["search", "candidates", "batch"].includes(view) || undefined
+      }
       data-preview={previewShown || undefined}
       data-preview-docked={columnShown || undefined}
       data-display={display}
@@ -2405,7 +2403,8 @@ export default function Library() {
             )
           }
           action={
-            <>
+            <div className="library-quick">
+              {quickLine}
               <div className="library-toolbar-actions">{toolbarActions}</div>
               {trash ? null : (
                 <Button
@@ -2415,7 +2414,7 @@ export default function Library() {
                   更多操作
                 </Button>
               )}
-            </>
+            </div>
           }
         />
         {controlsPinned ? controlsRest : null}
@@ -2430,6 +2429,20 @@ export default function Library() {
             onRetry={() => void next.refetch()}
           />
         )}
+        {sectioned && anyRefused ? (
+          // Above the rows, whichever section is missing.
+          <SortRefused
+            part={
+              sortRefused && libraryRefused
+                ? "文献库里与候选的结果"
+                : sortRefused
+                  ? "候选"
+                  : "文献库里的结果"
+            }
+            allowed={allowedSort}
+            onRestore={() => updateQuery(route.query, allowedSort)}
+          />
+        ) : null}
         {libraryFailed && !listFailed ? (
           <ErrorNotice
             message={`文献库里的结果未能读取：${errorMessage(libraryHits.error)}`}
@@ -2445,9 +2458,8 @@ export default function Library() {
             deleted={trash}
             rows={slots}
             total={total}
-            sort={route.sort}
-            onSort={(sort) => updateQuery(route.query, sort)}
-            sortDisabled={sortLimited ? SORT_LIMIT_REASON : undefined}
+            sorting={sorting}
+            columns={columns}
             unrankedFrom={sectioned ? null : relevanceScored}
             candidatesFrom={candidatesFrom}
             candidatesOnly={route.query.collection_scope === "candidates"}
@@ -2504,14 +2516,14 @@ export default function Library() {
             empty={
               // A read that failed says so above the list; nothing here
               // claims that nothing matched.
-              listFailed || libraryFailed ? null : sortRefused ? (
-                // The same words as the menu, and the one sort that works.
-                <div className="library-sort-limit" role="status">
-                  <p>{SORT_LIMIT_REASON}</p>
-                  <Button onPress={() => updateQuery(route.query, allowedSort)}>
-                    改按{SORT_LABELS[allowedSort]}
-                  </Button>
-                </div>
+              listFailed || libraryFailed ? null : anyRefused ? (
+                sectioned ? null : (
+                  <SortRefused
+                    part={null}
+                    allowed={allowedSort}
+                    onRestore={() => updateQuery(route.query, allowedSort)}
+                  />
+                )
               ) : scanIncomplete && continueWindow && windowPhrase ? (
                 // Nothing in this window is not nothing in the library.
                 <EmptyState
@@ -2950,8 +2962,11 @@ export default function Library() {
           )?.dataset.literatureId;
           if (id) onRowMenu(id, event.clientX, event.clientY, false);
           else setRowMenu(null);
+          if (!id && element?.closest(".library-table-head"))
+            columns.openMenu(event.clientX, event.clientY, false);
         }}
       />
+      <ColumnMenu columns={columns} />
       <div className="library-top-wrap">
         <IconButton
           className="library-top"
@@ -3234,85 +3249,14 @@ function AttachmentsLine({
 /** Keys a list row or the preview leaves to the field or menu that has them. */
 const KEEPS_KEYS =
   "input, textarea, select, [contenteditable], [role='menu'], [role='listbox'], [role='dialog'], [role='tablist']";
-/**
- * The table's column heads (page specs “文献库”): a press on 标题 or 年份 sorts
- * by it with the service's own orders; the other columns have none.
- */
-const TABLE_SORTS: Readonly<
-  Record<"title" | "year", { first: LibrarySort; second: LibrarySort }>
-> = {
-  title: { first: "title-asc", second: "title-desc" },
-  year: { first: "publication-year-desc", second: "publication-year-asc" },
-};
-function TableHead({
-  sort,
-  onSort,
-  sortDisabled,
-  selectAll,
-}: {
-  sort: LibrarySort;
-  onSort: (sort: LibrarySort) => void;
-  /** Why the heads do not sort, beyond 10,000 papers. */
-  sortDisabled: string | undefined;
-  selectAll: ReactNode;
-}) {
-  const head = (column: keyof typeof TABLE_SORTS, label: string) => {
-    const { first, second } = TABLE_SORTS[column];
-    const on = sort === first ? "first" : sort === second ? "second" : null;
-    const ascending =
-      (on === "first") === (first === "title-asc") && on !== null;
-    return (
-      <span
-        role="columnheader"
-        className={`library-table-cell library-table-${column}`}
-        aria-sort={on ? (ascending ? "ascending" : "descending") : "none"}
-      >
-        <button
-          type="button"
-          className="library-table-sort"
-          disabled={!!sortDisabled}
-          {...(sortDisabled ? { title: sortDisabled } : {})}
-          onClick={() => onSort(on === "first" ? second : first)}
-        >
-          {label}
-          {on ? (
-            <span className="library-table-arrow" aria-hidden>
-              {ascending ? "↑" : "↓"}
-            </span>
-          ) : null}
-        </button>
-      </span>
-    );
-  };
-  return (
-    <div className="library-table-head" role="row" aria-rowindex={1}>
-      <span role="columnheader" className="paper-check">
-        {selectAll}
-      </span>
-      {head("title", "标题")}
-      <span role="columnheader" className="library-table-cell paper-author">
-        作者
-      </span>
-      <span role="columnheader" className="library-table-cell paper-venue">
-        期刊
-      </span>
-      {head("year", "年份")}
-      <span role="columnheader" className="library-table-cell">
-        材料
-      </span>
-      <span role="columnheader" className="paper-tools" aria-label="操作" />
-    </div>
-  );
-}
 /** Scroll-range updates belong to the list, not the page's forms and motion layout. */
 const LibraryList = memo(function LibraryList({
   display,
   deleted,
   rows: slots,
   total,
-  sort,
-  onSort,
-  sortDisabled,
+  sorting,
+  columns,
   unrankedFrom,
   candidatesFrom,
   candidatesOnly,
@@ -3351,9 +3295,8 @@ const LibraryList = memo(function LibraryList({
   /** The places of the scope's rows: those at hand and those let go. */
   rows: RowSlots;
   total: number;
-  sort: LibrarySort;
-  onSort: (sort: LibrarySort) => void;
-  sortDisabled: string | undefined;
+  sorting: HeadSorting;
+  columns: TableColumns;
   /** The first row not ranked by relevance, in a partly ranked set. */
   unrankedFrom: number | null;
   /** In a whole-library search, the row the candidates begin at. */
@@ -3502,19 +3445,29 @@ const LibraryList = memo(function LibraryList({
       data-held={slots.items.length}
       data-total={total}
       {...(table
-        ? { role: "table", "aria-rowcount": total + 1, "data-display": "table" }
+        ? {
+            role: "table",
+            "aria-rowcount": total + 1,
+            "data-display": "table",
+            style: tableStyle(columns),
+          }
         : {})}
     >
       {!pending && !slots.count ? (
         <div className="library-empty">{empty}</div>
       ) : null}
-      {table && shown ? (
-        <TableHead
-          sort={sort}
-          onSort={onSort}
-          sortDisabled={sortDisabled}
-          selectAll={selectAll}
-        />
+      {shown ? (
+        table ? (
+          <TableHead
+            columns={columns}
+            sorting={sorting}
+            selectAll={selectAll}
+            rows={rowsBox}
+            table={list}
+          />
+        ) : deleted ? null : (
+          <ListHead sorting={sorting} />
+        )
       ) : null}
       <div
         className="virtual-list"
@@ -3531,7 +3484,8 @@ const LibraryList = memo(function LibraryList({
               row={row}
               offset={scrollMargin}
               item={item}
-              sort={sort}
+              sort={sorting.sort}
+              columns={table ? columns.shown : NO_COLUMNS}
               collectedNow={collectedNow.has(item.literature.literature_id)}
               // Where the ranked rows end, among the loaded ones.
               unrankedStart={
@@ -3600,6 +3554,8 @@ const LibraryList = memo(function LibraryList({
   );
 });
 const ROW_SIZE = 62;
+/** A list row has no columns; one array, so the rows stay memoized. */
+const NO_COLUMNS: readonly ColumnId[] = [];
 /** Table rows are one line, 32 px (page specs “文献库”). */
 const TABLE_ROW_SIZE = 32;
 type CheckPointerDown = (
@@ -3631,6 +3587,7 @@ const LibraryRow = memo(function LibraryRow({
   offset,
   item,
   sort,
+  columns,
   collectedNow,
   unrankedStart,
   head,
@@ -3660,6 +3617,8 @@ const LibraryRow = memo(function LibraryRow({
   offset: number;
   item: LiteratureSearchItem;
   sort: LibrarySort;
+  /** The table's columns after the title, in order. */
+  columns: readonly ColumnId[];
   /** Collected on this page: “已加入” in place of the button. */
   collectedNow: boolean;
   /** The first row the relevance ranking did not reach. */
@@ -3886,38 +3845,31 @@ const LibraryRow = memo(function LibraryRow({
     // Files dropped on the row are decided by the window's drop
     // (shell/FileDrop.tsx): one PDF held still on a row without a PDF.
   };
-  if (table) {
-    const m = item.literature.metadata;
+  if (table)
     return (
       <div {...shared} role="row" aria-rowindex={row.index + 2}>
         {head ? <div className="paper-section-head">{head}</div> : null}
         {check}
-        <span role="cell" className="library-table-cell paper-table-title">
+        <span role="cell" className="library-table-cell library-table-title">
           {toggle}
           {open(
-            <span className="paper-title">
+            <span className="paper-title" title={title}>
               <RichTitle parts={paperTitleParts(item)} />
             </span>,
           )}
         </span>
-        <span role="cell" className="library-table-cell paper-author">
-          {paperFirstAuthor(item)}
-        </span>
-        <span role="cell" className="library-table-cell paper-venue">
-          <Venue name={m.venue} />
-        </span>
-        <span role="cell" className="library-table-cell library-table-year">
-          {m.publication_year ?? "—"}
-        </span>
-        <span role="cell" className="library-table-cell">
-          {workingCell ??
-            (quietState(item) ? null : <MaterialBadge item={item} />)}
-        </span>
+        <TableCells
+          item={item}
+          columns={columns}
+          material={
+            workingCell ??
+            (quietState(item) ? null : <MaterialBadge item={item} />)
+          }
+        />
         {tools}
         {contents}
       </div>
     );
-  }
   const paperTitleText = (
     <span className="paper-title">
       <RichTitle parts={paperTitleParts(item)} />
@@ -4462,23 +4414,11 @@ function ImportReport({
   );
 }
 
-/** The same words in the sort menu, the table heads and the list (page specs “超过一万篇”). */
-const SORT_LIMIT_REASON = "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围";
 /** Where an only-discovered paper came from (page specs “搜索结果”). */
 const ORIGIN_LABELS = {
   citation: "来自引用扩展",
   topic: "来自主题发现",
 } as const;
-/** The working set a search began in. */
-interface SearchOrigin {
-  readonly scope: Partial<
-    Pick<
-      LibraryQuery,
-      "folder" | "recently_opened" | "intake_batch_ids" | "collection_scope"
-    >
-  >;
-  readonly name: string;
-}
 /** The candidates' page keeps its scope through every change of conditions. */
 function candidatesScope(query: LibraryQuery): Partial<LibraryQuery> {
   return query.collection_scope === "candidates"
@@ -4495,229 +4435,18 @@ function withoutScopeFlag(
   void _scope;
   return rest;
 }
-/** The search's words and conditions in another scope. */
-function inScope(
-  query: LibraryQuery,
-  scope: "all" | "collected" | SearchOrigin["scope"],
-): LibraryQuery {
-  const {
-    collection_scope: _scope,
-    folder: _folder,
-    recently_opened: _recent,
-    ...rest
-  } = query;
-  void _scope;
-  void _folder;
-  void _recent;
-  const widened = { ...rest, intake_batch_ids: [] };
-  if (scope === "all") return widened;
-  if (scope === "collected")
-    return { ...widened, collection_scope: "collected" };
-  return { ...widened, ...scope };
-}
 
-/**
- * A count at the title (page specs “超过一万篇”): a count stopped at 10,000
- * reads “1 万篇以上” and offers “算出准确数”, worked out in the background
- * for exactly this query; another query starts over (the caller keys it).
- */
-function CountFigure({
-  query,
-  value,
-  truncated,
-  incomplete = false,
-  exact = true,
-  prefix = "",
-  suffix = "",
-}: {
-  query: LibraryQuery;
-  value: number;
-  truncated: boolean;
-  /** Older raw hits are still unread: “至少 n 篇”. */
-  incomplete?: boolean;
-  /** Offers “算出准确数” for a count stopped at 10,000. */
-  exact?: boolean;
-  prefix?: string;
-  suffix?: string;
-}) {
-  const api = useApi();
-  const [state, setState] = useState<
-    | { kind: "idle" | "running" }
-    | { kind: "done"; total: number; at: string }
-    | { kind: "failed"; reason: string }
-  >({ kind: "idle" });
-  const abort = useRef<AbortController | null>(null);
-  useEffect(() => () => abort.current?.abort(), []);
-  // The time follows the whole number group, never inside it.
-  if (state.kind === "done")
-    return (
-      <>
-        {prefix}
-        {libraryCount(state.total, false, "篇")}
-        {suffix}
-        <span className="library-count-at">
-          {" · "}
-          {new Date(state.at).toLocaleTimeString("zh-CN", {
-            hour: "2-digit",
-            minute: "2-digit",
-          })}{" "}
-          算出
-        </span>
-      </>
-    );
-  const compute = async () => {
-    const controller = new AbortController();
-    abort.current = controller;
-    setState({ kind: "running" });
-    try {
-      const exact = await exactSearchTotal(api, query, controller.signal);
-      setState({ kind: "done", total: exact.total, at: exact.at });
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      setState({ kind: "failed", reason: errorMessage(error) });
-    }
-  };
-  return (
-    <>
-      {prefix}
-      {libraryCount(value, { truncated, incomplete }, "篇")}
-      {suffix}
-      {truncated && exact ? (
-        state.kind === "running" ? (
-          <span className="library-count-running" role="status">
-            正在计算…
-          </span>
-        ) : (
-          <>
-            {/* A text link after the count, never heavier than the title. */}
-            <Button
-              variant="text"
-              size="compact"
-              className="library-count-exact"
-              onPress={() => void compute()}
-            >
-              算出准确数
-            </Button>
-            {state.kind === "failed" ? (
-              <span className="library-count-error" role="alert">
-                {state.reason}
-              </span>
-            ) : null}
-          </>
-        )
-      ) : null}
-    </>
-  );
+/** A refused list holds nothing, whatever an earlier read left. */
+const REFUSED_PAGES = {
+  pages: [],
+  before: 0,
+  after: 0,
+  first: undefined,
+} as const;
+/** The service refused the sort for a scope over 10,000 papers. */
+function isSortRefused(error: unknown): boolean {
+  return error instanceof ApiError && error.code === LIBRARY_SORT_SCOPE_LIMIT;
 }
-
-/**
- * Where a search looks and how much of it was read, in one line under the
- * title (page specs “搜索结果”): a whole-library search narrowed to the
- * library can take that off; a working set's search can widen to the whole
- * library. Switching keeps the words and the conditions.
- */
-function SearchScope({
-  query,
-  origin,
-  relevanceLimit,
-  scoredNote,
-  windowPhrase,
-  continueLabel,
-  firstWindowLabel,
-  onFirstWindow,
-  onContinue,
-  onChange,
-}: {
-  query: LibraryQuery;
-  origin: SearchOrigin | null;
-  relevanceLimit: number | null;
-  /** Only part of a working set was ranked by relevance. */
-  scoredNote: string | null;
-  /** The scan window, when older hits are left or an earlier one is shown. */
-  windowPhrase: string | null;
-  /** “继续查更早的”. */
-  continueLabel: string;
-  firstWindowLabel: string;
-  onFirstWindow: (() => void) | null;
-  onContinue: (() => void) | null;
-  onChange: (query: LibraryQuery) => void;
-}) {
-  const inView =
-    !!query.folder ||
-    !!query.recently_opened ||
-    query.intake_batch_ids.length > 0 ||
-    query.collection_scope === "candidates";
-  const value = inView
-    ? "view"
-    : query.collection_scope === "collected"
-      ? "collected"
-      : "all";
-  const note = relevanceLimit || windowPhrase || onFirstWindow || scoredNote;
-  // The whole library needs no switch: its results list the library's own
-  // hits and then the candidates. Nothing to say, nothing shown.
-  if (!origin && value === "all" && !note) return null;
-  return (
-    <div className="library-search-scope">
-      {origin ? (
-        <RadioGroup
-          label="范围"
-          segmented
-          value={value}
-          onChange={(next) =>
-            onChange(inScope(query, next === "view" ? origin.scope : "all"))
-          }
-        >
-          <Radio value="view">「{origin.name}」里</Radio>
-          <Radio value="all">全部文献</Radio>
-        </RadioGroup>
-      ) : value === "collected" ? (
-        // Narrowed to the library from the results; taking it off lists the
-        // candidates again.
-        <FilterChip
-          isSelected
-          onChange={() => onChange(inScope(query, "all"))}
-          onRemove={() => onChange(inScope(query, "all"))}
-        >
-          仅限文献库
-        </FilterChip>
-      ) : null}
-      {note ? (
-        <span className="library-relevance-limit">
-          {/* One short sentence: what was read, then how it is ranked. */}
-          {windowPhrase
-            ? `只查了${windowPhrase}${
-                scoredNote
-                  ? `，${scoredNote}`
-                  : relevanceLimit
-                    ? `，按相关度显示前 ${relevanceLimit.toLocaleString()} 篇`
-                    : ""
-              }`
-            : (scoredNote ??
-              (relevanceLimit
-                ? `按相关度显示前 ${relevanceLimit.toLocaleString()} 篇`
-                : ""))}
-          {onFirstWindow ? (
-            <>
-              <span aria-hidden="true"> · </span>
-              <Button variant="text" size="inline" onPress={onFirstWindow}>
-                {firstWindowLabel}
-              </Button>
-            </>
-          ) : null}
-          {onContinue ? (
-            <>
-              <span aria-hidden="true"> · </span>
-              <Button variant="text" size="inline" onPress={onContinue}>
-                {continueLabel}
-              </Button>
-            </>
-          ) : null}
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
 /** The service no longer knows a window's cursor (technical 06 2.4). */
 function isWindowInvalid(error: unknown): boolean {
   return error instanceof ApiError && error.code === "query-reference-invalid";

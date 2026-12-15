@@ -32,7 +32,7 @@ CLI/MCP/HTTP 只适配请求；供应商协议、材料验收和事实写入仍�
 
 维护操作 `proofread-save` 经 [maintenance-operations.ts](maintenance-operations.ts) 委托 `archiveArrangement.save` 保存并重建文档、结构规则与参考文献。`query-operations.ts` 同时提供过程、任务运行、历史预估、运行列表、文献结果和操作历史的三端公共读取。
 
-`metadata-task.ts` 在准入时冻结来源并保存/运行现有加工任务；`metadata-task-runtime.ts` 编排主题、引用与逐篇补全，只由身份 owner 接纳观察，来源计数不成为另一份文献事实。
+`metadata-task.ts` 在准入时冻结来源并保存/运行现有加工任务；`metadata-task-runtime.ts` 编排主题、引用与逐篇补全（逐篇 `lookup` 按 2 并发滑动窗口拉取来源并由单写者严格按原来源顺序接纳），只由身份 owner 接纳观察，来源计数不成为另一份文献事实。
 
 `discovery.ts` 在引用扩展的首段创建 `RUNNING` 的 Run 并关联入库批次。书目、关系、发现结果和本篇检查点按段一起提交，只有末段记录本篇已查。任务恢复从原批次与 Run 继续。结算写终态和来源结果。主题搜索与引用扩展命中在最近删除里的文献时照常记下书目、原因与批次成员，不恢复它。 [检查点实现](citation-checkpoint.ts)
 
@@ -50,7 +50,7 @@ CLI/MCP/HTTP 只适配请求；供应商协议、材料验收和事实写入仍�
 
 library-facets 返回全部命中的标签、作者关键词、主题词，以及各层覆盖篇数。标签主次均计，只列 active 的直接标注；父标签不累计子标签。返回的作者关键词至多 30 个，按规范化名称精确查询 active 标签别名，并附当前标签 ID/名称；词频、覆盖和别名从同一读取快照产生。HTTP、CLI、MCP 共用此投影。
 
-`capture.ts` 只收原始页面，调用网页适配器形成 `user/web-capture` 来源；非 PDF 页面给出的 PDF 地址记为来源记录的 `AssetHint`。当前页为 PDF 时先返回文件编号，字节交齐后认篇再接纳；实际下载地址只保留去掉查询串和 fragment 的安全地址。非 PDF 页面保存后先返回 `pending` 并在后台执行补全（有标识走元数据查询，无标识走认篇），重放读取最终补全结果。
+`capture.ts` 只收原始页面，调用网页适配器形成 `user/web-capture` 来源；非 PDF 页面给出的 PDF 地址记为来源记录的 `AssetHint`。当前页为 PDF 时先返回文件编号，字节交齐后认篇再接纳；实际下载地址只保留去掉查询串和 fragment 的安全地址。非 PDF 页面保存后先返回 `pending` 并在后台执行补全（有标识走元数据查询，无标识走认篇），重放读取最终补全结果；若该文献 24 小时内已有成功完成的补全且本次未引入新标识，则直接记 `completed` 并沿用上次任务编号，不建新任务。
 
 [intake-lookup-items.ts](intake-lookup-items.ts) 组织 `lookup` 格式逐行条目：暂存分段的每一行（换掉的或去掉的行在确认前丢弃其工作状态），预览阶段以有上限并行（同时最多 4 条，复用 `runBoundedRecognition`）认篇，进度、取消与只有文件的条目相同；带标识的行先用导入预览的只读身份判定在库里找（最近删除与撤回的也算），找到即“已在库”、不查来源，确认时只记为批次成员，成员写入恢复删除或撤回的文献；批次各分段合计最多 200 个非空行；`candidate`、`unrecognized`、`include`、`exclude` 四种决定；确认时把认出的书目或给出的标识、标题换进条目，没认出又没决定加入的记为 excluded（`lookup-unrecognized`、`lookup-candidates`）。`lookupView` 给出条目的 `lookup` 投影，`lookupSummary` 给出预览与报告的逐行计数。`addLiteratures` 是 CLI 与 stdio MCP 的同步包装：建批次、交文本、等认篇、确认，结果逐行列出加入与没加入的行。
 

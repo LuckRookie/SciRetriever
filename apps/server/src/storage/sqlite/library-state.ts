@@ -21,9 +21,15 @@ const { registerCatalogWriteHook }: typeof import("./catalog-write.js") =
 const {
   collectionTaskTargetSql,
   historicalManualTagSql,
+  LIBRARY_ADDED_AT_ORDER_ADDITION,
   LIBRARY_SCALE_ADDITION,
 }: typeof import("./schema.js") = await import(
   new URL("./schema" + suffix, import.meta.url).href
+);
+const {
+  backfillAddedAtMembers,
+}: typeof import("./library-added-at-schema.js") = await import(
+  new URL("./library-added-at-schema" + suffix, import.meta.url).href
 );
 const { visibleLiteratureSql }: typeof import("./intake-visibility.js") =
   await import(new URL("./intake-visibility" + suffix, import.meta.url).href);
@@ -277,7 +283,8 @@ export class StoredLibraryState {
     return (
       !this.countsReady() ||
       !libraryPagingReady(this.db) ||
-      catalogBackfillPending(this.db, LIBRARY_SCALE_ADDITION)
+      catalogBackfillPending(this.db, LIBRARY_SCALE_ADDITION) ||
+      catalogBackfillPending(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION)
     );
   }
 
@@ -409,7 +416,15 @@ export class StoredLibraryState {
               "SELECT stage,CAST(after_rowid AS TEXT) AS after_rowid FROM library_paging_progress WHERE singleton=1",
             ).get() ?? null;
           return {
-            value,
+            value: {
+              ...value,
+              more:
+                value.more ||
+                catalogBackfillPending(
+                  this.db,
+                  LIBRARY_ADDED_AT_ORDER_ADDITION,
+                ),
+            },
             done:
               state.ready === 1 &&
               state.collection_ready === 1 &&
@@ -418,8 +433,47 @@ export class StoredLibraryState {
             cursor: { state, counts, paging },
           };
         },
-      }) ?? this.refreshProjectionsBatch(shouldYield)
+      }) ??
+      runCatalogBackfillBatch(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION, {
+        "library-ordered-members": (cursor) => {
+          let repaired = 0;
+          let state = { done: false, cursor };
+          const step = (keys: number) => {
+            repaired += this.drainDirtySlice(keys);
+            state = backfillAddedAtMembers(this.statement, keys, state.cursor);
+            return !state.done;
+          };
+          if (!shouldYield) step(LIBRARY_STATE_BATCH_SIZE);
+          else visitCatalogBackfillSlices(shouldYield, step);
+          return {
+            done: state.done,
+            cursor: state.cursor,
+            value: {
+              rebuilt: 0,
+              repaired,
+              more:
+                !state.done ||
+                !this.countsReady() ||
+                !libraryPagingReady(this.db),
+            },
+          };
+        },
+      }) ??
+      this.refreshProjectionsBatch(shouldYield)
     );
+  }
+
+  private drainDirtySlice(keys: number): number {
+    const progress = this.progress();
+    if (!progress) this.configure();
+    else if (!this.counts.configured()) this.counts.configure();
+    const p = progress ?? this.progress()!;
+    const dirty = this.dirtyIds(0, keys);
+    if (!dirty.length) return 0;
+    this.writeStates(dirty, p);
+    this.clearDirty(dirty);
+    this.counts.update(dirty, 0, keys);
+    return dirty.length;
   }
 
   private refreshProjectionsBatch(shouldYield?: () => boolean) {
@@ -477,7 +531,10 @@ export class StoredLibraryState {
     return {
       rebuilt,
       repaired: dirty.length,
-      more: !this.countsReady() || !libraryPagingReady(this.db),
+      more:
+        !this.countsReady() ||
+        !libraryPagingReady(this.db) ||
+        catalogBackfillPending(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION),
     };
   }
 }

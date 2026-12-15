@@ -1,8 +1,8 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
   INTAKE_BIBLIOGRAPHY_FORMATS,
+  LIBRARY_SORTS,
   METADATA_FIELDS,
-  DRAFT_FACT_SORTS,
   TRANSLATION_LANGUAGES,
 } from "@sciretriever/contracts";
 import { CONFIGURATION_SECTIONS } from "../configuration/owner.js";
@@ -734,18 +734,9 @@ export const QUERY_TOOLS: readonly Tool[] = [
             cursor: nullable(text),
             window_cursor: text,
             sort: {
-              enum: [
-                "relevance",
-                "intake-desc",
-                "collected-desc",
-                "opened-desc",
-                "deleted-desc",
-                "publication-year-desc",
-                "publication-year-asc",
-                "title-asc",
-                "title-desc",
-                ...DRAFT_FACT_SORTS,
-              ],
+              enum: ["deleted-desc", ...LIBRARY_SORTS],
+              description:
+                "Sort order. added-desc/asc orders by scope-specific added time (folder > batch/discovery > collected > intake); author/venue/publisher-asc/desc use normalized sort keys with missing values last; scopes over 10,000 rows accept indexed sorts such as added-desc.",
             },
           },
           ["query"],

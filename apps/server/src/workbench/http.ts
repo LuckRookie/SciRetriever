@@ -1,6 +1,6 @@
 import {
   NetworkConfigurationError,
-  DRAFT_FACT_SORTS,
+  LIBRARY_SORTS,
 } from "@sciretriever/contracts";
 import {
   ARTIFACT_DIRECTORY,
@@ -387,18 +387,7 @@ interface ClientGrant {
   touched: number;
 }
 const CLIENT_TTL = 180000;
-const UI_SORTS = new Set([
-  "opened-desc",
-  "deleted-desc",
-  "intake-desc",
-  "collected-desc",
-  "publication-year-desc",
-  "publication-year-asc",
-  "title-asc",
-  "title-desc",
-  "relevance",
-  ...DRAFT_FACT_SORTS,
-]);
+const UI_SORTS = new Set<string>(["deleted-desc", ...LIBRARY_SORTS]);
 const CONFIGURATION_ROOT_KEYS = [
   "network",
   "paths",

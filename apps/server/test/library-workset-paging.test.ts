@@ -9,6 +9,12 @@ import {
   initializeCurrentCatalog,
   CURRENT_CATALOG_CONFIG,
 } from "../src/storage/sqlite/catalog-layout.js";
+import {
+  LibraryRelevanceCache,
+  libraryPageIds,
+} from "../src/storage/sqlite/library-page.js";
+import { StoredLibraryState } from "../src/storage/sqlite/library-state.js";
+import { parseLibrarySearchRequest } from "@sciretriever/contracts";
 import { applyDeclaredCatalogAddition } from "../src/storage/sqlite/catalog-schema.js";
 import { migrateLiteratureSearchSchema } from "../src/storage/sqlite/literature-search-schema-migration.js";
 import {
@@ -276,6 +282,121 @@ it("asks the ordered members for current facts and rejects a run whose cause bec
       "DELETE FROM discovery_results WHERE discovery_run_id=? AND meta_literature_id=?",
     ).run(run, id(2));
     expect(await pages(discoveryQuery)).toEqual([id(5), id(4), id(3)]);
+  } finally {
+    db.close();
+    await worker.close();
+    await rm(home, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("M01: merges overlapping multi-batch member windows by canonical max added_at without duplicating papers across windows", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-m01-win-"));
+  const path = join(home, "catalog.sqlite");
+  const db = new DatabaseSync(path);
+  const worker = new SqliteWorker(path);
+  try {
+    initializeCurrentCatalog(db);
+    db.exec("PRAGMA foreign_keys=ON; BEGIN");
+    for (const n of [1, 2, 3, 4]) {
+      db.prepare("INSERT INTO meta_literatures VALUES(?,?)").run(id(n), id(n));
+      db.prepare("INSERT INTO literatures VALUES(?,?,'published')").run(
+        id(n),
+        id(n),
+      );
+      db.prepare(
+        "INSERT INTO literature_metadata(literature_id,metadata_revision,metadata_sha256,title) VALUES(?,1,?,?)",
+      ).run(id(n), "a".repeat(64), `Photon overlap ${n}`);
+      db.prepare(
+        "INSERT INTO literature_search_fts(literature_id,title) VALUES(?,?)",
+      ).run(id(n), `Photon overlap ${n}`);
+      db.prepare(
+        "UPDATE literature_intake SET intake_at=? WHERE literature_id=?",
+      ).run(day(n), id(n));
+    }
+    const batchX = id(201),
+      batchY = id(202);
+    for (const [b, at] of [
+      [batchX, day(25)],
+      [batchY, day(5)],
+    ] as const)
+      db.prepare(
+        "INSERT INTO intake_batches(batch_id,kind,default_label,origin,discovery_run_id,created_at,state,result,initiated_by,request_json) VALUES(?,'import','B','cli',NULL,?,'finished','completed','local:cli','{\"format\":\"bibtex\"}')",
+      ).run(b, at);
+    for (const [b, n, itemId, at] of [
+      [batchX, 1, id(211), day(25)],
+      [batchX, 2, id(212), day(20)],
+      [batchX, 4, id(213), day(20)],
+      [batchY, 1, id(214), day(5)],
+      [batchY, 4, id(215), day(20)],
+      [batchY, 3, id(216), day(4)],
+    ] as const) {
+      db.prepare("INSERT INTO intake_batch_members VALUES(?,?,'created')").run(
+        b,
+        id(n),
+      );
+      db.prepare(
+        "INSERT INTO intake_items(item_id,batch_id,origin,external_id,disposition,literature_id,created_at) VALUES(?,?,'data',?,'created',?,?)",
+      ).run(itemId, b, itemId, id(n), at);
+    }
+    // Seed 25 extra non-batch papers matching "photon" so hits-side exceeds windowLimit=20
+    // and textLibraryPage deterministically selects the members-side window (cap=2, exact=1).
+    for (let n = 10; n < 35; n++) {
+      db.prepare("INSERT INTO meta_literatures VALUES(?,?)").run(id(n), id(n));
+      db.prepare("INSERT INTO literatures VALUES(?,?,'published')").run(
+        id(n),
+        id(n),
+      );
+      db.prepare(
+        "INSERT INTO literature_metadata(literature_id,metadata_revision,metadata_sha256,title) VALUES(?,1,?,?)",
+      ).run(id(n), "a".repeat(64), `Photon noise ${n}`);
+      db.prepare(
+        "INSERT INTO literature_search_fts(literature_id,title) VALUES(?,?)",
+      ).run(id(n), `Photon noise ${n}`);
+    }
+    db.exec("COMMIT");
+    await worker.configureLibraryState(6, "vlm-engine");
+    await drain(worker);
+    db.function("sr_query_continue", () => 1);
+    new StoredLibraryState(db, {
+      max_tags: 6,
+      archive_profile: "vlm-engine",
+    });
+
+    for (const pair of [
+      [batchX, batchY],
+      [batchY, batchX],
+    ]) {
+      const seen: string[] = [];
+      let windowStart:
+        | { workset_at: string | null; literature_id: string }
+        | undefined;
+      for (let step = 0; step < 6; step++) {
+        const page = libraryPageIds(
+          db,
+          {
+            query: parseLibrarySearchRequest({
+              query: {
+                text: "photon",
+                intake_batch_ids: pair,
+              },
+            }).query,
+            ftsQuery: '"photon"',
+            sort: "added-desc",
+            limit: 10,
+            after: null,
+            ...(windowStart ? { windowStart } : {}),
+          },
+          new LibraryRelevanceCache(20, 1_000_000, 2, 1),
+        );
+        seen.push(...page.rows.map((r) => String(r.literature_id)));
+        const win = page.search_window;
+        if (step === 0)
+          expect(win && "side" in win ? win.side : undefined).toBe("members");
+        if (!win || !("oldest" in win) || !win.scan_incomplete) break;
+        windowStart = win.oldest;
+      }
+      expect(seen).toEqual([id(1), id(2), id(4), id(3)]);
+    }
   } finally {
     db.close();
     await worker.close();

@@ -4,28 +4,25 @@ import {
 } from "@sciretriever/contracts";
 import { createHash } from "node:crypto";
 
+const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const {
   CATALOG_ADDITIONS_DDL,
   defineCatalogAddition,
   manifestWithAdditions,
   nameCatalogInsertColumns,
 }: typeof import("./catalog-ddl.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts") ? "./catalog-ddl.ts" : "./catalog-ddl.js",
-    import.meta.url,
-  ).href
+  new URL("./catalog-ddl" + suffix, import.meta.url).href
 );
-
 const {
   libraryPagingSchema,
   libraryTrashPagingTriggers,
 }: typeof import("./library-paging-schema.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./library-paging-schema.ts"
-      : "./library-paging-schema.js",
-    import.meta.url,
-  ).href
+  new URL("./library-paging-schema" + suffix, import.meta.url).href
+);
+export const {
+  LIBRARY_ADDED_AT_ORDER_ADDITION,
+}: typeof import("./library-added-at-schema.js") = await import(
+  new URL("./library-added-at-schema" + suffix, import.meta.url).href
 );
 
 const { DEFAULT_DOCUMENT_LEFT_JOIN }: typeof import("./document-defaults.js") =
@@ -1554,6 +1551,7 @@ export const CATALOG_ADDITIONS = [
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
   JOB_SOURCE_STATISTICS_ADDITION,
+  LIBRARY_ADDED_AT_ORDER_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

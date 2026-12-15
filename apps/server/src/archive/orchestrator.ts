@@ -4,6 +4,7 @@ import {
   archiveStepKey,
   archiveTranslationForced,
 } from "./input-key.js";
+import { runLane2Steps } from "./lane2-parallel.js";
 import { activityContext, withActivity } from "../logging/activity.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -69,16 +70,15 @@ export interface ArchiveRuntime {
   readonly translate?: Pick<
     import("../translation/document.js").DocumentTranslationService,
     "build" | "language" | "existing"
-  >;
+  > & { readonly concurrency?: number };
   /**
-   * The `align` step (ADR 0076, spec 9.9), right after `translate`: chunk-level
-   * alignment of the stored full-text translation. A runtime without it leaves
-   * the step out.
+   * The `align` step (ADR 0076, spec 9.9), right after full-text translation
+   * publishes (in parallel with reading-layer translation).
    */
   readonly align?: Pick<
     import("../translation/alignment.js").DocumentAlignmentService,
     "build" | "language" | "translationSha256"
-  >;
+  > & { readonly concurrency?: number };
   /**
    * The `layers` step (ADR 0069), original language only. A runtime
    * without it, as in focused tests of other steps, leaves the step out.
@@ -619,39 +619,30 @@ export class ArchiveOrchestrator {
     );
     let interrupted = false;
     try {
-      for (const step of ARCHIVE_LANE_2_STEPS) {
-        if (signal?.aborted) throw new ArchiveError("archive-cancelled");
-        if (step === "layers" && !this.runtime.layers) continue;
-        if (step === "translate" && !this.runtime.translate) continue;
-        if (step === "align" && !this.runtime.align) continue;
-        try {
-          await withActivity(
-            { operation: `archive-${step}`, literature_id: id },
-            () => this.step(runId, request, main, step, signal),
-          );
-        } catch (error) {
-          if (signal?.aborted || isQuotaExhaustedError(error)) throw error;
-          const state = await this.status(id);
+      const { layers, translate, align } = this.runtime;
+      await runLane2Steps({
+        concurrency: translate?.concurrency ?? align?.concurrency ?? 3,
+        signal,
+        hasLayers: Boolean(layers),
+        hasTranslate: Boolean(translate),
+        hasAlign: Boolean(align),
+        executeStep: (s, sig, onTextReady) =>
+          withActivity({ operation: `archive-${s}`, literature_id: id }, () =>
+            this.step(runId, request, main, s, sig, undefined, onTextReady),
+          ),
+        recordFallbackFailure: async (s, reason) => {
+          const { issues } = await this.status(id);
           if (
-            !state.issues.some(
+            !issues.some(
               (i) =>
-                i.asset_id === main.asset_id &&
-                i.step === step &&
-                i.resolution === null,
+                i.asset_id === main.asset_id && i.step === s && !i.resolution,
             )
-          ) {
-            const reason =
-              error &&
-              typeof error === "object" &&
-              "code" in error &&
-              typeof error.code === "string"
-                ? error.code
-                : `${step}-failed`;
+          )
             await this.save(
               runId,
               id,
               main,
-              step,
+              s,
               "failed",
               "",
               {},
@@ -660,10 +651,8 @@ export class ArchiveOrchestrator {
               true,
               [],
             );
-          }
-          // layers, translate and align failures skip nothing (spec 6.8).
-        }
-      }
+        },
+      });
       if (signal?.aborted) throw new ArchiveError("archive-cancelled");
     } catch (error) {
       interrupted = true;
@@ -895,8 +884,8 @@ export class ArchiveOrchestrator {
     part: ArchivePart,
     step: ArchiveStep,
     signal?: AbortSignal,
-    /** The translate step's language when not the library default (ADR 0072). */
     language?: TranslationLanguage,
+    onTextReady?: () => void,
   ) {
     if (signal?.aborted) throw new ArchiveError("archive-cancelled");
     const id = request.literature_id,
@@ -1028,20 +1017,25 @@ export class ArchiveOrchestrator {
           document_version_id: input.current.document_version_id,
           annotation_id: input.current.structure_annotation_id,
         };
-        if (!reference.document_version_id || !reference.annotation_id)
+        const { document_version_id, annotation_id } = reference;
+        if (!document_version_id || !annotation_id)
           throw new ArchiveError("structure-unsatisfied");
+        const docRef = {
+          literature_id: id,
+          asset_id: part.asset_id,
+          document_version_id,
+          annotation_id,
+        };
         if (step === "translate") {
           const forced = archiveTranslationForced(request.from_step);
           output = {
             ...(await this.runtime.translate!.build(
               {
-                literature_id: id,
-                asset_id: part.asset_id,
-                document_version_id: reference.document_version_id,
-                annotation_id: reference.annotation_id,
+                ...docRef,
                 force: forced.text,
                 force_layers: forced.layers,
                 ...(language ? { target_language: language } : {}),
+                ...(onTextReady ? { onTextReady } : {}),
               },
               signal,
             )),
@@ -1050,10 +1044,7 @@ export class ArchiveOrchestrator {
           output = {
             ...(await this.runtime.align!.build(
               {
-                literature_id: id,
-                asset_id: part.asset_id,
-                document_version_id: reference.document_version_id,
-                annotation_id: reference.annotation_id,
+                ...docRef,
                 force,
                 ...(language ? { target_language: language } : {}),
               },
@@ -1062,16 +1053,7 @@ export class ArchiveOrchestrator {
           };
         } else if (step === "layers") {
           output = {
-            ...(await this.runtime.layers!.build(
-              {
-                literature_id: id,
-                asset_id: part.asset_id,
-                document_version_id: reference.document_version_id,
-                annotation_id: reference.annotation_id,
-                force,
-              },
-              signal,
-            )),
+            ...(await this.runtime.layers!.build({ ...docRef, force }, signal)),
           };
         } else if (step === "metadata") {
           output = {

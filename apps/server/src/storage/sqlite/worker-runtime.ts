@@ -259,52 +259,36 @@ const taskDetails = new TaskDetailCache(
     ? { directory: data.task_detail_cache_directory, catalog: data.path }
     : undefined,
 );
+const workerSuffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const proofreadModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./proofread-engine.ts"
-      : "./proofread-engine.js",
-    import.meta.url,
-  ).href
+  new URL("./proofread-engine" + workerSuffix, import.meta.url).href
 );
 const rawParseModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./raw-parsing-engine.ts"
-      : "./raw-parsing-engine.js",
-    import.meta.url,
-  ).href
+  new URL("./raw-parsing-engine" + workerSuffix, import.meta.url).href
 );
 const draftTextModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./draft-text-engine.ts"
-      : "./draft-text-engine.js",
-    import.meta.url,
-  ).href
+  new URL("./draft-text-engine" + workerSuffix, import.meta.url).href
 );
 const documentDefaultsModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./document-defaults.ts"
-      : "./document-defaults.js",
-    import.meta.url,
-  ).href
+  new URL("./document-defaults" + workerSuffix, import.meta.url).href
 );
 const processorModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./processor-engine.ts"
-      : "./processor-engine.js",
-    import.meta.url,
-  ).href
+  new URL("./processor-engine" + workerSuffix, import.meta.url).href
 );
 const libraryPageModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts") ? "./library-page.ts" : "./library-page.js",
-    import.meta.url,
-  ).href
+  new URL("./library-page" + workerSuffix, import.meta.url).href
 );
+const libraryTableFieldsModule: typeof import("./library-table-fields.js") =
+  await import(
+    new URL("./library-table-fields" + workerSuffix, import.meta.url).href
+  );
+const librarySortKeysModule: typeof import("../../literature/library-sort-keys.js") =
+  await import(
+    new URL(
+      "../../literature/library-sort-keys" + workerSuffix,
+      import.meta.url,
+    ).href
+  );
 const libraryRankings = new libraryPageModule.LibraryRelevanceCache();
 interface OpenSelectionCursor {
   readonly mode: "search" | "selection" | "export";
@@ -324,10 +308,12 @@ function closeAllSelectionCursors(): void {
   selectionCursors.clear();
 }
 const pagingSuffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
-const { libraryPagingReady }: typeof import("./library-paging-state.js") =
-  await import(
-    new URL("./library-paging-state" + pagingSuffix, import.meta.url).href
-  );
+const {
+  libraryPagingReady,
+  orderedMembersReady,
+}: typeof import("./library-paging-state.js") = await import(
+  new URL("./library-paging-state" + pagingSuffix, import.meta.url).href
+);
 const {
   invalidTopicCause,
   invalidCitationCause,
@@ -518,6 +504,9 @@ function initializeConnection(): Dynamic {
   openedCatalogIdentity = catalogIdentity();
   db.function("sr_normalize", { deterministic: true }, (value: Dynamic) =>
     value === null ? null : queryTextModule.normalizeQueryText(value),
+  );
+  db.function("sr_sort_key", { deterministic: true }, (value: Dynamic) =>
+    value === null ? null : librarySortKeysModule.normalizeSortKey(value),
   );
   db.function("sr_query_continue", () => {
     queryCheckpoint();
@@ -1536,8 +1525,18 @@ function librarySearchPage(
 ): Dynamic {
   return readTransaction(() => {
     const pagingReady = libraryPagingReady(db);
+    const membersReady = orderedMembersReady(db);
     if (defer) {
       const plan = libraryState.readPlan();
+      const needsCollectedTime =
+        request.sort === "collected-desc" ||
+        ((request.sort === "added-desc" || request.sort === "added-asc") &&
+          request.query.collection_scope === "collected");
+      const needsWorksetMembers = Boolean(
+        request.query.folder ||
+          request.query.intake_batch_ids.length ||
+          request.query.discovery_run_ids.length,
+      );
       if (
         (!plan.indexed &&
           (request.query.statuses.length ||
@@ -1546,12 +1545,9 @@ function librarySearchPage(
         (!plan.collectionReady &&
           (request.query.collection_scope === "collected" ||
             request.query.collection_scope === "candidates")) ||
-        (!pagingReady &&
-          !request.query.deleted &&
-          (request.sort === "collected-desc" ||
-            request.query.folder ||
-            request.query.intake_batch_ids.length ||
-            request.query.discovery_run_ids.length)) ||
+        (!request.query.deleted &&
+          ((!pagingReady && needsCollectedTime) ||
+            (!membersReady && needsWorksetMembers))) ||
         (!request.after?.total &&
           globalLibraryCountScope(request.query) &&
           !libraryState.countsReady(plan))
@@ -1594,20 +1590,16 @@ function librarySearchPage(
         .all(row.literature_id, row.literature_id)
         .map((r: Dynamic) => r.discovery_run_id),
     }));
-    if (!request.fullRelevance) {
-      const uncollected = rows
-        .slice(0, request.limit)
-        .filter((row: Dynamic) => row.item.collected === false);
-      const origins = libraryPageModule.libraryDiscoveryOrigins(
+    if (!request.fullRelevance)
+      libraryTableFieldsModule.attachPageTableFields(
         db,
-        uncollected.map((row: Dynamic) =>
-          String(row.item.literature.literature_id),
-        ),
+        rows.slice(0, request.limit),
+        request.query,
+        pagingReady,
+        membersReady,
+        includeDeleted,
+        libraryPageModule.collectionTimeSql,
       );
-      for (const { item } of uncollected)
-        item.discovery_origin =
-          origins.get(item.literature.literature_id) ?? null;
-    }
     return { ...summary, rows };
   });
 }

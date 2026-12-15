@@ -1,5 +1,11 @@
 import { expect, it } from "vitest";
-import { FIXTURE_DOI } from "../../server/src/workbench/synthetic-fixture.js";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  FIXTURE_DOI,
+  FIXTURE_TITLE,
+} from "../../server/src/workbench/synthetic-fixture.js";
 import { lookupSources, work } from "./lookup-sources-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
@@ -15,7 +21,7 @@ const UNIQUE = work(
     "Other",
   );
 
-it("finds named papers line by line and takes them in: recognized, in the library, possible works left out with their candidates, refused (page specs “找文献 · 指定文献”)", async () => {
+it("finds named papers line by line and takes them in: recognized, in the library with what they were taken in as, possible works left out with their candidates, refused (page specs “找文献 · 指定文献”)", async () => {
   const sources = lookupSources([UNIQUE, TWIN_A, TWIN_B]);
   const w = await nextWorkspace({
     path: "/?view=disc",
@@ -55,6 +61,14 @@ it("finds named papers line by line and takes them in: recognized, in the librar
       ].join("\n"),
     );
     await expect.poll(() => count.textContent()).toBe("4 行");
+    // What the page asks the service, to tell its reads of the batch.
+    const sent: { path: string; body: string }[] = [];
+    page.on("request", (request) =>
+      sent.push({
+        path: new URL(request.url()).pathname,
+        body: request.postData() ?? "",
+      }),
+    );
     await find.click();
 
     const view = page.getByRole("region", { name: "批次", exact: true });
@@ -74,12 +88,23 @@ it("finds named papers line by line and takes them in: recognized, in the librar
     expect(
       await view.getByRole("button", { name: "确认入库", exact: true }).count(),
     ).toBe(0);
-    // The report puts each line in its own part, by line number.
-    expect(await part("已识别的").locator("li").innerText()).toMatch(
-      /^1\s+https:\/\/doi\.org\/10\.5555\/lookup-unique$/u,
-    );
+    // The report puts each line in its own part, by line number, with the
+    // paper it was taken in as: title, first author, year.
+    const named = {
+      unique:
+        /^1\s+https:\/\/doi\.org\/10\.5555\/lookup-unique\s+A uniquely titled synthetic survey · Ada Tester · 2026$/u,
+      fixture: new RegExp(
+        `^2\\s+doi:${FIXTURE_DOI.replace(/\./gu, "\\.")}\\s+${FIXTURE_TITLE} · Fixture Author · 2026$`,
+        "u",
+      ),
+    };
+    await expect
+      .poll(() => part("已识别的").locator("li").innerText(), {
+        timeout: 20_000,
+      })
+      .toMatch(named.unique);
     expect(await part("已在库的").locator("li").innerText()).toMatch(
-      new RegExp(`^2\\s+doi:${FIXTURE_DOI.replace(/\./gu, "\\.")}$`, "u"),
+      named.fixture,
     );
     // The twin title has two possible works: left out, its candidates shown.
     const twins = part("可能匹配 · 未入库，补充 DOI 后可重新加入").locator(
@@ -99,6 +124,38 @@ it("finds named papers line by line and takes them in: recognized, in the librar
       false,
     );
     await view.getByRole("button", { name: /^获取全文 \d+ 篇$/u }).waitFor();
+    const shots = await mkdtemp(join(tmpdir(), "sciretriever-lookup-report-"));
+    await page.setViewportSize({ width: 2000, height: 1100 });
+    await page.screenshot({
+      path: join(shots, "lookup-report.png"),
+      fullPage: true,
+    });
+    console.info(`Lookup report screenshot: ${shots}`);
+    // Ended, the batch is read no more (its status and its preview), once
+    // the reads that see the end are in: this page's and the progress area's.
+    const batchId = new URL(page.url()).searchParams.get("session")!;
+    const batchReads = () =>
+      sent.filter(
+        ({ path, body }) =>
+          path === `/api/v1/intake/batches/${batchId}/preview` ||
+          (path === "/api/v1/query/intake-batches" &&
+            body.includes('"get"') &&
+            body.includes(batchId)),
+      ).length;
+    await page.waitForTimeout(2_500);
+    const read = batchReads();
+    await page.waitForTimeout(3_500);
+    expect(batchReads()).toBe(read);
+    // Reloaded, the papers are read again by their ids, not from the lines.
+    await page.reload();
+    await expect
+      .poll(() => part("已识别的").locator("li").innerText(), {
+        timeout: 20_000,
+      })
+      .toMatch(named.unique);
+    expect(await part("已在库的").locator("li").innerText()).toMatch(
+      named.fixture,
+    );
 
     // The papers named are in the library now: two found, two left out.
     const id = new URL(page.url()).searchParams.get("session")!;
@@ -120,9 +177,40 @@ it("finds named papers line by line and takes them in: recognized, in the librar
       .getByRole("menuitem", { name: "在文献库查看", exact: true })
       .click();
     await expect.poll(() => page.locator(".paper-row").count()).toBe(2);
+
+    // Withdrawn, then named again: the paper is restored and named the same,
+    // and its title opens it.
+    await w.env.app.importSessions.withdraw(id);
+    await page.goto(`${w.origin}/?view=disc`);
+    await page.getByRole("tab", { name: "指定文献", exact: true }).click();
+    await box.fill(`https://doi.org/${UNIQUE.metadata.identifiers[0]!.value}`);
+    await find.click();
+    await view
+      .locator(".intake-batch-state .ui-badge")
+      .filter({ hasText: /^(已完成|部分完成)$/u })
+      .waitFor({ timeout: 30_000 });
+    const again = new URL(page.url()).searchParams.get("session")!;
+    expect(again).not.toBe(id);
+    expect(
+      (await w.env.app.importSessions.report(again, null, 200)).items.map(
+        (item) => item.disposition,
+      ),
+    ).toEqual(["restored"]);
+    await expect
+      .poll(() => part("已识别的").locator("li").innerText(), {
+        timeout: 20_000,
+      })
+      .toMatch(named.unique);
+    const unique = added.find((item) => item.line?.number === 1)!;
+    await part("已识别的")
+      .getByRole("button", { name: "A uniquely titled synthetic survey" })
+      .click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("literature"))
+      .toBe(unique.literature_id);
     expect(w.env.modelCalls).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
   }
-}, 120000);
+}, 180000);

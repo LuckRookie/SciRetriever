@@ -917,9 +917,17 @@ it("treats suspected duplicates as existing in page capture, collects candidates
     const expectedWinner = candA < candB ? candA : candB;
     expect((await f.app.library.detail(expectedWinner)).collected).toBe(false);
 
+    const parentFolder = (await f.app.folders.manage({
+      operation: "create",
+      request: { name: "Similarity parent", parent_id: null, position: null },
+    })) as { folder_id: string };
     const targetFolder = (await f.app.folders.manage({
       operation: "create",
-      request: { name: "Similarity target", parent_id: null, position: null },
+      request: {
+        name: "Similarity target",
+        parent_id: parentFolder.folder_id,
+        position: null,
+      },
     })) as { folder_id: string };
     const missingFolder = "00000000-0000-4000-8000-000000000099";
 
@@ -944,6 +952,7 @@ it("treats suspected duplicates as existing in page capture, collects candidates
     expect(preview).toMatchObject({
       found: true,
       collected: false,
+      folder_ids: [],
       matched_by: "similarity",
       literature_id: expectedWinner,
       library_title: baseTitle,
@@ -955,7 +964,7 @@ it("treats suspected duplicates as existing in page capture, collects candidates
       await f.call(f.key, "pages/preview", {
         metadata: { title: "An unrelated synthetic page about catalysts" },
       }),
-    ).toMatchObject({ found: false, collected: false });
+    ).toMatchObject({ found: false, collected: false, folder_ids: [] });
 
     const saved = await f.call(f.key, "pages/save", {
       request_id: randomUUID(),
@@ -991,12 +1000,14 @@ it("treats suspected duplicates as existing in page capture, collects candidates
 
     const detail = await f.app.library.detail(expectedWinner);
     expect(detail.collected).toBe(true);
-    // Saved, the candidate is the library's: the preview says so.
+    // Saved, the candidate is the library's: the preview says so, and names
+    // the folder it is in, not that folder's parent.
     expect(
       await f.call(f.key, "pages/preview", { metadata: similarMetadata }),
     ).toMatchObject({
       found: true,
       collected: true,
+      folder_ids: [targetFolder.folder_id],
       literature_id: expectedWinner,
       has_pdf: true,
     });

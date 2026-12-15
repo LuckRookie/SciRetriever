@@ -3,6 +3,8 @@ import { CatalogWriteAdmission } from "../write-admission.js";
 import {
   appendedColumns,
   catalogObjects,
+  manifestObject,
+  objectKey,
   rebuiltTable,
   registerCatalogAddition,
   type CatalogAddition,
@@ -16,6 +18,18 @@ import {
   schemaTargetFile,
   schemaTargetPath,
 } from "./schema-path.js";
+
+/** Derived projection objects that a catalog addition is permitted to drop or replace. */
+const REPLACEABLE_PROJECTION_OBJECTS: ReadonlySet<string> = new Set([
+  "table:library_ordered_members",
+  "index:library_ordered_members_order",
+  "index:library_ordered_members_literature",
+]);
+
+function isReplaceableProjectionObject(key: string): boolean {
+  if (REPLACEABLE_PROJECTION_OBJECTS.has(key)) return true;
+  return /^trigger:library_paging_[a-z0-9_]+$/u.test(key);
+}
 
 function validateNewTrigger(db: DatabaseSync, name: string, sql: string) {
   const event =
@@ -143,6 +157,28 @@ export async function applyCatalogAddition(
           throw new CatalogSchemaError("catalog-addition-already-applied");
         const before = catalogObjects(db);
         const replaced = new Map<string, string>();
+        const dropped = new Set<string>();
+        for (const key of [...addition.drops, ...addition.replaces]) {
+          if (!isReplaceableProjectionObject(key))
+            throw new CatalogSchemaError("catalog-addition-not-additive");
+        }
+        const dropObject = (key: string) => {
+          const [type, name] = key.split(":", 2);
+          if (
+            !type ||
+            !name ||
+            !["table", "index", "trigger", "view"].includes(type) ||
+            !/^[a-z_][a-z0-9_]*$/u.test(name)
+          )
+            throw new CatalogSchemaError("catalog-addition-not-additive");
+          db.exec(`DROP ${type.toUpperCase()} IF EXISTS ${name}`);
+        };
+        for (const key of addition.drops) {
+          if (before.has(key)) {
+            dropObject(key);
+            dropped.add(key);
+          }
+        }
         for (const sql of addition.statements) {
           const rebuilt = rebuiltTable(addition, sql);
           if (rebuilt) {
@@ -158,6 +194,13 @@ export async function applyCatalogAddition(
             )
           )
             throw new CatalogSchemaError("catalog-addition-not-additive");
+          const statementKey = /^\s*CREATE\b/iu.test(sql)
+            ? objectKey(manifestObject(sql))
+            : null;
+          if (statementKey && addition.replaces.includes(statementKey)) {
+            if (before.has(statementKey)) dropObject(statementKey);
+            replaced.set(statementKey, sql);
+          }
           const statement = db.prepare(sql);
           const normalize = (source: string) =>
             source.trim().replace(/;$/u, "");
@@ -167,6 +210,7 @@ export async function applyCatalogAddition(
         }
         const after = catalogObjects(db);
         for (const [key, old] of before) {
+          if (dropped.has(key)) continue;
           const current = after.get(key);
           if (
             !current ||
@@ -177,7 +221,10 @@ export async function applyCatalogAddition(
             throw new CatalogSchemaError("catalog-addition-not-additive");
         }
         for (const [key, object] of after) {
-          if (!before.has(key) && object.type === "trigger")
+          if (
+            (!before.has(key) || replaced.has(key)) &&
+            object.type === "trigger"
+          )
             validateNewTrigger(db, object.name, object.sql);
         }
         const appliedAt = new Date().toISOString();

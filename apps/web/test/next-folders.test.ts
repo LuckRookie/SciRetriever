@@ -202,7 +202,9 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
       .click();
     await p.getByRole("heading", { name: "表面界面", exact: true }).waitFor();
     await expect.poll(() => rows.count()).toBe(2);
-    await p.locator(".library-quick").getByText("仅显示本层").click();
+    // In “显示” (page specs “工具条”).
+    await p.getByRole("button", { name: "显示", exact: true }).click();
+    await p.getByRole("menuitem", { name: "仅显示本层", exact: true }).click();
     await expect.poll(() => rows.count()).toBe(1);
     expect(await rows.first().getAttribute("aria-label")).toBe(first);
 
@@ -235,12 +237,9 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
     expect(await rows.first().getAttribute("aria-label")).toBe(second);
     // Its own order, the last opened first, without one in the address.
     expect(new URL(p.url()).searchParams.get("sort")).toBeNull();
-    expect(
-      await p
-        .getByRole("button", { name: /排序/u })
-        .and(p.locator('[aria-haspopup="listbox"]'))
-        .textContent(),
-    ).toBe("排序：最近读过");
+    expect(await p.locator(".library-list-head [data-on]").textContent()).toBe(
+      "最近阅读↓",
+    );
 
     // A folder dropped on the library row moves to the top level; a paper
     // row dropped there does nothing.

@@ -377,6 +377,15 @@
   .task-summary-steps > [data-status="live"] {
     font-weight: 600;
   }
+  /* What can be read before the run ends, with its way in beside it. */
+  .task-summary-readable {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--space-2);
+    margin: 0;
+    font-size: var(--text-secondary);
+  }
   .task-papers h3 {
     display: flex;
     align-items: baseline;

@@ -1,4 +1,4 @@
-import { folderPicker } from "./folder-picker.js";
+import { folderPicker, heldLine } from "./folder-picker.js";
 import { readPage, type WebPageData } from "./page.js";
 import {
   CaptureError,
@@ -386,7 +386,9 @@ async function lookup(
         h("li", {}, `${id.namespace === "doi" ? "DOI" : "arXiv"} ${id.value}`),
       )
     : [h("li", {}, "未读取到 DOI 或 arXiv 号")];
-  const folder = folderPicker(folders, recent, () => idle());
+  // The folders it is already in; a library before 0.3.1 names none.
+  const held = found.folder_ids ?? [];
+  const folder = folderPicker(folders, recent, held, () => idle());
   const withPdf = h("input", {
     id: "with-pdf",
     type: "checkbox",
@@ -420,10 +422,15 @@ async function lookup(
   // candidate into the library (ADR 0067 §3). One capture per tab: while
   // the tab is still collecting the page it showed before, “收藏” waits.
   const idle = () => {
-    const nothing = inLibrary && !folder.value && !(newPdf && sendsPdf());
+    const there = held.includes(folder.value);
+    const nothing =
+      inLibrary && (!folder.value || there) && !(newPdf && sendsPdf());
     collect.disabled = earlier || nothing;
     if (earlier) collect.title = "这个标签页正在收藏上一页";
-    else if (nothing) collect.title = "已在库；选择文件夹后可将其放入";
+    else if (nothing)
+      collect.title = there
+        ? "已在这个文件夹"
+        : "已在库；选择文件夹后可将其放入";
     else collect.removeAttribute("title");
   };
   withPdf.addEventListener("change", idle);
@@ -431,10 +438,12 @@ async function lookup(
   earlierDone = idle;
   if (found.found) {
     const pdfState = found.has_pdf ? "已有 PDF" : "尚无 PDF";
+    const places = inLibrary ? heldLine(folders, held) : null;
     show(
       inLibrary
         ? badge(`已在库 · ${pdfState}`, "done")
         : badge(`候选 · ${pdfState}`, "candidate"),
+      places ? h("p", { class: "note" }, places) : null,
       h("h1", {}, found.library_title ?? found.metadata.title ?? "（无标题）"),
       found.matched_by === "similarity"
         ? h("p", { class: "note" }, "按书目相似度匹配到文献库中的文献")

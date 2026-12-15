@@ -20,6 +20,15 @@ const shot = async (page: Page, name: string) => {
   await mkdir(SHOTS, { recursive: true });
   await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 };
+/**
+ * On the library “进行中” stands folded to its chip above the 找 ball and
+ * opens when pressed (page specs “找”球 → 与“进行中”); a press elsewhere
+ * lets it fold again. Opens it when it is folded.
+ */
+async function unfold(page: Page) {
+  const chip = page.locator(".progress-chip");
+  if (await chip.isVisible()) await chip.click();
+}
 type Held = { name: string; bytes: number[] }[];
 /** Picks `files` up (a DataTransfer kept in the page) and holds them over `target`. */
 async function hold(target: Locator, files?: Held) {
@@ -136,8 +145,10 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     const area = page.getByRole("region", { name: "进行中" });
     const item = (title: string) =>
       area.getByRole("listitem", { name: title, exact: true });
-    const status = (of: Locator) =>
-      of.locator(".progress-item-status > span").first().textContent();
+    const status = async (of: Locator) => {
+      await unfold(page);
+      return of.locator(".progress-item-status > span").first().textContent();
+    };
     const list = page.locator(".library-results-region");
     const before = await page
       .locator(".library-scroll")
@@ -169,6 +180,9 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     // Released: sent, recognized, and in — no 确认入库 on the way.
     await hold(list, two);
     await release(list);
+    // The person stays on the library: the work counts on the chip.
+    await page.locator(".progress-chip").waitFor();
+    expect(await area.count()).toBe(0);
     // Named by the batch once it has its name.
     const imported = item("导入 · drop-a 等 2 个文件");
     await expect
@@ -646,11 +660,19 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
       folder_ids: [await target.getAttribute("data-folder-id")],
     });
     const area = page.getByRole("region", { name: "进行中" });
-    await area
-      .getByText("已入库 2 篇，已按文件夹层级归入，新建 4 个文件夹", {
-        exact: true,
-      })
-      .waitFor({ timeout: 30_000 });
+    const result = area.getByText(
+      "已入库 2 篇，已按文件夹层级归入，新建 4 个文件夹",
+      { exact: true },
+    );
+    await expect
+      .poll(
+        async () => {
+          await unfold(page);
+          return result.count();
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(1);
     // The files skipped: one line in the item, the list under it.
     const skipped = area.getByRole("button", {
       name: "已跳过 2 个非 PDF 文件 · bib 1 · caj 1",
@@ -701,7 +723,10 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
     await row("含能").locator(".folder-open").click();
     await page.getByRole("heading", { name: /含能$/u }).waitFor();
     await expect.poll(() => rows.count()).toBe(2);
-    await page.locator(".library-quick").getByText("仅显示本层").click();
+    await page.getByRole("button", { name: "显示", exact: true }).click();
+    await page
+      .getByRole("menuitem", { name: "仅显示本层", exact: true })
+      .click();
     await expect.poll(() => rows.count()).toBe(0);
 
     // The batch page says where they went.

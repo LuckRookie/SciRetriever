@@ -239,11 +239,17 @@ function collected(
   const shown = (existing ? result.library_title : null) ?? titleOf(request);
   const named = `《${shown ?? "无标题"}》`;
   const filed = folderName && !result.missing_folder_ids.length;
+  // The folder chosen was one the preview said it was in: nothing moved.
+  const there = request.folder_ids.some((id) =>
+    preview.folder_ids?.includes(id),
+  );
   const added =
     file && (file.status === "uploaded" || file.status === "attached");
   const summary = known
     ? filed
-      ? `已将${named}放入文件夹「${folderName}」。`
+      ? there
+        ? `${named}已在文件夹「${folderName}」中。`
+        : `已将${named}放入文件夹「${folderName}」。`
       : added && !pdfFailure
         ? `已为${named}添加 PDF。`
         : `文献库已有${named}。`

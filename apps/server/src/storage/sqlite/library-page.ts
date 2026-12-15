@@ -1,22 +1,15 @@
+const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const {
   readableLiteratureSql,
   visibleLiteratureSql,
   visibleObjectSql,
   visibleCitationSql,
 }: typeof import("./intake-visibility.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./intake-visibility.ts"
-      : "./intake-visibility.js",
-    import.meta.url,
-  ).href
+  new URL("./intake-visibility" + suffix, import.meta.url).href
 );
 import type * as Tags from "./tag-engine.js";
 const { resolveLibraryTagIds, tagBackfillPending }: typeof Tags = await import(
-  new URL(
-    import.meta.url.endsWith(".ts") ? "./tag-engine.ts" : "./tag-engine.js",
-    import.meta.url,
-  ).href
+  new URL("./tag-engine" + suffix, import.meta.url).href
 );
 import {
   LITERATURE_STATUSES,
@@ -26,19 +19,12 @@ import {
   LIBRARY_COUNT_LIMIT,
   LIBRARY_MATERIAL_STATES,
   LIBRARY_SORT_SCOPE_LIMIT,
-  parseIntakeBatchId,
   RELEVANCE_RESULT_LIMIT,
 } from "@sciretriever/contracts";
 import type * as DraftFacts from "./draft-facts.js";
 const { PRIMARY_TEXT_LEVEL_SQL, primaryDraftFactSql }: typeof DraftFacts =
-  await import(
-    new URL(
-      import.meta.url.endsWith(".ts") ? "./draft-facts.ts" : "./draft-facts.js",
-      import.meta.url,
-    ).href
-  );
+  await import(new URL("./draft-facts" + suffix, import.meta.url).href);
 import type {
-  DiscoveryOrigin,
   LibraryCounts,
   LibraryFacets,
   LibraryQuery,
@@ -60,8 +46,8 @@ import type {
 import type { LibraryCollectionTargets } from "./library-state.js";
 import type { WorksetKind } from "./library-paging-schema.js";
 import type { LibraryRelevanceRow } from "./library-search-rank.js";
-const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const {
+  isWorksetTimeSort,
   libraryWorksetTimeSort,
   compareLibraryMemberPositions,
 }: typeof import("../../literature/library-workset-order.js") = await import(
@@ -69,56 +55,50 @@ const {
     .href
 );
 const {
+  INTAKE_SQL,
+  OPENED_SQL,
+  addedTimeExpr,
+  canonicalWorksetScopePredicates,
+  isSingleWorksetScope,
+  largeScopeAllowedSorts,
+  materializedSortExpr,
+  mergeWorksetRows,
+}: typeof import("./library-table-fields.js") = await import(
+  new URL("./library-table-fields" + suffix, import.meta.url).href
+);
+const {
   rankLibraryMembers,
   LIBRARY_MEMBER_SCORE_BUDGET,
 }: typeof import("./library-search-rank.js") = await import(
   new URL("./library-search-rank" + suffix, import.meta.url).href
 );
-const { libraryPagingReady }: typeof import("./library-paging-state.js") =
-  await import(
-    new URL("./library-paging-state" + suffix, import.meta.url).href
-  );
+const {
+  libraryPagingReady,
+  orderedMembersReady,
+}: typeof import("./library-paging-state.js") = await import(
+  new URL("./library-paging-state" + suffix, import.meta.url).href
+);
 const { historicalCollectionTimeSql }: typeof import("./schema.js") =
   await import(new URL("./schema" + suffix, import.meta.url).href);
 const {
   fullTextCountsFromRow,
   fullTextCountsProjection,
 }: typeof import("./full-text-counts.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./full-text-counts.ts"
-      : "./full-text-counts.js",
-    import.meta.url,
-  ).href
+  new URL("./full-text-counts" + suffix, import.meta.url).href
 );
 const {
   collectedMembersSql,
   historicalCollectionSql,
   storedLibraryState,
 }: typeof import("./library-state.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./library-state.ts"
-      : "./library-state.js",
-    import.meta.url,
-  ).href
+  new URL("./library-state" + suffix, import.meta.url).href
 );
-
 const {
   HAS_PRIMARY_PDF_SQL,
   HAS_EXHAUSTION_SQL,
 }: typeof import("./library-count-store.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./library-count-store.ts"
-      : "./library-count-store.js",
-    import.meta.url,
-  ).href
+  new URL("./library-count-store" + suffix, import.meta.url).href
 );
-export const OPENED_SQL =
-  "(SELECT last_opened_at FROM reading_history h WHERE h.literature_id=l.literature_id)";
-export const DELETED_SQL =
-  "(SELECT deleted_at FROM library_trash t WHERE t.literature_id=l.literature_id)";
 /** Membership of one material category, over a hit row aliased `l`. */
 const MATERIAL_SQL: Record<(typeof LIBRARY_MATERIAL_STATES)[number], string> = {
   READY: "l.status='READY'",
@@ -144,10 +124,7 @@ const MATERIAL_SINGLE_PASS_SQL: Record<
 };
 const recentCutoffAt = (at: number) =>
   new Date(at - 30 * 86_400_000).toISOString();
-/** Earliest known observation, not publication date or the last metadata refresh. */
-export const INTAKE_SQL =
-  "(SELECT intake_at FROM literature_intake WHERE literature_id=l.literature_id)";
-function collectionTimeSql(id: string, ready: boolean) {
+export function collectionTimeSql(id: string, ready: boolean) {
   const stored = `(SELECT collected_at FROM library_collection_times WHERE literature_id=${id})`;
   return ready
     ? stored
@@ -162,44 +139,6 @@ export function collectedAt(db: DatabaseSync, id: string, ready: boolean) {
       )
       .get(id)?.collected_at ?? null
   );
-}
-export function libraryDiscoveryOrigins(
-  db: DatabaseSync,
-  ids: readonly string[],
-): ReadonlyMap<string, DiscoveryOrigin> {
-  const origins = new Map<string, DiscoveryOrigin>();
-  if (!ids.length) return origins;
-  const candidates = (kind: "topic" | "citation") => `
-    SELECT p.literature_id,b.kind,b.batch_id,b.created_at
-    FROM page p CROSS JOIN ${kind}_discovery_causes c INDEXED BY ${kind}_discovery_cause_actual_lookup
-      ON c.actual_literature_id=p.literature_id
-    CROSS JOIN discovery_results r
-      ON r.discovery_run_id=c.discovery_run_id AND r.meta_literature_id=c.meta_literature_id
-    CROSS JOIN intake_batches b ON b.discovery_run_id=c.discovery_run_id AND b.kind='${kind}'
-    CROSS JOIN intake_batch_members m ON m.batch_id=b.batch_id AND m.literature_id=p.literature_id
-    WHERE sr_query_continue() ${kind === "citation" ? `AND ${visibleCitationSql("c")}` : ""}
-  `;
-  const rows = db
-    .prepare(
-      `WITH page(literature_id) AS MATERIALIZED (SELECT value FROM json_each(?)),
-      candidates AS (${candidates("topic")} UNION ALL ${candidates("citation")}),
-      ranked AS (
-        SELECT literature_id,kind,batch_id,
-          row_number() OVER (PARTITION BY literature_id ORDER BY created_at DESC,batch_id DESC) AS position
-        FROM candidates
-      )
-      SELECT literature_id,kind,batch_id FROM ranked WHERE position=1`,
-    )
-    .all(JSON.stringify(ids));
-  for (const row of rows) {
-    if (row.kind !== "topic" && row.kind !== "citation")
-      throw new Error("invalid discovery origin");
-    origins.set(String(row.literature_id), {
-      kind: row.kind,
-      intake_batch_id: parseIntakeBatchId(row.batch_id),
-    });
-  }
-  return origins;
 }
 export function intakeAt(db: DatabaseSync, id: string): string | null {
   return (db
@@ -262,15 +201,11 @@ function libraryFilter(
 ) {
   const state = storedLibraryState(db).readPlan();
   const pagingReady = libraryPagingReady(db);
+  const membersReady = orderedMembersReady(db);
   const deletedMode = q.deleted === true && allowDeleted;
-  const useOrderedMembers = pagingReady && !deletedMode;
+  const useOrderedMembers = membersReady && !deletedMode;
   const workset = useOrderedMembers ? orderedWorkset(q) : undefined;
-  const singleScope =
-    workset &&
-    !textScope &&
-    new Set(workset.ids).size === 1 &&
-    ftsQuery === null &&
-    !q.recently_opened;
+  const singleScope = isSingleWorksetScope(workset, textScope, ftsQuery, q);
   const statusNeeded =
     countStatuses ||
     !!q.statuses.length ||
@@ -510,7 +445,8 @@ function libraryFilter(
     criteriaArgs,
     orderedFrom,
     where: singleScope ? `${where} AND om.kind=? AND om.scope_id=?` : where,
-    args: singleScope ? [...args, workset.kind, workset.ids[0]!] : args,
+    args:
+      singleScope && workset ? [...args, workset.kind, workset.ids[0]!] : args,
     memberFrom,
     memberWhere: where,
     memberArgs: args,
@@ -524,6 +460,7 @@ function libraryFilter(
     updating: state.updating,
     collectionReady: state.collectionReady,
     pagingReady,
+    membersReady,
   };
 }
 
@@ -624,7 +561,7 @@ function memberTextSource(
       args: [cutoff],
     };
   const workset = orderedWorkset(q);
-  if (workset && filter.pagingReady) {
+  if (workset && filter.membersReady) {
     const ids = [...new Set(workset.ids)];
     return ids.length === 1
       ? {
@@ -713,12 +650,21 @@ function textScope(
   const titleMatch = indexedTitleMatch(ftsQuery);
   const worksetAt =
     timeSort === "deleted-desc"
-      ? "member.deleted_at"
+      ? { sql: "member.deleted_at", args: [] as SQLInputValue[] }
       : timeSort === "opened-desc"
-        ? "member.last_opened_at"
-        : timeSort === "intake-desc"
-          ? INTAKE_SQL
-          : collectionTimeSql("l.literature_id", filter.pagingReady);
+        ? { sql: "member.last_opened_at", args: [] as SQLInputValue[] }
+        : timeSort === "added-desc"
+          ? addedTimeExpr(
+              query,
+              filter.pagingReady,
+              filter.membersReady,
+              true,
+              collectionTimeSql,
+            )
+          : {
+              sql: collectionTimeSql("l.literature_id", filter.pagingReady),
+              args: [] as SQLInputValue[],
+            };
   const memberProjection =
     source &&
     (({
@@ -727,7 +673,7 @@ function textScope(
     }: { ordered?: boolean; members?: Sql } = {}): Sql => {
       return {
         sql: `SELECT ${columns}, document.id AS doc
-        ${ordered ? `,${worksetAt} AS workset_at` : ""}
+        ${ordered ? `,${worksetAt.sql} AS workset_at` : ""}
         FROM (${members.sql}) member
         CROSS JOIN literatures l ON l.literature_id=member.literature_id
         CROSS ${filter.joins}
@@ -737,6 +683,7 @@ function textScope(
         ${ordered || recentOnly ? `ORDER BY ${ordered ? "workset_at" : "member.last_opened_at"} DESC,member.literature_id` : ""}
         ${recentOnly ? "LIMIT 100" : ""}`,
         args: [
+          ...(ordered ? worksetAt.args : []),
           ...members.args,
           ...filter.args,
           ...(titleMatch?.args ?? [ftsQuery]),
@@ -752,7 +699,7 @@ function textScope(
     matchesFromHits(rawHits: Sql, ordered: boolean): Sql {
       return {
         sql: `SELECT ${columns}, document.id AS doc
-          ${ordered ? `,${worksetAt} AS workset_at` : ""}
+          ${ordered ? `,${worksetAt.sql} AS workset_at` : ""}
           FROM ${rawHits.sql}
           CROSS JOIN ${FTS_OWNER} document ON document.id=raw_hits.doc
           CROSS JOIN literatures l ON l.literature_id=document.c0
@@ -763,6 +710,7 @@ function textScope(
           ${ordered || query.recently_opened ? `ORDER BY ${ordered ? "workset_at" : "member.last_opened_at"} DESC,l.literature_id` : ""}
           ${query.recently_opened ? "LIMIT 100" : ""}`,
         args: [
+          ...(ordered ? worksetAt.args : []),
           ...rawHits.args,
           ...filter.args,
           ...(query.recently_opened ? [cutoff] : []),
@@ -783,8 +731,10 @@ function hasMemberOrder(scope: TextScope) {
   return (
     scope.timeSort === "deleted-desc" ||
     scope.timeSort === "opened-desc" ||
-    (scope.filter.pagingReady &&
-      (scope.timeSort !== "collected-desc" || scope.filter.collectionReady))
+    (scope.timeSort === "added-desc"
+      ? scope.filter.membersReady
+      : scope.filter.pagingReady &&
+        (scope.timeSort !== "collected-desc" || scope.filter.collectionReady))
   );
 }
 
@@ -991,13 +941,15 @@ function orderedMemberScans(
       },
     ];
   const workset = orderedWorkset(query);
-  if (workset && scope.filter.pagingReady)
-    return [...new Set(workset.ids)].map((id) => ({
-      from: "FROM library_ordered_members l INDEXED BY library_ordered_members_order",
-      at: "l.intake_at",
-      where: visible + " AND l.kind=? AND l.scope_id=?",
-      args: [workset.kind, id],
-    }));
+  if (workset && scope.filter.membersReady)
+    return canonicalWorksetScopePredicates("l", workset.kind, workset.ids).map(
+      (s) => ({
+        from: "FROM library_ordered_members l INDEXED BY library_ordered_members_order",
+        at: "l.added_at",
+        where: `${visible} AND ${s.where}`,
+        args: [...s.args],
+      }),
+    );
   if (
     scope.timeSort === "collected-desc" &&
     scope.filter.pagingReady &&
@@ -1012,14 +964,24 @@ function orderedMemberScans(
         args: [],
       },
     ];
+  const fallbackAt = workset
+    ? addedTimeExpr(
+        query,
+        scope.filter.pagingReady,
+        false,
+        true,
+        collectionTimeSql,
+      )
+    : {
+        sql: collectionTimeSql("l.literature_id", scope.filter.pagingReady),
+        args: [] as SQLInputValue[],
+      };
   return [
     {
-      from: `FROM (${scope.source!.sql}) l`,
-      at: workset
-        ? INTAKE_SQL
-        : collectionTimeSql("l.literature_id", scope.filter.pagingReady),
+      from: `FROM (SELECT l.literature_id,${fallbackAt.sql} AS added_at FROM (${scope.source!.sql}) l) l`,
+      at: "l.added_at",
       where: visible,
-      args: scope.source!.args,
+      args: [...fallbackAt.args, ...scope.source!.args],
     },
   ];
 }
@@ -1052,7 +1014,7 @@ function memberWindowSource(
       limit,
       previous !== undefined,
     );
-    rows = rows.length ? mergeWorksetPrefix(rows, next, limit) : next;
+    rows = rows.length ? mergeWorksetRows(rows, next, limit) : next;
   }
   const incomplete = rows.length > limit;
   const positions = rows.slice(0, limit).map(memberPosition);
@@ -1798,7 +1760,8 @@ function textLibraryPage(
   let matches: Sql | undefined;
   let ranking: Ranking | undefined;
   const restrictSort = (truncated?: true) => {
-    const memberTime = window && "side" in window && sort === scope.timeSort;
+    const memberTime =
+      window && "side" in window && isWorksetTimeSort(query, sort);
     if (
       (window?.scan_incomplete || truncated) &&
       sort !== "relevance" &&
@@ -1920,22 +1883,45 @@ function textLibraryPage(
   }
   return {
     ...summary,
-    rows: materializedPage(
+    rows: materializedTextRows(
       db,
       sort,
       after,
       limit,
-      {
-        from: `FROM (${matches!.sql}) matched
-        CROSS JOIN literatures l ON l.literature_id=matched.literature_id
-        CROSS JOIN literature_metadata m ON m.literature_id=l.literature_id`,
-        where: "",
-        args: matches!.args,
-        pagingReady: filter.pagingReady,
-      },
-      "NULL",
+      matches!,
+      filter.pagingReady,
+      filter.membersReady,
+      query,
     ),
   };
+}
+
+function materializedTextRows(
+  db: DatabaseSync,
+  sort: LibraryEffectiveSort,
+  after: Position | null,
+  limit: number,
+  matches: Sql,
+  pagingReady: boolean,
+  membersReady: boolean,
+  query: LibraryQuery,
+): PageRow[] {
+  return materializedPage(
+    db,
+    sort,
+    after,
+    limit,
+    {
+      from: `FROM (${matches.sql}) matched CROSS JOIN literatures l ON l.literature_id=matched.literature_id CROSS JOIN literature_metadata m ON m.literature_id=l.literature_id`,
+      where: "",
+      args: matches.args,
+      pagingReady,
+      membersReady,
+    },
+    "NULL",
+    query,
+    query.deleted === true,
+  );
 }
 
 /** Seek in the timestamp partition, then at an earlier timestamp, then through the null tail. */
@@ -1984,38 +1970,31 @@ function memberPosition(row: PageRow): LibraryMemberPosition {
   };
 }
 
-function mergeWorksetPrefix(page: PageRow[], rows: PageRow[], limit: number) {
-  return Array.from(
-    new Map([...page, ...rows].map((row) => [row.literature_id, row])).values(),
-  )
-    .sort((a, b) =>
-      compareLibraryMemberPositions(memberPosition(a), memberPosition(b)),
-    )
-    .slice(0, limit + 1);
-}
-
 function worksetPage(
   db: DatabaseSync,
   filter: Filter,
   after: Position | null,
   limit: number,
 ) {
-  const workset = filter.workset!;
+  const scans = canonicalWorksetScopePredicates(
+    "om",
+    filter.workset!.kind,
+    filter.workset!.ids,
+  );
   let page: PageRow[] = [];
-  for (const scope of new Set(workset.ids)) {
+  for (const s of scans) {
     const rows = indexPage(
       db,
       filter.memberFrom,
-      `${filter.memberWhere} AND om.kind=? AND om.scope_id=?`,
-      [...filter.memberArgs, workset.kind, scope],
-      "om.intake_at",
+      `${filter.memberWhere} AND ${s.where}`,
+      [...filter.memberArgs, ...s.args],
+      "om.added_at",
       "om.literature_id",
       after,
       limit,
     );
-    if (workset.ids.length === 1) return rows;
-    // The first limit+1 distinct IDs of a union are in these prefixes.
-    page = mergeWorksetPrefix(page, rows, limit);
+    if (scans.length === 1) return rows;
+    page = mergeWorksetRows(page, rows, limit);
   }
   return page;
 }
@@ -2030,9 +2009,9 @@ function firstOrderedWorksetPage(
   const counted = new Set<SQLOutputValue>();
   const rows: PageRow[] = [];
   const ordered = db.prepare(
-    `SELECT l.literature_id,NULL AS relevance,om.intake_at AS sort_value
+    `SELECT l.literature_id,NULL AS relevance,om.added_at AS sort_value
      ${filter.from} ${filter.where}
-     ORDER BY om.intake_at DESC,om.literature_id LIMIT ?`,
+     ORDER BY om.added_at DESC,om.literature_id LIMIT ?`,
   );
   for (const row of ordered.iterate(
     ...filter.args,
@@ -2054,6 +2033,63 @@ function firstOrderedWorksetPage(
   };
 }
 
+function indexedLibraryPage(
+  db: DatabaseSync,
+  q: LibraryQuery,
+  sort: LibraryEffectiveSort,
+  plainIntakeAdded: boolean,
+  allowDeleted: boolean,
+  filter: Filter,
+  after: Position | null,
+  limit: number,
+): PageRow[] | undefined {
+  const { orderedFrom, where, args, intakeSource } = filter;
+  if (q.deleted && allowDeleted && sort === "deleted-desc")
+    return indexPage(
+      db,
+      filter.from,
+      where,
+      args,
+      "lt.deleted_at",
+      "lt.literature_id",
+      after,
+      limit,
+    );
+  if (q.recently_opened || q.deleted) return undefined;
+  if (sort === "added-desc" && filter.workset)
+    return worksetPage(db, filter, after, limit);
+  if ((sort === "intake-desc" || plainIntakeAdded) && !filter.workset)
+    return indexPage(
+      db,
+      orderedFrom,
+      where,
+      args,
+      `${intakeSource}.intake_at`,
+      `${intakeSource}.literature_id`,
+      after,
+      limit,
+    );
+  if (
+    (sort === "collected-desc" ||
+      (sort === "added-desc" && !orderedWorkset(q))) &&
+    q.collection_scope === "collected" &&
+    filter.collectionReady &&
+    filter.pagingReady &&
+    !filter.workset
+  )
+    return indexPage(
+      db,
+      `FROM library_collection_times ct INDEXED BY library_collection_time_order CROSS JOIN literatures l ON l.literature_id=ct.literature_id CROSS JOIN literature_metadata m ON m.literature_id=l.literature_id ${filter.orderedState} ${filter.orderedCollection}`,
+      where,
+      args,
+      "ct.collected_at",
+      "ct.literature_id",
+      after,
+      limit,
+    );
+  return undefined;
+}
+
 export function libraryPageIds(
   db: DatabaseSync,
   request: LibraryPageQuery,
@@ -2064,11 +2100,17 @@ export function libraryPageIds(
     return textLibraryPage(db, request, cache);
   let { sort } = request;
   const allowDeleted = !request.fullRelevance;
+  const workset = orderedWorkset(q);
+  const plainIntakeAdded =
+    sort === "added-desc" && !workset && q.collection_scope !== "collected";
   const filter = libraryFilter(db, q, ftsQuery, {
-    intakeOrder: sort === "intake-desc" && ftsQuery === null && !q.deleted,
+    intakeOrder:
+      (sort === "intake-desc" || plainIntakeAdded) &&
+      ftsQuery === null &&
+      !q.deleted,
     allowDeleted,
   });
-  const { orderedFrom, where, args, tagIds, intakeSource, updating } = filter;
+  const { tagIds, updating } = filter;
   const flags = countReadFlags(storedLibraryState(db), updating);
   const tags = tagIds.length
     ? { tag_backfill_pending: tagBackfillPending(db, tagIds, q.tags!.mode) }
@@ -2076,7 +2118,7 @@ export function libraryPageIds(
   if (
     !after &&
     !request.fullRelevance &&
-    sort === "intake-desc" &&
+    sort === "added-desc" &&
     q.text === null &&
     filter.singleScope
   )
@@ -2099,90 +2141,37 @@ export function libraryPageIds(
     !request.fullRelevance &&
     (summary.count_truncated || summary.total_count > LIBRARY_COUNT_LIMIT)
   ) {
-    const allowed =
-      q.text !== null
-        ? "relevance"
-        : q.deleted
-          ? "deleted-desc"
-          : q.recently_opened
-            ? "opened-desc"
-            : q.collection_scope === "collected" && !orderedWorkset(q)
-              ? "collected-desc"
-              : "intake-desc";
-    if (allowed === "relevance" && request.relevanceForLargeScope && !after)
-      sort = allowed;
-    if (sort !== allowed) sortScopeLimit();
+    const allowed = largeScopeAllowedSorts(q, Boolean(workset));
+    if (allowed.has("relevance") && request.relevanceForLargeScope && !after)
+      sort = "relevance";
+    if (!allowed.has(sort)) sortScopeLimit();
   }
+  const indexed =
+    ftsQuery === null
+      ? indexedLibraryPage(
+          db,
+          q,
+          sort,
+          plainIntakeAdded,
+          allowDeleted,
+          filter,
+          after,
+          limit,
+        )
+      : undefined;
+  if (indexed) return { rows: indexed, ...summary };
   const relevance = ftsQuery === null ? "NULL" : "bm25(literature_search_fts)";
-  if (q.deleted && allowDeleted && sort === "deleted-desc" && ftsQuery === null)
-    return {
-      rows: indexPage(
-        db,
-        filter.from,
-        where,
-        args,
-        "lt.deleted_at",
-        "lt.literature_id",
-        after,
-        limit,
-      ),
-      ...summary,
-    };
-  if (
-    sort === "intake-desc" &&
-    ftsQuery === null &&
-    filter.workset &&
-    !q.recently_opened &&
-    !q.deleted
-  )
-    return { rows: worksetPage(db, filter, after, limit), ...summary };
-  if (
-    sort === "intake-desc" &&
-    ftsQuery === null &&
-    !q.recently_opened &&
-    !q.deleted
-  )
-    return {
-      rows: indexPage(
-        db,
-        orderedFrom,
-        where,
-        args,
-        `${intakeSource}.intake_at`,
-        `${intakeSource}.literature_id`,
-        after,
-        limit,
-      ),
-      ...summary,
-    };
-  if (
-    sort === "collected-desc" &&
-    q.collection_scope === "collected" &&
-    filter.collectionReady &&
-    filter.pagingReady &&
-    !filter.workset &&
-    ftsQuery === null &&
-    !q.recently_opened &&
-    !q.deleted
-  )
-    return {
-      rows: indexPage(
-        db,
-        `FROM library_collection_times ct INDEXED BY library_collection_time_order
-          CROSS JOIN literatures l ON l.literature_id=ct.literature_id
-          CROSS JOIN literature_metadata m ON m.literature_id=l.literature_id
-          ${filter.orderedState} ${filter.orderedCollection}`,
-        where,
-        args,
-        "ct.collected_at",
-        "ct.literature_id",
-        after,
-        limit,
-      ),
-      ...summary,
-    };
   return {
-    rows: materializedPage(db, sort, after, limit, filter, relevance),
+    rows: materializedPage(
+      db,
+      sort,
+      after,
+      limit,
+      filter,
+      relevance,
+      q,
+      allowDeleted,
+    ),
     ...summary,
   };
 }
@@ -2197,8 +2186,11 @@ function materializedPage(
     where,
     args,
     pagingReady,
-  }: Pick<Filter, "from" | "where" | "args" | "pagingReady">,
+    membersReady,
+  }: Pick<Filter, "from" | "where" | "args" | "pagingReady" | "membersReady">,
   relevance: string,
+  query: LibraryQuery,
+  allowDeleted: boolean,
 ): PageRow[] {
   const metrics = sort === "deleted-desc" ? undefined : draftSortFields(sort);
   if (metrics) {
@@ -2232,21 +2224,16 @@ function materializedPage(
       .all(...pageArgs, limit + 1);
     return rows;
   }
-  const value =
-    sort === "deleted-desc"
-      ? DELETED_SQL
-      : sort === "opened-desc"
-        ? OPENED_SQL
-        : sort === "intake-desc"
-          ? INTAKE_SQL
-          : sort === "collected-desc"
-            ? collectionTimeSql("l.literature_id", pagingReady)
-            : sort.startsWith("title")
-              ? "sr_normalize(m.title)"
-              : sort.startsWith("publication-year")
-                ? "m.publication_year"
-                : relevance;
-  const pageArgs = [...args];
+  const sortExpr = materializedSortExpr(
+    sort,
+    query,
+    pagingReady,
+    membersReady,
+    allowDeleted,
+    collectionTimeSql,
+    relevance,
+  );
+  const pageArgs = [...sortExpr.args, ...args];
   let cursor = "";
   if (after) {
     if (after.value === null) {
@@ -2259,10 +2246,10 @@ function materializedPage(
   }
   // FTS candidates keep their own join order; forcing the intake index there
   // would scan the whole catalog for every matching term. Materialization also
-  // keeps bm25 in its FTS context and computes each title key once.
+  // keeps bm25 in its FTS context and computes each sort key once.
   const rows = db
     .prepare(
-      `WITH matches AS MATERIALIZED (SELECT l.literature_id, ${value} AS sort_value, ${relevance} AS relevance ${from} ${where}) SELECT literature_id,relevance FROM matches ${cursor} ORDER BY sort_value IS NULL, sort_value ${sort.endsWith("desc") ? "DESC" : "ASC"}, literature_id ASC LIMIT ?`,
+      `WITH matches AS MATERIALIZED (SELECT l.literature_id, ${sortExpr.sql} AS sort_value, ${relevance} AS relevance ${from} ${where}) SELECT literature_id,relevance FROM matches ${cursor} ORDER BY sort_value IS NULL, sort_value ${sort.endsWith("desc") ? "DESC" : "ASC"}, literature_id ASC LIMIT ?`,
     )
     .all(...pageArgs, limit + 1);
   return rows;

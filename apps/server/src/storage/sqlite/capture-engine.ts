@@ -13,6 +13,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import {
   parseIntakeBatchId,
+  type Identifier,
   type IntakePageResult as CaptureResult,
   type ImportFileStatus,
   type IntakeBatch,
@@ -45,7 +46,18 @@ export interface StoredCapture {
   result: Omit<CaptureResult, "file"> | null;
   file: CaptureResult["file"];
 }
-export type CaptureRead = { item_id: string; connection_id: string };
+export interface RecentCaptureCompletion {
+  readonly job_id: string | null;
+}
+export type CaptureRead =
+  | { op?: "get"; item_id: string; connection_id: string }
+  | {
+      op: "recent-completion";
+      literature_id: string;
+      exclude_item_id: string;
+      since: string;
+      now: string;
+    };
 export type CaptureWrite =
   | {
       op: "decision";
@@ -107,6 +119,49 @@ export type CaptureWrite =
       connection_id: string;
       result: Omit<CaptureResult, "file">;
     };
+export function hasNewIdentifiers(
+  incoming: readonly Identifier[],
+  existing: readonly Identifier[] | null,
+): boolean {
+  return (
+    existing === null ||
+    incoming.some(
+      (item) =>
+        !existing.some(
+          (p) => p.namespace === item.namespace && p.value === item.value,
+        ),
+    )
+  );
+}
+export function pendingPdfFile(
+  itemId: string,
+  literatureId: string,
+  file: {
+    readonly file_id: string;
+    readonly file_name: string;
+    readonly size_bytes: number | null;
+    readonly sha256: string | null;
+  },
+  primarySha256: string | undefined,
+): ImportFileStatus {
+  const differs = Boolean(
+    primarySha256 && file.sha256 !== null && file.sha256 !== primarySha256,
+  );
+  return {
+    file_id: file.file_id,
+    external_id: `${itemId}/pdf`,
+    record_external_id: itemId,
+    literature_id: literatureId,
+    file_name: file.file_name,
+    use: "primary-pdf",
+    size_bytes: file.size_bytes,
+    expected_sha256: file.sha256,
+    action: primarySha256 && !differs ? "hash" : "upload",
+    status: "pending",
+    sha256: null,
+    reason: differs ? "differs-from-primary" : null,
+  };
+}
 export function makeCaptureBatch(
   batch_id: IntakeBatch["batch_id"],
   day: string,
@@ -164,7 +219,119 @@ export function makeCaptureBatch(
 function fail(code: string): never {
   throw Object.assign(new Error("Intake page storage rejected"), { code });
 }
-export function readCapture(db: DatabaseSync, r: CaptureRead): StoredCapture {
+function readRecentCompletion(
+  db: DatabaseSync,
+  r: Extract<CaptureRead, { op: "recent-completion" }>,
+): RecentCaptureCompletion | null {
+  const sinceMs = Date.parse(r.since),
+    nowMs = Date.parse(r.now);
+  if (!Number.isFinite(sinceMs) || !Number.isFinite(nowMs)) return null;
+  const rows = db
+    .prepare(
+      `SELECT i.item_id, i.created_at,
+              json_extract(p.result_json,'$.metadata.status') AS meta_status,
+              json_extract(p.result_json,'$.metadata.job_id') AS job_id,
+              json_extract(p.result_json,'$.metadata.code') AS meta_code,
+              j.job_id AS verified_job_id, j.status AS job_status,
+              j.idempotency_key AS job_key, j.finished_at AS job_finished_at
+       FROM intake_items i JOIN intake_page_requests p USING(item_id)
+       LEFT JOIN execution_jobs j ON j.job_id=json_extract(p.result_json,'$.metadata.job_id')
+       WHERE i.origin='page' AND i.literature_id=? AND i.item_id!=? AND p.result_json IS NOT NULL
+       ORDER BY i.created_at ASC, i.rowid ASC`,
+    )
+    .all(r.literature_id, r.exclude_item_id) as Record<string, string | null>[];
+  type Attempt = {
+    orderMs: number;
+    expiryMs: number;
+    seq: number;
+    qualifies: boolean;
+    job_id: string | null;
+  };
+  const attempts: Attempt[] = [],
+    seenJobIds = new Set<string>();
+  let seq = 0;
+  for (const row of rows) {
+    const jobId =
+      typeof row.job_id === "string" && row.job_id.length > 0
+        ? row.job_id
+        : null;
+    if (
+      jobId &&
+      row.meta_status === "completed" &&
+      (seenJobIds.has(jobId) ||
+        (row.job_key !== null && row.job_key !== `web-capture-${row.item_id}`))
+    )
+      continue;
+    if (jobId) seenJobIds.add(jobId);
+    const createdMs = Date.parse(String(row.created_at)),
+      finishedMs = row.job_finished_at
+        ? Date.parse(String(row.job_finished_at))
+        : Number.NaN,
+      expiryMs =
+        Number.isFinite(finishedMs) && finishedMs <= nowMs
+          ? finishedMs
+          : createdMs;
+    if (!Number.isFinite(createdMs)) continue;
+    const qualifies =
+      jobId !== null &&
+      row.verified_job_id !== null &&
+      row.job_status === "completed" &&
+      (row.meta_status === "completed" || row.meta_status === "partial") &&
+      row.meta_code !== "intake-needs-metadata";
+    attempts.push({
+      orderMs: createdMs,
+      expiryMs,
+      seq: seq++,
+      qualifies,
+      job_id: jobId,
+    });
+  }
+  const directJobs = db
+    .prepare(
+      `SELECT job_id, status, created_at, coalesce(finished_at, created_at) AS done_at
+       FROM execution_jobs
+       WHERE idempotency_key NOT LIKE 'web-capture-%'
+         AND status IN ('completed','failed','interrupted','cancelled','queued','running','paused')
+         AND created_at <= ? AND coalesce(finished_at, created_at) BETWEEN ? AND ?
+         AND EXISTS(SELECT 1 FROM json_each(selector_json,'$.request.operations') op
+           WHERE op.type='object' AND json_extract(op.value,'$.operation')='acquire-metadata'
+             AND json_extract(op.value,'$.request.kind')='lookup'
+             AND EXISTS(SELECT 1 FROM json_each(op.value,'$.request.literature_ids') lid WHERE lid.value=?))
+       ORDER BY created_at ASC`,
+    )
+    .all(r.now, r.since, r.now, r.literature_id) as Record<string, string>[];
+  for (const job of directJobs) {
+    const jobId = String(job.job_id),
+      orderMs = Date.parse(String(job.created_at)),
+      expiryMs = Date.parse(String(job.done_at));
+    if (seenJobIds.has(jobId) || !Number.isFinite(orderMs)) continue;
+    attempts.push({
+      orderMs,
+      expiryMs: Number.isFinite(expiryMs) ? expiryMs : orderMs,
+      seq: seq++,
+      qualifies: job.status === "completed",
+      job_id: jobId,
+    });
+  }
+  let latest: Attempt | null = null;
+  for (const a of attempts) {
+    if (a.orderMs > nowMs) continue;
+    if (
+      !latest ||
+      a.orderMs > latest.orderMs ||
+      (a.orderMs === latest.orderMs && a.seq > latest.seq)
+    )
+      latest = a;
+  }
+  return latest && latest.qualifies && latest.expiryMs >= sinceMs
+    ? { job_id: latest.job_id }
+    : null;
+}
+export function readCapture(
+  db: DatabaseSync,
+  r: CaptureRead,
+): StoredCapture | RecentCaptureCompletion | null {
+  if (r.op === "recent-completion") return readRecentCompletion(db, r);
   const row = db
     .prepare(
       "SELECT p.connection_id,p.request_id,p.request_sha256,p.item_id,p.batch_id,p.result_json,i.literature_id,i.disposition,i.created_at FROM intake_page_requests p JOIN intake_items i USING(item_id) WHERE p.item_id=? AND p.connection_id=?",

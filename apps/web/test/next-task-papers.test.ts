@@ -189,6 +189,10 @@ it("lists a parse task's paper with its step times, links its Agent sessions nar
 const ago = (seconds: number) =>
   new Date(Date.now() - seconds * 1000).toISOString();
 type Json = Record<string, unknown>;
+/** The id of running paper n: a literature id of its own, not in the library. */
+const runningId = (n: number) =>
+  `00000000-0000-0000-0000-${String(5200 + n).padStart(12, "0")}`;
+const RUNNING_ID = /^00000000-0000-0000-0000-0000000052\d\d$/u;
 const ORDER = ["parse", "arrange", "proofread"] as const;
 const SPENT = { parse: 29_000, arrange: 57_000, proofread: 0 };
 /**
@@ -202,7 +206,7 @@ function runningPaper(
   current: "arrange" | "proofread",
   pages = { required: 18, accepted: 4 },
 ): Json {
-  const literature = `${missingId}-${n}`,
+  const literature = runningId(n),
     asset = `asset-${n}`;
   const at = ORDER.indexOf(current);
   return {
@@ -289,14 +293,55 @@ function finishedPaper(paper: Json): Json {
  * steps in a line; many papers name those at work; the usage line goes on
  * while it runs; each paper's row says its step and its time moves.
  */
-it("says which step a running parse task is on, for one paper and for many, with its usage so far", async () => {
+it("says which step a running parse task is on, for one paper and for many, with its usage so far and what can be read already", async () => {
   const { w, job } = await archivedPaper();
   const id = job.job_id;
   let papers: Json[] = [],
     active: Json = { count: 0, items: [] },
     status = "running";
+  // Each running paper's default text level, as the library reads it.
+  let levels: Record<string, string | null> = {};
+  const reads: string[] = [];
   try {
     const p = w.page;
+    // The running papers read as the archived one, with their own id and level.
+    await p.route(
+      (url) => url.pathname === "/api/v1/query/read",
+      async (r) => {
+        const body = r.request().postDataJSON() as { request: Json };
+        const asked = String(body.request.literature_id);
+        if (!RUNNING_ID.test(asked)) return r.continue();
+        reads.push(asked);
+        const response = await r.fetch({
+          postData: JSON.stringify({
+            ...body,
+            request: { literature_id: missingId },
+          }),
+        });
+        const value = (await response.json()) as { detail: Json };
+        const detail = value.detail;
+        value.detail = {
+          ...detail,
+          literature: {
+            ...(detail.literature as Json),
+            literature_id: asked,
+          },
+          text_level: levels[asked] ?? null,
+          // A draft says what is known about it (technical 06 2.1.7).
+          draft_facts:
+            levels[asked] === "draft"
+              ? {
+                  differs_segments: 0,
+                  differences: 0,
+                  image_only_pages: 0,
+                  citing_results: 0,
+                  unfound_citations: 0,
+                }
+              : null,
+        };
+        await r.fulfill({ response, json: value });
+      },
+    );
     // The finished task read as one still running, with `papers` as its run.
     await p.route(
       (url) => url.pathname === `/api/tasks/${id}`,
@@ -333,7 +378,7 @@ it("says which step a running parse task is on, for one paper and for many, with
         await r.fulfill({ response, json: value });
       },
     );
-    await p.setViewportSize({ width: 1600, height: 1000 });
+    await p.setViewportSize({ width: 2000, height: 1100 });
     const panel = p.getByRole("region", { name: "任务详情" });
     const summary = panel.getByRole("region", { name: "本次任务" });
     const headline = summary.locator(".task-summary-headline");
@@ -385,7 +430,37 @@ it("says which step a running parse task is on, for one paper and for many, with
     for (const gone of ["正在处理", "分析材料", "未记录"])
       expect(text).not.toContain(gone);
     await p.screenshot({ path: join(shots, "one-paper-proofread.png") });
-    // Watched until it ends, without reloading: the paper opens by itself.
+    // No full text yet: nothing to read early. Once the draft is there the
+    // block says so with a way in, and so does the row; then the proofread
+    // text, after which the paper is not read again (page specs “进行中”).
+    const readable = summary.locator(".task-summary-readable"),
+      paper = runningId(1);
+    expect(await readable.count()).toBe(0);
+    levels = { [paper]: "draft" };
+    await expect
+      .poll(() => readable.innerText(), { timeout: 20_000 })
+      .toMatch(/^可以先读：未校对的全文\s*打开阅读$/u);
+    expect(
+      await readable.getByRole("button", { name: "打开阅读" }).count(),
+    ).toBe(1);
+    await expect
+      .poll(() => outcome.innerText(), { timeout: 20_000 })
+      .toBe("正在校订 · 第 5 / 18 页 · 可以先读：未校对的全文");
+    levels = { [paper]: "proofread" };
+    await expect
+      .poll(() => readable.innerText(), { timeout: 20_000 })
+      .toMatch(/^可以先读：已校对的全文\s*打开阅读$/u);
+    await expect
+      .poll(() => outcome.innerText(), { timeout: 20_000 })
+      .toBe("正在校订 · 第 5 / 18 页 · 可以先读：已校对的全文");
+    await p.screenshot({ path: join(shots, "one-paper-readable.png") });
+    const settled = reads.length;
+    levels = { [paper]: "draft" };
+    await p.waitForTimeout(7_000);
+    expect(reads.length).toBe(settled);
+    expect(await outcome.innerText()).toContain("可以先读：已校对的全文");
+    // Watched until it ends, without reloading: the paper opens by itself,
+    // and what it ended with replaces the early read.
     expect(await row.getByRole("button", { expanded: false }).count()).toBe(1);
     papers = [finishedPaper(papers[0]!)];
     status = "completed";
@@ -393,6 +468,8 @@ it("says which step a running parse task is on, for one paper and for many, with
       .getByRole("button", { expanded: true })
       .waitFor({ timeout: 20_000 });
     await row.getByLabel("各步用时").waitFor();
+    expect(await outcome.innerText()).not.toContain("可以先读");
+    expect(await readable.count()).toBe(0);
     status = "running";
 
     // One paper arranging: the seconds the step has run, moving; no count.
@@ -424,10 +501,30 @@ it("says which step a running parse task is on, for one paper and for many, with
       },
     ];
     active = { count: 4, items: papers.slice(0, 3).map(activeOf) };
+    // Each paper at work says what can be read on its row; one not at work
+    // in this run says nothing, whatever text it has.
+    levels = Object.fromEntries(
+      ["draft", "proofread", null, "draft", "proofread"].map((level, i) => [
+        runningId(i + 1),
+        level,
+      ]),
+    );
     await open();
     await expect
       .poll(() => headline.innerText(), { timeout: 20_000 })
       .toBe("已处理 1 / 5 篇");
+    const outcomes = panel
+      .getByRole("region", { name: "逐篇结果" })
+      .locator(".task-paper-outcome");
+    await expect
+      .poll(() => outcomes.allInnerTexts(), { timeout: 20_000 })
+      .toEqual([
+        "正在校订 · 第 5 / 18 页 · 可以先读：未校对的全文",
+        expect.stringMatching(/^正在整理 · 已 .+ · 可以先读：已校对的全文$/u),
+        "正在校订 · 第 3 / 9 页",
+        expect.stringMatching(/^正在整理 · 已 .+ · 可以先读：未校对的全文$/u),
+        "完成",
+      ]);
     await expect
       .poll(() => summary.locator(".task-summary-doing").innerText())
       .toBe(
@@ -449,9 +546,48 @@ it("says which step a running parse task is on, for one paper and for many, with
         timeout: 20_000,
       })
       .toBe("正在：《进行中的文献 51》 校订 5 / 18 页");
+
+    // The second lane translating and aligning together (batch review
+    // 2026-12-15 M09): both steps named, in the task's line and on the row.
+    const parallel = runningPaper(id, 1, "arrange"),
+      parsed = (parallel.steps as Json[])[0]!;
+    parallel.steps = [
+      parsed,
+      ...(["translate", "align"] as const).map((name, i) => ({
+        ...parsed,
+        step: name,
+        status: "running",
+        elapsed_ms: 0,
+        updated_at: ago(20 - 10 * i),
+        intervals: [{ started_at: ago(20 - 10 * i), ended_at: null }],
+      })),
+    ];
+    papers = [parallel, finishedPaper(runningPaper(id, 2, "arrange"))];
+    active = {
+      count: 1,
+      items: [
+        {
+          ...activeOf(parallel),
+          steps: [
+            { step: "translate", pages: null },
+            { step: "align", pages: null },
+          ],
+        },
+      ],
+    };
+    await open();
+    await expect
+      .poll(() => summary.locator(".task-summary-doing").innerText(), {
+        timeout: 20_000,
+      })
+      .toBe("正在：《进行中的文献 1》 翻译、对应译文");
+    await expect
+      .poll(() => outcomes.first().innerText())
+      .toBe("正在翻译 · 正在对应译文 · 可以先读：未校对的全文");
+    await p.screenshot({ path: join(shots, "two-steps-together.png") });
     console.info(`Task progress screenshots: ${shots}`);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
   }
-}, 90_000);
+}, 150_000);

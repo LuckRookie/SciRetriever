@@ -103,6 +103,11 @@ export interface Lookup {
    * taken for collected, as before.
    */
   collected?: boolean;
+  /**
+   * In the library: the folders it is directly in, not their ancestors. A
+   * library before 0.3.1 does not say, and none are shown.
+   */
+  folder_ids?: string[];
   matched_by: MatchedBy | null;
   literature_id: string | null;
   library_title: string | null;

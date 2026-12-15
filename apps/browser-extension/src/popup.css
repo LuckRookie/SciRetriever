@@ -264,9 +264,14 @@ footer p {
   overflow-wrap: anywhere;
 }
 .picker-path,
+.picker-held,
 .picker-empty {
   color: var(--fg2);
   font-size: 12px;
+}
+.picker-held {
+  flex: none;
+  margin-left: 8px;
 }
 .picker-empty {
   margin: 4px 6px;

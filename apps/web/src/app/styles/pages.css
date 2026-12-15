@@ -267,25 +267,64 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .folder-menu {
+  /* A row's own actions: “⋯”, and “新建文件夹” on the library row,
+     quieter than its name. They show when the row is touched (keyboard
+     focus counts; a click's focus does not). */
+  .folder-row > :is(.folder-menu, .folder-create) {
     flex: none;
     opacity: var(--untouched);
-    transition: opacity var(--dur-out) var(--ease-out);
   }
-  .folder-row:hover .folder-menu {
-    transition-duration: 0ms;
+  .navigation-content .folder-root > .folder-create {
+    color: var(--fg3);
   }
-  .folder-row:hover .folder-menu,
-  .folder-row:focus-within .folder-menu,
-  /* The open folder keeps its menu in view, so its actions can be found. */
-  .folder-row[data-current] .folder-menu,
-  .folder-menu[aria-expanded="true"] {
+  .folder-row:is(
+      :hover,
+      :has([data-focus-visible], .folder-menu[aria-expanded="true"])
+    )
+    > :is(.folder-menu, .folder-create) {
     opacity: 1;
   }
-  /* “新建文件夹” stays in view on the library row, quieter than its name. */
-  .navigation-content .folder-root > .folder-create {
-    flex: none;
-    color: var(--fg3);
+  /* With a pointer the actions take no room: the name has the whole row
+     but for the indent, the arrow and the count, and every count ends at
+     the row's right edge, as 最近读过's does. Touched, the actions stand
+     where the count was and the name gives them their room. A touch
+     screen keeps them in view, after the count. */
+  @media (hover: hover) and (pointer: fine) {
+    .folder-row {
+      position: relative;
+    }
+    .folder-row > :is(.folder-menu, .folder-create) {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      margin-block: auto;
+    }
+    .folder-root > .folder-create {
+      inset-inline-end: var(--control-inline-height);
+    }
+    .folder-row:is(
+        :hover,
+        :has([data-focus-visible], .folder-menu[aria-expanded="true"])
+      )
+      .navigation-count {
+      display: none;
+    }
+    .navigation-content
+      .folder-row:is(
+        :hover,
+        :has([data-focus-visible], .folder-menu[aria-expanded="true"])
+      )
+      > .folder-open {
+      padding-inline-end: var(--control-inline-height);
+    }
+    .navigation-content
+      .folder-root:is(
+        :hover,
+        :has([data-focus-visible], .folder-menu[aria-expanded="true"])
+      )
+      > .folder-open {
+      padding-inline-end: calc(2 * var(--control-inline-height));
+    }
   }
   /* Under the library, where a first folder's name would start: one tree
      step, the arrow's 24 px and the name's 6 px. */
@@ -381,22 +420,21 @@
     overflow-x: auto;
     align-items: center;
   }
-  /* Tabs shrink together when many are open, but a lone tab shows its title. */
+  /* One rule on every page (reading experience 1.3): a tab is as wide as
+     its title, up to 232 px, where the title ends in an ellipsis. All tabs
+     start from the same 232 px, so when the row runs out of room they
+     narrow by the same amount, as a browser's tabs do; past their least
+     width the row scrolls. */
   .paper-tab {
     display: flex;
     align-items: center;
-    flex: 0 1 auto;
-    min-width: 120px;
-    max-width: 420px;
-    border-radius: var(--radius-sm);
+    flex: 0 1 232px;
+    min-width: 96px;
+    max-width: max-content;
     transition: var(--feedback);
   }
   .paper-tab:hover {
-    background: var(--hover);
     transition: var(--feedback-hot);
-  }
-  .paper-tab[data-selected] {
-    background: var(--active);
   }
   .paper-tab .ui-button {
     color: var(--fg2);
@@ -408,7 +446,8 @@
   .paper-tab[data-selected] .ui-button {
     color: var(--fg);
   }
-  /* Like a browser tab, the close control appears only when the tab is touched. */
+  /* Like a browser tab: the current tab keeps its close control in view,
+     the others show it when touched. */
   .paper-tab .ui-icon-button {
     width: 22px;
     height: 22px;
@@ -417,8 +456,28 @@
     opacity: var(--untouched);
     transition: var(--feedback);
   }
-  .paper-tab:is(:hover, :focus-within) .ui-icon-button {
+  .paper-tab:is(:hover, :focus-within, [data-selected]) .ui-icon-button {
     opacity: 1;
+  }
+  /* With a pointer, another tab's close control takes no room: the title
+     fills the tab, and when touched the control floats at the tab's end
+     over the title, whose last letters fade out under it. */
+  @media (hover: hover) and (pointer: fine) {
+    .paper-tab {
+      position: relative;
+    }
+    .paper-tab:not([data-selected]) .ui-icon-button {
+      position: absolute;
+      /* The tab's 3 px of room under its words: centred on the title. */
+      inset-block: 0 3px;
+      inset-inline-end: 0;
+      margin-block: auto;
+    }
+    .paper-tab:not([data-selected]):is(:hover, :focus-within)
+      .ui-button:not(.ui-icon-button)
+      .ui-button-label {
+      mask-image: linear-gradient(to left, transparent 14px, #000 34px);
+    }
   }
   .paper-tab .ui-button:not(.ui-icon-button) {
     flex-shrink: 1;
@@ -463,7 +522,7 @@
      it keeps under its words puts them on the row's line with the mark and
      the buttons. */
   .workspace-tab,
-  .top-bar .paper-tab {
+  .paper-tab {
     box-sizing: border-box;
     align-self: flex-end;
     height: 42px;
@@ -486,13 +545,13 @@
     background: transparent;
   }
   .workspace-tab:hover,
-  .top-bar .paper-tab:hover {
+  .paper-tab:hover {
     background: var(--hover-soft);
   }
   .workspace-tab[data-selected],
-  .top-bar .paper-tab[data-selected],
+  .paper-tab[data-selected],
   .workspace-tab[data-selected]:hover,
-  .top-bar .paper-tab[data-selected]:hover {
+  .paper-tab[data-selected]:hover {
     background: var(--bg);
     border-color: var(--line2);
   }
@@ -528,16 +587,6 @@
     transition:
       transform var(--dur-2) var(--ease-out),
       visibility 0s;
-  }
-  .reader-topbar .paper-tab {
-    min-width: 0;
-    max-width: 232px;
-  }
-  .reader-topbar[data-tabs="current"] .paper-tab {
-    max-width: 300px;
-  }
-  .reader-topbar .paper-tab[data-selected] .ui-icon-button {
-    opacity: 1;
   }
   .reader-topbar-others {
     flex-shrink: 0;
@@ -677,8 +726,8 @@
     color: var(--fg);
   }
   /* The title with its count (and a search's one line) on a row of its
-     own, the tools always on the row under it, at every width: nothing
-     moves when the count arrives. */
+     own; under it one row, the material classes on the left and the tools
+     on the right, at every width: nothing moves when the count arrives. */
   .library-controls > .ui-page-header {
     align-items: center;
     flex-wrap: wrap;
@@ -689,10 +738,30 @@
     flex: 1 0 100%;
     min-width: 0;
   }
-  .library-controls > .ui-page-header > .library-toolbar-actions {
+  .library-controls > .ui-page-header > .library-quick {
+    flex: 1 0 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    padding-block: 0;
+  }
+  /* The classes slide sideways when the row is short; the tools never wrap. */
+  .library-quick > .library-status-filters {
+    flex: 0 1 auto;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .library-quick > .library-status-filters > * {
+    flex-shrink: 0;
+  }
+  .library-quick > .library-toolbar-actions {
     flex: none;
     margin-inline-start: auto;
     white-space: nowrap;
+  }
+  .library-quick > .library-select-all + .library-toolbar-actions {
+    margin-inline-start: 0;
   }
   .library-toolbar-actions .ui-label {
     position: absolute;
@@ -745,30 +814,6 @@
     display: flex;
     align-items: center;
     gap: var(--space-1);
-  }
-  /* Toolbar choices read as quiet menu buttons, not as entry slots. */
-  .library-toolbar-actions .ui-select {
-    width: auto;
-    border-color: transparent;
-    background: transparent;
-    box-shadow: none;
-    color: var(--fg2);
-    font-weight: 500;
-  }
-  .library-toolbar-actions .ui-select[data-hovered],
-  .library-toolbar-actions .ui-field[data-open] .ui-select {
-    border-color: transparent;
-    background: var(--hover);
-    box-shadow: none;
-    color: var(--fg);
-  }
-  /* “显示” and its two choices, quiet like the other toolbar controls. */
-  .library-display {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    color: var(--fg3);
-    font-size: var(--text-control);
   }
   .library-notice,
   .library-loading {
@@ -834,54 +879,7 @@
   .paper-row[data-previewed]:not(:hover) {
     background: var(--hover-soft);
   }
-  /* The table: one line a paper, 32 px, columns as in the head. */
-  .library-table-head,
-  .paper-row[data-display="table"] {
-    display: grid;
-    grid-template-columns:
-      26px minmax(0, 3fr) minmax(0, 1fr) minmax(0, 1fr) 3.5em
-      120px 136px;
-    align-items: center;
-    column-gap: var(--space-3);
-    padding: 0 var(--space-2);
-  }
-  .library-table-head {
-    position: sticky;
-    top: var(--library-controls-height, 0px);
-    z-index: 4;
-    height: 32px;
-    background: var(--bg);
-    border-bottom: 1px solid var(--line);
-    color: var(--fg2);
-    font-size: var(--text-caption);
-  }
-  .library-table-sort {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-  }
-  .library-table-sort:hover {
-    color: var(--fg);
-  }
-  .library-table-sort:focus-visible {
-    border-radius: var(--radius-sm);
-    outline: 2px solid var(--focus);
-    outline-offset: 1px;
-  }
-  .library-table-arrow {
-    color: var(--fg);
-  }
-  .library-table-year {
-    justify-self: end;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
+  /* The table's grid and head are in features/library/library-table.css. */
   .paper-row[data-display="table"] {
     height: 32px;
     min-height: 32px;
@@ -916,12 +914,12 @@
   .paper-main > :not(.paper-expand, .paper-expand-slot) {
     grid-column: 2;
   }
-  .paper-table-title {
+  .library-table-title {
     display: flex;
     align-items: center;
     gap: var(--space-1);
   }
-  .paper-row[data-display="table"] .paper-table-title > .paper-open {
+  .paper-row[data-display="table"] .library-table-title > .paper-open {
     flex: 1;
     min-width: 0;
   }
@@ -1505,12 +1503,6 @@
     .paper-side > .paper-tools {
       width: 88px;
     }
-    .library-table-head,
-    .paper-row[data-display="table"] {
-      grid-template-columns:
-        26px minmax(0, 3fr) minmax(0, 1fr) minmax(0, 1fr) 3.5em
-        120px 88px;
-    }
   }
   /* With a mouse, preview and the paper's menu go by double-click and
      right-click here; “加入文献库” stays. A touch screen keeps them, and
@@ -1560,22 +1552,18 @@
     .library-toolbar > :first-child {
       min-width: 0;
     }
-    /* Quick filters scroll sideways instead of stacking three rows deep. */
-    .library-status-filters {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-      margin-inline: calc(-1 * var(--space-4));
-      padding-inline: var(--space-4);
-    }
-    .library-status-filters > * {
-      flex-shrink: 0;
+    /* Quick filters scroll sideways from the page's edge. */
+    .library-quick > .library-status-filters {
+      margin-inline-start: calc(-1 * var(--space-4));
+      padding-inline-start: var(--space-4);
     }
     .library-toolbar-actions {
       display: none;
     }
     .library-more {
       display: inline-flex;
+      flex: none;
+      margin-inline-start: auto;
     }
     .library-select-all {
       flex-wrap: wrap;
@@ -1583,16 +1571,8 @@
     .paper-row {
       grid-template-columns: 24px minmax(0, 1fr);
     }
-    /* A narrow table keeps title, year, materials and one compact cell
-       for preview and the menu; “加入文献库” is in that menu. */
-    .library-table-head,
-    .paper-row[data-display="table"] {
-      --table-tools: calc(2 * var(--control-small-height));
-      grid-template-columns: 24px minmax(0, 1fr) 3em 7.5em var(--table-tools);
-      column-gap: var(--space-2);
-    }
-    :is(.library-table-head, .paper-row[data-display="table"])
-      > :is(.paper-author, .paper-venue),
+    /* A narrow table's one compact cell holds preview and the menu;
+       “加入文献库” is in that menu. */
     .paper-row[data-display="table"]
       .paper-tools
       > :is(.paper-collect, .paper-collected) {
@@ -1640,17 +1620,6 @@
     }
     .page-recovery {
       padding: var(--space-5);
-    }
-  }
-  /* On a phone the title takes the year's room. */
-  @media (max-width: 480px) {
-    .library-table-head,
-    .paper-row[data-display="table"] {
-      grid-template-columns: 24px minmax(0, 1fr) 7.5em var(--table-tools);
-    }
-    :is(.library-table-head, .paper-row[data-display="table"])
-      > .library-table-year {
-      display: none;
     }
   }
 }
@@ -1929,10 +1898,6 @@
     outline: 2px solid var(--focus);
     outline-offset: 1px;
     border-radius: var(--radius-xs);
-  }
-  .library-table-sort:disabled {
-    color: inherit;
-    cursor: default;
   }
 }
 
@@ -2462,6 +2427,18 @@
   .intake-lookup-side[data-literature] {
     color: var(--fg);
     font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
+  }
+  /* A paper taken in: its title opens it, set like the words after it. */
+  .intake-lookup-side .ui-button.intake-lookup-title {
+    display: inline;
+    height: auto;
+    min-height: 0;
+    margin: 0 calc(-1 * var(--space-1));
+    padding: 0 var(--space-1);
+    font: inherit;
+    color: var(--fg);
+    text-align: left;
+    white-space: normal;
   }
   .intake-lookup-why {
     display: block;

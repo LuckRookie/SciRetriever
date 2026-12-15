@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import type { Page } from "playwright";
 import type { WebPageData } from "../src/page.js";
+import { heldLine } from "../src/folder-picker.js";
 import {
   extensionOf,
   library,
@@ -464,6 +465,71 @@ it("takes a paper already in the library, or one similar to it, for that paper: 
     await similar.tab.context().close();
   }
 }, 60000);
+
+it("says which folders a paper in the library is already in: under its badge, in the panel, and on “收藏” (Owner 2026-12-15)", async () => {
+  const held = "00000000-0000-4000-8000-0000000000f2";
+  const { tab } = await popup({
+    library: library(
+      lookup({
+        found: true,
+        collected: true,
+        matched_by: "identity",
+        literature_id: "00000000-0000-4000-8000-0000000000a1",
+        library_title: "In library",
+        folder_ids: [held],
+      }),
+      { disposition: "matched", library_title: "In library" },
+    ),
+  });
+  const shots = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
+  try {
+    await tab.getByText("已在：电解质 › 硫化物", { exact: true }).waitFor();
+    await tab.getByLabel("文件夹", { exact: true }).click();
+    const marked = tab.locator(".picker-row", {
+      has: tab.locator(".picker-held"),
+    });
+    expect(await marked.locator(".picker-name").allTextContents()).toEqual([
+      "硫化物",
+    ]);
+    expect(await marked.getAttribute("aria-description")).toBe("已在");
+    if (shots) {
+      await tab.setViewportSize({ width: 360, height: 420 });
+      await tab.screenshot({ path: join(shots, "14-already-in-folder.png") });
+    }
+    await tab.keyboard.press("Escape");
+    // Its folder with no PDF to add: nothing to do.
+    await chooseFolder(tab, "硫化物");
+    const collect = tab.getByRole("button", { name: "收藏", exact: true });
+    await tab.getByLabel("连同 PDF").uncheck();
+    expect(await collect.isDisabled()).toBe(true);
+    expect(await collect.getAttribute("title")).toBe("已在这个文件夹");
+    // With the PDF it lacks, it goes; the folder is said as it was.
+    await tab.getByLabel("连同 PDF").check();
+    expect(await collect.isDisabled()).toBe(false);
+    await collect.click();
+    await tab.getByText("《In library》已在文件夹「硫化物」中。").waitFor();
+    await tab.getByText("PDF 已上传。").waitFor();
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("names at most two folders it is in, by their paths in tree order, and counts the rest", () => {
+  const folders = [
+    { folder_id: "a", parent_id: null, name: "合成路径" },
+    { folder_id: "b", parent_id: "a", name: "new" },
+    { folder_id: "c", parent_id: null, name: "综述" },
+    { folder_id: "d", parent_id: "a", name: "旧" },
+  ];
+  expect(heldLine(folders, ["b"])).toBe("已在：合成路径 › new");
+  expect(heldLine(folders, ["c", "b"])).toBe("已在：合成路径 › new、综述");
+  expect(heldLine(folders, ["c", "d", "b"])).toBe(
+    "已在：合成路径 › new、合成路径 › 旧 等 3 个",
+  );
+  // Not in the folder list (it could not be had): not named.
+  expect(heldLine(folders, ["gone"])).toBeNull();
+  expect(heldLine([], ["b"])).toBeNull();
+});
 
 it("shows a paper not in the library: title, three authors and “等”, year, identifier, folders by level and “连同 PDF”", async () => {
   const { tab, seen } = await popup({ library: library(lookup()) });

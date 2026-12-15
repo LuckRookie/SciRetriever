@@ -7,7 +7,7 @@
 - [index.ts](index.ts)：包公开导出与基础合同。
 - [sha256.ts](sha256.ts)：`sha256` 十六进制摘要；有 SubtleCrypto 时用它，没有时（经 HTTP 的 IP 访问）用纯 JS 按 1 MB 分段计算，段间让出主线程，结果相同。
 - [exact-keys.ts](exact-keys.ts)：内部精确键校验模块，提供逗号连接与空字符连接两种显式策略供各合同模块复用并保留各自错误构造。
-- 页面、保存筛选与有序范围共用 `LibrarySort`。`parseLibrarySearchRequest(value)` 接受 `collected-desc`，页面返回的可空 `collected_at` 表示首次选用时间。`intake_at` 表示最早书目观测。`library-sort-scope-limit` 表示当前命中范围需要缩小或使用支持的排序。
+- [library-table.ts](library-table.ts)：页面、保存筛选与有序范围共用的 `LIBRARY_SORTS` / `LibrarySort`（含 `added-desc/asc`、`author/venue/publisher-asc/desc`、`opened-asc`）、`IntakeOrigin` 与 `LiteratureChildCounts`。`parseLibrarySearchRequest(value)` 接受全部 `LibrarySort`，页面条目另带可空 `added_at`、`last_opened_at`、`intake_origin` 与（仅在 `has_children` 为真时的）`child_counts`；`collected_at` 表示首次选用时间，`intake_at` 表示最早书目观测，`library-sort-scope-limit` 表示当前命中范围需要缩小或使用支持的排序。
 - [folders.ts](folders.ts) / [filters.ts](filters.ts)：分组与保存筛选的操作、版本 1 导出格式和精确键解析；分组的机器结果按成员分页，下载文件按文件夹嵌套成员。
 - [shared-view.ts](shared-view.ts)：共同视野合同（`SharedView`、`SharedShow`、开关设置与 HTTP MCP 工具请求/返回解析）；限定单页选中/划线/摘录/前后文/附注/地址上限，净化或拒绝 `session` 参数、凭据与外部主机，阅读锚点与批注同形校验。
 - [literature-summary.ts](literature-summary.ts)：文献公开批量读取的最小书目投影，只含稳定 ID、已有标识、题名与年份。

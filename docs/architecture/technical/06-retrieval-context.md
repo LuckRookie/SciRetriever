@@ -150,11 +150,20 @@ LibrarySort =
   | "publication-year-asc"
   | "title-asc"
   | "title-desc"
+  | "added-desc"            # 加入当前范围的时间，口径见下文“添加时间”
+  | "added-asc"
+  | "author-asc"            # 第一作者的排序键
+  | "author-desc"
+  | "venue-asc"
+  | "venue-desc"
+  | "publisher-asc"
+  | "publisher-desc"
+  | "opened-asc"
   | "relevance"
 
 LibrarySearchRequest
   query: LibraryQuery
-  sort?: LibrarySort        # 省略时为 intake-desc；query.deleted 时为 deleted-desc；query.recently_opened 时为 opened-desc；经 MCP 且有 query.text 时为 relevance
+  sort?: LibrarySort        # 省略时：query.deleted 为 deleted-desc；query.recently_opened 为 opened-desc；文件夹/入库批次/发现批次为 added-desc；文献库浏览（collection_scope=collected）为 collected-desc；其余为 intake-desc；经 MCP 且有 query.text 时为 relevance
   limit: int = 50
   cursor: str | None = None
   window_cursor?: str        # 上一页的 next_window_cursor，查更早的一窗；与 cursor 互斥
@@ -171,6 +180,12 @@ LiteratureSearchItem
   discovery_origin?: DiscoveryOrigin | None   # 只在 collected=false 时出现
   deleted_at?: UtcTimestamp | None            # 只在文献处于最近删除时出现
   has_children?: bool                         # 有没有子项（主 PDF 或任何未移除的附件），见下文“一篇文献是一个容器”
+  added_at: UtcTimestamp | None               # 加入当前范围的时间（“添加时间”），口径见下文
+  last_opened_at: UtcTimestamp | None         # 最近一次打开阅读
+  intake_origin: IntakeOrigin | None          # 这篇最初怎样进来（最早一条入库记录）
+  child_counts?: {notes: int, files: int, links: int}   # 只在 has_children 时出现；未移除的附件按种类计数
+
+IntakeOrigin = "page" | "file" | "import" | "citation" | "topic" | "manual" | "legacy"
 
 DiscoveryOrigin
   kind: "topic" | "citation"
@@ -193,14 +208,16 @@ LibrarySearchPage
 
 `limit >= 1`；cursor 非空时是调用方不得解释或修改的不透明字符串，并与规范化 query、sort 和稳定位置绑定。cursor 不保存查询或数据库 snapshot；后续翻页重新读取当时的 current facts，数据库在两次请求之间变化时结果和 `total_count` 可以相应变化。`relevance` 只允许在 `query.text` 非空时使用。年份或标题缺失的记录在对应排序中排在具有该值的记录之后；所有排序最后使用 `literature_id` 作为稳定 tie-breaker。`total_count >= 0`，表示忽略本节 cursor/limit 后同一 query 的命中数，口径同 2.1.8 的截断：有筛选或搜索且超过 10,000 时只算到 10,000 并带 `count_truncated`；总数在第一页算出，续页沿用游标里的值，不再重算；按 `relevance` 排序时只能翻到相关度最高的前 1,000 条，命中数超过 1,000 或扫描未完（见下文的搜索窗口）时页面带 `relevance_limit: 1000`，翻到第 1,000 条即止。处理范围的展开（`QuerySelector` 与批量选择）不受这个上限影响。`items` 不重复且数量不超过 limit，`next_cursor` 只在仍有下一页时存在。
 
+**添加时间。** `added-desc`/`added-asc` 与行上的 `added_at` 取同一个口径，随查询的范围而定（Owner 2026-12-15）：文献库（`collection_scope` 为文献库）取 `collected_at`；文件夹取放进这个文件夹的时间（`folder_members.added_at`；含下级时取放进其中任一文件夹的最近一次）；入库批次有逐条记录时间（`intake_items.created_at`）的取最早一条，带 `discovery_run_id` 的发现批次按发现批次口径（主题发现取观测的 `observed_at`，引用发现等无逐条记录时间的取该篇的 `intake_at`，仍无则取运行时间），遗留（`legacy`）及其他无逐条记录时间的批次取该篇的 `intake_at`，仍无则取批次创建时间；其余（全库、候选、搜索、最近读过、最近删除）取 `intake_at`；全部时间戳规范化为 UTC 毫秒格式。同时限定多个入库批次或发现批次时，多范围取最新：先确定该篇在这些范围中最新的那次添加时间作为唯一有效时间，再对这个键做排序、游标翻页与成员窗口截断。同时限定了几种范围时，按文件夹、批次、文献库、其余的先后取第一个。`author-*` 按第一作者的姓（没有时取显示名）规范化后的排序键，`venue-*` 按期刊或会议名，`publisher-*` 按出版社名，都不分大小写、忽略首尾空白与开头重复出现的冠词；缺这一项的两个方向都排最后。
+
 `intake-desc` 按最早书目观察的时间（`intake_at`，“最近入库”）；`collected-desc` 按加入文献库的时间（`collected_at`，“最近加入”），在加入的同一事务里写入；已在文献库里的再次加入不改时间，移出文献库时删去，之后再加入时取那一次的时间；历史文献按选用证据自带的最早时间回填，没有时间的排在最后。
 
-**受限排序。** 范围超过 10,000 篇（`count_truncated`，或未截断而 `total_count > 10000`）时只接受有索引支撑、按游标翻页的排序：文献库里的文献 `collected-desc`，全库、候选、文件夹、入库批次与发现批次 `intake-desc`，最近读过 `opened-desc`，最近删除 `deleted-desc`，文本搜索 `relevance`；未指定时用这些默认值。`deleted-desc` 仅在 `query.deleted` 为 true 时有效，否则按 `invalid-request` 拒绝。其他排序返回 `library-sort-scope-limit`（HTTP 400，CLI 与 MCP 同码），提示先缩小范围，不静默改用别的排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 3 条）。不超过 10,000 篇时所有排序照常。文件夹（含下级）、入库批次与发现批次的可见成员由触发器维护成带排序键的投影，翻任意一页只与页大小有关。`relevance` 的第一页在下面的搜索窗口里、或在成员一侧的打分预算之内打分，取前 1,000 条，排名在每个 SQLite worker 内按最近使用缓存（最多 16 份）；续页沿用第一页的排名与总数，只读取仍可见条目的当前事实；缓存不在时重新打分，从游标锚点接续。
+**受限排序。** 范围超过 10,000 篇（`count_truncated`，或未截断而 `total_count > 10000`）时只接受有索引支撑、按游标翻页的排序：任何范围的 `added-desc`（各范围的投影或索引以添加时间为键），文献库里的文献另接受 `collected-desc`，全库与候选另接受 `intake-desc`，最近读过 `opened-desc`，最近删除 `deleted-desc`，文本搜索 `relevance`；未指定时用这些默认值。`deleted-desc` 仅在 `query.deleted` 为 true 时有效，否则按 `invalid-request` 拒绝。其他排序返回 `library-sort-scope-limit`（HTTP 400，CLI 与 MCP 同码），提示先缩小范围，不静默改用别的排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 3 条）。不超过 10,000 篇时所有排序照常。文件夹（含下级）、入库批次与发现批次的可见成员由触发器维护成带排序键的投影，排序键是添加时间（2026-12-15 起，此前是 `intake_at`，迁移时重建），翻任意一页只与页大小有关。`relevance` 的第一页在下面的搜索窗口里、或在成员一侧的打分预算之内打分，取前 1,000 条，排名在每个 SQLite worker 内按最近使用缓存（最多 16 份）；续页沿用第一页的排名与总数，只读取仍可见条目的当前事实；缓存不在时重新打分，从游标锚点接续。
 
 **搜索窗口与成员窗口。** 带 `text` 的搜索、计数（[2.1.8](#218-文献库计数与全文取得情况)）与分面（[2.1.6](#216-入库批次范围词频与-pdf-获取范围)）不扫完全部命中，而是在一个窗口里筛选、计数与排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 4 条）：
 
 - **原始命中窗口**：按 FTS5 rowid 倒序（最近写入索引的在前）取至多 C = 75,000 条原始命中，再在其中应用其他条件、计数、分面、打分与排序；另做一次 rowid 查找，看窗口之外是否还有更早的原始命中，有就带 `scan_incomplete`。在全部文献或候选里搜索总是走这一侧。
-- **成员窗口**：文件夹（含下级）、入库批次、发现批次（任务的产出）、最近读过、最近删除与文献库里的文献这些工作集，也可以从成员一侧查：按工作集自身的顺序逐篇查 FTS。文件夹、批次与任务的产出按入库时间，文献库按加入时间，最近读过按打开时间，最近删除按删除时间（`library_trash_order`），都是倒序。其中最近删除（`deleted: true`）的计数、分页与文本搜索始终从 `library_trash` 一侧走，不探查全库 FTS 命中，耗时只随删除篇数增长。
+- **成员窗口**：文件夹（含下级）、入库批次、发现批次（任务的产出）、最近读过、最近删除与文献库里的文献这些工作集，也可以从成员一侧查：按工作集自身的顺序逐篇查 FTS。文件夹、批次与任务的产出按添加时间（`added_at`），文献库按加入时间，最近读过按打开时间，最近删除按删除时间（`library_trash_order`），都是倒序。其中最近删除（`deleted: true`）的计数、分页与文本搜索始终从 `library_trash` 一侧走，不探查全库 FTS 命中，耗时只随删除篇数增长。
 - **选边**：工作集按估算的工作量选较便宜的一侧，每条原始命中约 10 µs，每篇成员约 77 µs。不超过 10,000 篇的工作集在较便宜的一侧扫完，结果、计数与分面都精确，不带 `scan_incomplete`。超过 10,000 篇的在较便宜的一侧开窗：原始命中取 C 条，或按工作集顺序取最近的 C_m = 8,000 篇成员。
 - **续查**：扫描未完时页面带 `scan_incomplete`、`scan_side`、`scan_limit` 与 `next_window_cursor`，扫描完成时这四项都不出现。把 `next_window_cursor` 作为 `window_cursor` 传给搜索、计数或分面，就在同一侧查更早的一窗。窗口游标只绑定 FTS 查询的指纹与窗口边界（工作集另绑定范围与所走的一侧），所以同一检索词下不同筛选的搜索、计数与分面读的是同一窗；`window_cursor` 与翻页的 `cursor` 不能同时给出。
 - **排序**：扫描未完时只接受 `relevance`，成员窗口另接受该工作集自身的时间排序；其他排序返回 `library-sort-scope-limit`。

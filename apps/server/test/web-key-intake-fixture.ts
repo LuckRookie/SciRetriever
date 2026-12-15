@@ -3,9 +3,13 @@ import {
   CATALOG_BASE_SCHEMA,
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   JOB_SOURCE_STATISTICS_ADDITION,
+  LIBRARY_ADDED_AT_ORDER_ADDITION,
+  LIBRARY_SCALE_ADDITION,
+  LIBRARY_TRASH_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
+import { manifestObject } from "../src/storage/sqlite/catalog-ddl.js";
 
 function baseTable(name: string): string {
   const found = CATALOG_BASE_SCHEMA.find((sql) =>
@@ -52,6 +56,26 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
     db.exec("DROP TABLE IF EXISTS literature_links");
     db.exec("DROP TABLE IF EXISTS literature_attachments");
     db.exec("DROP TABLE IF EXISTS job_source_statistics");
+    db.exec("DROP INDEX IF EXISTS intake_items_batch_literature");
+    for (const row of db
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'library_paging_*'",
+      )
+      .all() as { name: string }[])
+      db.exec(`DROP TRIGGER ${row.name}`);
+    db.exec("DROP TABLE IF EXISTS library_ordered_members");
+    for (const sql of [
+      ...LIBRARY_SCALE_ADDITION.manifest,
+      ...LIBRARY_TRASH_ADDITION.manifest,
+    ]) {
+      const obj = manifestObject(sql);
+      if (
+        obj.name === "library_ordered_members" ||
+        obj.name.startsWith("library_ordered_members_") ||
+        (obj.type === "trigger" && obj.name.startsWith("library_paging_"))
+      )
+        db.exec(sql);
+    }
     db.exec("DROP INDEX IF EXISTS intake_batches_state_order");
     db.exec("DROP INDEX IF EXISTS import_record_results_pending_decision");
     restoreTable(db, "import_files", baseTable("import_files"), [
@@ -95,12 +119,13 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
     ])
       restoreTable(db, table, baseTable(table));
     db.prepare(
-      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?,?)",
+      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?,?,?)",
     ).run(
       WEB_KEY_INTAKE_ADDITION.name,
       INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
       LITERATURE_ATTACHMENTS_ADDITION.name,
       JOB_SOURCE_STATISTICS_ADDITION.name,
+      LIBRARY_ADDED_AT_ORDER_ADDITION.name,
     );
     db.exec("COMMIT");
   } catch (error) {

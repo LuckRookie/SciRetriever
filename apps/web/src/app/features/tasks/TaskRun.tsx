@@ -18,11 +18,12 @@ import { duration, useNow } from "./TaskSummary.js";
 import {
   allReused,
   livePhrase,
-  liveStep,
+  liveSteps,
   paperElapsed,
   paperTitle,
   stepLines,
 } from "./run-steps.js";
+import { readablePhrase, useReadable } from "./RunReadable.js";
 
 const ENDED = ["completed", "cancelled", "failed", "interrupted", "paused"];
 const count = new Intl.NumberFormat("zh-CN");
@@ -140,6 +141,17 @@ export function TaskRun({
 }
 
 const CONFIG_FAILURE = /config|unconfigured/;
+const openResult = (result: JsonRecord) =>
+  navigate(
+    {
+      view: "ext",
+      results: "all",
+      result: String(result.result_id),
+      resultHash: String(result.content_sha256),
+      literature: null,
+    },
+    { clearSource: true },
+  );
 function failureCode(failure: unknown): string {
   return typeof failure === "string"
     ? failure
@@ -170,9 +182,10 @@ function RunRow({
   const paper = literatures[0] ? String(literatures[0].literature_id) : null;
   const title = paperTitle(item);
   const parts = stepLines(item, ended),
-    live = liveStep(parts),
-    now = useNow(live !== null);
-  const elapsed = paperElapsed(item, live, now);
+    lives = liveSteps(parts),
+    now = useNow(lives.length > 0),
+    readable = useReadable(item, !ended);
+  const elapsed = paperElapsed(item, now, lives.length > 0);
   const failed = !!item.failure,
     code = failureCode(item.failure);
   const reused =
@@ -194,8 +207,8 @@ function RunRow({
     "复用已有结果"
   ) : item.status === "completed" || result ? (
     "完成"
-  ) : live ? (
-    livePhrase(live, now)
+  ) : lives.length ? (
+    livePhrase(lives, now)
   ) : (
     (targetStatusLabel(item.status) ?? "处理中")
   );
@@ -217,6 +230,7 @@ function RunRow({
       )}
       <span className="task-paper-outcome">
         {outcome}
+        {readable ? ` · ${readablePhrase(readable.level)}` : ""}
         {Number(item.literature_count) > 1
           ? ` · ${item.literature_count} 篇文献`
           : ""}
@@ -269,18 +283,7 @@ function RunRow({
           <Button
             variant="text"
             size="compact"
-            onPress={() =>
-              navigate(
-                {
-                  view: "ext",
-                  results: "all",
-                  result: String(result.result_id),
-                  resultHash: String(result.content_sha256),
-                  literature: null,
-                },
-                { clearSource: true },
-              )
-            }
+            onPress={() => openResult(result)}
           >
             打开结果
           </Button>

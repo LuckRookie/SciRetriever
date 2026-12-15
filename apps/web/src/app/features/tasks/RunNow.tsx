@@ -6,9 +6,10 @@ import {
   activeLive,
   liveShort,
   livePhrase,
-  liveStep,
+  liveSteps,
   stepLines,
 } from "./run-steps.js";
+import { ReadNow, useReadable } from "./RunReadable.js";
 
 const count = new Intl.NumberFormat("zh-CN");
 
@@ -19,19 +20,28 @@ function useRunItems(id: string) {
 
 /**
  * A one-paper task in progress (page specs “进行中”): the step it is on, a
- * bar by pages or an indeterminate one, and the steps of this run in a line.
- * Without a step yet (or a run with no steps) it says only that it is working.
+ * bar by pages or an indeterminate one, the steps of this run in a line, and
+ * what can be read already. Without a step yet (or a run with no steps) it
+ * says only that it is working.
  */
 export function PaperNow({ id, now }: { id: string; now: number }) {
   const item = useRunItems(id)[0];
-  const part = (item ? stepLines(item, false) : []).find((p) =>
-      p.steps.some((s) => s.live),
-    ),
-    live = part ? liveStep([part]) : null;
-  if (!part || !live) return <p className="task-summary-headline">正在处理</p>;
+  const readable = useReadable(item, true);
+  const parts = item ? stepLines(item, false) : [],
+    lives = liveSteps(parts),
+    // The bar follows the first step at work; the steps' line is its material's.
+    live = lives[0],
+    part = parts.find((p) => p.steps.some((s) => s.live));
+  if (!part || !live)
+    return (
+      <>
+        <p className="task-summary-headline">正在处理</p>
+        <ReadNow readable={readable} task={id} />
+      </>
+    );
   return (
     <>
-      <p className="task-summary-headline">{livePhrase(live, now)}</p>
+      <p className="task-summary-headline">{livePhrase(lives, now)}</p>
       <span
         className="task-summary-progress"
         aria-hidden="true"
@@ -60,12 +70,13 @@ export function PaperNow({ id, now }: { id: string; now: number }) {
           </Fragment>
         ))}
       </p>
+      <ReadNow readable={readable} task={id} />
     </>
   );
 }
 
 /**
- * “正在：《标题》 校订 5 / 18 页 · 《标题》 整理 · 等 2 篇” for a task over many
+ * “正在：《标题》 校订 5 / 18 页 · 《标题》 翻译、对应译文 · 等 2 篇” for a task over many
  * papers, from the whole task's targets at work (task-run's `active`), not
  * from the page of papers loaded below.
  */
@@ -80,7 +91,10 @@ export function PapersNow({ id }: { id: string }) {
     <p className="task-summary-doing">
       正在：
       {[
-        ...named.map(({ title, live }) => `《${title}》 ${liveShort(live)}`),
+        ...named.map(
+          ({ title, lives }) =>
+            `《${title}》 ${lives.map(liveShort).join("、")}`,
+        ),
         ...(rest > 0 ? [`等 ${count.format(rest)} 篇`] : []),
       ].join(" · ")}
     </p>

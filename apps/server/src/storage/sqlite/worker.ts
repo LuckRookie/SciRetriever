@@ -92,7 +92,11 @@ import {
   fallbackIdentityKey,
   fallbackIdentitySha256,
 } from "../../literature/identity-rules.js";
-import { libraryWorksetTimeSort } from "../../literature/library-workset-order.js";
+import {
+  isWorksetTimeSort,
+  libraryWorksetTimeSort,
+  needsLibraryPagingState,
+} from "../../literature/library-workset-order.js";
 import type {
   LibraryCollectRequest,
   LibraryPageQuery,
@@ -4165,18 +4169,10 @@ export class SqliteWorker {
         request,
         ...(this.options.readLane &&
         !this.metadataWrites.getStore() &&
-        (needsLibraryState(request.query) ||
-          request.sort === "collected-desc" ||
-          request.query.folder ||
-          request.query.intake_batch_ids.length ||
-          request.query.discovery_run_ids.length ||
-          request.query.collection_scope === "collected" ||
-          request.query.collection_scope === "candidates" ||
-          (!request.after?.total &&
-            globalLibraryCountScope(request.query) !== null)) &&
         !request.fullRelevance &&
         request.limit <= 200 &&
-        request.ftsQuery === null
+        request.ftsQuery === null &&
+        (needsLibraryState(request.query) || needsLibraryPagingState(request))
           ? { stateRead: "defer" as const }
           : {}),
       },
@@ -4219,8 +4215,11 @@ export class SqliteWorker {
       (!Number.isSafeInteger(tag_backfill_pending) || tag_backfill_pending < 0)
     )
       throw new SqliteWorkerError();
-    const timeSort = libraryWorksetTimeSort(request.query);
-    const memberTime = window && "side" in window && request.sort === timeSort;
+    const timeSort = libraryWorksetTimeSort(request.query),
+      memberTime =
+        window &&
+        "side" in window &&
+        isWorksetTimeSort(request.query, request.sort);
     if (
       total.scan_incomplete !== window?.scan_incomplete ||
       ((ranking_id !== undefined ||

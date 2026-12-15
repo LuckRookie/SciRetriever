@@ -1,7 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
+  ARCHIVE_STEPS,
   archivePageCursor,
   parseDocumentReceipt,
+  type TaskRunActiveStep,
+  type TaskRunActiveStepPages,
+  type TaskRunActiveSummary,
+  type TaskRunStepInterval,
 } from "@sciretriever/contracts";
 type Row = Record<string, unknown>;
 // A running session counts a call when it is sent and its tokens when the
@@ -25,7 +30,7 @@ export const readModelUsage = (
   id: string,
   lit: string | null = null,
 ) => db.prepare(USAGE_SQL).get(id, lit, lit, id, lit, lit) as Row;
-/** Step rows keep progress; bound events own parse receipts and incomplete-usage flags. */
+/** Step rows keep progress; bound events own parse receipts, incomplete-usage flags and real working intervals. */
 export function readTaskSteps(
   db: DatabaseSync,
   id: string,
@@ -36,27 +41,59 @@ export function readTaskSteps(
       "SELECT job_id,literature_id,asset_id,step,status,reason,calls,input_tokens,output_tokens,elapsed_ms,updated_at FROM task_steps WHERE job_id=? AND literature_id=? ORDER BY updated_at",
     )
     .all(id, lit) as Row[];
-  if (!rows.some((r) => r.step === "parse" || Number(r.calls) > 0))
-    return rows.map((r) => ({ ...r, usage_complete: true }));
+  if (!rows.length) return [];
   const parseEv = new Map<string, Row>(),
-    incomplete = new Set<string>();
-  for (const row of db
-    .prepare(
-      "SELECT payload_json FROM execution_events WHERE job_id=? AND kind='archive-progress' AND json_extract(payload_json,'$.literature_id')=? ORDER BY sequence DESC",
-    )
-    .all(id, lit)) {
-    const p = JSON.parse(String(row.payload_json)) as Row,
-      a = String(p.asset_id),
-      s = String(p.step),
-      u = p.usage as Row | undefined;
-    if (s === "parse" && !parseEv.has(a)) parseEv.set(a, p);
-    if (
-      p.phase !== "started" &&
-      (u?.usage_complete === false ||
-        u?.input_tokens === null ||
-        u?.output_tokens === null)
-    )
-      incomplete.add(`${a}\0${s}`);
+    incomplete = new Set<string>(),
+    rawIntervals = new Map<
+      string,
+      { started_at: string; ended_at: string | null }[]
+    >(),
+    openAttempts = new Map<
+      string,
+      { started_at: string; ended_at: string | null }
+    >();
+  if (lit) {
+    for (const row of db
+      .prepare(
+        "SELECT payload_json,created_at FROM execution_events WHERE job_id=? AND kind='archive-progress' AND json_extract(payload_json,'$.literature_id')=? ORDER BY sequence ASC",
+      )
+      .all(id, lit)) {
+      const p = JSON.parse(String(row.payload_json)) as Row,
+        a = String(p.asset_id),
+        s = String(p.step),
+        k = `${a}\0${s}`,
+        u = p.usage as Row | undefined;
+      if (s === "parse") parseEv.set(a, p);
+      if (
+        p.phase !== "started" &&
+        (u?.usage_complete === false ||
+          u?.input_tokens === null ||
+          u?.output_tokens === null)
+      )
+        incomplete.add(k);
+      // Per-page proofread events carry a numeric page_index and never open/close step intervals.
+      if (p.page_index !== null && p.page_index !== undefined) continue;
+      const attemptId =
+        typeof p.attempt_id === "string" && p.attempt_id ? p.attempt_id : null;
+      if (!attemptId) continue;
+      const attemptKey = `${k}\0${attemptId}`,
+        at = String(row.created_at);
+      if (p.phase === "started") {
+        if (!openAttempts.has(attemptKey)) {
+          const entry = { started_at: at, ended_at: null };
+          openAttempts.set(attemptKey, entry);
+          const list = rawIntervals.get(k);
+          if (list) list.push(entry);
+          else rawIntervals.set(k, [entry]);
+        }
+      } else if (p.phase === "completed" || p.phase === "stopped") {
+        const open = openAttempts.get(attemptKey);
+        if (open) {
+          open.ended_at = at;
+          openAttempts.delete(attemptKey);
+        }
+      }
+    }
   }
   return rows.map((row) => {
     const k = `${String(row.asset_id)}\0${String(row.step)}`,
@@ -64,10 +101,22 @@ export function readTaskSteps(
         Number(row.calls) > 0 &&
         (incomplete.has(k) ||
           (!Number(row.input_tokens) && !Number(row.output_tokens))),
+      raw = rawIntervals.get(k) ?? [],
+      lastOpen =
+        row.status === "running"
+          ? raw.reduce((idx, item, i) => (item.ended_at === null ? i : idx), -1)
+          : -1,
+      intervals: TaskRunStepInterval[] = raw
+        .filter((item, i) => item.ended_at !== null || i === lastOpen)
+        .map((item) => ({
+          started_at: item.started_at,
+          ended_at: item.ended_at,
+        })),
       base = {
         ...row,
         ...(miss ? projectTaskUsage({ calls: row.calls }) : {}),
         usage_complete: !miss,
+        intervals,
       },
       p = row.step === "parse" ? parseEv.get(String(row.asset_id)) : undefined;
     if (!p || !("receipt" in p)) return base;
@@ -190,39 +239,76 @@ export function readArchiveRunSteps(
 
 /** The targets named at most in the summary's “正在” line. */
 const ACTIVE_NAMED = 3;
+const ACTIVE_STEP_ORDER: readonly string[] = ["parse", ...ARCHIVE_STEPS];
+function activeStepRank(step: string): number {
+  const canonical = step.replace(/^(translate|align)-.+$/u, "$1");
+  const idx = ACTIVE_STEP_ORDER.indexOf(canonical);
+  return idx >= 0 ? idx : ACTIVE_STEP_ORDER.length;
+}
 /**
  * The whole task's targets at work (a step running, the target not ended),
  * however the paper list is paged: how many, and the first three in task
- * order with their step, pages so far and the time the step began.
+ * order with all their running steps in step order (plus legacy `step`,
+ * `started_at`, `pages` from the first step for compatibility).
  */
-export function readActiveTargets(db: DatabaseSync, job: string) {
+export function readActiveTargets(
+  db: DatabaseSync,
+  job: string,
+): TaskRunActiveSummary {
   const rows = db
     .prepare(
       "SELECT t.target_id,s.literature_id,s.asset_id,s.step,s.updated_at AS started_at,m.title FROM task_steps s JOIN execution_targets t ON t.job_id=s.job_id AND t.literature_id=s.literature_id LEFT JOIN literature_metadata m ON m.literature_id=s.literature_id WHERE s.job_id=? AND s.status='running' AND t.stage NOT IN ('completed','failed','skipped','interrupted') ORDER BY t.ordinal,s.updated_at",
     )
     .all(job) as Row[];
-  const seen = new Set<string>(),
-    targets: Row[] = [];
-  for (const row of rows)
-    if (!seen.has(String(row.target_id))) {
-      seen.add(String(row.target_id));
-      targets.push(row);
-    }
+  const groups = new Map<string, Row[]>();
+  for (const row of rows) {
+    const key = String(row.target_id);
+    const list = groups.get(key);
+    if (list) list.push(row);
+    else groups.set(key, [row]);
+  }
+  const ordered = [...groups.values()];
   return {
-    count: targets.length,
-    items: targets.slice(0, ACTIVE_NAMED).map((t) => ({
-      target_id: t.target_id,
-      literature_id: t.literature_id,
-      title: t.title ?? null,
-      step: t.step,
-      started_at: t.started_at,
-      pages: livePages(
-        db,
-        job,
-        String(t.literature_id),
-        String(t.asset_id),
-        String(t.step),
-      ),
-    })),
+    count: ordered.length,
+    items: ordered.slice(0, ACTIVE_NAMED).map((group) => {
+      const sorted = [...group].sort((a, b) => {
+        const rankDiff =
+          activeStepRank(String(a.step)) - activeStepRank(String(b.step));
+        if (rankDiff !== 0) return rankDiff;
+        const timeDiff = String(a.started_at).localeCompare(
+          String(b.started_at),
+        );
+        return timeDiff !== 0
+          ? timeDiff
+          : String(a.step).localeCompare(String(b.step));
+      });
+      const resolved = sorted.map((r) => ({
+        row: r,
+        step: String(r.step),
+        pages: livePages(
+          db,
+          job,
+          String(r.literature_id),
+          String(r.asset_id),
+          String(r.step),
+        ) as TaskRunActiveStepPages | null,
+      }));
+      const first = resolved[0]!;
+      const steps: TaskRunActiveStep[] = resolved.map(({ step, pages }) =>
+        pages ? { step, pages } : { step },
+      );
+      return {
+        target_id: String(first.row.target_id),
+        literature_id: String(first.row.literature_id),
+        title:
+          first.row.title === null || first.row.title === undefined
+            ? null
+            : String(first.row.title),
+        step: first.step,
+        started_at: String(first.row.started_at),
+        pages: first.pages,
+        steps,
+      };
+    }),
   };
 }

@@ -24,10 +24,12 @@ import { applyCatalogAddition } from "../src/storage/sqlite/catalog-additions.js
 import { catalogObjects } from "../src/storage/sqlite/catalog-ddl.js";
 import { readCatalogLayout } from "../src/storage/sqlite/catalog-identity.js";
 import {
+  catalogConfigFor,
   CURRENT_CATALOG_CONFIG,
   initializeCurrentCatalog,
 } from "../src/storage/sqlite/catalog-layout.js";
 import {
+  CATALOG_ADDITIONS,
   JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_STATE_INPUT_TABLES,
 } from "../src/storage/sqlite/schema.js";
@@ -78,7 +80,15 @@ describe("job-source-statistics catalog addition and materialized reads", () => 
 
       const afterDb = new DatabaseSync(catalogPath);
       try {
-        const layout = readCatalogLayout(afterDb, CURRENT_CATALOG_CONFIG);
+        const layout = readCatalogLayout(
+          afterDb,
+          catalogConfigFor(
+            CATALOG_ADDITIONS.slice(
+              0,
+              CATALOG_ADDITIONS.indexOf(JOB_SOURCE_STATISTICS_ADDITION) + 1,
+            ),
+          ),
+        );
         expect(layout).not.toBeNull();
         expect(
           layout!.additions.some((a) => a.name === "job-source-statistics"),

@@ -1,5 +1,13 @@
 import { parseTextLevel, type TextLevel } from "./draft-document.js";
 import type { RELEVANCE_RESULT_LIMIT } from "./retrieval-context.js";
+import {
+  LIBRARY_BASE_SORTS,
+  optionalTableFieldKeys,
+  parseOptionalTableFields,
+  type IntakeOrigin,
+  type LiteratureChildCounts,
+} from "./library-table.js";
+export type { IntakeOrigin, LiteratureChildCounts } from "./library-table.js";
 import type { LibrarySearchTotal } from "./library-counts.js";
 import {
   parseDraftFacts,
@@ -325,16 +333,11 @@ export interface StableFailure {
   readonly retryable: boolean;
 }
 
-export type LibrarySort =
-  | (typeof DRAFT_FACT_SORTS)[number]
-  | "intake-desc"
-  | "collected-desc"
-  | "opened-desc"
-  | "publication-year-desc"
-  | "publication-year-asc"
-  | "title-asc"
-  | "title-desc"
-  | "relevance";
+export const LIBRARY_SORTS = [
+  ...LIBRARY_BASE_SORTS,
+  ...DRAFT_FACT_SORTS,
+] as const;
+export type LibrarySort = (typeof LIBRARY_SORTS)[number];
 export const LIBRARY_SORT_SCOPE_LIMIT = "library-sort-scope-limit";
 
 export interface LibrarySearchRequest<Sort = LibrarySort> {
@@ -375,6 +378,9 @@ export interface LiteratureSearchItem {
   readonly bibliography_from_original_text?: boolean;
   /** True when the paper holds a primary PDF or any non-removed file/link/note attachment. */
   readonly has_children?: boolean;
+  readonly child_counts?: LiteratureChildCounts;
+  readonly added_at?: string | null;
+  readonly intake_origin?: IntakeOrigin | null;
   readonly draft_facts?: DraftFacts | null;
   readonly text_level?: TextLevel | null;
   readonly long_document?: LongDocumentInfo | null;
@@ -620,17 +626,7 @@ export function parseLibrarySearchRequest(
     !Object.hasOwn(input, "sort") && query.recently_opened
       ? "opened-desc"
       : r.sort,
-    [
-      "intake-desc",
-      "collected-desc",
-      "opened-desc",
-      "publication-year-desc",
-      "publication-year-asc",
-      "title-asc",
-      "title-desc",
-      "relevance",
-      ...DRAFT_FACT_SORTS,
-    ],
+    [...LIBRARY_SORTS],
     [],
   );
   if (sort === "relevance" && query.text === null) fail();
@@ -731,9 +727,7 @@ export function parseLiteratureSearchItem(
       ...(Object.hasOwn(object(value, []), "bibliography_from_original_text")
         ? ["bibliography_from_original_text"]
         : []),
-      ...(Object.hasOwn(object(value, []), "has_children")
-        ? ["has_children"]
-        : []),
+      ...optionalTableFieldKeys(value),
       "tags",
       ...(Object.hasOwn(object(value, []), "collected") ? ["collected"] : []),
       ...(Object.hasOwn(object(value, []), "discovery_origin")
@@ -802,9 +796,7 @@ export function parseLiteratureSearchItem(
           ),
         }
       : {}),
-    ...(Object.hasOwn(r, "has_children")
-      ? { has_children: wireBoolean(r.has_children) }
-      : {}),
+    ...parseOptionalTableFields(r, parseUtcTimestamp),
     ...(Object.hasOwn(r, "draft_facts")
       ? {
           draft_facts:

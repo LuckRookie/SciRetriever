@@ -181,7 +181,7 @@ function usage(options: CliOptions): CliResult {
     "  doctor  # check local startup dependencies\n" +
     "  storage inspect|backup --path PATH|restore-check --path PATH\n" +
     "  storage retrieval-inspect|schema-inspect|schema-init --catalog PATH\n" +
-    "  storage schema-apply --catalog PATH --addition NAME\n" +
+    "  storage schema-apply --catalog PATH --addition NAME | storage upgrade-libraries\n" +
     "  maintenance rebuild-index|refresh-index|verify-index|verify-catalog|rebuild-library-search|index-status\n" +
     "  maintenance publisher-names (--all | --literature-id ID... | --query TEXT) [--ai] [--scan-limit N] [--cursor CURSOR] [--max-ai-requests N] [--output PATH]\n" +
     "  maintenance publisher-names-accept --report FILE|- --name NAME [--name NAME...]\n" +
@@ -892,63 +892,43 @@ async function executeStorage(
   args: readonly string[],
   options: CliOptions,
 ): Promise<CliResult> {
-  if (command === "retrieval-inspect") {
-    const path = argument(args, "--catalog");
-    if (!path || args.length !== 4) invalidInput();
-    const { inspectCatalogRetrieval } = await import(
-      "../storage/sqlite/catalog-schema.js"
+  if (
+    command === "upgrade-libraries" ||
+    command === "retrieval-inspect" ||
+    command === "schema-apply" ||
+    command === "schema-inspect" ||
+    command === "schema-init"
+  ) {
+    const { executeStorageSchemaCommand } = await import(
+      "./upgrade-libraries.js"
     );
-    return output(await inspectCatalogRetrieval(path), options);
+    return executeStorageSchemaCommand(
+      command,
+      args,
+      options,
+      configurationHome(options),
+      invalidInput,
+    );
   }
-  if (command === "schema-apply") {
-    const path = argument(args, "--catalog");
-    const name = argument(args, "--addition");
-    if (!path?.startsWith("/") || !name || args.length !== 6) invalidInput();
-    const { applyDeclaredCatalogAddition } = await import(
-      "../storage/sqlite/catalog-schema.js"
-    );
+  if (command === "inspect")
     return output(
-      await applyDeclaredCatalogAddition(path, name, options.signal),
+      await withApplication(options, (app) =>
+        app.database.inspectExecutionRuntime(),
+      ),
       options,
     );
-  }
-  if (command === "schema-inspect" || command === "schema-init") {
-    if (
-      args.length !== 4 ||
-      args[2] !== "--catalog" ||
-      !args[3]?.startsWith("/")
-    )
-      invalidInput();
-    const { inspectCatalogSchema, initializeCatalogSchema } = await import(
-      "../storage/sqlite/catalog-schema.js"
-    );
+  if (command === "backup" || command === "restore-check") {
+    const path = argument(args, "--path");
+    if (!path?.startsWith("/")) invalidInput();
+    if (command === "backup") {
+      // Backup never upgrades: the catalog is copied in the state it is in.
+      await withApplication(options, (app) => app.database.backup(path));
+      return output({ path, backed_up: true }, options);
+    }
     return output(
-      command === "schema-inspect"
-        ? await inspectCatalogSchema(args[3])
-        : await initializeCatalogSchema(args[3]),
+      await withApplication(options, (app) => app.database.restoreCheck(path)),
       options,
     );
-  }
-  if (command === "inspect") {
-    const value = await withApplication(options, (app) =>
-      app.database.inspectExecutionRuntime(),
-    );
-    return output(value, options);
-  }
-  if (command === "backup") {
-    const path = argument(args, "--path");
-    if (!path || !path.startsWith("/")) invalidInput();
-    // Backup never upgrades: the catalog is copied in the state it is in.
-    await withApplication(options, (app) => app.database.backup(path));
-    return output({ path, backed_up: true }, options);
-  }
-  if (command === "restore-check") {
-    const path = argument(args, "--path");
-    if (!path || !path.startsWith("/")) invalidInput();
-    const value = await withApplication(options, (app) =>
-      app.database.restoreCheck(path),
-    );
-    return output(value, options);
   }
   invalidInput();
 }
@@ -1574,6 +1554,11 @@ function rejectUnsupportedEnvHome(options: CliOptions): CliResult | null {
   return { code: 2 };
 }
 
+const rejectsGlobalAccount = (rest: readonly string[]) =>
+  rest[0] === "web" ||
+  rest[0] === "accounts" ||
+  (rest[0] === "storage" && rest[1] === "upgrade-libraries");
+
 export async function runCli(
   args: readonly string[],
   options: CliOptions = {},
@@ -1592,7 +1577,7 @@ export async function runCli(
       if (!rest.length || rest[0] === "--help" || rest[0] === "-h") {
         return usage(effective);
       }
-      if (rest[0] === "web" || rest[0] === "accounts") invalidInput();
+      if (rejectsGlobalAccount(rest)) invalidInput();
       const accountTarget = await enterAccountMaintenance({
         systemHome: configurationHome(effective),
         username: account,

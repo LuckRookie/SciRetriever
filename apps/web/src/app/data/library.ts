@@ -15,37 +15,30 @@ import { titleParts, titleText, type TitlePart } from "../../reading/title.js";
 import type { ApiClient } from "./api.js";
 import { archiveWrite } from "./archive.js";
 export const emptyQuery = () => parseLibrarySearchRequest({ query: {} }).query;
+/** The orders in words: the list's notices, the acquire dialog, task scopes. */
 export const SORT_LABELS: Record<LibrarySort, string> = {
+  "added-desc": "添加时间：近到远",
+  "added-asc": "添加时间：远到近",
   "collected-desc": "最近加入",
   "intake-desc": "最近新增",
-  "opened-desc": "最近读过",
+  "opened-desc": "最近阅读：近到远",
+  "opened-asc": "最近阅读：远到近",
   "publication-year-desc": "年份：新到旧",
   "publication-year-asc": "年份：旧到新",
   "title-asc": "标题：A–Z",
   "title-desc": "标题：Z–A",
+  "author-asc": "作者：A–Z",
+  "author-desc": "作者：Z–A",
+  "venue-asc": "期刊：A–Z",
+  "venue-desc": "期刊：Z–A",
+  "publisher-asc": "出版社：A–Z",
+  "publisher-desc": "出版社：Z–A",
   relevance: "相关度",
-  "draft-differences-desc": "与 PDF 自带文字的差异：多到少",
-  "image-only-pages-desc": "扫描页：多到少",
+  "draft-differences-desc": "差异段数：多到少",
+  "image-only-pages-desc": "扫描页数：多到少",
   "citing-results-desc": "被结果引用：多到少",
   "unfound-citations-desc": "未找到的引用：多到少",
 };
-/**
- * Sorts offered in the library menu (page specs “文献库”). The two sorts by
- * what processing found in drafts stay out while it does not read drafts:
- * they are 0 for every paper until then.
- */
-export const LIBRARY_MENU_SORTS: readonly LibrarySort[] = [
-  "collected-desc",
-  "intake-desc",
-  "opened-desc",
-  "publication-year-desc",
-  "publication-year-asc",
-  "title-asc",
-  "title-desc",
-  "relevance",
-  "draft-differences-desc",
-  "image-only-pages-desc",
-];
 export async function searchLibrary(
   api: ApiClient,
   query: LibraryQuery,
@@ -151,7 +144,7 @@ export function paperAuthors(item: LiteratureSearchItem): string {
   );
 }
 /** The first author, “等” for the rest: a table column or a one-line citation. */
-export function paperFirstAuthor(item: LiteratureSearchItem): string {
+function paperFirstAuthor(item: LiteratureSearchItem): string {
   const authors = item.literature.metadata.authors;
   if (authors.length <= 1) return paperAuthors(item);
   return `${paperAuthors({
@@ -349,7 +342,8 @@ export function pageQuery(query: LibraryQuery): LibraryQuery {
 }
 /**
  * The default sort of each view, which is also the one sort left beyond
- * 10,000 papers (page specs “超过一万篇”).
+ * 10,000 papers (page specs “表头、列与排序”): the time each paper joined
+ * the scope, the last reading in 最近读过, relevance in a search.
  */
 export function viewSort(query: LibraryQuery): LibrarySort {
   switch (libraryView(query)) {
@@ -357,10 +351,8 @@ export function viewSort(query: LibraryQuery): LibrarySort {
       return "relevance";
     case "recent":
       return "opened-desc";
-    case "collected":
-      return "collected-desc";
     default:
-      return "intake-desc";
+      return "added-desc";
   }
 }
 /** Adds papers to the library (ADR 0067 section 4). */
