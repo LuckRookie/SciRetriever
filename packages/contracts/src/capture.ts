@@ -83,7 +83,11 @@ export function parseIntakePagePreview(value: unknown) {
   return { page: parseWebPageData(r.page) };
 }
 export function parseIntakePageSave(value: unknown) {
-  const r = importObject(value, ["request_id", "page"], ["folder_ids", "file"]);
+  const r = importObject(
+    value,
+    ["request_id", "page"],
+    ["folder_ids", "file", "follow_up"],
+  );
   if (canonicalJsonBytes(r).byteLength > INTAKE_PAGE_MAX_REQUEST_BYTES)
     throw new ContractValidationError();
   const { page } = parseIntakePagePreview({ page: r.page });
@@ -122,7 +126,33 @@ export function parseIntakePageSave(value: unknown) {
     page,
     folder_ids: [...new Set(folderIds.map(parseAssetId))],
     file,
+    follow_up: parseIntakePageFollowUp(r.follow_up),
   };
+}
+/**
+ * What the library does after a capture (literature materials, 网页收藏
+ * “收藏之后”): fetch a PDF the paper lacks, then parse its full text.
+ * Absent, or both false, is no follow-up at all.
+ */
+export interface IntakePageFollowUp {
+  readonly acquire_pdf: boolean;
+  readonly archive: boolean;
+}
+function parseIntakePageFollowUp(value: unknown): IntakePageFollowUp | null {
+  if (value === undefined || value === null) return null;
+  const r = importObject(value, [], ["acquire_pdf", "archive"]);
+  const acquire_pdf = r.acquire_pdf ?? false,
+    archive = r.archive ?? false;
+  if (typeof acquire_pdf !== "boolean" || typeof archive !== "boolean")
+    throw new ContractValidationError();
+  return acquire_pdf || archive ? { acquire_pdf, archive } : null;
+}
+/** One follow-up step: not decided yet, queued as a task, or not needed. */
+export type IntakePageFollowUpState = "pending" | "started" | "skipped";
+export interface IntakePageFollowUpResult {
+  /** null when the request did not ask for it. */
+  readonly acquire_pdf: IntakePageFollowUpState | null;
+  readonly archive: IntakePageFollowUpState | null;
 }
 export interface IntakePageCompletion {
   readonly status:
@@ -144,6 +174,8 @@ export interface IntakePageResult {
   readonly metadata: IntakePageCompletion;
   readonly missing_folder_ids: readonly string[];
   readonly file: IntakeFileStatus | IntakePendingPageFile | null;
+  /** null when the request asked for no follow-up (or the library predates it). */
+  readonly follow_up?: IntakePageFollowUpResult | null;
 }
 /** A PDF page has an upload ID before recognition establishes a Literature. */
 export interface IntakePendingPageFile
