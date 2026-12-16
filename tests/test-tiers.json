@@ -436,6 +436,7 @@
     "apps/server/test/task-steps-usage.test.ts": 0,
     "apps/server/test/test-guard.test.ts": 0,
     "apps/server/test/tiered-acquisition.test.ts": 0,
+    "apps/server/test/translated-page-ocr-layer.test.ts": 1.0,
     "apps/server/test/translated-page.test.ts": 4.5,
     "apps/server/test/translation-search.test.ts": 60.6,
     "apps/server/test/translation.test.ts": 3.8,

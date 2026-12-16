@@ -8,6 +8,7 @@ import type {
   TranslatedPageStatus,
 } from "@sciretriever/contracts";
 import type { MupdfRuntime } from "../proofread/mupdf.js";
+import { PAINTED_TEXT_SHARE_SCRIPT } from "./translated-page-ocr.js";
 
 /** Maximum pages processed in one `mutool run` extraction batch. */
 const EXTRACT_BATCH_SIZE = 80;
@@ -714,20 +715,19 @@ function applyPageRedactions(page, rects) {
   // black_boxes=false, image_method=0 (NONE), line_art=0 (NONE), text=0 (REMOVE)
   page.applyRedactions(false, 0, 0, 0);
 }
-
+${PAINTED_TEXT_SHARE_SCRIPT}
 function verifyRedactedPage(page, p, ctx) {
-  var key = String(p);
-  var rects = ctx.rectsByPage[key] || [];
+  var key = String(p), rects = ctx.rectsByPage[key] || [];
   var pageProbes = ctx.markerProbesByPage[key] || [];
   if (pageProbes.length) {
     ctx.markerInksByPage[key] = measurePageMarkerInks(page, pageProbes);
   }
-  var before = countChars(page, rects);
-  if (before.total === 0) {
+  var before = countChars(page, rects), hiddenLayer = before.total > 0 && paintedTextShare(page) < 0.5;
+  if (before.total === 0 || hiddenLayer) {
     ctx.reports.push({
       page_index: p,
       status: "no-text-layer",
-      reason: "no-text-layer",
+      reason: hiddenLayer ? "invisible-text-layer" : "no-text-layer",
       pre_total: 0,
       pre_outside: 0,
       post_outside: 0,

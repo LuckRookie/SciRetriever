@@ -1922,7 +1922,7 @@ doc.save(scriptArgs[0], "compress");
     });
 
     const p1 = expectCleanPageOk(result);
-    expect(result.layout.rule_version).toBe("translated-page-v6");
+    expect(result.layout.rule_version).toBe("translated-page-v7");
 
     const byId = itemsByLeafId(p1);
     const bulletItem = byId.get("leaf-bullet-missing")!;
@@ -2051,7 +2051,7 @@ doc.save(scriptArgs[0], "compress");
     });
 
     const p1 = expectCleanPageOk(result);
-    expect(result.layout.rule_version).toBe("translated-page-v6");
+    expect(result.layout.rule_version).toBe("translated-page-v7");
 
     const byId = itemsByLeafId(p1);
 

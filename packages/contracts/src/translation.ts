@@ -429,7 +429,7 @@ export function parseDocumentTranslateRequest(
  * Translated-page clean PDF and layout geometry (ADR 0083, document spec 9.10).
  * Replaces white-box overlay with glyph-removed clean PDF + structured flow groups.
  */
-export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v6" as const;
+export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v7" as const;
 export const TRANSLATED_PAGE_CACHE_LIMIT = 50;
 
 export type TranslatedPageStatus = "ok" | "no-text-layer" | "verify-failed";

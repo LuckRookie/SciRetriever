@@ -409,7 +409,7 @@ export async function translatedLayout(
       await route.fulfill({
         json: {
           key: LAYOUT_KEY,
-          rule_version: "translated-page-v6",
+          rule_version: "translated-page-v7",
           pages: options.pages.filter((p) => p.page >= from! && p.page <= to!),
         },
       });
