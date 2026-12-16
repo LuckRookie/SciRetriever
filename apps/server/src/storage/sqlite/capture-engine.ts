@@ -13,7 +13,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import {
   parseIntakeBatchId,
-  type Identifier,
   type IntakePageResult as CaptureResult,
   type ImportFileStatus,
   type IntakeBatch,
@@ -22,6 +21,32 @@ import {
 } from "@sciretriever/contracts";
 import type * as Intake from "./intake-engine.js";
 import type { IntakeItemWork } from "./intake-items.js";
+import type {
+  CaptureJobState,
+  RecentCaptureCompletion,
+  StoredCaptureAccepted,
+  StoredCaptureFollowUp,
+} from "./capture-queries.js";
+export type { CaptureJobState, RecentCaptureCompletion, StoredCaptureFollowUp };
+const {
+  findActiveAcquireJob,
+  hasActiveArchiveJob,
+  readJobByIdempotencyKey,
+  readJobState,
+  readPendingFollowUpKeys,
+  readRecentCompletion,
+  serializeProvisionalAccepted,
+  serializeResultJson,
+  skipPendingFollowUp,
+  splitResultJson,
+}: typeof import("./capture-queries.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./capture-queries.ts"
+      : "./capture-queries.js",
+    import.meta.url,
+  ).href
+);
 const {
   insertImportBatch,
   insertImportFiles,
@@ -40,17 +65,27 @@ export interface StoredCapture {
   connection_id: string;
   request_sha256: string;
   batch_id: string;
+  batch_state: IntakeBatch["state"];
   literature_id: string | null;
   disposition: CaptureResult["disposition"];
   created_at: string;
   result: Omit<CaptureResult, "file"> | null;
+  metadata: CaptureResult["metadata"] | null;
+  accepted: StoredCaptureAccepted | null;
+  follow_up: StoredCaptureFollowUp | null;
   file: CaptureResult["file"];
-}
-export interface RecentCaptureCompletion {
-  readonly job_id: string | null;
 }
 export type CaptureRead =
   | { op?: "get"; item_id: string; connection_id: string }
+  | { op: "pending-follow-ups" }
+  | { op: "active-acquire-job"; literature_id: string }
+  | {
+      op: "active-archive-job";
+      literature_id: string;
+      exclude_job_id?: string | null;
+    }
+  | { op: "job-by-key"; idempotency_key: string }
+  | { op: "job-state"; job_id: string }
   | {
       op: "recent-completion";
       literature_id: string;
@@ -111,6 +146,8 @@ export type CaptureWrite =
       file: ImportFileStatus | null;
       source_url?: string | null;
       excluded?: readonly IntakeExcluded[];
+      accepted?: StoredCaptureAccepted | null;
+      follow_up?: StoredCaptureFollowUp | null;
       now: string;
     }
   | {
@@ -118,50 +155,14 @@ export type CaptureWrite =
       item_id: string;
       connection_id: string;
       result: Omit<CaptureResult, "file">;
+      follow_up?: StoredCaptureFollowUp | null;
+    }
+  | {
+      op: "follow-up";
+      item_id: string;
+      connection_id: string;
+      follow_up: StoredCaptureFollowUp;
     };
-export function hasNewIdentifiers(
-  incoming: readonly Identifier[],
-  existing: readonly Identifier[] | null,
-): boolean {
-  return (
-    existing === null ||
-    incoming.some(
-      (item) =>
-        !existing.some(
-          (p) => p.namespace === item.namespace && p.value === item.value,
-        ),
-    )
-  );
-}
-export function pendingPdfFile(
-  itemId: string,
-  literatureId: string,
-  file: {
-    readonly file_id: string;
-    readonly file_name: string;
-    readonly size_bytes: number | null;
-    readonly sha256: string | null;
-  },
-  primarySha256: string | undefined,
-): ImportFileStatus {
-  const differs = Boolean(
-    primarySha256 && file.sha256 !== null && file.sha256 !== primarySha256,
-  );
-  return {
-    file_id: file.file_id,
-    external_id: `${itemId}/pdf`,
-    record_external_id: itemId,
-    literature_id: literatureId,
-    file_name: file.file_name,
-    use: "primary-pdf",
-    size_bytes: file.size_bytes,
-    expected_sha256: file.sha256,
-    action: primarySha256 && !differs ? "hash" : "upload",
-    status: "pending",
-    sha256: null,
-    reason: differs ? "differs-from-primary" : null,
-  };
-}
 export function makeCaptureBatch(
   batch_id: IntakeBatch["batch_id"],
   day: string,
@@ -219,122 +220,34 @@ export function makeCaptureBatch(
 function fail(code: string): never {
   throw Object.assign(new Error("Intake page storage rejected"), { code });
 }
-function readRecentCompletion(
-  db: DatabaseSync,
-  r: Extract<CaptureRead, { op: "recent-completion" }>,
-): RecentCaptureCompletion | null {
-  const sinceMs = Date.parse(r.since),
-    nowMs = Date.parse(r.now);
-  if (!Number.isFinite(sinceMs) || !Number.isFinite(nowMs)) return null;
-  const rows = db
-    .prepare(
-      `SELECT i.item_id, i.created_at,
-              json_extract(p.result_json,'$.metadata.status') AS meta_status,
-              json_extract(p.result_json,'$.metadata.job_id') AS job_id,
-              json_extract(p.result_json,'$.metadata.code') AS meta_code,
-              j.job_id AS verified_job_id, j.status AS job_status,
-              j.idempotency_key AS job_key, j.finished_at AS job_finished_at
-       FROM intake_items i JOIN intake_page_requests p USING(item_id)
-       LEFT JOIN execution_jobs j ON j.job_id=json_extract(p.result_json,'$.metadata.job_id')
-       WHERE i.origin='page' AND i.literature_id=? AND i.item_id!=? AND p.result_json IS NOT NULL
-       ORDER BY i.created_at ASC, i.rowid ASC`,
-    )
-    .all(r.literature_id, r.exclude_item_id) as Record<string, string | null>[];
-  type Attempt = {
-    orderMs: number;
-    expiryMs: number;
-    seq: number;
-    qualifies: boolean;
-    job_id: string | null;
-  };
-  const attempts: Attempt[] = [],
-    seenJobIds = new Set<string>();
-  let seq = 0;
-  for (const row of rows) {
-    const jobId =
-      typeof row.job_id === "string" && row.job_id.length > 0
-        ? row.job_id
-        : null;
-    if (
-      jobId &&
-      row.meta_status === "completed" &&
-      (seenJobIds.has(jobId) ||
-        (row.job_key !== null && row.job_key !== `web-capture-${row.item_id}`))
-    )
-      continue;
-    if (jobId) seenJobIds.add(jobId);
-    const createdMs = Date.parse(String(row.created_at)),
-      finishedMs = row.job_finished_at
-        ? Date.parse(String(row.job_finished_at))
-        : Number.NaN,
-      expiryMs =
-        Number.isFinite(finishedMs) && finishedMs <= nowMs
-          ? finishedMs
-          : createdMs;
-    if (!Number.isFinite(createdMs)) continue;
-    const qualifies =
-      jobId !== null &&
-      row.verified_job_id !== null &&
-      row.job_status === "completed" &&
-      (row.meta_status === "completed" || row.meta_status === "partial") &&
-      row.meta_code !== "intake-needs-metadata";
-    attempts.push({
-      orderMs: createdMs,
-      expiryMs,
-      seq: seq++,
-      qualifies,
-      job_id: jobId,
-    });
-  }
-  const directJobs = db
-    .prepare(
-      `SELECT job_id, status, created_at, coalesce(finished_at, created_at) AS done_at
-       FROM execution_jobs
-       WHERE idempotency_key NOT LIKE 'web-capture-%'
-         AND status IN ('completed','failed','interrupted','cancelled','queued','running','paused')
-         AND created_at <= ? AND coalesce(finished_at, created_at) BETWEEN ? AND ?
-         AND EXISTS(SELECT 1 FROM json_each(selector_json,'$.request.operations') op
-           WHERE op.type='object' AND json_extract(op.value,'$.operation')='acquire-metadata'
-             AND json_extract(op.value,'$.request.kind')='lookup'
-             AND EXISTS(SELECT 1 FROM json_each(op.value,'$.request.literature_ids') lid WHERE lid.value=?))
-       ORDER BY created_at ASC`,
-    )
-    .all(r.now, r.since, r.now, r.literature_id) as Record<string, string>[];
-  for (const job of directJobs) {
-    const jobId = String(job.job_id),
-      orderMs = Date.parse(String(job.created_at)),
-      expiryMs = Date.parse(String(job.done_at));
-    if (seenJobIds.has(jobId) || !Number.isFinite(orderMs)) continue;
-    attempts.push({
-      orderMs,
-      expiryMs: Number.isFinite(expiryMs) ? expiryMs : orderMs,
-      seq: seq++,
-      qualifies: job.status === "completed",
-      job_id: jobId,
-    });
-  }
-  let latest: Attempt | null = null;
-  for (const a of attempts) {
-    if (a.orderMs > nowMs) continue;
-    if (
-      !latest ||
-      a.orderMs > latest.orderMs ||
-      (a.orderMs === latest.orderMs && a.seq > latest.seq)
-    )
-      latest = a;
-  }
-  return latest && latest.qualifies && latest.expiryMs >= sinceMs
-    ? { job_id: latest.job_id }
-    : null;
-}
 export function readCapture(
   db: DatabaseSync,
   r: CaptureRead,
-): StoredCapture | RecentCaptureCompletion | null {
+):
+  | StoredCapture
+  | StoredCapture[]
+  | RecentCaptureCompletion
+  | CaptureJobState
+  | boolean
+  | null {
   if (r.op === "recent-completion") return readRecentCompletion(db, r);
+  if (r.op === "pending-follow-ups")
+    return readPendingFollowUpKeys(db).map((row) =>
+      readStoredCapture(db, {
+        item_id: String(row.item_id),
+        connection_id: String(row.connection_id),
+      }),
+    );
+  if (r.op === "active-acquire-job")
+    return findActiveAcquireJob(db, r.literature_id);
+  if (r.op === "active-archive-job")
+    return hasActiveArchiveJob(db, r.literature_id, r.exclude_job_id ?? null);
+  if (r.op === "job-by-key")
+    return readJobByIdempotencyKey(db, r.idempotency_key);
+  if (r.op === "job-state") return readJobState(db, r.job_id);
   const row = db
     .prepare(
-      "SELECT p.connection_id,p.request_id,p.request_sha256,p.item_id,p.batch_id,p.result_json,i.literature_id,i.disposition,i.created_at FROM intake_page_requests p JOIN intake_items i USING(item_id) WHERE p.item_id=? AND p.connection_id=?",
+      "SELECT p.connection_id,p.request_id,p.request_sha256,p.item_id,p.batch_id,b.state AS batch_state,p.result_json,i.literature_id,i.disposition,i.created_at FROM intake_page_requests p JOIN intake_items i USING(item_id) JOIN intake_batches b ON b.batch_id=p.batch_id WHERE p.item_id=? AND p.connection_id=?",
     )
     .get(r.item_id, r.connection_id);
   if (!row) fail("intake-item-missing");
@@ -349,11 +262,15 @@ export function readCapture(
   const work: IntakeItemWork | null = item?.recognition_json
     ? JSON.parse(String(item.recognition_json))
     : null;
+  const { result, follow_up, metadata, accepted } = splitResultJson(
+    row.result_json === null ? null : String(row.result_json),
+  );
   return {
     item_id: String(row.item_id),
     connection_id: String(row.connection_id),
     request_sha256: String(row.request_sha256),
     batch_id: String(row.batch_id),
+    batch_state: String(row.batch_state) as IntakeBatch["state"],
     literature_id:
       row.literature_id === null ? null : String(row.literature_id),
     disposition: ["created", "enriched", "matched", "restored"].includes(
@@ -362,8 +279,10 @@ export function readCapture(
       ? (row.disposition as StoredCapture["disposition"])
       : null,
     created_at: String(row.created_at),
-    result:
-      row.result_json === null ? null : JSON.parse(String(row.result_json)),
+    result,
+    metadata,
+    accepted,
+    follow_up,
     file: file
       ? (readImportStorage(db, {
           op: "file",
@@ -397,6 +316,102 @@ function readStoredCapture(
     item_id: r.item_id,
     connection_id: r.connection_id,
   }) as StoredCapture;
+}
+function writeCaptureAccepted(
+  db: DatabaseSync,
+  old: StoredCapture,
+  r: Extract<CaptureWrite, { op: "accepted" }>,
+  intake: typeof Intake,
+) {
+  const member = r.replay
+    ? db
+        .prepare(
+          "SELECT disposition FROM intake_batch_members WHERE batch_id=? AND literature_id=?",
+        )
+        .get(old.batch_id, r.literature_id)
+    : null;
+  const disposition = member?.disposition ?? r.disposition;
+  db.prepare(
+    "UPDATE intake_items SET literature_id=?,disposition=? WHERE item_id=?",
+  ).run(r.literature_id, disposition, r.item_id);
+  const position = Number(
+    db
+      .prepare(
+        "SELECT coalesce(max(record_index),-1)+1 n FROM import_record_results WHERE batch_id=? AND sequence=0",
+      )
+      .get(old.batch_id)!.n,
+  );
+  const meta = db
+    .prepare("SELECT meta_literature_id FROM literatures WHERE literature_id=?")
+    .get(r.literature_id)!.meta_literature_id;
+  db.prepare(
+    "INSERT INTO import_record_results(batch_id,sequence,record_index,item_id,external_id,disposition,literature_id,meta_literature_id,reason) VALUES(?,0,?,?,?,?,?,?,NULL)",
+  ).run(
+    old.batch_id,
+    position,
+    r.item_id,
+    r.item_id,
+    disposition,
+    r.literature_id,
+    meta!,
+  );
+  if (r.file) insertImportFiles(db, old.batch_id, r.item_id, [r.file]);
+  if (r.file && r.source_url)
+    db.prepare("UPDATE import_files SET source_url=? WHERE file_id=?").run(
+      r.source_url,
+      r.file.file_id,
+    );
+  if (r.excluded?.length) {
+    const row = db
+      .prepare("SELECT summary_json FROM import_sessions WHERE batch_id=?")
+      .get(old.batch_id);
+    const summary = row?.summary_json
+      ? JSON.parse(String(row.summary_json))
+      : { excluded: [] };
+    summary.excluded ??= [];
+    for (const e of r.excluded) {
+      const found = summary.excluded.find(
+        (v: IntakeExcluded) => v.kind === e.kind,
+      );
+      if (found) found.count += e.count;
+      else summary.excluded.push(e);
+    }
+    db.prepare(
+      "UPDATE import_sessions SET summary_json=? WHERE batch_id=?",
+    ).run(JSON.stringify(summary), old.batch_id);
+  }
+  intake.recordIntakeMember(db, {
+    batch_id: parseIntakeBatchId(old.batch_id),
+    literature_id: r.literature_id,
+    disposition: r.disposition,
+  });
+  db.prepare("UPDATE import_sessions SET updated_at=? WHERE batch_id=?").run(
+    r.now,
+    old.batch_id,
+  );
+  if ((r.accepted || r.follow_up) && !old.accepted && !old.follow_up) {
+    const accepted: StoredCaptureAccepted = r.accepted ?? {
+      matched_by: null,
+      library_title: null,
+      has_new_identifier: true,
+      reused_job_id: null,
+      completion_state: "undecided",
+    };
+    db.prepare(
+      "UPDATE intake_page_requests SET result_json=? WHERE item_id=? AND connection_id=? AND result_json IS NULL",
+    ).run(
+      serializeProvisionalAccepted(
+        r.item_id,
+        old.batch_id,
+        r.literature_id,
+        String(disposition) as CaptureResult["disposition"],
+        accepted,
+        r.follow_up,
+      ),
+      r.item_id,
+      r.connection_id,
+    );
+  }
 }
 export function writeCapture(
   db: DatabaseSync,
@@ -504,88 +519,40 @@ export function writeCapture(
         ).run(old.batch_id, position, r.item_id, r.item_id, r.reason);
         db.prepare(
           "UPDATE intake_page_requests SET result_json=? WHERE item_id=? AND connection_id=?",
-        ).run(JSON.stringify(r.result), r.item_id, r.connection_id);
+        ).run(
+          serializeResultJson(r.result, skipPendingFollowUp(old.follow_up)),
+          r.item_id,
+          r.connection_id,
+        );
       } else if (r.op === "completion") {
         db.prepare(
           "UPDATE intake_page_requests SET result_json=json_set(result_json,'$.metadata',json(?)) WHERE item_id=? AND connection_id=? AND json_extract(result_json,'$.metadata.status')='pending'",
         ).run(JSON.stringify(r.completion), r.item_id, r.connection_id);
+      } else if (r.op === "follow-up") {
+        db.prepare(
+          "UPDATE intake_page_requests SET result_json=json_set(result_json,'$.follow_up_state',json(?)) WHERE item_id=? AND connection_id=? AND result_json IS NOT NULL",
+        ).run(JSON.stringify(r.follow_up), r.item_id, r.connection_id);
       } else if (r.op === "pending") {
         db.prepare(
           "UPDATE intake_items SET recognition_json=? WHERE item_id=? AND literature_id IS NULL",
         ).run(JSON.stringify(r.work), r.item_id);
       } else if (r.op === "accepted" && old.literature_id === null) {
-        const member = r.replay
-          ? db
-              .prepare(
-                "SELECT disposition FROM intake_batch_members WHERE batch_id=? AND literature_id=?",
-              )
-              .get(old.batch_id, r.literature_id)
-          : null;
-        const disposition = member?.disposition ?? r.disposition;
-        db.prepare(
-          "UPDATE intake_items SET literature_id=?,disposition=? WHERE item_id=?",
-        ).run(r.literature_id, disposition, r.item_id);
-        const position = Number(
-          db
-            .prepare(
-              "SELECT coalesce(max(record_index),-1)+1 n FROM import_record_results WHERE batch_id=? AND sequence=0",
-            )
-            .get(old.batch_id)!.n,
-        );
-        const meta = db
-          .prepare(
-            "SELECT meta_literature_id FROM literatures WHERE literature_id=?",
-          )
-          .get(r.literature_id)!.meta_literature_id;
-        db.prepare(
-          "INSERT INTO import_record_results(batch_id,sequence,record_index,item_id,external_id,disposition,literature_id,meta_literature_id,reason) VALUES(?,0,?,?,?,?,?,?,NULL)",
-        ).run(
-          old.batch_id,
-          position,
-          r.item_id,
-          r.item_id,
-          disposition,
-          r.literature_id,
-          meta!,
-        );
-        if (r.file) insertImportFiles(db, old.batch_id, r.item_id, [r.file]);
-        if (r.file && r.source_url)
-          db.prepare(
-            "UPDATE import_files SET source_url=? WHERE file_id=?",
-          ).run(r.source_url, r.file.file_id);
-        if (r.excluded?.length) {
-          const row = db
-            .prepare(
-              "SELECT summary_json FROM import_sessions WHERE batch_id=?",
-            )
-            .get(old.batch_id);
-          const summary = row?.summary_json
-            ? JSON.parse(String(row.summary_json))
-            : { excluded: [] };
-          summary.excluded ??= [];
-          for (const e of r.excluded) {
-            const found = summary.excluded.find(
-              (v: IntakeExcluded) => v.kind === e.kind,
-            );
-            if (found) found.count += e.count;
-            else summary.excluded.push(e);
-          }
-          db.prepare(
-            "UPDATE import_sessions SET summary_json=? WHERE batch_id=?",
-          ).run(JSON.stringify(summary), old.batch_id);
-        }
-        intake.recordIntakeMember(db, {
-          batch_id: parseIntakeBatchId(old.batch_id),
-          literature_id: r.literature_id,
-          disposition: r.disposition,
-        });
-        db.prepare(
-          "UPDATE import_sessions SET updated_at=? WHERE batch_id=?",
-        ).run(r.now, old.batch_id);
+        writeCaptureAccepted(db, old, r, intake);
       } else if (r.op === "result") {
+        const mergedMetadata =
+          old.metadata && old.metadata.status !== "pending"
+            ? old.metadata
+            : r.result.metadata;
         db.prepare(
-          "UPDATE intake_page_requests SET result_json=CASE WHEN result_json IS NULL OR json_extract(result_json,'$.literature_id') IS NULL THEN ? ELSE result_json END WHERE item_id=? AND connection_id=?",
-        ).run(JSON.stringify(r.result), r.item_id, r.connection_id);
+          "UPDATE intake_page_requests SET result_json=CASE WHEN result_json IS NULL OR json_extract(result_json,'$.literature_id') IS NULL OR json_extract(result_json,'$.provisional')=1 THEN ? ELSE result_json END WHERE item_id=? AND connection_id=?",
+        ).run(
+          serializeResultJson(
+            { ...r.result, metadata: mergedMetadata },
+            old.follow_up ?? r.follow_up,
+          ),
+          r.item_id,
+          r.connection_id,
+        );
       }
     }
     const value = readStoredCapture(db, r);

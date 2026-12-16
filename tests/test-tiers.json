@@ -108,6 +108,8 @@
     "apps/server/test/candidate-acceptance.test.ts": 20.7,
     "apps/server/test/candidate-publication.test.ts": 15.7,
     "apps/server/test/capture-backend.test.ts": 19,
+    "apps/server/test/capture-follow-up-dedupe.test.ts": 12.0,
+    "apps/server/test/capture-follow-up.test.ts": 15,
     "apps/server/test/capture-review-fixes.test.ts": 15.2,
     "apps/server/test/catalog-additions.test.ts": 13,
     "apps/server/test/catalog-open-checks.test.ts": 17.2,

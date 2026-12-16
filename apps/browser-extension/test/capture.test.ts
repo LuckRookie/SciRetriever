@@ -10,12 +10,15 @@ import {
 } from "../../../scripts/build-browser-extension.mjs";
 import {
   folderTree,
+  followUpLine,
   KEY_REFUSED,
   LibraryClient,
   manualIdentifier,
   normalizeAddress,
   pdfName,
   withIdentifier,
+  type CaptureResult,
+  type FollowUp,
 } from "../src/capture.js";
 import type { WebPageData } from "../src/page.js";
 import type {
@@ -23,6 +26,8 @@ import type {
   ExtensionConnectClaimResult,
   ExtensionUpdateStatus,
   IntakeAccountResult,
+  IntakePageFollowUp,
+  IntakePageFollowUpResult,
 } from "../../../packages/contracts/src/capture.js";
 import {
   parseIntakeFileName,
@@ -86,9 +91,56 @@ const agree: [
     ExtensionConnectClaimRequest["secret"]
   >,
   Same<WebPageData, Writable<LibraryWebPageData>>,
-] = [true, true, true, true, true];
+  Same<FollowUp, Writable<IntakePageFollowUp>>,
+  Same<
+    NonNullable<CaptureResult["follow_up"]>,
+    Writable<IntakePageFollowUpResult>
+  >,
+] = [true, true, true, true, true, true, true];
 it("keeps the shapes it reads in step with the library's contract", () => {
-  expect(agree).toEqual([true, true, true, true, true]);
+  expect(agree).toEqual([true, true, true, true, true, true, true]);
+});
+
+it("says the steps after a capture as the library decided them: started as begun, pending as handed over, skipped not at all; nothing from a library too old to (page specs “收藏之后”)", () => {
+  const both = { acquire_pdf: true, archive: true };
+  const tasks = "进度见文献库的“任务”。";
+  type State = "pending" | "started" | "skipped" | null;
+  const line = (acquire_pdf: State, archive: State, asked = both) =>
+    followUpLine(asked, { acquire_pdf, archive });
+  // Started: begun.
+  expect(line("started", "started")).toBe(
+    `已开始获取 PDF，之后解析全文，${tasks}`,
+  );
+  expect(line("started", "skipped")).toBe(`已开始获取 PDF，${tasks}`);
+  expect(line("skipped", "started")).toBe(`已开始解析全文，${tasks}`);
+  // Pending: handed over, only the steps asked.
+  expect(line("pending", "pending")).toBe(
+    `已交给文献库：需要时获取 PDF、解析全文，${tasks}`,
+  );
+  expect(line(null, "pending", { acquire_pdf: false, archive: true })).toBe(
+    `已交给文献库：需要时解析全文，${tasks}`,
+  );
+  expect(line("pending", "skipped")).toBe(
+    `已交给文献库：需要时获取 PDF，${tasks}`,
+  );
+  // One started, the other pending: one sentence.
+  expect(line("started", "pending")).toBe(
+    `已开始获取 PDF，之后需要时解析全文，${tasks}`,
+  );
+  expect(line("pending", "started")).toBe(
+    `已开始解析全文，需要时获取 PDF 也已交给文献库，${tasks}`,
+  );
+  // Skipped, or a step not asked: not said.
+  expect(line("skipped", "skipped")).toBe("");
+  expect(
+    line("skipped", "started", { acquire_pdf: true, archive: false }),
+  ).toBe("");
+  // Asked, and the answer has none: a library before it.
+  expect(followUpLine(both, null)).toBe("文献库版本较旧，没有接着获取与解析");
+  expect(followUpLine(both, undefined)).toBe(
+    "文献库版本较旧，没有接着获取与解析",
+  );
+  expect(followUpLine(null, undefined)).toBe("");
 });
 
 it("reads addresses, typed identifiers and page fields", () => {
@@ -394,7 +446,7 @@ it("builds the popup and the service worker that takes the key once allowed, wit
     // it is also what lets the worker see the allow page's address.
     expect(manifest).toMatchObject({
       manifest_version: 3,
-      version: "0.3.1",
+      version: "0.3.2",
       permissions: ["activeTab", "scripting", "storage"],
       optional_host_permissions: ["http://*/*", "https://*/*"],
       background: { service_worker: "background.js", type: "module" },

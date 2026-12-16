@@ -74,7 +74,10 @@ import {
   SqliteWorkerError,
   type SqliteWorker,
 } from "../storage/sqlite/worker.js";
-import { WriteAdmissionError } from "../storage/write-admission.js";
+import {
+  WriteAdmissionError,
+  type CatalogWriteAdmission,
+} from "../storage/write-admission.js";
 import type {
   ImportAggregateCounts,
   ImportFileInsert,
@@ -86,7 +89,6 @@ import type {
   ImportReportSnapshot,
 } from "../storage/sqlite/import-engine.js";
 import type { FileStore } from "../storage/files/store.js";
-import type { CatalogWriteAdmission } from "../storage/write-admission.js";
 import type { ArtifactRecovery } from "../storage/files/recovery.js";
 import type {
   LiteratureIdentityService,
@@ -114,6 +116,7 @@ import {
   type SettledFileOutcome,
 } from "./import-files.js";
 export { ImportSessionError } from "./import-files.js";
+import { ItemDeliveryTracker, type PagePdfHooks } from "./capture-helpers.js";
 import { intakeDigest as hash } from "./intake-digest.js";
 import { IntakeFileItems, publicIntakeItem } from "./intake-file-items.js";
 import {
@@ -612,22 +615,11 @@ export class ImportSessionService extends ImportSessionReadService {
   readonly fileItems: IntakeFileItems;
   readonly lookupItems: IntakeLookupItems;
   readonly possibleDuplicates: PossibleDuplicateService;
-  private pagePdfHandler?: (
-    s: StoredImportSession,
-    item: StoredIntakeItem,
-    chunks: AsyncIterable<Uint8Array>,
-    signal: AbortSignal,
-  ) => Promise<ImportFileStatus>;
-  private waitPageCompletion?: (
-    id: string,
-    signal: AbortSignal,
-  ) => Promise<void>;
-  setPagePdfHandler(
-    handler: NonNullable<ImportSessionService["pagePdfHandler"]>,
-    waitCompletion?: (id: string, signal: AbortSignal) => Promise<void>,
-  ) {
-    this.pagePdfHandler = handler;
-    if (waitCompletion) this.waitPageCompletion = waitCompletion;
+  readonly itemDeliveries = new ItemDeliveryTracker();
+  private pageHooks?: PagePdfHooks;
+  setPagePdfHandler(hooks: PagePdfHooks) {
+    this.pageHooks = hooks;
+    this.itemDeliveries.onDone = hooks.settled;
   }
   private readonly logger = createLogger("import-sessions");
   private readonly marks: Pick<MarkService, "manageForIntake">;
@@ -4723,19 +4715,17 @@ export class ImportSessionService extends ImportSessionReadService {
     uploaded: boolean,
     outcome?: SettledFileOutcome,
   ) {
-    let settledSession: StoredImportSession | null = null;
-    let wasResolving = false;
-    let hasPending = true;
+    let settledSession: StoredImportSession | null = null,
+      wasResolving = false,
+      hasPending = true;
     const result = await this.writes.run(async () => {
-      // Another upload/hash request may have settled this file while we waited.
       const current = await this.read<ImportFileStatus>({
         op: "file",
         batch_id: id,
         file_id: file.file_id,
       });
-      if (current.status !== "pending") {
+      if (current.status !== "pending")
         return settleFileState(current, sha256, asset, uploaded, outcome);
-      }
       const s = await this.stored(id);
       settledSession = s;
       const resolving =
@@ -4751,6 +4741,12 @@ export class ImportSessionService extends ImportSessionReadService {
         uploaded,
         outcome,
       );
+      const status = settled.status as
+        | "conflict"
+        | "uploaded"
+        | "existing"
+        | "attached";
+      const now = new Date(this.now()).toISOString();
       if (resolving) {
         wasResolving = true;
         await this.write({
@@ -4758,14 +4754,10 @@ export class ImportSessionService extends ImportSessionReadService {
           batch_id: id,
           item_id: resolving,
           file_id: current.file_id,
-          status: settled.status as
-            | "conflict"
-            | "uploaded"
-            | "existing"
-            | "attached",
+          status,
           sha256,
           reason: settled.reason,
-          now: new Date(this.now()).toISOString(),
+          now,
         });
         return this.read<ImportFileStatus>({
           op: "file",
@@ -4780,21 +4772,18 @@ export class ImportSessionService extends ImportSessionReadService {
         op: "file-result",
         batch_id: id,
         file_id: current.file_id,
-        status: settled.status as
-          | "conflict"
-          | "uploaded"
-          | "existing"
-          | "attached",
+        status,
         sha256,
         internal_id:
           settled.status === "conflict" || !asset ? null : asset.asset_id,
         reason: settled.reason,
-        now: new Date(this.now()).toISOString(),
+        now,
       });
       hasPending = updated.has_pending;
       return updated.file;
     });
-    if (result.status !== "pending")
+    if (result.status !== "pending") {
+      this.pageHooks?.settled?.(result.record_external_id);
       try {
         await this.importAnnotations(
           id,
@@ -4802,10 +4791,10 @@ export class ImportSessionService extends ImportSessionReadService {
           settledSession ?? undefined,
         );
       } catch (error) {
-        // The file stays settled; the batch end imports what is left.
         if (this.stop.signal.aborted) throw error;
         this.logger.warn("Annotation import failed; retried at batch end");
       }
+    }
     if (!hasPending) await this.finishIfComplete(id);
     if (wasResolving) await this.cleanParts(id);
     return result;
@@ -4847,21 +4836,23 @@ export class ImportSessionService extends ImportSessionReadService {
         batch_id: id,
         file_id: fileId,
       });
-      return this.fileChannel.reportHash(
-        file,
-        sha256,
-        (file, sha, asset, uploaded, outcome) =>
-          this.settleFile(id, file, sha, asset, uploaded, outcome),
-        async (target) =>
-          this.writes.run(() =>
-            this.write<ImportFileStatus>({
-              op: "file-require-upload",
-              batch_id: id,
-              file_id: target.file_id,
-              sha256,
-              now: new Date(this.now()).toISOString(),
-            }),
-          ),
+      return this.itemDeliveries.track(file.record_external_id, () =>
+        this.fileChannel.reportHash(
+          file,
+          sha256,
+          (f, sha, asset, uploaded, outcome) =>
+            this.settleFile(id, f, sha, asset, uploaded, outcome),
+          (target) =>
+            this.writes.run(() =>
+              this.write<ImportFileStatus>({
+                op: "file-require-upload",
+                batch_id: id,
+                file_id: target.file_id,
+                sha256,
+                now: new Date(this.now()).toISOString(),
+              }),
+            ),
+        ),
       );
     });
   }
@@ -4897,7 +4888,7 @@ export class ImportSessionService extends ImportSessionReadService {
         const missing =
           error instanceof ImportSessionError &&
           error.code === "intake-file-missing";
-        if (!missing || !this.pagePdfHandler) throw error;
+        if (!missing || !this.pageHooks) throw error;
         const item = await this.fileItems
           .read<StoredIntakeItem>({
             kind: "one",
@@ -4913,7 +4904,7 @@ export class ImportSessionService extends ImportSessionReadService {
         if (item.origin !== "page" || !item.work?.page?.is_pdf) throw error;
         if (item.disposition !== null)
           throw new ImportSessionError("intake-file-conflict");
-        return this.pagePdfHandler(await this.stored(id), item, chunks, active);
+        return this.pageHooks.pdf(await this.stored(id), item, chunks, active);
       }
       const { file } = fileDetail,
         session = await this.stored(id),
@@ -4926,45 +4917,49 @@ export class ImportSessionService extends ImportSessionReadService {
           : session.format === "pdf"
             ? "manual-pdf"
             : "import";
-      return this.fileChannel.upload(
-        id,
-        file,
-        chunks,
-        active,
-        async () => {
-          const current = checkedBeforeUpload ? await this.stored(id) : session;
-          checkedBeforeUpload = true;
-          if (
-            this.stopping.has(id) ||
-            (current.state !== "running" &&
-              !(await this.resolutionFile(id, fileId)))
-          )
-            throw new ImportSessionError("intake-batch-state");
-        },
-        (f, sha, asset, uploaded, outcome) =>
-          this.settleFile(id, f, sha, asset, uploaded, outcome),
-        source,
-        onAccepted,
-        {
-          media_type: fileDetail.media_type,
-          source_ref: sourceRef,
-          beforeAccept:
-            session.format === "web-page" && this.waitPageCompletion
-              ? (s: AbortSignal) =>
-                  this.waitPageCompletion!(file.record_external_id, s)
-              : undefined,
-          recordPendingReason: async (reason) => {
-            await this.writes.run(() =>
-              this.write({
-                op: "file-pending-reason",
-                batch_id: id,
-                file_id: fileId,
-                reason,
-                now: new Date(this.now()).toISOString(),
-              }),
-            );
+      return this.itemDeliveries.track(file.record_external_id, () =>
+        this.fileChannel.upload(
+          id,
+          file,
+          chunks,
+          active,
+          async () => {
+            const current = checkedBeforeUpload
+              ? await this.stored(id)
+              : session;
+            checkedBeforeUpload = true;
+            if (
+              this.stopping.has(id) ||
+              (current.state !== "running" &&
+                !(await this.resolutionFile(id, fileId)))
+            )
+              throw new ImportSessionError("intake-batch-state");
           },
-        },
+          (f, sha, asset, uploaded, outcome) =>
+            this.settleFile(id, f, sha, asset, uploaded, outcome),
+          source,
+          onAccepted,
+          {
+            media_type: fileDetail.media_type,
+            source_ref: sourceRef,
+            beforeAccept:
+              session.format === "web-page" && this.pageHooks?.wait
+                ? (s: AbortSignal) =>
+                    this.pageHooks!.wait!(file.record_external_id, s)
+                : undefined,
+            recordPendingReason: async (reason) => {
+              await this.writes.run(() =>
+                this.write({
+                  op: "file-pending-reason",
+                  batch_id: id,
+                  file_id: fileId,
+                  reason,
+                  now: new Date(this.now()).toISOString(),
+                }),
+              );
+            },
+          },
+        ),
       );
     });
     const uploads = this.uploads.get(id) ?? new Set<Promise<unknown>>();

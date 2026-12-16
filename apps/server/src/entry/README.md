@@ -14,7 +14,7 @@
 
 - [import-sessions.ts](import-sessions.ts)：持久入库批次、可独立组装的 ImportSessionReadService、不写文献事实的预览、逐条接纳检查点与公共文件通道。HTTP 确认先固定 running，再在后台接纳；CLI/stdio 书目包装同步完成。恢复与七天过期维护只由服务组装显式启用，存储失败间隔一分钟重试、连续三次记 failed。补 PDF 按网页/CLI/MCP 与系统时区日期归入开放批次；身份、文件夹与 PDF 发布仍分别调用既有 owner。
 - [manual-pdf.ts](manual-pdf.ts)：旧 PDF 维护入口的 receipt 适配；显式字节和流都委托入库文件通道，不另做发布。旧入口保留已有主 PDF 的冲突响应，新补 PDF 接口用文件状态返回 existing/conflict。
-- [capture.ts](capture.ts)：凭 Web 密钥接入的单篇网页入库、只读身份预览、按日开放批次、幂等接纳及已有元数据任务补全；不接收浏览器 Cookie 或自定义 provenance，页面 URL 只作为原始数据。文件清单统一保存在批次下，[import-files.ts](import-files.ts) 拥有流式接收、哈希重放、磁盘保护、PDF 验收、metadata CAS 与不可变发布。
+- [capture.ts](capture.ts)、[capture-follow-up.ts](capture-follow-up.ts)、[capture-helpers.ts](capture-helpers.ts)：凭 Web 密钥接入的单篇网页入库、只读身份预览、按日开放批次、幂等接纳、已有元数据任务补全与收藏后可选自动获取 PDF / 解析全文（`follow_up`）；不接收浏览器 Cookie 或自定义 provenance，页面 URL 只作为原始数据。文件清单统一保存在批次下，[import-files.ts](import-files.ts) 拥有流式接收、哈希重放、磁盘保护、PDF 验收、metadata CAS 与不可变发布，[capture-helpers.ts](capture-helpers.ts) 另提供普通页面文件在途交付跟踪与无标识页面恢复重建。
 - [intake-digest.ts](intake-digest.ts)：入库与单篇收藏共用的规范 JSON hash 和稳定编号格式，保持既有重放键不变。
 - [library-transfer.ts](library-transfer.ts)：目录所有的原始材料有界读取与书目导出；调用既有文件校验和编码 owner，不接受任意服务器路径。
 - [discovery.ts](discovery.ts)：主题和引用扩展操作。
@@ -50,7 +50,7 @@ CLI/MCP/HTTP 只适配请求；供应商协议、材料验收和事实写入仍�
 
 library-facets 返回全部命中的标签、作者关键词、主题词，以及各层覆盖篇数。标签主次均计，只列 active 的直接标注；父标签不累计子标签。返回的作者关键词至多 30 个，按规范化名称精确查询 active 标签别名，并附当前标签 ID/名称；词频、覆盖和别名从同一读取快照产生。HTTP、CLI、MCP 共用此投影。
 
-`capture.ts` 只收原始页面，调用网页适配器形成 `user/web-capture` 来源；非 PDF 页面给出的 PDF 地址记为来源记录的 `AssetHint`。当前页为 PDF 时先返回文件编号，字节交齐后认篇再接纳；实际下载地址只保留去掉查询串和 fragment 的安全地址。非 PDF 页面保存后先返回 `pending` 并在后台执行补全（有标识走元数据查询，无标识走认篇），重放读取最终补全结果；若该文献 24 小时内已有成功完成的补全且本次未引入新标识，则直接记 `completed` 并沿用上次任务编号，不建新任务。
+`capture.ts` 只收原始页面，调用网页适配器形成 `user/web-capture` 来源；非 PDF 页面给出的 PDF 地址记为来源记录的 `AssetHint`。当前页为 PDF 时先返回文件编号，字节交齐后认篇再接纳；实际下载地址只保留去掉查询串和 fragment 的安全地址。非 PDF 页面接纳时依据观察前标识与近期完成记录即确定是否复用补全，将匹配方式、库内标题与补全决定连同可选 `follow_up_state` 随 `op: "accepted"` 同事务写入暂定 `result_json`（未决暂定行不干扰近期查询；最终写入 `op: "result"` 清除暂定标记并保留已推进的补全与后续状态）；需补全时返回 `pending` 并在后台执行（有标识走元数据查询，无标识走认篇；服务重启恢复无标识页时从已提交的 `user/web-capture` 观测重建最小页面走认篇），若该文献 24 小时内已有成功完成的补全且本次未引入新标识则直接记 `completed` 并沿用上次任务编号。[capture-follow-up.ts](capture-follow-up.ts) 在后台等本次书目补全结束且页面 PDF 文件通道结清（包括在途的普通页面上传或哈希核对、批次关闭或无人上传超时）后，按 `literature_id` 进程内串行化检查并复用文献行同一获取 PDF（`jobService.create` + `processingTasks.start`，幂等键 `web-capture-acquire:<item_id>`）与解析全文（`archive.build` `mode: "full"`，幂等键 `web-capture-archive:<item_id>`）入口排任务：只对自身幂等键找到的自有任务补启动，挂接外部任务仅观察（排除仅创建未请求启动的手动批次以及本篇目标已结算为完成/失败/跳过的批次；建档按任务号与操作序号关联本篇目标；已有活跃获取任务时本条 `acquire_pdf` 记 `skipped` 并等其结束后再判 `archive`）；`archive` 仅在已有校订全文（`READY` / `proofread`）、正在建档或最终无主 PDF 时记 `skipped`（未校订初稿仍排解析，遇到 `interrupted` 获取任务且尚无主 PDF 时持续等待不跳过也不自动重启，可恢复错误记录警告并有界重试、保持 `pending`）；轮询采用指数退避且不重复写 `task-start-requested`。仅持有执行运行时租约且开启 `restoreRequestedTasks` 的常驻服务启动时扫描未结清的 `follow_up_state` 续跑。
 
 [intake-lookup-items.ts](intake-lookup-items.ts) 组织 `lookup` 格式逐行条目：暂存分段的每一行（换掉的或去掉的行在确认前丢弃其工作状态），预览阶段以有上限并行（同时最多 4 条，复用 `runBoundedRecognition`）认篇，进度、取消与只有文件的条目相同；带标识的行先用导入预览的只读身份判定在库里找（最近删除与撤回的也算），找到即“已在库”、不查来源，确认时只记为批次成员，成员写入恢复删除或撤回的文献；批次各分段合计最多 200 个非空行；`candidate`、`unrecognized`、`include`、`exclude` 四种决定；确认时把认出的书目或给出的标识、标题换进条目，没认出又没决定加入的记为 excluded（`lookup-unrecognized`、`lookup-candidates`）。`lookupView` 给出条目的 `lookup` 投影，`lookupSummary` 给出预览与报告的逐行计数。`addLiteratures` 是 CLI 与 MCP 的同步包装：建批次（透传可选 `folder_ids` 复用批次校验与归入）、交文本、等认篇、确认，结果逐行列出加入与没加入的行。
 

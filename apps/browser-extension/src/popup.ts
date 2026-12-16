@@ -27,6 +27,12 @@ import {
   type Outcome,
 } from "./collect.js";
 import {
+  followUpBoxes,
+  keepLastFolder,
+  keptFollowUp,
+  lastFolder,
+} from "./choices.js";
+import {
   beginConnect,
   claimPending,
   readPending,
@@ -367,12 +373,16 @@ async function lookup(
   let found: Lookup;
   let folders: Folder[] = [];
   let recent: string[] = [];
+  let chosen = "";
+  let followUp = { acquire_pdf: false, archive: false };
   try {
-    [found, folders, recent] = await Promise.all([
+    [found, folders, recent, chosen, followUp] = await Promise.all([
       client.lookup(page),
       // The folder list is a convenience: without it the page goes unfiled.
       client.folders().catch(() => []),
       recentFolders(),
+      lastFolder(connection.address),
+      keptFollowUp(connection.address),
     ]);
   } catch (error) {
     return unreachable(connection, error);
@@ -388,7 +398,8 @@ async function lookup(
     : [h("li", {}, "未读取到 DOI 或 arXiv 号")];
   // The folders it is already in; a library before 0.3.1 names none.
   const held = found.folder_ids ?? [];
-  const folder = folderPicker(folders, recent, held, () => idle());
+  // The choice last collected with, here as with every library apart.
+  const folder = folderPicker(folders, recent, held, chosen, () => idle());
   const withPdf = h("input", {
     id: "with-pdf",
     type: "checkbox",
@@ -402,17 +413,26 @@ async function lookup(
     newPdf && !pdfPage
       ? h("label", { class: "check" }, withPdf, "连同 PDF")
       : null;
+  // “收藏之后”: done by the library afterwards, kept as last set.
+  const afterwards = followUpBoxes(connection.address, followUp, () => idle());
   const collect = button(
     pdfPage ? "收藏此 PDF" : "收藏",
-    () =>
-      collectPage({
+    () => {
+      // Kept on the press, not awaited: the PDF's site is asked for inside
+      // the click.
+      void keepLastFolder(connection.address, folder.value).catch(
+        () => undefined,
+      );
+      return collectPage({
         tabId,
         page,
         preview: found,
         folder_ids: folder.value ? [folder.value] : [],
         folderName: folder.name,
         withPdf: sendsPdf(),
-      }),
+        follow_up: afterwards.value,
+      });
+    },
     "primary",
   );
   // ADR 0067 §2: found may be the library's paper or a candidate.
@@ -423,8 +443,12 @@ async function lookup(
   // the tab is still collecting the page it showed before, “收藏” waits.
   const idle = () => {
     const there = held.includes(folder.value);
+    // Asked to fetch the PDF it lacks: that is something to do.
     const nothing =
-      inLibrary && (!folder.value || there) && !(newPdf && sendsPdf());
+      inLibrary &&
+      (!folder.value || there) &&
+      !(newPdf && sendsPdf()) &&
+      !(afterwards.value.acquire_pdf && !found.has_pdf);
     collect.disabled = earlier || nothing;
     if (earlier) collect.title = "这个标签页正在收藏上一页";
     else if (nothing)
@@ -451,6 +475,7 @@ async function lookup(
       h("label", { for: "folder" }, "文件夹"),
       folder.element,
       pdfChoice,
+      afterwards.element,
       h("div", { class: "actions" }, collect),
     );
     return;
@@ -467,6 +492,7 @@ async function lookup(
       ? null
       : (pdfChoice ??
           h("p", { class: "note" }, "页面上未找到 PDF，仅收藏书目。")),
+    afterwards.element,
     h("div", { class: "actions" }, collect),
   );
 }

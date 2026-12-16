@@ -1,7 +1,6 @@
 import {
   parseIntakePageSave as parseCaptureSave,
   parseIntakePagePreview,
-  parseMetadataObservation,
   parseIntakeBatchId,
   IntakeItemEmptyError,
   type Identifier,
@@ -17,18 +16,18 @@ import {
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { CatalogWriteAdmission } from "../storage/write-admission.js";
 import {
-  hasNewIdentifiers,
   makeCaptureBatch,
-  pendingPdfFile,
   type StoredCapture,
   type CaptureWrite,
   type RecentCaptureCompletion,
 } from "../storage/sqlite/capture-engine.js";
+import {
+  hasNewIdentifiers,
+  pendingPdfFile,
+} from "../storage/sqlite/capture-queries.js";
 import type { LiteratureIdentityService } from "../literature/identity.js";
 import { FolderError, type FolderService } from "../literature/folders.js";
-import { SOURCE_TYPE_MAPPING_VERSION } from "../literature/metadata-types.js";
 import { decodeWebPage } from "../literature/web-page-adapter.js";
-import { clueDois, clueArxiv } from "../literature/import-clues.js";
 import type { ImportSessionService } from "./import-sessions.js";
 import type { StoredImportSession } from "../storage/sqlite/import-engine.js";
 import type { StoredIntakeItem } from "../storage/sqlite/intake-items.js";
@@ -42,6 +41,20 @@ export class CaptureError extends Error {
     super("Capture request rejected");
   }
 }
+import { activityContext } from "../logging/activity.js";
+import {
+  CaptureFollowUpCoordinator,
+  type CaptureFollowUpRuntime,
+} from "./capture-follow-up.js";
+import {
+  buildCaptureObservation,
+  hasPendingCaptureFollowUp,
+  initialCaptureFollowUp,
+  pdfPageIdentifiers,
+  presentCaptureResult,
+  reconstructTitleOnlyWebPage,
+  waitAbortable,
+} from "./capture-helpers.js";
 import { intakeDigest as hash } from "./intake-digest.js";
 const id = (value: unknown) => hash(value, "uuid");
 const CAPTURE_RECENT_COMPLETION_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -52,17 +65,11 @@ export interface CaptureOptions {
     page: WebPageData,
     signal: AbortSignal,
   ) => Promise<CaptureCompletion>;
-}
-function pdfPageIdentifiers(url: string, page: readonly Identifier[]) {
-  const address = [...clueDois(url), ...clueArxiv(url)];
-  return [
-    ...address,
-    ...page.filter(
-      (i) =>
-        (i.namespace === "doi" || i.namespace === "arxiv") &&
-        !address.some((own) => own.namespace === i.namespace),
-    ),
-  ];
+  readonly followUp?: CaptureFollowUpRuntime;
+  readonly followUpFileTimeoutMs?: number;
+  readonly followUpPollMs?: number;
+  readonly followUpMaxPollMs?: number;
+  readonly recoverFollowUps?: boolean;
 }
 export class CaptureService {
   private readonly stop = new AbortController();
@@ -75,6 +82,7 @@ export class CaptureService {
   private readonly completing = new Map<string, Promise<void>>();
   private readonly pdfUploads = new Map<string, Promise<ImportFileStatus>>();
   private readonly duplicates: PossibleDuplicateService;
+  private readonly followUp: CaptureFollowUpCoordinator;
   constructor(
     private readonly database: SqliteWorker,
     private readonly writes: CatalogWriteAdmission,
@@ -112,8 +120,38 @@ export class CaptureService {
         identity,
         () => dupRead<number>({ kind: "possible-duplicate-revision" }),
       );
-    intake?.setPagePdfHandler(
-      (s, item, chunks, signal) => {
+    this.followUp = new CaptureFollowUpCoordinator(
+      database,
+      this.now,
+      options.followUp,
+      {
+        waitForCompletion: (itemId, signal) =>
+          this.waitForCompletion(itemId, signal),
+        waitForPdfUpload: async (itemId, signal) => {
+          await waitAbortable(this.pdfUploads.get(itemId), signal);
+          if (!signal.aborted)
+            await this.intake?.itemDeliveries.wait(itemId, signal);
+        },
+        hasActiveFileDelivery: (itemId) =>
+          this.pdfUploads.has(itemId) ||
+          (this.intake?.itemDeliveries.has(itemId) ?? false),
+        ensureCompletion: (stored) => this.resumeCompletion(stored),
+        write: (action) => this.write(action),
+      },
+      {
+        ...(options.followUpFileTimeoutMs !== undefined
+          ? { fileWaitTimeoutMs: options.followUpFileTimeoutMs }
+          : {}),
+        ...(options.followUpPollMs !== undefined
+          ? { pollMs: options.followUpPollMs }
+          : {}),
+        ...(options.followUpMaxPollMs !== undefined
+          ? { maxPollMs: options.followUpMaxPollMs }
+          : {}),
+      },
+    );
+    intake?.setPagePdfHandler({
+      pdf: (s, item, chunks, signal) => {
         const previous = this.pdfUploads.get(item.item_id),
           active = AbortSignal.any([signal, this.stop.signal]);
         const operation = this.tracked(async () => {
@@ -146,8 +184,12 @@ export class CaptureService {
         this.pdfUploads.set(item.item_id, operation);
         return operation;
       },
-      (itemId, signal) => this.waitForCompletion(itemId, signal),
-    );
+      wait: (itemId, signal) => this.waitForCompletion(itemId, signal),
+      settled: (itemId) => this.followUp.notifyFileSettled(itemId),
+    });
+  }
+  recoverFollowUps(): void {
+    this.followUp.recover();
   }
   private tracked<T>(fn: () => Promise<T>): Promise<T> {
     if (this.stop.signal.aborted)
@@ -188,53 +230,6 @@ export class CaptureService {
     }>({ kind: "capture_write", action: r });
     if (!v.ok) throw new CaptureError(v.code ?? "intake-unavailable");
     return v.value;
-  }
-  private observation(
-    metadata: LiteratureMetadata,
-    captureId: string,
-    at: string,
-    pdfUrl: string | null = null,
-  ) {
-    return parseMetadataObservation({
-      observation_id: id([captureId, "observation"]),
-      provenance: {
-        provenance_id: id([captureId, "provenance"]),
-        source_kind: "user",
-        source_name: "web-capture",
-        source_record_id: metadata.identifiers.length
-          ? JSON.stringify(
-              metadata.identifiers
-                .filter((i) => ["doi", "arxiv"].includes(i.namespace))
-                .sort((a, b) => a.namespace.localeCompare(b.namespace)),
-            )
-          : captureId,
-        observed_at: at,
-        input_sha256: hash(metadata),
-        parameters_sha256: null,
-      },
-      source_type: null,
-      source_type_mapping_version: SOURCE_TYPE_MAPPING_VERSION,
-      metadata,
-      version_role: null,
-      version_links: [],
-      declared_keywords: metadata.keywords,
-      reference_texts: [],
-      reference_count: null,
-      cited_by_count: null,
-      asset_hints: pdfUrl
-        ? [
-            {
-              url: pdfUrl,
-              kind: "direct-file",
-              media_type: "application/pdf",
-              asset_role: "primary-pdf",
-              version_role: null,
-              access_status: null,
-              license: null,
-            },
-          ]
-        : [],
-    });
   }
   private async addFolders(
     folderIds: readonly string[],
@@ -284,7 +279,7 @@ export class CaptureService {
     return this.tracked(async () => {
       const { page } = parseIntakePagePreview(value),
         { metadata, pdf_url } = decodeWebPage(page);
-      const obs = this.observation(
+      const obs = buildCaptureObservation(
         metadata,
         id(["preview", metadata]),
         "1970-01-01T00:00:00Z",
@@ -382,13 +377,7 @@ export class CaptureService {
         if (prior.ok && prior.value.request_sha256 !== requestHash)
           throw new CaptureError("intake-request-conflict");
         if (prior.ok && prior.value.result && prior.value.literature_id)
-          return {
-            stored: prior.value,
-            ready: true,
-            matchedBy: prior.value.result.matched_by ?? null,
-            libraryTitle: prior.value.result.library_title ?? null,
-            hasNewIdentifier: true,
-          };
+          return { stored: prior.value, ready: true };
         if (!prior.ok && prior.code !== "intake-item-missing")
           throw new CaptureError(prior.code ?? "intake-unavailable");
         const at = new Date(this.now()).toISOString(),
@@ -409,14 +398,7 @@ export class CaptureService {
         });
         if (stored.disposition !== null && stored.literature_id === null)
           throw new CaptureError("intake-literature-missing");
-        if (stored.result)
-          return {
-            stored,
-            ready: true,
-            matchedBy: stored.result.matched_by ?? null,
-            libraryTitle: stored.result.library_title ?? null,
-            hasNewIdentifier: true,
-          };
+        if (stored.result) return { stored, ready: true };
         if (r.page.is_pdf) {
           if (!r.file || !this.intake)
             throw new CaptureError("intake-item-empty");
@@ -457,6 +439,10 @@ export class CaptureService {
             op: "result",
             item_id: captureId,
             connection_id: connection,
+            follow_up: initialCaptureFollowUp(
+              r.follow_up,
+              activityContext().actor,
+            ),
             result: {
               item_id: captureId,
               batch_id: stored.batch_id,
@@ -468,19 +454,13 @@ export class CaptureService {
               missing_folder_ids: [],
             },
           });
-          return {
-            stored,
-            ready: true,
-            matchedBy: null,
-            libraryTitle: null,
-            hasNewIdentifier: true,
-          };
+          return { stored, ready: true };
         }
-        let matchedBy: IntakePageMatchedBy | null = null;
-        let existingTitle: string | null = null;
-        let hasNewIdentifier = true;
         if (!stored.literature_id) {
-          const obs = this.observation(
+          let matchedBy: IntakePageMatchedBy | null = null;
+          let existingTitle: string | null = null;
+          let hasNewIdentifier = true;
+          const obs = buildCaptureObservation(
             r.metadata,
             captureId,
             stored.created_at,
@@ -545,6 +525,10 @@ export class CaptureService {
           );
           if (decision.outcome !== "created" && existingTitle === null)
             existingTitle = facts?.literature.metadata.title ?? null;
+          const recent =
+            decision.outcome !== "created" && !hasNewIdentifier
+              ? await this.recentCompletion(decision.literature_id, captureId)
+              : null;
           stored = await this.write({
             op: "accepted",
             item_id: captureId,
@@ -555,6 +539,21 @@ export class CaptureService {
             now: at,
             source_url: r.file?.source_url ?? null,
             excluded: r.excluded,
+            accepted: {
+              matched_by:
+                decision.outcome === "created"
+                  ? null
+                  : (matchedBy ?? "identity"),
+              library_title:
+                decision.outcome === "created" ? null : existingTitle,
+              has_new_identifier: hasNewIdentifier,
+              reused_job_id: recent?.job_id ?? null,
+              completion_state: recent ? "reused" : "scheduled",
+            },
+            follow_up: initialCaptureFollowUp(
+              r.follow_up,
+              activityContext().actor,
+            ),
             file: r.file
               ? pendingPdfFile(
                   captureId,
@@ -565,13 +564,7 @@ export class CaptureService {
               : null,
           });
         }
-        return {
-          stored,
-          ready: false,
-          matchedBy,
-          libraryTitle: existingTitle,
-          hasNewIdentifier,
-        };
+        return { stored, ready: false };
       });
       let stored = admitted.stored;
       const recognizeInput = r.metadata.identifiers.length ? null : r.page;
@@ -582,6 +575,8 @@ export class CaptureService {
           stored.literature_id
         )
           this.scheduleCompletion(stored, recognizeInput);
+        if (hasPendingCaptureFollowUp(stored.follow_up))
+          this.followUp.schedule(stored);
         return this.present(stored);
       }
       const missing = await this.addFolders(
@@ -591,36 +586,41 @@ export class CaptureService {
       );
       const isExisting =
           stored.disposition !== null && stored.disposition !== "created",
+        acc = stored.accepted,
         finalFacts =
-          isExisting && admitted.libraryTitle === null
+          isExisting && (acc?.library_title ?? null) === null
             ? await this.database.currentFacts(stored.literature_id!)
-            : null;
-      const recent =
-        isExisting && !admitted.hasNewIdentifier
-          ? await this.recentCompletion(stored.literature_id!, captureId)
-          : null;
+            : null,
+        metadata: CaptureCompletion =
+          stored.metadata && stored.metadata.status !== "pending"
+            ? stored.metadata
+            : acc?.completion_state === "reused"
+              ? { status: "completed", job_id: acc.reused_job_id, code: null }
+              : { status: "pending", job_id: null, code: null };
       stored = await this.write({
         op: "result",
         item_id: captureId,
         connection_id: connection,
+        follow_up: initialCaptureFollowUp(r.follow_up, activityContext().actor),
         result: {
           item_id: captureId,
           batch_id: stored.batch_id,
           literature_id: stored.literature_id!,
           disposition: stored.disposition!,
-          matched_by: isExisting ? (admitted.matchedBy ?? "identity") : null,
+          matched_by: isExisting ? (acc?.matched_by ?? "identity") : null,
           library_title: isExisting
-            ? (admitted.libraryTitle ??
+            ? (acc?.library_title ??
               finalFacts?.literature.metadata.title ??
               null)
             : null,
-          metadata: recent
-            ? { status: "completed", job_id: recent.job_id, code: null }
-            : { status: "pending", job_id: null, code: null },
+          metadata,
           missing_folder_ids: missing,
         },
       });
-      if (!recent) this.scheduleCompletion(stored, recognizeInput);
+      if (stored.result?.metadata.status === "pending")
+        this.scheduleCompletion(stored, recognizeInput);
+      if (hasPendingCaptureFollowUp(stored.follow_up))
+        this.followUp.schedule(stored);
       return this.present(stored);
     });
     this.saves.set(captureId, { hash: requestHash, promise });
@@ -628,43 +628,25 @@ export class CaptureService {
     void promise.then(clear, clear);
     return promise;
   }
-  private async present(stored: StoredCapture): Promise<CaptureResult> {
-    if (!stored.result) throw new CaptureError("intake-metadata-pending");
-    if (
-      !stored.literature_id &&
-      stored.file?.literature_id !== null &&
-      stored.result.metadata.status !== "failed"
-    )
-      throw new CaptureError("intake-literature-missing");
-    let file = stored.file;
-    if (file?.status === "pending" && file.literature_id !== null) {
-      const primary = (await this.database.currentFacts(file.literature_id))
-        ?.primary_asset;
-      const differs =
-        file.reason === "differs-from-primary" ||
-        (primary != null &&
-          file.expected_sha256 !== null &&
-          file.expected_sha256 !== primary.sha256);
-      file = { ...file, action: primary && !differs ? "hash" : "upload" };
-    }
-    return {
-      ...stored.result,
-      matched_by: stored.result.matched_by ?? null,
-      library_title: stored.result.library_title ?? null,
-      file,
-    };
+  private present(stored: StoredCapture): Promise<CaptureResult> {
+    return presentCaptureResult(this.database, stored, (code) => {
+      throw new CaptureError(code);
+    });
   }
   private waitForCompletion(itemId: string, signal: AbortSignal) {
-    const running = this.completing.get(itemId);
-    if (!running || signal.aborted) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      const done = () => {
-        signal.removeEventListener("abort", done);
-        resolve();
-      };
-      signal.addEventListener("abort", done, { once: true });
-      void running.then(done, done);
-    });
+    return waitAbortable(this.completing.get(itemId), signal);
+  }
+  private async resumeCompletion(stored: StoredCapture): Promise<void> {
+    if (this.completing.has(stored.item_id) || !stored.literature_id) return;
+    const obs = await this.database.getObservation(
+      id([stored.item_id, "observation"]),
+    );
+    this.scheduleCompletion(
+      stored,
+      obs && obs.metadata.identifiers.length === 0
+        ? reconstructTitleOnlyWebPage(obs.metadata)
+        : null,
+    );
   }
   private scheduleCompletion(
     stored: Pick<StoredCapture, "item_id" | "connection_id" | "literature_id">,
@@ -775,7 +757,7 @@ export class CaptureService {
           ambiguous?: number;
         } | null>({ kind: "hash", sha256: candidate.sha256 });
         signal.throwIfAborted();
-        const observation = this.observation(
+        const observation = buildCaptureObservation(
           metadata,
           item.item_id,
           original.value.created_at,
@@ -921,7 +903,7 @@ export class CaptureService {
       : await intake.fileItems.transfers.withCandidate(candidate, (input) =>
           intake.upload(s.batch_id, file.file_id, input.chunks(), signal),
         );
-    await this.write({
+    const saved = await this.write({
       op: "result",
       item_id: item.item_id,
       connection_id: connection,
@@ -941,10 +923,13 @@ export class CaptureService {
       },
     });
     await intake.fileItems.cleanup(s.batch_id, item.item_id);
+    this.followUp.notifyFileSettled(item.item_id);
+    if (hasPendingCaptureFollowUp(saved.follow_up))
+      this.followUp.schedule(saved);
     return result;
   }
   async close() {
     this.stop.abort();
-    await Promise.allSettled([...this.pending]);
+    await Promise.allSettled([...this.pending, this.followUp.close()]);
   }
 }

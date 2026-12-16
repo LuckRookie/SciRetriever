@@ -121,12 +121,13 @@ export function parseIntakePageSave(value: unknown) {
     }).records[0]!.files[0]!;
     file = { ...parsedFile, source_url: intakeSourceUrl(source_url) };
   }
+  const follow_up = parseIntakePageFollowUp(r.follow_up);
   return {
     request_id: parseAssetId(r.request_id),
     page,
     folder_ids: [...new Set(folderIds.map(parseAssetId))],
     file,
-    follow_up: parseIntakePageFollowUp(r.follow_up),
+    ...(follow_up ? { follow_up } : {}),
   };
 }
 /**

@@ -188,11 +188,15 @@ function rowElement(
   return item;
 }
 
+/**
+ * `held`: the folders the paper is already in. `initial`: the choice to
+ * start from; a folder no longer in the list is none.
+ */
 export function folderPicker(
   folders: Folder[],
   recentIds: string[],
-  /** The folders the paper is already in. */
   held: readonly string[],
+  initial: string,
   onChange: () => void,
 ): FolderPicker {
   const tree = shape(folders);
@@ -204,9 +208,10 @@ export function folderPicker(
   const expanded = new Set(
     tops.length === 1 ? [tops[0]!.folder.folder_id] : [],
   );
-  const state = { chosen: "", open: false, active: 0, rows: [] as Row[] };
+  const start = tree.byId.has(initial) ? initial : "";
+  const state = { chosen: start, open: false, active: 0, rows: [] as Row[] };
   const uid = `folder-${Math.random().toString(36).slice(2, 8)}`;
-  const { element, button, label, search, list } = skeleton(uid);
+  const { element, button, label, search, list } = skeleton(uid, start, tree);
 
   function render() {
     state.rows = rowsFor(tree, search.value, recent, expanded);
@@ -384,7 +389,7 @@ function keys(
 }
 
 /** The button, the search box and the list, with their ARIA relations. */
-function skeleton(uid: string) {
+function skeleton(uid: string, chosen: string, tree: Shape) {
   const button = document.createElement("button");
   button.type = "button";
   button.id = "folder";
@@ -392,7 +397,7 @@ function skeleton(uid: string) {
   button.setAttribute("aria-haspopup", "tree");
   button.setAttribute("aria-expanded", "false");
   button.setAttribute("aria-controls", `${uid}-panel`);
-  const label = span("", NONE);
+  const label = span("", tree.byId.get(chosen)?.name ?? NONE);
   const caret = span("picker-caret", "▾");
   caret.setAttribute("aria-hidden", "true");
   button.append(label, caret);

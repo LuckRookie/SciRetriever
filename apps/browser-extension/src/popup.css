@@ -276,3 +276,16 @@ footer p {
 .picker-empty {
   margin: 4px 6px;
 }
+/* “收藏之后” (page specs): two boxes under a quiet heading; the cost of
+   parsing beside its box, in the secondary colour. */
+.follow-up {
+  display: grid;
+  gap: 4px;
+}
+.follow-up > .note {
+  font-size: 12px;
+}
+label.check .note {
+  margin-left: 4px;
+  font-size: 12px;
+}

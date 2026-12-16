@@ -209,7 +209,11 @@ it("forgets a key refused in the background; the next popup asks to connect and 
     await first.getByRole("button", { name: "收藏", exact: true }).click();
     await first.close();
     await expect.poll(() => profile.state.badges[1]).toEqual(BADGE.problem);
-    expect(memory(first)).toEqual({ address: ORIGIN });
+    // The key is gone; the choice “收藏” was pressed with stays.
+    expect(memory(first)).toEqual({
+      address: ORIGIN,
+      [`last-folder:${ORIGIN}`]: "",
+    });
     const next = await profile.open("popup");
     await next.getByRole("heading", { name: "连接文献库" }).waitFor();
     await next.getByText("连接已被收回，请重新连接", { exact: true }).waitFor();
@@ -497,7 +501,65 @@ it("drops a capture that succeeds after disconnecting or connecting anew: no res
             action === "断开连接" ? "连接文献库" : "Argyrodite electrolyte one",
         })
         .waitFor();
-      expect(await back.getByText(/已收藏|电解质/u).count()).toBe(0);
+      // No result; the folder “收藏” was pressed with is still the default.
+      expect(await back.getByText(/已收藏|放入文件夹「/u).count()).toBe(0);
+    } finally {
+      await profile.context.close();
+    }
+  }
+}, 60000);
+
+it("takes a key refused only on the second save, after the PDF went in, as any refused key: forgotten and said; a connection made meanwhile kept (page specs “收藏之后”)", async () => {
+  for (const meanwhile of [false, true]) {
+    let saved = 0;
+    let local: Record<string, unknown> | null = null;
+    const profile = await extension({
+      stored: {
+        address: ORIGIN,
+        key: "web-key-1",
+        [`follow-up:${ORIGIN}`]: { acquire_pdf: true, archive: false },
+      },
+      library: (path) => {
+        if (path !== "/api/v1/intake/pages/save")
+          return library(lookup())(path);
+        if (saved++ === 0)
+          return library(lookup(), {
+            follow_up: { acquire_pdf: "pending", archive: null },
+          })(path);
+        // Connected anew while the PDF went up: the old key is refused.
+        if (meanwhile && local) local.key = "web-key-2";
+        return refuse(401);
+      },
+    });
+    local = profile.state.local;
+    try {
+      await profile.open("background");
+      const first = await profile.open("popup");
+      await first.getByRole("button", { name: "收藏", exact: true }).click();
+      await first.close();
+      const saves = () =>
+        profile.seen.filter((r) => r.path === "/api/v1/intake/pages/save");
+      await expect.poll(() => saves().length).toBe(2);
+      expect(profile.seen.some((r) => r.path.endsWith("/bytes"))).toBe(true);
+      expect(saves()[1]!.body).toEqual(saves()[0]!.body);
+      if (!meanwhile) {
+        await expect.poll(() => profile.state.badges[1]).toEqual(BADGE.problem);
+        expect(profile.state.local.key).toBeUndefined();
+        const next = await profile.open("popup");
+        await next.getByRole("heading", { name: "连接文献库" }).waitFor();
+        await next
+          .getByText("连接已被收回，请重新连接", { exact: true })
+          .waitFor();
+      } else {
+        await settled(profile.seen);
+        expect(profile.state.local.key).toBe("web-key-2");
+        expect(profile.state.session).toEqual({});
+        expect(profile.state.badges[1]?.text ?? "").toBe("");
+        const next = await profile.open("popup");
+        await next.getByRole("button", { name: "收藏", exact: true }).waitFor();
+        expect(await next.getByText(/连接已被收回|已收藏/u).count()).toBe(0);
+        expect(await next.locator("footer").textContent()).toContain("已连接");
+      }
     } finally {
       await profile.context.close();
     }

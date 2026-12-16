@@ -4,7 +4,7 @@ import {
   type ImportSessionOptions,
 } from "../entry/import-sessions.js";
 import { CaptureService, type CaptureOptions } from "../entry/capture.js";
-import { runMetadataTask } from "../entry/metadata-task.js";
+import { runCaptureMetadataCompletion } from "../entry/capture-helpers.js";
 import { ProxyUnavailableError } from "../network/egress.js";
 import { outboundEgress } from "../configuration/egress.js";
 import {
@@ -2699,51 +2699,26 @@ async function createApplicationOwned(
           writes,
           identity,
           folders,
-          async (literatureId, captureId, signal) => {
-            if (!metadata.lookup_selection.length || !processingTasks)
-              return {
-                status: "unavailable",
-                job_id: null,
-                code: "metadata-unavailable",
-              };
-            try {
-              const result = await runMetadataTask(
-                application,
-                {
-                  kind: "lookup",
-                  literature_ids: [literatureId],
-                  scan_limit: 1,
-                },
-                signal,
-                `web-capture-${captureId}`,
-              );
-              return {
-                status:
-                  "status" in result && result.status === "COMPLETED"
-                    ? "completed"
-                    : "status" in result && result.status === "PARTIAL"
-                      ? "partial"
-                      : "failed",
-                job_id: result.job_id,
-                code:
-                  "status" in result && result.status !== "COMPLETED"
-                    ? "metadata-source-failed"
-                    : null,
-              };
-            } catch {
-              return {
-                status: "failed",
-                job_id: null,
-                code: "metadata-task-failed",
-              };
-            }
-          },
+          (literatureId, captureId, signal) =>
+            runCaptureMetadataCompletion(
+              application,
+              literatureId,
+              captureId,
+              signal,
+            ),
           {
             ...options.capture,
+            followUp: options.capture?.followUp ?? {
+              jobs,
+              jobService,
+              processingTasks,
+              get archive() {
+                return application.archive;
+              },
+            },
             recognizePage:
               options.capture?.recognizePage ??
-              ((literatureId, page, signal) =>
-                postParseRecognition!.page(literatureId, page, signal)),
+              ((lit, page, sig) => postParseRecognition!.page(lit, page, sig)),
           },
           importSessions,
         )),
@@ -2989,6 +2964,12 @@ async function createApplicationOwned(
       references,
       close: closeApplication,
     };
+    if (
+      recoveryEntered &&
+      options.restoreRequestedTasks === true &&
+      options.capture?.recoverFollowUps !== false
+    )
+      capture.recoverFollowUps();
     await options.afterStage?.("schema");
     return application;
   } catch (error) {

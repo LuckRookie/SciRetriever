@@ -71,6 +71,20 @@ it("preserves original page values and fills only request defaults", () => {
   expect(r.page.meta[0]!.content).toBe("https://doi.org/10.5555/PAGE");
   expect(r.file).toBeNull();
   expect(r.folder_ids).toEqual([]);
+  expect("follow_up" in r).toBe(false);
+  expect(
+    "follow_up" in
+      parseIntakePageSave({
+        ...request,
+        follow_up: { acquire_pdf: false, archive: false },
+      }),
+  ).toBe(false);
+  expect(
+    parseIntakePageSave({
+      ...request,
+      follow_up: { acquire_pdf: true, archive: false },
+    }).follow_up,
+  ).toEqual({ acquire_pdf: true, archive: false });
   expect(parseIntakePagePreview({ page: request.page }).page).toEqual(
     request.page,
   );

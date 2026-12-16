@@ -2,11 +2,14 @@ import { storedConnection, type Connection } from "./connect.js";
 import type { WebPageData } from "./page.js";
 import {
   CaptureError,
+  INPUT_INVALID,
   KEY_REFUSED,
   pdfName,
   sha256,
   type CaptureResult,
   type FileOutcome,
+  followUpLine,
+  type FollowUp,
   type LibraryClient,
   type Lookup,
 } from "./capture.js";
@@ -32,6 +35,8 @@ export interface CollectRequest {
   withPdf: boolean;
   /** The browser let the extension reach the PDF's site, asked in the click. */
   pdfAllowed: boolean;
+  /** “收藏之后”: what the library goes on to do, by itself. */
+  follow_up: FollowUp;
 }
 export type Step = "download" | "save" | "upload";
 /**
@@ -143,7 +148,11 @@ export async function collect(
       title,
       reason: `PDF 未能下载：${pdfFailure ?? "页面上未找到 PDF"}`,
     };
-  const body = {
+  const asked =
+    request.follow_up.acquire_pdf || request.follow_up.archive
+      ? request.follow_up
+      : null;
+  const plain: Parameters<LibraryClient["save"]>[0] = {
     request_id: crypto.randomUUID(),
     page,
     folder_ids,
@@ -156,10 +165,25 @@ export async function collect(
         }
       : null,
   };
+  let body = asked ? { ...plain, follow_up: asked } : plain;
   let result: CaptureResult;
   try {
     await report("save");
-    result = await client.save(body);
+    try {
+      result = await client.save(body);
+    } catch (error) {
+      // A library before “收藏之后” refuses the whole save for the field it
+      // does not know: the same request goes again without it, and the
+      // result says nothing more was asked of it.
+      if (
+        !asked ||
+        !(error instanceof CaptureError) ||
+        error.code !== INPUT_INVALID
+      )
+        throw error;
+      body = plain;
+      result = await client.save(body);
+    }
   } catch (error) {
     return refusedKey(error)
       ? { kind: "refused" }
@@ -197,25 +221,36 @@ export async function collect(
     // returns what the library made of it.
     // Without it, which paper and which folder are not known: the first
     // receipt says neither, so it is not shown as the result.
+    const first = followUpLine(asked, result.follow_up);
     try {
       result = await client.save(body);
     } catch (error) {
       if (refusedKey(error)) return { kind: "refused" };
-      return unconfirmed(title);
+      return unconfirmed(title, first);
     }
-    if (result.literature_id === null) return unconfirmed(title);
+    if (result.literature_id === null) return unconfirmed(title, first);
+  } else if (asked && result.follow_up && pdf && !pdfFailure) {
+    // “收藏之后” waits on the PDF the page brought: handed over, the same
+    // request once more reads what the library now makes of it. Not had,
+    // the first answer stands; a refused key is refused as anywhere else.
+    try {
+      const later = await client.save(body);
+      if (later.follow_up) result = { ...result, follow_up: later.follow_up };
+    } catch (error) {
+      if (refusedKey(error)) return { kind: "refused" };
+    }
   }
-  return collected(request, result, file, pdfFailure);
+  return collected(request, result, file, pdfFailure, asked);
 }
 
 /** A PDF page's PDF is in the library, its final receipt not had. */
-const unconfirmed = (title: string | null): Outcome => ({
+const unconfirmed = (title: string | null, followUp: string): Outcome => ({
   kind: "collected",
   known: false,
   title,
   summary:
     "PDF 已收进文献库，暂时没能确认是哪一篇和是否放入文件夹，可在文献库查看。",
-  notes: [],
+  notes: [followUp].filter(Boolean),
   complete: false,
 });
 
@@ -225,6 +260,7 @@ function collected(
   result: CaptureResult,
   file: CaptureResult["file"],
   pdfFailure: string | null,
+  asked: FollowUp | null,
 ): Outcome {
   const { preview, folderName, withPdf } = request;
   // Already in the library before this: the paper the preview showed, not
@@ -271,6 +307,7 @@ function collected(
     notes: [
       result.missing_folder_ids.length ? "所选文件夹已不存在，未放入。" : "",
       pdfLine,
+      followUpLine(asked, result.follow_up),
     ].filter(Boolean),
     complete: !pdfFailure && file?.status !== "pending",
   };

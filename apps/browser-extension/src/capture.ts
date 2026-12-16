@@ -159,6 +159,56 @@ export interface CaptureResult {
   metadata: { status: string; job_id: string | null; code: string | null };
   missing_folder_ids: string[];
   file: FileStatus | null;
+  /**
+   * What the library goes on to do (page specs “收藏之后”): null or absent
+   * when nothing was asked, or the library predates it.
+   */
+  follow_up?: FollowUpAnswer | null;
+}
+/** After a capture, the library fetches a PDF the paper lacks, then parses its full text. */
+export interface FollowUp {
+  acquire_pdf: boolean;
+  archive: boolean;
+}
+/** Each step asked: not decided yet, queued as a task, or not needed; null when not asked. */
+type FollowUpState = "pending" | "started" | "skipped";
+interface FollowUpAnswer {
+  acquire_pdf: FollowUpState | null;
+  archive: FollowUpState | null;
+}
+/**
+ * The line under the PDF's (page specs “收藏之后”), of the steps asked: one
+ * queued is “已开始”, one the library has not yet decided is “已交给文献库”
+ * with “需要时”, one it needs not is left out; none to say, no line. Asked
+ * of a library that does not answer, that it is too old to.
+ */
+const TASKS = "进度见文献库的“任务”。";
+export function followUpLine(
+  asked: FollowUp | null,
+  answer: FollowUpAnswer | null | undefined,
+): string {
+  if (!asked) return "";
+  if (!answer) return "文献库版本较旧，没有接着获取与解析";
+  const state = (step: keyof FollowUp) => (asked[step] ? answer[step] : null);
+  const pdf = state("acquire_pdf"),
+    text = state("archive");
+  if (pdf === "started")
+    return text === "started"
+      ? `已开始获取 PDF，之后解析全文，${TASKS}`
+      : text === "pending"
+        ? `已开始获取 PDF，之后需要时解析全文，${TASKS}`
+        : `已开始获取 PDF，${TASKS}`;
+  if (text === "started")
+    return pdf === "pending"
+      ? `已开始解析全文，需要时获取 PDF 也已交给文献库，${TASKS}`
+      : `已开始解析全文，${TASKS}`;
+  const waiting = [
+    pdf === "pending" ? "获取 PDF" : null,
+    text === "pending" ? "解析全文" : null,
+  ].filter(Boolean);
+  return waiting.length
+    ? `已交给文献库：需要时${waiting.join("、")}，${TASKS}`
+    : "";
 }
 
 /** The account a key belongs to, on a service with accounts (technical 10 §9.4). */
@@ -206,6 +256,8 @@ const MESSAGES: Record<string, string> = {
   "intake-file-size-mismatch": "上传的 PDF 与下载的不一致，请重试。",
   "intake-upload-cancelled": "PDF 上传中断，请重试。",
 };
+/** The library refused the request's shape: a field it does not know, from an older library. */
+export const INPUT_INVALID = "intake-input-invalid";
 
 const readAccount = (value: unknown): Account | null => {
   const account = (value && typeof value === "object" ? value : {}) as Partial<
@@ -312,6 +364,8 @@ export class LibraryClient {
     page: WebPageData;
     folder_ids: string[];
     file: PageFile | null;
+    /** Sent only when something is asked: a library before it refuses the field. */
+    follow_up?: FollowUp;
   }): Promise<CaptureResult> {
     return (await this.call(
       "/api/v1/intake/pages/save",

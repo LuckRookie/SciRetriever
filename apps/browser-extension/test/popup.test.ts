@@ -6,6 +6,7 @@ import type { Page } from "playwright";
 import type { WebPageData } from "../src/page.js";
 import { heldLine } from "../src/folder-picker.js";
 import {
+  extension,
   extensionOf,
   library,
   lookup,
@@ -1179,5 +1180,260 @@ it("leaves the keys to an input method while it composes: Enter takes the candid
     expect(await folder.textContent()).toContain("电解质");
   } finally {
     await tab.context().close();
+  }
+}, 60000);
+
+const F1 = "00000000-0000-4000-8000-0000000000f1",
+  F2 = "00000000-0000-4000-8000-0000000000f2";
+/** The requests of each `/pages/save`, in order. */
+const saves = (seen: { path: string; body: unknown }[]) =>
+  seen
+    .filter((r) => r.path === "/api/v1/intake/pages/save")
+    .map((r) => (r.body as { request: Record<string, unknown> }).request);
+
+it("starts from the choice “收藏” was last pressed with: its folder or none, and the “收藏之后” boxes as last set, each library address apart; a folder deleted since is none (Owner 2026-12-16)", async () => {
+  const other = "http://localhost:4100";
+  const profile = await extension({
+    stored: {
+      address: ORIGIN,
+      key: "web-key-1",
+      [`last-folder:${ORIGIN}`]: "00000000-0000-4000-8000-00000000dead",
+      [`last-folder:${other}`]: F2,
+      [`follow-up:${other}`]: { acquire_pdf: true, archive: true },
+    },
+    library: library(lookup(), {
+      follow_up: { acquire_pdf: "pending", archive: null },
+    }),
+  });
+  const local = profile.state.local;
+  const shots = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
+  try {
+    await profile.open("background");
+    const first = await profile.open("popup");
+    const folder = first.getByLabel("文件夹", { exact: true });
+    await first.getByText("收藏之后", { exact: true }).waitFor();
+    // Another address's choice is not this library's; the deleted folder is none.
+    expect(await folder.textContent()).toContain("不放入文件夹");
+    expect(await first.getByLabel("获取 PDF").isChecked()).toBe(false);
+    expect(await first.getByLabel("解析全文").isChecked()).toBe(false);
+    await first.getByText("调用模型，产生费用", { exact: true }).waitFor();
+    await first.getByLabel("获取 PDF").check();
+    await expect
+      .poll(() => local[`follow-up:${ORIGIN}`])
+      .toEqual({ acquire_pdf: true, archive: false });
+    await chooseFolder(first, "电解质");
+    await first.getByRole("button", { name: "收藏", exact: true }).click();
+    // Still undecided after the PDF went in: handed over.
+    await first
+      .getByText("已交给文献库：需要时获取 PDF，进度见文献库的“任务”。")
+      .waitFor();
+    expect(local[`last-folder:${ORIGIN}`]).toBe(F1);
+    expect(saves(profile.seen)[0]).toMatchObject({
+      folder_ids: [F1],
+      follow_up: { acquire_pdf: true, archive: false },
+    });
+    expect(local[`last-folder:${other}`]).toBe(F2);
+    expect(local[`follow-up:${other}`]).toEqual({
+      acquire_pdf: true,
+      archive: true,
+    });
+    await expect.poll(() => profile.state.session).toEqual({});
+    await first.close();
+
+    const second = await profile.open("popup");
+    const again = second.getByLabel("文件夹", { exact: true });
+    await second.getByText("收藏之后", { exact: true }).waitFor();
+    expect(await again.textContent()).toContain("电解质");
+    expect(await second.getByLabel("获取 PDF").isChecked()).toBe(true);
+    expect(await second.getByLabel("解析全文").isChecked()).toBe(false);
+    if (shots) {
+      await second.setViewportSize({ width: 360, height: 460 });
+      await second.screenshot({
+        path: join(shots, "15-default-folder-follow-up.png"),
+      });
+    }
+    // “不放入文件夹” is remembered too; nothing asked sends no follow_up.
+    await chooseFolder(second, "不放入文件夹");
+    await second.getByLabel("获取 PDF").uncheck();
+    await second.getByRole("button", { name: "收藏", exact: true }).click();
+    await second.getByText("已收藏到当天的「网页收藏」。").waitFor();
+    await second.getByText("PDF 已上传。").waitFor();
+    expect(local[`last-folder:${ORIGIN}`]).toBe("");
+    expect(saves(profile.seen).at(-1)).not.toHaveProperty("follow_up");
+    expect(await second.getByText(/进度见|版本较旧/u).count()).toBe(0);
+    await expect.poll(() => profile.state.session).toEqual({});
+    await second.close();
+
+    const third = await profile.open("popup");
+    await third.getByText("收藏之后", { exact: true }).waitFor();
+    expect(
+      await third.getByLabel("文件夹", { exact: true }).textContent(),
+    ).toContain("不放入文件夹");
+    expect(await third.getByLabel("获取 PDF").isChecked()).toBe(false);
+  } finally {
+    await profile.context.close();
+  }
+}, 60000);
+
+it("lets “收藏” ask the library to fetch the PDF a paper in the library lacks; with a PDF there, “获取 PDF” adds nothing to do (Owner 2026-12-16)", async () => {
+  const inLibrary = (has_pdf: boolean) =>
+    lookup({
+      found: true,
+      collected: true,
+      matched_by: "identity",
+      literature_id: "00000000-0000-4000-8000-0000000000a1",
+      library_title: "In library",
+      has_pdf,
+      pdf_url: null,
+      folder_ids: [F2],
+    });
+  const shots = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
+  const has = await popup({
+    stored: {
+      address: ORIGIN,
+      key: "web-key-1",
+      [`last-folder:${ORIGIN}`]: F2,
+    },
+    library: library(inLibrary(true)),
+  });
+  try {
+    const tab = has.tab;
+    await tab.getByText("已在库 · 已有 PDF").waitFor();
+    // The folder last chosen is one it is in: named, and nothing to do.
+    expect(
+      await tab.getByLabel("文件夹", { exact: true }).textContent(),
+    ).toContain("硫化物");
+    const collect = tab.getByRole("button", { name: "收藏", exact: true });
+    expect(await collect.isDisabled()).toBe(true);
+    expect(await collect.getAttribute("title")).toBe("已在这个文件夹");
+    await tab.getByLabel("获取 PDF").check();
+    await tab.getByLabel("解析全文").check();
+    expect(await collect.isDisabled()).toBe(true);
+  } finally {
+    await has.tab.context().close();
+  }
+  const lacks = await popup({
+    library: library(inLibrary(false), {
+      disposition: "matched",
+      matched_by: "identity",
+      library_title: "In library",
+      file: null,
+      follow_up: { acquire_pdf: "started", archive: "pending" },
+    }),
+  });
+  try {
+    const tab = lacks.tab;
+    await tab.getByText("已在库 · 尚无 PDF").waitFor();
+    const collect = tab.getByRole("button", { name: "收藏", exact: true });
+    expect(await collect.isDisabled()).toBe(true);
+    expect(await tab.getByLabel("连同 PDF").count()).toBe(0);
+    await tab.getByLabel("获取 PDF").check();
+    expect(await collect.isDisabled()).toBe(false);
+    expect(await collect.getAttribute("title")).toBeNull();
+    await tab.getByLabel("解析全文").check();
+    if (shots) {
+      await tab.setViewportSize({ width: 360, height: 420 });
+      await tab.screenshot({
+        path: join(shots, "16-in-library-fetch-pdf.png"),
+      });
+    }
+    await collect.click();
+    await tab.getByText("文献库已有《In library》。").waitFor();
+    await tab
+      .getByText("已开始获取 PDF，之后需要时解析全文，进度见文献库的“任务”。")
+      .waitFor();
+    if (shots)
+      await tab.screenshot({ path: join(shots, "17-follow-up-result.png") });
+    // No PDF was handed over: the first answer is the one said.
+    expect(saves(lacks.seen)).toHaveLength(1);
+    expect(saves(lacks.seen)[0]).toMatchObject({
+      folder_ids: [],
+      file: null,
+      follow_up: { acquire_pdf: true, archive: true },
+    });
+  } finally {
+    await lacks.tab.context().close();
+  }
+}, 60000);
+
+it("saves again without “收藏之后”, under the same request, when an older library refuses the field, and says it did not go on (Owner 2026-12-16)", async () => {
+  const { tab, seen } = await popup({
+    stored: {
+      address: ORIGIN,
+      key: "web-key-1",
+      [`follow-up:${ORIGIN}`]: { acquire_pdf: false, archive: true },
+    },
+    library: (path, body) =>
+      path === "/api/v1/intake/pages/save" &&
+      "follow_up" in (body as { request: object }).request
+        ? refusal(400, "intake-input-invalid")
+        : library(lookup())(path),
+  });
+  try {
+    expect(await tab.getByLabel("解析全文").isChecked()).toBe(true);
+    await tab.getByRole("button", { name: "收藏", exact: true }).click();
+    await tab.getByText("文献库版本较旧，没有接着获取与解析").waitFor();
+    await tab.getByText("PDF 已上传。").waitFor();
+    await tab.getByText("已收藏", { exact: true }).waitFor();
+    const [asked, again] = saves(seen);
+    expect(asked!.follow_up).toEqual({ acquire_pdf: false, archive: true });
+    // The same request, request_id included, only without the field.
+    expect(again).not.toHaveProperty("follow_up");
+    expect(again).toEqual({ ...asked, follow_up: undefined });
+    expect(saves(seen)).toHaveLength(2);
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("reads the receipt once more with the same request after the PDF went in, and says the steps as the library then decided them (page specs “收藏之后”)", async () => {
+  for (const reread of ["answered", "failed"] as const) {
+    let saved = 0;
+    const { tab, seen } = await popup({
+      stored: {
+        address: ORIGIN,
+        key: "web-key-1",
+        [`follow-up:${ORIGIN}`]: { acquire_pdf: true, archive: true },
+      },
+      library: (path) => {
+        if (path !== "/api/v1/intake/pages/save")
+          return library(lookup())(path);
+        if (saved++ === 0)
+          return library(lookup(), {
+            follow_up: { acquire_pdf: "pending", archive: "pending" },
+          })(path);
+        return reread === "failed"
+          ? refusal(503, "intake-unavailable")
+          : library(lookup(), {
+              file: {
+                file_id: "00000000-0000-4000-8000-0000000000c1",
+                action: "upload",
+                status: "uploaded",
+                reason: null,
+              },
+              follow_up: { acquire_pdf: "skipped", archive: "started" },
+            })(path);
+      },
+    });
+    try {
+      await tab.getByRole("button", { name: "收藏", exact: true }).click();
+      await tab.getByText("PDF 已上传。").waitFor();
+      await tab
+        .getByText(
+          reread === "answered"
+            ? "已开始解析全文，进度见文献库的“任务”。"
+            : "已交给文献库：需要时获取 PDF、解析全文，进度见文献库的“任务”。",
+        )
+        .waitFor();
+      // Read once, not polled: the same request after the bytes.
+      const paths = seen.map((r) => r.path);
+      expect(paths.filter((p) => p.endsWith("/pages/save"))).toHaveLength(2);
+      expect(paths.at(-1)).toBe("/api/v1/intake/pages/save");
+      expect(paths.at(-2)).toMatch(/\/bytes$/u);
+      const [first, again] = saves(seen);
+      expect(again).toEqual(first);
+    } finally {
+      await tab.context().close();
+    }
   }
 }, 60000);
