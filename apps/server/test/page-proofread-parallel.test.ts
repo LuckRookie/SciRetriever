@@ -30,7 +30,7 @@ const fixture = (count: number) =>
 const decision = () =>
   modelTool("submit_corrections", { corrections: [], uncertain: [] });
 
-it("defaults to three independent page requests, serializes progress, and orders accepted pages independently of completion", async () => {
+it("defaults to four independent page requests, serializes progress, and orders accepted pages independently of completion", async () => {
   const f = await fixture(5),
     steps = new Map<number, number>(),
     completed: number[] = [];
@@ -83,7 +83,7 @@ it("defaults to three independent page requests, serializes progress, and orders
         reporting = false;
       },
     );
-    expect(peak).toBe(3);
+    expect(peak).toBe(4);
     expect(completed[0]).not.toBe(0);
     expect(result.pages.map((p) => p.page_index)).toEqual([0, 1, 2, 3, 4]);
     expect(result.complete).toBe(true);
@@ -205,6 +205,7 @@ it("retries throttled requests inside the same conversation, honors Retry-After,
       runtime,
       fakePages(f.pages),
       memoryTextCache().cache,
+      3,
     ).build(f.source, arranged(f.source), f.pages);
     expect(result.complete).toBe(true);
     expect(firstRequest).toBe(secondRequest);
@@ -256,6 +257,7 @@ it("cancels all in-flight pages and records unstarted ones while preserving an a
       runtime,
       fakePages(f.pages),
       cache.cache,
+      3,
     ).build(
       f.source,
       arranged(f.source),
@@ -281,7 +283,7 @@ it("cancels all in-flight pages and records unstarted ones while preserving an a
 it("validates the configuration-only page concurrency without changing the model binding", () => {
   expect(parseConfiguration("").proofread).toEqual({
     model: null,
-    max_concurrent_pages: 3,
+    max_concurrent_pages: 4,
   });
   for (const value of [1, 3, 8])
     expect(
@@ -380,6 +382,7 @@ it("records each individual downgrade when two pages are throttled concurrently"
       runtime,
       fakePages(f.pages),
       memoryTextCache().cache,
+      3,
     ).build(f.source, arranged(f.source), f.pages);
     expect(result.complete).toBe(true);
     expect(result.usage.calls).toBe(5);

@@ -1071,7 +1071,7 @@ function parseConfigurationObject(
     model: tagModel(proofreadRaw.model),
     max_concurrent_pages:
       proofreadRaw.max_concurrent_pages === undefined
-        ? 3
+        ? 4
         : positiveInteger(proofreadRaw.max_concurrent_pages, 1, 8),
   });
   const translationRaw = exact(

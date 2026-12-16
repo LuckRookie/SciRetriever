@@ -271,7 +271,7 @@ export class ArchiveTextPipeline {
     readonly runtime: DshAgentRuntime,
     readonly profile: "pipeline" | "vlm-engine",
     readonly scheduleIndex: () => Promise<unknown>,
-    readonly maxConcurrentPages = 3,
+    readonly maxConcurrentPages = 4,
     readonly checkAgentsQuota?: (signal?: AbortSignal) => Promise<void>,
   ) {}
   async source(asset: string, mode: string, signal?: AbortSignal) {

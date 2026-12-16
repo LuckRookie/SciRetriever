@@ -183,7 +183,7 @@ export class ArchivePageProofreadService {
     private readonly runtime: DshAgentRuntime,
     private readonly pdf: PdfPages,
     private readonly cache: ProofreadCache,
-    private readonly maxConcurrentPages = 3,
+    private readonly maxConcurrentPages = 4,
     private readonly retryTiming?: PageProofreadRetryTiming,
   ) {}
   async build(
