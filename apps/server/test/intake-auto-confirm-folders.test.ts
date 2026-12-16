@@ -11,7 +11,6 @@ import {
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
-import { runCli } from "../src/cli/main.js";
 import { IntakeRecognitionService } from "../src/literature/intake-recognition.js";
 import { IntakeWithdrawalService } from "../src/literature/intake-withdrawal.js";
 import { readCatalogLayout } from "../src/storage/sqlite/catalog-identity.js";
@@ -19,13 +18,17 @@ import { catalogConfigFor } from "../src/storage/sqlite/catalog-layout.js";
 import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
 import {
   CATALOG_ADDITIONS,
-  CATALOG_BASE_SCHEMA,
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
-  WEB_KEY_INTAKE_BATCHES_TABLE_SQL,
 } from "../src/storage/sqlite/schema.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
+import {
+  applyExpectedAdditionsInOrder,
+  expectedAdditionsFrom,
+  initializeCatalogWithoutAddition,
+  runSchemaApplyCli,
+} from "./catalog-schema-apply-fixture.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
 import {
   WORKBENCH_TEST_PASSWORD,
@@ -1016,74 +1019,59 @@ it("applies intake-auto-confirm-folders cleanly on a post-web-key-intake catalog
     join(tmpdir(), "sciretriever-auto-confirm-schema-"),
   );
   const catalogPath = join(home, "catalog.sqlite");
-  let app: Awaited<ReturnType<typeof createApplication>> | undefined;
   let reopened: Awaited<ReturnType<typeof createApplication>> | undefined;
   try {
-    app = await createApplication(home, {
-      indexRefreshIntervalMs: null,
-      metadata: { lookup_ports: [], topic_search_ports: [] },
-    });
-    const oldBatch = await app.importSessions.create(
-      { format: "bibtex", source: null, scope: "Pre-upgrade batch" },
-      { kind: "web-key" },
+    // Build a catalog strictly before intake-auto-confirm-folders (post-web-key-intake).
+    initializeCatalogWithoutAddition(
+      catalogPath,
+      INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
     );
-    await app.close();
-    app = undefined;
-
-    // Roll back ONLY intake-auto-confirm-folders so the catalog matches post-web-key-intake.
+    const prevConfig = catalogConfigFor(
+      CATALOG_ADDITIONS.slice(
+        0,
+        CATALOG_ADDITIONS.indexOf(WEB_KEY_INTAKE_ADDITION) + 1,
+      ),
+    );
+    const oldBatchId = randomUUID();
+    const createdAt = "2026-12-05T01:00:00.000Z";
+    const libraryKey = "b".repeat(64);
+    const identityScope = `adhoc:${randomUUID()}`;
     const db = new DatabaseSync(catalogPath);
     try {
-      db.exec("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE");
-      db.exec("DROP INDEX IF EXISTS intake_batches_state_order");
-      db.exec("DROP INDEX IF EXISTS import_record_results_pending_decision");
-      const baseImportSessions = CATALOG_BASE_SCHEMA.find((sql) =>
-        sql.startsWith("CREATE TABLE import_sessions("),
-      )!;
-      const restore = (
-        table: string,
-        sql: string,
-        columns?: readonly string[],
-      ) => {
-        const deps = db
-          .prepare(
-            "SELECT type,name,sql FROM sqlite_schema WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type,name",
-          )
-          .all(table) as { type: string; name: string; sql: string }[];
-        for (const dep of deps)
-          db.exec(`DROP ${dep.type.toUpperCase()} ${dep.name}`);
-        db.exec(
-          `CREATE TEMP TABLE rb AS SELECT ${columns ? columns.join(",") : "*"} FROM main.${table}`,
-        );
-        db.exec(`DROP TABLE main.${table}`);
-        db.exec(sql);
-        db.exec(`INSERT INTO main.${table} SELECT * FROM temp.rb`);
-        db.exec("DROP TABLE temp.rb");
-        for (const dep of deps) db.exec(dep.sql);
-      };
-      restore("import_sessions", baseImportSessions, [
-        "batch_id",
-        "library_key",
-        "library_json",
-        "format",
-        "scope",
-        "file_name",
-        "import_user_tags",
-        "active",
-        "phase",
-        "storage_failures",
-        "created_at",
-        "updated_at",
-        "last_file_at",
-        "metadata_complete",
-        "record_count",
-        "summary_json",
-      ]);
-      restore("intake_batches", WEB_KEY_INTAKE_BATCHES_TABLE_SQL);
-      db.prepare("DELETE FROM catalog_schema_additions WHERE name=?").run(
-        INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
+      expect(readCatalogLayout(db, prevConfig)).toMatchObject({
+        extra_objects: [],
+        extra_columns: [],
+      });
+      db.exec("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE");
+      db.prepare(
+        "INSERT INTO import_libraries(library_key,system,external_library_id,identity_scope,name,created_at) VALUES(?,'file','',?,'',?)",
+      ).run(libraryKey, identityScope, createdAt);
+      db.prepare(
+        "INSERT INTO intake_batches(batch_id,kind,default_label,label,origin,created_at,finished_at,state,result,confirmation,confirmed_at,initiated_by,request_json,discovery_run_id,rejected,source_failures,owner_pid) VALUES(?,'import','bibtex',NULL,'web',?,NULL,'collecting',NULL,NULL,NULL,'web-key',?,NULL,0,0,NULL)",
+      ).run(
+        oldBatchId,
+        createdAt,
+        JSON.stringify({
+          format: "bibtex",
+          file_name: null,
+          metadata_only: false,
+        }),
+      );
+      db.prepare(
+        "INSERT INTO import_sessions(batch_id,library_key,library_json,format,scope,file_name,import_user_tags,active,phase,storage_failures,created_at,updated_at,last_file_at,metadata_complete,record_count,summary_json) VALUES(?,?,?,'bibtex','Pre-upgrade batch',NULL,1,1,'metadata',0,?,?,NULL,0,0,NULL)",
+      ).run(
+        oldBatchId,
+        libraryKey,
+        JSON.stringify({
+          system: "file",
+          library_id: "",
+          identity: "adhoc",
+          name: "",
+        }),
+        createdAt,
+        createdAt,
       );
       db.exec("COMMIT");
-      db.exec("PRAGMA foreign_keys=ON");
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     } finally {
       db.close();
@@ -1097,16 +1085,10 @@ it("applies intake-auto-confirm-folders cleanly on a post-web-key-intake catalog
       "intake_batches",
     ]);
 
-    const applied = await runCli(
-      [
-        "storage",
-        "schema-apply",
-        "--catalog",
-        catalogPath,
-        "--addition",
-        INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
-      ],
-      { home, stdout: () => {}, stderr: () => {} },
+    const applied = await runSchemaApplyCli(
+      home,
+      catalogPath,
+      INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
     );
     expect(applied).toMatchObject({
       code: 0,
@@ -1115,30 +1097,54 @@ it("applies intake-auto-confirm-folders cleanly on a post-web-key-intake catalog
         ddl_fingerprint: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.ddl_fingerprint,
       },
     });
-    await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({
-      status: "ready",
-    });
 
     const verify = new DatabaseSync(catalogPath);
     try {
       expect(verify.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(
+        verify
+          .prepare(
+            "SELECT batch_id,folder_ids_json,recognition_started,file_items_count,recognition_summary_json FROM import_sessions WHERE batch_id=?",
+          )
+          .get(oldBatchId),
+      ).toEqual({
+        batch_id: oldBatchId,
+        folder_ids_json: "[]",
+        recognition_started: 0,
+        file_items_count: null,
+        recognition_summary_json: null,
+      });
       // Older releases (up to web-key-intake) refuse the upgraded layout.
-      const prevConfig = catalogConfigFor(
+      expect(() => readCatalogLayout(verify, prevConfig)).toThrow();
+      const postConfig = catalogConfigFor(
         CATALOG_ADDITIONS.slice(
           0,
-          CATALOG_ADDITIONS.indexOf(WEB_KEY_INTAKE_ADDITION) + 1,
+          CATALOG_ADDITIONS.indexOf(INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION) + 1,
         ),
       );
-      expect(() => readCatalogLayout(verify, prevConfig)).toThrow();
+      expect(readCatalogLayout(verify, postConfig)).toMatchObject({
+        extra_objects: [],
+        extra_columns: [],
+      });
     } finally {
       verify.close();
     }
+
+    // Apply subsequent additions in order so the current release can reopen the catalog.
+    await applyExpectedAdditionsInOrder(
+      home,
+      catalogPath,
+      expectedAdditionsFrom("literature-attachments"),
+    );
+    await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({
+      status: "ready",
+    });
 
     reopened = await createApplication(home, {
       indexRefreshIntervalMs: null,
       metadata: { lookup_ports: [], topic_search_ports: [] },
     });
-    const readOld = await reopened.importSessions.status(oldBatch.batch_id);
+    const readOld = await reopened.importSessions.status(oldBatchId);
     expect(readOld.folder_ids).toEqual([]);
     expect(readOld.confirmation).toBeNull();
     expect(readOld.file_items).toBe(0);
@@ -1162,7 +1168,6 @@ it("applies intake-auto-confirm-folders cleanly on a post-web-key-intake catalog
     expect(autoBatch.file_items).toBe(0);
     expect(autoBatch.recognition).toBeNull();
   } finally {
-    await app?.close();
     await reopened?.close();
     await rm(home, { recursive: true, force: true });
   }
@@ -1385,6 +1390,63 @@ it("reports file_items and pre-confirmation recognition state in batch status, l
     });
   } finally {
     releaseSecond();
+    await f.close();
+  }
+}, 40_000);
+
+it("places recognized lookup batch papers (matched and created) into folder_ids and skips unrecognized lines", async () => {
+  const existingDoi = "10.5555/lookup-folder-existing",
+    newDoi = "10.5555/lookup-folder-new";
+  const recognition = new IntakeRecognitionService({
+    lookup: async (ids) =>
+      [
+        recognizedObservation(existingDoi, "Lookup Folder Existing Paper"),
+        recognizedObservation(newDoi, "Lookup Folder New Paper"),
+      ].filter((o) =>
+        ids.some((id) => id.value === o.metadata.identifiers[0]!.value),
+      ),
+    search: async () => [],
+  });
+  const f = await httpFixture(recognition);
+  try {
+    const seed = await f.app.importSessions.addLiteratures(existingDoi, "web");
+    const existingId = seed.added[0]!.literature_id;
+    const targetFolder = await f.folder("Lookup Target");
+    const created = await f.post("batches", {
+      format: "lookup",
+      source: null,
+      scope: "Lookup folder test",
+      folder_ids: [targetFolder],
+    });
+    expect(created.status).toBe(200);
+    const batchId = created.result.batch.batch_id as string;
+    await f.post(`batches/${batchId}/data`, {
+      sequence: 0,
+      data: `${existingDoi}\n${newDoi}\nCompletely unrecognized synthetic title here\n`,
+    });
+    await f.post(`batches/${batchId}/preview`, {});
+    const done = await waitFor(
+      async () =>
+        (await f.post(`batches/${batchId}/status`, {})).result
+          .batch as IntakeBatch,
+      (b) => b.state === "finished",
+    );
+    expect(done.folder_ids).toEqual([targetFolder]);
+    const report = await f.post(`batches/${batchId}/report`, { limit: 10 });
+    expect(report.result.items).toMatchObject([
+      { disposition: "matched", literature_id: existingId },
+      { disposition: "created" },
+      { disposition: "excluded", reason: "lookup-unrecognized" },
+    ]);
+    const newId = report.result.items[1].literature_id as string;
+    expect(await f.folderMembers(targetFolder)).toEqual(
+      [existingId, newId].sort(),
+    );
+    const all = await f.app.library.search({ query: {}, limit: 10 });
+    expect(
+      all.items.map((item) => item.literature.literature_id).sort(),
+    ).toEqual([existingId, newId].sort());
+  } finally {
     await f.close();
   }
 }, 40_000);

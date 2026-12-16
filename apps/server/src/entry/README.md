@@ -6,7 +6,7 @@
 
 - [query-operations.ts](query-operations.ts)：CLI/MCP/Web 共用的封闭只读操作与固定输入准备。
 - [task-read.ts](task-read.ts)、[task-operations.ts](task-operations.ts)：共享任务列表、详情、创建与控制投影；只读路径不恢复任务。
-- [metadata-operations.ts](metadata-operations.ts)：显式发现/引用扩展、书目导入、指定文献（`import-lookup`：`{text}`、`{lines}` 或 `{from_reference}` 三选一）与单条参考文献入库（`add-from-reference`）的适配。
+- [metadata-operations.ts](metadata-operations.ts)：显式发现/引用扩展、书目导入、指定文献（`import-lookup`：`{text}`/`{lines}`（可选 `folder_ids`，重复或缺失目标文件夹整体返回 `intake-folder-target-missing`）或 `{from_reference}`（不接受 `folder_ids`）三选一）与单条参考文献入库（`add-from-reference`）的适配。
 - [maintenance-operations.ts](maintenance-operations.ts)：受控维护与提取交付，复用既有业务 owner。
 - [doctor.ts](doctor.ts)：只读环境检查；`startupParts` 给出 Web 启动必须具备的 MuPDF、`flock`、`prlimit` 及各自取得办法，`doctor` 的这三项用同一结果。
 - [literature-recognition.ts](literature-recognition.ts)：`literature-recognize` 的提交：校验请求，缺 MuPDF 时以 `pdf-reader-missing` 拒绝，固定成员后在共用加工任务上每篇排一个 `recognize-literature` 目标并启动。
@@ -52,7 +52,7 @@ library-facets 返回全部命中的标签、作者关键词、主题词，以�
 
 `capture.ts` 只收原始页面，调用网页适配器形成 `user/web-capture` 来源；非 PDF 页面给出的 PDF 地址记为来源记录的 `AssetHint`。当前页为 PDF 时先返回文件编号，字节交齐后认篇再接纳；实际下载地址只保留去掉查询串和 fragment 的安全地址。非 PDF 页面保存后先返回 `pending` 并在后台执行补全（有标识走元数据查询，无标识走认篇），重放读取最终补全结果；若该文献 24 小时内已有成功完成的补全且本次未引入新标识，则直接记 `completed` 并沿用上次任务编号，不建新任务。
 
-[intake-lookup-items.ts](intake-lookup-items.ts) 组织 `lookup` 格式逐行条目：暂存分段的每一行（换掉的或去掉的行在确认前丢弃其工作状态），预览阶段以有上限并行（同时最多 4 条，复用 `runBoundedRecognition`）认篇，进度、取消与只有文件的条目相同；带标识的行先用导入预览的只读身份判定在库里找（最近删除与撤回的也算），找到即“已在库”、不查来源，确认时只记为批次成员，成员写入恢复删除或撤回的文献；批次各分段合计最多 200 个非空行；`candidate`、`unrecognized`、`include`、`exclude` 四种决定；确认时把认出的书目或给出的标识、标题换进条目，没认出又没决定加入的记为 excluded（`lookup-unrecognized`、`lookup-candidates`）。`lookupView` 给出条目的 `lookup` 投影，`lookupSummary` 给出预览与报告的逐行计数。`addLiteratures` 是 CLI 与 stdio MCP 的同步包装：建批次、交文本、等认篇、确认，结果逐行列出加入与没加入的行。
+[intake-lookup-items.ts](intake-lookup-items.ts) 组织 `lookup` 格式逐行条目：暂存分段的每一行（换掉的或去掉的行在确认前丢弃其工作状态），预览阶段以有上限并行（同时最多 4 条，复用 `runBoundedRecognition`）认篇，进度、取消与只有文件的条目相同；带标识的行先用导入预览的只读身份判定在库里找（最近删除与撤回的也算），找到即“已在库”、不查来源，确认时只记为批次成员，成员写入恢复删除或撤回的文献；批次各分段合计最多 200 个非空行；`candidate`、`unrecognized`、`include`、`exclude` 四种决定；确认时把认出的书目或给出的标识、标题换进条目，没认出又没决定加入的记为 excluded（`lookup-unrecognized`、`lookup-candidates`）。`lookupView` 给出条目的 `lookup` 投影，`lookupSummary` 给出预览与报告的逐行计数。`addLiteratures` 是 CLI 与 MCP 的同步包装：建批次（透传可选 `folder_ids` 复用批次校验与归入）、交文本、等认篇、确认，结果逐行列出加入与没加入的行。
 
 文件引用是来源里的编号而不是路径时（一段、不是文件名、不含 `:`），按“编号/文件名”与交来文件的相对路径逐段比较，只有比到编号那一段才算路径匹配，其余照旧走文件名配对。适配器结果带 `optional_group_references` 时（Zotero），条目引用没交来的分组只略去那一处归属，其余格式缺分组仍是 `intake-group-missing`。收到时被拒绝的文件条目在公开投影里带 `reason`。`file_only` 的书目条目（Zotero 的独立 PDF）与预览前交来的文件照常配对；配上时文件留作只有文件的条目、默认入库并认篇，书目条目不再单独入库；没配上时记为 excluded（`standalone-file-missing`）。
 

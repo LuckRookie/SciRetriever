@@ -1,5 +1,7 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import { parseFolderNode } from "@sciretriever/contracts";
+import { FIXTURE_DOI } from "../../server/src/workbench/synthetic-fixture.js";
 import { lookupSources, work } from "./lookup-sources-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
@@ -7,6 +9,7 @@ const UNIQUE = work(
   "A uniquely titled synthetic survey",
   "10.5555/lookup-unique",
 );
+const OTHER = work("Another synthetic paper", "10.5555/lookup-other");
 const TOPIC = "Machine learning in chemical synthesis";
 const EMPTY = "PDF、BibTeX、RIS、EndNote 等导出文件：拖到窗口任意处";
 
@@ -362,6 +365,136 @@ it("hands the lines on: what was taken away is not sent, the panel is locked mea
     expect(w.errors).toEqual([]);
   } finally {
     release();
+    await w.close();
+  }
+}, 120_000);
+
+it("adds into the folder it is opened in: the panel says “放进「new」”, the batch carries the folder, the paper already in the library and the new one both go in; chosen “只放进文献库”, the next paper stays out (page specs “文献库 → ‘找’球”)", async () => {
+  const sources = lookupSources([UNIQUE, OTHER]);
+  let folder = "";
+  const w = await nextWorkspace({
+    core: sources.core,
+    setup: async (env) => {
+      folder = parseFolderNode(
+        await env.app.folders.manage({
+          operation: "create",
+          request: { name: "new", parent_id: null, position: null },
+        }),
+      ).folder_id;
+    },
+  });
+  try {
+    const page = w.page;
+    const f = finder(page);
+    // The DOIs of the papers in the folder, by the service.
+    const inFolder = async () =>
+      (
+        await w.env.app.library.search({
+          query: { folder: { id: folder, include_descendants: false } },
+          limit: 50,
+        })
+      ).items
+        .map((item) => item.literature.metadata.identifiers[0]?.value)
+        .sort();
+    // Each batch the ball makes, as asked and as the service named it.
+    const created = () =>
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === "/api/v1/intake/batches",
+      );
+    const finished = async (response: Awaited<ReturnType<typeof created>>) => {
+      const id = (
+        (await response.json()) as { result: { batch: { batch_id: string } } }
+      ).result.batch.batch_id;
+      await expect
+        .poll(async () => (await w.env.app.importSessions.status(id)).state, {
+          timeout: 30_000,
+        })
+        .toBe("finished");
+      return response.request().postDataJSON().request as {
+        folder_ids?: string[];
+      };
+    };
+
+    // Outside a folder the results go into the library only.
+    await f.ball.click();
+    await f.dialog.waitFor();
+    expect(await f.panel.locator("header .find-place").textContent()).toBe(
+      "放进文献库",
+    );
+    await page.keyboard.press("Escape");
+    await expect.poll(f.open).toBe(false);
+
+    await page
+      .locator(`.folder-row[data-folder-id="${folder}"] .folder-name`)
+      .click();
+    await expect.poll(() => decodeURIComponent(page.url())).toContain(folder);
+    await f.ball.click();
+    await f.dialog.waitFor();
+    const place = f.panel.getByRole("button", { name: "放进「new」" });
+    await place.waitFor();
+    await paste(
+      f.box,
+      [`doi:${FIXTURE_DOI}`, "https://doi.org/10.5555/lookup-unique"].join(
+        "\n",
+      ),
+    );
+    await expect.poll(() => f.add.textContent()).toBe("加入 2 篇");
+    let made = created();
+    await f.add.click();
+    expect((await finished(await made)).folder_ids).toEqual([folder]);
+    // The new paper and the one already in the library are both in “new”.
+    await expect
+      .poll(inFolder)
+      .toEqual([FIXTURE_DOI, "10.5555/lookup-unique"].sort());
+    await expect
+      .poll(() => page.locator(".paper-row").count(), { timeout: 20_000 })
+      .toBe(2);
+
+    // Another place for this opening: only the library.
+    await f.ball.click();
+    await f.dialog.waitFor();
+    await place.click();
+    const choose = page.getByRole("dialog", {
+      name: "放入文件夹",
+      exact: true,
+    });
+    await choose
+      .getByRole("button", { name: /文件夹/u })
+      .and(page.locator('[aria-haspopup="listbox"]'))
+      .click();
+    await page
+      .getByRole("option", { name: "只放进文献库", exact: true })
+      .click();
+    await choose
+      .getByRole("button", { name: "只放进文献库", exact: true })
+      .click();
+    await choose.waitFor({ state: "detached" });
+    expect(await f.open()).toBe(true);
+    expect(await f.panel.locator("header .find-place").textContent()).toBe(
+      "放进文献库",
+    );
+    await f.box.fill("https://doi.org/10.5555/lookup-other");
+    made = created();
+    await f.add.click();
+    expect((await finished(await made)).folder_ids).toBeUndefined();
+    expect(
+      (await w.env.app.library.search({ query: {} })).items.some(
+        (item) =>
+          item.literature.metadata.identifiers[0]?.value ===
+          "10.5555/lookup-other",
+      ),
+    ).toBe(true);
+    expect(await inFolder()).toEqual(
+      [FIXTURE_DOI, "10.5555/lookup-unique"].sort(),
+    );
+    // Opened again, the place follows the folder in view once more.
+    await f.ball.click();
+    await f.dialog.waitFor();
+    await place.waitFor();
+    expect(w.errors).toEqual([]);
+  } finally {
     await w.close();
   }
 }, 120_000);

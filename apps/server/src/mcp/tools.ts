@@ -1426,7 +1426,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "add_literatures",
-    "Add papers synchronously by DOI/URL/arXiv/PMID/title (text <=786,432 UTF-8 bytes or lines <=200 lines) or from one parsed reference (from_reference: {literature_id, reference_id, doi?}); pass exactly one. Queries configured metadata sources only (no model/PDF download). Returns added papers and not_added items, or {outcome, literature_id, batch_id, title}.",
+    "Add papers synchronously by DOI/URL/arXiv/PMID/title (text <=786,432 UTF-8 bytes or lines <=200) with optional folder_ids (<=100 existing folders), or from one parsed reference (from_reference: {literature_id, reference_id, doi?}; no folder_ids). Queries configured metadata sources only (no model/PDF). Returns added/not_added or {outcome, literature_id, batch_id, title}.",
     object(
       {
         text: { type: "string", minLength: 1, maxLength: 786432 },
@@ -1436,6 +1436,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
           maxItems: 200,
           items: { type: "string", maxLength: 8192 },
         },
+        folder_ids: { type: "array", maxItems: 100, items: id },
         from_reference: object(
           {
             literature_id: id,

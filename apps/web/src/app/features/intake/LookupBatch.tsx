@@ -29,8 +29,53 @@ import {
 import { useApi } from "../../data/query.js";
 import { useShell } from "../../shell/context.js";
 import { lookupReason } from "../../strings.js";
+import { folderTrail } from "../library/FolderChoice.js";
+import { openFolder, useFolders } from "../library/Folders.js";
 import { Counts, MergedLine } from "./batch-parts.js";
 import { batchKey } from "./batch-reads.js";
+
+/**
+ * “放进文件夹「合成路径 › new」” under a lookup batch's title (page specs
+ * “找文献 · 指定文献”), each name opening its folder. When the service found
+ * the folder gone as it took the papers in, “文件夹已删除，没有放入”: its
+ * name went with it, and the tree read here may not know it yet. Nothing
+ * for a batch without folders.
+ */
+export function LookupFolders({
+  ids,
+  summary,
+}: {
+  ids: readonly string[];
+  summary: BatchSummary | undefined;
+}) {
+  const items = useFolders().data?.items;
+  const gone = summary?.excluded.some(
+    (item) => item.kind === "intake-folder-target-missing",
+  );
+  // The web sends one folder; an Agent may send several, and then which
+  // one went is not told.
+  if (gone && ids.length === 1)
+    return <p className="ui-description">文件夹已删除，没有放入</p>;
+  const here = ids.flatMap((id) => {
+    const trail = items ? folderTrail(items, id) : null;
+    return trail ? [{ id, trail }] : [];
+  });
+  if (!here.length) return null;
+  return (
+    <p className="ui-description intake-batch-folders">
+      放进文件夹
+      {here.map(({ id, trail }, index) => (
+        <span key={id}>
+          {index ? "、" : ""}「
+          <Button variant="text" onPress={() => openFolder(id)}>
+            {trail}
+          </Button>
+          」
+        </span>
+      ))}
+    </p>
+  );
+}
 
 /** A `lookup` batch's line counts (literature materials 6.4.10), zeros left out. */
 const lineItems = (l: IntakeLookupSummary) =>

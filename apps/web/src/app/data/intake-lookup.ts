@@ -40,15 +40,21 @@ export class LookupFailure extends Error {
  * fail with the network), its page is opened as on success, since it says
  * what happened; cancelled with nothing taken in, or unreadable, the step's
  * error is thrown as a `LookupFailure` saying which.
+ *
+ * `folderIds` go with the batch: the service puts the papers it takes in,
+ * new ones and those already in the library, into these folders (technical
+ * 03 6.4.12 “文件夹”).
  */
 export async function submitLookup(
   api: ApiClient,
   text: string,
+  folderIds: readonly string[] = [],
 ): Promise<string> {
   const { batch } = await api.call("/api/v1/intake/batches", {
     format: "lookup",
     source: null,
     scope: `网页指定 ${lookupLineCount(text)} 行`,
+    ...(folderIds.length ? { folder_ids: [...folderIds] } : {}),
   });
   const id = readBatch(batch).batch_id;
   try {

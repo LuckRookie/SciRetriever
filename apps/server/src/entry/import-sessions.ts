@@ -5259,20 +5259,20 @@ export class ImportSessionService extends ImportSessionReadService {
       }
     });
   }
-  /**
-   * Local synchronous lookup (CLI and stdio MCP; literature materials 6.4.12):
-   * recognized lines are admitted; lines needing a choice and unrecognized
-   * lines are not, and are listed with their candidates instead.
-   */
+  /** Local synchronous lookup (CLI and MCP; 6.4.12): admits recognized lines. */
   addLiteratures(
     text: string,
     origin: "web" | "cli" | "mcp",
+    folderIds: readonly string[] = [],
   ): Promise<IntakeLookupResult> {
     return this.tracked(async () => {
-      const s = await this.create(
-        { format: "lookup", source: null, scope: "named literatures" },
-        { kind: "local", origin },
-      );
+      const req = {
+        format: "lookup",
+        source: null,
+        scope: "named literatures",
+        folder_ids: folderIds,
+      };
+      const s = await this.create(req, { kind: "local", origin });
       try {
         await this.putData(s.batch_id, 0, text);
         await this.preview(s.batch_id, { autoAdmit: false });

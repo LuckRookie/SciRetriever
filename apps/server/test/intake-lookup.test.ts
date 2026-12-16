@@ -635,3 +635,154 @@ it("cancels lookup recognition promptly when recognizeNamed ignores AbortSignal"
     await f.close();
   }
 }, 20_000);
+
+it("supports optional folder_ids on synchronous add_literatures and CLI import lookup", async () => {
+  const f = await fixture();
+  const host = createMcpServer({
+    home: f.home,
+    maintenance: true,
+    sharedApplications: true,
+    applicationFactory: async () => f.app,
+  });
+  const [server, transport] = InMemoryTransport.createLinkedPair(),
+    client = new Client({ name: "lookup-folder-fixture", version: "1" });
+  const cliHome = await mkdtemp(join(tmpdir(), "sciretriever-lookup-folder-"));
+  try {
+    await host.connect(server);
+    await client.connect(transport);
+    const seed = await f.app.importSessions.addLiteratures(
+      "10.5555/kept",
+      "web",
+    );
+    const keptId = seed.added[0]!.literature_id;
+    const targetFolder = (
+      (await f.app.folders.manage({
+        operation: "create",
+        request: {
+          name: "Lookup Sync Folder",
+          parent_id: null,
+          position: null,
+        },
+      })) as { folder_id: string }
+    ).folder_id;
+
+    // 1. MCP add_literatures with folder_ids: existing (matched) + new (created) enter folder; unrecognized does not.
+    const ok = await client.callTool({
+      name: "add_literatures",
+      arguments: {
+        lines: [
+          "10.5555/kept",
+          "10.5555/known",
+          "Completely unrecognized synthetic title here",
+        ],
+        folder_ids: [targetFolder],
+      },
+    });
+    expect(ok.isError).not.toBe(true);
+    const result = (ok.structuredContent as { result: IntakeLookupResult })
+      .result;
+    expect(result.added).toMatchObject([
+      {
+        line: 1,
+        text: "10.5555/kept",
+        disposition: "matched",
+        literature_id: keptId,
+      },
+      { line: 2, text: "10.5555/known", disposition: "created" },
+    ]);
+    const knownId = result.added[1]!.literature_id;
+    expect(result.not_added).toMatchObject([
+      {
+        line: 3,
+        text: "Completely unrecognized synthetic title here",
+        disposition: "excluded",
+        reason: "lookup-unrecognized",
+      },
+    ]);
+    const members = await f.app.library.search({
+      query: { folder: { id: targetFolder, include_descendants: false } },
+      limit: 20,
+    });
+    expect(
+      members.items.map((item) => item.literature.literature_id).sort(),
+    ).toEqual([keptId, knownId].sort());
+    expect(
+      await f.app.library.intakeBatches({
+        operation: "get",
+        request: { batch_id: result.intake_batch_id },
+      }),
+    ).toMatchObject({ folder_ids: [targetFolder], state: "finished" });
+
+    // 2. Missing folder UUID or duplicate folder UUID fails whole request with intake-folder-target-missing before recognition.
+    const lookupBefore = sources.lookup.mock.calls.length,
+      searchBefore = sources.search.mock.calls.length;
+    const missing = await client.callTool({
+      name: "add_literatures",
+      arguments: {
+        lines: ["A uniquely titled synthetic survey"],
+        folder_ids: [randomUUID()],
+      },
+    });
+    expect(missing.isError).toBe(true);
+    expect(JSON.stringify(missing.structuredContent)).toContain(
+      "intake-folder-target-missing",
+    );
+    const dup = await client.callTool({
+      name: "add_literatures",
+      arguments: {
+        lines: ["A uniquely titled synthetic survey"],
+        folder_ids: [targetFolder, targetFolder],
+      },
+    });
+    expect(dup.isError).toBe(true);
+    expect(JSON.stringify(dup.structuredContent)).toContain(
+      "intake-folder-target-missing",
+    );
+    expect(sources.lookup.mock.calls.length).toBe(lookupBefore);
+    expect(sources.search.mock.calls.length).toBe(searchBefore);
+    expect(
+      (await f.app.library.search({ query: {}, limit: 20 })).items
+        .map((item) => item.literature.literature_id)
+        .sort(),
+    ).toEqual([keptId, knownId].sort());
+
+    // 3. from_reference + folder_ids is rejected.
+    const refWithFolder = await client.callTool({
+      name: "add_literatures",
+      arguments: {
+        from_reference: { literature_id: keptId, reference_id: "1" },
+        folder_ids: [targetFolder],
+      },
+    });
+    expect(refWithFolder.isError).toBe(true);
+    expect(JSON.stringify(refWithFolder.structuredContent)).toContain(
+      "invalid-contract",
+    );
+
+    // 4. CLI import lookup with missing folder_ids fails whole request with intake-folder-target-missing.
+    await mkdir(join(cliHome, ".sciretriever"), { mode: 0o700 });
+    await writeFile(
+      join(cliHome, ".sciretriever", "config.toml"),
+      '[sources.metadata]\nmode = "custom"\nproviders = []\n',
+      { mode: 0o600 },
+    );
+    const cliReq = join(cliHome, "lookup-missing-folder.json");
+    await writeFile(
+      cliReq,
+      JSON.stringify({ text: "10.5555/offline\n", folder_ids: [randomUUID()] }),
+    );
+    const err: string[] = [];
+    const cli = await runCli(["import", "lookup", "--request", cliReq], {
+      home: cliHome,
+      stdout: () => {},
+      stderr: (v) => err.push(v),
+    });
+    expect(cli.code).not.toBe(0);
+    expect(err.join("")).toContain("intake-folder-target-missing");
+  } finally {
+    await client.close();
+    await host.close();
+    await f.close();
+    await rm(cliHome, { recursive: true, force: true });
+  }
+}, 60_000);

@@ -62,7 +62,12 @@ import { errorMessage, intakeStrings, shortTime } from "../../strings.js";
 import { BatchBadge, Counts, MergedLine, PartsBar } from "./batch-parts.js";
 import { skippedByBatch } from "../../data/intake-drop.js";
 import { ParseDialog } from "./ParseDialog.js";
-import { LookupCounts, LookupLines, LookupReport } from "./LookupBatch.js";
+import {
+  LookupCounts,
+  LookupFolders,
+  LookupLines,
+  LookupReport,
+} from "./LookupBatch.js";
 import { batchKey, batchReadMs, useBatchStatus } from "./batch-reads.js";
 import {
   WithdrawalReport,
@@ -810,6 +815,9 @@ export function BatchPage({ id }: { id: string }) {
             />
           </span>
         </div>
+        {named ? (
+          <LookupFolders ids={batch.folder_ids} summary={summary} />
+        ) : null}
         <p className="ui-description">
           {[
             `来源 ${batchSource(batch)}`,

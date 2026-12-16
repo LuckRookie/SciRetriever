@@ -497,6 +497,7 @@
     "apps/web/test/next-library-attachments.test.ts": 28,
     "apps/web/test/next-library-density.test.ts": 80.9,
     "apps/web/test/next-library-drop-import.test.ts": 56,
+    "apps/web/test/next-library-find-ball.test.ts": 30.0,
     "apps/web/test/next-library-heads.test.ts": 40.0,
     "apps/web/test/next-library-panel-fit.test.ts": 15.5,
     "apps/web/test/next-library-preview.test.ts": 26.1,

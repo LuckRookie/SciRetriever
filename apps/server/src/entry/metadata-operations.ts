@@ -4,6 +4,7 @@ import {
   ContractValidationError,
   isIntakeBibliographyFormat,
   IMPORT_LIMITS,
+  parseAssetId,
   parseLiteratureId,
 } from "@sciretriever/contracts";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
@@ -15,6 +16,60 @@ import {
 } from "./query-operations.js";
 import { ImportSessionError } from "./import-files.js";
 import { submitMetadataTask } from "./metadata-task.js";
+
+function parseLookupFolderIds(value: unknown): readonly string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > IMPORT_LIMITS.folder_ids)
+    throw new ContractValidationError();
+  const parsed = value.map(parseAssetId);
+  if (new Set(parsed).size !== parsed.length)
+    throw new ProductOperationError("intake-folder-target-missing");
+  return parsed;
+}
+function parseLookupRequest(value: unknown):
+  | { readonly kind: "reference"; readonly from_reference: unknown }
+  | {
+      readonly kind: "lines";
+      readonly text: string;
+      readonly folder_ids: readonly string[];
+    } {
+  const r = inputRecord(
+    value,
+    [],
+    ["text", "lines", "from_reference", "folder_ids"],
+  );
+  const supplied =
+    Number(Object.hasOwn(r, "text")) +
+    Number(Object.hasOwn(r, "lines")) +
+    Number(Object.hasOwn(r, "from_reference"));
+  if (supplied !== 1) throw new ContractValidationError();
+  if (Object.hasOwn(r, "from_reference")) {
+    if (Object.hasOwn(r, "folder_ids")) throw new ContractValidationError();
+    return { kind: "reference", from_reference: r.from_reference };
+  }
+  let text: string;
+  if (Object.hasOwn(r, "text")) {
+    if (typeof r.text !== "string") throw new ContractValidationError();
+    text = r.text;
+  } else {
+    if (
+      !Array.isArray(r.lines) ||
+      r.lines.some((l) => typeof l !== "string" || /[\r\n]/u.test(l))
+    )
+      throw new ContractValidationError();
+    text = (r.lines as string[]).join("\n");
+  }
+  if (
+    !text.trim() ||
+    new TextEncoder().encode(text).byteLength > IMPORT_LIMITS.request_bytes
+  )
+    throw new ContractValidationError();
+  return {
+    kind: "lines",
+    text,
+    folder_ids: parseLookupFolderIds(r.folder_ids),
+  };
+}
 export function createMetadataOperations(app: Application) {
   const operations = {
     discovery: async (value: unknown, signal?: AbortSignal) => {
@@ -150,35 +205,17 @@ export function createMetadataOperations(app: Application) {
         throw error;
       }
     },
-    /** {text}, {lines} (6.4.12), or {from_reference} (6.4.15), mutually exclusive. */
+    /** {text}, {lines} (6.4.12; optional folder_ids), or {from_reference} (6.4.15), mutually exclusive. */
     importLookup: async (value: unknown, signal?: AbortSignal) => {
-      const r = inputRecord(value, [], ["text", "lines", "from_reference"]);
-      const supplied =
-        Number(Object.hasOwn(r, "text")) +
-        Number(Object.hasOwn(r, "lines")) +
-        Number(Object.hasOwn(r, "from_reference"));
-      if (supplied !== 1) throw new ContractValidationError();
-      if (Object.hasOwn(r, "from_reference"))
-        return operations.addFromReference(r.from_reference, signal);
-      let text: string;
-      if (Object.hasOwn(r, "text")) {
-        if (typeof r.text !== "string") throw new ContractValidationError();
-        text = r.text;
-      } else {
-        if (
-          !Array.isArray(r.lines) ||
-          r.lines.some((l) => typeof l !== "string" || /[\r\n]/u.test(l))
-        )
-          throw new ContractValidationError();
-        text = (r.lines as string[]).join("\n");
-      }
-      if (
-        !text.trim() ||
-        new TextEncoder().encode(text).byteLength > IMPORT_LIMITS.request_bytes
-      )
-        throw new ContractValidationError();
+      const parsed = parseLookupRequest(value);
+      if (parsed.kind === "reference")
+        return operations.addFromReference(parsed.from_reference, signal);
       try {
-        return await app.importSessions.addLiteratures(text, intakeOrigin());
+        return await app.importSessions.addLiteratures(
+          parsed.text,
+          intakeOrigin(),
+          parsed.folder_ids,
+        );
       } catch (error) {
         // Intake codes such as intake-lookup-too-many reach the caller as is.
         if (error instanceof ImportSessionError)

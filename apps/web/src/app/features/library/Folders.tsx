@@ -14,13 +14,11 @@ import {
 import type { FolderNode, LibraryQuery } from "@sciretriever/contracts";
 import {
   Button,
-  Checkbox,
   ConfirmDialog,
   Dialog,
   Icon,
   IconButton,
   Menu,
-  Select,
   TextField,
   useToast,
   type MenuOption,
@@ -763,131 +761,5 @@ export function LibraryFolders({
         }}
       />
     </div>
-  );
-}
-
-/**
- * Pick or create a folder, then put the given papers in it. Opened from a
- * folder (`from`), it moves them: they leave that folder unless the reader
- * keeps them there. A paper never leaves the library this way.
- */
-export function MoveToFolderDialog({
-  ids,
-  from,
-  onClose,
-}: {
-  ids: readonly string[];
-  from?: { id: string; label: string } | null;
-  onClose: () => void;
-}) {
-  const api = useApi(),
-    shell = useShell(),
-    queries = useQueryClient();
-  const folders = useFolders();
-  const paths = folderPaths(folders.data?.items ?? []);
-  const [chosen, setChosen] = useState("");
-  const [created, setCreated] = useState("");
-  const [keep, setKeep] = useState(false);
-  const same = !!from && chosen === from.id && !created.trim();
-  const move = useMutation({
-    mutationFn: async () => {
-      let id = chosen;
-      if (created.trim()) {
-        const node = await manageFolder(api, {
-          operation: "create",
-          request: {
-            parent_id: chosen || null,
-            name: created.trim(),
-            position: null,
-          },
-        });
-        id = "folder_id" in node ? node.folder_id : "";
-      }
-      const result = await manageFolder(api, {
-        operation: "add",
-        request: { folder_id: id, literature_ids: ids },
-      });
-      const leaves = !!from && !keep && id !== from.id;
-      if (leaves)
-        await manageFolder(api, {
-          operation: "remove",
-          request: { folder_id: from.id, literature_ids: ids },
-        });
-      return {
-        name:
-          created.trim() ||
-          paths.find((path) => path.id === id)?.label ||
-          "文件夹",
-        changed: "changed" in result ? result.changed : 0,
-        leaves,
-      };
-    },
-    // Even a failure may have changed one of the two folders.
-    onSettled: () => {
-      void queries.invalidateQueries({ queryKey: ["folders"] });
-      void queries.invalidateQueries({ queryKey: ["library"] });
-    },
-    onSuccess: ({ name, changed, leaves }) => {
-      if (leaves) shell.setSelected(new Set());
-      shell.notify(
-        leaves
-          ? `已移动 ${ids.length.toLocaleString()} 篇文献到「${name}」`
-          : `已放入「${name}」：新增 ${changed.toLocaleString()} 篇`,
-      );
-      onClose();
-    },
-  });
-  return (
-    <Dialog
-      title={from ? "移动到文件夹" : "放入文件夹"}
-      isOpen
-      onOpenChange={(value) => {
-        if (!value) onClose();
-      }}
-      footer={
-        <Button
-          variant="primary"
-          isPending={move.isPending}
-          disabledReason={
-            same
-              ? "所选文献已在此文件夹中。"
-              : chosen || created.trim()
-                ? undefined
-                : "请选择或新建一个文件夹。"
-          }
-          onPress={() => move.mutate()}
-        >
-          {from && !keep ? "移动" : "放入"}
-        </Button>
-      }
-    >
-      <p>
-        {from
-          ? `将已选的 ${ids.length.toLocaleString()} 篇文献从「${from.label}」移动到另一个文件夹。`
-          : `将已选的 ${ids.length.toLocaleString()} 篇文献放入文件夹。它们仍在文献库中。`}
-      </p>
-      <Select
-        label="文件夹"
-        value={chosen}
-        onChange={setChosen}
-        placeholder={paths.length ? "请选择" : "尚无文件夹"}
-        options={paths.map((path) => ({ value: path.id, label: path.label }))}
-      />
-      <TextField
-        label={chosen ? "或在其中新建子文件夹" : "或新建文件夹"}
-        value={created}
-        onChange={setCreated}
-      />
-      {from ? (
-        <Checkbox isSelected={keep} onChange={setKeep}>
-          同时保留在「{from.label}」里
-        </Checkbox>
-      ) : null}
-      {move.isError ? (
-        <p className="ui-error-text" role="alert">
-          {errorMessage(move.error)}
-        </p>
-      ) : null}
-    </Dialog>
   );
 }

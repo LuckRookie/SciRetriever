@@ -528,6 +528,7 @@ sciretriever config test --all
 命令语义为：
 
 - `import metadata` 读取 BibTeX/BibLaTeX、RIS 或 CSL JSON，经入库过程一次完成建批次、交数据与认篇入库，允许创建或命中 Literature。它在 CLI 进程里同步跑完，命令名与结果格式不变（[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)）；
+- `import lookup --request FILE|-` 同步按行指定文献，请求 JSON 为 `{text}`、`{lines}`（可带 `folder_ids`，最多 100 个已有文件夹 UUID；重复或不存在时整个请求失败返回 `intake-folder-target-missing`，不认篇、不入库）或单条参考文献 `{from_reference}`（不接受 `folder_ids`）三选一，与 MCP 的 `add_literatures` 共用同一处理（[文献与材料 6.4.12](03-literature-materials.md#6412-指定文献逐行给出标识或标题)）；
 - `import pdf` 必须指定一个已经存在的具体 Literature，复制、检查并接纳用户 PDF，不隐式继续 Parsing/Analysis。它是[补 PDF](#242-入库-http)的包装，没有大小上限，归入 CLI 当天的“补充文件”开放批次；命令名与结果格式不变。另提供 `import supplement-pdf ID SOURCE`，返回与补 PDF HTTP 一致的 `{batch_id, file}`（`uploaded`/`existing`/`conflict`，不覆盖已有主 PDF）。MCP 的 `begin_pdf_upload`、`append_pdf_upload`、`commit_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload` 同样是它的包装，其中 `commit_pdf_upload` 仅在 stdio 保留既有 receipt 格式，`supplement_pdf_upload` 在 stdio 与 HTTP 版 MCP 均返回 `{batch_id, file}`。这些命令与工具的说明文字称“入库”，不称“导入会话”；
 - `export metadata` 按已接受的导出范围与格式原子发布书目文件；
 - `export pdf` 和 `export content` 从一个具体 LiteratureDetail 取得当前主 PDF 或规范轻结构化 Markdown 引用，再按 artifact 导出规则写入用户目标。
@@ -1472,7 +1473,7 @@ MCP 服务进程存续期间任务可在工具调用之间继续；关闭进程�
 
 SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥。`Mcp-Protocol-Version`、初始化与取消通知由 SDK 处理；不保存 event store，断线不承诺重放旧响应，应按稳定任务/结果 ID 查询事实。协议会话只在进程内，重启后重新初始化，不形成业务状态或 catalog 表。
 
-工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 版 MCP 只有完整权限，能调用全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（列出的只有核心工具，其余按需取用，见下面“核心工具与按需取用”）（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures`（含逐行 `text`/`lines` 与单条参考文献 `from_reference`）与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`。
+工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 版 MCP 只有完整权限，能调用全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（列出的只有核心工具，其余按需取用，见下面“核心工具与按需取用”）（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures`（含逐行 `text`/`lines`（可选 `folder_ids`，最多 100 个已有文件夹 UUID，重复或不存在时整个请求返回 `intake-folder-target-missing`）与单条参考文献 `from_reference`（不接受 `folder_ids`））与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`。
 
 #### 核心工具与按需取用
 

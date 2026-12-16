@@ -40,9 +40,9 @@ python3 "$SKILL_DIR/scripts/import_files.py" <文件或文件夹>
 
 ## 使用者点名要某几篇
 
-使用者给出的是 DOI、文献的网址或标题，而不是文件时，用 MCP 的 `add_literatures`：`text` 或 `lines` 每行一篇，最多 200 行。认出的同步加入文献库；一个标题对上几篇或没认出的不加入，列在 `not_added` 里，带原因与候选。把这些交给使用者，请他给出 DOI 或更完整的标题，不要替他选。不支持的网址、太短或太长的标题、重复的行按行号原样告诉他。
+使用者给出的是 DOI、文献的网址或标题，而不是文件时，用 MCP 的 `add_literatures`：`text` 或 `lines` 每行一篇，最多 200 行；需要直接放进文件夹时同时传可选的 `folder_ids`（最多 100 个已有文件夹 UUID，重复或不存在的文件夹会使整个请求返回 `intake-folder-target-missing`、不认篇也不入库）。认出的文献（含新增、已在库与恢复的）同步加入文献库并放入这些文件夹；一个标题对上几篇或没认出的不加入也不放文件夹，列在 `not_added` 里，带原因与候选。把这些交给使用者，请他给出 DOI 或更完整的标题，不要替他选。不支持的网址、太短或太长的标题、重复的行按行号原样告诉他。
 
-`add_literatures` 也支持传入 `from_reference: { literature_id, reference_id, doi? }`，一次一篇。`reference_id` 是这篇文献参考文献表里那一条的序号 `reference_index`，写成字符串；用按需取用的 `document_inspect` 的 `reference-texts` 读这篇的参考文献就能看到。多篇时逐条调用，或把它们的 DOI 一起交给逐行的 `add_literatures`。它与 `text`、`lines` 互斥，从一篇文献已解析的参考文献里同步入库单篇：优先使用该条参考文献已解析出的 DOI（此时忽略可选的 `doi`）；若参考文献本身没有解析出 DOI，可使用请求里可选的 `doi`（须为合法 DOI 写法，按规范写法比较；不合法时拒绝），两样都没有时返回 `reference-without-doi`，归属不符返回 `reference-not-found`。结果返回 `{ outcome, literature_id, batch_id, title }`：已在文献库为 `in-library`，原为候选则直接收入库为 `collected`（两者都不建批次），库内没有则建单条 `lookup` 批次同步查书目入库为 `added`（来源均无书目时以参考文献解析出的题名、作者、年份、期刊与 DOI 入库并标为书目待补）；不会自动获取 PDF 或加入文件夹。
+`add_literatures` 也支持传入 `from_reference: { literature_id, reference_id, doi? }`，一次一篇。`reference_id` 是这篇文献参考文献表里那一条的序号 `reference_index`，写成字符串；用按需取用的 `document_inspect` 的 `reference-texts` 读这篇的参考文献就能看到。多篇时逐条调用，或把它们的 DOI 一起交给逐行的 `add_literatures`。它与 `text`、`lines` 互斥，从一篇文献已解析的参考文献里同步入库单篇：优先使用该条参考文献已解析出的 DOI（此时忽略可选的 `doi`）；若参考文献本身没有解析出 DOI，可使用请求里可选的 `doi`（须为合法 DOI 写法，按规范写法比较；不合法时拒绝），两样都没有时返回 `reference-without-doi`，归属不符返回 `reference-not-found`。结果返回 `{ outcome, literature_id, batch_id, title }`：已在文献库为 `in-library`，原为候选则直接收入库为 `collected`（两者都不建批次），库内没有则建单条 `lookup` 批次同步查书目入库为 `added`（来源均无书目时以参考文献解析出的题名、作者、年份、期刊与 DOI 入库并标为书目待补）；不会自动获取 PDF 或加入文件夹；`from_reference` 不接受 `folder_ids`（同时传会按参数错误拒绝）。
 
 ## 给库里已有的文献补 PDF
 

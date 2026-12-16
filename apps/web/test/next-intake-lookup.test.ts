@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { parseFolderNode } from "@sciretriever/contracts";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -214,3 +215,126 @@ it("finds named papers line by line and takes them in: recognized, in the librar
     await w.close();
   }
 }, 180000);
+
+it("puts the papers named into the folder chosen beside 查找文献: new and already in the library alike; the batch page says where under its title and opens the folder; a folder deleted before the papers came in is said so (page specs “找文献 · 指定文献”)", async () => {
+  const OTHER = work("Another synthetic paper", "10.5555/lookup-other");
+  // Recognition can be held, to delete the folder meanwhile.
+  let hold: Promise<void> | null = null;
+  const sources = lookupSources(
+    [UNIQUE, OTHER],
+    () => hold ?? Promise.resolve(),
+  );
+  const ids = { new: "", gone: "" };
+  const w = await nextWorkspace({
+    path: "/?view=disc",
+    ready: ".intake-form",
+    core: sources.core,
+    setup: async (env) => {
+      const create = async (name: string, parent_id: string | null) =>
+        parseFolderNode(
+          await env.app.folders.manage({
+            operation: "create",
+            request: { name, parent_id, position: null },
+          }),
+        ).folder_id;
+      ids.new = await create("new", await create("合成路径", null));
+      ids.gone = await create("gone", null);
+    },
+  });
+  try {
+    const page = w.page;
+    await page.getByRole("tab", { name: "指定文献", exact: true }).click();
+    const panel = page.getByRole("tabpanel");
+    const box = panel.getByRole("textbox", {
+      name: "每行一篇：DOI、文献的网址，或完整的标题。",
+    });
+    const find = panel.getByRole("button", { name: "查找文献", exact: true });
+    const choose = async (option: string, from: string, to: string) => {
+      await panel.getByRole("button", { name: `文件夹：${from}` }).click();
+      const dialog = page.getByRole("dialog", {
+        name: "放入文件夹",
+        exact: true,
+      });
+      await dialog
+        .getByRole("button", { name: /文件夹/u })
+        .and(page.locator('[aria-haspopup="listbox"]'))
+        .click();
+      await page.getByRole("option", { name: option, exact: true }).click();
+      await dialog
+        .getByRole("button", { name: "选定此文件夹", exact: true })
+        .click();
+      await dialog.waitFor({ state: "detached" });
+      await panel.getByRole("button", { name: `文件夹：${to}` }).waitFor();
+    };
+    const view = page.getByRole("region", { name: "批次", exact: true });
+    const ended = () =>
+      view
+        .locator(".intake-batch-state .ui-badge")
+        .filter({ hasText: /^(已完成|部分完成)$/u })
+        .waitFor({ timeout: 30_000 });
+    const members = async (id: string) =>
+      (
+        await w.env.app.library.search({
+          query: { folder: { id, include_descendants: false } },
+          limit: 50,
+        })
+      ).items
+        .map((item) => item.literature.metadata.identifiers[0]?.value)
+        .sort();
+
+    // None by default.
+    await choose("合成路径 / new", "不放入文件夹", "合成路径 › new");
+    await box.fill(
+      [
+        `https://doi.org/${UNIQUE.metadata.identifiers[0]!.value}`,
+        `doi:${FIXTURE_DOI}`,
+      ].join("\n"),
+    );
+    const sent = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/api/v1/intake/batches",
+    );
+    await find.click();
+    expect((await sent).postDataJSON().request.folder_ids).toEqual([ids.new]);
+    await ended();
+    const where = view.locator(".intake-batch-folders");
+    await expect
+      .poll(() => where.textContent())
+      .toBe("放进文件夹「合成路径 › new」");
+    await expect
+      .poll(() => members(ids.new))
+      .toEqual([FIXTURE_DOI, "10.5555/lookup-unique"].sort());
+    // The name opens the folder.
+    await where.getByRole("button", { name: "合成路径 › new" }).click();
+    await expect.poll(() => decodeURIComponent(page.url())).toContain(ids.new);
+    await expect.poll(() => page.locator(".paper-row").count()).toBe(2);
+
+    // Left and come back: none again. The folder goes while the line is
+    // recognized: the paper is taken in, put nowhere, and the page says so.
+    await page.goto(`${w.origin}/?view=disc`);
+    await page.getByRole("tab", { name: "指定文献", exact: true }).click();
+    await panel.getByRole("button", { name: "文件夹：不放入文件夹" }).waitFor();
+    await choose("gone", "不放入文件夹", "gone");
+    let release = () => {};
+    hold = new Promise<void>((resolve) => (release = resolve));
+    await box.fill("https://doi.org/10.5555/lookup-other");
+    await find.click();
+    await view
+      .getByRole("heading", { name: "指定文献", exact: true })
+      .waitFor();
+    await w.env.app.folders.manage({
+      operation: "delete",
+      request: { folder_id: ids.gone },
+    });
+    release();
+    await ended();
+    await expect
+      .poll(() => view.locator(".intake-batch-header").innerText())
+      .toContain("文件夹已删除，没有放入");
+    expect(await where.count()).toBe(0);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180_000);

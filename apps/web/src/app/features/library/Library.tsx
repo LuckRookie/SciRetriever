@@ -196,8 +196,8 @@ import {
   type SelectionGroup,
 } from "./selection.js";
 import { useSelectionAcquire } from "./acquire-selection.js";
+import { MoveToFolderDialog } from "./FolderChoice.js";
 import {
-  MoveToFolderDialog,
   LITERATURE_DRAG,
   folderPaths,
   openBatch,
@@ -3015,7 +3015,7 @@ export default function Library() {
       {acquire && (
         <AcquireDialog scope={acquire} onClose={() => setAcquire(null)} />
       )}
-      {mutable && !trash ? <FindBall /> : null}
+      {mutable && !trash ? <FindBall folder={folder?.id ?? null} /> : null}
     </section>
   );
 }
