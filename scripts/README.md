@@ -21,6 +21,8 @@
 - [test-tiers.mjs](test-tiers.mjs)：`pnpm test:fast`、`test:related`、`test:slow`、`test:tiers` 的实现；按 `tests/test-tiers.json` 里各文件的实测耗时选出一级测试交给 Vitest，`measure` 从本机 Vitest 结果缓存更新这份耗时。分级的用法见 [tests/README.md](../tests/README.md#测试分级)。
 - [test-network-guard.mjs](test-network-guard.mjs)：Vitest 的 global setup；经 `NODE_OPTIONS --import` 预载进每个测试进程和继承环境的 Node 子进程，立即拒绝 localhost 以外的 DNS 名和公网地址连接，结束时列出被拒绝的访问并使本轮失败。测试配置用 `apps/server/test/offline-sources.ts` 把未设置的元数据与 PDF 来源固定为空。
 
+- [worker.sh](worker.sh)：执行者工作树的派出、每轮提交、合入主检出与清理，用法见[任务委派 §4](../docs/development/agent-dispatch.md#4-派出与收取)。
+
 - [prune-retired-runtime.mjs](prune-retired-runtime.mjs)：正式 build 在 TypeScript 编译后只移除已退役 `parsing/service` 与 `parsing/publication` 的 JS、声明及 map 文件；拒绝输出目录/目标文件符号链接，保留其它产物。安装包回归验证旧模块不会经 dist glob 再次分发。
 
 - [build-reader-assets.mjs](build-reader-assets.mjs)：与正式构建及测试共用的阅读模块、worker、字体/样式和许可文件打包。
