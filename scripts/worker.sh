@@ -43,8 +43,12 @@ status)
 prepare)
   wt=${1:?worktree}
   [[ $(dirty "$wt") -eq 0 ]] || die "refused: $wt has uncommitted changes (snapshot and land them, or clean it by hand)"
-  [[ $(ahead "$wt") -eq 0 ]] || git -C "$repo" merge-base --is-ancestor "$(git -C "$wt" rev-parse HEAD)" master ||
-    die "refused: $wt has commits master lacks (land them first): $(git -C "$repo" log --oneline "master..$(git -C "$wt" rev-parse HEAD)" | head -5)"
+  tip=$(git -C "$wt" rev-parse HEAD)
+  # Landed rounds are squashed into one master commit, so the branch tip is
+  # not an ancestor of master: land records the tip it took (refs/worker-landed).
+  landed=$(git -C "$repo" rev-parse -q --verify "refs/worker-landed/$(branch_of "$wt")" || true)
+  [[ $(ahead "$wt") -eq 0 || $tip == "$landed" ]] ||
+    die "refused: $wt has commits master lacks (land them first): $(git -C "$repo" log --oneline "master..$tip" | head -5)"
   git -C "$wt" reset -q                     # also drops intent-to-add marks
   git -C "$wt" checkout -q -B "$(branch_of "$wt")" master
   [[ $(git -C "$wt" rev-parse HEAD) == "$main" && $(dirty "$wt") -eq 0 ]] || die "prepare failed: $wt is not at master"
@@ -74,6 +78,7 @@ land)
   n=$(git -C "$repo" rev-list --count "master..$tip")
   ((n > 0)) || die "nothing to land from $wt"
   git -C "$repo" cherry-pick --no-commit "master..$tip"
+  git -C "$repo" update-ref "refs/worker-landed/$(branch_of "$wt")" "$tip"
   git -C "$repo" diff --cached --stat | tail -1
   echo "staged $n commit(s) from $wt; review, then commit here and run: worker.sh prepare $wt"
   ;;
@@ -86,11 +91,12 @@ cleanup)
       if [[ ! -d $wt ]]; then
         echo "prune  $wt (missing)"; continue
       fi
-      if [[ $(dirty "$wt") -eq 0 && $(ahead "$wt") -eq 0 ]]; then
+      landed=$(git -C "$repo" rev-parse -q --verify "refs/worker-landed/$(branch_of "$wt")" || true)
+      if [[ $(dirty "$wt") -eq 0 && ($(ahead "$wt") -eq 0 || $(git -C "$wt" rev-parse HEAD) == "$landed") ]]; then
         echo "remove $wt [$(branch_of "$wt")]"
         if [[ $apply == --apply ]]; then
           b=$(branch_of "$wt"); git -C "$repo" worktree remove "$wt"
-          [[ $b == "(detached)" ]] || git -C "$repo" branch -d -q "$b"
+          [[ $b == "(detached)" ]] || { git -C "$repo" branch -D -q "$b"; git -C "$repo" update-ref -d "refs/worker-landed/$b" 2>/dev/null || true; }
         fi
       else
         echo "keep   $wt [$(branch_of "$wt")] ahead=$(ahead "$wt") dirty=$(dirty "$wt")"
