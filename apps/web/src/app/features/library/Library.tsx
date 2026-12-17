@@ -1428,7 +1428,9 @@ export default function Library() {
   const acquiring = useSelectionAcquire({
     whole:
       wholeScope?.key === scopeKey && wholeScope.size === shell.selected.size,
-    noPdf: groups["no-pdf"],
+    // A software item is never searched for a PDF (literature materials 4.5).
+    noPdf: groups["no-pdf"].filter((id) => !known.get(id)?.software),
+    withoutPdf: groups["no-pdf"].length,
     size: shell.selected.size,
     query: effective,
     sort: route.sort,
@@ -3158,7 +3160,9 @@ function LibraryPreview({
                       恢复
                     </Button>
                   ) : null
-                ) : mutable && item.literature.status === "UNREVIEWED" ? (
+                ) : mutable &&
+                  item.literature.status === "UNREVIEWED" &&
+                  !item.software ? (
                   <Button
                     isDisabled={waiting}
                     disabledReason={
@@ -3576,9 +3580,14 @@ function rowAuthors(item: LiteratureSearchItem) {
     },
   })} 等`;
 }
-/** Almost the whole catalog is metadata-only; only departures get a label. */
+/**
+ * Almost the whole catalog is metadata-only; only departures get a label,
+ * “代码” among them (page specs “界面用词”).
+ */
 const quietState = (item: LiteratureSearchItem) =>
-  item.literature.status === "UNREVIEWED" && !item.needs_manual_pdf;
+  item.literature.status === "UNREVIEWED" &&
+  !item.needs_manual_pdf &&
+  !item.software;
 
 const LibraryRow = memo(function LibraryRow({
   display,

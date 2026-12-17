@@ -23,7 +23,12 @@ import {
   type TaskDetail,
 } from "../../data/tasks.js";
 import { useShell } from "../../shell/context.js";
-import { localTime, problemPhrase, shortTime } from "../../strings.js";
+import {
+  localTime,
+  problemPhrase,
+  shortTime,
+  skipReasons,
+} from "../../strings.js";
 import { TaskUsage } from "./TaskRun.js";
 import { problemText } from "../sources/problem.js";
 import { CitationScope, TaskScope } from "./TaskScope.js";
@@ -109,6 +114,29 @@ function outcome(trace: AcquisitionTaskTrace): PaperOutcome {
     ms: attempts.length ? finished - started : NaN,
   };
 }
+/**
+ * The papers a PDF task skipped as software items (literature materials
+ * 4.5): settled before any channel, so they have no trace and are no part of
+ * the split or of the reasons (page specs “获取任务详情”).
+ */
+function softwareTargets(task: TaskDetail): ReadonlySet<string> {
+  return new Set(
+    task.skipped
+      .filter((s) => s.skipped_reason === "software-item")
+      .map((s) => String(s.target_id)),
+  );
+}
+/** Those papers' ids, in the task's order. */
+function softwareSkipped(task: TaskDetail): string[] {
+  const targets = softwareTargets(task);
+  return task.targets
+    .filter((t) => targets.has(String(t.target_id)))
+    .map((t) => taskLiteratureId(task.job, t))
+    .filter((id): id is string => id !== null);
+}
+/** “跳过 2 篇（代码）”, or nothing. */
+const softwareLine = (n: number) =>
+  n ? `跳过 ${count.format(n)} 篇（代码）` : null;
 /** Channels as ink shades, darkest for the one that delivered most. */
 const SHADES = [0.72, 0.52, 0.38, 0.28, 0.2];
 
@@ -131,7 +159,8 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
     task.source_results?.availability !== "unrecorded"
       ? task.source_results?.pdf
       : undefined;
-  const papers = (task.acquisition_traces ?? []).map(outcome);
+  const papers = (task.acquisition_traces ?? []).map(outcome),
+    software = softwareSkipped(task);
   const done = task.targets.filter((t) => t.stage === "completed").length,
     failed = task.targets.filter((t) => t.stage === "failed").length,
     skipped = task.targets.filter((t) => t.stage === "skipped").length,
@@ -172,7 +201,12 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
       <CitationScope selector={task.job.selector} />
       <div className="ui-block task-summary-block">
         {pdf ? (
-          <PdfSummary pdf={pdf} papers={papers} running={running} />
+          <PdfSummary
+            pdf={pdf}
+            papers={papers}
+            running={running}
+            software={software.length}
+          />
         ) : running && total <= 1 && !acquisitionTask(task.job) ? (
           <PaperNow id={String(task.job.job_id)} now={now} />
         ) : (
@@ -192,6 +226,7 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
                       ...ended.groups.map(
                         ([phrase, n]) => `${count.format(n)} ${unit}${phrase}`,
                       ),
+                      softwareLine(software.length),
                     ]
                       .filter(Boolean)
                       .join("，")}
@@ -247,6 +282,9 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
           <ul>
             {papers.map((paper) => (
               <PaperRow key={paper.trace.attempt_id} paper={paper} />
+            ))}
+            {software.map((id) => (
+              <SoftwareRow key={id} id={id} />
             ))}
           </ul>
         </section>
@@ -309,7 +347,11 @@ function endedReasons(task: TaskDetail): {
       action = "models";
     else if (archive && action === null) action = "issues";
   }
-  for (const target of task.targets.filter((t) => t.stage === "skipped")) {
+  // Software items are written apart (“跳过 n 篇（代码）”).
+  const software = softwareTargets(task);
+  for (const target of task.targets.filter(
+    (t) => t.stage === "skipped" && !software.has(String(t.target_id)),
+  )) {
     const receipt = task.results.find((r) => r.target_id === target.target_id),
       outcome =
         receipt?.result &&
@@ -326,10 +368,13 @@ function PdfSummary({
   pdf,
   papers,
   running,
+  software,
 }: {
   pdf: NonNullable<NonNullable<TaskDetail["source_results"]>["pdf"]>;
   papers: readonly PaperOutcome[];
   running: boolean;
+  /** Papers skipped as software items: written apart, outside the split. */
+  software: number;
 }) {
   const channels = pdf.sources
     .filter((s) => s.obtained > 0)
@@ -354,6 +399,7 @@ function PdfSummary({
           ? `，未获取 ${count.format(pdf.not_obtained)} 篇`
           : ""}
         {pdf.unknown ? `，${count.format(pdf.unknown)} 篇未核实` : ""}
+        {software ? `，${softwareLine(software)}` : ""}
       </p>
       <div
         className="task-split"
@@ -429,27 +475,42 @@ function PdfSummary({
   );
 }
 
-function PaperRow({ paper }: { paper: PaperOutcome }) {
+/** A paper's title, which opens it. */
+function PaperTitle({ id }: { id: string }) {
   const api = useApi(),
     shell = useShell();
   const detail = useQuery({
-    queryKey: ["literature", paper.trace.literature_id],
-    queryFn: ({ signal }) =>
-      readLiterature(api, paper.trace.literature_id, signal),
+    queryKey: ["literature", id],
+    queryFn: ({ signal }) => readLiterature(api, id, signal),
   });
   return (
+    <Button
+      variant="text"
+      className="task-paper-title"
+      onPress={() => shell.openPaper(id, "pdf")}
+    >
+      {detail.data ? (
+        <RichTitle parts={paperTitleParts(detail.data)} />
+      ) : (
+        "正在读取标题…"
+      )}
+    </Button>
+  );
+}
+/** A software item: skipped before any channel, so no path line under it. */
+function SoftwareRow({ id }: { id: string }) {
+  return (
+    <li className="task-paper">
+      <PaperTitle id={id} />
+      <span className="task-paper-outcome">{skipReasons["software-item"]}</span>
+      <span className="task-paper-time" />
+    </li>
+  );
+}
+function PaperRow({ paper }: { paper: PaperOutcome }) {
+  return (
     <li className="task-paper" data-missed={paper.source ? undefined : ""}>
-      <Button
-        variant="text"
-        className="task-paper-title"
-        onPress={() => shell.openPaper(paper.trace.literature_id, "pdf")}
-      >
-        {detail.data ? (
-          <RichTitle parts={paperTitleParts(detail.data)} />
-        ) : (
-          "正在读取标题…"
-        )}
-      </Button>
+      <PaperTitle id={paper.trace.literature_id} />
       <span className="task-paper-outcome">
         {paper.source ? (
           <>已获取 · {sourceName(paper.source)}</>

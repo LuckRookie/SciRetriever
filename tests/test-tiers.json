@@ -508,6 +508,7 @@
     "apps/web/test/next-library-recovery.test.ts": 27.1,
     "apps/web/test/next-library-relations.test.ts": 17.8,
     "apps/web/test/next-library-scale.test.ts": 199.7,
+    "apps/web/test/next-library-software.test.ts": 33.0,
     "apps/web/test/next-library-trash.test.ts": 62.3,
     "apps/web/test/next-library-workflows.test.ts": 83.9,
     "apps/web/test/next-library.test.ts": 128.5,

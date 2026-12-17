@@ -592,7 +592,7 @@ function ProgressBar({
   );
 }
 function detailsText(value: JsonRecord, task: TaskDetail): string {
-  // A skipped item's own event has no reason; the operation's receipt does.
+  // Why it was skipped: the operation's receipt, else the skip's own event.
   const receipt = task.results.find((r) => r.target_id === value.target_id),
     outcome =
       receipt?.disposition === "skipped" &&
@@ -600,8 +600,8 @@ function detailsText(value: JsonRecord, task: TaskDetail): string {
       typeof receipt.result === "object" &&
       "outcome" in receipt.result
         ? String(receipt.result.outcome)
-        : null;
-  if (outcome && skipReasons[outcome]) return skipReasons[outcome];
+        : String(value.skipped_reason);
+  if (skipReasons[outcome]) return skipReasons[outcome];
   // A failed attempt keeps its stable failure as `{code, …}`.
   const failure = value.failure;
   if (failure && typeof failure === "object" && "code" in failure)

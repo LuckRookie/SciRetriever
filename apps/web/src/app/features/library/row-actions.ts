@@ -115,7 +115,8 @@ export const ROW_ACTIONS = {
   acquire: {
     group: "material",
     label: "获取 PDF",
-    shown: ({ item }) => status(item) === "UNREVIEWED",
+    // A software item is never searched for a PDF (literature materials 4.5).
+    shown: ({ item }) => status(item) === "UNREVIEWED" && !item.software,
     blocked: (item) =>
       item.needs_manual_pdf
         ? "自动途径均已试过，没找到 PDF；可将 PDF 拖到该行上传"

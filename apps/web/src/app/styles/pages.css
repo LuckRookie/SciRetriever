@@ -1362,6 +1362,15 @@
     background: currentColor;
   }
   /* Colours: rule 5’s status map, `data-tone` (components.css). */
+  /* “代码”, a software item (page specs “界面用词”): no state, so no status
+     colour and no dot; secondary words on the tag's grey (rule 5). */
+  .paper-status[data-state="SOFTWARE"] {
+    color: var(--fg3);
+    background: var(--tag-bg);
+  }
+  .paper-status[data-state="SOFTWARE"]::before {
+    display: none;
+  }
   /* The conditions panel: the common four on the first row, label above
      control (rule 11); “更多条件” below; the saved filters' menu at the
      top right. */

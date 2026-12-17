@@ -39,6 +39,9 @@ export const statusLabels: Readonly<Record<string, string>> = {
   ARCHIVE_FAILED: "全文解析失败",
   EXCLUDED: "已排除",
   UNAVAILABLE: "没找到 PDF",
+  // A software item (literature materials 4.5): not a state, a kind of
+  // paper never searched for a PDF; its badge is quiet (design core rule 5).
+  SOFTWARE: "代码",
   queued: "排队中",
   pending: "排队中",
   running: "进行中",
@@ -122,6 +125,9 @@ export const skipReasons: Readonly<Record<string, string>> = {
   "needs-pdf": "尚无 PDF，请获取或补充 PDF。",
   blocked: "前置步骤尚未完成，暂不能处理。",
   excluded: "文章性质为观点、评论、勘误或社论，不解析全文。",
+  // PDF acquisition settles a software item before any channel (page specs
+  // “获取任务详情”).
+  "software-item": "跳过 · 代码，不找 PDF",
 };
 /** Bibliography field names, as the edit view and the problems say them. */
 export const metadataFieldNames: Record<MetadataField, string> = {

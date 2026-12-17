@@ -18,6 +18,7 @@ import type { AcquireScope } from "./AcquireDialog.js";
 export function useSelectionAcquire({
   whole,
   noPdf,
+  withoutPdf,
   size,
   query,
   sort,
@@ -25,8 +26,10 @@ export function useSelectionAcquire({
 }: {
   /** The selection is still exactly “选择全部 N 篇” of this filter. */
   whole: boolean;
-  /** The selected papers without a PDF. */
+  /** The selected papers without a PDF to fetch: software items left out. */
   noPdf: readonly string[];
+  /** How many selected papers have no PDF, software items included. */
+  withoutPdf: number;
   size: number;
   query: LibraryQuery;
   sort: LibrarySort;
@@ -64,7 +67,9 @@ export function useSelectionAcquire({
       count: noPdf.length,
       reason:
         noPdf.length === 0
-          ? "所选文献都已有 PDF"
+          ? withoutPdf
+            ? "所选尚无 PDF 的文献都是代码，不找 PDF"
+            : "所选文献都已有 PDF"
           : noPdf.length > 1000
             ? "一次最多处理 1,000 篇，请减少选择。"
             : undefined,

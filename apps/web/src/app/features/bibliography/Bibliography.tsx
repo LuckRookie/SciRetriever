@@ -17,12 +17,21 @@ export function Venue({ name }: { name: string | null | undefined }) {
 
 /**
  * The paper's material state (page specs “界面用词”): its status, or
- * “没找到 PDF” for a paper whose automatic routes are exhausted.
+ * “没找到 PDF” for a paper whose automatic routes are exhausted, or “代码”
+ * for a software item, which is never searched for a PDF.
  */
 export function materialState(item: LiteratureSearchItem): string {
-  return item.needs_manual_pdf ? "UNAVAILABLE" : item.literature.status;
+  return item.software
+    ? "SOFTWARE"
+    : item.needs_manual_pdf
+      ? "UNAVAILABLE"
+      : item.literature.status;
 }
-/** The material state as a status label: dot, words, tinted ground (rule 5). */
+/**
+ * The material state as a status label: dot, words, tinted ground (rule 5).
+ * “代码” is no state and takes no status colour: secondary words on the
+ * tag's grey.
+ */
 export function MaterialBadge({
   item,
   children,
@@ -35,7 +44,7 @@ export function MaterialBadge({
     <span
       className="paper-status"
       data-state={state}
-      data-tone={literatureTone(state)}
+      data-tone={state === "SOFTWARE" ? undefined : literatureTone(state)}
     >
       {statusLabels[state]}
       {children}
