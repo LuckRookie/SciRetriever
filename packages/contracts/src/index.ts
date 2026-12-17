@@ -378,6 +378,7 @@ export interface LiteratureSearchItem {
   readonly bibliography_from_original_text?: boolean;
   /** True when the paper holds a primary PDF or any non-removed file/link/note attachment. */
   readonly has_children?: boolean;
+  readonly software?: boolean;
   readonly child_counts?: LiteratureChildCounts;
   readonly added_at?: string | null;
   readonly intake_origin?: IntakeOrigin | null;
@@ -927,7 +928,8 @@ export interface CompletedCompletionTarget {
 export type SkippedCompletionReason =
   | "manual-pdf-required"
   | "already-satisfied"
-  | "not-eligible";
+  | "not-eligible"
+  | "software-item";
 /** A target that was explicitly not executed, never a hidden system error. */
 export interface SkippedCompletionTarget {
   readonly target: CompletionTarget;
@@ -1789,7 +1791,12 @@ function parseSkippedCompletionTarget(
     target: parseCompletionTarget(record.target, [...path, "target"]),
     reason: enumeration<SkippedCompletionReason>(
       record.reason,
-      ["manual-pdf-required", "already-satisfied", "not-eligible"],
+      [
+        "manual-pdf-required",
+        "already-satisfied",
+        "not-eligible",
+        "software-item",
+      ],
       [...path, "reason"],
     ),
     literature_ids: literatureIds,
@@ -4039,6 +4046,7 @@ export function parseDiscoveryRunId(value: unknown): DiscoveryRunId {
 export async function parseLiteratureDetail(
   value: unknown,
 ): Promise<LiteratureDetail> {
+  const input = object(value, []);
   const r = exact(
     {
       long_document: null,
@@ -4047,34 +4055,23 @@ export async function parseLiteratureDetail(
       intake_at: null,
       last_opened_at: null,
       folder_ids: [],
-      ...object(value, []),
+      ...input,
     },
     [
-      ...(Object.hasOwn(object(value, []), "needs_metadata")
-        ? ["needs_metadata"]
-        : []),
-      ...(Object.hasOwn(object(value, []), "bibliography_from_original_text")
+      ...(Object.hasOwn(input, "needs_metadata") ? ["needs_metadata"] : []),
+      ...(Object.hasOwn(input, "bibliography_from_original_text")
         ? ["bibliography_from_original_text"]
         : []),
-      ...(Object.hasOwn(object(value, []), "has_children")
-        ? ["has_children"]
-        : []),
+      ...(Object.hasOwn(input, "has_children") ? ["has_children"] : []),
+      ...(Object.hasOwn(input, "software") ? ["software"] : []),
       "intake_batches",
-      ...(Object.hasOwn(object(value, []), "collected") ? ["collected"] : []),
-      ...(Object.hasOwn(object(value, []), "deleted_at") ? ["deleted_at"] : []),
-      ...(Object.hasOwn(object(value, []), "deleted_folder_paths")
+      ...(Object.hasOwn(input, "collected") ? ["collected"] : []),
+      ...(Object.hasOwn(input, "deleted_at") ? ["deleted_at"] : []),
+      ...(Object.hasOwn(input, "deleted_folder_paths")
         ? ["deleted_folder_paths"]
         : []),
-      ...(value &&
-      typeof value === "object" &&
-      Object.hasOwn(value, "draft_facts")
-        ? ["draft_facts"]
-        : []),
-      ...(value &&
-      typeof value === "object" &&
-      Object.hasOwn(value, "text_level")
-        ? ["text_level"]
-        : []),
+      ...(Object.hasOwn(input, "draft_facts") ? ["draft_facts"] : []),
+      ...(Object.hasOwn(input, "text_level") ? ["text_level"] : []),
       "long_document",
       "tags",
       "intake_at",
@@ -4106,6 +4103,7 @@ export async function parseLiteratureDetail(
     ...(Object.hasOwn(r, "has_children")
       ? { has_children: r.has_children }
       : {}),
+    ...(Object.hasOwn(r, "software") ? { software: r.software } : {}),
     ...(Object.hasOwn(r, "draft_facts") ? { draft_facts: r.draft_facts } : {}),
     ...(Object.hasOwn(r, "text_level") ? { text_level: r.text_level } : {}),
     intake_at: r.intake_at,

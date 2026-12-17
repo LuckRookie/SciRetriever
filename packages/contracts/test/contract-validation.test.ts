@@ -982,4 +982,57 @@ describe("exact-key object checks across contract modules (comma-joined group)",
         "custom-exact-key-failure",
       );
   });
+
+  it("accepts optional software flag on search items/details and software-item skip reason on completion reports", async () => {
+    const litId = "00000000-0000-0000-0000-000000000004";
+    const metaId = "00000000-0000-0000-0000-000000000006";
+    const baseItem = {
+      literature: {
+        literature_id: litId,
+        meta_literature_id: metaId,
+        version_role: "other",
+        metadata: {
+          ...metadata,
+          publication_form: null,
+          identifiers: [],
+        },
+        status: "UNREVIEWED",
+      },
+      metadata_revision: 1,
+      metadata_sha256: "a".repeat(64),
+      missing_step: "primary-pdf",
+      needs_manual_pdf: false,
+      software: true,
+    };
+    expect(parseLiteratureSearchItem(baseItem).software).toBe(true);
+    rejects({ ...baseItem, software: "yes" }, parseLiteratureSearchItem);
+    const detail = await parseLiteratureDetail({
+      ...baseItem,
+      meta_literature: fixture.literature,
+      metadata_observations: [],
+      primary_pdf: null,
+      additional_assets: [],
+      other_versions: [],
+      reference_count: 0,
+      cited_by_count: 0,
+    });
+    expect(detail.software).toBe(true);
+    const report = parseDatabaseCompletionReport({
+      kind: "database-completion",
+      end: { kind: "finished" },
+      goal: "ASSET_READY",
+      completed: [],
+      failed: [],
+      skipped: [
+        {
+          target: { kind: "literature", literature_id: litId },
+          reason: "software-item",
+          literature_ids: [litId],
+        },
+      ],
+      notStarted: [],
+      interrupted: [],
+    });
+    expect(report.skipped[0]?.reason).toBe("software-item");
+  });
 });

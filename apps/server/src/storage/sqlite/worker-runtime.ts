@@ -92,47 +92,23 @@ const layoutModule = await import(
     import.meta.url,
   ).href
 );
-const withdrawalModule: typeof import("./intake-withdrawal-engine.js") =
-  await import(
+const loadSibling = (rel: string) =>
+  import(
     new URL(
-      import.meta.url.endsWith(".ts")
-        ? "./intake-withdrawal-engine.ts"
-        : "./intake-withdrawal-engine.js",
+      import.meta.url.endsWith(".ts") ? `${rel}.ts` : `${rel}.js`,
       import.meta.url,
     ).href
   );
-const visibilityModule: typeof import("./intake-visibility.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./intake-visibility.ts"
-      : "./intake-visibility.js",
-    import.meta.url,
-  ).href
-);
-const intakeObjectsModule: typeof import("./intake-objects.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./intake-objects.ts"
-      : "./intake-objects.js",
-    import.meta.url,
-  ).href
-);
-const importModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./import-engine.ts"
-      : "./import-engine.js",
-    import.meta.url,
-  ).href
-);
-const captureModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./capture-engine.ts"
-      : "./capture-engine.js",
-    import.meta.url,
-  ).href
-);
+const softwareModule: typeof import("../../literature/software-item.js") =
+  await loadSibling("../../literature/software-item");
+const withdrawalModule: typeof import("./intake-withdrawal-engine.js") =
+  await loadSibling("./intake-withdrawal-engine");
+const visibilityModule: typeof import("./intake-visibility.js") =
+  await loadSibling("./intake-visibility");
+const intakeObjectsModule: typeof import("./intake-objects.js") =
+  await loadSibling("./intake-objects");
+const importModule = await loadSibling("./import-engine");
+const captureModule = await loadSibling("./capture-engine");
 const bibliographyModule = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -1139,6 +1115,15 @@ function searchItem(
       .get(id),
     bibliography_from_original_text: bibliographyFromOriginalText(id),
     has_children: literatureHasChildren(String(id)),
+    software: softwareModule.isSoftwareLiteratureRow(
+      db,
+      String(id),
+      literature.metadata,
+      visibilityModule.visibleObjectSql(
+        "literature-asset",
+        "la.literature_asset_id",
+      ),
+    ),
   };
 }
 // The durable exhaustion fact is exactly one LiteratureId: a candidate, route, failure reason, provider, configuration hash or attempt count can never be persisted beside it. Only a business owner that observed every current automatic acquisition route end normally may set it; the API itself never decides that.
@@ -1251,6 +1236,16 @@ function validateDiscoveryCauses(ids: Dynamic): Dynamic {
   }
 }
 
+function softwareIdsFor(items: Dynamic): ReadonlySet<string> {
+  return softwareModule.readSoftwareLiteratureIds(
+    db,
+    items,
+    visibilityModule.visibleObjectSql(
+      "literature-asset",
+      "la.literature_asset_id",
+    ),
+  );
+}
 function librarySnapshot(
   ftsQuery: Dynamic,
   discoveryRunIds: Dynamic,
@@ -1397,33 +1392,30 @@ function librarySnapshot(
         values.push(item.discovery_run_id);
         discovery.set(item.actual_literature_id, values);
       }
-      const tagBadges = libraryTagBadges(
-        rows.map((row: Dynamic) => String(row.literature_id)),
-      );
-      const longDocuments = archiveModule.archiveLongDocuments(
-        db,
-        rows.map((row: Dynamic) => String(row.literature_id)),
-      );
+      const stringIds = ids.map(String);
+      const tagBadges = libraryTagBadges(stringIds);
+      const longDocuments = archiveModule.archiveLongDocuments(db, stringIds);
+      const softwareIds = softwareIdsFor([...literatureById.values()]);
       result = rows.map((row: Dynamic) => {
+        const rid = String(row.literature_id);
         const loaded = literatureById.get(row.literature_id);
         const metadata = metadataById.get(row.literature_id);
         if (!loaded || !metadata) fail();
         const { __state, ...literature } = loaded;
         const hasExhaustion = exhausted.has(row.literature_id);
+        const txt = textLevels.get(rid);
         return {
           item: {
             literature,
             metadata_revision: metadata.metadata_revision,
             metadata_sha256: metadata.metadata_sha256,
-            tags: tagBadges.get(String(row.literature_id)) ?? [],
+            tags: tagBadges.get(rid) ?? [],
             intake_at: libraryPageModule.intakeAt(db, row.literature_id),
             ...folderModule.libraryMembership(db, row.literature_id),
             collected: libraryState.collected(row.literature_id),
-            long_document: longDocuments.get(String(row.literature_id)) ?? null,
-            text_level:
-              textLevels.get(String(row.literature_id))?.text_level ?? null,
-            draft_facts:
-              textLevels.get(String(row.literature_id))?.draft_facts ?? null,
+            long_document: longDocuments.get(rid) ?? null,
+            text_level: txt?.text_level ?? null,
+            draft_facts: txt?.draft_facts ?? null,
             missing_step: __state.missing_step,
             needs_manual_pdf: __state.status === "UNREVIEWED" && hasExhaustion,
             needs_metadata: !!db
@@ -1431,10 +1423,9 @@ function librarySnapshot(
                 "SELECT 1 FROM literature_needs_metadata WHERE literature_id=?",
               )
               .get(row.literature_id),
-            bibliography_from_original_text: bibliographyFromOriginalText(
-              row.literature_id,
-            ),
-            has_children: literatureHasChildren(String(row.literature_id)),
+            bibliography_from_original_text: bibliographyFromOriginalText(rid),
+            has_children: literatureHasChildren(rid),
+            software: softwareIds.has(rid),
           },
           relevance: row.relevance,
           has_pdf_exhaustion: hasExhaustion,

@@ -78,7 +78,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 
 **获取 PDF。**
 
-1. 先确定范围：按编号预览时，已经有 PDF 的文献也算在要处理的篇数里，所以先用检索或文献详情把还没有 PDF 的挑出来，再用 `acquire_pdf_preview` 看这一批有多少篇。提交只接受文献编号，一次最多 100 篇，多的分几次。
+1. 先确定范围：按编号预览时，已经有 PDF 的文献也算在要处理的篇数里，所以先用检索或文献详情把还没有 PDF 的挑出来，再用 `acquire_pdf_preview` 看这一批有多少篇；软件条目（`software: true`，例如 Zotero 导入的无出版形式、无标识且无主 PDF 的代码仓库）进入任务后会在渠道之前直接跳过（`software-item`），不会找 PDF。提交只接受文献编号，一次最多 100 篇，多的分几次。
 2. 把范围告诉使用者，得到同意后用 `acquire_pdf` 提交。
 3. 返回的是一个任务，不代表拿到了 PDF。按任务编号用 `read_task` 查进度；结束后报告拿到几篇、没拿到的原因分别是什么。没拿到的不要反复重试，按 [tasks.md](tasks.md) 里“取不到 PDF 之后”给使用者几条路，由他决定。
 

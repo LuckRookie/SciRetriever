@@ -412,6 +412,7 @@
     "apps/server/test/skill-upload-files.test.ts": 31.5,
     "apps/server/test/snapshot-labels.test.ts": 10.4,
     "apps/server/test/snapshots.test.ts": 36.8,
+    "apps/server/test/software-item.test.ts": 8.0,
     "apps/server/test/source-interfaces.test.ts": 3.2,
     "apps/server/test/source-locator-routing.test.ts": 0,
     "apps/server/test/source-presentation.test.ts": 0,

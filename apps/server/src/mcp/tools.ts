@@ -746,7 +746,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_literature",
-    "Read metadata, assets, parse info, and identity assessment (also works for recently deleted papers, adding deleted_at and deleted_folder_paths). draft_facts describes the primary PDF default; each PDF's default_text carries document_version_id, text_level, and nullable draft_facts. Never starts proofreading; IDs and hashes are stable.",
+    "Read metadata, assets, parse info, software flag (true for computerProgram items with no publication_form, identifiers, or primary PDF), and identity assessment (also works for recently deleted papers, adding deleted_at and deleted_folder_paths). draft_facts describes the primary PDF default; each PDF's default_text carries document_version_id, text_level, and nullable draft_facts. Never starts proofreading; IDs and hashes are stable.",
     object({ literature_id: id }),
   ),
   tool(
@@ -849,7 +849,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "inspect_task",
-    "Read task progress {total,done,published?}, targets, results, failures, events, acquisition_traces, policy and budget. published (on archive build tasks) counts targets that completed lane 1; acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
+    "Read task progress {total,done,published?}, targets, results, skipped (including skipped_reason such as software-item), failures, events, acquisition_traces, policy and budget. published (on archive build tasks) counts targets that completed lane 1; acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
     object({ job_id: text }),
   ),
   tool(
@@ -1364,7 +1364,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "acquire_pdf",
-    "Submit USER-REQUESTED PDF acquisition for explicit literature IDs using configured public/API/Browser routes. Returns a durable job reference, not a PDF-success claim.",
+    "Submit USER-REQUESTED PDF acquisition for explicit literature IDs using configured public/API/Browser routes. Software items (software: true) are settled immediately as skipped (software-item) before any channel. Returns a durable job reference, not a PDF-success claim.",
     object({
       literature_ids: {
         type: "array",

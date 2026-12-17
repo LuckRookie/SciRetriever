@@ -1232,3 +1232,100 @@ it("imports Zotero attachments, notes, links, re-import sync (update/keep-local/
     await rm(home, { recursive: true, force: true });
   }
 }, 60000);
+
+it("exports computerProgram data.url as a deduplicated link and marks the imported literature as software", async () => {
+  const prog = {
+    key: "PROG0001",
+    data: {
+      key: "PROG0001",
+      itemType: "computerProgram",
+      title: "Synthetic SciRetriever CLI",
+      url: "https://github.com/example/sciretriever",
+      date: "2026-04-01",
+      creators: [
+        { creatorType: "programmer", firstName: "Ada", lastName: "Lovelace" },
+      ],
+      collections: [],
+      tags: [],
+    },
+  };
+  const articleWithUrl = {
+    key: "ARTU0001",
+    data: {
+      key: "ARTU0001",
+      itemType: "journalArticle",
+      title: "Synthetic Article With Url",
+      url: "https://example.org/article",
+      DOI: "10.5555/article.url.1",
+      creators: [],
+      collections: [],
+      tags: [],
+    },
+  };
+  const decoded = decode({ items: [prog, articleWithUrl] });
+  const progRec = record(decoded, "PROG0001").record!;
+  expect(progRec.source_type).toBe("computerProgram");
+  expect(progRec.links).toEqual([
+    {
+      external_id: "PROG0001:url",
+      url: "https://github.com/example/sciretriever",
+      label: null,
+    },
+  ]);
+  expect(record(decoded, "ARTU0001").record!.links ?? []).toEqual([]);
+
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-zotero-prog-"));
+  const app = await createApplication(home, {
+    indexRefreshIntervalMs: null,
+    metadata: { lookup_ports: [], topic_search_ports: [] },
+  });
+  const source = {
+    system: "zotero",
+    library_id: "users/local",
+    identity: "global" as const,
+    name: "local",
+  };
+  const actor = { kind: "local" as const, origin: "cli" as const };
+  try {
+    const b1 = await app.importSessions.create(
+      { format: "zotero-api", source, scope: "Software import 1" },
+      actor,
+    );
+    await app.importSessions.putData(b1.batch_id, 0, { items: [prog] });
+    await app.importSessions.confirm(b1.batch_id);
+    const r1 = await app.importSessions.report(b1.batch_id, null, 20);
+    const litId = r1.items.find(
+      (i) => i.external_id === "PROG0001",
+    )!.literature_id!;
+    const links1 = (
+      (await app.attachments.query({
+        operation: "list",
+        request: { literature_id: litId },
+      })) as import("@sciretriever/contracts").AttachmentListResult
+    ).links;
+    expect(links1).toHaveLength(1);
+    expect(links1[0]).toMatchObject({
+      url: "https://github.com/example/sciretriever",
+      source_ref: "zotero:users/local:PROG0001:url",
+    });
+    expect((await app.library.detail(litId)).software).toBe(true);
+
+    // Re-importing the exact same computerProgram must deduplicate by source_ref.
+    const b2 = await app.importSessions.create(
+      { format: "zotero-api", source, scope: "Software import 2" },
+      actor,
+    );
+    await app.importSessions.putData(b2.batch_id, 0, { items: [prog] });
+    await app.importSessions.confirm(b2.batch_id);
+    const links2 = (
+      (await app.attachments.query({
+        operation: "list",
+        request: { literature_id: litId },
+      })) as import("@sciretriever/contracts").AttachmentListResult
+    ).links;
+    expect(links2).toHaveLength(1);
+  } finally {
+    await app.close();
+    await rm(home, { recursive: true, force: true });
+  }
+}, 30000);

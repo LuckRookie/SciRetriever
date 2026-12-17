@@ -964,11 +964,15 @@ function taskRun(db: DatabaseSync, r: Record<string, unknown>) {
     // A skipped target's last event carries no result; its receipt says why.
     const skippedBecause =
       target.stage === "skipped"
-        ? db
+        ? (db
             .prepare(
               "SELECT json_extract(payload_json,'$.result.outcome') AS outcome FROM execution_events WHERE job_id=? AND json_extract(payload_json,'$.target_id')=? AND kind='processing-result' ORDER BY sequence DESC LIMIT 1",
             )
-            .get(id, String(target.target_id))?.outcome
+            .get(id, String(target.target_id))?.outcome ??
+          (latest?.kind === "attempt-skipped" &&
+          typeof payload?.skipped_reason === "string"
+            ? payload.skipped_reason
+            : null))
         : null;
     const usage = { calls: 0, input_tokens: 0, output_tokens: 0 },
       sessions: Record<string, unknown>[] = [],

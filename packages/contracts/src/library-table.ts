@@ -44,6 +44,7 @@ const TABLE_FIELD_KEYS = [
   "added_at",
   "intake_origin",
   "child_counts",
+  "software",
 ] as const;
 
 export function optionalTableFieldKeys(value: unknown): string[] {
@@ -84,9 +85,12 @@ export function parseOptionalTableFields(
   readonly added_at?: string | null;
   readonly intake_origin?: IntakeOrigin | null;
   readonly child_counts?: LiteratureChildCounts;
+  readonly software?: boolean;
 } {
   if (Object.hasOwn(r, "has_children") && typeof r.has_children !== "boolean")
     throw new ContractValidationError(["has_children"]);
+  if (Object.hasOwn(r, "software") && typeof r.software !== "boolean")
+    throw new ContractValidationError(["software"]);
   if (Object.hasOwn(r, "child_counts") && r.has_children !== true)
     throw new ContractValidationError(["child_counts"]);
   const out: {
@@ -94,9 +98,11 @@ export function parseOptionalTableFields(
     added_at?: string | null;
     intake_origin?: IntakeOrigin | null;
     child_counts?: LiteratureChildCounts;
+    software?: boolean;
   } = {};
   if (Object.hasOwn(r, "has_children"))
     out.has_children = r.has_children as boolean;
+  if (Object.hasOwn(r, "software")) out.software = r.software as boolean;
   if (Object.hasOwn(r, "added_at"))
     out.added_at = r.added_at === null ? null : parseUtc(r.added_at);
   if (Object.hasOwn(r, "intake_origin")) {

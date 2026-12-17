@@ -19,6 +19,7 @@ import {
 } from "@sciretriever/contracts";
 import { decodeBibliography } from "./bibliography-import.js";
 import { uniqueIdentifiers } from "./import-clues.js";
+import { computerProgramLink } from "./software-item.js";
 import { zoteroHtmlToMarkdown } from "./zotero-html-markdown.js";
 
 /*
@@ -520,15 +521,12 @@ export const zoteroAdapter: ImportAdapter = {
         });
         return;
       }
-      // Files, links & notes (ADR 0080, 6.4.9):
-      // - preferred PDF -> primary-pdf candidate (preferred: true)
-      // - remaining PDFs & non-PDF uploadable files -> attachment files (preferred: false)
-      // - linked_url -> links
-      // - child notes -> Markdown notes (HTML -> Markdown)
+      // Files, links & notes (ADR 0080, 6.4.9).
       const own = children.get(key) ?? [];
       const pdfs: Json[] = [];
       const otherFiles: Json[] = [];
-      const itemLinks: IntakeLink[] = [];
+      const progLink = computerProgramLink(key, data);
+      const itemLinks: IntakeLink[] = progLink ? [progLink] : [];
       const itemNotes: IntakeNote[] = [];
       for (const child of own) {
         const c = child.data as Json,

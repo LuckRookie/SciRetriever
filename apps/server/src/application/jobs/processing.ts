@@ -780,17 +780,16 @@ export class ProcessingTaskService {
             jobId,
             target.target_id,
           );
+          const reason = String(
+            (latest?.payload as Record<string, unknown> | undefined)
+              ?.skipped_reason,
+          );
           if (
-            latest &&
-            latest.kind === "attempt-skipped" &&
-            latest.payload &&
-            typeof latest.payload === "object" &&
+            latest?.kind === "attempt-skipped" &&
             hasFailure(latest.payload) &&
-            !["already-satisfied", "manual-pdf-required"].includes(
-              String(
-                (latest.payload as Record<string, unknown>).skipped_reason,
-              ),
-            )
+            reason !== "already-satisfied" &&
+            reason !== "manual-pdf-required" &&
+            reason !== "software-item"
           )
             retrySkipped.push(target.target_id);
         }

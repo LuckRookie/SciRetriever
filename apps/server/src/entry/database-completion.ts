@@ -51,6 +51,7 @@ import {
   selectorQuery,
   type LiteratureSelector,
 } from "./selectors.js";
+import { isSoftwareDetail } from "../literature/software-item.js";
 import { randomUUID } from "node:crypto";
 
 /** The frozen scope of one database-completion request. */
@@ -426,6 +427,17 @@ export class DatabaseCompletionTargetRunner {
       if (explicitTarget) return { kind: "satisfied", literature_id: id };
       return { kind: "completed", literature_id: id };
     }
+    const needsAutoPdf =
+      goal === "ASSET_READY" ||
+      (transfer_ids.length === 0 &&
+        this.ports.automatic_pdf_for_parsing === true);
+    if (needsAutoPdf && isSoftwareDetail(detail))
+      return {
+        kind: "skipped",
+        reason: "software-item",
+        failure: null,
+        literature_id: id,
+      };
     if (
       !detail.primary_pdf &&
       !clearExhaustion &&
@@ -446,10 +458,7 @@ export class DatabaseCompletionTargetRunner {
           execution,
         ),
       );
-    // PARSER_RESULT_READY with no supplied durable candidate first uses the same
-    // admitted automatic PDF path as ASSET_READY. Once the receipt is committed,
-    // re-read the concrete Literature and continue through the raw parsing owner. A stable automatic exhaustion remains a manual intervention;
-    // it is never passed to the content service as if a PDF existed.
+    // PARSER_RESULT_READY without a supplied candidate reuses automatic PDF acquisition first.
     if (
       !detail.primary_pdf &&
       transfer_ids.length === 0 &&
@@ -959,12 +968,7 @@ class DatabaseCompletionOperation {
   }
 }
 
-/**
- * Non-persistent database-completion orchestration: it freezes the selector
- * once, isolates every target, honours cancellation, and returns one
- * `DatabaseCompletionReport`. It never writes logs into the report and never
- * re-expands the selector while the run is in progress.
- */
+/** Non-persistent database-completion orchestration with frozen target isolation. */
 export class DatabaseCompletionService {
   private readonly runner: DatabaseCompletionTargetRunner;
   private readonly maxConcurrency: number;
@@ -987,10 +991,7 @@ export class DatabaseCompletionService {
     if (goal !== "ASSET_READY" && goal !== "PARSER_RESULT_READY")
       throw new TypeError("completion goal is invalid");
     const transferIds = this.normalizeTransfers(request.transfer_ids ?? []);
-    // Freeze once inside a consistent read-only WAL snapshot (no write lock
-    // held while paging targets). Register collected IDs in bounded write
-    // segments (<= 150 ms each) so concurrent foreground writes never queue
-    // behind a large freeze; each publication still owns its short CAS write.
+    // Freeze once in a WAL read snapshot; register collected IDs in bounded segments.
     const selection = this.ports.selectionWrites;
     const { targets, collectedIds } = await this.freeze(request.selector, goal);
     if (selection && collectedIds.length) {
@@ -1173,13 +1174,7 @@ export class DatabaseCompletionService {
     return Object.freeze([...seen]);
   }
 
-  /**
-   * Freezes the selector expansion once. Ordinary scopes dedupe by
-   * MetaLiterature, drop scopes whose goal is already reached, and order the
-   * remaining version candidates by completeness, version role and stable ID.
-   * `literatures` stays a strict per-version scope and is the only selector
-   * that may clear an exhausted automatic fact before acquisition.
-   */
+  /** Freezes selector expansion once; `literatures` stays per-version and may clear exhaustion. */
   private async freeze(
     selector: LiteratureSelector,
     goal: BatchGoal,
