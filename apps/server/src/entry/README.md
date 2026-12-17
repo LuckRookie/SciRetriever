@@ -19,8 +19,8 @@
 - [library-transfer.ts](library-transfer.ts)：目录所有的原始材料有界读取与书目导出；调用既有文件校验和编码 owner，不接受任意服务器路径。
 - [discovery.ts](discovery.ts)：主题和引用扩展操作。
 - [pdf-acquisition.ts](pdf-acquisition.ts)：单目标 PDF 获取入口。
-- [database-completion.ts](database-completion.ts)：数据库范围冻结与批次补全。软件条目在目标冻结后、进入任何自动获取渠道前直接按 `skipped`（`software-item`）落定，不进入 Browser，也不写自动获取已穷尽。实际完成解析的 completed 条目保留单篇完整 receipt（含独立 draft 结果）；初稿失败仍按原始解析的成功结果计数。PDF 补全与旧报告没有 receipt 字段时仍合法，报告不落库。
-- [browser-scheduler.ts](browser-scheduler.ts)：浏览器获取调度。
+- [database-completion.ts](database-completion.ts)、[completion-execution.ts](completion-execution.ts)：数据库范围冻结与批次补全。处理名额（`max_concurrency`）仅用于 Browser 之前的快渠道；需转交 Browser 时立即让出名额，按冻结目标顺序经任务内队列交由 [browser-scheduler.ts](browser-scheduler.ts)，全部目标结算后才结束，取消/暂停作用于排队项。软件条目在目标冻结后、进入任何自动获取渠道前直接按 `skipped`（`software-item`）落定，不进入 Browser，也不写自动获取已穷尽。实际完成解析的 completed 条目保留单篇完整 receipt（含独立 draft 结果）；初稿失败仍按原始解析的成功结果计数。PDF 补全与旧报告没有 receipt 字段时仍合法，报告不落库。
+- [browser-scheduler.ts](browser-scheduler.ts)：浏览器获取调度；单篇保留时限（`lifetime_ms`）自页面实际打开后开始计时，排队与等待打开不计入。
 
 ## 放置边界
 

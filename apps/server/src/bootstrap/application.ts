@@ -1508,18 +1508,7 @@ async function createApplicationOwned(
                 };
                 try {
                   const execution = await rawOpen(request);
-                  return {
-                    ...execution,
-                    close: async (
-                      outcome: Parameters<typeof execution.close>[0],
-                    ) => {
-                      try {
-                        return await execution.close(outcome);
-                      } finally {
-                        releaseLease();
-                      }
-                    },
-                  };
+                  return withBrowserExecutionClose(execution, releaseLease);
                 } catch (error) {
                   releaseLease();
                   throw error;
@@ -3618,4 +3607,27 @@ function buildAgentBindings(
     });
   }
   return bindings;
+}
+
+function withBrowserExecutionClose(
+  execution: BrowserArticleExecution,
+  onFinally: () => void,
+): BrowserArticleExecution {
+  return new Proxy(execution, {
+    get(target, prop) {
+      if (prop === "close") {
+        return async (
+          outcome: Parameters<BrowserArticleExecution["close"]>[0],
+        ) => {
+          try {
+            return await target.close(outcome);
+          } finally {
+            onFinally();
+          }
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }

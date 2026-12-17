@@ -42,6 +42,7 @@ import type { PdfAcquisitionPort } from "./pdf-acquisition.js";
 import {
   CompletionSerialExecutor,
   directCompletionCommit,
+  runCompletionLane,
   type CompletionExecution,
   type CompletionCommit,
 } from "./completion-execution.js";
@@ -533,6 +534,9 @@ export class DatabaseCompletionTargetRunner {
                 execution.on_acquisition_attempt!(id, attempt),
             }
           : {}),
+        ...(execution.on_browser_handoff
+          ? { on_browser_handoff: execution.on_browser_handoff }
+          : {}),
         signal,
         commit,
         generation: execution.generation,
@@ -862,89 +866,89 @@ class DatabaseCompletionOperation {
       generation: 0,
       operation_id: operationId,
     };
-    let next = 0;
-    const worker = async () => {
-      while (!signal.aborted && !admissionStopped) {
-        const frozen = targets[next++];
-        if (!frozen) return;
-        if (signal.aborted || admissionStopped) return;
-        let outcome: DatabaseCompletionTargetOutcome;
-        try {
-          const admitted = await this.onTargetStart?.(frozen.target);
-          if (admitted === false) {
-            admissionStopped = true;
-            return;
+    try {
+      await runCompletionLane(
+        targets,
+        this.max_concurrency,
+        signal,
+        () => admissionStopped,
+        async (frozen, lane) => {
+          if (signal.aborted || admissionStopped) return;
+          let outcome: DatabaseCompletionTargetOutcome;
+          try {
+            const admitted = await this.onTargetStart?.(frozen.target);
+            if (admitted === false) {
+              admissionStopped = true;
+              return;
+            }
+            this.notify({
+              target: frozen.target,
+              literature_id: frozen.candidates[0] ?? null,
+              state: "started",
+              failure: null,
+            });
+            outcome = await execute(frozen, signal, {
+              ...execution,
+              on_browser_handoff: lane.onBrowserHandoff,
+            });
+          } catch (error) {
+            const kind = classifyAcquisitionFailure(error, signal);
+            outcome = {
+              partition: kind === "cancel" ? "interrupted" : "failed",
+              literature_id: frozen.candidates[0] ?? null,
+              stage: "literature",
+              failure:
+                kind === "cancel"
+                  ? null
+                  : stableFailure(
+                      kind === "storage" || kind === "receipt"
+                        ? "completion-storage-failed"
+                        : kind === "contract"
+                          ? "completion-contract"
+                          : "completion-operation-failed",
+                      "The completion operation stopped on a shared dependency.",
+                      "Inspect the database and file boundary, then retry the scope.",
+                      false,
+                    ),
+              operation_failure: kind !== "cancel",
+              skipped_reason: null,
+              skipped_literature_ids: [],
+            };
+          } finally {
+            lane.leaveFast();
           }
+          let policyStop = false;
+          try {
+            policyStop =
+              (await this.onTargetFinish?.(frozen.target, outcome)) === true;
+          } catch {
+            outcome = {
+              partition: "failed",
+              literature_id: outcome.literature_id,
+              stage: "literature",
+              failure: stableFailure(
+                "completion-operation-failed",
+                "The completion operation stopped on a shared dependency.",
+                "Inspect the database and file boundary, then retry the scope.",
+                false,
+              ),
+              operation_failure: true,
+              skipped_reason: null,
+              skipped_literature_ids: [],
+            };
+          }
+          outcomes.set(frozen, outcome);
+          // Policy stops later admission while letting already started targets finish.
+          if (policyStop) admissionStopped = true;
+          if (outcome.operation_failure) stop.abort();
           this.notify({
             target: frozen.target,
-            literature_id: frozen.candidates[0] ?? null,
-            state: "started",
-            failure: null,
+            literature_id:
+              outcome.literature_id ?? frozen.candidates[0] ?? null,
+            state: outcome.partition,
+            failure: outcome.failure,
           });
-          outcome = await execute(frozen, signal, execution);
-        } catch (error) {
-          const kind = classifyAcquisitionFailure(error, signal);
-          outcome = {
-            partition: kind === "cancel" ? "interrupted" : "failed",
-            literature_id: frozen.candidates[0] ?? null,
-            stage: "literature",
-            failure:
-              kind === "cancel"
-                ? null
-                : stableFailure(
-                    kind === "storage" || kind === "receipt"
-                      ? "completion-storage-failed"
-                      : kind === "contract"
-                        ? "completion-contract"
-                        : "completion-operation-failed",
-                    "The completion operation stopped on a shared dependency.",
-                    "Inspect the database and file boundary, then retry the scope.",
-                    false,
-                  ),
-            operation_failure: kind !== "cancel",
-            skipped_reason: null,
-            skipped_literature_ids: [],
-          };
-        }
-        let policyStop = false;
-        try {
-          policyStop =
-            (await this.onTargetFinish?.(frozen.target, outcome)) === true;
-        } catch {
-          outcome = {
-            partition: "failed",
-            literature_id: outcome.literature_id,
-            stage: "literature",
-            failure: stableFailure(
-              "completion-operation-failed",
-              "The completion operation stopped on a shared dependency.",
-              "Inspect the database and file boundary, then retry the scope.",
-              false,
-            ),
-            operation_failure: true,
-            skipped_reason: null,
-            skipped_literature_ids: [],
-          };
-        }
-        outcomes.set(frozen, outcome);
-        // Policy stops later admission but lets already running targets
-        // and receipt waves finish. Shared failures still abort siblings.
-        if (policyStop) admissionStopped = true;
-        if (outcome.operation_failure) stop.abort();
-        this.notify({
-          target: frozen.target,
-          literature_id: outcome.literature_id ?? frozen.candidates[0] ?? null,
-          state: outcome.partition,
-          failure: outcome.failure,
-        });
-      }
-    };
-    try {
-      await Promise.all(
-        Array.from(
-          { length: Math.min(this.max_concurrency, targets.length) },
-          worker,
-        ),
+        },
       );
     } finally {
       await commits.drain();

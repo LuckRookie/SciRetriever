@@ -78,6 +78,7 @@ export interface PdfAcquisitionRequest {
   readonly detail: LiteratureDetail;
   readonly on_attempt?: (attempt: AcquisitionAttempt) => Promise<void>;
   readonly on_source_result?: (result: PdfSourceResult) => Promise<void>;
+  readonly on_browser_handoff?: () => Promise<void>;
   readonly metadata_snapshot: MetadataSnapshot;
   readonly signal: AbortSignal;
   readonly commit?: CompletionCommit;
@@ -1102,6 +1103,17 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
       requested = true;
     };
     try {
+      const at = new Date().toISOString();
+      await this.recordAttempt(request, context, {
+        stage: "browser",
+        source: "browser",
+        started_at: at,
+        finished_at: at,
+        requested: false,
+        result: "escalated",
+      });
+      if (request.on_browser_handoff) await request.on_browser_handoff();
+      if (request.signal.aborted) return (outcome = { kind: "cancelled" });
       outcome = await observeNetworkRequests(markRequested, () =>
         this.runBrowserEscalation(
           request,
@@ -1149,15 +1161,12 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
     onRequestDispatched: () => void,
   ): Promise<PdfAcquisitionOutcome> {
     let delivery: BrowserDeliveryResult;
-    const at = new Date().toISOString();
-    await this.recordAttempt(request, context, {
-      stage: "browser",
-      source: "browser",
-      started_at: at,
-      finished_at: at,
-      requested: false,
-      result: "escalated",
-    });
+    const startUrls = browserStartUrls(
+      request.detail.metadata_observations,
+      request.detail.literature.version_role,
+      request.detail.literature.metadata.identifiers,
+      context,
+    );
     try {
       const delivered = await this.browserBroker.deliver(
         request,
@@ -1174,19 +1183,8 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
               version: request.detail.literature.version_role,
               metadata: request.detail.literature.metadata,
             }),
-            start_url:
-              browserStartUrls(
-                request.detail.metadata_observations,
-                request.detail.literature.version_role,
-                request.detail.literature.metadata.identifiers,
-                context,
-              )[0] ?? null,
-            start_urls: browserStartUrls(
-              request.detail.metadata_observations,
-              request.detail.literature.version_role,
-              request.detail.literature.metadata.identifiers,
-              context,
-            ),
+            start_url: startUrls[0] ?? null,
+            start_urls: startUrls,
             metadata_snapshot: request.metadata_snapshot,
             signal,
             generation: request.generation ?? 0,

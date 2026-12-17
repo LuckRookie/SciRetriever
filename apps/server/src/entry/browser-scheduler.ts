@@ -683,10 +683,11 @@ export class BrowserArticleScheduler {
         retryAfterMs ?? 0,
         (this.options.policy?.rate_limit_cooldown ?? 0) * 1_000,
       );
-      if (
-        ticket.expiresAt !== undefined &&
-        performance.now() + delay >= ticket.expiresAt
-      ) {
+      const remaining =
+        ticket.expiresAt === undefined
+          ? (this.options.lifetime_ms ?? 60 * 60_000)
+          : ticket.expiresAt - performance.now();
+      if (delay >= remaining) {
         void this.finish(
           ticket,
           browserRefused(
@@ -811,8 +812,7 @@ export class BrowserArticleScheduler {
       }
       const retained = this.sessions.has(identity.session_id);
       if (!retained && this.sessions.size >= this.options.sessions) continue;
-      // An in-flight navigation already owns platform admission. Recovery must
-      // neither reacquire its previous platform nor wait for its own new lease.
+      // In-flight navigation owns platform admission; recovery must not reacquire or wait for it.
       if (
         retained &&
         (ticket.access ||
@@ -828,8 +828,7 @@ export class BrowserArticleScheduler {
         continue;
       }
       const platform = retained ? ticket.lastPlatform : ticket.initialPlatform;
-      // One active article and one retained recovery may share a platform.
-      // A backlog must not fill the whole browser with pages it cannot serve.
+      // At most one active article and one retained recovery per platform.
       if (
         !retained &&
         [...this.sessions.values()].filter(
@@ -847,21 +846,6 @@ export class BrowserArticleScheduler {
         continue;
       }
       this.sessions.set(identity.session_id, ticket);
-      ticket.expiresAt =
-        performance.now() + (this.options.lifetime_ms ?? 60 * 60_000);
-      ticket.lifetime = setTimeout(
-        () => {
-          ticket.controller.abort();
-          void this.finish(
-            ticket,
-            browserRefused(
-              "browser-session-lifetime",
-              "The retained Browser session reached its lifetime limit.",
-            ),
-          );
-        },
-        this.options.lifetime_ms ?? 60 * 60_000,
-      );
       this.track(this.open(ticket));
     }
     if (Number.isFinite(delay))
@@ -897,17 +881,35 @@ export class BrowserArticleScheduler {
 
   private async open(ticket: Ticket): Promise<void> {
     try {
-      ticket.platform = await this.platforms.acquire(
+      const lease = await this.platforms.acquire(
         ticket.request.session_identity!.session_id,
         ticket.initialPlatform,
         ticket.controller.signal,
       );
+      if (ticket.done || ticket.controller.signal.aborted) {
+        lease.release({ kind: "cancelled" });
+        return;
+      }
+      ticket.platform = lease;
       const execution = await ticket.open(ticket.request);
-      if (!ticket.execution) ticket.execution = execution;
       if (ticket.done) {
         await execution.close({ kind: "cancelled" });
         return;
       }
+      ticket.execution = execution;
+      const lifetimeMs = this.options.lifetime_ms ?? 60 * 60_000;
+      ticket.expiresAt = performance.now() + lifetimeMs;
+      ticket.lifetime = setTimeout(
+        () =>
+          void this.finish(
+            ticket,
+            browserRefused(
+              "browser-session-lifetime",
+              "The retained Browser session reached its lifetime limit.",
+            ),
+          ),
+        lifetimeMs,
+      );
       this.enqueue(ticket);
     } catch (error) {
       await this.finish(
@@ -1042,8 +1044,7 @@ export class BrowserArticleScheduler {
     ticket: Ticket,
     result: BrowserDeliveryResult,
   ): Promise<void> {
-    // Aborting work can race its rejection handler against the owner that ended
-    // the ticket. Preserve that owner's first result through the shared cleanup.
+    // Preserve the first terminal owner's result across racing abort/cleanup paths.
     const terminal = (ticket.terminalResult ??= result);
     const outcome: BrowserArticleCloseOutcome =
       terminal.kind === "refused" && terminal.code === "browser-flow-cancelled"
@@ -1095,8 +1096,7 @@ export class BrowserArticleScheduler {
           code: ticket.cleanupCode,
         });
       } finally {
-        // An unproven cleanup retains its capacity and platform reservation.
-        // New work cannot silently reuse resources that may still be alive.
+        // Unproven cleanup retains capacity and platform reservation so live resources are not reused.
         if (!ticket.cleanupFailed) {
           const end: BrowserAccessEnd = {
             kind:

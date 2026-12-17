@@ -759,8 +759,15 @@ describe("database completion scope and cancellation", () => {
           failure: { code: "pdf-acquisition-storage-failed" },
         });
         expect(report.failed).toHaveLength(1);
-        expect(report.notStarted).toHaveLength(1);
-        expect(report.interrupted).toEqual([]);
+        if (channel === "locator") {
+          expect(report.notStarted).toHaveLength(1);
+          expect(report.interrupted).toEqual([]);
+        } else {
+          // Escalating target 1 to Browser yields its fast slot before Browser fails,
+          // so target 2 may already have started and been interrupted by the abort.
+          expect(report.completed).toEqual([]);
+          expect(report.notStarted.length + report.interrupted.length).toBe(1);
+        }
         expect(await env.app.database.hasAutomaticPdfExhaustion(id(1))).toBe(
           false,
         );
