@@ -184,6 +184,7 @@ LiteratureSearchItem
   last_opened_at: UtcTimestamp | None         # 最近一次打开阅读
   intake_origin: IntakeOrigin | None          # 这篇最初怎样进来（最早一条入库记录）
   child_counts?: {notes: int, files: int, links: int}   # 只在 has_children 时出现；未移除的附件按种类计数
+  software: bool                                     # 软件条目（文献与材料 4.5）：不找 PDF，界面写“代码”
 
 IntakeOrigin = "page" | "file" | "import" | "citation" | "topic" | "manual" | "legacy"
 
