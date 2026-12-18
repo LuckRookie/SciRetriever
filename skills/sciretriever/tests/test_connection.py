@@ -393,6 +393,15 @@ class ConnectionTests(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_every_program_takes_its_default_connection_from_connection_py(self):
+        # One place decides the default: a skill installed with its own
+        # --config-dir must not have a program fall back to another library.
+        for script in sorted(SCRIPTS.glob("*.py")):
+            if script.name == "connection.py":
+                continue
+            text = script.read_text(encoding="utf-8")
+            self.assertNotIn('".config"', text, script.name)
+
     def test_setup_with_own_config_dir_lets_the_skill_programs_find_it(self):
         # One skill per client (Codex, Antigravity), each with its own
         # connection: the installed programs find it without --config-dir.

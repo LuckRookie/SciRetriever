@@ -591,7 +591,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", args.batch_id):
         parser.error("batch_id must be a UUID")
-    directory = args.config_dir if args.config_dir is not None else Path.home() / ".config" / "sciretriever"
+    directory = args.config_dir if args.config_dir is not None else connection.default_config_dir()
     try:
         client = Client(directory)
     except RequestFailure as error:

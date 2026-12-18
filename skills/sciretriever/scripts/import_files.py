@@ -1506,7 +1506,7 @@ def main(argv=None, output=sys.stdout):
     )
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args(argv)
-    config_dir = args.config_dir if args.config_dir is not None else Path.home() / ".config" / "sciretriever"
+    config_dir = args.config_dir if args.config_dir is not None else upload.connection.default_config_dir()
     try:
         client = upload.Client(config_dir)
     except upload.RequestFailure as error:

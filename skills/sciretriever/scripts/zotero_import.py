@@ -1451,7 +1451,7 @@ def main(argv=None, output=sys.stdout):
         help=f"并发上传数（1–{upload.MAX_WORKERS}，默认 {upload.DEFAULT_WORKERS}）",
     )
     args = parser.parse_args(argv)
-    config_dir = args.config_dir if args.config_dir is not None else Path.home() / ".config" / "sciretriever"
+    config_dir = args.config_dir if args.config_dir is not None else upload.connection.default_config_dir()
     try:
         zotero = ZoteroLocal(args.zotero)
     except ZoteroUnavailable:
