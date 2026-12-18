@@ -138,7 +138,10 @@
   python3 <临时文件> claude-code
   ```
 
-- **其他客户端**：将 Streamable HTTP 地址设为 `setup` 输出 JSON 里的 `mcp_url`，请求头命令设为 `headers_helper`（已按当前 Python 解释器与绝对路径处理好引号，Windows 路径带空格也适用）。客户端只能把密钥明文写进配置文件时，告诉使用者，由他决定。
+- **能从命令读请求头的客户端**：将 Streamable HTTP 地址设为 `setup` 输出 JSON 里的 `mcp_url`，请求头命令设为 `headers_helper`（已按当前 Python 解释器与绝对路径处理好引号，Windows 路径带空格也适用）。
+- **不能从命令读请求头的客户端**（例如 Codex 只从环境变量取令牌，Antigravity 的 HTTP 服务不带请求头）：登记为 stdio 服务，命令是 `python3`，参数是 `<SKILL_DIR>/scripts/mcp_stdio.py` 与 `setup` 输出的 `config_dir`。它从密钥文件读出密钥、转发到 `mcp_url`，库端会话过期时自动重开；密钥不进配置、命令行或环境变量。
+  - Codex：`codex mcp add sciretriever -- python3 <SKILL_DIR>/scripts/mcp_stdio.py <config_dir>`；
+  - Antigravity：在 `~/.gemini/config/mcp_config.json` 的 `mcpServers` 里加 `"sciretriever": {"command": "python3", "args": ["<SKILL_DIR>/scripts/mcp_stdio.py", "<config_dir>"]}`。
 
 完成这一步后可以删掉临时的 `connection.py`（skill 里已自带 `<SKILL_DIR>/scripts/connection.py`）。
 

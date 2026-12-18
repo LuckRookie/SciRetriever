@@ -498,6 +498,7 @@ def authenticated_request(
     runner=subprocess.run,
     allow_ssh_refresh: bool = True,
     max_bytes: int = MAX_RESPONSE,
+    timeout: int = 70,
 ) -> tuple[int, dict[str, str], bytes, str]:
     """Perform an authenticated request; on 401 with ssh_host, refresh once via scp and retry."""
     if not path.startswith("/"):
@@ -512,7 +513,7 @@ def authenticated_request(
             **(extra_headers or {}),
         }
         status, resp_headers, data = _send_http_once(
-            opener, url, method, headers, body, max_bytes=max_bytes
+            opener, url, method, headers, body, timeout=timeout, max_bytes=max_bytes
         )
         if status != 401:
             return status, resp_headers, data, current_key

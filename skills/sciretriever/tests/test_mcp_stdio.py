@@ -1,0 +1,178 @@
+"""Offline tests for mcp_stdio.py: the stdio bridge to the HTTP MCP.
+
+Run directly:
+  python3 -I -B -m unittest discover -s skills/sciretriever/tests -p 'test_*.py'
+"""
+
+import importlib.util
+import io
+import json
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+KEY = "sra_" + "k" * 40
+
+
+def _load(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / filename)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bridge = _load("test_sciretriever_mcp_stdio", "mcp_stdio.py")
+
+
+class FakeMcp:
+    """An HTTP MCP endpoint: sessions it can forget, JSON and SSE replies."""
+
+    def __init__(self):
+        self.sessions: set[str] = set()
+        self.opened = 0
+        self.seen: list[tuple[str, str | None, str | None, dict | None]] = []
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _reply(self, status, body=b"", content_type="application/json", headers=None):
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_DELETE(self):
+                parent.seen.append(("DELETE", self.headers.get("Authorization"), self.headers.get("Mcp-Session-Id"), None))
+                parent.sessions.discard(self.headers.get("Mcp-Session-Id"))
+                self._reply(200, b"{}")
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or "0")
+                msg = json.loads(self.rfile.read(length))
+                sid = self.headers.get("Mcp-Session-Id")
+                parent.seen.append(("POST", self.headers.get("Authorization"), sid, msg))
+                if self.headers.get("Authorization") != "Bearer " + KEY:
+                    return self._reply(401, b'{"code":"login-failed"}')
+                if msg.get("method") == "initialize":
+                    parent.opened += 1
+                    new = f"sid-{parent.opened}"
+                    parent.sessions.add(new)
+                    body = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"serverInfo": {"name": "fake"}}})
+                    return self._reply(200, body.encode(), headers={"Mcp-Session-Id": new})
+                if sid not in parent.sessions:
+                    return self._reply(404, b'{"code":"session-not-found"}')
+                if "id" not in msg:
+                    return self._reply(202)
+                result = {"jsonrpc": "2.0", "id": msg["id"], "result": {"method": msg["method"], "text": "文献"}}
+                if msg["method"] == "tools/list":
+                    event = "event: message\ndata: " + json.dumps(result, ensure_ascii=False) + "\n\n"
+                    return self._reply(200, event.encode("utf-8"), "text/event-stream")
+                return self._reply(200, json.dumps(result).encode())
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.address = f"http://127.0.0.1:{self.server.server_port}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+
+class McpStdioTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="sciretriever-stdio-")
+        root = Path(self.tmp.name)
+        self.config_dir = root / "config"
+        self.config_dir.mkdir(mode=0o700)
+        key_file = root / "web-key"
+        key_file.write_text(KEY + "\n", encoding="utf-8")
+        key_file.chmod(0o600)
+        self.fake = FakeMcp()
+        (self.config_dir / "address").write_text(self.fake.address + "\n", encoding="utf-8")
+        (self.config_dir / "connection.json").write_text(
+            json.dumps({"version": 1, "key_file": str(key_file)}), encoding="utf-8"
+        )
+
+    def tearDown(self):
+        self.fake.close()
+        self.tmp.cleanup()
+
+    def run_bridge(self, *messages) -> tuple[int, list[dict], str]:
+        stdin = io.BytesIO(b"".join(json.dumps(m).encode() + b"\n" for m in messages))
+        out, err = io.StringIO(), io.StringIO()
+        code = bridge.main([str(self.config_dir)], in_stream=stdin, output=out, err_output=err)
+        return code, [json.loads(line) for line in out.getvalue().splitlines()], out.getvalue() + err.getvalue()
+
+    def test_relays_a_session_with_json_and_sse_replies_and_closes_it(self):
+        code, replies, text = self.run_bridge(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "status"}},
+        )
+        self.assertEqual(code, 0)
+        by_id = {r["id"]: r for r in replies}
+        self.assertEqual(sorted(by_id), [1, 2, 3])  # the notification has no reply
+        self.assertEqual(by_id[2]["result"]["text"], "文献")  # SSE, UTF-8 kept
+        self.assertEqual(by_id[3]["result"]["method"], "tools/call")
+        posts = [s for s in self.fake.seen if s[0] == "POST"]
+        self.assertIsNone(posts[0][2])
+        self.assertTrue(all(s[2] == "sid-1" for s in posts[1:]))
+        self.assertEqual(self.fake.seen[-1][:3], ("DELETE", "Bearer " + KEY, "sid-1"))
+        self.assertNotIn(KEY, text)
+
+    def test_opens_a_new_session_when_the_library_forgot_the_old_one(self):
+        original = bridge.Bridge.handle
+        forgotten = threading.Event()
+
+        def handle(self_bridge, message):
+            if message.get("id") == 2 and not forgotten.is_set():
+                self.fake.sessions.clear()  # idle limit or restart
+                forgotten.set()
+            return original(self_bridge, message)
+
+        bridge.Bridge.handle = handle
+        try:
+            code, replies, _ = self.run_bridge(
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "status"}},
+            )
+        finally:
+            bridge.Bridge.handle = original
+        self.assertEqual(code, 0)
+        self.assertEqual([r["id"] for r in replies], [1, 2])
+        self.assertIn("result", replies[1])
+        self.assertEqual(self.fake.opened, 2)
+        reopened = [s for s in self.fake.seen if s[3] and s[3].get("method") == "notifications/initialized"]
+        self.assertEqual([s[2] for s in reopened], ["sid-2"])
+
+    def test_answers_a_request_with_an_error_when_the_key_is_refused(self):
+        (self.config_dir.parent / "web-key").write_text("sra_" + "x" * 40 + "\n", encoding="utf-8")
+        code, replies, text = self.run_bridge(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(replies[0]["id"], 1)
+        self.assertEqual(replies[0]["error"]["code"], -32000)
+        self.assertNotIn("x" * 40, text)
+
+    def test_reports_a_missing_connection_without_starting(self):
+        out, err = io.StringIO(), io.StringIO()
+        code = bridge.main([str(self.config_dir.parent / "nowhere")], in_stream=io.BytesIO(b""), output=out, err_output=err)
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertTrue(err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
