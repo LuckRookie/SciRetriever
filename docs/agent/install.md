@@ -92,7 +92,7 @@
 
 ### 2. 一条 `setup` 命令完成配置、校验与 skill 安装
 
-`connection.py setup` 会依次写好连接配置（`address` 与 `connection.json`）、用密钥校验一次连接、从文献库下载 `skill.zip` 并装到 `<SKILL_DIR>`（已有旧版本时先改名为 `sciretriever.old`，装好并自检通过后再删旧版本），最后输出一行**不含密钥**的 JSON（包含 `config_dir`、`key_file`、`skill_dir`、`mcp_url`、`headers_helper`）。
+`connection.py setup` 会依次写好连接配置（`address` 与 `connection.json`）、用密钥校验一次连接、从文献库下载 `skill.zip` 并装到 `<SKILL_DIR>`（已有旧版本时先改名为 `sciretriever.old`，装好并自检通过后再删旧版本），用 `--config-dir` 指定了别的连接目录时，把这个目录记在装好的 skill 里（`<SKILL_DIR>/connection-dir`），skill 自带的导入、上传与 MCP 程序不带 `--config-dir` 也找得到它；最后输出一行**不含密钥**的 JSON（包含 `config_dir`、`key_file`、`skill_dir`、`mcp_url`、`headers_helper`）。
 
 按你的场景选下面三条之一（把 `<临时文件>` 换成上一步下载的 `connection.py` 路径；只有文献库必须经代理访问时才追加 `--use-proxy`；情况 A 与情况 B 只适用于管理员的原 Web 密钥）：
 

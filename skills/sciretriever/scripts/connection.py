@@ -75,8 +75,27 @@ _PROXY_ENV_NAMES = (
 )
 
 
-def default_config_dir() -> Path:
+# Written by `setup --config-dir` into the installed skill, so the skill's own
+# programs find that connection without being told (one skill per client).
+SKILL_CONNECTION_POINTER = "connection-dir"
+
+
+def home_config_dir() -> Path:
     return Path.home() / ".config" / "sciretriever"
+
+
+def default_config_dir() -> Path:
+    """The installed skill's recorded connection, else ~/.config/sciretriever."""
+    skill = Path(__file__).resolve().parent.parent
+    pointer = skill / SKILL_CONNECTION_POINTER
+    if (skill / "SKILL.md").is_file() and pointer.is_file() and not pointer.is_symlink():
+        try:
+            recorded = Path(pointer.read_text(encoding="utf-8").strip())
+        except (OSError, UnicodeDecodeError):
+            recorded = None
+        if recorded is not None and recorded.is_absolute():
+            return recorded
+    return home_config_dir()
 
 
 def default_service_key_file() -> Path:
@@ -874,6 +893,12 @@ def _cmd_setup(
                 skill_dir.rename(backup)
                 moved_backup = True
             shutil.copytree(extracted, skill_dir, symlinks=False)
+            if config_dir.resolve() != home_config_dir().resolve():
+                _atomic_write_text(
+                    skill_dir / SKILL_CONNECTION_POINTER,
+                    str(config_dir.resolve()) + "\n",
+                    mode=0o644,
+                )
             _verify_installed_skill(skill_dir, config_dir)
             if moved_backup and (backup.exists() or backup.is_symlink()):
                 _remove_path(backup)

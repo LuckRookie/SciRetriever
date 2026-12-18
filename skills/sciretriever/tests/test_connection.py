@@ -388,6 +388,61 @@ class ConnectionTests(unittest.TestCase):
             self.assertFalse((skill_dir.with_name("sciretriever.old")).exists())
             self.assertTrue((skill_dir / "SKILL.md").is_file())
             self.assertFalse((expected_cfg / "web-key").exists())  # Same-machine: no copy!
+            # The default connection needs no record in the skill.
+            self.assertFalse((skill_dir / "connection-dir").exists())
+        finally:
+            srv.close()
+
+    def test_setup_with_own_config_dir_lets_the_skill_programs_find_it(self):
+        # One skill per client (Codex, Antigravity), each with its own
+        # connection: the installed programs find it without --config-dir.
+        secret = "own-dir-" + "q" * 30
+        srv = _SyntheticAuthServer(secret)
+        try:
+            home = self.root / "fake home"
+            (home / ".sciretriever").mkdir(parents=True, mode=0o700)
+            service_key = home / ".sciretriever" / "web-key"
+            service_key.write_text(secret, encoding="utf-8")
+            service_key.chmod(0o600)
+            skill_dir = home / ".agents" / "skills" / "sciretriever"
+            own = home / ".config" / "sciretriever-codex"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(self._standalone_script()),
+                    "setup",
+                    "--config-dir",
+                    str(own),
+                    "--address",
+                    srv.address,
+                    "--skill-dir",
+                    str(skill_dir),
+                ],
+                env=self._isolated_env(home),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(
+                (skill_dir / "connection-dir").read_text(encoding="utf-8").strip(),
+                str(own.resolve()),
+            )
+            self.assertFalse((home / ".config" / "sciretriever").exists())
+            helper = subprocess.run(
+                [sys.executable, "-I", str(skill_dir / "scripts" / "mcp_headers.py")],
+                env=self._isolated_env(home),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(helper.returncode, 0, helper.stderr)
+            self.assertEqual(
+                json.loads(helper.stdout), {"Authorization": "Bearer " + secret}
+            )
         finally:
             srv.close()
 
