@@ -539,6 +539,7 @@
     "apps/web/test/next-reader-layers-switch.test.ts": 76.2,
     "apps/web/test/next-reader-layers.test.ts": 157.1,
     "apps/web/test/next-reader-layout.test.ts": 258.9,
+    "apps/web/test/next-reader-margin-many.test.ts": 31.6,
     "apps/web/test/next-reader-marks-heading.test.ts": 17.5,
     "apps/web/test/next-reader-marks-math.test.ts": 17.5,
     "apps/web/test/next-reader-marks-two-pages.test.ts": 32.1,

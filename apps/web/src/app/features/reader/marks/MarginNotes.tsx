@@ -40,6 +40,55 @@ function Note({
   );
 }
 /**
+ * The notes unfolded and unseen at the margin's width: their heights for the
+ * layout. A note as placed measures otherwise when folded or below its
+ * paragraph, and places measured from that would never settle (2026-12-18).
+ */
+function MeasuredNotes({
+  notes,
+  left,
+  width,
+}: {
+  notes: readonly ReadingMark[];
+  left: number;
+  width: number;
+}) {
+  return (
+    <div
+      className="reading-margin-measure"
+      aria-hidden="true"
+      inert
+      style={{ left, width }}
+    >
+      {notes.map((m) => (
+        <div key={m.mark_id} data-measure-id={m.mark_id}>
+          <Note mark={m} onOpen={() => {}} onHover={() => {}} />
+        </div>
+      ))}
+    </div>
+  );
+}
+/** Each note's own height, unfolded (they differ by their text). */
+function useNoteHeights(
+  layout: { sheet: HTMLElement; below: boolean } | null,
+  heights: ReadonlyMap<string, number>,
+  setHeights: (next: Map<string, number>) => void,
+) {
+  useLayoutEffect(() => {
+    if (!layout || layout.below) return;
+    const next = new Map<string, number>();
+    for (const el of layout.sheet.querySelectorAll<HTMLElement>(
+      ".reading-margin-measure [data-measure-id]",
+    ))
+      next.set(el.dataset.measureId!, el.offsetHeight);
+    if (
+      next.size !== heights.size ||
+      [...next].some(([id, h]) => heights.get(id) !== h)
+    )
+      setHeights(next);
+  }, [layout, heights, setHeights]);
+}
+/**
  * The marks' notes beside the full text (reading-experience 2.5): in the
  * right margin, each with a leader from the column's edge at its marked
  * line, kept 10 px apart; in the narrow tiers, below their paragraph.
@@ -150,20 +199,7 @@ export function MarginNotes({
     // `noted` is derived from marks and placed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [body, marks, placed, heights, revision]);
-  // Each note's own height, once drawn (they differ by their text).
-  useLayoutEffect(() => {
-    if (!layout || layout.below) return;
-    const next = new Map<string, number>();
-    for (const el of layout.sheet.querySelectorAll<HTMLElement>(
-      ".reading-margin-notes [data-note-id]",
-    ))
-      next.set(el.dataset.noteId!, el.offsetHeight);
-    if (
-      next.size !== heights.size ||
-      [...next].some(([id, h]) => heights.get(id) !== h)
-    )
-      setHeights(next);
-  }, [layout, heights]);
+  useNoteHeights(layout, heights, setHeights);
   if (!layout) return null;
   const byId = new Map(noted.map((m) => [m.mark_id, m]));
   if (layout.below)
@@ -212,39 +248,41 @@ export function MarginNotes({
   });
   const beside = layout.places.filter((p) => !p.below);
   const margin = createPortal(
-    <div className="reading-margin-notes" aria-label="页边批注">
-      <svg className="reading-margin-leaders" aria-hidden="true">
-        {beside
-          .filter((p) => byId.has(p.id))
-          .map((p) => (
-            <path
+    <>
+      <MeasuredNotes notes={noted} left={left} width={layout.width} />
+      <div className="reading-margin-notes" aria-label="页边批注">
+        <svg className="reading-margin-leaders" aria-hidden="true">
+          {beside
+            .filter((p) => byId.has(p.id))
+            .map((p) => (
+              <path
+                key={p.id}
+                d={`M ${layout.column + 2} ${p.line} H ${left - 8} V ${p.top + 9} H ${left}`}
+              />
+            ))}
+        </svg>
+        {beside.map((p) => {
+          // The layout is measured after a render; a mark that has just lost
+          // its note or its place waits for the next measure, off the margin.
+          const mark = byId.get(p.id);
+          if (!mark) return null;
+          return (
+            <div
               key={p.id}
-              d={`M ${layout.column + 2} ${p.line} H ${left - 8} V ${p.top + 9} H ${left}`}
-            />
-          ))}
-      </svg>
-      {beside.map((p) => {
-        // The layout is measured after a render; a mark that has just lost
-        // its note or its place waits for the next measure, off the margin.
-        const mark = byId.get(p.id);
-        if (!mark) return null;
-        return (
-          <div
-            key={p.id}
-            data-note-id={p.id}
-            className="reading-margin-note-place"
-            style={{ top: p.top, left, width: layout.width }}
-          >
-            <Note
-              mark={mark}
-              folded={p.folded}
-              onOpen={() => onOpen(p.id)}
-              onHover={(hot) => onHover(hot ? p.id : null)}
-            />
-          </div>
-        );
-      })}
-    </div>,
+              className="reading-margin-note-place"
+              style={{ top: p.top, left, width: layout.width }}
+            >
+              <Note
+                mark={mark}
+                folded={p.folded}
+                onOpen={() => onOpen(p.id)}
+                onHover={(hot) => onHover(hot ? p.id : null)}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </>,
     layout.sheet,
   );
   return (
