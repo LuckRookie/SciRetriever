@@ -41,6 +41,7 @@ import { NetworkHttpError } from "../network/http.js";
 import { AuthorizedProviderError } from "../providers/shared/authorized-pdf.js";
 import { BUILTIN_SCI_HUB_MIRROR_URLS } from "../providers/sci-hub/definition.js";
 import { LITERATURE_PROVIDERS } from "../providers/registry.js";
+import { assertAdminOwner } from "./member-guard.js";
 import {
   SourceConfigurationOwner,
   SourceConfigurationError,
@@ -101,6 +102,7 @@ export class SourceProbeService {
     return this.pending.size;
   }
   async test(value: unknown): Promise<SourceTestTicket> {
+    assertAdminOwner(this.sources.owner);
     const r = parseSourceTestRequest(value);
     return this.sources.admission(() =>
       this.start(r.source, r.source_revision, r.request_id),
@@ -111,6 +113,7 @@ export class SourceProbeService {
     revision: string,
     requestId: string,
   ): Promise<SourceTestTicket> {
+    assertAdminOwner(this.sources.owner);
     return this.accept(() => this.startAccepted(source, revision, requestId));
   }
   private accept<T>(work: () => Promise<T>): Promise<T> {
@@ -143,24 +146,32 @@ export class SourceProbeService {
       this.remember(requestId, signature, [active.ticket]);
       return active.ticket;
     }
+    const run = await this.enqueueRun(source, revision);
+    this.remember(requestId, signature, [run.ticket]);
+    return run.ticket;
+  }
+  private async enqueueRun(
+    source: SourceTestTarget,
+    revision: string,
+    predecessor?: Promise<unknown>,
+  ): Promise<ProbeRun> {
     const ticket: SourceTestTicket = {
       test_id: randomUUID(),
       source,
       source_revision: revision,
       state: "queued",
     };
-    const controller = new AbortController();
     const run: ProbeRun = {
       ticket,
-      controller,
+      controller: new AbortController(),
       state: "queued",
       done: Promise.resolve(null as never),
     };
     this.runs.set(source, run);
-    // Queued probes already own their activity before returning their receipt.
     let admitted: { promise: Promise<SourceTestResult> };
     try {
       admitted = await this.background(async () => {
+        if (predecessor) await predecessor;
         const result = await this.execute(run);
         if (run.state !== "cancelled") await this.sources.acceptTest(result);
         return result;
@@ -169,16 +180,14 @@ export class SourceProbeService {
       if (this.runs.get(source) === run) this.runs.delete(source);
       throw error;
     }
-    this.remember(requestId, signature, [ticket]);
     run.done = admitted.promise.finally(() => {
       if (this.runs.get(source) === run && run.state !== "cancelled")
         this.runs.delete(source);
       this.pending.delete(run.done);
     });
-    // An owner/cache failure is observed by wait()/close(); never becomes an unhandled rejection.
     void run.done.catch(() => undefined);
     this.pending.add(run.done);
-    return ticket;
+    return run;
   }
   private remember(
     id: string,
@@ -190,6 +199,7 @@ export class SourceProbeService {
     this.requests.set(id, { signature, tickets });
   }
   async all(value: unknown): Promise<{ tickets: readonly SourceTestTicket[] }> {
+    assertAdminOwner(this.sources.owner);
     if (this.closed)
       throw new SourceConfigurationError("source-test-unavailable");
     const r = parseSourceTestAllRequest(value);
@@ -230,41 +240,8 @@ export class SourceProbeService {
             previous = Promise.allSettled([previous, existing.done]);
             continue;
           }
-          const ticket: SourceTestTicket = {
-            test_id: randomUUID(),
-            source,
-            source_revision: revision,
-            state: "queued",
-          };
-          const run: ProbeRun = {
-            ticket,
-            controller: new AbortController(),
-            state: "queued",
-            done: Promise.resolve(null as never),
-          };
-          this.runs.set(source, run);
-          tickets.push(ticket);
-          const predecessor = previous;
-          let admitted: { promise: Promise<SourceTestResult> };
-          try {
-            admitted = await this.background(async () => {
-              await predecessor;
-              const result = await this.execute(run);
-              if (run.state !== "cancelled")
-                await this.sources.acceptTest(result);
-              return result;
-            });
-          } catch (error) {
-            if (this.runs.get(source) === run) this.runs.delete(source);
-            throw error;
-          }
-          run.done = admitted.promise.finally(() => {
-            if (this.runs.get(source) === run && run.state !== "cancelled")
-              this.runs.delete(source);
-            this.pending.delete(run.done);
-          });
-          void run.done.catch(() => undefined);
-          this.pending.add(run.done);
+          const run = await this.enqueueRun(source, revision, previous);
+          tickets.push(run.ticket);
           previous = run.done.catch(() => undefined);
         }
         this.remember(r.request_id, signature, tickets);
@@ -272,13 +249,13 @@ export class SourceProbeService {
       }),
     );
   }
-  async wait(source: SourceTestTarget): Promise<SourceTestResult | null> {
+  async wait(source: SourceTestTarget) {
     return this.runs.get(source)?.done ?? null;
   }
-  async settle(): Promise<void> {
+  async settle() {
     await Promise.all([...this.pending]);
   }
-  async close(): Promise<void> {
+  async close() {
     this.closed = true;
     await this.accepting;
     for (const run of this.runs.values()) {
@@ -735,15 +712,14 @@ export function sourceProbes(
   seams: SourceProbeSeams = {},
 ): SourceProbeService {
   let service = services.get(sources);
-  if (!service) {
-    service = new SourceProbeService(sources, coordinator, seams);
-    services.set(sources, service);
-  }
+  if (!service)
+    services.set(
+      sources,
+      (service = new SourceProbeService(sources, coordinator, seams)),
+    );
   return service;
 }
-export async function closeSourceProbes(
-  sources: SourceConfigurationOwner,
-): Promise<void> {
+export async function closeSourceProbes(sources: SourceConfigurationOwner) {
   await services.get(sources)?.close();
   services.delete(sources);
 }

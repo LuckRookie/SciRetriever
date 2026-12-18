@@ -32,12 +32,14 @@ import {
   type OrdinaryConfiguration,
 } from "./index.js";
 import { validateNetworkServiceDns } from "./network.js";
+import { assertMemberProbeAllowed } from "./member-guard.js";
 import {
   ConfigurationAdminOnlyError,
   ConfigurationOwnerError,
   TypeScriptConfigurationOwner,
   type AdminDefaultModelState,
   type AvailableModelEntry,
+  type ConfigurationProbeRequest,
   type ConfigurationSection,
   type ConfigurationServicesSource,
   type ModelAssignmentEntry,
@@ -1777,19 +1779,24 @@ function buildMemberPublicConfiguration(
   });
 }
 
-/**
- * Two-layer configuration owner for isolated member libraries (ADR 0082 / spec §10).
- * - Internal `read()` returns the synthesized runtime configuration (for runtime binding,
- *   `sourceBindingRevision`, and handoff consistency).
- * - Public `readPublicSnapshot()` returns the member-sanitized view (own models/providers/parsing,
- *   `available_models` with shared models redacted of endpoints/secrets, `assignments`, `parsing`).
- * - Member writes target ONLY `<accountHome>/.sciretriever/{config.toml,credentials.toml}` and
- *   reject all system-only sections/fields with `ConfigurationAdminOnlyError` (`403 admin-only`).
- */
+/** Two-layer owner for member libraries (ADR 0082, spec §10): writes only `<accountHome>`; system
+ * sections, system sources and system probes are refused here (`member-guard.ts`), whatever the entry. */
 export class LayeredConfigurationOwner extends TypeScriptConfigurationOwner {
   override readonly isAccountLayered = true;
   readonly systemOwner: TypeScriptConfigurationOwner;
   readonly accountHome: string;
+
+  override async assertProbeAllowed(
+    request: ConfigurationProbeRequest,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    assertMemberProbeAllowed(
+      await this.synthesizeCurrent(signal),
+      request,
+      SHARED_MODEL_PREFIX,
+      isInternalSharedProvider,
+    );
+  }
 
   constructor(
     readonly systemHome: string,
@@ -2489,12 +2496,7 @@ export class LayeredConfigurationOwner extends TypeScriptConfigurationOwner {
     });
   }
 
-  /**
-   * Delete one account-layer service class (`parsing` or `agents`), including
-   * its credentials and choices (spec §10.4).
-   * - `agents`: removes own providers, own models, provider credentials, and all work selections.
-   * - `parsing`: removes `[parsing]` (including `source`) and `[mineru]` credential.
-   */
+  /** Delete one account-layer service class (`parsing` or `agents`), credentials, and choices (spec §10.4). */
   async resetAccountService(
     category: AccountServiceCategory,
     baseline: string,
@@ -2503,18 +2505,16 @@ export class LayeredConfigurationOwner extends TypeScriptConfigurationOwner {
     readonly snapshot: TypeScriptConfigurationSnapshot;
     readonly status: ConfigurationReadiness;
   }> {
-    if (category !== "parsing" && category !== "agents") {
+    if (category !== "parsing" && category !== "agents")
       throw new ConfigurationOwnerError("configuration-invalid");
-    }
     return this.admit(async () => {
       checkCancelled(signal);
       const expected = parseRevision(baseline);
       const lock = await acquireFileLock(this.accountHome, "configuration");
       try {
         const current = await this.synthesizeCurrent(signal);
-        if (current.revision !== expected) {
+        if (current.revision !== expected)
           throw new ConfigurationOwnerError("configuration-conflict");
-        }
         const prev = current.accountLayer ?? {};
         const nextLayer: AccountLayerToml =
           category === "parsing"
@@ -2539,24 +2539,24 @@ export class LayeredConfigurationOwner extends TypeScriptConfigurationOwner {
                   ? { parsing: prev.parsing }
                   : {}),
               };
-        const nextConfigText = renderAccountLayerToml(nextLayer);
-        await writeAccountLayerConfigFile(this.accountHome, nextConfigText);
-
+        await writeAccountLayerConfigFile(
+          this.accountHome,
+          renderAccountLayerToml(nextLayer),
+        );
         const nextCredBytes = removeAccountCredentialCategory(
           current.accountCredentials,
           category,
         );
-        if (nextCredBytes === null) {
+        if (nextCredBytes === null)
           await unlinkCredentialFile(this.accountHome);
-        } else {
-          await publishCredentialText(this.accountHome, nextCredBytes);
-        }
+        else await publishCredentialText(this.accountHome, nextCredBytes);
       } finally {
         await lock.release();
       }
-      const nextSnapshot = await this.readPublicSnapshot(signal);
-      const nextStatus = await this.status(signal);
-      return { snapshot: nextSnapshot, status: nextStatus };
+      return {
+        snapshot: await this.readPublicSnapshot(signal),
+        status: await this.status(signal),
+      };
     });
   }
 }

@@ -34,6 +34,18 @@ export interface AccountLibraryContext {
   >;
 }
 
+export function createLibraryConfigurationOwner(
+  systemHome: string,
+  libraryHome: string,
+  role?: "admin" | "member",
+): TypeScriptConfigurationOwner {
+  const sys = resolve(systemHome);
+  const lib = resolve(libraryHome);
+  if (lib === sys || role === "admin")
+    return new TypeScriptConfigurationOwner(sys);
+  return new LayeredConfigurationOwner(sys, lib);
+}
+
 /**
  * Load system-layer configuration and credentials while isolating catalog/artifact
  * paths and synthesizing any account-layer overrides (ADR 0082 / spec §§2, 9.5, 10)

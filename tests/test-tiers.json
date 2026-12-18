@@ -272,6 +272,7 @@
     "apps/server/test/mcp-review-bugs.test.ts": 13.8,
     "apps/server/test/mcp-stdio.test.ts": 4.1,
     "apps/server/test/mcp.test.ts": 60.9,
+    "apps/server/test/member-source-config-guard.test.ts": 2.0,
     "apps/server/test/metadata-adapter-boundaries.test.ts": 2.3,
     "apps/server/test/metadata-arxiv.test.ts": 0,
     "apps/server/test/metadata-assembly.test.ts": 1.1,

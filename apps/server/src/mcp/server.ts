@@ -1,3 +1,4 @@
+import { createLibraryConfigurationOwner } from "../configuration/account-library.js";
 import { DocumentReadError } from "../document/read.js";
 import { DuplicateError } from "../literature/duplicates.js";
 import { NoteError } from "../literature/notes.js";
@@ -345,6 +346,8 @@ function formatFailureMessage(
       return "One of the papers in this duplicate pair has an active queued or running task; wait for it to finish before merging.";
     case "image-too-large":
       return "The requested image still exceeds 2 MiB even after resizing to max 2,000 px on the long edge.";
+    case "admin-only":
+      return "Administrator role required for this configuration operation.";
     case "query-unavailable":
     case "operation-unavailable":
       return "The requested operation is unavailable in this server mode or session state.";
@@ -409,12 +412,13 @@ export function createMcpServer(options: McpOptions = {}) {
   const libraryHome = options.home ?? fixedConfigurationHome();
   const systemHome = options.systemHome ?? libraryHome;
   const configurationOwner =
-    options.configurationOwner ?? new TypeScriptConfigurationOwner(systemHome);
+    options.configurationOwner ??
+    createLibraryConfigurationOwner(systemHome, libraryHome);
   const configurationNetwork =
     options.probeSeams?.network ?? new NetworkBudgetCoordinator();
-  let app: Promise<Application> | undefined;
-  let query: Promise<QueryApplication> | undefined;
-  let closing: Promise<void> | undefined;
+  let app: Promise<Application> | undefined,
+    query: Promise<QueryApplication> | undefined,
+    closing: Promise<void> | undefined;
   const active = new Set<Promise<unknown>>();
   const stop = new AbortController();
   const uploads = new PdfUploads();
@@ -1291,24 +1295,22 @@ export function createMcpServer(options: McpOptions = {}) {
       await Promise.allSettled([...active]);
       const opened = await Promise.allSettled([app, query]);
       const failures: unknown[] = [];
-      try {
-        if (!options.sharedApplications)
-          await closeSourceProbes(sourceConfiguration(configurationOwner));
-      } catch (error) {
-        failures.push(error);
-      }
-      try {
-        await browser?.close();
-      } catch (error) {
-        failures.push(error);
-      }
+      const record = async (fn: () => Promise<unknown>) => {
+        try {
+          await fn();
+        } catch (error) {
+          failures.push(error);
+        }
+      };
+      if (!options.sharedApplications)
+        await record(() =>
+          closeSourceProbes(sourceConfiguration(configurationOwner)),
+        );
+      await record(async () => browser?.close());
       for (const value of options.sharedApplications ? [] : opened)
         if (value.status === "fulfilled" && value.value) {
-          try {
-            await value.value.close();
-          } catch (error) {
-            failures.push(error);
-          }
+          const closable = value.value;
+          await record(() => closable.close());
         }
       await server.close();
       if (!options.probeSeams?.network) configurationNetwork.close();
@@ -1329,22 +1331,18 @@ export async function runMcpStdio(
   signal?: AbortSignal,
 ): Promise<void> {
   const host = createMcpServer(options);
-  const transport = new StdioServerTransport();
-  let finish!: () => void;
-  const done = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  const stop = () => finish();
-  host.server.onclose = stop;
-  process.stdin.once("end", stop);
-  signal?.addEventListener("abort", stop, { once: true });
+  let finish = () => {};
+  const done = new Promise<void>((r) => (finish = r));
+  host.server.onclose = finish;
+  process.stdin.once("end", finish);
+  signal?.addEventListener("abort", finish, { once: true });
   try {
-    await host.connect(transport);
+    await host.connect(new StdioServerTransport());
     if (signal?.aborted) finish();
     await done;
   } finally {
-    process.stdin.removeListener("end", stop);
-    signal?.removeEventListener("abort", stop);
+    process.stdin.removeListener("end", finish);
+    signal?.removeEventListener("abort", finish);
     await host.close();
   }
 }

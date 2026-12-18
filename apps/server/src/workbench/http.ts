@@ -406,12 +406,6 @@ const CONFIGURATION_ROOT_KEYS = [
   "library",
   "accounts",
 ] as const;
-const MEMBER_FORBIDDEN_CONFIG_WRITES = new Set([
-  "/api/configuration/source-save",
-  "/api/configuration/source-selection",
-  "/api/configuration/source-test",
-  "/api/configuration/source-test-all",
-]);
 class WorkbenchInputError extends Error {
   readonly code = "invalid-command" as const;
   constructor() {
@@ -2393,13 +2387,6 @@ export async function startWorkbenchHttp(
           stopUploads.signal,
         );
         json(response, 200, { protocol_version: 1, receipt });
-        return;
-      }
-      if (
-        portal?.role === "member" &&
-        MEMBER_FORBIDDEN_CONFIG_WRITES.has(pathname)
-      ) {
-        json(response, 403, { code: "admin-only" });
         return;
       }
       if (

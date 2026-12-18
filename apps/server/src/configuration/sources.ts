@@ -12,6 +12,7 @@ import {
   type SourceSelectionPlan,
   type SourceSelection,
   type SourceSaveResult,
+  type SourceProblem,
   type SourceTechnicalDetails,
   type LiteratureSourceId,
   type ConfigurationApplyState,
@@ -41,6 +42,7 @@ import {
   renderConfigurationText,
   type TypeScriptConfigurationOwner,
 } from "./owner.js";
+import { assertAdminOwner } from "./member-guard.js";
 import {
   acquisitionConfigurationFailure,
   configuredAcquisitionRoutes,
@@ -86,6 +88,8 @@ export const unmanagedApply = (): ConfigurationApplyState => ({
   target_binding_revision: null,
   current_binding_revision: null,
   can_cancel: false,
+  updated_at: new Date().toISOString(),
+  problem: null,
   blockers: {
     queued: 0,
     running: 0,
@@ -93,8 +97,6 @@ export const unmanagedApply = (): ConfigurationApplyState => ({
     probes: 0,
     browser_transfers: 0,
   },
-  updated_at: new Date().toISOString(),
-  problem: null,
 });
 type Presence = ReturnType<typeof bundlePreview>;
 export function hasSourceField(
@@ -639,6 +641,7 @@ export class SourceConfigurationOwner {
     return this.sourceRevision(source, snapshot ?? (await this.snapshot()));
   }
   async save(value: unknown, signal?: AbortSignal): Promise<SourceSaveResult> {
+    assertAdminOwner(this.owner);
     const request = parseSourceSaveRequest(value);
     if (request.test_after_save && !this.tests)
       throw new SourceConfigurationError("source-test-unavailable");
@@ -764,10 +767,8 @@ export class SourceConfigurationOwner {
           },
           test_ticket: null,
         };
-      let test_ticket: SourceTestTicket | null = null;
-      let test_problem:
-        | import("@sciretriever/contracts").SourceProblem
-        | undefined;
+      let test_ticket: SourceTestTicket | null = null,
+        test_problem: SourceProblem | undefined;
       if (
         request.test_after_save &&
         this.tests &&
@@ -797,6 +798,7 @@ export class SourceConfigurationOwner {
     });
   }
   async select(value: unknown, signal?: AbortSignal): Promise<SourceDirectory> {
+    assertAdminOwner(this.owner);
     const request = parseSourceSelectionSaveRequest(value);
     const allowed =
       request.domain === "metadata"
@@ -848,6 +850,7 @@ export class SourceConfigurationOwner {
     });
   }
   async acceptTest(result: SourceTestResult): Promise<boolean> {
+    assertAdminOwner(this.owner);
     const lock = await acquireFileLock(this.owner.home, "configuration");
     try {
       if ((await this.testRevision(result.source)) !== result.source_revision)
@@ -871,9 +874,6 @@ export function sourceConfiguration(
   owner: TypeScriptConfigurationOwner,
 ): SourceConfigurationOwner {
   let s = owners.get(owner);
-  if (!s) {
-    s = new SourceConfigurationOwner(owner);
-    owners.set(owner, s);
-  }
+  if (!s) owners.set(owner, (s = new SourceConfigurationOwner(owner)));
   return s;
 }

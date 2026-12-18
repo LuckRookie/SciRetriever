@@ -5,13 +5,13 @@
 ## 内容入口
 
 - [index.ts](index.ts)：配置模型、解析与公开入口。
-- [account-layer.ts](account-layer.ts)：账号层 `config.toml` / `credentials.toml` 白名单严格校验（含 `shared:` 模型引用与 `[parsing].source`）、两层四步合成与进程内隔离共享名、成员脱敏只读视图（可选模型、工作分配与解析状态），以及成员专用的 `LayeredConfigurationOwner` 写入与重置恢复。
+- [account-layer.ts](account-layer.ts)、[member-guard.ts](member-guard.ts)：账号层 `config.toml` / `credentials.toml` 白名单严格校验（含 `shared:` 模型引用与 `[parsing].source`）、两层四步合成与进程内隔离共享名、成员脱敏只读视图（可选模型、工作分配与解析状态）、成员探针权限判定，以及成员专用的 `LayeredConfigurationOwner` 写入与重置恢复。
 - [service-probe-state.ts](service-probe-state.ts)：原子缓存管理员最近一次模型与解析连接测试结果及时间（`0600`，不含密钥与地址），供成员读取放出服务的测试状态。
 - [account-library.ts](account-library.ts)：为成员库进程与 CLI/stdio MCP `--account` 共享的“系统配置 + 账号库目录”两层上下文加载，不把成员路径或服务回写到系统 `config.toml`。
 - [owner.ts](owner.ts)：配置读取、保存和诊断的所有者；Web 启动通过 `ensureStoragePaths` 仅补齐缺失路径并保存共享配置，默认数据位于用户 `~/.sciretriever/` 下。数据库初始化仍由 Storage 负责。
 - [acquisition-selection.ts](acquisition-selection.ts)：只根据配置与字段存在性解析 PDF Auto/Custom 来源及生效/待生效路线差异；owner 的 `acquisitionRoutes` 按指定配置快照投影，供读取和保存响应使用，不调用独立的 `status` 就绪检查。
-- [sources.ts](sources.ts)：15 家来源的能力/字段目录、来源级 CAS 保存与选择；只输出凭据存在性，跨文件失败明确返回部分发布。
-- [source-probes.ts](source-probes.ts)：显式固定样本测试与串行队列，共用 Application Network；不产生文献或资产事实。
+- [sources.ts](sources.ts)：15 家来源的能力/字段目录、来源级 CAS 保存与选择；只输出凭据存在性，跨文件失败明确返回部分发布；成员 owner（`isAccountLayered`）写保存、选择或测试结果时直接抛 `ConfigurationAdminOnlyError`（`admin-only`）。
+- [source-probes.ts](source-probes.ts)：显式固定样本测试与串行队列，共用 Application Network；不产生文献或资产事实；成员 owner 发起 `test`/`test-all` 时直接抛 `ConfigurationAdminOnlyError`。
 - [source-state.ts](source-state.ts)：非秘密测试缓存、发布身份和来源版本；读取不重写缓存。
 - [apply.ts](apply.ts)：应用请求的安全状态、等待/取消与已绑定运行时检查；不执行 shell。
 - [startup-preflight.ts](startup-preflight.ts)：配置应用前与库启动前的完整校验（两层合成、配置校验及运行所需 Provider 密钥与远程解析 token 存在性检查），不读或暴露任何密钥值。

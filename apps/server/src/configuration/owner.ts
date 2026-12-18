@@ -872,14 +872,13 @@ function validateCredentialEdit(
   }
 }
 
-/**
- * TypeScript configuration owner. It owns ordinary configuration reads,
- * validation, section diffs, atomic publication and local readiness. Credential
- * mutation stays in this owner so configuration and credential publication
- * share one revision check and one filesystem lock.
- */
+/** Configuration owner: reads, validates, diffs, publishes, and mutates credentials under one lock. */
 export class TypeScriptConfigurationOwner {
   readonly isAccountLayered: boolean = false;
+  assertProbeAllowed?(
+    request: ConfigurationProbeRequest,
+    signal?: AbortSignal,
+  ): Promise<void>;
 
   constructor(
     readonly home = homedir(),
@@ -1820,6 +1819,7 @@ export class ConfigurationProbeSession {
       typeof image !== "boolean"
     )
       throw new ConfigurationProbeError("configuration-probe-invalid");
+    await this.owner.assertProbeAllowed?.(request, options.signal);
     let value: ProbeDraft;
     if (owner === "proxy") {
       if (target !== null || image)
