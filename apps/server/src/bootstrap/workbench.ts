@@ -326,13 +326,13 @@ function configurationHttpAdapter(
   };
 }
 
-/** HTTP adapters use the one Application-owned durable runtime for both task generations. */
+/** HTTP task adapter backed by the single Application-owned durable runtime. */
 export function taskHttpAdapters(
   app: Application,
   readTasks?: NonNullable<
     Awaited<ReturnType<typeof createQueryApplication>>["tasks"]
   >,
-): Pick<WorkbenchHttpOptions, "tasks" | "jobs"> {
+): Pick<WorkbenchHttpOptions, "tasks"> {
   const repository = app.jobs;
   const runtime = app.processingTasks;
   if (!repository || !runtime || !app.jobService) return {};
@@ -348,25 +348,6 @@ export function taskHttpAdapters(
             readTasks.sourceStatistics(value, signal, repository),
         }
       : tasks,
-    jobs: {
-      list: (limit) => repository.listJobs(limit),
-      get: (id) => repository.getJob(id),
-      targets: (id, limit) => repository.listTargets(id, limit),
-      attempts: (id, limit) => repository.listAttempts(id, limit),
-      events: (id, after, limit) => repository.listEvents(id, after, limit),
-      policy: (id) => repository.getPolicy(id),
-      budget: (id) => repository.getBudget(id),
-      run: (id, signal) => runtime.runResults(id, signal),
-      create: (input) =>
-        app.jobService!.create(
-          input as Parameters<
-            NonNullable<Application["jobService"]>["create"]
-          >[0],
-        ),
-      pause: async (id) => (await runtime.control(id, "pause")).job,
-      resume: async (id) => (await runtime.control(id, "resume")).job,
-      cancel: async (id) => (await runtime.control(id, "cancel")).job,
-    },
   };
 }
 

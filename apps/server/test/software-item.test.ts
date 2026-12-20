@@ -350,6 +350,41 @@ it("skips software items before PDF acquisition channels while acquiring normal 
       status: "skipped",
       skipped_because: "software-item",
     });
+
+    // 3) Query-based acquire-pdf preview/selection excludes software items upfront (2-B23),
+    // using the same shared eligibility predicate as execution without wasting limit slots.
+    const { parseLibrarySearchRequest } = await import(
+      "@sciretriever/contracts"
+    );
+    const { evaluatePdfAcquisitionEligibility } = await import(
+      "../src/literature/software-item.js"
+    );
+    expect(
+      evaluatePdfAcquisitionEligibility({
+        hasPdf: false,
+        software: true,
+        exhausted: false,
+      }),
+    ).toEqual({ eligible: false, reason: "software-item" });
+
+    // Clear paperId exhaustion so paperId is eligible while swId stays ineligible as software.
+    await app.database.clearAutomaticPdfExhaustion(paperId);
+    const queryPreview = await app.library.pdfSelection({
+      kind: "query",
+      query: parseLibrarySearchRequest({ query: {} }).query,
+      sort: "title-asc",
+      limit: 1,
+    });
+    expect(queryPreview.counts).toEqual({
+      matched: 2,
+      process: 1,
+      skipped_has_pdf: 0,
+      skipped_unavailable: 1,
+      over_limit: 0,
+    });
+    expect(queryPreview.items.map((item) => item.literature_id)).toEqual([
+      paperId,
+    ]);
   } finally {
     await app.close();
     await rm(home, { recursive: true, force: true });

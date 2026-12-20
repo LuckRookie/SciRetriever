@@ -1,5 +1,4 @@
 import { parseAcquisitionAttempts } from "@sciretriever/contracts";
-import type { OperatorInput } from "@sciretriever/contracts";
 import { randomUUID } from "node:crypto";
 import type {
   BrowserArticleExecution,
@@ -7,6 +6,11 @@ import type {
 } from "./article-session.js";
 import { verifyInstalledCloakRuntime } from "../configuration/cloak-runtime.js";
 import { BrowserHost, type BrowserHostOptions } from "./host.js";
+import {
+  BROWSER_HOST_IDLE_TIMEOUT_MS,
+  IdleBrowserHostController,
+  type ManagedRawBrowserHost,
+} from "./idle-host.js";
 import {
   browserRefused,
   type BrowserArticleFlowFactory,
@@ -33,6 +37,8 @@ import {
  * exercise the real object graph without touching a Browser, and an unconfigured
  * process reports `unavailable` instead of pretending to be wired.
  */
+export { BROWSER_HOST_IDLE_TIMEOUT_MS };
+
 export interface ProductionBrowserCapability {
   readonly available: boolean;
   /** Stable reason when unavailable, safe for a target report. */
@@ -97,6 +103,8 @@ export function createProductionBrowserHostFactory(options: {
   readonly onRuntimeLost?: BrowserHostOptions["onRuntimeLost"];
   readonly rateLimited?: BrowserHostOptions["rateLimited"];
   readonly maxSessions?: BrowserHostOptions["maxSessions"];
+  /** Idle close delay after the last page closes (default BROWSER_HOST_IDLE_TIMEOUT_MS). */
+  readonly idleTimeoutMs?: number;
   /**
    * The bounded article driver. Unconfigured processes have none: the host then
    * reports a stable flow-unavailable refusal instead of a fake delivery.
@@ -110,12 +118,7 @@ export function createProductionBrowserHostFactory(options: {
    * `assertVerifiedCloakRuntime`. A process that passes it is provably not a verified
    * production Browser, so no test may present it as the production chain.
    */
-  readonly host_seam?: (
-    options: BrowserHostOptions,
-  ) => Pick<BrowserHost, "start" | "openPage" | "close"> &
-    Partial<
-      Pick<BrowserHost, "setSessionNetworkAccess" | "stopSessionNetwork">
-    >;
+  readonly host_seam?: (options: BrowserHostOptions) => ManagedRawBrowserHost;
 }): BrowserHostFactory {
   return (seam: BrowserHostRuntimeSeam): BrowserSessionHost | null => {
     // No verified runtime means this process cannot provide a controlled Browser at
@@ -167,42 +170,19 @@ export function createProductionBrowserHostFactory(options: {
         ? { maxSessions: options.maxSessions }
         : {}),
     };
-    const host =
-      options.host_seam === undefined
-        ? new BrowserHost(hostOptions)
-        : options.host_seam(hostOptions);
-    const source = {
-      openPage: async (request: BrowserDeliveryRequest) => {
-        const identity = request.session_identity;
-        if (!identity)
-          throw new TypeError("Browser article identity is unavailable");
-        await host.start();
-        const page = await host.openPage(
-          request.start_url ?? undefined,
-          identity,
-          request.signal,
-          {
-            retainNavigationFailure: true,
-            ...(request.on_request_dispatched
-              ? { on_request_dispatched: request.on_request_dispatched }
-              : {}),
-          },
-        );
-        return {
-          page,
-          session_id: identity.session_id,
-          setNetworkAccess: (allowed: boolean) =>
-            host.setSessionNetworkAccess?.(identity.session_id, allowed),
-          stopNetwork: () =>
-            host.stopSessionNetwork?.(identity.session_id) ?? Promise.resolve(),
-          close: () => page.close(),
-        };
-      },
-    };
+    const hostController = new IdleBrowserHostController(
+      () =>
+        options.host_seam === undefined
+          ? new BrowserHost(hostOptions)
+          : options.host_seam(hostOptions),
+      options.idleTimeoutMs ?? BROWSER_HOST_IDLE_TIMEOUT_MS,
+    );
     const flowFactory =
       options.article_flow_factory ?? seam.article_flow_factory;
     const flow =
-      options.article_flow ?? seam.article_flow ?? flowFactory?.(source);
+      options.article_flow ??
+      seam.article_flow ??
+      flowFactory?.(hostController);
     const prepare = (request: BrowserDeliveryRequest) => {
       const admitted = admitBrowserArticleRequest(request);
       if (!admitted.ok) return admitted;
@@ -285,19 +265,7 @@ export function createProductionBrowserHostFactory(options: {
         if (!admitted.ok) return admitted.refusal;
         return flow.deliver(admitted.request);
       },
-      applyAction: async (
-        input: OperatorInput,
-        documentGeneration: number,
-        current: () => boolean,
-      ) => {
-        const page = await host.openPage();
-        try {
-          return await page.apply(input, documentGeneration, current);
-        } finally {
-          await page.close();
-        }
-      },
-      close: () => host.close(),
+      close: () => hostController.close(),
     });
   };
 }

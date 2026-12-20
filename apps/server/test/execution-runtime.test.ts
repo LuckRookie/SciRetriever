@@ -280,6 +280,64 @@ describe("durable jobs use the shared completion target unit", () => {
       expect(await application.jobs!.getJob(failureJob.job_id)).toMatchObject({
         status: "failed",
       });
+
+      // 2-D7: budget.model_calls reads real settled calls from task_model_usage,
+      // even when max_model_calls is 0 (e.g. archive jobs without a call cap).
+      const archiveStyleJob = await application.jobService!.create({
+        target_kind: "selector",
+        selector: {
+          kind: "literatures",
+          literature_ids: [literature.literature_id],
+        },
+        goal: "parser",
+        policy_version: "policy-2-d7",
+        policy: { max_retries: 0, max_attempts: 5, max_model_calls: 0 },
+        idempotency_key: "t164-budget-model-calls",
+      });
+      expect(
+        (await application.jobs!.getBudget(archiveStyleJob.job_id))
+          ?.model_calls,
+      ).toBe(0);
+      const { DatabaseSync } = await import("node:sqlite");
+      const raw = new DatabaseSync(
+        application.configuration.paths.catalog_path ??
+          join(home, "catalog.sqlite"),
+      );
+      try {
+        raw
+          .prepare(
+            "INSERT INTO task_model_usage(job_id,literature_id,role,calls,input_tokens,output_tokens) VALUES(?,?,?,?,?,?)",
+          )
+          .run(
+            archiveStyleJob.job_id,
+            literature.literature_id,
+            "proofreading",
+            4,
+            4000,
+            800,
+          );
+        raw
+          .prepare(
+            "INSERT INTO task_model_usage(job_id,literature_id,role,calls,input_tokens,output_tokens) VALUES(?,?,?,?,?,?)",
+          )
+          .run(
+            archiveStyleJob.job_id,
+            literature.literature_id,
+            "translation",
+            3,
+            2500,
+            600,
+          );
+      } finally {
+        raw.close();
+      }
+      expect(
+        await application.jobs!.getBudget(archiveStyleJob.job_id),
+      ).toMatchObject({
+        job_id: archiveStyleJob.job_id,
+        max_model_calls: 0,
+        model_calls: 7,
+      });
     } finally {
       await application.close();
       await rm(home, { recursive: true, force: true });

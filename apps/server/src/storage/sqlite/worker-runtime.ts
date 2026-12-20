@@ -3959,7 +3959,7 @@ function getExecutionBudget(jobId: Dynamic): Dynamic {
   return executionBudget(
     db
       .prepare(
-        "SELECT job_id,max_attempts,max_network_bytes,max_model_calls,used_attempts,used_network_bytes,used_model_calls,updated_at FROM execution_budgets WHERE job_id=?",
+        "SELECT b.job_id,b.max_attempts,b.max_network_bytes,b.max_model_calls,b.used_attempts,b.used_network_bytes,MAX(b.used_model_calls,COALESCE((SELECT SUM(calls) FROM task_model_usage WHERE job_id=b.job_id),0)) AS used_model_calls,b.updated_at FROM execution_budgets b WHERE b.job_id=?",
       )
       .get(jobId),
   );

@@ -52,7 +52,7 @@ import {
   selectorQuery,
   type LiteratureSelector,
 } from "./selectors.js";
-import { isSoftwareDetail } from "../literature/software-item.js";
+import { evaluateTargetPdfEligibility } from "../literature/software-item.js";
 import { randomUUID } from "node:crypto";
 
 /** The frozen scope of one database-completion request. */
@@ -424,32 +424,35 @@ export class DatabaseCompletionTargetRunner {
       throw error;
     }
     if (signal.aborted) return { kind: "interrupted", literature_id: id };
-    if (await goalSatisfied(detail, goal, this.ports.completion, signal)) {
-      if (explicitTarget) return { kind: "satisfied", literature_id: id };
-      return { kind: "completed", literature_id: id };
-    }
-    const needsAutoPdf =
-      goal === "ASSET_READY" ||
-      (transfer_ids.length === 0 &&
-        this.ports.automatic_pdf_for_parsing === true);
-    if (needsAutoPdf && isSoftwareDetail(detail))
+    if (await goalSatisfied(detail, goal, this.ports.completion, signal))
       return {
-        kind: "skipped",
-        reason: "software-item",
-        failure: null,
+        kind: explicitTarget ? "satisfied" : "completed",
         literature_id: id,
       };
-    if (
-      !detail.primary_pdf &&
-      !clearExhaustion &&
-      (await this.ports.database?.hasAutomaticPdfExhaustion(id))
-    )
-      return signal.aborted
-        ? { kind: "interrupted", literature_id: id }
-        : { kind: "exhausted", literature_id: id };
+    const elig = !detail.primary_pdf
+      ? await evaluateTargetPdfEligibility(
+          detail,
+          goal === "ASSET_READY" ||
+            (!transfer_ids.length && !!this.ports.automatic_pdf_for_parsing),
+          clearExhaustion,
+          () => this.ports.database?.hasAutomaticPdfExhaustion(id),
+        )
+      : { eligible: true as const };
+    if (!elig.eligible)
+      return elig.reason === "software-item"
+        ? {
+            kind: "skipped",
+            reason: "software-item",
+            failure: null,
+            literature_id: id,
+          }
+        : {
+            kind: signal.aborted ? "interrupted" : "exhausted",
+            literature_id: id,
+          };
     if (signal.aborted) return { kind: "interrupted", literature_id: id };
-    if (goal === "ASSET_READY")
-      return execution.acquire(() =>
+    const acquire = () =>
+      execution.acquire(() =>
         this.acquirePdf(
           id,
           detail,
@@ -459,6 +462,7 @@ export class DatabaseCompletionTargetRunner {
           execution,
         ),
       );
+    if (goal === "ASSET_READY") return acquire();
     // PARSER_RESULT_READY without a supplied candidate reuses automatic PDF acquisition first.
     if (
       !detail.primary_pdf &&
@@ -466,16 +470,7 @@ export class DatabaseCompletionTargetRunner {
       this.ports.acquisition &&
       this.ports.automatic_pdf_for_parsing === true
     ) {
-      const acquired = await execution.acquire(() =>
-        this.acquirePdf(
-          id,
-          detail,
-          signal,
-          clearExhaustion,
-          execution.commit,
-          execution,
-        ),
-      );
+      const acquired = await acquire();
       if (acquired.kind !== "completed") return acquired;
       detail = await this.ports.library.detail(id);
       if (signal.aborted) return { kind: "interrupted", literature_id: id };

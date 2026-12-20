@@ -24,6 +24,12 @@ import {
 import type * as DraftFacts from "./draft-facts.js";
 const { PRIMARY_TEXT_LEVEL_SQL, primaryDraftFactSql }: typeof DraftFacts =
   await import(new URL("./draft-facts" + suffix, import.meta.url).href);
+const {
+  pdfSelectionSkipBucket,
+  softwareLiteratureSql,
+}: typeof import("../../literature/software-item.js") = await import(
+  new URL("../../literature/software-item" + suffix, import.meta.url).href
+);
 import type {
   LibraryCounts,
   LibraryFacets,
@@ -2378,31 +2384,30 @@ export function acquirePdfSelection(
   db: DatabaseSync,
   request: PdfSelectionRequest,
 ): PdfSelection {
-  const selector = request.selector;
-  const ids = selectionIds(db, request);
-  const facts = db
-    .prepare(
-      `SELECT l.literature_id,l.version_role,EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=l.literature_id AND a.role='primary-pdf') AS has_pdf,CASE WHEN EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions ex WHERE ex.literature_id=l.literature_id) THEN sr_status(l.literature_id)='UNREVIEWED' ELSE 0 END AS unavailable FROM literatures l WHERE ${visibleLiteratureSql("l.literature_id")} AND l.literature_id IN (SELECT value FROM json_each(?))`,
-    )
-    .all(JSON.stringify(ids));
+  const { selector } = request,
+    ids = selectionIds(db, request),
+    facts = db
+      .prepare(
+        `SELECT l.literature_id,l.version_role,EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=l.literature_id AND a.role='primary-pdf') AS has_pdf,${softwareLiteratureSql("l.literature_id", "m.publication_form")} AS is_software,CASE WHEN EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions ex WHERE ex.literature_id=l.literature_id) THEN sr_status(l.literature_id)='UNREVIEWED' ELSE 0 END AS unavailable FROM literatures l LEFT JOIN literature_metadata m ON m.literature_id=l.literature_id WHERE ${visibleLiteratureSql("l.literature_id")} AND l.literature_id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(JSON.stringify(ids));
   if (facts.length !== ids.length)
     throw Object.assign(new Error("literature not found"), {
       code: "literature-not-found",
     });
-  const byId = new Map(facts.map((r) => [r.literature_id, r]));
-  const counts = {
-    matched: ids.length,
-    process: 0,
-    skipped_has_pdf: 0,
-    skipped_unavailable: 0,
-    over_limit: 0,
-  };
-  const items: Array<PdfSelection["items"][number]> = [];
+  const byId = new Map(facts.map((r) => [r.literature_id, r])),
+    counts = {
+      matched: ids.length,
+      process: 0,
+      skipped_has_pdf: 0,
+      skipped_unavailable: 0,
+      over_limit: 0,
+    },
+    items: Array<PdfSelection["items"][number]> = [];
   for (const id of ids) {
-    const row = byId.get(id)!;
-    if (selector.kind === "query" && row.has_pdf) counts.skipped_has_pdf++;
-    else if (selector.kind === "query" && row.unavailable)
-      counts.skipped_unavailable++;
+    const row = byId.get(id)!,
+      skip = pdfSelectionSkipBucket(selector.kind, row);
+    if (skip) counts[skip]++;
     else if (
       selector.kind === "query" &&
       selector.limit !== null &&

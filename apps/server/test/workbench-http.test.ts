@@ -169,29 +169,25 @@ describe("authenticated loopback workbench API", () => {
           credentials: { sources: [], models: [], mineru: false },
         }),
       },
-      jobs: {
-        list: async () => [{ job_id: "job-1", status: "queued" }],
-        get: async (jobId) => ({ job_id: jobId, status: "queued" }),
-        targets: async (jobId) => [
-          { target_id: `${jobId}-target`, stage: "queued" },
-        ],
-        attempts: async (targetId) => [
-          { target_id: targetId, status: "completed" },
-        ],
-        events: async (jobId) => [
-          { job_id: jobId, sequence: 0, kind: "created" },
-        ],
-        policy: async () => ({ max_retries: 0 }),
-        budget: async (jobId) => ({
-          job_id: jobId,
-          attempts: 0,
-          max_attempts: 10,
+      tasks: {
+        list: async () => ({
+          tasks: [{ job_id: "job-1", status: "queued" }],
+          next_cursor: null,
         }),
-        run: async () => [],
+        read: async (jobId) => ({
+          job: { job_id: jobId, status: "queued" },
+          events: [{ job_id: jobId, sequence: 0, kind: "created" }],
+          budget: { job_id: jobId, attempts: 0, max_attempts: 10 },
+        }),
         create: async (input) => ({ job_id: "job-created", input }),
-        pause: async (jobId) => ({ job_id: jobId, status: "paused" }),
-        resume: async (jobId) => ({ job_id: jobId, status: "queued" }),
-        cancel: async (jobId) => ({ job_id: jobId, status: "cancelled" }),
+        start: async (jobId) => ({
+          started: true,
+          task: { job_id: jobId, status: "running" },
+        }),
+        control: async (jobId, action) => ({
+          job_id: jobId,
+          status: action === "pause" ? "paused" : action,
+        }),
       },
       assets: new Map([
         ["/", { contentType: "text/html", body: "<html></html>" }],
@@ -263,15 +259,15 @@ describe("authenticated loopback workbench API", () => {
         { page_id: "page-1" },
       );
       expect(tabSwitch.status).toBe(200);
-      const jobs = await request(
+      const tasks = await request(
         server.origin,
-        `/api/v1/jobs${query}&limit=10`,
+        `/api/tasks${query}&limit=10`,
         "GET",
         { Cookie: cookie },
       );
-      expect(jobs.status).toBe(200);
-      expect(JSON.parse(jobs.text)).toMatchObject({
-        jobs: [{ job_id: "job-1", status: "queued" }],
+      expect(tasks.status).toBe(200);
+      expect(JSON.parse(tasks.text)).toMatchObject({
+        tasks: [{ job_id: "job-1", status: "queued" }],
       });
       expect(
         (
@@ -285,67 +281,64 @@ describe("authenticated loopback workbench API", () => {
         ).status,
       ).toBe(403);
       const commandHeaders = { ...headers, "X-Workbench-Csrf": grant.csrf };
-      const run = await request(
+      const started = await request(
         server.origin,
-        "/api/v1/jobs/job-1/run?client_id=" + grant.client_id,
+        `/api/tasks/job-1/start${query}`,
         "POST",
         commandHeaders,
         {},
       );
-      expect(run.status).toBe(200);
-      expect(JSON.parse(run.text)).toMatchObject({ results: [] });
+      expect(started.status).toBe(202);
+      expect(JSON.parse(started.text)).toMatchObject({
+        task: { job_id: "job-1", status: "running" },
+      });
       const created = await request(
         server.origin,
-        "/api/jobs?client_id=" + grant.client_id,
+        `/api/tasks${query}`,
         "POST",
         commandHeaders,
-        { target_kind: "selector", selector: {}, policy_version: "v1" },
+        {
+          kind: "acquire-pdf",
+          selector: { kind: "literatures", literature_ids: [] },
+        },
       );
       expect(created.status).toBe(201);
       expect(JSON.parse(created.text)).toMatchObject({
-        job: { job_id: "job-created" },
+        task: { job_id: "job-created" },
       });
-      const events = await request(
+      const taskDetail = await request(
         server.origin,
-        `/api/v1/jobs/job-1/events${query}&after=-1`,
+        `/api/tasks/job-1${query}`,
         "GET",
         { Cookie: cookie },
       );
-      expect(events.status).toBe(200);
-      expect(JSON.parse(events.text)).toMatchObject({
-        events: [{ sequence: 0, kind: "created" }],
+      expect(taskDetail.status).toBe(200);
+      expect(JSON.parse(taskDetail.text)).toMatchObject({
+        task: {
+          job: { job_id: "job-1" },
+          events: [{ sequence: 0, kind: "created" }],
+          budget: { job_id: "job-1", attempts: 0, max_attempts: 10 },
+        },
       });
-      const budget = await request(
-        server.origin,
-        `/api/v1/jobs/job-1/budget${query}`,
-        "GET",
-        { Cookie: cookie },
-      );
-      expect(JSON.parse(budget.text)).toMatchObject({
-        budget: { job_id: "job-1", attempts: 0, max_attempts: 10 },
-      });
-      // Retired intervention endpoints return 404 (ADR 0079).
-      expect(
-        (
-          await request(
-            server.origin,
-            `/api/v1/jobs/job-1/interventions${query}`,
-            "GET",
-            { Cookie: cookie },
-          )
-        ).status,
-      ).toBe(404);
-      expect(
-        (
-          await request(
-            server.origin,
-            `/api/v1/jobs/job-1/interventions/int-1/resolve${query}`,
-            "POST",
-            commandHeaders,
-            { resolution: "continue" },
-          )
-        ).status,
-      ).toBe(404);
+      // Retired /api/jobs compatibility routes return 404 (2-B27).
+      for (const retired of [
+        { path: `/api/jobs${query}`, method: "GET" as const },
+        { path: `/api/v1/jobs${query}&limit=10`, method: "GET" as const },
+        { path: `/api/jobs${query}`, method: "POST" as const },
+        { path: `/api/v1/jobs/job-1/run${query}`, method: "POST" as const },
+      ]) {
+        expect(
+          (
+            await request(
+              server.origin,
+              retired.path,
+              retired.method,
+              retired.method === "POST" ? commandHeaders : { Cookie: cookie },
+              retired.method === "POST" ? {} : undefined,
+            )
+          ).status,
+        ).toBe(404);
+      }
       const configuration = await request(
         server.origin,
         `/api/configuration/status${query}`,

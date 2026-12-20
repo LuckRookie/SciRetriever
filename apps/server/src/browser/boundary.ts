@@ -4,7 +4,6 @@ import type {
   DurableCandidate,
   LiteratureMetadata,
   MetadataSnapshot,
-  OperatorInput,
 } from "@sciretriever/contracts";
 import type { BrowserNavigationAdmission } from "./host.js";
 import type { FlowPageHandle } from "./article-flow.js";
@@ -209,15 +208,6 @@ export interface BrowserSessionHost {
   openArticle?(
     request: BrowserDeliveryRequest,
   ): Promise<BrowserArticleExecution>;
-  /**
-   * Apply one already-parsed operator action inside the current session. Optional:
-   * only an enabled, available runtime exposes it.
-   */
-  applyAction?(
-    input: OperatorInput,
-    documentGeneration: number,
-    current: () => boolean,
-  ): Promise<unknown>;
   /** Release the owned process, context, profile lock and staging resources. */
   close(): Promise<void>;
 }

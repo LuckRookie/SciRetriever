@@ -1514,30 +1514,11 @@ async function createApplicationOwned(
                 }
               }
             : rawOpen;
-        const rawApplyAction = owned.applyAction?.bind(owned);
-        const applyAction =
-          rawApplyAction && portalGate
-            ? async (
-                ...args: Parameters<
-                  NonNullable<BrowserSessionHost["applyAction"]>
-                >
-              ) => {
-                const lease = await portalGate.acquire("browser");
-                activeBrowserLeases.add(lease);
-                try {
-                  return await rawApplyAction(...args);
-                } finally {
-                  activeBrowserLeases.delete(lease);
-                  lease.release();
-                }
-              }
-            : rawApplyAction;
         browserSessionHost = open
           ? Object.freeze({
               deliverCandidate: (request: BrowserDeliveryRequest) =>
                 browserScheduler.deliver(request, open),
               openArticle: open,
-              ...(applyAction ? { applyAction } : {}),
               close: async () => {
                 try {
                   await owned.close();
@@ -1561,7 +1542,6 @@ async function createApplicationOwned(
                     lease.release();
                   }
                 },
-                ...(applyAction ? { applyAction } : {}),
                 close: async () => {
                   try {
                     await owned.close();

@@ -1,4 +1,5 @@
 import { activityContext, withActivity } from "../../logging/activity.js";
+import { NON_RETRYABLE_PDF_SKIP_REASONS } from "../../literature/software-item.js";
 import {
   isQuotaCategory,
   isQuotaExhaustedError,
@@ -787,9 +788,7 @@ export class ProcessingTaskService {
           if (
             latest?.kind === "attempt-skipped" &&
             hasFailure(latest.payload) &&
-            reason !== "already-satisfied" &&
-            reason !== "manual-pdf-required" &&
-            reason !== "software-item"
+            !NON_RETRYABLE_PDF_SKIP_REASONS.has(reason)
           )
             retrySkipped.push(target.target_id);
         }

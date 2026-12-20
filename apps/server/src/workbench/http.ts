@@ -370,21 +370,6 @@ export interface WorkbenchHttpOptions {
       signal?: AbortSignal,
     ): Promise<ConfigurationReadiness>;
   };
-  /** Durable execution surface exposed through the same authenticated port. */
-  readonly jobs?: {
-    list(limit?: number): Promise<unknown>;
-    get(jobId: string): Promise<unknown>;
-    targets(jobId: string, limit?: number): Promise<unknown>;
-    attempts(targetId: string, limit?: number): Promise<unknown>;
-    events(jobId: string, after?: number, limit?: number): Promise<unknown>;
-    policy(jobId: string): Promise<unknown>;
-    budget(jobId: string): Promise<unknown>;
-    run(jobId: string, signal?: AbortSignal): Promise<unknown>;
-    create(input: unknown): Promise<unknown>;
-    pause(jobId: string): Promise<unknown>;
-    resume(jobId: string): Promise<unknown>;
-    cancel(jobId: string): Promise<unknown>;
-  };
   readonly assets: ReadonlyMap<string, WorkbenchStaticAsset>;
   readonly port?: number;
 }
@@ -2029,72 +2014,6 @@ export async function startWorkbenchHttp(
         });
         return;
       }
-      if (request.method === "GET" && pathname.startsWith("/api/jobs")) {
-        const jobs = options.jobs;
-        if (!jobs) {
-          json(response, 503, { code: "jobs-unavailable" });
-          return;
-        }
-        const parts = pathname.split("/").filter(Boolean);
-        const limit = Number(url.searchParams.get("limit") ?? "100");
-        const after = Number(url.searchParams.get("after") ?? "-1");
-        if (
-          !Number.isSafeInteger(limit) ||
-          limit < 1 ||
-          limit > 1000 ||
-          !Number.isSafeInteger(after) ||
-          after < -1
-        ) {
-          json(response, 400, { code: "invalid-query" });
-          return;
-        }
-        const id = parts[2] ?? "";
-        if (id && !/^[A-Za-z0-9._:-]{1,128}$/u.test(id)) {
-          json(response, 400, { code: "invalid-job-id" });
-          return;
-        }
-        if (parts.length === 2) {
-          json(response, 200, { jobs: await jobs.list(limit) });
-          return;
-        }
-        if (parts.length === 3) {
-          json(response, 200, { job: await jobs.get(id) });
-          return;
-        }
-        if (parts.length === 4 && parts[3] === "targets") {
-          json(response, 200, { targets: await jobs.targets(id, limit) });
-          return;
-        }
-        if (parts.length === 4 && parts[3] === "events") {
-          json(response, 200, { events: await jobs.events(id, after, limit) });
-          return;
-        }
-        if (parts.length === 4 && parts[3] === "policy") {
-          json(response, 200, { policy: await jobs.policy(id) });
-          return;
-        }
-        if (parts.length === 4 && parts[3] === "budget") {
-          json(response, 200, { budget: await jobs.budget(id) });
-          return;
-        }
-        if (
-          parts.length === 6 &&
-          parts[3] === "targets" &&
-          parts[5] === "attempts"
-        ) {
-          const targetId = parts[4] ?? "";
-          if (!/^[A-Za-z0-9._:-]{1,128}$/u.test(targetId)) {
-            json(response, 400, { code: "invalid-target-id" });
-            return;
-          }
-          json(response, 200, {
-            attempts: await jobs.attempts(targetId, limit),
-          });
-          return;
-        }
-        json(response, 404, { code: "endpoint-not-found" });
-        return;
-      }
       if (
         request.method === "GET" &&
         (pathname === "/api/configuration/sources" ||
@@ -2501,60 +2420,6 @@ export async function startWorkbenchHttp(
         await options.tabs.activate(command.page_id);
         await session.refresh();
         json(response, 200, { view: projectedView(clientId) });
-        return;
-      }
-      if (pathname === "/api/jobs") {
-        if (!options.jobs) {
-          json(response, 503, { code: "jobs-unavailable" });
-          return;
-        }
-        json(response, 201, { job: await options.jobs.create(value) });
-        return;
-      }
-      if (pathname.startsWith("/api/jobs/") && options.jobs) {
-        const parts = pathname.split("/").filter(Boolean);
-        if (parts.length === 4 && parts[3] === "run") {
-          const id = parts[2] ?? "";
-          if (!/^[A-Za-z0-9._:-]{1,128}$/u.test(id)) {
-            json(response, 400, { code: "invalid-job-command" });
-            return;
-          }
-          object(value, []);
-          const controller = new AbortController();
-          const abort = () => controller.abort();
-          response.once("close", abort);
-          try {
-            json(response, 200, {
-              results: await options.jobs.run(
-                id,
-                AbortSignal.any([controller.signal, stopUploads.signal]),
-              ),
-            });
-          } finally {
-            response.off("close", abort);
-          }
-          return;
-        }
-        if (parts.length !== 4) {
-          json(response, 404, { code: "endpoint-not-found" });
-          return;
-        }
-        const id = parts[2] ?? "";
-        if (
-          !/^[A-Za-z0-9._:-]{1,128}$/u.test(id) ||
-          !["pause", "resume", "cancel"].includes(parts[3]!)
-        ) {
-          json(response, 400, { code: "invalid-job-command" });
-          return;
-        }
-        const action = parts[3];
-        const job =
-          action === "pause"
-            ? await options.jobs.pause(id)
-            : action === "resume"
-              ? await options.jobs.resume(id)
-              : await options.jobs.cancel(id);
-        json(response, 200, { job });
         return;
       }
       if (pathname.startsWith("/api/library/")) {

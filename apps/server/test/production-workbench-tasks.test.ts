@@ -1122,18 +1122,24 @@ describe("production task workbench composition", () => {
       expect(
         (pdfTask.value as { task: Record<string, unknown> }).task,
       ).not.toHaveProperty("interventions");
+      // Retired /api/jobs compatibility route returns 404 (2-B27).
       expect(await env.call(`/api/jobs/${pdfId}/run`, {})).toMatchObject({
-        status: 200,
+        status: 404,
       });
-      expect((await env.server.application.jobs!.getJob(pdfId))?.status).toBe(
-        "completed",
+      expect(await env.call(`/api/tasks/${pdfId}/start`, {})).toMatchObject({
+        status: 202,
+      });
+      await vi.waitFor(async () =>
+        expect((await env.server.application.jobs!.getJob(pdfId))?.status).toBe(
+          "completed",
+        ),
       );
       expect(await env.call("/api/tasks")).toMatchObject({
         status: 200,
         value: {
           tasks: expect.arrayContaining([
             expect.objectContaining({ job_id: id, start_requested: true }),
-            expect.objectContaining({ job_id: pdfId, start_requested: false }),
+            expect.objectContaining({ job_id: pdfId, start_requested: true }),
           ]),
         },
       });
@@ -1331,64 +1337,55 @@ describe("production task workbench composition", () => {
   }, 30_000);
 
   // Reached 2.9 s under Full (36/12) load, too close to the 5 s default.
-  it.each(["background-task", "legacy-run"])(
-    "cancels active %s parsing on shutdown and retains a readable interrupted task",
-    async (entry) => {
-      const env = await fixture();
-      let legacy: Promise<unknown> | undefined;
+  it("cancels active background-task parsing on shutdown and retains a readable interrupted task", async () => {
+    const env = await fixture();
+    try {
+      const request = await env.seed();
+      env.setParseHook(async (signal) => {
+        await new Promise<void>((resolve) => {
+          if (signal?.aborted) resolve();
+          else
+            signal?.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+        });
+      });
+      const submitted = await env.call("/api/tasks", {
+        kind: "processing",
+        request: {
+          schema_version: 1,
+          idempotency_key: "shutdown-parse",
+          operations: [{ operation: "parse-documents", request }],
+        },
+      });
+      const id = (submitted.value.task as { job_id: string }).job_id;
+      await env.call(`/api/tasks/${id}/start`, {});
+      await vi.waitFor(() => expect(env.parseCalls).toBe(2));
+      await env.server.close();
+      const reopened = await startProductionWorkbench({
+        access: workbenchTestAccess,
+        home: env.home,
+        assets: new Map([
+          ["/", { contentType: "text/html", body: "Workbench" }],
+        ]),
+        applicationOptions: { browserHost: () => null, metadata: {} },
+      });
       try {
-        const request = await env.seed();
-        env.setParseHook(async (signal) => {
-          await new Promise<void>((resolve) => {
-            if (signal?.aborted) resolve();
-            else
-              signal?.addEventListener("abort", () => resolve(), {
-                once: true,
-              });
-          });
-        });
-        const submitted = await env.call("/api/tasks", {
-          kind: "processing",
-          request: {
-            schema_version: 1,
-            idempotency_key: "shutdown-parse",
-            operations: [{ operation: "parse-documents", request }],
-          },
-        });
-        const id = (submitted.value.task as { job_id: string }).job_id;
-        if (entry === "background-task")
-          await env.call(`/api/tasks/${id}/start`, {});
-        else
-          legacy = env.call(`/api/jobs/${id}/run`, {}).catch(() => undefined);
-        await vi.waitFor(() => expect(env.parseCalls).toBe(2));
-        await env.server.close();
-        const reopened = await startProductionWorkbench({
-          access: workbenchTestAccess,
-          home: env.home,
-          assets: new Map([
-            ["/", { contentType: "text/html", body: "Workbench" }],
-          ]),
-          applicationOptions: { browserHost: () => null, metadata: {} },
-        });
-        try {
-          expect(
-            (await reopened.application.processingTasks!.read(id)).job.status,
-          ).toBe("interrupted");
-          expect(
-            (await reopened.application.library.detail(request.literature_id))
-              .primary_pdf?.asset.sha256,
-          ).toBe(request.asset_sha256);
-          expect(env.parseCalls).toBe(2);
-        } finally {
-          await reopened.close();
-        }
+        expect(
+          (await reopened.application.processingTasks!.read(id)).job.status,
+        ).toBe("interrupted");
+        expect(
+          (await reopened.application.library.detail(request.literature_id))
+            .primary_pdf?.asset.sha256,
+        ).toBe(request.asset_sha256);
+        expect(env.parseCalls).toBe(2);
       } finally {
-        await env.close();
-        await legacy;
+        await reopened.close();
       }
-    },
-    30_000,
-  );
+    } finally {
+      await env.close();
+    }
+  }, 30_000);
 
   it("starts an empty home with the default library without opening Browser", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-empty-workbench-"));
