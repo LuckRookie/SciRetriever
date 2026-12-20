@@ -145,6 +145,7 @@ export interface DocumentLocateResult {
   readonly matches: readonly DocumentLocateMatch[];
   readonly total_matches: number;
   readonly ambiguous: boolean;
+  readonly truncated?: boolean;
   readonly closest: DocumentLocateClosest | null;
 }
 
@@ -178,6 +179,8 @@ export interface MarkCreateAmbiguousResult {
   readonly created: false;
   readonly ambiguous: true;
   readonly document_version_id: string;
+  readonly total_matches: number;
+  readonly truncated?: boolean;
   readonly candidates: readonly MarkQuoteCandidate[];
 }
 

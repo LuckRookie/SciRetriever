@@ -109,6 +109,23 @@ describe("reading marks PDF continuation contract", () => {
     });
     expect(createHighlight.operation).toBe("create");
 
+    // Highlight without pdf/document anchor is rejected by default; only quote-locate opt-in allows it.
+    const quoteOnlyCreate = {
+      operation: "create",
+      request: {
+        literature_id: LIT_ID,
+        kind: "highlight",
+        color: "yellow",
+        quote: "Anchorless highlight quote.",
+      },
+    };
+    expect(() => parseMarkOperation(quoteOnlyCreate)).toThrow(
+      ContractValidationError,
+    );
+    expect(
+      parseMarkOperation(quoteOnlyCreate, { allowQuoteOnly: true }).operation,
+    ).toBe("create");
+
     expect(() =>
       parseMarkOperation({
         operation: "create",

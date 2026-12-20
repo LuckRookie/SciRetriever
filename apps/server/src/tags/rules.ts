@@ -88,11 +88,12 @@ export function orderedTagItems(
   const children = new Set(
     proposed.map((i) => tags.get(i.tag_id)?.parent_id).filter(Boolean),
   );
-  const selected = proposed.filter(
-    (i) =>
-      (actor !== "manual" && (i.origin === "manual" || i.locked)) ||
-      !children.has(i.tag_id),
-  );
+  const selected =
+    actor === "manual"
+      ? proposed
+      : proposed.filter(
+          (i) => i.origin === "manual" || i.locked || !children.has(i.tag_id),
+        );
   if (actor !== "manual") {
     const nextModels = selected.filter((i) => i.origin !== "manual");
     for (const item of previous.filter(

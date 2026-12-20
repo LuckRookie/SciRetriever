@@ -88,6 +88,54 @@ function collapseWithCharMap(text: string): {
   return { collapsed, startMap, endMap };
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function sliceCodePointsBefore(
+  text: string,
+  endIndex: number,
+  maxCodePoints: number,
+): string {
+  let i = endIndex;
+  let count = 0;
+  while (i > 0 && count < maxCodePoints) {
+    i -= 1;
+    if (
+      i > 0 &&
+      isLowSurrogate(text.charCodeAt(i)) &&
+      isHighSurrogate(text.charCodeAt(i - 1))
+    )
+      i -= 1;
+    count += 1;
+  }
+  return text.slice(i, endIndex);
+}
+
+function sliceCodePointsAfter(
+  text: string,
+  startIndex: number,
+  maxCodePoints: number,
+): string {
+  let i = startIndex;
+  let count = 0;
+  while (i < text.length && count < maxCodePoints) {
+    if (
+      i + 1 < text.length &&
+      isHighSurrogate(text.charCodeAt(i)) &&
+      isLowSurrogate(text.charCodeAt(i + 1))
+    )
+      i += 2;
+    else i += 1;
+    count += 1;
+  }
+  return text.slice(startIndex, i);
+}
+
 function findSpans(text: string, quote: string): RawSpan[] {
   const exactHits: RawSpan[] = [];
   let pos = 0;
@@ -101,22 +149,26 @@ function findSpans(text: string, quote: string): RawSpan[] {
     });
     pos = found + 1;
   }
-  if (exactHits.length > 0) return exactHits;
 
   const normQuote = normalizeWs(quote);
-  if (!normQuote) return [];
+  if (!normQuote) return exactHits;
   const { collapsed, startMap, endMap } = collapseWithCharMap(text);
-  const wsHits: RawSpan[] = [];
+  const combined: RawSpan[] = [...exactHits];
   let cPos = 0;
   while (cPos <= collapsed.length - normQuote.length) {
     const found = collapsed.indexOf(normQuote, cPos);
     if (found < 0) break;
     const origStart = startMap[found]!;
     const origEnd = endMap[found + normQuote.length - 1]!;
-    wsHits.push({ startChar: origStart, endChar: origEnd, exact: false });
+    const coveredByExact = exactHits.some(
+      (hit) => hit.startChar <= origStart && origEnd <= hit.endChar,
+    );
+    if (!coveredByExact)
+      combined.push({ startChar: origStart, endChar: origEnd, exact: false });
     cPos = found + 1;
   }
-  return wsHits;
+  combined.sort((a, b) => a.startChar - b.startChar || a.endChar - b.endChar);
+  return combined;
 }
 
 function filterByContext(
@@ -328,6 +380,18 @@ function findClosestSnippet(
   let start = best.start;
   let end = best.end;
   if (end - start > CLOSEST_MAX_CHARS) end = start + CLOSEST_MAX_CHARS;
+  if (
+    start > 0 &&
+    isLowSurrogate(text.charCodeAt(start)) &&
+    isHighSurrogate(text.charCodeAt(start - 1))
+  )
+    start -= 1;
+  if (
+    end < text.length &&
+    isHighSurrogate(text.charCodeAt(end - 1)) &&
+    isLowSurrogate(text.charCodeAt(end))
+  )
+    end += 1;
   while (start < end && /\s/u.test(text[start]!)) start++;
   while (end > start && /\s/u.test(text[end - 1]!)) end--;
   return {
@@ -394,14 +458,12 @@ export function locateDocumentQuote(
         end_utf8: endUtf8,
         matched_text: matchedText,
         exact: span.exact,
-        prefix_context: text.slice(
-          Math.max(0, span.startChar - CONTEXT_CHARS),
+        prefix_context: sliceCodePointsBefore(
+          text,
           span.startChar,
+          CONTEXT_CHARS,
         ),
-        suffix_context: text.slice(
-          span.endChar,
-          Math.min(text.length, span.endChar + CONTEXT_CHARS),
-        ),
+        suffix_context: sliceCodePointsAfter(text, span.endChar, CONTEXT_CHARS),
         sentence: extractSentence(text, span.startChar, span.endChar),
         segment_ids: overlapping.map((seg) => seg.segment_id),
         section_title:
@@ -414,6 +476,7 @@ export function locateDocumentQuote(
       };
     });
 
+  const truncated = filtered.length > MAX_RETURNED_MATCHES;
   return {
     document,
     document_version_id: document.document_version_id,
@@ -421,6 +484,7 @@ export function locateDocumentQuote(
     matches,
     total_matches: filtered.length,
     ambiguous: filtered.length > 1,
+    ...(truncated ? { truncated: true } : {}),
     closest:
       filtered.length === 0
         ? findClosestSnippet(text, charToByte, request.quote)

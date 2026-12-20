@@ -60,6 +60,19 @@ it("drops redundant ancestors, enforces contiguous order and prevents implicit m
       "auto",
     ).map((i) => [i.tag_id, i.rank]),
   ).toEqual([["child", 1]]);
+  // Manual full-page assign keeps both parent and child tags without dropping ancestors.
+  expect(
+    orderedTagItems(
+      [item("child", 1), item("parent", 2)],
+      [item("parent", 1), item("child", 2)],
+      tags,
+      6,
+      "manual",
+    ).map((i) => [i.tag_id, i.rank]),
+  ).toEqual([
+    ["child", 1],
+    ["parent", 2],
+  ]);
   expect(() =>
     orderedTagItems(
       [item("parent", 1), item("child", 2), item("other", 3)],

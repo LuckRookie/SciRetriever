@@ -171,6 +171,83 @@ it("supports evidence-free manual add/remove, free tag creation/reuse, empty ite
   }
 }, 30_000);
 
+it("keeps both parent and child tags and preserves suppressed_tag_ids on manual full-page assign", async () => {
+  const f = await unparsedFixture();
+  try {
+    const parentChange = await f.app.tags.change({
+      mutation: { op: "create", tag: topicDraft("Electrochemistry") },
+      expected_version: 0,
+      reason: "Seed parent tag",
+    });
+    const parentId = parentChange.inverse[0]!.tag_id;
+    const childChange = await f.app.tags.change({
+      mutation: {
+        op: "create",
+        tag: topicDraft("Electrocatalysis", parentId),
+      },
+      expected_version: parentChange.version,
+      reason: "Seed child tag",
+    });
+    const childId = childChange.inverse[0]!.tag_id;
+
+    const afterParent = parseTagAssignment(
+      await manageTags(f.app.tags, {
+        operation: "add",
+        request: { literature_id: f.litId, tag_id: parentId },
+      }),
+    );
+    expect(afterParent.items.map((i) => i.tag_id)).toEqual([parentId]);
+
+    const afterChild = parseTagAssignment(
+      await manageTags(f.app.tags, {
+        operation: "add",
+        request: { literature_id: f.litId, tag_id: childId },
+      }),
+    );
+    expect(afterChild.items.map((i) => i.tag_id)).toEqual([parentId, childId]);
+    const suppressedBefore = afterChild.suppressed_tag_ids ?? [];
+
+    // Full-page manual assign moving the child tag up ahead of its parent.
+    const movedUp = parseTagAssignment(
+      await manageTags(f.app.tags, {
+        operation: "assign",
+        request: {
+          literature_id: f.litId,
+          items: [
+            {
+              tag_id: childId,
+              rank: 1,
+              reason: "",
+              evidence: [],
+              origin: "manual",
+              locked: true,
+            },
+            {
+              tag_id: parentId,
+              rank: 2,
+              reason: "",
+              evidence: [],
+              origin: "manual",
+              locked: true,
+            },
+          ],
+          expected_revision: afterChild.revision,
+          expected_version: (await f.app.tags.state()).version,
+          model: null,
+          reason: "Move child tag up",
+        },
+      }),
+    );
+    expect(movedUp.items.map((i) => [i.tag_id, i.rank])).toEqual([
+      [childId, 1],
+      [parentId, 2],
+    ]);
+    expect(movedUp.suppressed_tag_ids ?? []).toEqual(suppressedBefore);
+  } finally {
+    await f.close();
+  }
+}, 30_000);
+
 it("preserves model origin/evidence on manual assign/lock, protects manual tags & suppressed_tag_ids in build/backfill, and isolates READY", async () => {
   let buildNames = ["Photoredox", "Catalysis"];
   const model: TagModel = {

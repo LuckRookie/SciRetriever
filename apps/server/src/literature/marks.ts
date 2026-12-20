@@ -140,6 +140,8 @@ export class MarkService {
       throw new MarkError("mark-quote-ambiguous", {
         details: {
           document_version_id: out.document_version_id,
+          total_matches: out.total_matches,
+          ...(out.truncated ? { truncated: true } : {}),
           candidates: out.candidates,
         },
       });
@@ -149,7 +151,7 @@ export class MarkService {
     value: unknown,
     signal?: AbortSignal,
   ): Promise<ReadingMark | MarkCreateAmbiguousResult> {
-    const command = parseMarkOperation(value);
+    const command = parseMarkOperation(value, { allowQuoteOnly: true });
     if (
       command.operation === "create" &&
       command.request.kind === "highlight" &&
@@ -189,6 +191,8 @@ export class MarkService {
           created: false,
           ambiguous: true,
           document_version_id: documentVersionId,
+          total_matches: located.total_matches,
+          ...(located.truncated ? { truncated: true } : {}),
           candidates: located.matches.map((m) => ({
             start_utf8: m.start_utf8,
             end_utf8: m.end_utf8,

@@ -616,12 +616,36 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
       const ambig = mcpMarkAmbig.data.result as MarkCreateAmbiguousResult;
       expect(ambig.created).toBe(false);
       expect(ambig.ambiguous).toBe(true);
+      expect(ambig.total_matches).toBe(2);
+      expect(ambig.truncated).toBeUndefined();
       expect(ambig.candidates).toHaveLength(2);
       const listedAfterAmbig = (await f.e.app.marks.query({
         operation: "list",
         request: { literature_id: f.litId },
       })) as { items: ReadingMark[] };
       expect(listedAfterAmbig.items).toHaveLength(1);
+
+      // 8b2. Anchorless highlight is rejected on manageForIntake and direct DB write paths
+      const anchorlessCreate = {
+        operation: "create",
+        request: {
+          literature_id: f.litId,
+          kind: "highlight",
+          color: "yellow",
+          quote: MULTI_BYTE_QUOTE,
+        },
+      };
+      await expect(
+        f.e.app.marks.manageForIntake(anchorlessCreate),
+      ).rejects.toThrow();
+      await expect(
+        f.e.app.database.marks({
+          ...anchorlessCreate,
+          actor: "test",
+          now: new Date().toISOString(),
+          mark_id: randomUUID(),
+        }),
+      ).rejects.toThrow();
 
       // 8c. Multiple matches disambiguated by suffix via HTTP -> creates exact 2nd match
       const httpMarkDisambig = await f.post("/api/v1/maintenance/marks", {

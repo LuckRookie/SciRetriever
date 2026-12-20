@@ -283,7 +283,10 @@ function assertValidMarkAnchors(
     fail();
 }
 
-export function parseMarkOperation(value: unknown): MarkOperation {
+export function parseMarkOperation(
+  value: unknown,
+  options?: { readonly allowQuoteOnly?: boolean },
+): MarkOperation {
   const e = tagRecord(value, ["operation", "request"]),
     op = e.operation;
   if (!e.request || typeof e.request !== "object" || Array.isArray(e.request))
@@ -344,7 +347,13 @@ export function parseMarkOperation(value: unknown): MarkOperation {
       document =
         r.document == null ? null : parseMarkDocumentAnchor(r.document),
       quote = text(r.quote ?? "", MARK_LIMITS.quote);
-    assertValidMarkAnchors(markKind, quote, pdf, document, true);
+    assertValidMarkAnchors(
+      markKind,
+      quote,
+      pdf,
+      document,
+      options?.allowQuoteOnly === true,
+    );
     const quotePrefix = text(r.quote_prefix ?? "", MARK_LIMITS.context),
       prefixAlias = text(r.prefix ?? "", MARK_LIMITS.context),
       quoteSuffix = text(r.quote_suffix ?? "", MARK_LIMITS.context),
