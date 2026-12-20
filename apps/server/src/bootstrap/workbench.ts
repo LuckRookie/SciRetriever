@@ -40,6 +40,7 @@ import {
   type Application,
   type ApplicationOptions,
 } from "./application.js";
+import { withProcessSqliteTempDir } from "./sqlite-tmpdir.js";
 import { BrowserHost } from "../browser/host.js";
 import { BrowserNetworkProxy } from "../network/browser-proxy.js";
 import { resolveDestination } from "../network/policy.js";
@@ -513,9 +514,11 @@ export async function startProductionWorkbench(
     snapshot.configuration.paths.catalog_path ??
     join(options.home, ".sciretriever", "catalog.sqlite");
   const gate = new RestartAdmission(options.home, catalog);
-  return gate.bootstrap(
-    () => startProductionWorkbenchOwned(options),
-    options.applicationOptions?.restartBootstrapPermit,
+  return withProcessSqliteTempDir(catalog, () =>
+    gate.bootstrap(
+      () => startProductionWorkbenchOwned(options),
+      options.applicationOptions?.restartBootstrapPermit,
+    ),
   );
 }
 async function startProductionWorkbenchOwned(

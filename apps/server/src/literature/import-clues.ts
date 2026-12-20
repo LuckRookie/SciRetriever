@@ -3,7 +3,15 @@ import {
   parseIdentifier,
   type Identifier,
 } from "@sciretriever/contracts";
-import { decodeHtmlEntities } from "./zotero-html-markdown.js";
+const { decodeHtmlEntities }: typeof import("./zotero-html-markdown.js") =
+  await import(
+    new URL(
+      import.meta.url.endsWith(".ts")
+        ? "./zotero-html-markdown.ts"
+        : "./zotero-html-markdown.js",
+      import.meta.url,
+    ).href
+  );
 
 export const clueText = (value: string) =>
   value

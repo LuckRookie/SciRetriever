@@ -32,6 +32,8 @@ export interface DuplicateScanSummary {
   readonly job_id: string;
   readonly state: string;
   readonly finished_at: string | null;
+  readonly skipped_generic_title_groups?: number;
+  readonly skipped_generic_title_papers?: number;
 }
 
 export interface DuplicatesScanResult {

@@ -5,6 +5,7 @@ import {
   parseTagAssignment,
   type DuplicatePair,
   type DuplicateReason,
+  type DuplicateScanSummary,
   type DuplicateSide,
   type DuplicatesQueryResult,
   type LiteratureId,
@@ -169,21 +170,19 @@ function activeScan(db: DatabaseSync): { readonly job_id: string } | null {
   return row?.job_id ? { job_id: String(row.job_id) } : null;
 }
 
+const nonNegInt = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+
 function latestCompletedScan(db: DatabaseSync): {
-  readonly job_id: string;
-  readonly state: string;
-  readonly finished_at: string | null;
+  readonly scan: DuplicateScanSummary;
   readonly pairs: readonly StoredDuplicatePair[];
 } | null {
   const job = db
     .prepare(
-      `SELECT job_id,status,finished_at
-       FROM execution_jobs
-       WHERE status='completed'
-         AND json_extract(selector_json,'$.schema_version')=3
+      `SELECT job_id,status,finished_at FROM execution_jobs
+       WHERE status='completed' AND json_extract(selector_json,'$.schema_version')=3
          AND json_extract(selector_json,'$.request.operations[0].operation')='duplicate-scan'
-       ORDER BY COALESCE(finished_at,created_at) DESC,job_id DESC
-       LIMIT 1`,
+       ORDER BY COALESCE(finished_at,created_at) DESC,job_id DESC LIMIT 1`,
     )
     .get() as
     | { job_id: string; status: string; finished_at: string | null }
@@ -191,21 +190,30 @@ function latestCompletedScan(db: DatabaseSync): {
   if (!job) return null;
   const event = db
     .prepare(
-      `SELECT payload_json
-       FROM execution_events
-       WHERE job_id=? AND kind='processing-result'
-       ORDER BY sequence DESC
-       LIMIT 1`,
+      `SELECT payload_json FROM execution_events
+       WHERE job_id=? AND kind='processing-result' ORDER BY sequence DESC LIMIT 1`,
     )
     .get(job.job_id) as { payload_json?: string } | undefined;
   let pairs: StoredDuplicatePair[] = [];
+  const scan: {
+    -readonly [K in keyof DuplicateScanSummary]: DuplicateScanSummary[K];
+  } = {
+    job_id: String(job.job_id),
+    state: String(job.status),
+    finished_at: job.finished_at === null ? null : String(job.finished_at),
+  };
   if (event?.payload_json) {
-    const payload = JSON.parse(String(event.payload_json)) as {
-      result?: { pairs?: unknown };
-    };
-    const rawPairs = payload?.result?.pairs;
-    if (Array.isArray(rawPairs)) {
-      pairs = rawPairs
+    const res = (
+      JSON.parse(String(event.payload_json)) as {
+        result?: Record<string, unknown>;
+      }
+    )?.result;
+    const g = nonNegInt(res?.skipped_generic_title_groups);
+    const p = nonNegInt(res?.skipped_generic_title_papers);
+    if (g !== undefined) scan.skipped_generic_title_groups = g;
+    if (p !== undefined) scan.skipped_generic_title_papers = p;
+    if (Array.isArray(res?.pairs)) {
+      pairs = res.pairs
         .filter(
           (entry): entry is StoredDuplicatePair =>
             !!entry &&
@@ -227,12 +235,7 @@ function latestCompletedScan(db: DatabaseSync): {
         }));
     }
   }
-  return {
-    job_id: String(job.job_id),
-    state: String(job.status),
-    finished_at: job.finished_at === null ? null : String(job.finished_at),
-    pairs,
-  };
+  return { scan, pairs };
 }
 
 function scanPage(
@@ -377,11 +380,7 @@ function queryDuplicates(
 ): DuplicatesQueryResult {
   const latest = latestCompletedScan(db);
   if (!latest) return { scan: null, items: [], next_cursor: null };
-  const scan = {
-    job_id: latest.job_id,
-    state: latest.state,
-    finished_at: latest.finished_at,
-  };
+  const { scan } = latest;
   let start = 0;
   if (cursor !== null) {
     const index = latest.pairs.findIndex((p) => p.pair_id === cursor);

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   canonicalJsonBytes,
   parseDuplicatesMergeRequest,
@@ -22,14 +22,28 @@ import type {
 } from "../storage/sqlite/duplicates-engine.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import {
+  DUPLICATE_SCAN_CHUNK_ROWS,
+  runChunkedDuplicateScan,
+  type ChunkedDuplicateScanStats,
+} from "./duplicate-scan-partition.js";
+import {
+  bandedTitleSimilarity,
+  codepointLength,
+  countIndependentUniqueWords,
+  extractFallbackKeys,
+  extractPrimaryTokens,
+  firstAuthorFamily,
+  MAX_BUCKET_DF,
+  pairIdFor,
+  RARE_TOKENS_PER_PAPER,
+  type IndexedPaper,
+} from "./duplicate-scan-rules.js";
+import {
   fallbackIdentityKey,
   fallbackIdentitySha256,
 } from "./identity-rules.js";
 import { normalizeRecognitionTitle } from "./import-clues.js";
-import {
-  isExplicitNonDuplicateTitles,
-  normalizeAuthorFamily,
-} from "./possible-duplicates.js";
+import { isExplicitNonDuplicateTitles } from "./possible-duplicates.js";
 import {
   projectMetadata,
   sameOriginalTextObservation,
@@ -38,6 +52,8 @@ import {
   userObservationSemanticSha256,
 } from "./metadata-rules.js";
 import type { LiteratureMetadataService } from "./metadata-service.js";
+
+export { bandedTitleSimilarity };
 
 export class DuplicateError extends Error {
   constructor(readonly code: string) {
@@ -50,6 +66,8 @@ export interface DuplicateScanRunResult {
   readonly scanned_at: string;
   readonly paper_count: number;
   readonly pair_count: number;
+  readonly skipped_generic_title_groups: number;
+  readonly skipped_generic_title_papers: number;
   readonly pairs: readonly StoredDuplicatePair[];
 }
 
@@ -57,10 +75,6 @@ export interface DuplicateMergeAuditResult extends DuplicatesMergeResult {
   readonly moved: DuplicateMergeMoved;
 }
 
-const SIMILARITY_THRESHOLD = 0.9;
-const INF = 0x3fffffff;
-const MAX_BUCKET_DF = 2000;
-const RARE_TOKENS_PER_PAPER = 4;
 /** Default main-thread time budget per slice before yielding to the event loop. */
 export const DEFAULT_DUPLICATE_SCAN_SLICE_BUDGET_MS = 25;
 const CHUNKED_SORT_THRESHOLD = 16_384;
@@ -74,200 +88,6 @@ export interface DuplicateScanStepperOptions {
 export interface DuplicateScanAsyncOptions extends DuplicateScanStepperOptions {
   readonly yieldTurn?: () => Promise<void>;
   readonly onSlice?: (durationMs: number) => void;
-}
-
-function firstAuthorFamily(row: DuplicateScanPaperRow): string | null {
-  if (!row.author_display_name && !row.author_family_name) return null;
-  const raw =
-    row.author_family_name ??
-    (row.author_kind === "organization"
-      ? row.author_display_name!
-      : row.author_display_name!.includes(",")
-        ? row.author_display_name!.split(",")[0]!
-        : row.author_display_name!.trim().split(/\s+/u).at(-1)!);
-  return normalizeAuthorFamily(raw);
-}
-
-/**
- * Banded early-exit Unicode-codepoint Levenshtein similarity.
- * Returns the exact similarity when >= threshold (default 0.9), or null when
- * guaranteed strictly below threshold. Runs in O(L * maxDist) with early exit.
- */
-export function bandedTitleSimilarity(
-  leftNormalized: string,
-  rightNormalized: string,
-  threshold = SIMILARITY_THRESHOLD,
-): number | null {
-  if (!leftNormalized.length || !rightNormalized.length) return null;
-  if (leftNormalized === rightNormalized) return 1;
-  let a = [...leftNormalized];
-  let b = [...rightNormalized];
-  if (a.length > b.length) [a, b] = [b, a];
-  const m = a.length;
-  const n = b.length;
-  const maxDist = Math.floor(n * (1 - threshold) + 1e-12);
-  if (n - m > maxDist || maxDist === 0) return null;
-
-  let prev = new Int32Array(m + 1);
-  let curr = new Int32Array(m + 1);
-  prev.fill(INF);
-  for (let i = 0; i <= Math.min(m, maxDist); i++) prev[i] = i;
-
-  for (let j = 1; j <= n; j++) {
-    const lo = Math.max(1, j - maxDist);
-    const hi = Math.min(m, j + maxDist);
-    curr[0] = j <= maxDist ? j : INF;
-    if (lo > 1) curr[lo - 1] = INF;
-    if (hi < m) curr[hi + 1] = INF;
-    let rowMin = lo === 1 ? curr[0]! : INF;
-    const bj = b[j - 1]!;
-    for (let i = lo; i <= hi; i++) {
-      const del = prev[i]! + 1;
-      const ins = curr[i - 1]! + 1;
-      const sub = prev[i - 1]! + (a[i - 1] === bj ? 0 : 1);
-      const best = del < ins ? (del < sub ? del : sub) : ins < sub ? ins : sub;
-      curr[i] = best;
-      if (best < rowMin) rowMin = best;
-    }
-    if (rowMin > maxDist) return null;
-    const swap = prev;
-    prev = curr;
-    curr = swap;
-  }
-  const dist = prev[m]!;
-  if (dist > maxDist) return null;
-  const similarity = 1 - dist / n;
-  return similarity >= threshold ? similarity : null;
-}
-
-interface IndexedPaper {
-  readonly id: LiteratureId;
-  readonly norm: string;
-  readonly normLen: number;
-  readonly family: string | null;
-  readonly year: number | null;
-  readonly hasStableId: boolean;
-}
-
-const NON_ASCII = /[^\p{ASCII}]/u;
-
-function codepointLength(text: string): number {
-  return NON_ASCII.test(text) ? [...text].length : text.length;
-}
-
-function extractPrimaryTokens(norm: string, len: number): string[] {
-  const seen = new Set<string>();
-  const tokens: string[] = [];
-  const add = (tok: string) => {
-    if (!seen.has(tok)) {
-      seen.add(tok);
-      tokens.push(tok);
-    }
-  };
-  const ascii = !NON_ASCII.test(norm);
-  for (const word of norm.split(" ")) {
-    if (word.length < 2) continue;
-    if (!ascii && NON_ASCII.test(word)) {
-      const cps = [...word];
-      if (cps.length >= 4) {
-        for (let i = 0; i + 3 <= cps.length; i++) {
-          add(`C:${cps.slice(i, i + 3).join("")}`);
-        }
-      } else if (cps.length >= 2) {
-        add(`W:${word}`);
-      }
-    } else if (word.length >= 3) {
-      add(`W:${word}`);
-    }
-  }
-  if (tokens.length < 3) {
-    const anchorLen = Math.min(6, Math.floor(len / 2));
-    if (anchorLen >= 3) {
-      if (ascii) {
-        add(`H:${norm.slice(0, anchorLen)}`);
-        add(`T:${norm.slice(len - anchorLen)}`);
-      } else {
-        const cps = [...norm];
-        add(`H:${cps.slice(0, anchorLen).join("")}`);
-        add(`T:${cps.slice(len - anchorLen).join("")}`);
-      }
-    }
-  }
-  return tokens;
-}
-
-function extractFallbackKeys(
-  norm: string,
-  len: number,
-  tokenDf: ReadonlyMap<string, number>,
-): string[] {
-  const seen = new Set<string>();
-  const keys: string[] = [];
-  const add = (key: string) => {
-    if (!seen.has(key)) {
-      seen.add(key);
-      keys.push(key);
-    }
-  };
-  const words = norm.split(" ").filter((w) => w.length > 0);
-  // Any n-gram containing a unique (DF < 2) word of length >= 3 cannot appear twice.
-  const repeatable = (w: string) =>
-    w.length < 3 || NON_ASCII.test(w) || (tokenDf.get(`W:${w}`) ?? 0) >= 2;
-  for (let i = 0; i + 1 < words.length; i++) {
-    const a = words[i]!;
-    const b = words[i + 1]!;
-    if (repeatable(a) && repeatable(b)) add(`B:${a} ${b}`);
-  }
-  for (let i = 0; i + 2 < words.length; i++) {
-    const a = words[i]!;
-    const b = words[i + 1]!;
-    const c = words[i + 2]!;
-    if (repeatable(a) && repeatable(b) && repeatable(c))
-      add(`G:${a} ${b} ${c}`);
-  }
-  if (len >= 20) {
-    if (!NON_ASCII.test(norm)) {
-      add(`H16:${norm.slice(0, 16)}`);
-      add(`T16:${norm.slice(len - 16)}`);
-    } else {
-      const cps = [...norm];
-      add(`H16:${cps.slice(0, 16).join("")}`);
-      add(`T16:${cps.slice(len - 16).join("")}`);
-    }
-  }
-  return keys;
-}
-
-function countIndependentUniqueWords(
-  norm: string,
-  tokenDf: ReadonlyMap<string, number>,
-): number {
-  let count = 0;
-  let prevPicked = false;
-  for (const word of norm.split(" ")) {
-    if (word.length < 3 || NON_ASCII.test(word)) {
-      prevPicked = false;
-      continue;
-    }
-    if (!prevPicked && tokenDf.get(`W:${word}`) === 1) {
-      count++;
-      prevPicked = true;
-    } else {
-      prevPicked = false;
-    }
-  }
-  return count;
-}
-
-function pairIdFor(
-  jobId: string,
-  left: LiteratureId,
-  right: LiteratureId,
-): string {
-  return createHash("sha256")
-    .update(canonicalJsonBytes([jobId, left, right]))
-    .digest("hex")
-    .slice(0, 24);
 }
 
 /**
@@ -299,11 +119,10 @@ function compareDuplicatePairs(
 }
 
 /**
- * Resumable generator implementing million-scale duplicate candidate detection
- * (03 · 6.4.17). Yields whenever elapsed time in the current slice reaches
- * `budgetMs`, allowing an async driver to yield the Node event loop and honor
- * cancellation within a single slice while preserving byte-for-byte identical
- * results to synchronous execution.
+ * Test-only in-memory reference generator implementing duplicate candidate
+ * detection (03 · 6.4.17). Not used in production `runScan` (which executes
+ * the worker-backed chunked partition scan in `duplicate-scan-partition.ts` /
+ * `duplicate-scan-worker.ts`).
  */
 export function* createDuplicatePairsScanner(
   rows: readonly DuplicateScanPaperRow[],
@@ -647,8 +466,8 @@ export function* createDuplicatePairsScanner(
 }
 
 /**
- * Synchronous wrapper retained for direct unit tests; delegates to the exact
- * same algorithm as `findDuplicatePairsAsync`.
+ * Test-only synchronous reference wrapper; delegates to
+ * `createDuplicatePairsScanner`. Not used in production `runScan`.
  */
 export function findDuplicatePairs(
   rows: readonly DuplicateScanPaperRow[],
@@ -667,9 +486,9 @@ export function findDuplicatePairs(
 }
 
 /**
- * Time-sliced async driver used in production `runScan`: runs the resumable
- * scanner in ~25 ms slices, yielding the event loop via `setImmediate` between
- * slices and honoring `AbortSignal` within one slice.
+ * Test-only time-sliced async reference driver; retained only for direct unit
+ * tests and equivalence checks. Not used in production `runScan` (which runs
+ * `runChunkedDuplicateScan` in a dedicated worker thread).
  */
 export async function findDuplicatePairsAsync(
   rows: readonly DuplicateScanPaperRow[],
@@ -722,6 +541,7 @@ export class DuplicatesService extends DuplicatesReader {
     private readonly tasks: ProcessingTaskService | null,
     private readonly metadataFields: LiteratureMetadataService,
     private readonly providerPrecedence: readonly string[] = [],
+    private readonly tempDir?: string,
   ) {
     super(database);
   }
@@ -754,27 +574,35 @@ export class DuplicatesService extends DuplicatesReader {
   async runScan(
     jobId: string,
     signal?: AbortSignal,
+    options?: { readonly onStats?: (stats: ChunkedDuplicateScanStats) => void },
   ): Promise<DuplicateScanRunResult> {
-    const allRows: DuplicateScanPaperRow[] = [];
-    let afterId: string | null = null;
-    const pageSize = 10_000;
-    for (;;) {
-      if (signal?.aborted) throw new DuplicateError("duplicate-scan-cancelled");
-      const page = (await this.database.duplicates(
-        { kind: "scan-page", after_id: afterId, limit: pageSize },
-        signal,
-      )) as readonly DuplicateScanPaperRow[];
-      for (const row of page) allRows.push(row);
-      if (page.length < pageSize) break;
-      afterId = page.at(-1)!.literature_id;
-    }
-    const pairs = await findDuplicatePairsAsync(allRows, jobId, {
+    const {
+      paper_count,
+      pairs,
+      skipped_generic_title_groups,
+      skipped_generic_title_papers,
+    } = await runChunkedDuplicateScan({
+      jobId,
+      pageSize: DUPLICATE_SCAN_CHUNK_ROWS,
+      chunkSize: DUPLICATE_SCAN_CHUNK_ROWS,
+      ...(this.tempDir ? { tempDir: this.tempDir } : {}),
       ...(signal ? { signal } : {}),
+      ...(options?.onStats ? { onStats: options.onStats } : {}),
+      onCancelled: () => {
+        throw new DuplicateError("duplicate-scan-cancelled");
+      },
+      fetchPage: (afterId, limit) =>
+        this.database.duplicates(
+          { kind: "scan-page", after_id: afterId, limit },
+          signal,
+        ) as Promise<readonly DuplicateScanPaperRow[]>,
     });
     return {
       scanned_at: new Date().toISOString(),
-      paper_count: allRows.length,
+      paper_count,
       pair_count: pairs.length,
+      skipped_generic_title_groups,
+      skipped_generic_title_papers,
       pairs,
     };
   }

@@ -325,6 +325,12 @@ Storage 还实现 Literature 拥有的 artifact read Port。输入只接受已�
 
 网络、浏览器、parser、LLM 和文件 staging 都发生在 SQLite 事务外。
 
+**SQLite 临时与排序溢出文件**：
+
+- 生产库进程（Web 工作台库进程、CLI 与 MCP 库进程）启动组装时，在 Node 主线程设置进程级 `process.env.SQLITE_TMPDIR = <库目录>/tmp`（调用 C `setenv`，工作线程里的 SQLite C 代码可见）；目录不存在时以权限 `0700` 创建。如果使用者已在外部环境中设置 `SQLITE_TMPDIR`，则保持原值不覆盖。门户进程不执行文献库查询，不设置 `SQLITE_TMPDIR`。
+- 因此，库进程内全部启用 `PRAGMA temp_store = FILE` 的 SQLite 连接（含主 catalog 查询的排序/聚合溢出，以及查重扫描等一次性临时 SQLite 分区的 `GROUP BY`、`CREATE INDEX` 溢出 `etilqs_*` 文件）统一落在 `<库目录>/tmp`（或使用者显式指定的 `SQLITE_TMPDIR`），随文献库容量规划一起管理，不落入 `/var/tmp`。
+- 查重扫描的一次性临时分区文件同样在 `<库目录>/tmp` 下创建并在打开后立即 `unlink`，崩溃或中止后无残留；在单条同步 `CREATE INDEX` 或 `GROUP BY` 语句执行期间取消扫描时，worker 需等待该条语句执行完毕才会退出（千万篇规模下可能延后几十秒才转为“已取消”），但不会泄漏句柄或磁盘空间。
+
 **读请求分道**：读请求分为短请求与长请求两道，短请求由主 SQLite worker 执行，长请求由按需懒启动的只读 SQLite worker 池并发执行（上限按 CPU 核数 `max(2, min(4, floor(核数 / 2)))`，不另设配置项），长请求不排在短请求前面。每个读请求属于哪一道、短请求的上限（排队加执行合计 5 s），只由 `apps/server/src/storage/sqlite/read-lanes.ts` 的分类表规定；只读 worker 拒绝表里没有的请求。短请求超过上限时记录 `sqlite-short-read-slow`，按缺陷处理，规模性能检查把它当作失败。长请求能分段的按段执行，每段一个读事务，段之间释放快照（任务详情首读每段最多 1,000 条事件，普通计数每段 512 篇）。承诺同一快照的长请求（流式导出、显式校验）在长请求道上持有一个读事务直到结束，结束后 WAL 照常收缩。服务进程每 10 s 检查 WAL，空闲 15 s 后做 PASSIVE checkpoint，帧已全部写回且 WAL 未再变化时以零等待做 TRUNCATE，不挡其他进程的写入。这项检查在自己的 SQLite worker 上执行，不排在索引 worker 上的显式校验或任何长读之后；上一次检查没结束时跳过这一次。
 
 ## 3. 事务、发布、并发与恢复

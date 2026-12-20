@@ -39,7 +39,11 @@ import { canonicalJsonBytes, sha256 } from "@sciretriever/contracts";
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { lstat, mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import {
+  acquireProcessSqliteTempDir,
+  withProcessSqliteTempDir,
+} from "./sqlite-tmpdir.js";
+import { dirname, join, resolve } from "node:path";
 import {
   assemblePublicAcquisitionRegistry,
   type BrowserRouteAdmission,
@@ -852,22 +856,23 @@ export async function createApplication(
   const owner =
     options.configurationOwner ?? new TypeScriptConfigurationOwner(configHome);
   const snapshot = options.configurationSnapshot ?? (await owner.read());
-  const admission = new RestartAdmission(
-    home,
-    snapshot.configuration.paths.catalog_path ?? join(home, "catalog.sqlite"),
-  );
-  return admission.bootstrap(
-    () =>
-      createApplicationOwned(
-        home,
-        {
-          ...options,
-          configurationOwner: owner,
-          configurationSnapshot: snapshot,
-        },
-        admission,
-      ),
-    options.restartBootstrapPermit,
+  const catalogPath =
+    snapshot.configuration.paths.catalog_path ?? join(home, "catalog.sqlite");
+  const admission = new RestartAdmission(home, catalogPath);
+  return withProcessSqliteTempDir(catalogPath, () =>
+    admission.bootstrap(
+      () =>
+        createApplicationOwned(
+          home,
+          {
+            ...options,
+            configurationOwner: owner,
+            configurationSnapshot: snapshot,
+          },
+          admission,
+        ),
+      options.restartBootstrapPermit,
+    ),
   );
 }
 async function createApplicationOwned(
@@ -2511,6 +2516,10 @@ async function createApplicationOwned(
       database,
       processingTasks,
       metadataFields,
+      [],
+      catalogPath === ":memory:"
+        ? undefined
+        : join(dirname(catalogPath), "tmp"),
     );
     const references = new ReferenceRepository(database);
     const metadata = options.metadata
@@ -2998,9 +3007,8 @@ export async function createQueryApplication(
   });
   const unavailable = () => empty("unavailable");
   let configuration: OrdinaryConfiguration;
-  if (options.configuration) {
-    configuration = options.configuration;
-  } else {
+  if (options.configuration) configuration = options.configuration;
+  else {
     try {
       try {
         await lstat(join(home, ".sciretriever"));
@@ -3046,6 +3054,7 @@ export async function createQueryApplication(
     maxTags: configuration.tags.max_per_literature,
     archiveProfile: configuration.parsing.archive_profile,
   };
+  const sqliteTemp = acquireProcessSqliteTempDir(catalogPath);
   const database = new SqliteWorker(catalogPath, undefined, readOptions);
   let retrievalDatabase: SqliteWorker | undefined;
   let files: FileStore | undefined;
@@ -3084,6 +3093,7 @@ export async function createQueryApplication(
         async () => files?.close(),
         () => database.close(),
         () => (options.readLane ? undefined : readLane.close()),
+        () => sqliteTemp.release(),
       ]) {
         try {
           await release();
@@ -3390,7 +3400,6 @@ export async function createQueryApplication(
           () => retrievalStorage.active(),
           () => retrievalStorage.ruleStatus(),
         ),
-
       close,
     };
   } catch (error) {

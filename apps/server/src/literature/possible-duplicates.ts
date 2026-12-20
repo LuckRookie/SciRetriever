@@ -5,10 +5,16 @@ import {
   type LiteratureMetadata,
   type MetadataObservation,
 } from "@sciretriever/contracts";
+import {
+  isExplicitNonDuplicateTitles,
+  normalizeAuthorFamily,
+} from "./duplicate-scan-rules.js";
 import type { LiteratureIdentityService } from "./identity.js";
 import { fallbackIdentityKey } from "./identity-rules.js";
 import { normalizeRecognitionTitle } from "./import-clues.js";
 import { recognitionSimilarity } from "./intake-recognition.js";
+
+export { isExplicitNonDuplicateTitles };
 
 export {
   buildPossibleDuplicateExactTitleQueries,
@@ -38,116 +44,6 @@ export interface PrefetchedDuplicateCandidates {
   readonly title: string;
   readonly revision: number;
   readonly candidates: readonly PossibleDuplicatePaper[];
-}
-
-/**
- * Normalize an author family name for possible-duplicate comparison:
- * NFKC, lowercase, and unify all hyphen/dash variants, punctuation, symbols,
- * and whitespace so e.g. U+2010 and ASCII `-` compare equal.
- */
-export function normalizeAuthorFamily(raw: string): string | null {
-  const normalized = raw
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[\p{P}\p{S}\s]+/gu, "");
-  return normalized.length ? normalized : null;
-}
-
-const ROMAN_VALUES: Readonly<Record<string, number>> = {
-  i: 1,
-  v: 5,
-  x: 10,
-  l: 50,
-  c: 100,
-};
-const ROMAN_NUMERAL_RE = /^(?:c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/u;
-const CJK_PART_DIGITS: Readonly<Record<string, number>> = {
-  一: 1,
-  二: 2,
-  三: 3,
-  四: 4,
-  五: 5,
-  六: 6,
-  七: 7,
-  八: 8,
-  九: 9,
-};
-const PART_TOKEN_RE =
-  /\bpart\s+([0-9]+|[ivxlc]+)\b|第\s*([0-9]+|[一二三四五六七八九十]{1,3})\s*部分/gu;
-const NOTICE_PREFIX_RE =
-  /^(?:(?:author|publisher)\s+)?(?:correction|errat(?:um|a)|corrigendum|addendum|retraction(?:\s+note)?)\b/u;
-
-function parseChinesePartOrdinal(raw: string): number | null {
-  if (!raw.length) return null;
-  if (raw === "十") return 10;
-  if (raw.length === 1) return CJK_PART_DIGITS[raw] ?? null;
-  const tenIndex = raw.indexOf("十");
-  if (tenIndex === -1) return null;
-  const tensPart = raw.slice(0, tenIndex);
-  const onesPart = raw.slice(tenIndex + 1);
-  const tens = tensPart === "" ? 1 : CJK_PART_DIGITS[tensPart];
-  const ones = onesPart === "" ? 0 : CJK_PART_DIGITS[onesPart];
-  if (tens === undefined || ones === undefined) return null;
-  return tens * 10 + ones;
-}
-
-function parsePartOrdinal(raw: string): number | null {
-  if (/^\d+$/u.test(raw)) {
-    const value = Number.parseInt(raw, 10);
-    return value > 0 ? value : null;
-  }
-  if (raw.length > 0 && ROMAN_NUMERAL_RE.test(raw)) {
-    let total = 0;
-    for (let i = 0; i < raw.length; i++) {
-      const current = ROMAN_VALUES[raw[i]!]!;
-      const next = i + 1 < raw.length ? ROMAN_VALUES[raw[i + 1]!]! : 0;
-      total += current < next ? -current : current;
-    }
-    return total > 0 ? total : null;
-  }
-  return parseChinesePartOrdinal(raw);
-}
-
-function extractPartNumbers(normalizedTitle: string): number[] {
-  const numbers: number[] = [];
-  for (const match of normalizedTitle.matchAll(PART_TOKEN_RE)) {
-    const raw = match[1] ?? match[2];
-    if (!raw) continue;
-    const ordinal = parsePartOrdinal(raw);
-    if (ordinal !== null) numbers.push(ordinal);
-  }
-  return numbers;
-}
-
-/**
- * Explicit non-duplicate title pairs shared by intake possible-duplicate checks
- * and full-library duplicate scans (03 · 6.4.8 / 6.4.17):
- * 1. Series siblings whose Part / 部分 ordinals differ (e.g. Part I vs Part II,
- *    Part 1 vs Part 2; Roman and Arabic forms of the same ordinal still match).
- * 2. Notice vs original article where exactly one title begins with a
- *    Correction / Erratum / Corrigendum / Addendum / Retraction prefix.
- */
-export function isExplicitNonDuplicateTitles(
-  leftNormalized: string,
-  rightNormalized: string,
-): boolean {
-  if (!leftNormalized.length || !rightNormalized.length) return false;
-  if (
-    NOTICE_PREFIX_RE.test(leftNormalized) !==
-    NOTICE_PREFIX_RE.test(rightNormalized)
-  )
-    return true;
-  const leftParts = extractPartNumbers(leftNormalized);
-  if (leftParts.length > 0) {
-    const rightParts = extractPartNumbers(rightNormalized);
-    if (
-      rightParts.length > 0 &&
-      (leftParts.length !== rightParts.length ||
-        leftParts.some((value, index) => value !== rightParts[index]))
-    )
-      return true;
-  }
-  return false;
 }
 
 function firstFamily(metadata: Pick<LiteratureMetadata, "authors">) {
