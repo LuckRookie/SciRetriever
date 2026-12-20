@@ -8,6 +8,7 @@ import { NoteError } from "../../literature/notes.js";
 import { IntakeWithdrawalError } from "../../literature/intake-withdrawal.js";
 import { CatalogSchemaError } from "./schema-path.js";
 import { CATALOG_BACKFILL_WRITE_MS } from "./catalog-backfill.js";
+import { PROCESSOR_WRITE_ACTIONS } from "./processor-write-actions.js";
 import { isIntakeWithdrawalRead } from "./intake-withdrawal-engine.js";
 import {
   canonicalJsonBytes,
@@ -2655,13 +2656,7 @@ export class SqliteWorker {
     args: unknown,
     signal?: AbortSignal,
   ): Promise<T> {
-    const read = ![
-      "publish",
-      "project",
-      "collection-put",
-      "repair-projections",
-      "collection-project",
-    ].includes(action);
+    const read = !PROCESSOR_WRITE_ACTIONS.has(action);
     if (this.readOnly && !read) throw new KnowledgeStorageError("read-only");
     if (!read && !this.admission)
       throw new KnowledgeStorageError("write-admission-required");

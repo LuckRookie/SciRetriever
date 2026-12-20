@@ -1,5 +1,6 @@
 import { PROCESSOR_METHOD_REVISION } from "@sciretriever/contracts";
 import type * as Freshness from "./processor-freshness.js";
+import type * as ProjectionDirty from "./processor-projection-dirty.js";
 const { bindProcessorFreshness, readProcessorFreshness }: typeof Freshness =
   await import(
     new URL(
@@ -9,6 +10,14 @@ const { bindProcessorFreshness, readProcessorFreshness }: typeof Freshness =
       import.meta.url,
     ).href
   );
+const projectionDirty: typeof ProjectionDirty = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./processor-projection-dirty.ts"
+      : "./processor-projection-dirty.js",
+    import.meta.url,
+  ).href
+);
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { ProcessorInput } from "@sciretriever/contracts";
@@ -337,6 +346,10 @@ function queryRecords(db: DatabaseSync, q: ProcessorRecordQuery) {
 export type ProcessorStorageAction =
   | "freshness"
   | "repair-projections"
+  | "mark-projections-clean"
+  | "has-projection-reconcile"
+  | "settle-projection-reconcile"
+  | "verify-projections"
   | "collection-project"
   | "index-status"
   | "collection-members"
@@ -381,6 +394,8 @@ export function runProcessorStorage(
             [
               "processor_record_projection",
               "processor_projection_state",
+              "processor_projection_dirty",
+              "processor_collection_projection_state",
               "processor_result_fts",
               "processor_collection_fts",
             ].includes(name) &&
@@ -396,22 +411,24 @@ export function runProcessorStorage(
           "SELECT target_id,result_id,content_sha256,gap FROM processor_collection_members WHERE collection_id=? ORDER BY target_id",
         )
         .all(String(args));
-    case "index-status":
-      return one(
+    case "mark-projections-clean":
+      return projectionDirty.clearNonLiveProjectionDirty(db);
+    case "has-projection-reconcile":
+      return projectionDirty.hasProjectionReconcile(db);
+    case "settle-projection-reconcile":
+      return projectionDirty.settleProjectionReconcile(
         db,
-        "SELECT (SELECT count(*) FROM processor_results r LEFT JOIN processor_projection_state s ON s.result_id=r.result_id WHERE s.result_id IS NULL OR s.content_sha256<>r.content_sha256 OR s.record_count<>(SELECT count(*) FROM processor_record_projection p WHERE p.result_id=r.result_id) OR s.record_count+1<>(SELECT count(*) FROM processor_result_fts f WHERE f.result_id=r.result_id)) AS stale, (SELECT count(*) FROM processor_collections c WHERE 1<>(SELECT count(*) FROM processor_collection_fts f WHERE f.collection_id=c.collection_id)) AS collections",
+        args as { stale: number; collections: number },
       );
+    case "verify-projections":
+      return projectionDirty.verifyFullProjections(db);
+    case "index-status":
+      return projectionDirty.readShortProjectionStatus(db);
     case "collection-project":
-      return tx(db, () => {
-        const p = args as { collection_id: string; text: string };
-        db.prepare(
-          "DELETE FROM processor_collection_fts WHERE collection_id=?",
-        ).run(p.collection_id);
-        db.prepare(
-          "INSERT INTO processor_collection_fts(collection_id,body) VALUES(?,?)",
-        ).run(p.collection_id, p.text);
-        return true;
-      });
+      return projectionDirty.projectCollectionFts(
+        db,
+        args as { collection_id: string; text: string },
+      );
 
     case "get":
       return one(
@@ -432,7 +449,7 @@ export function runProcessorStorage(
     case "projection":
       return one(
         db,
-        "SELECT s.result_id,s.content_sha256,s.record_count, (SELECT count(*) FROM processor_record_projection r WHERE r.result_id=s.result_id) AS actual_count, (SELECT count(*) FROM processor_result_fts f WHERE f.result_id=s.result_id) AS fts_count FROM processor_projection_state s WHERE s.result_id=?",
+        "SELECT s.result_id,s.content_sha256,s.record_count,(SELECT count(*) FROM processor_record_projection r WHERE r.result_id=s.result_id) AS actual_count,EXISTS(SELECT 1 FROM processor_result_fts) AS has_fts FROM processor_projection_state s WHERE s.result_id=?",
         String(args),
       );
     case "query":
@@ -499,34 +516,11 @@ export function runProcessorStorage(
           q.limit,
         );
     }
-    case "context-search": {
-      const q = args as {
-        query: string;
-        scope: readonly string[];
-        watermark: number | null;
-        after: { result_id: string; record_id: string } | null;
-      };
-      const watermark =
-        q.watermark ??
-        Number(
-          one(db, "SELECT coalesce(max(rowid),0) AS n FROM processor_results")
-            ?.n ?? 0,
-        );
-      const rows = db
-        .prepare(
-          "SELECT f.result_id,f.record_id FROM processor_result_fts f JOIN processor_results r ON r.result_id=f.result_id WHERE processor_result_fts MATCH ? AND r.rowid<=? AND (f.record_id<>'' OR NOT EXISTS(SELECT 1 FROM processor_record_projection p WHERE p.result_id=f.result_id)) AND (?='[]' OR EXISTS(SELECT 1 FROM processor_result_literatures l WHERE l.result_id=f.result_id AND l.literature_id IN (SELECT value FROM json_each(?)))) AND (f.result_id>? OR (f.result_id=? AND f.record_id>?)) ORDER BY f.result_id,f.record_id LIMIT 1",
-        )
-        .all(
-          q.query,
-          watermark,
-          JSON.stringify(q.scope),
-          JSON.stringify(q.scope),
-          q.after?.result_id ?? "",
-          q.after?.result_id ?? "",
-          q.after?.record_id ?? "",
-        );
-      return { watermark, row: rows[0] ?? null };
-    }
+    case "context-search":
+      return projectionDirty.searchContextCandidate(
+        db,
+        args as Parameters<typeof projectionDirty.searchContextCandidate>[1],
+      );
     case "search": {
       const q = args as { query: string; limit: number; offset: number };
       return db

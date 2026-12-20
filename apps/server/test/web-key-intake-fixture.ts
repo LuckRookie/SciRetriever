@@ -4,6 +4,7 @@ import {
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_ADDED_AT_ORDER_ADDITION,
+  PROCESSOR_PROJECTION_DIRTY_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
@@ -56,6 +57,14 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
     db.exec("DROP TABLE IF EXISTS literature_links");
     db.exec("DROP TABLE IF EXISTS literature_attachments");
     db.exec("DROP TABLE IF EXISTS job_source_statistics");
+    for (const row of db
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'processor_projection_dirty_*'",
+      )
+      .all() as { name: string }[])
+      db.exec(`DROP TRIGGER ${row.name}`);
+    db.exec("DROP TABLE IF EXISTS processor_collection_projection_state");
+    db.exec("DROP TABLE IF EXISTS processor_projection_dirty");
     db.exec("DROP INDEX IF EXISTS intake_items_batch_literature");
     for (const row of db
       .prepare(
@@ -119,13 +128,14 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
     ])
       restoreTable(db, table, baseTable(table));
     db.prepare(
-      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?,?,?)",
+      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?,?,?,?)",
     ).run(
       WEB_KEY_INTAKE_ADDITION.name,
       INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
       LITERATURE_ATTACHMENTS_ADDITION.name,
       JOB_SOURCE_STATISTICS_ADDITION.name,
       LIBRARY_ADDED_AT_ORDER_ADDITION.name,
+      PROCESSOR_PROJECTION_DIRTY_ADDITION.name,
     );
     db.exec("COMMIT");
   } catch (error) {

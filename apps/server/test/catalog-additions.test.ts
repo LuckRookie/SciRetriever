@@ -45,6 +45,7 @@ import {
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_ADDED_AT_ORDER_ADDITION,
+  PROCESSOR_PROJECTION_DIRTY_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
@@ -365,6 +366,7 @@ it("installs the unresolved-issue index on the existing layout while old readers
             backfill_cursor: null,
           },
           { name: LITERATURE_ATTACHMENTS_ADDITION.name },
+          { name: PROCESSOR_PROJECTION_DIRTY_ADDITION.name },
           { name: READING_MARKS_CONTINUED_ADDITION.name },
           { name: WEB_KEY_INTAKE_ADDITION.name },
         ],
@@ -469,6 +471,7 @@ it("keeps known DDL exact and refuses an incompatible or non-additive applicatio
         { name: LIBRARY_TRASH_ADDITION.name },
         // ADR 0080 / commit 758c4254: literature-attachments catalog addition.
         { name: LITERATURE_ATTACHMENTS_ADDITION.name },
+        { name: PROCESSOR_PROJECTION_DIRTY_ADDITION.name },
         { name: READING_MARKS_CONTINUED_ADDITION.name },
         { name: WEB_KEY_INTAKE_ADDITION.name },
       ]);

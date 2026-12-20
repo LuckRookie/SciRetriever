@@ -2,7 +2,18 @@ import { processorUsage } from "../analysis/processor-usage.js";
 import { summaryCitationInput } from "../analysis/processor-evidence.js";
 import { SqliteAnnotationStorage } from "./structure-annotations.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { VerifiedReaderError } from "./files/reader.js";
+import {
+  buildGeneratedContextItem,
+  classifyContextResultError,
+  deriveProcessorResultCoverage,
+  deriveProcessorTextLevel,
+  verifyAndReconcileProcessorProjections,
+  verifyProcessorResultPins,
+} from "./processor-context-projection.js";
+import type {
+  ContextCandidateFreshness,
+  ContextSearchCursor,
+} from "./sqlite/processor-projection-dirty.js";
 import {
   canonicalJsonBytes,
   processorOutcomeCounts,
@@ -28,7 +39,6 @@ import {
   type ProcessorInvocation,
 } from "@sciretriever/contracts";
 import {
-  ProcessorError,
   processorError,
   resultCitations,
   type ProcessorSourceRecord,
@@ -85,6 +95,7 @@ export class SqliteProcessorStorage implements ProcessorStore {
   private readonly contextScope = new AsyncLocalStorage<{
     verification: Verification;
     reserve: (bytes: number) => void;
+    indexState: "unchecked" | "verified" | "unverified";
   }>();
   private closed = false;
   private readonly active = new Set<Promise<unknown>>();
@@ -144,6 +155,7 @@ export class SqliteProcessorStorage implements ProcessorStore {
     cache: Verification,
     stack: Set<string>,
     signal?: AbortSignal,
+    preloadedFreshness?: ContextCandidateFreshness | null,
   ): Promise<StoredProcessorResult | null> {
     if (signal?.aborted) processorError("processor-cancelled");
     if (stack.has(id) || stack.size >= 32)
@@ -185,16 +197,16 @@ export class SqliteProcessorStorage implements ProcessorStore {
         import("@sciretriever/contracts").DocumentMaterialRef
       >();
       const expectedResults = new Map<string, string>();
+      const textLevels: ("draft" | "proofread" | "mixed" | null)[] = [];
       for (const input of result.invocation.inputs) {
         if (input.kind === "archive-document") {
           for (const part of input.parts)
             if (part.available) {
-              const document = (
-                await this.documents.describe(
-                  { document_version_id: part.document_version_id },
-                  signal,
-                )
-              ).document;
+              const { document, text_level } = await this.documents.describe(
+                { document_version_id: part.document_version_id },
+                signal,
+              );
+              textLevels.push(text_level);
               if (
                 document.source_material_ref.literature_id !==
                   input.literature_id ||
@@ -222,15 +234,16 @@ export class SqliteProcessorStorage implements ProcessorStore {
             );
             if (!stored || stored.ref.content_sha256 !== source.content_sha256)
               processorError("processor-input-changed");
+            textLevels.push(stored.text_level ?? null);
           }
         } else if (input.kind === "external") {
           if (input.document) {
-            const current = (
+            const { document: current, text_level } =
               await this.documents.describe(
                 { document_version_id: input.document.document_version_id },
                 signal,
-              )
-            ).document;
+              );
+            textLevels.push(text_level);
             if (!identical(current, input.document))
               processorError("processor-input-changed");
             expectedDocuments.set(current.document_version_id, current);
@@ -238,73 +251,37 @@ export class SqliteProcessorStorage implements ProcessorStore {
             expectedMaterials.set(input.material.asset_id, input.material);
         }
       }
-      if (
-        pins.documents.length !== expectedDocuments.size ||
-        pins.results.length !== expectedResults.size ||
-        pins.materials.length !== expectedMaterials.size
-      )
-        processorError("processor-dependency-integrity");
-      for (const pin of pins.materials) {
-        const material = expectedMaterials.get(String(pin.asset_id));
-        if (
-          !material ||
-          material.asset_sha256 !== pin.asset_sha256 ||
-          material.literature_id !== pin.literature_id
-        )
-          processorError("processor-dependency-integrity");
-        await this.documents.resolveEvidence(
-          {
-            schema_version: 1,
-            target_kind: "material",
-            locator_scheme: "material-file-v1",
-            material,
-            locator: { kind: "file" },
-            content_sha256: material.asset_sha256,
-          },
-          signal,
-        );
-      }
-      for (const pin of pins.documents) {
-        const d = expectedDocuments.get(String(pin.document_version_id));
-        const m = d?.source_material_ref;
-        if (
-          !d ||
-          !m ||
-          pin.representation_sha256 !== d.representation_sha256 ||
-          pin.literature_id !== m.literature_id ||
-          pin.asset_id !== m.asset_id ||
-          pin.asset_sha256 !== m.asset_sha256
-        )
-          processorError("processor-dependency-integrity");
-      }
-      for (const pin of pins.results)
-        if (
-          expectedResults.get(String(pin.source_result_id)) !==
-          pin.source_sha256
-        )
-          processorError("processor-dependency-integrity");
+      await verifyProcessorResultPins(
+        pins,
+        expectedDocuments,
+        expectedMaterials,
+        expectedResults,
+        this.documents,
+        signal,
+      );
       for (const citation of resultCitations(result.content))
         await this.resolve(citation, cache, stack, signal);
       const mapped = result.invocation.inputs
         .flatMap((i) => (i.kind === "snapshot" ? i.mapped_results : []))
         .map((m) => cache.results.get(m.result_id)?.result)
         .filter((r): r is ProcessorResult => !!r);
-      const freshness = await this.database.processor<
-        NonNullable<StoredProcessorResult["freshness"]>
-      >("freshness", id, signal);
+      const freshness =
+        preloadedFreshness ??
+        (await this.database.processor<
+          NonNullable<StoredProcessorResult["freshness"]>
+        >("freshness", id, signal));
       const oldMethod = freshness.reasons.some(
-        (reason) =>
-          reason !== null &&
-          typeof reason === "object" &&
-          "kind" in reason &&
-          reason.kind === "method-changed",
+        (r) =>
+          r !== null &&
+          typeof r === "object" &&
+          "kind" in r &&
+          r.kind === "method-changed",
       );
-      const outcomes = oldMethod
-        ? null
-        : processorOutcomeCounts(result, mapped);
       const stored = {
-        outcomes,
+        outcomes: oldMethod ? null : processorOutcomeCounts(result, mapped),
         freshness,
+        text_level: deriveProcessorTextLevel(textLevels),
+        result_coverage: deriveProcessorResultCoverage(result),
         result,
         ref: { result_id: id, content_sha256: String(row.content_sha256) },
       };
@@ -725,9 +702,41 @@ export class SqliteProcessorStorage implements ProcessorStore {
           }
           if (rows.length < 200) break;
         }
+        await this.database.processor("mark-projections-clean", null, signal);
       }
       return { indexed: ids.length };
     });
+  }
+  hasProjectionReconcile(signal?: AbortSignal) {
+    return this.readWork(() =>
+      this.database.processor<boolean>(
+        "has-projection-reconcile",
+        null,
+        signal,
+      ),
+    );
+  }
+  verifyProjections(signal?: AbortSignal) {
+    return this.readWork(() =>
+      this.database.processor<{ stale: number; collections: number }>(
+        "verify-projections",
+        null,
+        signal,
+      ),
+    );
+  }
+  verifyAndReconcileProjections(signal?: AbortSignal) {
+    return verifyAndReconcileProcessorProjections(
+      () => this.verifyProjections(signal),
+      (counts) =>
+        this.work(() =>
+          this.database.processor<boolean>(
+            "settle-projection-reconcile",
+            counts,
+            signal,
+          ),
+        ),
+    );
   }
   publishCollection(value: ProcessorCollection): Promise<string> {
     return this.work(async () => {
@@ -765,13 +774,17 @@ export class SqliteProcessorStorage implements ProcessorStore {
       text: `${c.name} ${c.processor.id} ${JSON.stringify(c.spec)} 文献结果 Literature results ${c.members.length} inputs`,
     });
   }
-  private async indexStatus(collections = false) {
-    const state = await this.database.processor<{
-      stale: number;
-      collections: number;
-    }>("index-status", null);
-    if (collections ? state.collections : state.stale)
+  private async indexStatus(collections = false): Promise<boolean> {
+    const state = await this.database
+      .processor<{
+        stale: number;
+        collections: number;
+        unverified?: boolean;
+      }>("index-status", null)
+      .catch(() => null);
+    if (!state || (collections ? state.collections : state.stale))
       throw new ProcessorQueryError("processor-index-stale");
+    return Boolean(state.unverified);
   }
   collection(
     id: string,
@@ -890,8 +903,9 @@ export class SqliteProcessorStorage implements ProcessorStore {
       bytes += size;
     };
     return this.work(() =>
-      this.contextScope.run({ verification: verification(), reserve }, () =>
-        this.documents.withReadScope(work, reserve),
+      this.contextScope.run(
+        { verification: verification(), reserve, indexState: "unchecked" },
+        () => this.documents.withReadScope(work, reserve),
       ),
     );
   }
@@ -899,32 +913,40 @@ export class SqliteProcessorStorage implements ProcessorStore {
     query: string,
     scope: readonly string[],
     watermark: number | null,
-    after: { result_id: string; record_id: string } | null,
+    after: ContextSearchCursor | null,
     signal?: AbortSignal,
   ) {
     return this.readWork(async () => {
-      await this.indexStatus();
+      const ctx = this.contextScope.getStore();
+      let index_unverified = ctx?.indexState === "unverified";
+      if (!ctx || ctx.indexState === "unchecked") {
+        index_unverified = await this.indexStatus();
+        if (ctx) ctx.indexState = index_unverified ? "unverified" : "verified";
+      }
       const page = await this.database.processor<{
         watermark: number;
-        row: { result_id: string; record_id: string } | null;
+        row: ContextSearchCursor | null;
+        freshness: ContextCandidateFreshness | null;
       }>(
         "context-search",
         { query: this.fts(query), scope, watermark, after },
         signal,
       );
-      if (!page.row) return { ...page, item: null, gap: null };
+      if (!page.row)
+        return { ...page, item: null, gap: null, index_unverified };
       try {
-        const cache =
-          this.contextScope.getStore()?.verification ?? verification();
+        const cache = ctx?.verification ?? verification();
         const stored = await this.read(
           page.row.result_id,
           cache,
           new Set(),
           signal,
+          page.freshness,
         );
         if (!stored) processorError("processor-index-corrupt");
         await this.checkProjection(stored);
-        let text: string,
+        let resolvedValue: unknown = null,
+          record: ProcessorRecord | null = null,
           evidence: readonly EvidenceRef[] = [];
         if (page.row.record_id) {
           const resolved = await this.resolve(
@@ -938,37 +960,26 @@ export class SqliteProcessorStorage implements ProcessorStore {
             new Set(),
             signal,
           );
-          text =
-            typeof resolved.value === "object" &&
-            resolved.value !== null &&
-            "text" in resolved.value &&
-            typeof resolved.value.text === "string"
-              ? resolved.value.text
-              : JSON.stringify(resolved.value);
+          resolvedValue = resolved.value;
           evidence = resolved.evidence;
-        } else
-          text =
-            stored.result.content.kind === "report"
-              ? stored.result.content.text
-              : JSON.stringify(stored.result.content);
+          record =
+            stored.result.content.kind === "records"
+              ? (stored.result.content.records.find(
+                  (r) => r.record_id === page.row!.record_id,
+                ) ?? null)
+              : null;
+        }
         return {
           ...page,
           gap: null,
-          item: {
-            kind: "generated-result" as const,
-            reference: {
-              kind: "result" as const,
-              ...stored.ref,
-              record_id: page.row.record_id || null,
-            },
-            processor_id: stored.result.invocation.processor.id,
-            source_literature_ids: stored.result.literature_ids,
-            text,
-            evidence: evidence.slice(0, 32),
-            rank: 0,
-            score: 0,
-            gap: evidence.length > 32 ? ("evidence-limit" as const) : null,
-          },
+          index_unverified,
+          item: buildGeneratedContextItem({
+            stored,
+            recordId: page.row.record_id,
+            record,
+            resolvedValue,
+            evidence,
+          }),
         };
       } catch (error) {
         if (
@@ -977,20 +988,8 @@ export class SqliteProcessorStorage implements ProcessorStore {
             ["document-budget", "document-cancelled"].includes(error.code))
         )
           throw error;
-        if (
-          error instanceof VerifiedReaderError ||
-          (error instanceof ProcessorError &&
-            /integrity|input-changed|record-missing|invalid-evidence/.test(
-              error.code,
-            )) ||
-          (error instanceof DocumentReadError &&
-            [
-              "document-missing",
-              "document-integrity",
-              "material-missing",
-            ].includes(error.code))
-        )
-          return { ...page, item: null, gap: "result-source-unavailable" };
+        const gap = classifyContextResultError(error);
+        if (gap) return { ...page, item: null, gap, index_unverified };
         throw error;
       }
     });
@@ -1048,7 +1047,7 @@ export class SqliteProcessorStorage implements ProcessorStore {
       !p ||
       p.content_sha256 !== stored.ref.content_sha256 ||
       p.record_count !== p.actual_count ||
-      Number(p.fts_count) !== Number(p.record_count) + 1
+      !Number(p.has_fts)
     )
       throw new ProcessorQueryError("processor-index-stale");
   }

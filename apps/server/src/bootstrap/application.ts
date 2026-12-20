@@ -280,6 +280,7 @@ import { ArtifactReclaimer } from "../storage/files/reclamation.js";
 import { ArtifactRecovery } from "../storage/files/recovery.js";
 import { FileStore } from "../storage/files/store.js";
 import { SqliteProcessorStorage } from "../storage/processor-results.js";
+import { ProcessorProjectionReconciler } from "../storage/processor-reconcile-background.js";
 import { SqliteProofreadStorage } from "../storage/proofread.js";
 import { SqliteRawParseStorage } from "../storage/raw-parsing.js";
 import {
@@ -359,6 +360,7 @@ export interface Application {
     readonly scheduleIndexRebuild?: IndexRefreshService["scheduleRebuild"];
     readonly verifyIndex: RetrievalIndexService["verify"];
     readonly verifyCatalog: RetrievalStorageClient["verifyCatalog"];
+    readonly verifyProjections?: SqliteProcessorStorage["verifyAndReconcileProjections"];
     /** Rewrite library search rows with the current text rule (spec 9.7). */
     readonly rebuildLibrarySearch: SqliteWorker["reprojectLibrarySearch"];
     readonly extraction: ExtractionDeliveryService;
@@ -960,6 +962,7 @@ async function createApplicationOwned(
   let documentProcessing: DocumentProcessingService | null = null;
   let documentRead: DocumentReadService | null = null;
   let processorRead: SqliteProcessorStorage | null = null;
+  let projectionReconciler: ProcessorProjectionReconciler | null = null;
   let articleIdentity: ArticleIdentityService | null = null;
   let processingTasks: ProcessingTaskService | null = null;
   let processorService: ProcessorService | null = null;
@@ -1013,6 +1016,7 @@ async function createApplicationOwned(
         async () => processingTasks?.close(),
         async () => processorService?.close(),
         async () => processorRetention?.close(),
+        async () => projectionReconciler?.close(),
         async () => processorRead?.close(),
         async () => articleIdentity?.close(),
         async () => {
@@ -2221,7 +2225,13 @@ async function createApplicationOwned(
       () => indexReadStorage.ruleStatus(),
       () => importSessions?.isMetadataImportActive() === true,
     );
-    if (options.autoStartIndexRefresh !== false) await indexRefresh.start();
+    if (options.autoStartIndexRefresh !== false) {
+      await indexRefresh.start();
+      if (processorRead) {
+        projectionReconciler = new ProcessorProjectionReconciler(processorRead);
+        projectionReconciler.start();
+      }
+    }
     // One process-wide acquisition port, built here and shared by every caller: the
     // CLI, the durable job runtime and any future frontend must not assemble their own
     // isolated acquisition loop. The completion orchestration is constructed later,
@@ -2838,6 +2848,14 @@ async function createApplicationOwned(
                 new RetrievalStorageClient(indexDatabase!).verifyCatalog(
                   signal,
                 ),
+              ...(processorRead
+                ? {
+                    verifyProjections:
+                      processorRead.verifyAndReconcileProjections.bind(
+                        processorRead,
+                      ),
+                  }
+                : {}),
               rebuildLibrarySearch:
                 database.reprojectLibrarySearch.bind(database),
               extraction: extractionDelivery,
@@ -2852,6 +2870,7 @@ async function createApplicationOwned(
               "scheduleIndexRebuild",
               "verifyIndex",
               "verifyCatalog",
+              "verifyProjections",
               "rebuildLibrarySearch",
             ],
             admission,

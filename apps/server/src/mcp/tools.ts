@@ -785,7 +785,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "search_context",
-    "Retrieve existing source or mixed knowledge context. Source-text hits carry text_level=draft|proofread from their verified fixed version. request is the MaterialContextRequest or KnowledgeContextRequest contract, including scope/version/budget/continuation. Both kinds can return index-stale coverage with verified items and continuation. Mixed context keeps per-literature index-stale gaps and a material-index-stale summary, and still returns verified processor results. Material receipts include current source_revision and active indexed_revision. An index mutation invalidates old cursors, including mixed pages of processor results, and requires a new query. This read-only tool never refreshes/rebuilds an index or generates content.",
+    "Retrieve existing source or mixed knowledge context (knowledge bundle v4, score_rule=sources-then-current-results-v1; requests accept schema_version 4 or 3). Source-text hits carry text_level=draft|proofread from their verified fixed version. Generated processor-result hits carry freshness=current|stale (with freshness_reasons; current sorts before stale), text_level=draft|proofread|mixed|null, result_coverage={status,scope,covered_inputs,total_inputs}, and structured fields (preserving null values without raw JSON.stringify). Missing vs corrupt result sources use result-source-missing vs result-source-corrupt gaps; pending post-upgrade verification returns hits with result-index-unverified (not complete). Both kinds can return index-stale coverage with verified items and continuation; mixed context keeps per-literature index-stale gaps and material-index-stale summary. Material receipts include current source_revision and active indexed_revision. An index mutation invalidates old cursors and requires a new query. This read-only tool never refreshes/rebuilds an index or generates content.",
     object({
       kind: { enum: ["material", "knowledge"] },
       request: { type: "object" },
@@ -1562,6 +1562,12 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     WRITE_LOCAL_IDEMPOTENT,
   ),
   tool(
+    "verify_projections",
+    "Verify full processor result/collection projections on the long read lane and clear upgrade reconciliation if clean. Does not rebuild.",
+    object({}),
+    WRITE_LOCAL_IDEMPOTENT,
+  ),
+  tool(
     "create_extraction",
     "Create a delivery operation from a previously prepared caller spec and fixed manifest. Does not perform automatic extraction.",
     object({ request: { type: "object" } }),
@@ -1875,6 +1881,7 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
       "refresh_index",
       "verify_catalog",
       "verify_index",
+      "verify_projections",
       "index_status",
     ],
   },

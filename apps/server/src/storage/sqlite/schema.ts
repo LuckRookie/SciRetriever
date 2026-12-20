@@ -24,16 +24,14 @@ export const {
 }: typeof import("./library-added-at-schema.js") = await import(
   new URL("./library-added-at-schema" + suffix, import.meta.url).href
 );
+export const {
+  PROCESSOR_PROJECTION_DIRTY_ADDITION,
+}: typeof import("./processor-projection-schema.js") = await import(
+  new URL("./processor-projection-schema" + suffix, import.meta.url).href
+);
 
 const { DEFAULT_DOCUMENT_LEFT_JOIN }: typeof import("./document-defaults.js") =
-  await import(
-    new URL(
-      import.meta.url.endsWith(".ts")
-        ? "./document-defaults.ts"
-        : "./document-defaults.js",
-      import.meta.url,
-    ).href
-  );
+  await import(new URL("./document-defaults" + suffix, import.meta.url).href);
 
 // One current catalog layout. This is not a migration ladder or a list of supported historic layouts.
 export const SCHEMA_VERSION = 19 as const;
@@ -1552,6 +1550,7 @@ export const CATALOG_ADDITIONS = [
   LITERATURE_ATTACHMENTS_ADDITION,
   JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_ADDED_AT_ORDER_ADDITION,
+  PROCESSOR_PROJECTION_DIRTY_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

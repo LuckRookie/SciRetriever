@@ -146,6 +146,7 @@ export const MAINTENANCE_OPERATIONS = [
   "index-refresh",
   "verify-index",
   "verify-catalog",
+  "verify-projections",
   "rebuild-library-search",
   ...EXTRACTION_OPERATIONS.map((name) => `extraction-${name}` as const),
 ] as const;
@@ -515,6 +516,12 @@ async function performMaintenance(
     case "verify-catalog": {
       operationRecord(input, []);
       const verify = app.maintenance?.verifyCatalog;
+      if (!verify) throw new ProductOperationError("maintenance-unavailable");
+      return verify(signal);
+    }
+    case "verify-projections": {
+      operationRecord(input, []);
+      const verify = app.maintenance?.verifyProjections;
       if (!verify) throw new ProductOperationError("maintenance-unavailable");
       return verify(signal);
     }

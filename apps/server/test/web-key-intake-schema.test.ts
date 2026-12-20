@@ -14,6 +14,7 @@ import {
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_ADDED_AT_ORDER_ADDITION,
+  PROCESSOR_PROJECTION_DIRTY_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
@@ -266,6 +267,29 @@ it("rebuilds the three intake tables via web-key-intake keeping all rows, foreig
       value: {
         name: LIBRARY_ADDED_AT_ORDER_ADDITION.name,
         ddl_fingerprint: LIBRARY_ADDED_AT_ORDER_ADDITION.ddl_fingerprint,
+      },
+    });
+    await expect(inspectCatalogSchema(catalogPath)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: PROCESSOR_PROJECTION_DIRTY_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          catalogPath,
+          "--addition",
+          PROCESSOR_PROJECTION_DIRTY_ADDITION.name,
+        ],
+        { home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({
+      code: 0,
+      value: {
+        name: PROCESSOR_PROJECTION_DIRTY_ADDITION.name,
+        ddl_fingerprint: PROCESSOR_PROJECTION_DIRTY_ADDITION.ddl_fingerprint,
       },
     });
     await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({

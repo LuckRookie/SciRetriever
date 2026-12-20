@@ -7,7 +7,7 @@ const lit = "00000000-0000-0000-0000-000000000001",
   result = "00000000-0000-0000-0000-000000000002",
   hash = "a".repeat(64);
 const request = {
-  schema_version: 3,
+  schema_version: 4,
   query: "catalyst",
   scope: { kind: "literatures", literature_ids: [lit] },
   kinds: ["metadata", "document", "knowledge"],
@@ -34,7 +34,30 @@ const item = {
   },
   processor_id: "summary",
   source_literature_ids: [lit],
-  text: "A reported catalyst result.",
+  freshness: "current",
+  freshness_reasons: [],
+  text_level: "proofread",
+  result_coverage: {
+    status: "complete",
+    scope: "literature",
+    covered_inputs: 1,
+    total_inputs: 1,
+  },
+  fields: [
+    {
+      key: "method",
+      label: "Method",
+      value: "XRD",
+      missing_reason: null,
+    },
+    {
+      key: "missing",
+      label: null,
+      value: null,
+      missing_reason: "not reported",
+    },
+  ],
+  text: "Method: XRD\nmissing: 缺（not reported）",
   evidence: [],
   rank: 1,
   score: 0,
@@ -42,8 +65,8 @@ const item = {
 };
 function bundle(items: unknown[] = [item]) {
   return count({
-    schema_version: 3,
-    score_rule: "sources-then-results-v1",
+    schema_version: 4,
+    score_rule: "sources-then-current-results-v1",
     items,
     coverage: "complete",
     gaps: [],
@@ -52,8 +75,13 @@ function bundle(items: unknown[] = [item]) {
     continuation: null,
   });
 }
-it("accepts fixed processor result references and rejects retired artifact requests", () => {
+it("accepts fixed processor result references, transitional v3 requests, and rejects retired artifact requests", () => {
   const selected = parseKnowledgeContextRequest(request);
+  expect(selected.schema_version).toBe(4);
+  expect(
+    parseKnowledgeContextRequest({ ...request, schema_version: 3 })
+      .schema_version,
+  ).toBe(3);
   expect(
     parseKnowledgeContextBundle(bundle(), selected).items[0]!.reference,
   ).toEqual(item.reference);
@@ -87,11 +115,25 @@ it.each([
   { ...item, reference: { ...item.reference, artifact_id: result } },
   { ...item, reference: { ...item.reference, content_sha256: "wrong" } },
   { ...item, source_literature_ids: [result] },
+  { ...item, freshness: "unknown" },
+  { ...item, freshness: "current", freshness_reasons: ["method-changed"] },
+  { ...item, freshness: "stale", freshness_reasons: [] },
+  { ...item, text_level: "raw" },
+  {
+    ...item,
+    result_coverage: {
+      status: "complete",
+      scope: "literature",
+      covered_inputs: 0,
+      total_inputs: 1,
+    },
+  },
+  { ...item, gap: "context-too-large", text: "", fields: item.fields },
   { ...item, rank: 2 },
   { ...item, evidence: [{ locator: "invented" }] },
   { ...item, text: "x".repeat(6000) },
 ])(
-  "rejects malformed identities, out-of-scope content and oversized responses %#",
+  "rejects malformed identities, freshness/coverage invariants, out-of-scope content and oversized responses %#",
   (value) => {
     expect(() =>
       parseKnowledgeContextBundle(
@@ -101,6 +143,30 @@ it.each([
     ).toThrow();
   },
 );
+it("enforces current-before-stale ordering among generated results and preserves null fields", () => {
+  const selected = parseKnowledgeContextRequest(request);
+  const staleItem = {
+    ...item,
+    freshness: "stale" as const,
+    freshness_reasons: ["content-version-changed"],
+    rank: 2,
+  };
+  const valid = bundle([item, staleItem]);
+  const parsed = parseKnowledgeContextBundle(valid, selected);
+  expect(parsed.items[0]!.kind).toBe("generated-result");
+  if (parsed.items[0]!.kind === "generated-result") {
+    expect(parsed.items[0]!.fields[1]!.value).toBeNull();
+  }
+  expect(() =>
+    parseKnowledgeContextBundle(
+      bundle([
+        { ...staleItem, rank: 1 },
+        { ...item, rank: 2 },
+      ]),
+      selected,
+    ),
+  ).toThrow();
+});
 it("verifies actual response bytes and keeps source kind selection closed", () => {
   const selected = parseKnowledgeContextRequest(request),
     valid = bundle();

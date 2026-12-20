@@ -8,6 +8,11 @@ import {
   type ProcessorStore,
   type StoredProcessorResult,
 } from "./processor.js";
+import {
+  deriveFreshnessSummary,
+  deriveProcessorResultCoverage,
+  extractStructuredFields,
+} from "../storage/processor-context-projection.js";
 
 type Reader = Pick<ProcessorStore, "byId" | "records">;
 export async function exportProcessorResult(
@@ -28,13 +33,23 @@ export async function exportProcessorResult(
     { kind: "result", input_id: "export", ...stored.ref, record_ids: null },
     signal,
   );
+  const freshness = deriveFreshnessSummary(stored.freshness);
   const metadata = {
     ...stored.ref,
+    freshness: freshness.freshness,
+    freshness_reasons: freshness.freshness_reasons,
+    text_level: stored.text_level ?? null,
+    result_coverage:
+      stored.result_coverage ?? deriveProcessorResultCoverage(stored.result),
     invocation: stored.result.invocation,
     coverage: stored.result.coverage,
     provenance: stored.result.provenance,
     value_checks: stored.result.value_checks,
   };
+  const schema =
+    stored.result.content.kind === "records"
+      ? stored.result.content.schema
+      : null;
   const cell = (v: unknown) =>
     `"${(typeof v === "string" ? v : JSON.stringify(v)).replace(/"/g, '""')}"`;
   return {
@@ -60,7 +75,7 @@ export async function exportProcessorResult(
         : records
             .map(
               (r) =>
-                `- ${typeof r.payload.text === "string" ? r.payload.text : JSON.stringify(r.payload)}\n\n  Evidence: \`${JSON.stringify(r.citation)}\`\n\n  Value checks: ${stored.result.value_checks
+                `- ${extractStructuredFields(r.payload, schema).text}\n\n  Evidence: \`${JSON.stringify(r.citation)}\`\n\n  Value checks: ${stored.result.value_checks
                   .filter((c) => c.record_id === r.record_id)
                   .map((c) => `${c.pointer || "claim"}: ${c.status}`)
                   .join("; ")}`,

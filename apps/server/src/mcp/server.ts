@@ -634,6 +634,7 @@ export function createMcpServer(options: McpOptions = {}) {
       refresh_index: "index-refresh",
       verify_index: "verify-index",
       verify_catalog: "verify-catalog",
+      verify_projections: "verify-projections",
       rebuild_library_search: "rebuild-library-search",
       create_extraction: "extraction-operation",
       submit_extraction: "extraction-submit",

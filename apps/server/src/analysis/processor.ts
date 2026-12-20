@@ -31,6 +31,7 @@ import {
   type ProcessorCollection,
   uncheckedProcessorValues,
 } from "@sciretriever/contracts";
+import type { StoredProcessorProjection } from "../storage/processor-context-projection.js";
 import type { DshAgentRuntime } from "../agents/dsh/runtime.js";
 import type { DocumentReadService } from "../document/read.js";
 import type { LiteratureQueryService } from "../literature/query.js";
@@ -55,15 +56,7 @@ export function processorIdFromHash(hash: string) {
 export function processorError(code: string): never {
   throw new ProcessorError(code);
 }
-export interface StoredProcessorResult {
-  readonly outcomes?:
-    | import("@sciretriever/contracts").ProcessorOutcomeCounts
-    | null;
-  readonly freshness?: {
-    readonly state: "current" | "stale";
-    readonly reasons: readonly unknown[];
-    readonly reasons_truncated: boolean;
-  };
+export interface StoredProcessorResult extends StoredProcessorProjection {
   readonly result: ProcessorResult;
   readonly ref: ProcessorResultRef;
 }

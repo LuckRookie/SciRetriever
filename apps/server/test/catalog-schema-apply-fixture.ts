@@ -43,6 +43,7 @@ const EXPECTED_CATALOG_ADDITION_ORDER = [
   "literature-attachments",
   "job-source-statistics",
   "library-added-at-order",
+  "processor-projection-dirty",
 ] as const;
 
 type ExpectedCatalogAdditionName =

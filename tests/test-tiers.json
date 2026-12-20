@@ -224,6 +224,7 @@
     "apps/server/test/interface-query-parity.test.ts": 18.8,
     "apps/server/test/interface-transfer-parity.test.ts": 9.7,
     "apps/server/test/job-source-statistics.test.ts": 13.9,
+    "apps/server/test/knowledge-context-freshness-and-scale.test.ts": 15.0,
     "apps/server/test/knowledge-stale-serving.test.ts": 32.5,
     "apps/server/test/large-pdf-file-chain.test.ts": 36,
     "apps/server/test/library-candidates-scope.test.ts": 4.1,

@@ -37,7 +37,7 @@ describe("TypeScript CLI", () => {
       "jobs runtime --workbench-url URL",
       "doctor",
       "storage inspect|backup",
-      "maintenance rebuild-index|refresh-index|verify-index|verify-catalog|rebuild-library-search|index-status",
+      "maintenance rebuild-index|refresh-index|verify-index|verify-catalog|verify-projections|rebuild-library-search|index-status",
       "document parse --literature-id ID",
       "config [--theme auto|dark|light|mono]",
       "import metadata [FORMAT] SOURCE",

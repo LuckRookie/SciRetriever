@@ -52,11 +52,33 @@ it("retrieves current processor evidence with scoped, bounded, query-bound pages
         continuation: null,
       });
     const initial = await service.search(request);
+    expect(initial.schema_version).toBe(4);
+    expect(initial.score_rule).toBe("sources-then-current-results-v1");
     expect(initial.items).toHaveLength(1);
     const item = initial.items[0]!;
     expect(item.kind).toBe("generated-result");
     expect(item.evidence.length).toBeGreaterThan(0);
     expect(item.text).toContain("spectroscopy");
+    expect(item.text.trimStart().startsWith("{")).toBe(false);
+    if (item.kind === "generated-result") {
+      expect(item.freshness).toBe("current");
+      expect(item.freshness_reasons).toEqual([]);
+      expect(item.text_level).toBe("proofread");
+      expect(item.result_coverage).toEqual({
+        status: "complete",
+        scope: "literature",
+        covered_inputs: 1,
+        total_inputs: 1,
+      });
+      expect(item.fields).toEqual([
+        {
+          key: "answer",
+          label: null,
+          value: "spectroscopy",
+          missing_reason: null,
+        },
+      ]);
+    }
     expect(initial.usage.bytes).toBe(
       Buffer.byteLength(JSON.stringify(initial)),
     );
@@ -117,7 +139,7 @@ it("retrieves current processor evidence with scoped, bounded, query-bound pages
       });
       expect(healthy.items).toHaveLength(2);
       expect(healthy.gaps).toContainEqual({
-        code: "result-source-unavailable",
+        code: "result-source-corrupt",
         literature_id: null,
       });
       expect(healthy.coverage).toBe("partial");

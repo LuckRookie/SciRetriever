@@ -81,6 +81,8 @@ function readAdditions(db: DatabaseSync): CatalogAdditionStatus[] {
 const rebuildableProcessorTables = new Set([
   "processor_record_projection",
   "processor_projection_state",
+  "processor_projection_dirty",
+  "processor_collection_projection_state",
   "processor_result_fts",
   "processor_collection_fts",
 ]);

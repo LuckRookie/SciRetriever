@@ -11,6 +11,10 @@ import {
 } from "./catalog-ddl.js";
 import { CatalogLayoutError, readCatalogLayout } from "./catalog-identity.js";
 import { catalogConfigFor, CURRENT_CATALOG_CONFIG } from "./catalog-layout.js";
+import {
+  PROCESSOR_PROJECTION_DIRTY_ADDITION,
+  seedProjectionReconcileIfNeeded,
+} from "./processor-projection-schema.js";
 import { CATALOG_ADDITIONS } from "./schema.js";
 import {
   CatalogSchemaError,
@@ -229,6 +233,8 @@ export async function applyCatalogAddition(
         }
         const appliedAt = new Date().toISOString();
         registerCatalogAddition(db, addition, appliedAt);
+        if (addition.name === PROCESSOR_PROJECTION_DIRTY_ADDITION.name)
+          seedProjectionReconcileIfNeeded(db);
         readCatalogLayout(
           db,
           catalogConfigFor([

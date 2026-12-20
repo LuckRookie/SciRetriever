@@ -183,7 +183,7 @@ function usage(options: CliOptions): CliResult {
     "  storage inspect|backup --path PATH|restore-check --path PATH\n" +
     "  storage retrieval-inspect|schema-inspect|schema-init --catalog PATH\n" +
     "  storage schema-apply --catalog PATH --addition NAME | storage upgrade-libraries\n" +
-    "  maintenance rebuild-index|refresh-index|verify-index|verify-catalog|rebuild-library-search|index-status\n" +
+    "  maintenance rebuild-index|refresh-index|verify-index|verify-catalog|verify-projections|rebuild-library-search|index-status\n" +
     "  maintenance publisher-names (--all | --literature-id ID... | --query TEXT) [--ai] [--scan-limit N] [--cursor CURSOR] [--max-ai-requests N] [--output PATH]\n" +
     "  maintenance publisher-names-accept --report FILE|- --name NAME [--name NAME...]\n" +
     "  document parse --literature-id ID --asset-id ID --asset-sha256 SHA256 [--profiles pipeline,vlm-engine] [--force] (default: deployment profile)\n" +
@@ -1085,6 +1085,7 @@ async function executeMaintenanceGroup(
       "refresh-index",
       "verify-index",
       "verify-catalog",
+      "verify-projections",
     ].includes(command ?? "")
   ) {
     if (args.length !== 2) invalidInput();
@@ -1098,6 +1099,10 @@ async function executeMaintenanceGroup(
             throw new Error("maintenance runtime is unavailable");
           return app.maintenance.refreshIndex(options.signal);
         }
+        if (command === "verify-projections")
+          return app.maintenance.verifyProjections
+            ? app.maintenance.verifyProjections(options.signal)
+            : Promise.reject(new Error("maintenance runtime is unavailable"));
         return command === "verify-index"
           ? app.maintenance.verifyIndex(options.signal)
           : command === "verify-catalog"

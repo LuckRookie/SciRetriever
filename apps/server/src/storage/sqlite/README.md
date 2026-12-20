@@ -40,6 +40,8 @@
 - [draft-facts.ts](draft-facts.ts)：在查询的只读快照中按页批量读取各 PDF 的默认版本及初稿事实；引用数与“找不到”计数沿固定版本索引聚合，只排除内容过时的结果，不打开结果文件。列表筛选与排序仅使用主 PDF，补充部分只在详情和建档状态返回。
 - [retrieval-engine.ts](retrieval-engine.ts)：材料检索持久化。
 - [processor-engine.ts](processor-engine.ts)：算子结果、集合与固定引用的持久化。
+- [processor-write-actions.ts](processor-write-actions.ts)：哪些算子存储动作写库、要先取得写入准入。
+- [processor-projection-schema.ts](processor-projection-schema.ts)、[processor-projection-dirty.ts](processor-projection-dirty.ts)：增补集 `processor-projection-dirty` 的脏标记表 `processor_projection_dirty`、`processor_collection_projection_state` 与 6 个纯内建函数触发器（缺增补集拒绝打开，由 `schema-apply` 或门户 `upgrade-libraries` 安装；哨兵期间短读仍走 O(1) 并附 `result-index-unverified` 缺口，空闲后台或维护核验以单次 `GROUP BY` 分组连接核对并结算 `__reconcile__`/`__verify__`）、保守短读探针、同快照读取时效与排序的候选查询以及全量重建仅清非活跃哨兵与孤儿行的收尾逻辑。
 - [review-engine.ts](review-engine.ts)：操作审计、DSH 有界历史、固定任务步骤、长期用量、运行和文献结果的分页投影（`task-run` 对无 `processing-result` 的跳过目标回退读取 `attempt-skipped` 的 `skipped_reason`）。过程记录结束满 7 天后删除，结果不随之删除。
 
 ## 放置边界

@@ -21,13 +21,17 @@ export class KnowledgeContextError extends Error {
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 interface Cursor {
-  version: 2;
+  version: 3;
   fingerprint: string;
   index_token: string | null;
   phase: "source" | "result" | "done";
   source: string | null;
   watermark: number | null;
-  after: { result_id: string; record_id: string } | null;
+  after: {
+    freshness_rank: number;
+    result_id: string;
+    record_id: string;
+  } | null;
 }
 const encode = (cursor: Cursor) => {
   const payload = JSON.stringify(cursor);
@@ -39,7 +43,7 @@ function decode(request: KnowledgeContextRequest): Cursor {
   const fingerprint = hash({ ...request, continuation: null });
   if (!request.continuation)
     return {
-      version: 2,
+      version: 3,
       fingerprint,
       index_token: null,
       phase: request.kinds.some((k) => k !== "knowledge") ? "source" : "result",
@@ -57,7 +61,7 @@ function decode(request: KnowledgeContextRequest): Cursor {
       Object.keys(envelope).sort().join() !== "checksum,payload" ||
       Object.keys(c).sort().join() !==
         "after,fingerprint,index_token,phase,source,version,watermark" ||
-      c.version !== 2 ||
+      c.version !== 3 ||
       c.fingerprint !== fingerprint ||
       (c.index_token !== null &&
         (typeof c.index_token !== "string" ||
@@ -69,7 +73,9 @@ function decode(request: KnowledgeContextRequest): Cursor {
         (!Number.isSafeInteger(c.watermark) || c.watermark < 0)) ||
       (c.after !== null &&
         (!c.after ||
-          Object.keys(c.after).sort().join() !== "record_id,result_id" ||
+          Object.keys(c.after).sort().join() !==
+            "freshness_rank,record_id,result_id" ||
+          (c.after.freshness_rank !== 0 && c.after.freshness_rank !== 1) ||
           typeof c.after.result_id !== "string" ||
           typeof c.after.record_id !== "string"))
     )
@@ -91,7 +97,17 @@ function count(bundle: KnowledgeContextBundle): KnowledgeContextBundle {
   }
   throw new KnowledgeContextError("context-budget-invalid");
 }
-/** Source ranking is retained within the source branch. Saved results follow in stable ID order, never presented as model confidence. */
+function shrinkOversizedItem(item: KnowledgeContextItem): KnowledgeContextItem {
+  return {
+    ...item,
+    ...(item.kind === "generated-result" ? { fields: [] } : {}),
+    text: "",
+    evidence: [],
+    gap: "context-too-large",
+    rank: 1,
+  };
+}
+/** Source ranking is retained within the source branch. Saved results follow current-first then stable ID order, never presented as model confidence. */
 export class KnowledgeContextService {
   private stopped = false;
   private readonly active = new Set<Promise<KnowledgeContextBundle>>();
@@ -168,8 +184,8 @@ export class KnowledgeContextService {
     if (initial) addIndexGap(initial.coverage);
     const bundle = () =>
       count({
-        schema_version: 3,
-        score_rule: "sources-then-results-v1",
+        schema_version: 4,
+        score_rule: "sources-then-current-results-v1",
         ...(relevanceLimit === undefined
           ? {}
           : { relevance_limit: relevanceLimit }),
@@ -247,6 +263,8 @@ export class KnowledgeContextService {
             phase: page.row ? "result" : "done",
           };
           item = page.item ?? undefined;
+          if (page.index_unverified)
+            addGap({ code: "result-index-unverified", literature_id: null });
           if (page.gap) addGap({ code: page.gap, literature_id: null });
         } catch (error) {
           if (signal?.aborted) throw error;
@@ -269,13 +287,7 @@ export class KnowledgeContextService {
           cursor = previous;
           break;
         }
-        items.push({
-          ...item,
-          text: "",
-          evidence: [],
-          gap: "context-too-large",
-          rank: 1,
-        });
+        items.push(shrinkOversizedItem(item));
         addGap({
           code: "context-too-large",
           literature_id:
