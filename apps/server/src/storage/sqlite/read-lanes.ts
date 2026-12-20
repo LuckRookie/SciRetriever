@@ -185,7 +185,7 @@ export const SQLITE_READ_LANES = {
       "acquire_pdf_selection",
       "parse_document_selection",
       "reference_snapshot",
-      "reference_query_snapshot.literature",
+      "reference_page",
       "get_discovery",
       "intake_read.list",
       "intake_read.status",
@@ -318,7 +318,7 @@ function readOperation(c: SqliteCommand): string {
     case "tags":
       return `${c.kind}.${c.action}`;
     case "reference_query_snapshot":
-      return `${c.kind}.${"reference_id" in c.selection ? "id" : "literature"}`;
+      return "reference_query_snapshot.id";
     case "library_search_page":
       if (c.stateRead === "fallback")
         return "library_search_page.state-fallback";

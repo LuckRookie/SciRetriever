@@ -114,6 +114,8 @@ const withdrawalModule: typeof import("./intake-withdrawal-engine.js") =
   await loadSibling("./intake-withdrawal-engine");
 const visibilityModule: typeof import("./intake-visibility.js") =
   await loadSibling("./intake-visibility");
+const referenceQueryModule: typeof import("./reference-query.js") =
+  await loadSibling("./reference-query");
 const intakeObjectsModule: typeof import("./intake-objects.js") =
   await loadSibling("./intake-objects");
 const importModule = await loadSibling("./import-engine");
@@ -5567,7 +5569,7 @@ function referenceSnapshot(): Dynamic {
   try {
     const rows = db
       .prepare(
-        `SELECT reference_id,source_literature_id,target_literature_id FROM literature_references WHERE ${visibilityModule.visibleLiteratureSql("source_literature_id")} AND ${visibilityModule.visibleLiteratureSql("target_literature_id")} AND (EXISTS(SELECT 1 FROM provider_relation_reference_supports s WHERE s.reference_id=literature_references.reference_id) OR EXISTS(SELECT 1 FROM metadata_reference_text_supports s WHERE s.reference_id=literature_references.reference_id) OR EXISTS(SELECT 1 FROM archive_reference_text_supports s JOIN document_defaults f ON f.document_version_id=s.document_version_id JOIN structure_annotation_current c ON c.document_version_id=s.document_version_id AND c.annotation_id=s.annotation_id JOIN document_versions d ON d.document_version_id=s.document_version_id JOIN literature_assets l ON l.literature_id=d.literature_id AND l.asset_id=d.source_asset_id AND l.role='primary-pdf' WHERE s.reference_id=literature_references.reference_id)) ORDER BY source_literature_id,target_literature_id,reference_id`,
+        `SELECT reference_id,source_literature_id,target_literature_id FROM literature_references WHERE ${visibilityModule.visibleLiteratureSql("source_literature_id")} AND ${visibilityModule.visibleLiteratureSql("target_literature_id")} AND (${referenceQueryModule.hasReferenceSupportSql("literature_references")}) ORDER BY source_literature_id,target_literature_id,reference_id`,
       )
       .all();
     const result = rows.map((row: Dynamic) => {
@@ -5613,118 +5615,31 @@ function referenceSnapshot(): Dynamic {
     throw e;
   }
 }
-function referenceQueryRows(selection: Dynamic): Dynamic {
-  if ("literature_id" in selection && !getLiterature(selection.literature_id))
-    return null;
-  const where =
-    "reference_id" in selection
-      ? "reference_id=?"
-      : selection.direction === "references"
-        ? "source_literature_id=?"
-        : "target_literature_id=?";
-  const rows = db
-    .prepare(
-      `SELECT reference_id,source_literature_id,target_literature_id FROM literature_references WHERE ${visibilityModule.visibleLiteratureSql("source_literature_id")} AND ${visibilityModule.visibleLiteratureSql("target_literature_id")} AND ` +
-        where,
-    )
-    .all(selection.reference_id ?? selection.literature_id);
-  const defaultTexts = primaryDocumentTexts(
-    rows.flatMap((row: Dynamic) => [
-      String(row.source_literature_id),
-      String(row.target_literature_id),
-    ]),
-  );
-  const result = [];
-  for (const reference of rows) {
-    const source = searchItem(
-        reference.source_literature_id,
-        undefined,
-        defaultTexts,
-      ),
-      target = searchItem(
-        reference.target_literature_id,
-        undefined,
-        defaultTexts,
-      );
-    if (
-      !source ||
-      !target ||
-      reference.source_literature_id === reference.target_literature_id
-    )
-      fail();
-    const supports = [];
-    for (const s of db
-      .prepare(
-        "SELECT observation_id FROM provider_relation_reference_supports WHERE reference_id=? ORDER BY observation_id",
-      )
-      .all(reference.reference_id)) {
-      const o = getProviderRelation(s.observation_id);
-      if (!o) fail();
-      const matches = (id: Dynamic, endpoint: Dynamic) =>
-        endpoint.identifiers.some((identifier: Dynamic) =>
-          db
-            .prepare(
-              "SELECT 1 FROM literature_metadata_identifiers WHERE literature_id=? AND namespace=? AND value=?",
-            )
-            .get(id, identifier.namespace, identifier.value),
-        ) ||
-        (endpoint.record_id !== null &&
-          db
-            .prepare(
-              "SELECT 1 FROM literature_metadata_observations owner JOIN metadata_observations observation ON observation.observation_id=owner.observation_id JOIN provenances p ON p.provenance_id=observation.provenance_id WHERE owner.literature_id=? AND p.source_name=? AND p.source_record_id=?",
-            )
-            .get(id, o.provenance.source_name, endpoint.record_id));
-      if (
-        !matches(reference.source_literature_id, o.citing) ||
-        !matches(reference.target_literature_id, o.cited)
-      )
-        fail();
-      supports.push({
-        reference_id: reference.reference_id,
-        source: { kind: "provider_relation", observation_id: s.observation_id },
-      });
-    }
-    for (const s of db
-      .prepare(
-        "SELECT metadata_observation_id,reference_index FROM metadata_reference_text_supports WHERE reference_id=? ORDER BY metadata_observation_id,reference_index",
-      )
-      .all(reference.reference_id)) {
-      if (
-        !db
-          .prepare(
-            "SELECT 1 FROM literature_metadata_observations owner JOIN metadata_observation_reference_texts text ON text.observation_id=owner.observation_id WHERE owner.literature_id=? AND owner.observation_id=? AND text.reference_index=?",
-          )
-          .get(
-            reference.source_literature_id,
-            s.metadata_observation_id,
-            s.reference_index,
-          )
-      )
-        fail();
-      supports.push({
-        reference_id: reference.reference_id,
-        source: { kind: "metadata_reference_text", ...s },
-      });
-    }
-    for (const source of archiveReferenceModule.archiveReferenceSupports(
-      db,
-      reference.reference_id,
-    ))
-      supports.push({ reference_id: reference.reference_id, source });
-    if (supports.length) result.push({ reference, source, target, supports });
-  }
-  return result;
+function referenceQueryHost() {
+  return {
+    visibleLiteratureSql: visibilityModule.visibleLiteratureSql,
+    hasVisibleLiterature: (id: string) => Boolean(getLiterature(id)),
+    primaryDocumentTexts,
+    searchItem: (id: string, defaultTexts: Dynamic) =>
+      searchItem(id, undefined, defaultTexts),
+    getProviderRelation,
+    archiveReferenceSupports: archiveReferenceModule.archiveReferenceSupports,
+    fail,
+  };
 }
 function referenceQuerySnapshot(selection: Dynamic): Dynamic {
-  db.exec("BEGIN");
-  try {
-    const result = referenceQueryRows(selection);
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+  return readTransaction(() =>
+    referenceQueryModule.readReferenceDetail(
+      db,
+      selection.reference_id,
+      referenceQueryHost(),
+    ),
+  );
+}
+function referencePageSnapshot(request: Dynamic): Dynamic {
+  return readTransaction(() =>
+    referenceQueryModule.readReferencePage(db, request, referenceQueryHost()),
+  );
 }
 /**
  * Rewrite the library search rows of a page of literatures with the current
@@ -5897,21 +5812,21 @@ function literatureDetailSnapshot(
       other_versions,
       reference_count:
         deletedAt === null
-          ? (
-              referenceQueryRows({
-                literature_id: id,
-                direction: "references",
-              }) ?? []
-            ).length
+          ? referenceQueryModule.countVisibleSupportedReferences(
+              db,
+              String(id),
+              "references",
+              visibilityModule.visibleLiteratureSql,
+            )
           : 0,
       cited_by_count:
         deletedAt === null
-          ? (
-              referenceQueryRows({
-                literature_id: id,
-                direction: "cited-by",
-              }) ?? []
-            ).length
+          ? referenceQueryModule.countVisibleSupportedReferences(
+              db,
+              String(id),
+              "cited-by",
+              visibilityModule.visibleLiteratureSql,
+            )
           : 0,
     };
     if (!nested) db.exec("COMMIT");
@@ -7603,6 +7518,9 @@ port.on("message", (message: WorkerMessage) => {
         break;
       case "reference_query_snapshot":
         value = referenceQuerySnapshot(message.command.selection);
+        break;
+      case "reference_page":
+        value = referencePageSnapshot(message.command.request);
         break;
       case "put_discovery":
         value = putDiscovery(

@@ -56,6 +56,10 @@ import {
 } from "./library-sort-keys.js";
 import { ftsQueryPhrases, normalizeQueryText } from "./unicode-casefold.js";
 import type {
+  ReferencePageRequest,
+  ReferencePageSnapshot,
+} from "../storage/sqlite/reference-query.js";
+import type {
   CompletionCandidateRow,
   CompletionSelectionPage,
   ExportLiteratureRecord,
@@ -210,14 +214,12 @@ export interface LibraryQueryRepository {
       | { readonly metaLiteratureIds: readonly string[] },
     signal?: AbortSignal,
   ): Promise<readonly ExportLiteratureRecord[]>;
-  referenceQuerySnapshot(
-    selection:
-      | {
-          readonly literature_id: string;
-          readonly direction: "references" | "cited-by";
-        }
-      | { readonly reference_id: string },
-  ): Promise<readonly ReferenceDetail[] | null>;
+  referenceQuerySnapshot(selection: {
+    readonly reference_id: string;
+  }): Promise<readonly ReferenceDetail[] | null>;
+  referencePage?(
+    request: ReferencePageRequest,
+  ): Promise<ReferencePageSnapshot | null>;
 }
 export interface LiteratureArtifactReader {
   read(reference: string, maxBytes: number): Promise<Uint8Array>;
@@ -1260,52 +1262,47 @@ export class LiteratureQueryService {
       request.cursor === null
         ? null
         : decodeReferencePosition(request.cursor, request);
-    const snapshot = await this.repository.referenceQuerySnapshot({
+    if (!this.repository.referencePage) fail();
+    const page = await this.repository.referencePage({
       literature_id: request.literature_id,
       direction: request.direction,
+      limit: request.limit,
+      after,
     });
-    if (snapshot === null) throw new LiteratureNotFoundError();
-    const rows = snapshot.map((row) => {
-      const endpoint =
-        request.direction === "references" ? row.source : row.target;
-      if (endpoint.literature.literature_id !== request.literature_id) fail();
+    if (page === null) throw new LiteratureNotFoundError();
+    const items = page.items.map((row) => {
+      const endpointId =
+        request.direction === "references"
+          ? row.reference.source_literature_id
+          : row.reference.target_literature_id;
+      const relatedId =
+        request.direction === "references"
+          ? row.reference.target_literature_id
+          : row.reference.source_literature_id;
+      if (
+        endpointId !== request.literature_id ||
+        row.related_literature.literature.literature_id !== relatedId
+      )
+        fail();
       return Object.freeze({
         reference: row.reference,
-        related_literature:
-          request.direction === "references" ? row.target : row.source,
-        support_count: row.supports.length,
+        related_literature: row.related_literature,
+        support_count: row.support_count,
       });
     });
     if (
       new Set(
-        rows.map((row) => row.related_literature.literature.literature_id),
-      ).size !== rows.length
+        items.map((row) => row.related_literature.literature.literature_id),
+      ).size !== items.length
     )
       fail();
-    rows.sort((a, b) =>
-      compareReferencePosition(
-        referencePosition(a.related_literature),
-        referencePosition(b.related_literature),
-      ),
-    );
-    const remaining =
-      after === null
-        ? rows
-        : rows.filter(
-            (row) =>
-              compareReferencePosition(
-                referencePosition(row.related_literature),
-                after,
-              ) > 0,
-          );
-    const page = remaining.slice(0, request.limit);
     return Object.freeze({
-      items: Object.freeze(page),
-      total_count: rows.length,
+      items: Object.freeze(items),
+      total_count: page.total_count,
       next_cursor:
-        remaining.length > request.limit
+        page.has_more && items.length
           ? encodeReferencePosition(
-              referencePosition(page.at(-1)!.related_literature),
+              referencePosition(items.at(-1)!.related_literature),
               request,
             )
           : null,
@@ -1829,21 +1826,6 @@ function referencePosition(item: LiteratureSearchItem): ReferencePosition {
         ? null
         : normalizeQueryText(item.literature.metadata.title),
   };
-}
-function compareReferencePosition(
-  a: ReferencePosition,
-  b: ReferencePosition,
-): number {
-  const nullable = <T>(
-    x: T | null,
-    y: T | null,
-    comparator: (x: T, y: T) => number,
-  ) => (x === null ? (y === null ? 0 : 1) : y === null ? -1 : comparator(x, y));
-  return (
-    nullable(a.publication_year, b.publication_year, (x, y) => y - x) ||
-    nullable(a.normalized_title, b.normalized_title, compareText) ||
-    compareText(a.related_literature_id, b.related_literature_id)
-  );
 }
 function encodeReferencePosition(
   position: ReferencePosition,

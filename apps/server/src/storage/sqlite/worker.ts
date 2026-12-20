@@ -98,16 +98,14 @@ import {
   libraryWorksetTimeSort,
   needsLibraryPagingState,
 } from "../../literature/library-workset-order.js";
-import type {
-  LibraryCollectRequest,
-  LibraryPageQuery,
-  LibrarySearchWindow,
-  LibraryWindowStart,
-  SearchSnapshotRow,
-} from "../../literature/query.js";
 import {
   LibrarySortScopeLimitError,
   parseLibrarySearchWindow,
+  type LibraryCollectRequest,
+  type LibraryPageQuery,
+  type LibrarySearchWindow,
+  type LibraryWindowStart,
+  type SearchSnapshotRow,
 } from "../../literature/query.js";
 import { MetadataTextNormalization } from "../../literature/unicode-casefold.js";
 import { RetrievalStorageError } from "../../retrieval/model.js";
@@ -142,6 +140,11 @@ import {
   SCHEMA_VERSION,
 } from "./schema.js";
 
+import {
+  parseReferencePageSnapshot,
+  type ReferencePageRequest,
+  type ReferencePageSnapshot,
+} from "./reference-query.js";
 import {
   CatalogCorruptionError,
   workerFailureCode,
@@ -1013,13 +1016,9 @@ export type SqliteCommand =
   | { readonly kind: "reference_snapshot" }
   | {
       readonly kind: "reference_query_snapshot";
-      readonly selection:
-        | {
-            readonly literature_id: string;
-            readonly direction: "references" | "cited-by";
-          }
-        | { readonly reference_id: string };
+      readonly selection: { readonly reference_id: string };
     }
+  | { readonly kind: "reference_page"; readonly request: ReferencePageRequest }
   | {
       readonly kind: "put_observation";
       readonly observation: MetadataObservation;
@@ -4632,21 +4631,21 @@ export class SqliteWorker {
   referenceSnapshot(): Promise<readonly ReferenceSnapshot[]> {
     return this.run({ kind: "reference_snapshot" });
   }
-  async referenceQuerySnapshot(
-    selection:
-      | {
-          readonly literature_id: string;
-          readonly direction: "references" | "cited-by";
-        }
-      | { readonly reference_id: string },
-  ): Promise<readonly ReferenceDetail[] | null> {
-    const value = await this.run<unknown>({
-      kind: "reference_query_snapshot",
-      selection,
-    });
-    if (value === null) return null;
-    if (!Array.isArray(value)) throw new SqliteWorkerError();
-    return Object.freeze(value.map(parseReferenceDetail));
+  async referenceQuerySnapshot(selection: {
+    readonly reference_id: string;
+  }): Promise<readonly ReferenceDetail[] | null> {
+    const v = await this.run({ kind: "reference_query_snapshot", selection });
+    if (v === null) return null;
+    if (!Array.isArray(v)) throw new SqliteWorkerError();
+    return Object.freeze(v.map(parseReferenceDetail));
+  }
+  async referencePage(
+    request: ReferencePageRequest,
+  ): Promise<ReferencePageSnapshot | null> {
+    const v = await this.run<unknown>({ kind: "reference_page", request });
+    return v === null
+      ? null
+      : parseReferencePageSnapshot(v, () => new SqliteWorkerError());
   }
   putObservation(observation: MetadataObservation): Promise<boolean> {
     return this.run({ kind: "put_observation", observation });
