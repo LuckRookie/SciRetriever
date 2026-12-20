@@ -264,13 +264,14 @@ export async function readProcessingTaskWithEvents(
   repository: ExecutionRepository,
   jobId: string,
   withActivity: boolean,
+  targets?: readonly ExecutionTarget[],
 ) {
   const [job, progress] = await Promise.all([
     repository.getJob(jobId),
     repository.getJobProgress(jobId),
   ]);
   if (!job || !progress) throw new ProcessingTaskError("processing-not-found");
-  const targets = await repository.listTargets(jobId, 10000, true);
+  targets ??= await repository.listTargets(jobId, 10000, true);
   const result = await repository.taskDetailEvents(jobId, withActivity);
   if (result.status !== "ok") {
     if (result.status === "invalid-source") throw new ContractValidationError();

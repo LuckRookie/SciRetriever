@@ -7,6 +7,10 @@ import {
   DRAFT_FAILURE_CODES,
   type DraftFailureCode,
 } from "./draft-document.js";
+import {
+  parseOptionalCollectionScope,
+  type LibraryCollectionScope,
+} from "./library-counts.js";
 import { tagInteger, tagRecord } from "./tags.js";
 
 export interface FormDraftsPreviewRequest {
@@ -17,6 +21,7 @@ export interface FormDraftsRequest extends FormDraftsPreviewRequest {
   readonly idempotency_key: string;
 }
 export interface FormDraftsCounts {
+  readonly collection_scope?: LibraryCollectionScope;
   readonly matched: number;
   readonly process: number;
   readonly process_parts: number;
@@ -40,15 +45,22 @@ function invalid(): never {
   throw new ContractValidationError(["form-drafts"]);
 }
 export function parseFormDraftsCounts(value: unknown): FormDraftsCounts {
-  const r = tagRecord(value, [
+  const baseKeys = [
     "matched",
     "process",
     "process_parts",
     "skipped_has_draft",
     "skipped_no_raw_parse",
     "over_limit",
-  ]);
+  ];
+  const r = tagRecord(
+    value,
+    value && typeof value === "object" && "collection_scope" in value
+      ? [...baseKeys, "collection_scope"]
+      : baseKeys,
+  );
   const counts: FormDraftsCounts = {
+    ...parseOptionalCollectionScope(r),
     matched: tagInteger(r.matched),
     process: tagInteger(r.process),
     process_parts: tagInteger(r.process_parts),

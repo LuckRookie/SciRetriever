@@ -314,6 +314,33 @@ def _normalize_uploaded_files(value):
     return out
 
 
+STATE_FLUSH_INTERVAL_FILES = 50
+STATE_FLUSH_INTERVAL_SECONDS = 5.0
+
+
+def _atomic_write_json(path, payload):
+    """Write JSON to a 0600 temp file in the same directory, fsync, and replace."""
+    if path.is_symlink():
+        raise OSError("state file must not be a symlink")
+    tmp_path = path.parent / f".{path.name}.tmp.{os.getpid()}.{time.monotonic_ns()}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp_path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            if hasattr(os, "fchmod"):
+                os.fchmod(stream.fileno(), 0o600)
+            json.dump(payload, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def save_state(
     directory,
     batch_id,
@@ -325,8 +352,6 @@ def save_state(
     uploaded_files=None,
 ):
     path = Path(directory) / STATE_FILE
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o600)
     state = {"batch_id": batch_id, "library": library, "data_dir": str(data_dir)}
     if linked_base is not None:
         state["linked_base"] = str(linked_base)
@@ -334,10 +359,7 @@ def save_state(
         state["collections"] = sorted(set(collections))
     if uploaded_files is not None:
         state["uploaded_files"] = list(uploaded_files)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        if hasattr(os, "fchmod"):
-            os.fchmod(stream.fileno(), 0o600)
-        json.dump(state, stream)
+    _atomic_write_json(path, state)
 
 
 # --- Selection and segments ------------------------------------------------
@@ -989,6 +1011,9 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
         )
         attachments = {_key(i): _data(i) for i in items if _data(i).get("itemType") == "attachment"}
         finder = Finder(zotero, library, data_dir, linked_base=saved_linked_base, attachments=attachments)
+        dirty_uploads = 0
+        last_flush = time.monotonic()
+        failed = False
         try:
             for item in standalone:
                 item_key = _key(item)
@@ -1047,6 +1072,29 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
                         {"key": item_key, "name": name, "sha256": digest}
                     )
                     local_uploaded.add((item_key, digest))
+                    dirty_uploads += 1
+                    now = time.monotonic()
+                    if (
+                        dirty_uploads >= STATE_FLUSH_INTERVAL_FILES
+                        or (now - last_flush) >= STATE_FLUSH_INTERVAL_SECONDS
+                    ):
+                        save_state(
+                            config_dir,
+                            batch,
+                            library,
+                            data_dir,
+                            saved_linked_base,
+                            collections=chosen_keys,
+                            uploaded_files=uploaded_files,
+                        )
+                        dirty_uploads = 0
+                        last_flush = now
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            if dirty_uploads > 0:
+                try:
                     save_state(
                         config_dir,
                         batch,
@@ -1056,7 +1104,9 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
                         collections=chosen_keys,
                         uploaded_files=uploaded_files,
                     )
-        finally:
+                except OSError:
+                    if not failed:
+                        raise
             finder.close()
     preview = client.call(base + "/preview", {})
     records = preview.get("summary", {}).get("records", {})

@@ -560,11 +560,36 @@ def _normalize_uploaded_files(value):
     return out
 
 
+STATE_FLUSH_INTERVAL_FILES = 50
+STATE_FLUSH_INTERVAL_SECONDS = 5.0
+
+
+def _atomic_write_json(path, payload, *, ensure_ascii=True):
+    """Write JSON to a 0600 temp file in the same directory, fsync, and replace."""
+    if path.is_symlink():
+        raise OSError("state file must not be a symlink")
+    tmp_path = path.parent / f".{path.name}.tmp.{os.getpid()}.{time.monotonic_ns()}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp_path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            if hasattr(os, "fchmod"):
+                os.fchmod(stream.fileno(), 0o600)
+            json.dump(payload, stream, ensure_ascii=ensure_ascii)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def save_state(directory, batches, paths, folder_ids=None):
     """Persist batch IDs, target folders, and uploaded file digests for resume."""
     path = Path(directory) / STATE_FILE
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o600)
     entries = []
     for item in batches:
         if not isinstance(item.get("batch_id"), str):
@@ -579,10 +604,7 @@ def save_state(directory, batches, paths, folder_ids=None):
         "paths": paths,
         "folder_ids": list(folder_ids or []),
     }
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        if hasattr(os, "fchmod"):
-            os.fchmod(stream.fileno(), 0o600)
-        json.dump(payload, stream, ensure_ascii=False)
+    _atomic_write_json(path, payload, ensure_ascii=False)
 
 
 def clear_state(directory, expected_ids=None):
@@ -1237,72 +1259,94 @@ def run(
                 entry["uploaded_files"] = []
             planned_name_counts = counters.Counter(item["name"] for item in spec["pdfs"])
 
-            for item in spec["pdfs"]:
-                name = item["name"]
-                source_key = _file_source_key(item)
-                try:
-                    digest = upload.sha256(item["path"])
-                except OSError:
-                    entry["upload_item_failures"]["local-file-unreadable"] += 1
-                    continue
-                rel = item.get("relative") or ""
-                if rel and server_rel_sha256s[(rel, digest)]:
-                    server_rel_sha256s[(rel, digest)] -= 1
-                    if server_sha256s[digest]:
-                        server_sha256s[digest] -= 1
-                    if server_names[name]:
-                        server_names[name] -= 1
-                    continue
-                if has_local_tracking and (source_key, digest) in local_uploaded:
-                    if has_server_digests:
+            dirty_uploads = 0
+            last_flush = clock()
+            failed = False
+            try:
+                for item in spec["pdfs"]:
+                    name = item["name"]
+                    source_key = _file_source_key(item)
+                    try:
+                        digest = upload.sha256(item["path"])
+                    except OSError:
+                        entry["upload_item_failures"]["local-file-unreadable"] += 1
+                        continue
+                    rel = item.get("relative") or ""
+                    if rel and server_rel_sha256s[(rel, digest)]:
+                        server_rel_sha256s[(rel, digest)] -= 1
                         if server_sha256s[digest]:
                             server_sha256s[digest] -= 1
-                            if server_names[name]:
-                                server_names[name] -= 1
+                        if server_names[name]:
+                            server_names[name] -= 1
+                        continue
+                    if has_local_tracking and (source_key, digest) in local_uploaded:
+                        if has_server_digests:
+                            if server_sha256s[digest]:
+                                server_sha256s[digest] -= 1
+                                if server_names[name]:
+                                    server_names[name] -= 1
+                                continue
+                        elif server_names[name]:
+                            server_names[name] -= 1
                             continue
-                    elif server_names[name]:
+                    elif has_server_digests and server_sha256s[digest]:
+                        server_sha256s[digest] -= 1
+                        if server_names[name]:
+                            server_names[name] -= 1
+                        continue
+                    elif (
+                        not has_local_tracking
+                        and not has_server_digests
+                        and planned_name_counts[name] == 1
+                        and server_names[name]
+                    ):
                         server_names[name] -= 1
                         continue
-                elif has_server_digests and server_sha256s[digest]:
-                    server_sha256s[digest] -= 1
-                    if server_names[name]:
-                        server_names[name] -= 1
-                    continue
-                elif (
-                    not has_local_tracking
-                    and not has_server_digests
-                    and planned_name_counts[name] == 1
-                    and server_names[name]
-                ):
-                    server_names[name] -= 1
-                    continue
 
-                extra = {"X-Sciretriever-File-Name": urllib.parse.quote(name, safe="")}
-                if item["relative"]:
-                    extra["X-Sciretriever-Relative-Path"] = urllib.parse.quote(
-                        item["relative"], safe=""
-                    )
-                try:
-                    with open(item["path"], "rb") as stream:
-                        client.post(
-                            base + "/file-items",
-                            stream,
-                            "application/pdf",
-                            os.fstat(stream.fileno()).st_size,
-                            extra,
+                    extra = {"X-Sciretriever-File-Name": urllib.parse.quote(name, safe="")}
+                    if item["relative"]:
+                        extra["X-Sciretriever-Relative-Path"] = urllib.parse.quote(
+                            item["relative"], safe=""
                         )
-                except upload.ConnectionLost:
-                    raise
-                except upload.RequestFailure as error:
-                    entry["upload_item_failures"][error.code] += 1
-                except OSError:
-                    entry["upload_item_failures"]["local-file-unreadable"] += 1
-                else:
-                    entry["uploaded_files"].append(
-                        {"source_key": source_key, "name": name, "sha256": digest}
-                    )
-                    local_uploaded.add((source_key, digest))
-                    save_state(config_dir, runs, given, folder_ids)
+                    try:
+                        with open(item["path"], "rb") as stream:
+                            client.post(
+                                base + "/file-items",
+                                stream,
+                                "application/pdf",
+                                os.fstat(stream.fileno()).st_size,
+                                extra,
+                            )
+                    except upload.ConnectionLost:
+                        raise
+                    except upload.RequestFailure as error:
+                        entry["upload_item_failures"][error.code] += 1
+                    except OSError:
+                        entry["upload_item_failures"]["local-file-unreadable"] += 1
+                    else:
+                        entry["uploaded_files"].append(
+                            {"source_key": source_key, "name": name, "sha256": digest}
+                        )
+                        local_uploaded.add((source_key, digest))
+                        dirty_uploads += 1
+                        now = clock()
+                        if (
+                            dirty_uploads >= STATE_FLUSH_INTERVAL_FILES
+                            or (now - last_flush) >= STATE_FLUSH_INTERVAL_SECONDS
+                        ):
+                            save_state(config_dir, runs, given, folder_ids)
+                            dirty_uploads = 0
+                            last_flush = now
+            except BaseException:
+                failed = True
+                raise
+            finally:
+                if dirty_uploads > 0:
+                    try:
+                        save_state(config_dir, runs, given, folder_ids)
+                    except OSError:
+                        if not failed:
+                            raise
 
     # Step 2: trigger preview and wait for all batches to finish recognition & metadata admission.
     deadline = clock() + wait

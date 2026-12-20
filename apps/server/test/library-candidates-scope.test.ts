@@ -161,7 +161,11 @@ it("lists only visible papers outside the library, with counter totals, filters 
       await executeMaintenance(app, "library-collect", {
         selector: { kind: "query", query: { ...candidates, title: "paper" } },
       }),
-    ).toEqual({ target_count: 2, newly_collected: 2 });
+    ).toEqual({
+      target_count: 2,
+      newly_collected: 2,
+      collection_scope: "candidates",
+    });
     expect((await app.library.search({ query: candidates })).total_count).toBe(
       0,
     );

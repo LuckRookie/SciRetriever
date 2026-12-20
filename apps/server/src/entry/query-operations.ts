@@ -55,6 +55,7 @@ import {
   readLibraryArtifact,
 } from "./library-transfer.js";
 import { queryTags } from "./tag-operations.js";
+import { readTaskQuery } from "./task-read.js";
 
 export class ProductOperationError extends Error {
   constructor(
@@ -620,16 +621,9 @@ async function readQuery(
       return q.articleIdentityRead(
         parseAssetId(operationRecord(value, ["assessment_id"]).assessment_id),
       );
-    case "task-read": {
-      if (!q.taskRead) unavailable();
-      const r = operationRecord(value, ["job_id"]);
-      if (
-        typeof r.job_id !== "string" ||
-        !/^[A-Za-z0-9._:-]{1,128}$/.test(r.job_id)
-      )
-        throw new ContractValidationError();
-      return q.tasks ? q.tasks.read(r.job_id) : q.taskRead(r.job_id);
-    }
+    case "task-read":
+    case "task-detail":
+      return readTaskQuery(q, operation, value);
     case "task-list": {
       if (!q.tasks) unavailable();
       const r = operationRecord(value, [], ["limit", "cursor", "status_group"]);
@@ -651,16 +645,6 @@ async function readQuery(
         typeof r.cursor === "string" ? r.cursor : undefined,
         r.status_group as "active" | "attention" | "ended" | undefined,
       );
-    }
-    case "task-detail": {
-      if (!q.tasks) unavailable();
-      const r = operationRecord(value, ["job_id"]);
-      if (
-        typeof r.job_id !== "string" ||
-        !/^[A-Za-z0-9._:-]{1,128}$/.test(r.job_id)
-      )
-        throw new ContractValidationError();
-      return q.tasks.read(r.job_id);
     }
     case "context":
       if (!q.context) unavailable();

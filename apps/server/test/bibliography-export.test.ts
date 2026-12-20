@@ -146,7 +146,7 @@ it("encodes one frozen selection, chooses representatives for work scopes and pr
     );
     const fullPage = await selectLiteratures(app.library, {
       kind: "query",
-      query: EMPTY_QUERY,
+      query: { ...EMPTY_QUERY, collection_scope: "all" },
     });
     const expectedReps = [
       fullPage.items.find((i) => i.literature.literature_id === published)!,
@@ -163,7 +163,7 @@ it("encodes one frozen selection, chooses representatives for work scopes and pr
       const streamedChunks: Uint8Array[] = [];
       const summary = await streamBibliographyExport(
         app.library,
-        { kind: "query", query: EMPTY_QUERY },
+        { kind: "query", query: { ...EMPTY_QUERY, collection_scope: "all" } },
         format,
         (chunk) => {
           streamedChunks.push(chunk);
@@ -174,6 +174,7 @@ it("encodes one frozen selection, chooses representatives for work scopes and pr
       expect(Buffer.from(actualBytes).equals(Buffer.from(expectedBytes))).toBe(
         true,
       );
+      expect(summary.collection_scope).toBe("all");
       expect(summary.exported_count).toBe(3);
       expect(summary.byte_size).toBe(expectedBytes.byteLength);
       expect(summary.selected_literature_ids).toEqual([
@@ -241,7 +242,7 @@ it("streams a 50,000-literature whole-library export without starving a 10 ms ti
       let totalBytes = 0;
       const summary = await streamBibliographyExport(
         app.library,
-        { kind: "query", query: EMPTY_QUERY },
+        { kind: "query", query: { ...EMPTY_QUERY, collection_scope: "all" } },
         "csl-json",
         (chunk) => {
           chunkCount += 1;

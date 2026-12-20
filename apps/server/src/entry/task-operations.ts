@@ -1,5 +1,6 @@
 import { recordOperation } from "../application/operations.js";
 import { prepareMetadataTask } from "./metadata-task.js";
+import { browseQuery } from "../literature/query.js";
 import { createTaskReader } from "./task-read.js";
 import type { Application } from "../bootstrap/application.js";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
@@ -176,15 +177,23 @@ export function createTaskOperations(app: Application) {
       } catch {
         throw new ContractValidationError();
       }
-      return app.jobService!.create({
+      const parsedSelector = taskSelector(r.selector);
+      const collectionScope =
+        parsedSelector.kind === "query"
+          ? (browseQuery(parsedSelector.query).collection_scope ?? "all")
+          : undefined;
+      const job = await app.jobService!.create({
         target_kind: "selector",
-        selector: taskSelector(r.selector),
+        selector: parsedSelector,
         goal: r.kind === "acquire-pdf" ? "pdf" : "parser",
         ...(r.kind === "parse-documents" ? { parse_only: true } : {}),
         policy_version: "workbench-v2",
         policy,
         idempotency_key: r.idempotency_key,
       });
+      return collectionScope
+        ? { ...job, collection_scope: collectionScope }
+        : job;
     },
   };
 }

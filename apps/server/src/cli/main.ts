@@ -33,6 +33,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
+import { readCliTaskInspect } from "../entry/task-read.js";
 import * as applicationBootstrap from "../bootstrap/application.js";
 import type {
   Application,
@@ -1448,8 +1449,17 @@ async function executeJobs(
   options: CliOptions,
 ): Promise<CliResult> {
   if (command === "list") return runJsonQuery("task-list", args, options, true);
-  if (command === "inspect")
-    return runJsonQuery("task-detail", args, options, true);
+  if (command === "inspect") {
+    const source = argument(args, "--request");
+    if (!source || args.length !== 4 || args[2] !== "--request") invalidInput();
+    const bytes = await inputBytes(source, options, 1024 * 1024 + 4096);
+    if (bytes.byteLength > 1024 * 1024 + 4096) invalidInput();
+    const request = parseStrictJsonValue(bytes);
+    const value = await withQueryApplication(options, (app) =>
+      readCliTaskInspect(app, request),
+    );
+    return output({ protocol_version: 1, result: value }, options);
+  }
   if (command === "show") {
     const jobId = args[2];
     if (!jobId) invalidInput();

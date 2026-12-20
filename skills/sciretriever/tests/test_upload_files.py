@@ -470,13 +470,13 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(result, 1, text)
         self.assertEqual(self.library.uploads, {"c": [PDF]})
         self.assertEqual(self.library.sleeps, [1.0, 2.0, 4.0, 1.0, 2.0, 4.0])
-        self.assertEqual(self.library.finish_calls, 1)
-        self.assertTrue(self.library.finished)
-        self.assertIn("批次状态：finished", text)
+        self.assertEqual(self.library.finish_calls, 0)
+        self.assertFalse(self.library.finished)
+        self.assertIn("批次状态：running", text)
         self.assertIn("未交（按原因）：connection-interrupted 1，intake-unavailable 1", text)
-        self.assertIn("补交 PDF", text)
+        self.assertIn(f"/api/v1/intake/batches/{BATCH}/finish", text)
 
-    def test_business_4xx_errors_do_not_retry_and_batch_finishes(self):
+    def test_business_4xx_errors_do_not_retry_and_keep_batch_running(self):
         for key in ("a", "b", "c"):
             self.library.add(key, key + ".pdf")
             self.file("files/" + key + ".pdf")
@@ -488,8 +488,10 @@ class UploadTests(unittest.TestCase):
         self.assertFalse(self.library.sleeps)
         for key in ("a", "b", "c"):
             self.assertEqual(sum(p == self.library.route(key) for p, _ in self.library.calls), 1)
-        self.assertEqual(self.library.finish_calls, 1)
+        self.assertEqual(self.library.finish_calls, 0)
+        self.assertFalse(self.library.finished)
         self.assertIn("未交（按原因）：intake-file-conflict 1，intake-key-required 1，intake-pdf-invalid 1", text)
+        self.assertIn(f"/api/v1/intake/batches/{BATCH}/finish", text)
 
     def test_hash_required_race_switches_to_hash_and_settles(self):
         # Simulates another concurrent upload publishing the primary PDF after /files returned action=upload.
@@ -572,18 +574,25 @@ class UploadTests(unittest.TestCase):
                 self.library.recognition_state = None
             elif (
                 self.library.phase == "metadata"
-                and sum(p == BASE + "/status" for p, _ in self.library.calls) >= 3
+                and sum(p == BASE + "/status" for p, _ in self.library.calls) >= 2
             ):
                 self.library.phase = "files"
 
         self.library.on_request = advance
-        result, text = self.run_upload()
-        self.assertEqual(result, 1, text)
+        batch = upload.finish_batch(self.library.client, BATCH, sleep=self.library.sleeps.append)
+        self.assertEqual(batch["state"], "finished")
         self.assertTrue(self.library.finished)
         self.assertEqual(self.library.finish_calls, 1)
-        self.assertIn("批次状态：finished", text)
+
+    def test_missing_local_file_keeps_batch_open_and_prints_finish_command(self):
+        self.library.add("missing", "absent.pdf")
+        result, text = self.run_upload()
+        self.assertEqual(result, 1, text)
+        self.assertFalse(self.library.finished)
+        self.assertEqual(self.library.finish_calls, 0)
+        self.assertIn("批次状态：running", text)
         self.assertIn("未交（按原因）：file-not-found 1", text)
-        self.assertIn("补交 PDF", text)
+        self.assertIn(f"/api/v1/intake/batches/{BATCH}/finish", text)
 
     def test_create_batch_does_not_retry_on_disconnect(self):
         create_path = "/api/v1/intake/batches"
@@ -608,13 +617,12 @@ class UploadTests(unittest.TestCase):
         # 1) Server completes /finish then drops connection -> client reads /status, sees finished, does not call /finish again.
         self.library.add("missing", "absent.pdf")
         self.library.errors[BASE + "/finish"] = [(0, "", {})]
-        result, text = self.run_upload()
-        self.assertEqual(result, 1, text)
+        batch = upload.finish_batch(self.library.client, BATCH, sleep=self.library.sleeps.append)
+        self.assertEqual(batch["state"], "finished")
         self.assertTrue(self.library.finished)
         self.assertEqual(self.library.finish_calls, 1)
         self.assertEqual(sum(p == BASE + "/finish" for p, _ in self.library.calls), 1)
         self.assertEqual(self.library.sleeps, [1.0])
-        self.assertIn("批次状态：finished", text)
 
         # 2) Server drops connection before applying /finish -> client reads /status (still running) and calls /finish once more.
         self.library.finished = False

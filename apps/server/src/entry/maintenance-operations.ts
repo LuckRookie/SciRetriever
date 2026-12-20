@@ -46,7 +46,11 @@ import {
 import { manageTags } from "./tag-operations.js";
 import { createTaskOperations } from "./task-operations.js";
 import { submitLiteratureRecognition } from "./literature-recognition.js";
-import { LiteratureNotFoundError, ftsMatchQuery } from "../literature/query.js";
+import {
+  browseQuery,
+  LiteratureNotFoundError,
+  ftsMatchQuery,
+} from "../literature/query.js";
 import { WriteAdmissionError } from "../storage/write-admission.js";
 
 export const EXTRACTION_OPERATIONS = [
@@ -206,6 +210,61 @@ export function executeMaintenance(
     ? app.restartAdmission.newWork(work)
     : work();
 }
+async function performCollectionChange(
+  app: Application,
+  operation: "library-collect" | "library-uncollect",
+  input: unknown,
+  signal?: AbortSignal,
+) {
+  let selection: ReturnType<typeof parseCollectLiteraturesRequest>;
+  try {
+    selection =
+      operation === "library-collect"
+        ? parseCollectLiteraturesRequest(input)
+        : parseUncollectLiteraturesRequest(input);
+  } catch (cause) {
+    if (cause instanceof ContractValidationError)
+      throw new ProductOperationError("invalid-request", { cause });
+    throw cause;
+  }
+  const rawSelector = selection.selector;
+  const selector =
+    rawSelector.kind === "query"
+      ? { ...rawSelector, query: browseQuery(rawSelector.query) }
+      : rawSelector;
+  const collectionScope =
+    selector.kind === "query"
+      ? (selector.query.collection_scope ?? "all")
+      : undefined;
+  const ftsQuery =
+    selector.kind === "query" && selector.query.text !== null
+      ? ftsMatchQuery(selector.query.text)
+      : null;
+  try {
+    const result =
+      operation === "library-collect"
+        ? await app.database.collectLiteratures({ selector, ftsQuery }, signal)
+        : await app.database.uncollectLiteratures(
+            { selector, ftsQuery },
+            signal,
+          );
+    if (result === null) throw new LiteratureNotFoundError();
+    if (result === "collection-pending")
+      throw new ProductOperationError("library-collection-pending");
+    return collectionScope
+      ? { ...result, collection_scope: collectionScope }
+      : result;
+  } catch (cause) {
+    if (
+      (cause instanceof Error && cause.name === "AbortError") ||
+      (cause instanceof WriteAdmissionError &&
+        cause.code === "write-admission-cancelled")
+    )
+      throw new ProductOperationError("operation-cancelled", { cause });
+    throw cause;
+  }
+}
+
 async function performMaintenance(
   app: Application,
   operation: MaintenanceOperation,
@@ -227,7 +286,13 @@ async function performMaintenance(
       policy: { max_retries: 0, max_model_calls: 0 },
     });
     await app.processingTasks.start(job.job_id);
-    return job;
+    return request.selector.kind === "query"
+      ? {
+          ...job,
+          collection_scope:
+            browseQuery(request.selector.query).collection_scope ?? "all",
+        }
+      : job;
   }
   if (operation === "intake-batch-rename") {
     const r = parseIntakeBatchRename(input);
@@ -247,50 +312,8 @@ async function performMaintenance(
   if (operation === "attachments") return app.attachments.manage(input, signal);
   if (operation === "notes") return app.notes.manage(input, signal);
   if (operation === "reading-open") return app.folders.opened(input, signal);
-  if (operation === "library-collect" || operation === "library-uncollect") {
-    let selection: ReturnType<typeof parseCollectLiteraturesRequest>;
-    try {
-      selection =
-        operation === "library-collect"
-          ? parseCollectLiteraturesRequest(input)
-          : parseUncollectLiteraturesRequest(input);
-    } catch (cause) {
-      if (cause instanceof ContractValidationError)
-        throw new ProductOperationError("invalid-request", { cause });
-      throw cause;
-    }
-    const { selector } = selection;
-    const ftsQuery =
-      selector.kind === "query" && selector.query.text !== null
-        ? ftsMatchQuery(selector.query.text)
-        : null;
-    try {
-      const result =
-        operation === "library-collect"
-          ? await app.database.collectLiteratures(
-              { selector, ftsQuery },
-              signal,
-            )
-          : await app.database.uncollectLiteratures(
-              { selector, ftsQuery },
-              signal,
-            );
-      if (result === null) throw new LiteratureNotFoundError();
-      // Membership is still derived from historical evidence: removing rows
-      // would not change it, so refuse rather than report a removal.
-      if (result === "collection-pending")
-        throw new ProductOperationError("library-collection-pending");
-      return result;
-    } catch (cause) {
-      if (
-        (cause instanceof Error && cause.name === "AbortError") ||
-        (cause instanceof WriteAdmissionError &&
-          cause.code === "write-admission-cancelled")
-      )
-        throw new ProductOperationError("operation-cancelled", { cause });
-      throw cause;
-    }
-  }
+  if (operation === "library-collect" || operation === "library-uncollect")
+    return performCollectionChange(app, operation, input, signal);
   if (operation === "literature-recognize")
     return submitLiteratureRecognition(app, input);
   if (operation === "library-trash") {

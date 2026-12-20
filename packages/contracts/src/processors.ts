@@ -5,6 +5,7 @@ import {
 } from "./processor-value-checks.js";
 import { parseArchiveInputPart, type ArchiveInputPart } from "./snapshots.js";
 import { parseSectionRole, type SectionRole } from "./section-roles.js";
+import { exactRecord } from "./exact-keys.js";
 import {
   ContractValidationError,
   canonicalJsonBytes,
@@ -224,10 +225,9 @@ export function processorExact(
   value: unknown,
   keys: readonly string[],
 ): Record<string, unknown> {
-  const r = processorObject(value);
-  if (Object.keys(r).sort().join("\0") !== [...keys].sort().join("\0"))
-    processorFail();
-  return r;
+  return exactRecord(value, keys, (issues) => {
+    throw new ContractValidationError([], issues ?? []);
+  });
 }
 export function processorText(
   value: unknown,

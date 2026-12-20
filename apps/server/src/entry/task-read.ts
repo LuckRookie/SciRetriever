@@ -1,33 +1,165 @@
-import { parseIntakeTaskScope } from "@sciretriever/contracts";
-function taskScope(selector: unknown) {
-  return selector && typeof selector === "object" && "scope" in selector
-    ? parseIntakeTaskScope(selector.scope)
-    : null;
-}
 import {
+  ContractValidationError,
+  MAX_ACQUISITION_ATTEMPTS,
   parseAcquisitionAttempt,
   parseAcquisitionTaskTrace,
-  MAX_ACQUISITION_ATTEMPTS,
+  parseIntakeTaskScope,
   type AcquisitionAttempt,
 } from "@sciretriever/contracts";
+import type { QueryApplication } from "../bootstrap/application.js";
 import type { Logger } from "../logging/index.js";
 import type { ExecutionRepository } from "../storage/execution/repository.js";
-import type { ExecutionJobStatus } from "../storage/sqlite/worker.js";
+import type {
+  ExecutionEvent,
+  ExecutionJobStatus,
+} from "../storage/sqlite/worker.js";
 import {
   inspectJobPauseInfo,
   readProcessingTaskWithEvents,
 } from "../application/jobs/processing.js";
 import { sourceStatistics } from "../application/source-statistics.js";
-import { ContractValidationError } from "@sciretriever/contracts";
-import { operationRecord as inputRecord } from "./query-operations.js";
+import {
+  operationRecord as inputRecord,
+  ProductOperationError,
+} from "./query-operations.js";
 import { presentAcquisitionAttempt } from "../providers/shared/source-problem.js";
-/** Read-only task projections; no recovery or runtime lock is started. */
-export function createTaskReader(
-  repository: ExecutionRepository,
-  defaultWriter?: ExecutionRepository,
-  logger?: Logger,
+
+interface TaskReadOptions {
+  readonly event_cursor?: number | null | undefined;
+  readonly event_limit?: number | undefined;
+  readonly target_cursor?: number | null | undefined;
+  readonly target_limit?: number | undefined;
+}
+function taskScope(selector: unknown) {
+  return selector && typeof selector === "object" && "scope" in selector
+    ? parseIntakeTaskScope(selector.scope)
+    : null;
+}
+function buildAcquisitionTraces(
+  events: readonly Pick<ExecutionEvent, "payload">[],
 ) {
-  const read = async (id: string) => {
+  const traces = new Map<
+    string,
+    {
+      target_id: string;
+      attempt_id: string;
+      literature_id: string;
+      attempts: AcquisitionAttempt[];
+      truncated: boolean;
+    }
+  >();
+  for (const event of events) {
+    const payload = inputRecord(event.payload, [
+      "target_id",
+      "attempt_id",
+      "literature_id",
+      "attempt",
+    ]);
+    const parsed = parseAcquisitionTaskTrace({
+      target_id: payload.target_id,
+      attempt_id: payload.attempt_id,
+      literature_id: payload.literature_id,
+      attempts: [payload.attempt],
+      truncated: false,
+    });
+    const key = parsed.attempt_id + ":" + parsed.literature_id;
+    let row = traces.get(key);
+    if (!row) {
+      row = { ...parsed, attempts: [] };
+      traces.set(key, row);
+    }
+    if (row.attempts.length >= MAX_ACQUISITION_ATTEMPTS) row.truncated = true;
+    else
+      row.attempts.push(
+        presentAcquisitionAttempt(parseAcquisitionAttempt(payload.attempt)),
+      );
+  }
+  return [...traces.values()].map(parseAcquisitionTaskTrace);
+}
+function optInt(
+  value: unknown,
+  min: number,
+  max: number,
+  nullable: boolean,
+  path: string,
+): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null && nullable) return null;
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < min ||
+    value > max
+  )
+    throw new ContractValidationError(
+      [path],
+      [{ path, reason: "invalid value" }],
+    );
+  return value;
+}
+async function readPagedTargets(
+  repository: ExecutionRepository,
+  jobId: string,
+  options: TaskReadOptions,
+) {
+  const limit = options.target_limit ?? 100;
+  const afterOrdinal =
+    options.target_cursor !== undefined && options.target_cursor !== null
+      ? options.target_cursor - 1
+      : -1;
+  const targets = await repository.listTargetsPage(jobId, {
+    afterOrdinal,
+    limit,
+    visibleOnly: true,
+  });
+  const last = targets.at(-1);
+  const more =
+    targets.length === limit &&
+    last !== undefined &&
+    (
+      await repository.listTargetsPage(jobId, {
+        afterOrdinal: last.ordinal,
+        limit: 1,
+        visibleOnly: true,
+      })
+    ).length > 0;
+  return {
+    targets,
+    targets_truncated: more,
+    next_target_cursor: more && last ? last.ordinal + 1 : null,
+  };
+}
+async function readPagedEvents(
+  repository: ExecutionRepository,
+  jobId: string,
+  options: TaskReadOptions,
+) {
+  const hasCursor =
+    options.event_cursor !== undefined && options.event_cursor !== null;
+  const limit = options.event_limit ?? (hasCursor ? 50 : 0);
+  const after = hasCursor ? options.event_cursor! - 1 : -1;
+  if (limit === 0) {
+    const probe = await repository.listEvents(jobId, after, 1, "oldest");
+    return {
+      events: [] as readonly ExecutionEvent[],
+      events_truncated: probe.length > 0,
+      next_event_cursor: probe[0]?.sequence ?? null,
+    };
+  }
+  const page = await repository.listEvents(jobId, after, limit + 1, "oldest");
+  const more = page.length > limit;
+  return {
+    events: more ? page.slice(0, limit) : page,
+    events_truncated: more,
+    next_event_cursor: more ? page[limit]!.sequence : null,
+  };
+}
+async function readTaskDetail(
+  repository: ExecutionRepository,
+  id: string,
+  options?: TaskReadOptions,
+) {
+  if (!options) {
     const [
       { task, acquisition, technical, citation_cooldowns },
       policy,
@@ -37,46 +169,10 @@ export function createTaskReader(
       repository.getPolicy(id),
       repository.getBudget(id),
     ]);
-    const traces = new Map<
-      string,
-      {
-        target_id: string;
-        attempt_id: string;
-        literature_id: string;
-        attempts: AcquisitionAttempt[];
-        truncated: boolean;
-      }
-    >();
-    for (const event of acquisition.events) {
-      const payload = inputRecord(event.payload, [
-        "target_id",
-        "attempt_id",
-        "literature_id",
-        "attempt",
-      ]);
-      const parsed = parseAcquisitionTaskTrace({
-        target_id: payload.target_id,
-        attempt_id: payload.attempt_id,
-        literature_id: payload.literature_id,
-        attempts: [payload.attempt],
-        truncated: false,
-      });
-      const key = parsed.attempt_id + ":" + parsed.literature_id;
-      let row = traces.get(key);
-      if (!row) {
-        row = { ...parsed, attempts: [] };
-        traces.set(key, row);
-      }
-      if (row.attempts.length >= MAX_ACQUISITION_ATTEMPTS) row.truncated = true;
-      else
-        row.attempts.push(
-          presentAcquisitionAttempt(parseAcquisitionAttempt(payload.attempt)),
-        );
-    }
     return {
       ...task,
       scope: taskScope(task.job.selector),
-      acquisition_traces: [...traces.values()].map(parseAcquisitionTaskTrace),
+      acquisition_traces: buildAcquisitionTraces(acquisition.events),
       acquisition_traces_truncated: acquisition.truncated,
       events: technical,
       events_truncated: (technical[0]?.sequence ?? 0) > 0,
@@ -89,7 +185,124 @@ export function createTaskReader(
       policy,
       budget,
     };
+  }
+  const [targetPage, eventPage, policy, budget] = await Promise.all([
+    readPagedTargets(repository, id, options),
+    readPagedEvents(repository, id, options),
+    repository.getPolicy(id),
+    repository.getBudget(id),
+  ]);
+  const { task, acquisition, citation_cooldowns } =
+    await readProcessingTaskWithEvents(
+      repository,
+      id,
+      true,
+      targetPage.targets,
+    );
+  return {
+    ...task,
+    scope: taskScope(task.job.selector),
+    acquisition_traces: buildAcquisitionTraces(acquisition.events),
+    acquisition_traces_truncated: acquisition.truncated,
+    events: eventPage.events,
+    events_truncated: eventPage.events_truncated,
+    next_event_cursor: eventPage.next_event_cursor,
+    targets_truncated: targetPage.targets_truncated,
+    next_target_cursor: targetPage.next_target_cursor,
+    ...(citation_cooldowns.sources.length
+      ? { citation_source_cooldowns: citation_cooldowns.sources }
+      : {}),
+    ...(citation_cooldowns.truncated
+      ? { citation_source_cooldowns_truncated: true as const }
+      : {}),
+    policy,
+    budget,
   };
+}
+export function readTaskQuery(
+  q: QueryApplication,
+  _operation: "task-read" | "task-detail",
+  value: unknown,
+) {
+  const r = inputRecord(
+    value,
+    ["job_id"],
+    ["event_cursor", "event_limit", "target_cursor", "target_limit"],
+  );
+  if (
+    typeof r.job_id !== "string" ||
+    !/^[A-Za-z0-9._:-]{1,128}$/.test(r.job_id)
+  )
+    throw new ContractValidationError(
+      ["job_id"],
+      [{ path: "job_id", reason: "invalid value" }],
+    );
+  const options: TaskReadOptions = {
+    event_cursor: optInt(
+      r.event_cursor,
+      0,
+      Number.MAX_SAFE_INTEGER,
+      true,
+      "event_cursor",
+    ),
+    event_limit: optInt(r.event_limit, 0, 500, false, "event_limit") as
+      | number
+      | undefined,
+    target_cursor: optInt(
+      r.target_cursor,
+      0,
+      Number.MAX_SAFE_INTEGER,
+      true,
+      "target_cursor",
+    ),
+    target_limit: optInt(r.target_limit, 1, 1000, false, "target_limit") as
+      | number
+      | undefined,
+  };
+  if (q.tasks) return q.tasks.read(r.job_id, options);
+  if (q.taskRead) return q.taskRead(r.job_id);
+  throw new ProductOperationError("query-unavailable");
+}
+export function readCliTaskInspect(q: QueryApplication, value: unknown) {
+  const r = inputRecord(
+    value,
+    ["job_id"],
+    ["event_cursor", "event_limit", "target_cursor", "target_limit"],
+  );
+  if (
+    r.event_cursor !== undefined ||
+    r.event_limit !== undefined ||
+    r.target_cursor !== undefined ||
+    r.target_limit !== undefined
+  )
+    return readTaskQuery(q, "task-detail", value);
+  if (
+    typeof r.job_id !== "string" ||
+    !/^[A-Za-z0-9._:-]{1,128}$/.test(r.job_id)
+  )
+    throw new ContractValidationError(
+      ["job_id"],
+      [{ path: "job_id", reason: "invalid value" }],
+    );
+  if (q.tasks) return q.tasks.read(r.job_id);
+  if (q.taskRead) return q.taskRead(r.job_id);
+  throw new ProductOperationError("query-unavailable");
+}
+/** Read-only task projections; no recovery or runtime lock is started. */
+export function createTaskReader(
+  repository: ExecutionRepository,
+  defaultWriter?: ExecutionRepository,
+  logger?: Logger,
+) {
+  const read = (
+    id: string,
+    options?: {
+      readonly event_cursor?: number | null | undefined;
+      readonly event_limit?: number | undefined;
+      readonly target_cursor?: number | null | undefined;
+      readonly target_limit?: number | undefined;
+    },
+  ) => readTaskDetail(repository, id, options);
   return {
     sourceStatistics: (
       value: unknown,

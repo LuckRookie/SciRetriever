@@ -13,7 +13,10 @@ import {
   type SnapshotDifference,
 } from "@sciretriever/contracts";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
-import type { LiteratureQueryService } from "../literature/query.js";
+import {
+  browseQuery,
+  type LiteratureQueryService,
+} from "../literature/query.js";
 export class SnapshotError extends Error {
   readonly code: string;
   constructor(code: string) {
@@ -65,8 +68,16 @@ export class SnapshotService {
       snapshot,
       signal,
     );
+    const scopeField =
+      definition.kind === "query"
+        ? {
+            collection_scope:
+              browseQuery(definition.query).collection_scope ?? "all",
+          }
+        : {};
     return {
       ...header,
+      ...scopeField,
       excluded: captured.excluded.slice(0, 200),
       excluded_truncated: captured.excluded.length > 200,
     };

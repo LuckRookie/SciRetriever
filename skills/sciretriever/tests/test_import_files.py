@@ -11,6 +11,7 @@ import secrets
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1025,6 +1026,77 @@ class ImportFilesTests(unittest.TestCase):
         self.assertEqual(code_new, 0, text_new)
         self.assertEqual(len(self.library.created), 2)
         self.assertEqual(self.library.created[1]["folder_ids"], [fid_b])
+
+
+    def test_save_state_atomic_and_throttled_with_flush(self):
+        # Atomic write preserves previous valid state if replace/dump fails mid-write.
+        imp.save_state(self.library.config, [{"key": "file", "batch_id": "b-old"}], ["/a"])
+        state_path = self.library.config / imp.STATE_FILE
+        before = state_path.read_text(encoding="utf-8")
+        with unittest.mock.patch.object(imp.json, "dump", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                imp.save_state(self.library.config, [{"key": "file", "batch_id": "b-new"}], ["/a"])
+        self.assertEqual(state_path.read_text(encoding="utf-8"), before)
+        self.assertEqual(
+            [p.name for p in self.library.config.iterdir() if ".tmp." in p.name],
+            [],
+        )
+
+        # Uploading 12 PDFs with interval=5 throttles save_state instead of writing per file,
+        # and flushes remaining records at loop end.
+        folder = self.root / "throttled"
+        folder.mkdir()
+        for i in range(12):
+            (folder / f"p{i:02d}.pdf").write_bytes(PDF + f"%{i}\n".encode("ascii"))
+        calls = []
+        orig_save = imp.save_state
+
+        def spy_save(*args, **kwargs):
+            calls.append(len(args[1][0].get("uploaded_files") or []))
+            return orig_save(*args, **kwargs)
+
+        with unittest.mock.patch.object(imp, "STATE_FLUSH_INTERVAL_FILES", 5), \
+             unittest.mock.patch.object(imp, "STATE_FLUSH_INTERVAL_SECONDS", 3600.0), \
+             unittest.mock.patch.object(imp, "save_state", side_effect=spy_save):
+            code, text = self.run_cli(str(folder))
+        self.assertEqual(code, 0, text)
+        # 1 initial create + 2 throttled flushes (at 5 and 10) + 1 final flush (at 12) = 4 (far fewer than 13).
+        self.assertEqual(calls, [0, 5, 10, 12])
+
+    def test_finally_save_state_error_does_not_mask_original_exception(self):
+        folder = self.root / "mask-check"
+        folder.mkdir()
+        (folder / "p1.pdf").write_bytes(PDF + b"%1\n")
+        (folder / "p2.pdf").write_bytes(PDF + b"%2\n")
+        client = imp.upload.Client(self.library.config)
+        orig_post = client.post
+        posted = 0
+
+        def fail_second(*args, **kwargs):
+            nonlocal posted
+            if args and str(args[0]).endswith("/file-items"):
+                posted += 1
+                if posted == 2:
+                    raise imp.upload.ConnectionLost("login-failed")
+            return orig_post(*args, **kwargs)
+
+        orig_save = imp.save_state
+        save_calls = 0
+
+        def fail_second_save(*args, **kwargs):
+            nonlocal save_calls
+            save_calls += 1
+            if save_calls >= 2:
+                raise OSError("disk full")
+            return orig_save(*args, **kwargs)
+
+        client.post = fail_second
+        with unittest.mock.patch.object(imp, "STATE_FLUSH_INTERVAL_FILES", 50), \
+             unittest.mock.patch.object(imp, "STATE_FLUSH_INTERVAL_SECONDS", 3600.0), \
+             unittest.mock.patch.object(imp, "save_state", side_effect=fail_second_save):
+            with self.assertRaises(imp.upload.ConnectionLost):
+                imp.run(client, self.library.config, [str(folder)], output=io.StringIO())
+        self.assertEqual(save_calls, 2)
 
 
 if __name__ == "__main__":

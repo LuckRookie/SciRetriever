@@ -1,4 +1,4 @@
-import { exactRecord } from "./exact-keys.js";
+import { exactRecord, type ExactRecordIssue } from "./exact-keys.js";
 import {
   isTranslationLanguage,
   type TranslationLanguage,
@@ -14,11 +14,11 @@ import {
 const utf8 = new TextEncoder();
 const hashPattern = /^[0-9a-f]{64}$/;
 export const RELEVANCE_RESULT_LIMIT = 1000;
-function fail(): never {
-  throw new ContractValidationError();
+function fail(issues: readonly ExactRecordIssue[] = []): never {
+  throw new ContractValidationError([], issues);
 }
-const exact = (value: unknown, keys: readonly string[]) =>
-  exactRecord(value, keys, fail);
+const exact = (value: unknown, keys: readonly string[], prefix = "") =>
+  exactRecord(value, keys, (issues) => fail(issues ?? []), prefix);
 function integer(value: unknown, min: number, max: number): number {
   if (
     !Number.isSafeInteger(value) ||
@@ -121,10 +121,10 @@ export function parseMaterialContextRequest(
   const rawScope = r.scope as Record<string, unknown> | null;
   let scope: MaterialContextScope;
   if (rawScope?.kind === "library") {
-    exact(r.scope, ["kind"]);
+    exact(r.scope, ["kind"], "scope");
     scope = Object.freeze({ kind: "library" });
   } else if (rawScope?.kind === "literatures") {
-    const s = exact(r.scope, ["kind", "literature_ids"]);
+    const s = exact(r.scope, ["kind", "literature_ids"], "scope");
     if (
       !Array.isArray(s.literature_ids) ||
       s.literature_ids.length < 1 ||
@@ -153,10 +153,10 @@ export function parseMaterialContextRequest(
   const rawVersions = r.versions as Record<string, unknown> | null;
   let versions: MaterialContextVersions;
   if (rawVersions?.kind === "default") {
-    exact(r.versions, ["kind"]);
+    exact(r.versions, ["kind"], "versions");
     versions = Object.freeze({ kind: "default" });
   } else if (rawVersions?.kind === "explicit") {
-    const v = exact(r.versions, ["kind", "documents"]);
+    const v = exact(r.versions, ["kind", "documents"], "versions");
     if (
       !Array.isArray(v.documents) ||
       v.documents.length < 1 ||
@@ -187,12 +187,20 @@ export function parseMaterialContextRequest(
       documents: Object.freeze(documents),
     });
   } else return fail();
-  const b = exact(r.budget, ["max_items", "max_bytes", "token_limit"]);
+  const b = exact(
+    r.budget,
+    ["max_items", "max_bytes", "token_limit"],
+    "budget",
+  );
   const max_items = integer(b.max_items, 1, 20);
   const max_bytes = integer(b.max_bytes, 1024, 262144);
   let token_limit: MaterialContextRequest["budget"]["token_limit"] = null;
   if (b.token_limit !== null) {
-    const t = exact(b.token_limit, ["tokenizer", "max_tokens"]);
+    const t = exact(
+      b.token_limit,
+      ["tokenizer", "max_tokens"],
+      "budget.token_limit",
+    );
     if (
       typeof t.tokenizer !== "string" ||
       !/^[a-z][a-z0-9._-]{0,63}$/.test(t.tokenizer)

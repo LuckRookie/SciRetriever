@@ -17,7 +17,10 @@ import {
 } from "@sciretriever/contracts";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { ProcessingTaskService } from "../application/jobs/processing.js";
-import type { LiteratureQueryService } from "../literature/query.js";
+import {
+  browseQuery,
+  type LiteratureQueryService,
+} from "../literature/query.js";
 import {
   ArchiveError,
   translationRefusal,
@@ -184,7 +187,14 @@ export class ArchiveService extends ArchiveReader {
         ))
     )
       throw new ArchiveError("archive-literature-missing");
-    if (!selected.items.length) return { job: null, members: 0 };
+    const scopeField =
+      selector.kind === "query"
+        ? {
+            collection_scope:
+              browseQuery(selector.query).collection_scope ?? "all",
+          }
+        : {};
+    if (!selected.items.length) return { job: null, members: 0, ...scopeField };
     if (signal?.aborted) throw new ArchiveError("archive-cancelled");
     const job = await this.tasks.submit({
       schema_version: 1,
@@ -200,7 +210,7 @@ export class ArchiveService extends ArchiveReader {
       })),
     });
     await this.tasks.start(job.job_id);
-    return { job, members: selected.items.length };
+    return { job, members: selected.items.length, ...scopeField };
   }
   /**
    * Translate one paper into a language on request (ADR 0072, spec 9.6.1):

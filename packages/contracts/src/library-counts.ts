@@ -55,6 +55,17 @@ export interface LibrarySearchTotal extends LibraryCountFlags {
 const fail = (): never => {
   throw new ContractValidationError();
 };
+export type LibraryCollectionScope = NonNullable<
+  LibraryQuery["collection_scope"]
+>;
+export function parseOptionalCollectionScope(r: Record<string, unknown>): {
+  readonly collection_scope?: LibraryCollectionScope;
+} {
+  if (!Object.hasOwn(r, "collection_scope")) return {};
+  const v = r.collection_scope;
+  if (v !== "all" && v !== "collected" && v !== "candidates") return fail();
+  return { collection_scope: v };
+}
 const count = (v: unknown): number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : fail();
 
@@ -145,6 +156,7 @@ export interface LibraryMaterialCount {
 }
 
 export interface LibraryCounts extends LibraryCountFlags {
+  readonly collection_scope?: LibraryCollectionScope;
   readonly total: number;
   readonly recently_opened: number;
   readonly statuses: Readonly<Record<LiteratureStatus, number>>;
@@ -195,7 +207,12 @@ export function parseLibraryCounts(value: unknown): LibraryCounts {
       "unavailable_pdf",
       "with_primary_pdf",
     ],
-    [...LIBRARY_COUNT_FLAGS, "collection_counts", "material_counts"],
+    [
+      ...LIBRARY_COUNT_FLAGS,
+      "collection_counts",
+      "collection_scope",
+      "material_counts",
+    ],
   );
   const states = record(r.statuses, LITERATURE_STATUSES);
   const total = count(r.total),
@@ -220,6 +237,7 @@ export function parseLibraryCounts(value: unknown): LibraryCounts {
   if (material_counts && !flags.count_truncated) fail();
   return Object.freeze({
     ...flags,
+    ...parseOptionalCollectionScope(r),
     ...(material_counts ? { material_counts } : {}),
     ...(Object.hasOwn(r, "collection_counts")
       ? {
@@ -247,6 +265,77 @@ export function parseLibraryCounts(value: unknown): LibraryCounts {
     with_primary_pdf,
     full_text,
   });
+}
+
+export interface AcquirePdfCounts {
+  readonly collection_scope?: LibraryCollectionScope;
+  readonly matched: number;
+  readonly process: number;
+  readonly skipped_has_pdf: number;
+  readonly skipped_unavailable: number;
+  readonly over_limit: number;
+}
+export interface ParseDocumentCounts {
+  readonly collection_scope?: LibraryCollectionScope;
+  readonly matched: number;
+  readonly process: number;
+  readonly skipped_no_pdf: number;
+  readonly skipped_parsed: number;
+  readonly over_limit: number;
+}
+export function parseAcquirePdfCounts(value: unknown): AcquirePdfCounts {
+  const r = record(
+    value,
+    [
+      "matched",
+      "process",
+      "skipped_has_pdf",
+      "skipped_unavailable",
+      "over_limit",
+    ],
+    ["collection_scope"],
+  );
+  const counts: AcquirePdfCounts = {
+    ...parseOptionalCollectionScope(r),
+    matched: count(r.matched),
+    process: count(r.process),
+    skipped_has_pdf: count(r.skipped_has_pdf),
+    skipped_unavailable: count(r.skipped_unavailable),
+    over_limit: count(r.over_limit),
+  };
+  if (
+    counts.matched !==
+    counts.process +
+      counts.skipped_has_pdf +
+      counts.skipped_unavailable +
+      counts.over_limit
+  )
+    fail();
+  return counts;
+}
+export function parseParseDocumentCounts(value: unknown): ParseDocumentCounts {
+  const r = record(
+    value,
+    ["matched", "process", "skipped_no_pdf", "skipped_parsed", "over_limit"],
+    ["collection_scope"],
+  );
+  const counts: ParseDocumentCounts = {
+    ...parseOptionalCollectionScope(r),
+    matched: count(r.matched),
+    process: count(r.process),
+    skipped_no_pdf: count(r.skipped_no_pdf),
+    skipped_parsed: count(r.skipped_parsed),
+    over_limit: count(r.over_limit),
+  };
+  if (
+    counts.matched !==
+    counts.process +
+      counts.skipped_no_pdf +
+      counts.skipped_parsed +
+      counts.over_limit
+  )
+    fail();
+  return counts;
 }
 
 export type LibraryExactCountRequest =

@@ -508,10 +508,10 @@ class ZoteroImportTests(unittest.TestCase):
         code, text = self.main("files")
         self.assertEqual(code, 1)
         self.assertEqual(len(self.library.uploads), 2)  # PDFA0001 (only PDF) and DDDD0004 (by name)
-        self.assertEqual(self.library.state, "finished")
-        self.assertEqual(self.library.finish_calls, 1)
+        self.assertEqual(self.library.state, "running")
+        self.assertEqual(self.library.finish_calls, 0)
         self.assertIn("未交（按原因）：storage-ambiguous 1，storage-folder-missing 1", text)
-        self.assertIn("补交 PDF", text)
+        self.assertIn("/finish", text)
         # After the files: what the library imported, from the batch report.
         self.assertIn("批注：已导入 2 条，还在等文件的 0 条；"
                       "不导入：评论超过 20,000 字 1，位置换算不了 1，便签、文字框或手绘 2。", text)
@@ -1109,6 +1109,20 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertEqual(code_resume, 0, text_resume)
         self.assertIn("续用上次已开始认篇的批次", text_resume)
         self.assertNotIn("已交给文献库", text_resume)
+
+
+    def test_save_state_atomic_preserves_existing_file_on_write_error(self):
+        zi.save_state(self.library.config, "b-old", "user", self.data)
+        state_path = self.library.config / zi.STATE_FILE
+        before = state_path.read_text(encoding="utf-8")
+        with mock.patch.object(zi.json, "dump", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                zi.save_state(self.library.config, "b-new", "user", self.data)
+        self.assertEqual(state_path.read_text(encoding="utf-8"), before)
+        self.assertEqual(
+            [p.name for p in self.library.config.iterdir() if ".tmp." in p.name],
+            [],
+        )
 
 
 if __name__ == "__main__":

@@ -270,6 +270,8 @@
     "apps/server/test/mcp-http.test.ts": 26.5,
     "apps/server/test/mcp-on-demand.test.ts": 2.4,
     "apps/server/test/mcp-review-bugs.test.ts": 13.8,
+    "apps/server/test/mcp-skill-bugfixes.test.ts": 8.0,
+    "apps/server/test/mcp-skill-review-fixes.test.ts": 8.0,
     "apps/server/test/mcp-stdio.test.ts": 4.1,
     "apps/server/test/mcp.test.ts": 60.9,
     "apps/server/test/member-source-config-guard.test.ts": 2.0,

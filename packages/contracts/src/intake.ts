@@ -17,10 +17,16 @@ import { tagInteger } from "./tags.js";
 import {
   LIBRARY_COUNT_FLAGS,
   LIBRARY_COUNT_LIMIT,
+  parseAcquirePdfCounts,
   parseFullTextCounts,
   parseLibraryCountFlags,
+  parseOptionalCollectionScope,
+  parseParseDocumentCounts,
+  type AcquirePdfCounts,
   type FullTextCounts,
+  type LibraryCollectionScope,
   type LibraryCountFlags,
+  type ParseDocumentCounts,
 } from "./library-counts.js";
 import { parseFormDraftsCounts } from "./form-drafts.js";
 import { validateAttachmentUrl } from "./attachments.js";
@@ -182,6 +188,7 @@ export interface IntakeBatchSummaryPage {
   readonly next_cursor: string | null;
 }
 export interface LibraryFacets extends LibraryCountFlags {
+  readonly collection_scope?: LibraryCollectionScope;
   readonly total: number;
   /** Coverage and rankings were computed from the first 10,000 matches. */
   readonly facets_truncated?: true;
@@ -217,23 +224,9 @@ export type AcquirePdfSelector =
       readonly kind: "literatures";
       readonly literature_ids: readonly LiteratureId[];
     };
-export interface AcquirePdfCounts {
-  readonly matched: number;
-  readonly process: number;
-  readonly skipped_has_pdf: number;
-  readonly skipped_unavailable: number;
-  readonly over_limit: number;
-}
 export interface AcquirePdfScope {
   readonly selector: AcquirePdfSelector;
   readonly counts: AcquirePdfCounts;
-}
-export interface ParseDocumentCounts {
-  readonly matched: number;
-  readonly process: number;
-  readonly skipped_no_pdf: number;
-  readonly skipped_parsed: number;
-  readonly over_limit: number;
 }
 export interface ParseDocumentScope {
   readonly selector: AcquirePdfSelector;
@@ -254,35 +247,11 @@ export function parseIntakeTaskScope(value: unknown): IntakeTaskScope {
       selector: parseAcquirePdfSelector(r.selector),
       counts: parseFormDraftsCounts(r.counts),
     };
-  if (
-    r.counts &&
-    typeof r.counts === "object" &&
-    "skipped_no_pdf" in r.counts
-  ) {
-    const c = tagRecord(r.counts, [
-      "matched",
-      "process",
-      "skipped_no_pdf",
-      "skipped_parsed",
-      "over_limit",
-    ]);
-    const counts = {
-      matched: tagInteger(c.matched),
-      process: tagInteger(c.process),
-      skipped_no_pdf: tagInteger(c.skipped_no_pdf),
-      skipped_parsed: tagInteger(c.skipped_parsed),
-      over_limit: tagInteger(c.over_limit),
+  if (r.counts && typeof r.counts === "object" && "skipped_no_pdf" in r.counts)
+    return {
+      selector: parseAcquirePdfSelector(r.selector),
+      counts: parseParseDocumentCounts(r.counts),
     };
-    if (
-      counts.matched !==
-      counts.process +
-        counts.skipped_no_pdf +
-        counts.skipped_parsed +
-        counts.over_limit
-    )
-      fail();
-    return { selector: parseAcquirePdfSelector(r.selector), counts };
-  }
   return parseAcquirePdfScope(value);
 }
 function fail(): never {
@@ -480,31 +449,6 @@ export function parseAcquirePdfSelector(value: unknown): AcquirePdfSelector {
     sort: parsed.sort,
     limit: r.limit === null ? null : tagInteger(r.limit, 1),
   };
-}
-export function parseAcquirePdfCounts(value: unknown): AcquirePdfCounts {
-  const r = tagRecord(value, [
-    "matched",
-    "process",
-    "skipped_has_pdf",
-    "skipped_unavailable",
-    "over_limit",
-  ]);
-  const counts = {
-    matched: tagInteger(r.matched),
-    process: tagInteger(r.process),
-    skipped_has_pdf: tagInteger(r.skipped_has_pdf),
-    skipped_unavailable: tagInteger(r.skipped_unavailable),
-    over_limit: tagInteger(r.over_limit),
-  };
-  if (
-    counts.matched !==
-    counts.process +
-      counts.skipped_has_pdf +
-      counts.skipped_unavailable +
-      counts.over_limit
-  )
-    fail();
-  return counts;
 }
 export function parseAcquirePdfScope(value: unknown): AcquirePdfScope {
   const r = tagRecord(value, ["selector", "counts"]);
@@ -847,7 +791,7 @@ export function parseLibraryFacets(value: unknown): LibraryFacets {
   const r = tagRecord(
       value,
       ["total", "coverage", "tags", "keywords", "subject_terms"],
-      [...LIBRARY_COUNT_FLAGS, "facets_truncated"],
+      [...LIBRARY_COUNT_FLAGS, "collection_scope", "facets_truncated"],
     ),
     total = tagInteger(r.total),
     c = tagRecord(r.coverage, ["tags", "keywords", "subject_terms"]),
@@ -885,6 +829,7 @@ export function parseLibraryFacets(value: unknown): LibraryFacets {
   return {
     total,
     ...flags,
+    ...parseOptionalCollectionScope(r),
     ...(limited ? { facets_truncated: true as const } : {}),
     coverage,
     tags: terms(r.tags, coverage.tags, ["tag_id"]).map(({ row, ...term }) => ({

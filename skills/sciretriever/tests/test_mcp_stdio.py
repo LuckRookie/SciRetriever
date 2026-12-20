@@ -33,6 +33,7 @@ class FakeMcp:
     def __init__(self):
         self.sessions: set[str] = set()
         self.opened = 0
+        self.next_init_error: tuple[int, bytes, dict[str, str]] | None = None
         self.seen: list[tuple[str, str | None, str | None, dict | None]] = []
         parent = self
 
@@ -62,6 +63,10 @@ class FakeMcp:
                 if self.headers.get("Authorization") != "Bearer " + KEY:
                     return self._reply(401, b'{"code":"login-failed"}')
                 if msg.get("method") == "initialize":
+                    if parent.next_init_error is not None:
+                        st, body, hdrs = parent.next_init_error
+                        parent.next_init_error = None
+                        return self._reply(st, body, headers=hdrs)
                     parent.opened += 1
                     new = f"sid-{parent.opened}"
                     parent.sessions.add(new)
@@ -172,6 +177,62 @@ class McpStdioTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out.getvalue(), "")
         self.assertTrue(err.getvalue())
+
+
+    def test_reopen_failure_returns_reopen_error_and_retry_after_without_resending(self):
+        for status, code_str, extra_headers in (
+            (429, "mcp-session-limit", {"Retry-After": "42"}),
+            (503, "service-unavailable", {"Retry-After": "15"}),
+        ):
+            with self.subTest(status=status):
+                self.fake.seen.clear()
+                self.fake.sessions.clear()
+                self.fake.opened = 0
+                config, key = bridge.connection.load_connection(self.config_dir)
+                out = io.StringIO()
+                b = bridge.Bridge(config, key, out)
+                b.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+                # Expire the session on the server and force reopen initialize to fail.
+                self.fake.sessions.clear()
+                self.fake.next_init_error = (
+                    status,
+                    json.dumps({"code": code_str}).encode("utf-8"),
+                    extra_headers,
+                )
+                b.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "status"}})
+                replies = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+                err_msg = replies[-1]["error"]["message"]
+                self.assertIn(f"HTTP {status}", err_msg)
+                self.assertIn(code_str, err_msg)
+                self.assertIn(f"Retry-After: {extra_headers['Retry-After']}", err_msg)
+                # Must NOT resend the original tools/call with session=None after reopen failed.
+                tool_calls = [s for s in self.fake.seen if s[3] and s[3].get("method") == "tools/call"]
+                self.assertEqual(len(tool_calls), 1)
+                self.assertEqual(tool_calls[0][2], "sid-1")
+
+    def test_reopen_200_without_session_id_reports_error_not_initialize_reply(self):
+        self.fake.seen.clear()
+        self.fake.sessions.clear()
+        self.fake.opened = 0
+        config, key = bridge.connection.load_connection(self.config_dir)
+        out = io.StringIO()
+        b = bridge.Bridge(config, key, out)
+        b.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        # Expire session, then return 200 without Mcp-Session-Id on reopen initialize.
+        self.fake.sessions.clear()
+        self.fake.next_init_error = (
+            200,
+            json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {"name": "fake"}}}).encode("utf-8"),
+            {},
+        )
+        b.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "status"}})
+        replies = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+        self.assertEqual(replies[-1]["id"], 2)
+        self.assertIn("error", replies[-1])
+        self.assertNotIn("result", replies[-1])
+        self.assertIn("mcp-session-missing", replies[-1]["error"]["message"])
+        tool_calls = [s for s in self.fake.seen if s[3] and s[3].get("method") == "tools/call"]
+        self.assertEqual(len(tool_calls), 1)
 
 
 if __name__ == "__main__":

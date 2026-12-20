@@ -322,7 +322,13 @@ describe("machine interfaces over shared maintenance owners", () => {
         arguments: taskRequest,
       });
       expect(mcpTask.isError).not.toBe(true);
-      expect(mcpTask.structuredContent).toEqual(cliTask.value);
+      expect(mcpTask.structuredContent).toMatchObject({
+        protocol_version: 1,
+        result: {
+          scope: cliRead.scope,
+          results: cliRead.results,
+        },
+      });
       expect(cliTask.value).toMatchObject({
         result: {
           results: [
@@ -610,7 +616,16 @@ describe("machine interfaces over shared maintenance owners", () => {
         stdin: stdin({ job_id: task.job_id }),
       });
       expect(inspected.code).toBe(0);
-      expect(inspected.value).toEqual({ protocol_version: 1, result: detail });
+      expect(inspected.value).toMatchObject({
+        protocol_version: 1,
+        result: {
+          job: detail.job,
+          progress: detail.progress,
+          targets: detail.targets,
+          policy: detail.policy,
+          budget: detail.budget,
+        },
+      });
       expect(detail).toHaveProperty("policy");
       expect(detail).toHaveProperty("events");
       expect(env.parseCalls).toBe(0);

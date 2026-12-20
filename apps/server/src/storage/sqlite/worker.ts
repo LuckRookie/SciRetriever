@@ -693,6 +693,7 @@ export type SqliteCommand =
       readonly limit: number;
       readonly stage?: ExecutionTargetStage;
       readonly eligibleAt?: string;
+      readonly visibleOnly?: boolean;
     }
   | { readonly kind: "execution_target_stage_counts"; readonly jobId: string }
   | {
@@ -2915,6 +2916,7 @@ export class SqliteWorker {
       readonly limit?: number;
       readonly stage?: ExecutionTargetStage;
       readonly eligibleAt?: string;
+      readonly visibleOnly?: boolean;
     } = {},
   ): Promise<readonly ExecutionTarget[]> {
     executionText(jobId);
@@ -2931,14 +2933,11 @@ export class SqliteWorker {
       throw new SqliteWorkerError();
     if (options.eligibleAt !== undefined) executionText(options.eligibleAt, 64);
     const value = await this.run<unknown>({
+      ...options,
       kind: "execution_list_targets_page",
       jobId,
       afterOrdinal,
       limit,
-      ...(options.stage !== undefined ? { stage: options.stage } : {}),
-      ...(options.eligibleAt !== undefined
-        ? { eligibleAt: options.eligibleAt }
-        : {}),
     });
     if (!Array.isArray(value)) throw new SqliteWorkerError();
     return Object.freeze(value.map(parseExecutionTarget));

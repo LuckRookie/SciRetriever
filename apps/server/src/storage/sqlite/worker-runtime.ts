@@ -4025,6 +4025,7 @@ function listExecutionTargetsPage(
   limit: Dynamic,
   stage: Dynamic = undefined,
   eligibleAt: Dynamic = undefined,
+  visibleOnly = false,
 ): Dynamic {
   requireRuntime();
   if (
@@ -4045,6 +4046,10 @@ function listExecutionTargetsPage(
     filters.push("(next_eligible_at IS NULL OR next_eligible_at<=?)");
     args.push(eligibleAt);
   }
+  if (visibleOnly)
+    filters.push(
+      `(literature_id IS NULL OR ${visibilityModule.visibleLiteratureSql("literature_id")})`,
+    );
   args.push(limit);
   return db
     .prepare(
@@ -4061,6 +4066,16 @@ function listExecutionTargetsPage(
       disposition: row.disposition,
       next_eligible_at: row.next_eligible_at,
     }));
+}
+function listExecutionTargetsPageFromCommand(c: Dynamic): Dynamic {
+  return listExecutionTargetsPage(
+    c.jobId,
+    c.afterOrdinal,
+    c.limit,
+    c.stage,
+    c.eligibleAt,
+    c.visibleOnly,
+  );
 }
 function getExecutionTargetStageCounts(jobId: Dynamic): Dynamic {
   requireRuntime();
@@ -7207,13 +7222,7 @@ port.on("message", (message: WorkerMessage) => {
         );
         break;
       case "execution_list_targets_page":
-        value = listExecutionTargetsPage(
-          message.command.jobId,
-          message.command.afterOrdinal,
-          message.command.limit,
-          message.command.stage,
-          message.command.eligibleAt,
-        );
+        value = listExecutionTargetsPageFromCommand(message.command);
         break;
       case "execution_target_stage_counts":
         value = getExecutionTargetStageCounts(message.command.jobId);

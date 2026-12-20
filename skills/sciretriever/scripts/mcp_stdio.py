@@ -82,41 +82,54 @@ class Bridge:
         )
         return status, reply_headers, data
 
-    def reopen(self, stale: str | None) -> str | None:
+    def reopen(self, stale: str | None):
         """A new session after the library forgot `stale`; one per loss."""
         with self.reopening:
             if self.session != stale or self.initialize is None:
-                return self.session
-            status, headers, _ = self.post(self.initialize, None)
+                return self.session, None
+            status, headers, data = self.post(self.initialize, None)
             session = headers.get("mcp-session-id") if status == 200 else None
             if session:
                 self.post(
                     {"jsonrpc": "2.0", "method": "notifications/initialized"}, session
                 )
-            self.session = session
-            return session
+                self.session = session
+                return session, None
+            self.session = None
+            return None, (status, headers, data)
 
     def handle(self, message) -> None:
         ident = message.get("id") if isinstance(message, dict) else None
         opening = isinstance(message, dict) and message.get("method") == "initialize"
         try:
             session = None if opening else self.session
+            reopen_failed = False
             status, headers, data = self.post(message, session)
             if status == 404 and not opening and session:
-                session = self.reopen(session)
-                status, headers, data = self.post(message, session)
+                session, reopen_failure = self.reopen(session)
+                if reopen_failure is not None:
+                    status, headers, data = reopen_failure
+                    reopen_failed = True
+                else:
+                    status, headers, data = self.post(message, session)
             if opening and status == 200:
                 with self.lock:
                     self.initialize = message
                     self.session = headers.get("mcp-session-id")
-            if status in (202, 204):
+            if not reopen_failed and status in (202, 204):
                 return
-            if status == 200:
+            if not reopen_failed and status == 200:
                 for reply in _messages(data, headers.get("content-type", "")):
                     self.write(reply)
                 return
-            code = connection._extract_error_code(data, status)
-            error = f"SciRetriever MCP 请求失败（HTTP {status}，{code}）"
+            code = (
+                "mcp-session-missing"
+                if reopen_failed and status == 200
+                else connection._extract_error_code(data, status)
+            )
+            retry_after = headers.get("retry-after")
+            suffix = f"，Retry-After: {retry_after}" if retry_after else ""
+            error = f"SciRetriever MCP 请求失败（HTTP {status}，{code}{suffix}）"
         except connection.ConnectionConfigError as failure:
             error = failure.message
         except (OSError, ValueError) as failure:

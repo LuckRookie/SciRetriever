@@ -544,7 +544,7 @@ def run(
                 # write whose reply was lost is no longer pending, either.
                 continue
             break
-        if finish and state == "running":
+        if finish and state == "running" and not failures and pending == 0:
             current = finish_batch(client, batch, sleep=sleep, clock=clock, wait=wait)
             state = current["state"]
     except ConnectionLost as error:
@@ -572,6 +572,13 @@ def run(
         print("未交（按原因）：" + "，".join(f"{k} {v}" for k, v in sorted(reasons.items())), file=output)
         if state == "finished":
             print(SUPPLEMENT_PDF_HINT, file=output)
+    if finish and not stopped and state == "running" and (failures or (pending is not None and pending > 0)):
+        print(
+            f"还有未交文件，批次未自动结束（{batch}）；补齐文件后重跑可继续上传。"
+            f"若使用者同意保留这些缺失并结束批次，可运行：\n"
+            f'  python3 "$SKILL_DIR/scripts/connection.py" request POST /api/v1/intake/batches/{batch}/finish --data "$WORK_DIR/empty.json"',
+            file=output,
+        )
     if stopped:
         return 130 if stopped == "interrupted" else 2
     return 1 if failures else 0

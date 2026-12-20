@@ -236,7 +236,12 @@ it("filters batches with OR and both keyword layers with case-insensitive AND; f
       );
     await finishIntake(app.database, a, "completed");
     await finishIntake(app.database, b, "completed");
-    expect(await app.library.facets({ query: {}, limit: 10 })).toEqual(
+    expect(
+      await app.library.facets({
+        query: { collection_scope: "all" },
+        limit: 10,
+      }),
+    ).toEqual(
       await app.library.facets({
         query: { intake_batch_ids: [a, b] },
         limit: 10,
@@ -255,6 +260,7 @@ it("filters batches with OR and both keyword layers with case-insensitive AND; f
     expect(
       await app.library.facets({ query: { text: "!!!" }, limit: 10 }),
     ).toEqual({
+      collection_scope: "all",
       total: 0,
       coverage: { tags: 0, keywords: 0, subject_terms: 0 },
       tags: [],
@@ -386,12 +392,14 @@ it("previews and freezes ordered PDF scope beyond one thousand rows, with disjoi
     await app.database.setAutomaticPdfExhaustion(ids[1]!);
     const selector = {
       kind: "query",
-      query: parseLibrarySearchRequest({ query: {} }).query,
+      query: parseLibrarySearchRequest({ query: { collection_scope: "all" } })
+        .query,
       sort: "title-desc",
       limit: 3,
     };
     const preview = await app.library.pdfSelection(selector);
     expect(preview.counts).toEqual({
+      collection_scope: "all",
       matched: 1005,
       process: 3,
       skipped_has_pdf: 1,
@@ -522,6 +530,7 @@ it("uses the first collection time to order and freeze a limited PDF scope", () 
     }
     const preview = await app.library.pdfSelection(selector);
     expect(preview.counts).toEqual({
+      collection_scope: "all",
       matched: 3,
       process: 2,
       skipped_has_pdf: 0,
@@ -572,11 +581,12 @@ it("keeps explicit PDF and exhausted targets in preview and submission, and retr
     expect(preview.items.map((item) => item.literature_id)).toEqual(ids);
     const queryPreview = await app.library.pdfSelection({
       kind: "query",
-      query: {},
+      query: { collection_scope: "all" },
       sort: "title-asc",
       limit: null,
     });
     expect(queryPreview.counts).toEqual({
+      collection_scope: "all",
       matched: 3,
       process: 1,
       skipped_has_pdf: 1,

@@ -2,6 +2,8 @@ import { createLibraryConfigurationOwner } from "../configuration/account-librar
 import { DocumentReadError } from "../document/read.js";
 import { DuplicateError } from "../literature/duplicates.js";
 import { NoteError } from "../literature/notes.js";
+import { validationFailureMessage } from "./task-read-schema.js";
+import { applyBrowseQueryArgs } from "../literature/query.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import { NetworkBudgetCoordinator } from "../network/budget.js";
 import { withoutRestartAdmission } from "../application/restart-admission.js";
@@ -311,9 +313,9 @@ function formatFailureMessage(
       : "";
   switch (code) {
     case "invalid-request":
-      return `Invalid tool arguments${fieldSummary}. Check the reported fields and schema, then retry.`;
+      return validationFailureMessage(true, fieldSummary);
     case "invalid-contract":
-      return `Request contract validation failed${fieldSummary}. Fix the reported fields and retry.`;
+      return validationFailureMessage(false, fieldSummary);
     case "unknown-tool":
       return "Unknown or unavailable tool in this MCP session. Call tools/list to inspect available tools.";
     case "archive-contract-obsolete":
@@ -761,8 +763,6 @@ export function createMcpServer(options: McpOptions = {}) {
     if (name === "attachments_query")
       return executeQuery(q, "attachments", args, signal);
     if (name === "notes_query") return executeQuery(q, "notes", args, signal);
-    if (name === "library_counts")
-      return executeQuery(q, "library-counts", args, signal);
     if (name === "search_library") {
       if (Object.hasOwn(args, "query")) {
         const queryObj =
@@ -850,13 +850,14 @@ export function createMcpServer(options: McpOptions = {}) {
       document_annotation: "document-annotation",
       proofread_text: "proofread-text",
       proofread_inspect: "proofread-inspect",
+      library_counts: "library-counts",
       library_facets: "library-facets",
       library_exact_count: "library-exact-count",
       acquire_pdf_preview: "acquire-pdf-preview",
       form_drafts_preview: "form-drafts-preview",
       index_status: "index-status",
       read_literature: "literature-read",
-      read_task: "task-read",
+      read_task: "task-detail",
       read_article_identity: "article-identity",
       prepare_analysis_inputs: "analysis-inputs",
       read_references: "references",
@@ -881,7 +882,7 @@ export function createMcpServer(options: McpOptions = {}) {
     return executeQuery(
       q,
       routes[name]!,
-      Object.hasOwn(args, "request") ? args.request : args,
+      applyBrowseQueryArgs(args, name),
       signal,
     );
   };

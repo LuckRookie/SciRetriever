@@ -158,6 +158,6 @@
 - 地址变了：先确认仍指向同一文献库，再重新运行 `connection.py setup`（或更新 `~/.config/sciretriever/address`）。
 - 返回 401 `login-failed`：普通重启不会换密钥；通常是 Agent 钥匙已被吊销或账号被停用，或是管理员改了固定密码、删掉服务器上的 `~/.sciretriever/web-key` 后重启生成了新密钥。
   - 若使用的是网页上新建的 Agent 钥匙（情况 C）：立即停止，**不要自行重试别的路径**；请使用者在网页上新建一把钥匙（或确认账号未停用），拿到新钥匙后再按情况 C 重新运行 `connection.py setup --key-stdin`。
-  - 若 `connection.json` 记了 `ssh_host`（情况 B）：skill 脚本（`upload_files.py`、`import_pdfs.py`、`zotero_import.py`、`connection.py`）会自动用 `scp -o BatchMode=yes` 重新拷一次密钥并重试一次；HTTP 版 MCP 返回 401 时，先运行 `python3 <SKILL_DIR>/scripts/connection.py refresh` 再重试一次。若 SSH 需要输密码导致自动拷贝失败或重试仍为 401，立即停止并把脚本给出的单条 `scp` 命令交给使用者运行一次。
+  - 若 `connection.json` 记了 `ssh_host`（情况 B）：skill 脚本（`upload_files.py`、`import_files.py`、`zotero_import.py`、`connection.py`）会自动用 `scp -o BatchMode=yes` 重新拷一次密钥并重试一次；HTTP 版 MCP 返回 401 时，先运行 `python3 <SKILL_DIR>/scripts/connection.py refresh` 再重试一次。若 SSH 需要输密码导致自动拷贝失败或重试仍为 401，立即停止并把脚本给出的单条 `scp` 命令交给使用者运行一次。
   - 若与服务在同一台电脑且使用原 Web 密钥（情况 A）：立即停止，请使用者确认 `connection.json` 里的 `key_file` 指向正在运行的文献库的 `~/.sciretriever/web-key`，必要时重新运行 `connection.py setup`。
 - 返回 429 `login-rate-limited`：失败次数太多被锁定，等 1 分钟再试；不要反复重试。

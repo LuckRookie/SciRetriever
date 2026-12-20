@@ -203,6 +203,7 @@ export class ExecutionRepository {
       readonly limit?: number;
       readonly stage?: ExecutionTargetStage;
       readonly eligibleAt?: string;
+      readonly visibleOnly?: boolean;
     },
   ): Promise<readonly ExecutionTarget[]> {
     return this.database.listExecutionTargetsPage(jobId, options);

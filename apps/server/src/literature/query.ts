@@ -263,7 +263,7 @@ export function ftsMatchQuery(value: string): string {
 function libraryFtsMatch(text: string | null): string | null {
   return text === null ? null : ftsMatchQuery(text);
 }
-function browseQuery(q: LibraryQuery): LibraryQuery {
+export function browseQuery(q: LibraryQuery): LibraryQuery {
   const listing =
     q.text === null &&
     q.title === null &&
@@ -281,6 +281,35 @@ function browseQuery(q: LibraryQuery): LibraryQuery {
     q.collection_scope === undefined
     ? { ...q, collection_scope: "collected" }
     : q;
+}
+export function applyBrowseQueryArgs(
+  args: Record<string, unknown>,
+  toolName?: string,
+): unknown {
+  if (Object.hasOwn(args, "request")) return args.request;
+  if (
+    toolName !== undefined &&
+    toolName !== "library_counts" &&
+    !(toolName === "library_exact_count" && args.kind === "counts")
+  )
+    return args;
+  if (
+    !Object.hasOwn(args, "query") ||
+    !args.query ||
+    typeof args.query !== "object" ||
+    Array.isArray(args.query)
+  )
+    return args;
+  const parsed = parseLibrarySearchRequest({ query: args.query }).query;
+  const effective = browseQuery(parsed);
+  if (effective.collection_scope === parsed.collection_scope) return args;
+  return {
+    ...args,
+    query: {
+      ...(args.query as Record<string, unknown>),
+      collection_scope: effective.collection_scope,
+    },
+  };
 }
 function floatJson(value: number): string {
   if (!Number.isFinite(value)) fail();
@@ -1033,39 +1062,52 @@ export class LiteratureQueryService {
       signal,
     );
   }
-  facets(value: unknown, signal?: AbortSignal) {
+  async facets(value: unknown, signal?: AbortSignal) {
     if (!this.repository.libraryFacets) throw new LiteratureQueryError();
     const r = parseLibraryFacetsRequest(value);
-    const ftsQuery = libraryFtsMatch(r.query.text);
+    const query = browseQuery(r.query);
+    const scope = query.collection_scope ?? "all";
+    const ftsQuery = libraryFtsMatch(query.text);
     const windowStart = r.window_cursor
-      ? decodeWindowCursor(r.window_cursor, r.query, ftsQuery)
+      ? decodeWindowCursor(r.window_cursor, query, ftsQuery)
       : undefined;
     if (ftsQuery === "")
-      return Promise.resolve<LibraryFacets>({
+      return {
+        collection_scope: scope,
         total: 0,
         coverage: { tags: 0, keywords: 0, subject_terms: 0 },
         tags: [],
         keywords: [],
         subject_terms: [],
-      });
-    return this.repository.libraryFacets(
-      r.query,
+      } as LibraryFacets;
+    const result = await this.repository.libraryFacets(
+      query,
       r.limit,
       ftsQuery,
       signal,
       windowStart,
     );
+    return { ...result, collection_scope: scope };
   }
-  pdfSelection(value: unknown, signal?: AbortSignal) {
+  async pdfSelection(value: unknown, signal?: AbortSignal) {
     if (!this.repository.acquirePdfSelection) throw new LiteratureQueryError();
-    const selector = parseAcquirePdfSelector(value);
+    const parsed = parseAcquirePdfSelector(value);
+    const selector =
+      parsed.kind === "query"
+        ? { ...parsed, query: browseQuery(parsed.query) }
+        : parsed;
+    const scope =
+      selector.kind === "query"
+        ? { collection_scope: selector.query.collection_scope ?? "all" }
+        : {};
     if (
       selector.kind === "query" &&
       selector.query.text !== null &&
       queryTerms(selector.query.text).length === 0
     )
-      return Promise.resolve({
+      return {
         counts: {
+          ...scope,
           matched: 0,
           process: 0,
           skipped_has_pdf: 0,
@@ -1073,24 +1115,37 @@ export class LiteratureQueryService {
           over_limit: 0,
         },
         items: [],
-      });
+      };
     const ftsQuery =
       selector.kind !== "query" || selector.query.text === null
         ? null
         : ftsMatchQuery(selector.query.text);
-    return this.repository.acquirePdfSelection({ selector, ftsQuery }, signal);
+    const result = await this.repository.acquirePdfSelection(
+      { selector, ftsQuery },
+      signal,
+    );
+    return { ...result, counts: { ...result.counts, ...scope } };
   }
-  parseSelection(value: unknown, signal?: AbortSignal) {
+  async parseSelection(value: unknown, signal?: AbortSignal) {
     if (!this.repository.parseDocumentSelection)
       throw new LiteratureQueryError();
-    const selector = parseAcquirePdfSelector(value);
+    const parsed = parseAcquirePdfSelector(value);
+    const selector =
+      parsed.kind === "query"
+        ? { ...parsed, query: browseQuery(parsed.query) }
+        : parsed;
+    const scope =
+      selector.kind === "query"
+        ? { collection_scope: selector.query.collection_scope ?? "all" }
+        : {};
     const terms =
       selector.kind === "query" && selector.query.text !== null
         ? queryTerms(selector.query.text)
         : null;
     if (terms !== null && terms.length === 0)
-      return Promise.resolve<ParseDocumentSelection>({
+      return {
         counts: {
+          ...scope,
           matched: 0,
           process: 0,
           skipped_no_pdf: 0,
@@ -1098,8 +1153,8 @@ export class LiteratureQueryService {
           over_limit: 0,
         },
         items: [],
-      });
-    return this.repository.parseDocumentSelection(
+      } as ParseDocumentSelection;
+    const result = await this.repository.parseDocumentSelection(
       {
         selector,
         ftsQuery:
@@ -1109,6 +1164,7 @@ export class LiteratureQueryService {
       },
       signal,
     );
+    return { ...result, counts: { ...result.counts, ...scope } };
   }
   async detail(value: unknown): Promise<LiteratureDetail> {
     const id = parseLiteratureId(value);
@@ -1245,12 +1301,14 @@ export class LiteratureQueryService {
       ...(windowCursor === undefined ? {} : { window_cursor: windowCursor }),
     });
     const query = request.query;
+    const scope = query.collection_scope ?? "all";
     const ftsQuery = libraryFtsMatch(query.text);
     const windowStart = request.window_cursor
       ? decodeWindowCursor(request.window_cursor, query, ftsQuery)
       : undefined;
     if (ftsQuery === "")
       return {
+        collection_scope: scope,
         total: 0,
         recently_opened: 0,
         unavailable_pdf: 0,
@@ -1260,7 +1318,13 @@ export class LiteratureQueryService {
           LITERATURE_STATUSES.map((s) => [s, 0]),
         ) as Record<(typeof LITERATURE_STATUSES)[number], number>,
       };
-    return this.repository.libraryCounts(query, ftsQuery, signal, windowStart);
+    const result = await this.repository.libraryCounts(
+      query,
+      ftsQuery,
+      signal,
+      windowStart,
+    );
+    return { ...result, collection_scope: scope };
   }
   async exactCount(
     value: unknown,
@@ -1270,15 +1334,27 @@ export class LiteratureQueryService {
     if (!this.repository.libraryExactCount) fail();
     const request = parseLibraryExactCountRequest(value);
     const query =
-      request.kind === "search-total"
+      request.kind === "search-total" || request.kind === "facets"
         ? browseQuery(request.query)
         : request.query;
+    const scope = query.collection_scope ?? "all";
     const ftsQuery = query.text === null ? null : ftsMatchQuery(query.text);
-    return this.repository.libraryExactCount(
+    const result = await this.repository.libraryExactCount(
       { ...request, query },
       ftsQuery,
       signal,
     );
+    if (result.kind === "counts")
+      return {
+        ...result,
+        counts: { ...result.counts, collection_scope: scope },
+      };
+    if (result.kind === "facets")
+      return {
+        ...result,
+        facets: { ...result.facets, collection_scope: scope },
+      };
+    return result;
   }
   async search(
     value: unknown,
@@ -1301,7 +1377,9 @@ export class LiteratureQueryService {
     if (explicitDeletedSort && !request.query.deleted)
       throw new ContractValidationError();
     const query =
-      mode === "browse" ? browseQuery(request.query) : request.query;
+      mode === "browse" || mode === "selection"
+        ? browseQuery(request.query)
+        : request.query;
     // Task/batch/export selection never includes recently deleted papers.
     if (mode === "selection" && query.deleted)
       return Object.freeze({ items: [], total_count: 0, next_cursor: null });
@@ -1431,7 +1509,7 @@ export class LiteratureQueryService {
     value: unknown,
     signal?: AbortSignal,
   ): Promise<LiteratureSelectionSnapshot> {
-    const query = parseLibraryQuery(value);
+    const query = browseQuery(parseLibraryQuery(value));
     if (query.deleted)
       return Object.freeze({
         matches: Object.freeze([]),
@@ -1523,7 +1601,7 @@ export class LiteratureQueryService {
     consume: (items: readonly LiteratureSearchItem[]) => Promise<void> | void,
     options: { readonly pageSize?: number; readonly signal?: AbortSignal } = {},
   ): Promise<void> {
-    const query = parseLibraryQuery(value);
+    const query = browseQuery(parseLibraryQuery(value));
     if (query.deleted) return;
     const terms = query.text === null ? null : queryTerms(query.text);
     if (terms?.length === 0) return;
@@ -1584,7 +1662,7 @@ export class LiteratureQueryService {
     options: { readonly pageSize?: number; readonly signal?: AbortSignal } = {},
   ): Promise<boolean> {
     if (!this.repository.libraryCompletionPage) return false;
-    const query = parseLibraryQuery(value);
+    const query = browseQuery(parseLibraryQuery(value));
     const terms = query.text === null ? null : queryTerms(query.text);
     if (terms?.length === 0) return true;
     const ftsQuery = query.text === null ? null : ftsMatchQuery(query.text);
@@ -1637,7 +1715,7 @@ export class LiteratureQueryService {
         !this.repository.closeSelectionCursor
       )
         return false;
-      const query = parseLibraryQuery(selection.query);
+      const query = browseQuery(parseLibraryQuery(selection.query));
       const terms = query.text === null ? null : queryTerms(query.text);
       if (terms?.length === 0) return true;
       const ftsQuery = query.text === null ? null : ftsMatchQuery(query.text);

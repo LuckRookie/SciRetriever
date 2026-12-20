@@ -1,4 +1,5 @@
 import type {
+  LibraryCollectionScope,
   LiteratureId,
   LiteratureSearchItem,
   MetaLiteratureId,
@@ -8,7 +9,10 @@ import {
   type BibliographyFormat,
   type BibliographySource,
 } from "../literature/bibliography.js";
-import type { LiteratureQueryService } from "../literature/query.js";
+import {
+  browseQuery,
+  type LiteratureQueryService,
+} from "../literature/query.js";
 import {
   selectLiteratures,
   selectorQuery,
@@ -33,12 +37,14 @@ export type BibliographyExportLibrary = Pick<
 
 export interface PreparedBibliographyExport {
   readonly format: BibliographyFormat;
+  readonly collection_scope?: LibraryCollectionScope;
   readonly selected_literature_ids: readonly string[];
   readonly bytes: Uint8Array;
 }
 
 export interface StreamedBibliographyExport {
   readonly format: BibliographyFormat;
+  readonly collection_scope?: LibraryCollectionScope;
   readonly exported_count: number;
   readonly byte_size: number;
   readonly selected_literature_ids?: readonly string[];
@@ -187,10 +193,16 @@ export async function streamBibliographyExport(
     byteSize += trailer.byteLength;
     await write(trailer);
   }
+  const queryForScope = selectorQuery(selector);
+  const collectionScope =
+    queryForScope !== null
+      ? (browseQuery(queryForScope).collection_scope ?? "all")
+      : undefined;
   return Object.freeze({
     format,
     exported_count: exportedCount,
     byte_size: byteSize,
+    ...(collectionScope ? { collection_scope: collectionScope } : {}),
     ...(options.collectIds
       ? { selected_literature_ids: Object.freeze(selectedIds) }
       : {}),
@@ -216,6 +228,9 @@ export async function prepareBibliographyExport(
   );
   return Object.freeze({
     format,
+    ...(summary.collection_scope
+      ? { collection_scope: summary.collection_scope }
+      : {}),
     selected_literature_ids: summary.selected_literature_ids!,
     bytes: new Uint8Array(Buffer.concat(chunks)),
   });

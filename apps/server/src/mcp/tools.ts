@@ -7,6 +7,7 @@ import {
 } from "@sciretriever/contracts";
 import { CONFIGURATION_SECTIONS } from "../configuration/owner.js";
 import { withdrawalTools } from "./intake-withdrawal.js";
+import { TASK_READ_SCHEMA } from "./task-read-schema.js";
 
 export const DOCUMENT_READ_OPERATIONS = [
   "describe",
@@ -298,7 +299,7 @@ export const BROWSER_MAINTENANCE_TOOLS: readonly Tool[] = [
 export const QUERY_TOOLS: readonly Tool[] = [
   tool(
     "form_drafts_preview",
-    "Preview missing or explicitly older-method drafts from existing current raw parses. Returns mutually exclusive paper counts plus process_parts. Read-only: no PDF inspection, draft formation, parser, model or network. Remote Agents use HTTP MCP /mcp; no direct Bearer query route.",
+    "Preview missing or explicitly older-method drafts from existing current raw parses. Returns mutually exclusive paper counts plus process_parts (query selectors omit collection_scope -> collected only; pass collection_scope:'all' to include candidates; echoes effective collection_scope). Read-only: no PDF inspection, draft formation, parser, model or network. Remote Agents use HTTP MCP /mcp; no direct Bearer query route.",
     object(
       {
         selector: { type: "object" },
@@ -537,7 +538,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "proofread_page",
-    "Read an original PDF page or region as MCP image content plus ImageDescription (without model calls or catalog writes). Pages are zero-based; images over 2 MiB are resized to <=2000px long edge (PNG if transparent, else JPEG q=85) or return image-too-large.",
+    "Read an original PDF page or region as MCP image content plus ImageDescription (without model calls or catalog writes). Pages are 0-based (unlike shared_view_query/shared_view_show which use 1-based PDF pages: proofread_page = shared_view_page - 1); images over 2 MiB are resized to <=2000px long edge (PNG if transparent, else JPEG q=85) or return image-too-large.",
     object(
       {
         asset_id: id,
@@ -593,7 +594,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_artifact_chunk",
-    "Explicitly read a bounded chunk of catalog-owned PDF or Markdown bytes. Start with offset 0 and expected_sha256 null; bind every following chunk to the returned sha256. No server file paths. Document resources use document_inspect/resource.",
+    "Explicitly read a bounded chunk of a catalog-owned primary PDF (kind='primary-pdf'). Start with offset 0 and expected_sha256 null; bind every following chunk to the returned sha256. No server file paths. For document text use document_read; for document resources use document_inspect/resource.",
     object({
       literature_id: id,
       kind: { enum: ["primary-pdf"] },
@@ -792,8 +793,8 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_task",
-    "Read durable task state, progress {total,done,published?}, fixed targets, result references, failures and bounded per-article acquisition_traces. published (on archive build tasks) counts targets that completed lane 1. accepted/queued/running is not a completed scientific result.",
-    object({ job_id: text }),
+    "Alias of inspect_task (same arguments and response). Read durable task state, progress {total,done,published?}, paginated targets (default limit 100 via target_cursor/target_limit), result references, failures, bounded acquisition_traces, and paginated events (default event_limit 0; pass event_limit/event_cursor to page events). accepted/queued/running is not a completed scientific result.",
+    TASK_READ_SCHEMA,
   ),
   tool(
     "read_article_identity",
@@ -849,8 +850,8 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "inspect_task",
-    "Read task progress {total,done,published?}, targets, results, skipped (including skipped_reason such as software-item), failures, events, acquisition_traces, policy and budget. published (on archive build tasks) counts targets that completed lane 1; acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
-    object({ job_id: text }),
+    "Read task progress {total,done,published?}, paginated targets (default target_limit 100, max 1000; pass target_cursor from next_target_cursor), results, skipped (including skipped_reason such as software-item), failures, paginated events (default event_limit 0 so events are omitted until requested via event_limit 1-500 and event_cursor from next_event_cursor), acquisition_traces, policy and budget. published (on archive build tasks) counts targets that completed lane 1; acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
+    TASK_READ_SCHEMA,
   ),
   tool(
     "configuration_apply_state",
@@ -884,7 +885,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
 export const MAINTENANCE_TOOLS: readonly Tool[] = [
   tool(
     "form_drafts",
-    "Freeze and start a durable draft backfill task from existing raw parses. selector is the same query/literatures scope as PDF acquisition; include_older_method defaults false. Does not parse, archive, call models or use network. Returns a saved job with goal draft and scope; read_task gives progress and per-part results, control_task can cancel. Committed drafts survive cancellation.",
+    "Freeze and start a durable draft backfill task from existing raw parses. selector is the same query/literatures scope as PDF acquisition (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes collection_scope); include_older_method defaults false. Does not parse, archive, call models or use network. Returns a saved job with goal draft and scope; inspect_task gives progress and per-part results, control_task can cancel. Committed drafts survive cancellation.",
     object(
       {
         selector: { type: "object" },
@@ -1120,7 +1121,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "collect_literatures",
-    "Collect selected literature versions. Pass literature IDs or a library query selecting all matches. Reports target_count and newly_collected.",
+    "Collect selected literature versions. Pass literature IDs or a library query (omitting collection_scope on an unfiltered query targets collected papers only; pass collection_scope:'candidates' or 'all' to collect candidates). Reports target_count, newly_collected, and effective collection_scope for query selectors.",
     object({
       selector: {
         oneOf: [
@@ -1136,7 +1137,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "uncollect_literatures",
-    "Remove selected literature versions from the library; they become candidates again and leave every folder. Bibliography, sources, files, full text, annotations, tags, reading history and batches stay. Same selector as collect_literatures. Reports target_count, removed and folder_members_removed.",
+    "Remove selected literature versions from the library; they become candidates again and leave every folder. Bibliography, sources, files, full text, annotations, tags, reading history and batches stay. Same selector as collect_literatures (omitting collection_scope on an unfiltered query targets collected papers only; pass collection_scope:'all' to include candidates). Reports target_count, removed, folder_members_removed, and effective collection_scope for query selectors.",
     object({
       selector: {
         oneOf: [
@@ -1158,7 +1159,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "snapshot_create",
-    "Freeze READY literature IDs with their corrected part versions and descriptions. Supply {kind:'literatures',literature_ids} or {kind:'query',query:LibraryQuery}. Reports non-ready exclusions, never builds or analyzes them.",
+    "Freeze READY literature IDs with their corrected part versions and descriptions. Supply {kind:'literatures',literature_ids} or {kind:'query',query:LibraryQuery} (omitting collection_scope on an unfiltered query targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes effective collection_scope). Reports non-ready exclusions, never builds or analyzes them.",
     object(
       {
         name: nullable(text),
@@ -1196,7 +1197,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "archive_manage",
-    "Build, resume, or resolve full-text archiving issues. build: {schema_version:2, selector, mode:'full'|'legacy-vlm-markdown', from_step:null|step, idempotency_key}; resume: {literature_id}; resolve: {issue_ids, resolution:'redo'|'acknowledge'} (redo merges per paper and returns {job}; acknowledge returns {issues}).",
+    "Build, resume, or resolve full-text archiving issues. build: {schema_version:2, selector, mode:'full'|'legacy-vlm-markdown', from_step:null|step, idempotency_key} (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes collection_scope); resume: {literature_id}; resolve: {issue_ids, resolution:'redo'|'acknowledge'} (redo merges per paper and returns {job}; acknowledge returns {issues}).",
     object({
       operation: { enum: ["build", "resume", "resolve"] },
       request: { type: "object" },
@@ -1337,7 +1338,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "supplement_pdf_upload",
-    "Consume a complete hash-verified upload and attach it as the existing literature's primary PDF through intake supplement. Returns {batch_id, file}: status is uploaded when missing, existing when the primary PDF has the same sha256, or conflict (intake-file-conflict) when different without overwriting. Moves a candidate literature into the library. Available on HTTP MCP and on stdio MCP --maintenance.",
+    "Consume a complete hash-verified upload and attach it as the existing literature's primary PDF through intake supplement. Returns {batch_id, file}: status is uploaded when missing, existing when the primary PDF has the same sha256, or attached when different (keeping the existing primary PDF untouched and storing the uploaded PDF as an attachment). Moves a candidate literature into the library. Available on HTTP MCP and on stdio MCP --maintenance.",
     object({ upload_id: id }),
     WRITE_LOCAL,
   ),
@@ -1452,7 +1453,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "recognize_literatures",
-    "Explicitly re-read the saved primary PDF of literatures marked needs-metadata and recognize them with the intake rules and configured sources; no model, no PDF download. Pass literature IDs or {kind:'needs-metadata'} for every marked paper with a PDF (at most 10,000). Returns the durable task; refused with pdf-reader-missing when this server cannot read PDFs.",
+    "Explicitly re-read the saved primary PDF of literatures marked needs-metadata and recognize them with intake rules and configured bibliographic sources; when a paper still remains unrecognized and an analysis model is configured, sends the opening pages' text to the model. Never downloads PDFs. Pass literature IDs or {kind:'needs-metadata'} for every marked paper with a PDF (at most 10,000). Returns the durable task; refused with pdf-reader-missing when this server cannot read PDFs.",
     object({
       selector: {
         oneOf: [
@@ -1526,7 +1527,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   WR,
   tool(
     "create_task",
-    "Save a durable Web-compatible task without executing it. request is {kind: processing, request: ProcessingTaskRequest}, {kind: metadata, idempotency_key, request: MetadataTaskRequest (providers optional)}, or {kind: acquire-pdf|parse-documents, idempotency_key, selector, policy?}. Scoped parsing selects only primary PDFs without the current deployment parse. Call control_task run explicitly after inspecting the saved scope.",
+    "Save a durable Web-compatible task without executing it. request is {kind: processing, request: ProcessingTaskRequest}, {kind: metadata, idempotency_key, request: MetadataTaskRequest (providers optional)}, or {kind: acquire-pdf|parse-documents, idempotency_key, selector, policy?} (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes collection_scope). Scoped parsing selects only primary PDFs without the current deployment parse. Call control_task run explicitly after inspecting the saved scope.",
     object({ request: { type: "object" } }),
     WRITE_LOCAL,
   ),
@@ -1644,13 +1645,13 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
 export const SHARED_VIEW_TOOLS: readonly Tool[] = [
   tool(
     "shared_view_query",
-    "Read the shared view of open Web workbench pages ({enabled, views, shows}). Call first when the user refers to 'this paper', 'this paragraph', 'here', or their current selection; rely on current=true. Returns IDs and anchors only; read-only.",
+    "Read the shared view of open Web workbench pages ({enabled, views, shows}). Call first when the user refers to 'this paper', 'this paragraph', 'here', or their current selection; rely on current=true. Returns IDs and anchors only (PDF page numbers are 1-based; convert with proofread_page = shared_view_page - 1 for 0-based proofread_page). Records the last-read timestamp in memory for the user's shared-view settings; makes no library writes.",
     object({}),
     true,
   ),
   tool(
     "shared_view_show",
-    "Send a waiting 'show to person' item to open Web pages (opens only on user click; returns {show_id, open_pages}). Pass note (1-200 chars) and target: {kind:'literature', literature_id, location?}, {kind:'scope', folder_id|batch_id|filter_id|query}, or {kind:'address', address}.",
+    "Send a waiting 'show to person' item to open Web pages (opens only on user click; returns {show_id, open_pages}). Pass note (1-200 chars) and target: {kind:'literature', literature_id, location?} (PDF page numbers in location are 1-based; proofread_page = shared_view_page - 1), {kind:'scope', folder_id|batch_id|filter_id|query}, or {kind:'address', address}.",
     object({
       target: { type: "object" },
       note: { type: "string", minLength: 1, maxLength: 200 },
@@ -1675,7 +1676,7 @@ export interface HttpOnDemandTopic {
   readonly tools: readonly string[];
 }
 
-/** Single source of truth for HTTP MCP core tools (ADR 0078, 27 tools). */
+/** Single source of truth for HTTP MCP core tools (ADR 0078). */
 export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "status",
   "search_library",
@@ -1706,7 +1707,7 @@ export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "export_bibliography",
 ] as const;
 
-/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, 9 topics / 93 tools). */
+/** Single source of truth for HTTP MCP on-demand topics (ADR 0078). */
 export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
   {
     topic: "reading",

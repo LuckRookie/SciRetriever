@@ -13,7 +13,11 @@ import {
   type FormDraftsScope,
   type FormDraftsPartResult,
 } from "@sciretriever/contracts";
-import { ftsMatchQuery, queryTerms } from "../../literature/query.js";
+import {
+  browseQuery,
+  ftsMatchQuery,
+  queryTerms,
+} from "../../literature/query.js";
 import { currentDraftMethodHash } from "../../document/draft-builder.js";
 import type { DraftPublicationService } from "../../document/draft-publication.js";
 import type {
@@ -60,8 +64,15 @@ export class DraftBackfillSelection {
     private readonly profile: string,
   ) {}
   async select(value: unknown, signal?: AbortSignal): Promise<Selection> {
-    const request = parseFormDraftsPreviewRequest(value),
-      selector = request.selector;
+    const request = parseFormDraftsPreviewRequest(value);
+    const selector =
+      request.selector.kind === "query"
+        ? { ...request.selector, query: browseQuery(request.selector.query) }
+        : request.selector;
+    const scope =
+      selector.kind === "query"
+        ? { collection_scope: selector.query.collection_scope ?? "all" }
+        : {};
     const terms =
       selector.kind === "query" && selector.query.text !== null
         ? queryTerms(selector.query.text)
@@ -78,6 +89,7 @@ export class DraftBackfillSelection {
             signal,
           );
     const counts = {
+      ...scope,
       matched: candidates.length,
       process: 0,
       process_parts: 0,

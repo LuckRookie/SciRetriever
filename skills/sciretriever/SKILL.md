@@ -11,7 +11,7 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 
 - `SKILL_DIR`：本文件所在的目录。`CONFIG_DIR`：连接设置的目录。安装时指定过别的目录，就记在本 skill 的 `connection-dir` 文件里；没记时是 `~/.config/sciretriever`。脚本省略 `--config-dir` 时就用它。`WORK_DIR`：你自己选的一个私有临时目录。
 - Python 命令：Linux、macOS 用 `python3`，Windows 用 `py -3` 或 `python`。
-- **按需取用的工具**：HTTP 版 MCP 只列出常用的核心工具。文中提到的工具不在你的工具列表里时，它是按需取用的：`more_tools({})` 列出类别（阅读与全文 `reading`、整理 `organize`、入库 `intake`、任务 `tasks`、加工与翻译 `processing`、提取 `extraction`、校订 `proofread`、配置 `configuration`、维护 `maintenance`），`more_tools({topic})` 取那一类工具的定义，再用 `call_tool({name, arguments})` 调用。经 `call_tool` 调用与直接调用效果相同；客户端会对每次 `call_tool` 征求确认。
+- **按需取用的工具**：HTTP 版 MCP 只列出常用的核心工具。文中提到的工具不在你的工具列表里时，它是按需取用的：`more_tools({})` 列出类别（阅读与全文 `reading`、整理 `organize`、入库 `intake`、任务 `tasks`、加工与翻译 `processing`、提取 `extraction`、校订 `proofread`、配置 `configuration`、维护 `maintenance`），`more_tools({topic})` 取那一类工具的定义，再用 `call_tool({name, arguments})` 调用。经 `call_tool` 调用与直接调用效果相同；是否对 `call_tool` 征求确认取决于所用客户端的权限设置。
 - 调 MCP 工具时，客户端里已接上 MCP 就直接调；没接上时用 `python3 "$SKILL_DIR/scripts/connection.py" mcp <工具名> --args @<JSON 文件>`。参数写进文件再传，Windows 的 PowerShell 也不会弄坏引号；工具返回业务失败（`isError: true`）或 JSON-RPC 错误时命令以非 0 退出并把错误写到 stderr（stdout 保留原响应）。
 - 入库接口的请求文件外层都是 `{"protocol_version":1,"request":…}`；`empty.json` 指 `{"protocol_version":1,"request":{}}`。
 
@@ -45,5 +45,5 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 - **联网、费用与写库先问。** 访问外部书目来源、获取 PDF、解析全文、加工与翻译要使用者明确同意，同意只对他说的那批有效。删除前说清能否恢复。
 - **以服务端的当前状态为准。** 中断或出错后先读批次或任务的状态，再继续。提交返回只表示后台已开始，不等于完成。
 - 入库可以命中已有文献、补全未填写的字段；不替换已有主 PDF：内容不同的 PDF 挂成这篇的附件（`attached`），照实报告“与主 PDF 不同，已作为附件保存”，要换成主 PDF 由使用者决定（[import.md](import.md#结果怎样处理)）。
-- 导入与上传程序遇到连接中断、5xx、`intake-unavailable` 等暂时性失败会自动按退避重传（最多 3 次，业务拒绝不重传），交完能交的文件后自动等待并结束批次（`/finish`）；未交文件在报告里按原因列出，日后仍可为单篇文献单独补交 PDF。
+- 导入与上传程序遇到连接中断、5xx、`intake-unavailable` 等暂时性失败会自动按退避重传（最多 3 次，业务拒绝不重传）；所有待交文件交齐后自动等待并结束批次（`/finish`），若有本地缺件或上传失败的文件则保持批次运行并打印结束命令，由使用者决定补齐后重跑还是手动结束；日后仍可为单篇文献单独补交 PDF。
 - 不读、不传使用者的浏览器 Cookie 或其他外部服务的凭据。
