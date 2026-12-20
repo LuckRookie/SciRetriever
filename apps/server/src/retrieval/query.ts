@@ -24,6 +24,7 @@ import { ftsMatchQuery, queryTerms } from "../literature/query.js";
 import { type RetrievalHit } from "./storage.js";
 import { RetrievalStorageError, RETRIEVAL_SCORE_RULE } from "./model.js";
 import { RetrievalStorageClient } from "../storage/sqlite/retrieval-client.js";
+import { loadWindowedCoverage, loadWindowedHits } from "./window-cache.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -336,85 +337,24 @@ export class MaterialContextService {
           initial.state_token !== expected.state_token)
       )
         throw new MaterialContextError("context-cursor-invalid");
-      const scope =
-        request.scope.kind === "library" ? [] : request.scope.literature_ids;
-      const explicitDocuments =
-        request.versions.kind === "default" ? null : request.versions.documents;
-      const includeDocumentGaps = request.kinds.includes("document");
-      const loadCoverage = async (): Promise<MaterialContextBundle["gaps"]> => {
-        const compute = async (): Promise<MaterialContextBundle["gaps"]> => {
-          try {
-            return await this.storage!.documentCoverage(
-              scope,
-              explicitDocuments,
-              includeDocumentGaps,
-            );
-          } catch (error) {
-            if (
-              !(error instanceof RetrievalStorageError) ||
-              error.code !== "index-stale"
-            )
-              throw error;
-            if (initial.source_revision === generation.source_revision)
-              throw new MaterialContextError("context-source-integrity");
-            return [{ code: "index-stale", literature_id: null }];
-          }
-        };
-        if (!window) return compute();
-        const key = JSON.stringify([
-          initial.state_token,
-          initial.source_revision,
-          generation.generation_id,
-          scope,
-          explicitDocuments,
-          includeDocumentGaps,
-        ]);
-        if (window.coverageKey !== key || window.coverage === undefined) {
-          window.coverage = await compute();
-          window.coverageKey = key;
-        }
-        return window.coverage;
-      };
-      const coverage = await loadCoverage();
+      const coverage = await loadWindowedCoverage(
+        this.storage!,
+        request,
+        { ...initial, generation },
+        () => {
+          throw new MaterialContextError("context-source-integrity");
+        },
+        window,
+      );
       const terms = queryTerms(request.query);
-      const versions =
-        request.versions.kind === "default"
-          ? null
-          : request.versions.documents.map((d) => d.document_version_id);
-      const rank = () =>
-        this.storage!.search(
-          ftsMatchQuery(request.query),
-          terms,
-          generation.generation_id,
-          scope,
-          request.kinds,
-          versions,
-          4097,
-          null,
-        );
-      const load = async () => {
-        if (!window) return rank();
-        const key = JSON.stringify([
-          initial.state_token,
-          initial.source_revision,
-          scope,
-          request.kinds,
-          versions,
-          terms,
-        ]);
-        if (window.key !== key || !window.result) {
-          window.result = await rank();
-          window.key = key;
-        }
-        return window.result;
-      };
-      const found = terms.length
-        ? await load()
-        : {
-            hits: [] as readonly RetrievalHit[],
-            candidateLimit: false,
-            relevanceLimited: false,
-          };
+      const found = await loadWindowedHits(
+        this.storage!,
+        request,
+        ftsMatchQuery(request.query),
+        terms,
+        { ...initial, generation },
+        window,
+      );
       const documents = new Map<
         string,
         {

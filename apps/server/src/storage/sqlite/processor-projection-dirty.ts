@@ -1,4 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
+const { collectedWhereSql }: typeof import("./library-state.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./library-state.ts"
+      : "./library-state.js",
+    import.meta.url,
+  ).href
+);
 import type * as Freshness from "./processor-freshness.js";
 
 const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
@@ -217,6 +225,7 @@ export function searchContextCandidate(
     scope: readonly string[];
     watermark: number | null;
     after: ContextSearchCursor | null;
+    collectedOnly?: boolean;
   },
 ): {
   watermark: number;
@@ -238,6 +247,10 @@ export function searchContextCandidate(
         )?.n ?? 0,
       );
     const scope = JSON.stringify(q.scope);
+    const collectedSql =
+      q.collectedOnly && q.scope.length === 0
+        ? ` AND EXISTS(SELECT 1 FROM processor_result_literatures l WHERE l.result_id=f.result_id AND ${collectedWhereSql(db, "l.literature_id")})`
+        : "";
     const afterRank = q.after?.freshness_rank ?? -1;
     const afterResult = q.after?.result_id ?? "";
     const afterRecord = q.after?.record_id ?? "";
@@ -250,7 +263,7 @@ export function searchContextCandidate(
          WHERE processor_result_fts MATCH ?
            AND r.rowid<=?
            AND (f.record_id<>'' OR NOT EXISTS(SELECT 1 FROM processor_record_projection p WHERE p.result_id=f.result_id))
-           AND (?='[]' OR EXISTS(SELECT 1 FROM processor_result_literatures l WHERE l.result_id=f.result_id AND l.literature_id IN (SELECT value FROM json_each(?))))
+           AND (?='[]' OR EXISTS(SELECT 1 FROM processor_result_literatures l WHERE l.result_id=f.result_id AND l.literature_id IN (SELECT value FROM json_each(?))))${collectedSql}
            AND ((CASE WHEN c.state='current' THEN 0 ELSE 1 END)>? OR ((CASE WHEN c.state='current' THEN 0 ELSE 1 END)=? AND (f.result_id>? OR (f.result_id=? AND f.record_id>?))))
          ORDER BY freshness_rank,f.result_id,f.record_id LIMIT 1`,
       )

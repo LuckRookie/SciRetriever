@@ -104,6 +104,63 @@ export function collectedMembersSql(ready: boolean) {
     : `SELECT DISTINCT literature_id FROM (${[stored, ...historicalCollectionProofs()].join(" UNION ALL ")})`;
 }
 
+function isCollectionReady(db: DatabaseSync): boolean {
+  const state = states.get(db);
+  if (state) return state.readPlan().collectionReady;
+  try {
+    const row = db
+      .prepare(
+        "SELECT collection_ready FROM library_state_progress WHERE singleton=1",
+      )
+      .get() as { collection_ready?: unknown } | undefined;
+    return row?.collection_ready === 1;
+  } catch {
+    return false;
+  }
+}
+
+/** SQL predicate restricting `column` to currently collected literatures. */
+export function collectedWhereSql(db: DatabaseSync, column: string): string {
+  return `${column} IN (${collectedMembersSql(isCollectionReady(db))})`;
+}
+
+export function visibleScopeSql(
+  db: DatabaseSync,
+  expression: string,
+  collectedOnly: boolean,
+): string {
+  return collectedOnly
+    ? `${visibleLiteratureSql(expression)} AND ${collectedWhereSql(db, expression)}`
+    : visibleLiteratureSql(expression);
+}
+
+export function libraryDocumentCoverageGaps(
+  db: DatabaseSync,
+  collectedOnly: boolean,
+): readonly {
+  code: "material-missing" | "representation-missing";
+  literature_id: null;
+}[] {
+  const missing = !!db
+    .prepare(
+      `SELECT 1 FROM literatures l WHERE ${visibleScopeSql(db, "l.literature_id", collectedOnly)} AND NOT EXISTS(SELECT 1 FROM literature_assets p WHERE p.literature_id=l.literature_id AND p.role='primary-pdf') LIMIT 1`,
+    )
+    .get();
+  const unrepresented = !!db
+    .prepare(
+      `SELECT 1 FROM literature_assets p WHERE ${visibleScopeSql(db, "p.literature_id", collectedOnly)} AND p.role='primary-pdf' AND NOT EXISTS(SELECT 1 FROM document_versions v JOIN document_defaults d ON d.document_version_id=v.document_version_id WHERE v.literature_id=p.literature_id AND v.source_asset_id=p.asset_id) LIMIT 1`,
+    )
+    .get();
+  return [
+    ...(missing
+      ? [{ code: "material-missing" as const, literature_id: null }]
+      : []),
+    ...(unrepresented
+      ? [{ code: "representation-missing" as const, literature_id: null }]
+      : []),
+  ];
+}
+
 export function recordCollectedLiteratures(
   db: DatabaseSync,
   targets: readonly string[] | LibraryCollectionTargets,

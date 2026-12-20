@@ -11,7 +11,9 @@ import {
   processorText,
   type ProcessorJson,
 } from "./processors.js";
+import { exactRecord, type ExactRecordIssue } from "./exact-keys.js";
 import {
+  DEFAULT_CONTEXT_BUDGET,
   parseMaterialContextBundle,
   parseMaterialContextRequest,
   RELEVANCE_RESULT_LIMIT,
@@ -34,8 +36,14 @@ export interface KnowledgeContextRequest {
   readonly budget: MaterialContextRequest["budget"];
   readonly continuation: string | null;
 }
-function fail(): never {
-  throw new ContractValidationError();
+function fail(issues: readonly ExactRecordIssue[] = []): never {
+  throw new ContractValidationError(
+    issues.map((i) => i.path),
+    issues,
+  );
+}
+function failField(path: string, reason: string): never {
+  fail([{ path, reason }]);
 }
 export function materialContextRequest(
   request: KnowledgeContextRequest,
@@ -56,17 +64,32 @@ export function materialContextRequest(
 export function parseKnowledgeContextRequest(
   value: unknown,
 ): KnowledgeContextRequest {
-  const r = processorExact(value, [
-    "schema_version",
-    "query",
-    "scope",
-    "kinds",
-    "versions",
-    "budget",
-    "continuation",
-  ]);
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    failField("$", "must be an object");
+  const r = exactRecord(
+    {
+      schema_version: 4,
+      scope: { kind: "library", collection_scope: "collected" },
+      kinds: ["document", "metadata", "knowledge"],
+      versions: { kind: "default" },
+      budget: DEFAULT_CONTEXT_BUDGET,
+      continuation: null,
+      ...(value as Record<string, unknown>),
+    },
+    [
+      "schema_version",
+      "query",
+      "scope",
+      "kinds",
+      "versions",
+      "budget",
+      "continuation",
+    ],
+    (issues) => fail(issues ?? []),
+  );
+  if (r.schema_version !== 3 && r.schema_version !== 4)
+    failField("schema_version", "must be 3 or 4");
   if (
-    (r.schema_version !== 3 && r.schema_version !== 4) ||
     !Array.isArray(r.kinds) ||
     !r.kinds.length ||
     r.kinds.length > 3 ||
@@ -75,7 +98,10 @@ export function parseKnowledgeContextRequest(
       (k) => !["metadata", "document", "knowledge"].includes(String(k)),
     )
   )
-    fail();
+    failField(
+      "kinds",
+      "must be a unique non-empty subset of ['document', 'metadata', 'knowledge']",
+    );
   const base = parseMaterialContextRequest({
     query: r.query,
     scope: r.scope,
@@ -90,7 +116,7 @@ export function parseKnowledgeContextRequest(
       r.continuation.length > 4096 ||
       !/^[A-Za-z0-9_-]+$/.test(r.continuation))
   )
-    fail();
+    failField("continuation", "must be a valid continuation token or null");
   return {
     ...base,
     schema_version: r.schema_version,

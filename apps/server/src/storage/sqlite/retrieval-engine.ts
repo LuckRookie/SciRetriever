@@ -7,6 +7,17 @@ const { visibleLiteratureSql }: typeof import("./intake-visibility.js") =
       import.meta.url,
     ).href
   );
+const {
+  visibleScopeSql,
+  libraryDocumentCoverageGaps,
+}: typeof import("./library-state.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./library-state.ts"
+      : "./library-state.js",
+    import.meta.url,
+  ).href
+);
 import { createHash, randomUUID } from "node:crypto";
 import { RELEVANCE_RESULT_LIMIT } from "@sciretriever/contracts";
 import { DatabaseSync } from "node:sqlite";
@@ -1828,6 +1839,7 @@ export class RetrievalStorageEngine {
       readonly document_version_id: string;
       readonly unit_ordinal: number;
     } | null,
+    collectedOnly = false,
   ): {
     readonly hits: readonly RetrievalHit[];
     readonly candidateLimit: boolean;
@@ -1846,7 +1858,7 @@ export class RetrievalStorageEngine {
       const join = scope.length === 0 ? "CROSS JOIN" : "JOIN";
       const rows = this.db
         .prepare(
-          `SELECT e.entry_id,e.generation_id,e.kind,e.literature_id,e.meta_literature_id,e.metadata_revision,e.metadata_sha256,e.document_version_id,e.representation_sha256,e.source_asset_id,e.source_asset_sha256,e.unit_start_utf8,e.unit_end_utf8,e.unit_sha256,e.section_id,e.unit_ordinal,e.is_default,e.translation_language,e.translation_sha256,retrieval_fts.title,retrieval_fts.body,(SELECT asset_id FROM literature_assets p WHERE p.literature_id=e.literature_id AND p.role='primary-pdf') AS primary_asset_id FROM retrieval_fts ${join} retrieval_entries e ON e.entry_id=retrieval_fts.rowid WHERE retrieval_fts MATCH ? AND ${visibleLiteratureSql("e.literature_id")} AND e.generation_id=? AND e.kind IN (SELECT value FROM json_each(?)) AND (json_array_length(?)=0 OR e.literature_id IN (SELECT value FROM json_each(?))) AND (e.kind='metadata' OR (?=0 AND e.is_default=1) OR (?=1 AND e.document_version_id IN (SELECT value FROM json_each(?)))) ORDER BY retrieval_fts.rowid LIMIT 4098`,
+          `SELECT e.entry_id,e.generation_id,e.kind,e.literature_id,e.meta_literature_id,e.metadata_revision,e.metadata_sha256,e.document_version_id,e.representation_sha256,e.source_asset_id,e.source_asset_sha256,e.unit_start_utf8,e.unit_end_utf8,e.unit_sha256,e.section_id,e.unit_ordinal,e.is_default,e.translation_language,e.translation_sha256,retrieval_fts.title,retrieval_fts.body,(SELECT asset_id FROM literature_assets p WHERE p.literature_id=e.literature_id AND p.role='primary-pdf') AS primary_asset_id FROM retrieval_fts ${join} retrieval_entries e ON e.entry_id=retrieval_fts.rowid WHERE retrieval_fts MATCH ? AND ${visibleScopeSql(this.db, "e.literature_id", collectedOnly && scope.length === 0)} AND e.generation_id=? AND e.kind IN (SELECT value FROM json_each(?)) AND (json_array_length(?)=0 OR e.literature_id IN (SELECT value FROM json_each(?))) AND (e.kind='metadata' OR (?=0 AND e.is_default=1) OR (?=1 AND e.document_version_id IN (SELECT value FROM json_each(?)))) ORDER BY retrieval_fts.rowid LIMIT 4098`,
         )
         .all(
           ftsQuery,
@@ -1969,6 +1981,7 @@ export class RetrievalStorageEngine {
         }[]
       | null,
     includeGaps = true,
+    collectedOnly = false,
   ): readonly {
     code: "material-missing" | "representation-missing";
     literature_id: string | null;
@@ -1994,26 +2007,8 @@ export class RetrievalStorageEngine {
       return [];
     }
     if (!includeGaps) return [];
-    if (!scope.length) {
-      const missing = !!this.db
-        .prepare(
-          `SELECT 1 FROM literatures l WHERE ${visibleLiteratureSql("l.literature_id")} AND NOT EXISTS(SELECT 1 FROM literature_assets p WHERE p.literature_id=l.literature_id AND p.role='primary-pdf') LIMIT 1`,
-        )
-        .get();
-      const unrepresented = !!this.db
-        .prepare(
-          `SELECT 1 FROM literature_assets p WHERE ${visibleLiteratureSql("p.literature_id")} AND p.role='primary-pdf' AND NOT EXISTS(SELECT 1 FROM document_versions v JOIN document_defaults d ON d.document_version_id=v.document_version_id WHERE v.literature_id=p.literature_id AND v.source_asset_id=p.asset_id) LIMIT 1`,
-        )
-        .get();
-      return [
-        ...(missing
-          ? [{ code: "material-missing" as const, literature_id: null }]
-          : []),
-        ...(unrepresented
-          ? [{ code: "representation-missing" as const, literature_id: null }]
-          : []),
-      ];
-    }
+    if (!scope.length)
+      return libraryDocumentCoverageGaps(this.db, collectedOnly);
     const rows = this.db
       .prepare(
         `SELECT l.literature_id,(SELECT p.asset_id FROM literature_assets p WHERE p.literature_id=l.literature_id AND p.role='primary-pdf') AS asset_id,EXISTS(SELECT 1 FROM document_defaults d JOIN document_versions v ON v.document_version_id=d.document_version_id WHERE v.literature_id=l.literature_id AND v.source_asset_id=(SELECT p.asset_id FROM literature_assets p WHERE p.literature_id=l.literature_id AND p.role='primary-pdf')) AS ready FROM literatures l WHERE ${visibleLiteratureSql("l.literature_id")} AND (json_array_length(?)=0 OR l.literature_id IN (SELECT value FROM json_each(?)))`,

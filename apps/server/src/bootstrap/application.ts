@@ -96,7 +96,7 @@ import {
   DuplicatesReader,
   DuplicatesService,
 } from "../literature/duplicates.js";
-import { MarkService } from "../literature/marks.js";
+import { countPdfArtifactPages, MarkService } from "../literature/marks.js";
 import { AttachmentService } from "../literature/attachments.js";
 import { NoteService } from "../literature/notes.js";
 import { SnapshotService } from "../analysis/snapshots.js";
@@ -2740,21 +2740,14 @@ async function createApplicationOwned(
       marks: new MarkService(
         database,
         (id) => library.detail(id),
-        async (asset, signal) => {
-          const accepted = await literatureArtifacts.withArtifact(
+        (asset, signal) =>
+          countPdfArtifactPages(
+            literatureArtifacts.withArtifact.bind(literatureArtifacts),
+            acceptPdf,
             asset,
-            async (chunks) => {
-              const bytes: Uint8Array[] = [];
-              for await (const chunk of chunks) {
-                signal?.throwIfAborted();
-                bytes.push(chunk);
-              }
-              return acceptPdf(Buffer.concat(bytes), 20000, signal);
-            },
-            { maxBytes: 256 * 1024 * 1024, ...(signal ? { signal } : {}) },
-          );
-          return accepted.page_count;
-        },
+            signal,
+          ),
+        (request, signal) => documentRead!.locate(request, signal),
       ),
       attachments,
       notes,

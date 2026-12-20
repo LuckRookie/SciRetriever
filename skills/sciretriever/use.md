@@ -26,38 +26,34 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 
 - 先检索，再读文献详情与全文；按服务端分页读取，不一次请求整库内容。按文字检索时带 `sort: "relevance"`，否则可能按入库时间排，前几条不对题。
 - **大库窗口续读与截断**：文本检索或筛选超出单窗上限时，返回会带 `scan_incomplete: true`、`scan_side`（`hits` 或 `members`）与 `next_window_cursor`；计数超过一万篇时会带 `count_truncated: true`。此时返回的是当前窗口的下界（零条也可能有更早命中）。保留同一检索词，把 `next_window_cursor` 作为 `window_cursor` 传给 `search_library`、`library_counts` 或 `library_facets` 可继续查更早一窗；需要精确总数时用按需工具 `library_exact_count`。
-- 一篇文献有没有全文，先看文献详情（`read_literature`）：主 PDF 没有默认文本、缺的步骤是解析时，就是还没有全文。这时照实告诉使用者这篇还没有全文，要解析全文才有。读全文的工具报错时先看错误码：是请求写错（输入无效）就按提示改请求，不要说成“这篇没有全文”。
+- 一篇文献有没有全文，可以直接看 `search_library` 每条自带的 `document_version_id`（无可读正文时为 `null`）或文献详情（`read_literature`）：主 PDF 没有默认文本、缺的步骤是解析时，就是还没有全文。`read_literature` 默认省略原始 `metadata_observations`（返回 `metadata_observations_count`），只有排查来源差异时再传 `include: ["observations"]`。读全文的工具报错时先看错误码：是请求写错（输入无效）就按提示改请求，不要说成“这篇没有全文”。
 - 一个连接复用同一个 MCP 会话，用完关闭。全库最多 64 个 MCP 会话，闲置 30 分钟后释放；超了返回 `mcp-session-limit`（429），按 `Retry-After` 等一会再试。
 - 打开阅读一篇候选不会让它进入文献库。
-- **读全文的顺序**：`document_read` 先 `describe`（看阅读层与译文的状态），再 `layers` 取概览（`part: "overview"`），需要时取脉络（`part: "outline"`，每页最多 50 条），最后用 `outline` 找节、用 `slice` 读原文片段。要译文或对照时，`slice` 带 `text: "translation"` 或 `"bilingual"`，可选 `target_language`（默认是文献库的语言）；没有译文时返回 `translation-unavailable`。其余读法（逐段 `segments`、译文单元 `translation`、图表 `figures`、参考文献原文 `reference-texts`、依据 `evidence` 等）在按需取用的 `document_inspect` 里，读法交错工具会提示该用哪个。
+- **读全文的顺序**：`document_read` 的 `describe`、`outline`、`layers`、`slice`、`locate` 都既可直接传 `literature_id`（服务端自动解析默认可读正文并在响应 `document.document_version_id` 中回显锁定版本），也支持原有传 `document_version_id` 的用法。建议先 `describe`（看阅读层与译文的状态），再 `layers` 取概览（`part: "overview"`），需要逐段脉络时再分页取 `part: "outline"`（每页最多 50 条），最后用 `outline` 找节、用 `slice` 读原文片段，或用 `locate` 按原文片段直接反查 UTF-8 位置、前后文、所在句与可直接交给 `marks_manage` 的 `document` 锚点。要译文或对照时，`slice` 带 `text: "translation"` 或 `"bilingual"`，可选 `target_language`（默认是文献库的语言）；没有译文时返回 `translation-unavailable`。其余读法（逐段 `segments`、译文单元 `translation`、图表 `figures`、按条分页返回完整 JSON 对象的参考文献原文 `reference-texts`、依据 `evidence` 等）在按需取用的 `document_inspect` 里，读法交错工具会提示该用哪个。
 - 解析过全文的文献可能带有译文（机器翻译，默认简体中文）。读全文时先看文档说明里的译文状态；使用者要中文或对照时，按接口定义用译文或对照的读法。**引用、摘录原话和给出处时一律用原文**，译文只用来帮助阅读，并向使用者说明它是机器翻译。没有译文时照实说，不要自己翻译后冒充库里的译文。
-- 解析过全文的文献通常还有**概览与脉络**：概览是提要、作者列的关键词、各节的节旨与主干段的批语、作者给出的数据和作者自己写出的局限；脉络是正文每一段一条批语和它在这一段原文里的依据。它们只复述原文，不含模型自己的评判。要判断一篇文献值不值得读、或要快速掌握它的内容时，先读文档说明里的阅读层状态，有就先取概览，需要时取脉络，再读全文。批语与提要是机器写的，向使用者转述时说明这一点；**引用和摘录用依据里的原文**。没有阅读层时照实说（长文档与很短的文献没有），不要自己总结后冒充库里的概览。
+- 解析过全文的文献通常还有**概览与脉络**：概览（`layers` `part: "overview"`）只返回全篇总览（提要、作者列的关键词、主干结论、作者给出的数据、局限、阅读建议）与各节一句话节旨（不含逐段批语）；脉络（`part: "outline"`）按页返回正文逐段批语及原文依据。它们只复述原文，不含模型自己的评判。要判断一篇文献值不值得读、或要快速掌握它的内容时，先读文档说明里的阅读层状态，有就先取概览，需要逐段要点时再分页取脉络，再读全文。批语与提要是机器写的，向使用者转述时说明这一点；**引用和摘录用依据里的原文**。没有阅读层时照实说（长文档与很短的文献没有），不要自己总结后冒充库里的概览。
 - 入库后核对：读取批次状态、进度与报告（`intake_batch_status`、`intake_batch_report`），再按使用者要求检索新入库的文献。
 
 ## 跨篇找原文证据（`search_context`）
 
 `search_library` 按篇找文献（返回题名、作者、摘要等列表项）；当使用者要**跨多篇已解析文献直接检索正文段落、找出带依据定位的原话**，或同时检已保存的加工/知识结果时，直接调用核心工具 `search_context`，不要逐篇把整篇全文读进上下文。
 
-- `kind: "material"` 检索库内已有的书目与已解析全文（不触发重建索引或模型调用）；`kind: "knowledge"` 另把已保存的算子/知识结果一并纳入（`request` 需带 `schema_version: 3`）。
+- `kind: "material"` 检索库内已有的书目与已解析全文（不触发重建索引或模型调用）；`kind: "knowledge"` 另把已保存的算子/知识结果一并纳入（`schema_version` 省略时默认 `4`）。
+- 只有 `request.query` 必填；其余字段均有默认值：`scope` 默认仅已收录文献库（不会暗自扩到候选，要包含候选须显式写 `scope: { "kind": "library", "collection_scope": "all" }`），`versions` 默认 `default`，`budget` 默认 20 条 / 32 KiB，`continuation` 默认 `null`。参数校验失败会在错误中指明具体字段路径。
 - 命中项自带 `reference`（含 `document_version_id`、`start_utf8`、`end_utf8`）与 `evidence`，可直接用于引用或传给 `document_read` / `marks_manage`。
 - 若返回 `coverage: "index-stale"`，结果仍含已校验命中，可告知使用者索引尚未跟上最新改动；翻页把返回的 `continuation` 原样带回下一次请求。
-- 最小可用请求示例（在全库或指定文献中检索正文段落）：
+- 最小可用请求示例（默认在已收录文献库中检索）：
 
 ```json
 {
   "kind": "material",
   "request": {
-    "query": "retrieval augmented generation",
-    "scope": { "kind": "library" },
-    "kinds": ["document"],
-    "versions": { "kind": "default" },
-    "budget": { "max_items": 8, "max_bytes": 32768, "token_limit": null },
-    "continuation": null
+    "query": "retrieval augmented generation"
   }
 }
 ```
 
-限定在几篇文献内时，将 `scope` 改为 `{ "kind": "literatures", "literature_ids": ["<UUID>"] }`。
+限定在几篇文献内时，加 `"scope": { "kind": "literatures", "literature_ids": ["<UUID>"] }`；只看正文段落时加 `"kinds": ["document"]`。
 
 ## 共同视野
 
@@ -73,7 +69,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 
 - **读**：`marks_query`。`{operation: "list", request: {literature_id}}` 按阅读顺序列出一篇文献的批注：颜色（黄、蓝、绿、红、紫，默认含义依次是重点、方法、结论、疑问、待查）、所划原文、笔记、在 PDF 与全文上的位置。`{operation: "export", request: {literature_id, format: "markdown"|"json"}}` 导出。向使用者转述时说清是他自己划的、写的。
 - **写**：`marks_manage`，只在使用者要你划线或记笔记时用。
-  - 新建高亮：`{operation: "create", request: {literature_id, kind: "highlight", color, quote, note?, document?: {document_version_id, start_utf8, end_utf8}, pdf?: {...}}}`。`quote` 是作者的原文，逐字从全文里取，不写你自己的话。在全文上划，就用全文的位置：读脉络时每条依据都带它在全文里的字节范围，可以直接用。
+  - 新建高亮：`{operation: "create", request: {literature_id, kind: "highlight", color, quote, prefix?, suffix?, note?, document?: {document_version_id, start_utf8, end_utf8}, pdf?: {...}}}`。`quote` 是作者的原文，逐字从全文里取，不写你自己的话。可以直接只传 `quote`（可选 `prefix`/`suffix` 消歧），服务端会在默认正文中定位并核对 UTF-8 区间后直接创建；多处命中且未消歧时不会创建，而是返回带上下文的候选列表（可补 `prefix`/`suffix` 或直接选用候选的 `document` 锚点再创建）；零命中时报错并附最接近片段。也可以先用 `document_read` 的 `locate` 查到 `document` 锚点或直接沿用脉络依据的字节范围。
   - 框选只用于 PDF 上的一块区域（图、表），要给 `pdf: {sha256, page, rects}`。
   - 改颜色或笔记用 `update {mark_id, ...}`；删除用 `delete {mark_id}`，30 天内可以 `restore`。删除或改动使用者已有的批注前先问他。
 - 同一条批注在 PDF、全文、脉络、概览上都会显示：阅读页按原文在另一份材料上找到位置并补存，找不到的标“仅 PDF”或“仅全文”。PDF 的译文页上只在那一段旁画一条色线。

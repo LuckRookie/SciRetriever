@@ -247,6 +247,9 @@ export class KnowledgeContextService {
           continue;
         }
         try {
+          const collectedOnly =
+            request.scope.kind === "library" &&
+            request.scope.collection_scope === "collected";
           const page = await this.results.contextPage(
             request.query,
             request.scope.kind === "library"
@@ -255,6 +258,7 @@ export class KnowledgeContextService {
             cursor.watermark,
             cursor.after,
             signal,
+            collectedOnly,
           );
           cursor = {
             ...cursor,

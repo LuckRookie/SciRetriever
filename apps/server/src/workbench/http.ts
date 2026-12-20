@@ -172,6 +172,10 @@ import { attachmentErrorStatus } from "./attachment-http.js";
 import { AttachmentError } from "../literature/attachments.js";
 import { NoteError } from "../literature/notes.js";
 import {
+  documentReadKindFromPath,
+  extraHttpErrorDetails,
+} from "../entry/document-read-helpers.js";
+import {
   SharedViewService,
   handleSharedViewGet,
   handleSharedViewPost,
@@ -4007,6 +4011,7 @@ function createQueryHttpHandler(
       case "/api/v1/query/document-draft-differences":
       case "/api/v1/query/document-translation":
       case "/api/v1/query/document-layers":
+      case "/api/v1/query/document-locate":
       case "/api/v1/query/document-resource":
       case "/api/v1/query/material-evidence":
       case "/api/v1/query/evidence-resolve": {
@@ -4023,33 +4028,7 @@ function createQueryHttpHandler(
         response.once("close", abort);
         streams.add(response);
         try {
-          const kind =
-            url.pathname === "/api/v1/query/document-default"
-              ? "default"
-              : url.pathname === "/api/v1/query/document-describe"
-                ? "describe"
-                : url.pathname === "/api/v1/query/document-outline"
-                  ? "outline"
-                  : url.pathname === "/api/v1/query/document-segments"
-                    ? "segments"
-                    : url.pathname === "/api/v1/query/document-resources"
-                      ? "resources"
-                      : url.pathname ===
-                          "/api/v1/query/document-draft-differences"
-                        ? "draft-differences"
-                        : url.pathname === "/api/v1/query/document-translation"
-                          ? "translation"
-                          : url.pathname === "/api/v1/query/document-layers"
-                            ? "layers"
-                            : url.pathname === "/api/v1/query/document-slice"
-                              ? "slice"
-                              : url.pathname ===
-                                  "/api/v1/query/document-resource"
-                                ? "resource"
-                                : url.pathname ===
-                                    "/api/v1/query/material-evidence"
-                                  ? "material"
-                                  : "evidence";
+          const kind = documentReadKindFromPath(url.pathname);
           const readRequest =
             kind === "evidence" &&
             command.request &&
@@ -4095,14 +4074,16 @@ function createQueryHttpHandler(
         }
         return;
       }
-      case "/api/v1/query/read": {
-        const request = object(command.request, ["literature_id"]);
+      case "/api/v1/query/read":
         json(response, 200, {
           protocol_version: 1,
-          detail: await executeQuery(application, "literature-read", request),
+          detail: await executeQuery(
+            application,
+            "literature-read",
+            command.request,
+          ),
         });
         return;
-      }
       case "/api/v1/query/references":
         json(response, 200, {
           protocol_version: 1,
@@ -4335,7 +4316,7 @@ function createQueryHttpHandler(
                   : /invalid/.test(code)
                     ? 400
                     : 422,
-              { protocol_version: 1, code },
+              { protocol_version: 1, code, ...extraHttpErrorDetails(error) },
             );
           return;
         }
@@ -4445,9 +4426,7 @@ function createQueryHttpHandler(
         json(response, status, {
           protocol_version: 1,
           code,
-          ...(error instanceof DocumentReadError && error.details
-            ? error.details
-            : {}),
+          ...extraHttpErrorDetails(error),
         });
       }),
     close: () => {

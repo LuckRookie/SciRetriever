@@ -102,6 +102,7 @@ export type MarkOperation =
         literature_id: string;
         kind: MarkKind;
         mark_id: string | null;
+        document_version_id?: string | null;
       };
     }
   | {
@@ -270,12 +271,14 @@ function assertValidMarkAnchors(
   quote: string,
   pdf: MarkPdfAnchor | null,
   document: MarkDocumentAnchor | null,
+  allowQuoteOnly = false,
 ): void {
-  // A region lives on a single PDF page; a highlight needs its words and a place.
+  // A region lives on a single PDF page; a highlight needs its words and a place
+  // (or quote-only when server-side positioning will resolve the document anchor).
   if (
     markKind === "region"
       ? !pdf || pdf.continued !== undefined
-      : !quote.trim() || (!pdf && !document)
+      : !quote.trim() || (!allowQuoteOnly && !pdf && !document)
   )
     fail();
 }
@@ -329,8 +332,11 @@ export function parseMarkOperation(value: unknown): MarkOperation {
       "quote",
       "quote_prefix",
       "quote_suffix",
+      "prefix",
+      "suffix",
       "pdf",
       "document",
+      "document_version_id",
       "mark_id",
     ]);
     const markKind = kind(r.kind),
@@ -338,7 +344,35 @@ export function parseMarkOperation(value: unknown): MarkOperation {
       document =
         r.document == null ? null : parseMarkDocumentAnchor(r.document),
       quote = text(r.quote ?? "", MARK_LIMITS.quote);
-    assertValidMarkAnchors(markKind, quote, pdf, document);
+    assertValidMarkAnchors(markKind, quote, pdf, document, true);
+    const quotePrefix = text(r.quote_prefix ?? "", MARK_LIMITS.context),
+      prefixAlias = text(r.prefix ?? "", MARK_LIMITS.context),
+      quoteSuffix = text(r.quote_suffix ?? "", MARK_LIMITS.context),
+      suffixAlias = text(r.suffix ?? "", MARK_LIMITS.context);
+    if (
+      r.quote_prefix !== undefined &&
+      r.prefix !== undefined &&
+      quotePrefix !== prefixAlias
+    )
+      fail();
+    if (
+      r.quote_suffix !== undefined &&
+      r.suffix !== undefined &&
+      quoteSuffix !== suffixAlias
+    )
+      fail();
+    const documentVersionId =
+      r.document_version_id == null
+        ? null
+        : parseAssetId(r.document_version_id);
+    if (
+      documentVersionId !== null &&
+      (markKind === "region" ||
+        pdf !== null ||
+        (document !== null &&
+          document.document_version_id !== documentVersionId))
+    )
+      fail();
     return {
       operation: op,
       request: {
@@ -347,10 +381,13 @@ export function parseMarkOperation(value: unknown): MarkOperation {
         color: color(r.color),
         note: text(r.note ?? "", MARK_LIMITS.note),
         quote,
-        quote_prefix: text(r.quote_prefix ?? "", MARK_LIMITS.context),
-        quote_suffix: text(r.quote_suffix ?? "", MARK_LIMITS.context),
+        quote_prefix: r.prefix !== undefined ? prefixAlias : quotePrefix,
+        quote_suffix: r.suffix !== undefined ? suffixAlias : quoteSuffix,
         pdf,
         document,
+        ...(documentVersionId !== null
+          ? { document_version_id: documentVersionId }
+          : {}),
         mark_id: r.mark_id == null ? null : parseMarkId(r.mark_id),
       },
     };

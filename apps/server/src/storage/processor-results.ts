@@ -915,6 +915,7 @@ export class SqliteProcessorStorage implements ProcessorStore {
     watermark: number | null,
     after: ContextSearchCursor | null,
     signal?: AbortSignal,
+    collectedOnly = false,
   ) {
     return this.readWork(async () => {
       const ctx = this.contextScope.getStore();
@@ -929,7 +930,7 @@ export class SqliteProcessorStorage implements ProcessorStore {
         freshness: ContextCandidateFreshness | null;
       }>(
         "context-search",
-        { query: this.fts(query), scope, watermark, after },
+        { query: this.fts(query), scope, watermark, after, collectedOnly },
         signal,
       );
       if (!page.row)

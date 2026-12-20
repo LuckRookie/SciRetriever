@@ -1,4 +1,4 @@
-import { ContractValidationError } from "./index.js";
+import { ContractValidationError, parseAssetId } from "./index.js";
 
 export const LIBRARY_BASE_SORTS = [
   "intake-desc",
@@ -45,11 +45,32 @@ const TABLE_FIELD_KEYS = [
   "intake_origin",
   "child_counts",
   "software",
+  "document_version_id",
 ] as const;
 
 export function optionalTableFieldKeys(value: unknown): string[] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return [];
   return TABLE_FIELD_KEYS.filter((key) => Object.hasOwn(value, key));
+}
+
+const DETAIL_OPTIONAL_KEYS = [
+  "needs_metadata",
+  "bibliography_from_original_text",
+  "has_children",
+  "software",
+  "document_version_id",
+  "collected",
+  "deleted_at",
+  "deleted_folder_paths",
+  "draft_facts",
+  "text_level",
+  "metadata_observations_count",
+] as const;
+
+export function optionalDetailFieldKeys(
+  input: Record<string, unknown>,
+): string[] {
+  return DETAIL_OPTIONAL_KEYS.filter((key) => Object.hasOwn(input, key));
 }
 
 function parseNonNegativeCount(value: unknown, field: string): number {
@@ -86,6 +107,7 @@ export function parseOptionalTableFields(
   readonly intake_origin?: IntakeOrigin | null;
   readonly child_counts?: LiteratureChildCounts;
   readonly software?: boolean;
+  readonly document_version_id?: string | null;
 } {
   if (Object.hasOwn(r, "has_children") && typeof r.has_children !== "boolean")
     throw new ContractValidationError(["has_children"]);
@@ -99,6 +121,7 @@ export function parseOptionalTableFields(
     intake_origin?: IntakeOrigin | null;
     child_counts?: LiteratureChildCounts;
     software?: boolean;
+    document_version_id?: string | null;
   } = {};
   if (Object.hasOwn(r, "has_children"))
     out.has_children = r.has_children as boolean;
@@ -116,5 +139,10 @@ export function parseOptionalTableFields(
   }
   if (Object.hasOwn(r, "child_counts"))
     out.child_counts = parseChildCounts(r.child_counts);
+  if (Object.hasOwn(r, "document_version_id"))
+    out.document_version_id =
+      r.document_version_id === null
+        ? null
+        : String(parseAssetId(r.document_version_id));
   return out;
 }

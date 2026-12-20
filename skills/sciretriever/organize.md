@@ -4,7 +4,7 @@
 
 ## 文件夹
 
-- **看有哪些**：`folders_query` 的 `{operation: "list", request: {}}` 列出整棵文件夹树。每个文件夹带 `own_count`（直接放在里面的篇数）和 `total_count`（连同子文件夹，同一篇只算一次）。
+- **看有哪些**：`folders_query` 的 `{operation: "list", request: {name?, limit?, cursor?}}` 列出文件夹（不传参数时返回 `{items}`；按名称子串过滤 `name` 或传 `limit`/`cursor` 分页时返回 `{items, total, next_cursor}`）。每个文件夹带 `own_count`（直接放在里面的篇数）和 `total_count`（连同子文件夹，同一篇只算一次）。
 - **看里面有哪些文献**：`search_library` 的 `query.folder: {id, include_descendants}`；`include_descendants: true` 连子文件夹一起列。
 - **新建、改名、移动**：`folders_manage` 的 `create {name, parent_id?, position?}`、`rename {folder_id, name}`、`move {folder_id, parent_id, position}`。`parent_id` 为 `null` 表示放在最上层。名字不超过 128 个字符。
 - **放入、拿出**：`add` / `remove`，请求 `{folder_id, literature_ids}`，一次最多 1000 篇，多的分几次。把候选放进文件夹会让它进入文献库（见 [use.md](use.md#整理文献库)）。`remove` 只让文献离开这个文件夹，不移出文献库。

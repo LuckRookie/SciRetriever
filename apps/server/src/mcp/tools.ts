@@ -19,6 +19,7 @@ export const DOCUMENT_READ_OPERATIONS = [
   "outline",
   "layers",
   "slice",
+  "locate",
 ] as const;
 
 export const DOCUMENT_INSPECT_OPERATIONS = [
@@ -630,7 +631,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "folders_query",
-    "Read the folder tree with direct/descendant paper counts, preview folder deletion, or export folders. operation: list ({}), delete-preview ({folder_id}), export ({cursor, limit: 1..1000}). Read-only.",
+    "Read folders with direct/descendant counts, preview deletion, or export. list: {name?, limit?, cursor?} (substring filter + pagination); delete-preview: {folder_id}; export: {cursor, limit: 1..1000}. Read-only.",
     object({
       operation: { enum: ["list", "delete-preview", "export"] },
       request: { type: "object" },
@@ -704,7 +705,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "search_library",
-    "Search or list existing literature with LibraryQuery filters, sort, and pagination (or legacy text); never triggers discovery or downloads. Set query.deleted: true for recently deleted papers (default sort deleted-desc, includes deleted_at). Non-empty query.text defaults sort to relevance. Returns items, total, cursors, and scan_incomplete.",
+    "Search or list existing literature with LibraryQuery filters, sort, and pagination (or legacy text); never triggers discovery or downloads. Each item includes default text document_version_id (or null). Non-empty query.text defaults sort to relevance. query.deleted: true lists recently deleted papers. Returns items, total, cursors.",
     {
       type: "object",
       oneOf: [
@@ -740,12 +741,22 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_literature",
-    "Read metadata, assets, parse info, software flag, identity assessment, draft_facts and each PDF's default_text (document_version_id, text_level, draft_facts). Works for recently deleted papers (adds deleted_at, deleted_folder_paths). Never starts proofreading; IDs and hashes are stable.",
-    object({ literature_id: id }),
+    "Read metadata, assets, parse info, software flag, identity assessment, draft_facts, and each PDF's default_text. Omits raw metadata_observations by default (reports metadata_observations_count); pass include:['observations'] to include them. Works for recently deleted papers. Never starts proofreading.",
+    object(
+      {
+        literature_id: id,
+        include: {
+          type: "array",
+          items: { enum: ["observations"] },
+          uniqueItems: true,
+        },
+      },
+      ["literature_id"],
+    ),
   ),
   tool(
     "document_read",
-    "Read a parsed paper's summary, outline, reading layers, or bounded text slices (read-only). Operations: describe ({document_version_id, target_language?}), outline ({document_version_id, limit, cursor, annotation_id?}), layers ({document_version_id, part:'overview'|'outline', text?, format?, limit?, cursor?}), slice ({document_version_id, selector, max_bytes, continuation, text?}).",
+    "Read a parsed paper's summary, outline, reading layers, bounded slices, or locate a quote (read-only). Accepts document_version_id or literature_id (resolves default readable text and echoes document.document_version_id). Operations: describe, outline, layers (overview = paper overview + section summaries; outline = paged points), slice, locate ({quote, prefix?, suffix?}).",
     object({
       operation: {
         enum: [...DOCUMENT_READ_OPERATIONS],
@@ -755,7 +766,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "document_inspect",
-    "Inspect lower-level document structures, translations, evidence, resources, and audit details on fixed document versions (draft|proofread). Operations: segments ({document_version_id, section_id, limit, cursor, annotation_id?, roles?}), translation ({document_version_id, section_id, limit, cursor, target_language?}), figures/reference-texts ({document_version_id, annotation_id, max_bytes, continuation}), parts ({literature_id, offset, limit}), corrections/draft-differences ({document_version_id, segment_id, max_bytes, continuation}), parsing-status ({literature_id, asset_id}), default ({literature_id, asset_id, asset_sha256}), resources ({document_version_id, limit, cursor}), resource ({document_version_id, resource_id}; returns MCP image content + ImageDescription, max_bytes/continuation not applicable), evidence ({evidence, max_bytes, continuation}), material ({literature_id, asset_id}). Bounded and read-only.",
+    "Inspect lower-level document structures, translations, evidence, resources, and audit details on fixed document versions (draft|proofread). Operations: segments ({document_version_id, section_id, limit, cursor, annotation_id?, roles?}), translation ({document_version_id, section_id, limit, cursor, target_language?}), figures ({document_version_id, annotation_id, max_bytes, continuation}), reference-texts ({document_version_id|literature_id, annotation_id?, limit?, cursor?}; paged JSON items), parts ({literature_id, offset, limit}), corrections/draft-differences ({document_version_id, segment_id, max_bytes, continuation}), parsing-status ({literature_id, asset_id}), default ({literature_id, asset_id, asset_sha256}), resources ({document_version_id, limit, cursor}), resource ({document_version_id, resource_id}; returns MCP image content + ImageDescription, max_bytes/continuation not applicable), evidence ({evidence, max_bytes, continuation}), material ({literature_id, asset_id}). Bounded and read-only.",
     object({
       operation: {
         enum: [...DOCUMENT_INSPECT_OPERATIONS],
@@ -778,7 +789,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "search_context",
-    "Search existing source text (kind:'material') or mixed source + processor results (kind:'knowledge', schema_version 4 or 3). Source hits carry text_level=draft|proofread; result hits carry freshness, text_level, coverage and structured fields. Follows continuation; index-stale still returns verified hits. Read-only; never rebuilds or calls models.",
+    "Search source text (kind:'material') or mixed source + processor results (kind:'knowledge'). Only request.query is required; defaults: scope collected library (pass scope.collection_scope:'all' for candidates), default versions, budget 20 items / 32 KiB. Follows continuation; validation errors report field paths. Read-only.",
     object({
       kind: { enum: ["material", "knowledge"] },
       request: { type: "object" },
@@ -919,7 +930,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "marks_manage",
-    "Create, update, delete, restore, or place reading marks (highlights, regions, notes) on a paper. create: {literature_id, kind: highlight|region, color: yellow|blue|green|red|purple, note?, quote?, pdf?, document?}; update: {mark_id, ...}; delete/restore: {mark_id}; place: {mark_id, target, similarity, method}.",
+    "Create, update, delete, restore, or place reading marks. create: {literature_id, kind: highlight|region, color, note?, quote?, prefix?/suffix?, pdf?, document?, document_version_id?}; highlights with quote only are positioned server-side (returns candidates if ambiguous, error + closest if not found). update/delete/restore/place unchanged.",
     object({
       operation: { enum: ["create", "update", "delete", "restore", "place"] },
       request: { type: "object" },

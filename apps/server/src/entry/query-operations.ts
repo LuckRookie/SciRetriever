@@ -56,6 +56,12 @@ import {
 } from "./library-transfer.js";
 import { queryTags } from "./tag-operations.js";
 import { readTaskQuery } from "./task-read.js";
+import {
+  locateDocumentQuery,
+  readLiteratureQuery,
+  readReferenceTextsQuery,
+  resolveDocumentTarget,
+} from "./document-read-helpers.js";
 
 export class ProductOperationError extends Error {
   constructor(
@@ -145,6 +151,7 @@ export const QUERY_OPERATIONS = [
   "attachments",
   "notes",
   "literature-read",
+  "literature-read-mcp",
   "artifact-chunk",
   "bibliography-export",
   "references",
@@ -156,6 +163,8 @@ export const QUERY_OPERATIONS = [
   "document-annotation",
   "document-figures",
   "document-reference-texts",
+  "document-reference-texts-page",
+  "document-locate",
   "proofread-text",
   "reading-status",
   "proofread-inspect",
@@ -236,10 +245,7 @@ async function readQuery(
     return q.indexRefreshStatus();
   }
   if (q.readiness.status !== "ready" || !q.query) unavailable();
-  if (
-    operation === "document-figures" ||
-    operation === "document-reference-texts"
-  ) {
+  if (operation === "document-figures") {
     if (!q.annotationRead) unavailable();
     const r = operationRecord(value, [
       "document_version_id",
@@ -247,14 +253,20 @@ async function readQuery(
       "max_bytes",
       "continuation",
     ]);
-    return q.annotationRead.read(
-      {
-        ...r,
-        field: operation === "document-figures" ? "figures" : "references",
-      },
-      signal,
-    );
+    return q.annotationRead.read({ ...r, field: "figures" }, signal);
   }
+  if (
+    operation === "document-reference-texts" ||
+    operation === "document-reference-texts-page"
+  )
+    return readReferenceTextsQuery(
+      q,
+      value,
+      signal,
+      operation === "document-reference-texts-page",
+    );
+  if (operation === "document-locate")
+    return locateDocumentQuery(q, value, signal);
   const directQuery = {
     filters: q.filters,
     folders: q.folders,
@@ -458,7 +470,9 @@ async function readQuery(
   }
   if (operation === "document-layers") {
     if (!q.documentRead) unavailable();
-    const request = parseDocumentLayersRequest(value);
+    const request = parseDocumentLayersRequest(
+      await resolveDocumentTarget(q, value),
+    );
     const result = await q.documentRead.layers(request, signal);
     try {
       return parseDocumentLayersResult(result, request);
@@ -565,7 +579,11 @@ async function readQuery(
     const reader = q.documentRead;
     if (!reader) unavailable();
     const kind = operation.slice(9) as DocumentReadOperation;
-    const request = parseDocumentReadRequest(kind, value);
+    const input =
+      kind === "describe" || kind === "outline" || kind === "slice"
+        ? await resolveDocumentTarget(q, value)
+        : value;
+    const request = parseDocumentReadRequest(kind, input);
     const handlers: Record<
       DocumentReadOperation,
       (req: unknown, sig?: AbortSignal) => Promise<unknown>
@@ -602,11 +620,9 @@ async function readQuery(
     case "library-search":
       return q.query.search(value, signal, "browse");
     case "literature-read":
-      return q.query.detail(
-        parseLiteratureId(
-          operationRecord(value, ["literature_id"]).literature_id,
-        ),
-      );
+      return readLiteratureQuery(q, value, true);
+    case "literature-read-mcp":
+      return readLiteratureQuery(q, value, false);
     case "references":
       return q.query.references(value);
     case "reference-read":

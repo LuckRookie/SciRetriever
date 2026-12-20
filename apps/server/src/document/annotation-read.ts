@@ -2,7 +2,9 @@ import {
   annotationRecord,
   annotationInteger,
   parseAssetId,
+  parseDocumentReferenceTextsPageRequest,
   canonicalJsonBytes,
+  type DocumentReferenceTextsPageResult,
 } from "@sciretriever/contracts";
 import { createHash } from "node:crypto";
 import { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
@@ -103,6 +105,79 @@ export class AnnotationReadService {
       ),
       continuation:
         end < bytes.length
+          ? Buffer.from(
+              JSON.stringify({
+                ...body,
+                digest: createHash("sha256")
+                  .update(canonicalJsonBytes(body))
+                  .digest("hex"),
+              }),
+            ).toString("base64url")
+          : null,
+    };
+  }
+  /** Paginated complete JSON reference items; cursor pins the annotation version. */
+  async readReferencesPage(
+    value: unknown,
+    signal?: AbortSignal,
+  ): Promise<DocumentReferenceTextsPageResult> {
+    const r = parseDocumentReferenceTextsPageRequest(value);
+    let id = r.annotation_id;
+    let offset = 0;
+    if (r.cursor !== null) {
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(
+          new TextDecoder("utf8", { fatal: true }).decode(
+            Buffer.from(r.cursor, "base64url"),
+          ),
+        );
+      } catch {
+        throw new AnnotationError("annotation-invalid");
+      }
+      const c = annotationRecord(decoded, [
+        "document",
+        "annotation",
+        "offset",
+        "digest",
+      ]);
+      const { digest, ...body } = c;
+      if (
+        c.document !== r.document_version_id ||
+        typeof c.annotation !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(c.annotation) ||
+        (id !== null && id !== c.annotation) ||
+        digest !==
+          createHash("sha256").update(canonicalJsonBytes(body)).digest("hex")
+      )
+        throw new AnnotationError("annotation-invalid");
+      id = c.annotation;
+      offset = annotationInteger(c.offset, 1);
+    }
+    const a = id
+      ? await this.storage.byId(id, signal)
+      : await this.storage.current(r.document_version_id, signal);
+    if (!a) throw new AnnotationError("annotation-missing");
+    if (a.document_version_id !== r.document_version_id)
+      throw new AnnotationError("annotation-invalid");
+    const total = a.references.length;
+    if (offset > 0 && offset >= total)
+      throw new AnnotationError("annotation-invalid");
+    const items = a.references.slice(offset, offset + r.limit);
+    const nextOffset = offset + items.length;
+    const body = {
+      document: r.document_version_id,
+      annotation: a.annotation_id,
+      offset: nextOffset,
+    };
+    return {
+      document_version_id: r.document_version_id,
+      annotation_id: a.annotation_id,
+      manual_revision: a.manual_revision,
+      items,
+      total,
+      next_cursor:
+        nextOffset < total
           ? Buffer.from(
               JSON.stringify({
                 ...body,

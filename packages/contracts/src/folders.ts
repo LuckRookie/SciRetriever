@@ -18,8 +18,13 @@ export interface FolderNode {
   readonly own_count: number;
   readonly total_count: number;
 }
+export interface FolderListRequest {
+  readonly name?: string;
+  readonly limit?: number;
+  readonly cursor?: string | null;
+}
 export type FolderOperation =
-  | { operation: "list"; request: Record<string, never> }
+  | { operation: "list"; request: FolderListRequest }
   | { operation: "export"; request: FolderExportRequest }
   | { operation: "delete-preview"; request: { folder_id: string } }
   | {
@@ -66,11 +71,22 @@ function name(value: unknown): string {
 export function parseFolderOperation(value: unknown): FolderOperation {
   const e = tagRecord(value, ["operation", "request"]),
     op = e.operation;
-  if (op === "list")
-    return {
-      operation: op,
-      request: tagRecord(e.request, []) as Record<string, never>,
-    };
+  if (op === "list") {
+    if (!e.request || typeof e.request !== "object" || Array.isArray(e.request))
+      fail();
+    const raw = e.request as Record<string, unknown>;
+    const allowed = new Set(["name", "limit", "cursor"]);
+    for (const key of Object.keys(raw)) if (!allowed.has(key)) fail();
+    const out: { name?: string; limit?: number; cursor?: string | null } = {};
+    if (raw.name !== undefined) out.name = name(raw.name);
+    if (raw.limit !== undefined) {
+      const limit = tagInteger(raw.limit, 1);
+      if (limit > 500) fail();
+      out.limit = limit;
+    }
+    if (raw.cursor !== undefined) out.cursor = cursor(raw.cursor);
+    return { operation: op, request: out };
+  }
   if (op === "export")
     return { operation: op, request: parseFolderExportRequest(e.request) };
   if (op === "delete" || op === "delete-preview") {

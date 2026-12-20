@@ -14,6 +14,8 @@ import {
   type FolderExportRequest,
   type FolderExportMember,
   type FolderExportPage,
+  type FolderListRequest,
+  type FolderNode,
   type LiteratureBibliographySummary,
   tagRecord,
 } from "@sciretriever/contracts";
@@ -30,13 +32,88 @@ export class FolderError extends Error {
 /** User grouping and explicit reading history; never modifies literature facts. */
 export class FolderService {
   constructor(private readonly database: SqliteWorker) {}
-  query(value: unknown, signal?: AbortSignal) {
+  async query(value: unknown, signal?: AbortSignal) {
     const command = parseFolderOperation(value);
     if (command.operation === "export")
       return this.exportPage(command.request, signal);
-    if (command.operation !== "list" && command.operation !== "delete-preview")
+    if (command.operation === "list")
+      return this.listFolders(command.request, signal);
+    if (command.operation !== "delete-preview")
       throw new FolderError("folder-read-operation-invalid");
     return this.database.folders(command, signal);
+  }
+  private async listFolders(
+    request: FolderListRequest,
+    signal?: AbortSignal,
+  ): Promise<
+    | { readonly items: readonly FolderNode[] }
+    | {
+        readonly items: readonly FolderNode[];
+        readonly total: number;
+        readonly next_cursor: string | null;
+      }
+  > {
+    if (
+      request.name === undefined &&
+      request.limit === undefined &&
+      request.cursor === undefined
+    )
+      return (await this.database.folders(
+        { operation: "list", request: {} },
+        signal,
+      )) as { readonly items: readonly FolderNode[] };
+    let offset = 0;
+    const expectedName = request.name ?? null;
+    if (request.cursor !== undefined && request.cursor !== null) {
+      let decoded: unknown;
+      try {
+        decoded = await decodeCursor(request.cursor, "folder-list");
+      } catch {
+        throw new FolderError("folder-list-cursor-invalid");
+      }
+      if (!decoded || typeof decoded !== "object" || Array.isArray(decoded))
+        throw new FolderError("folder-list-cursor-invalid");
+      const row = decoded as Record<string, unknown>;
+      const keys = Object.keys(row).sort().join();
+      if (
+        keys !== "name,offset" ||
+        !Number.isSafeInteger(row.offset) ||
+        (row.offset as number) < 1 ||
+        row.name !== expectedName
+      )
+        throw new FolderError("folder-list-cursor-invalid");
+      offset = row.offset as number;
+    }
+    const raw = (await this.database.folders(
+      { operation: "list", request: {} },
+      signal,
+    )) as { readonly items: readonly FolderNode[] };
+    const needle = expectedName?.toLocaleLowerCase() ?? null;
+    const filtered =
+      needle === null
+        ? raw.items
+        : raw.items.filter((item) =>
+            item.name.toLocaleLowerCase().includes(needle),
+          );
+    const total = filtered.length;
+    if (offset > 0 && offset >= total)
+      throw new FolderError("folder-list-cursor-invalid");
+    if (request.limit === undefined && request.cursor == null)
+      return { items: filtered, total, next_cursor: null };
+    const limit = request.limit ?? 50;
+    const items = filtered.slice(offset, offset + limit);
+    const nextOffset = offset + items.length;
+    return {
+      items,
+      total,
+      next_cursor:
+        nextOffset < total
+          ? await encodeCursor("folder-list", {
+              offset: nextOffset,
+              name: expectedName,
+            })
+          : null,
+    };
   }
   manage(value: unknown, signal?: AbortSignal, intakeBatchId?: string) {
     const command = parseFolderOperation(value);

@@ -33,6 +33,7 @@ import {
 import { ArchiveReferenceError } from "../literature/archive-references.js";
 import { DuplicateError } from "../literature/duplicates.js";
 import { AttachmentError } from "../literature/attachments.js";
+import { MarkError } from "../literature/marks.js";
 import { NoteError } from "../literature/notes.js";
 import { MetadataFieldError } from "../literature/metadata-service.js";
 import { ProofreadError } from "../proofread/service.js";
@@ -309,7 +310,7 @@ async function performMaintenance(
     return app.archiveArrangement.save(input, activityContext().actor, signal);
   if (operation === "folders") return app.folders.manage(input, signal);
   if (operation === "filters") return app.filters.manage(input, signal);
-  if (operation === "marks") return app.marks.manage(input, signal);
+  if (operation === "marks") return app.marks.manageOrCandidates(input, signal);
   if (operation === "attachments") return app.attachments.manage(input, signal);
   if (operation === "notes") return app.notes.manage(input, signal);
   if (operation === "reading-open") return app.folders.opened(input, signal);
@@ -544,12 +545,14 @@ export function isMaintenanceFailure(
   | ArchiveReferenceError
   | DuplicateError
   | AttachmentError
+  | MarkError
   | NoteError
   | RetrievalStorageError {
   return (
     error instanceof RetrievalStorageError ||
     error instanceof DuplicateError ||
     error instanceof AttachmentError ||
+    error instanceof MarkError ||
     error instanceof NoteError ||
     error instanceof ExtractionDeliveryError ||
     error instanceof ProofreadError ||

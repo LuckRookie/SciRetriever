@@ -1,6 +1,7 @@
 import { createLibraryConfigurationOwner } from "../configuration/account-library.js";
 import { DocumentReadError } from "../document/read.js";
 import { DuplicateError } from "../literature/duplicates.js";
+import { MarkError } from "../literature/marks.js";
 import { NoteError } from "../literature/notes.js";
 import { validationFailureMessage } from "./task-read-schema.js";
 import { applyBrowseQueryArgs } from "../literature/query.js";
@@ -780,13 +781,26 @@ export function createMcpServer(options: McpOptions = {}) {
       return executeQuery(q, "agent-sessions", args, signal);
     if (name === "proofread_page")
       return executeQuery(q, "proofread-page", args, signal);
-    if (name === "document_read" || name === "document_inspect")
+    if (name === "document_read" || name === "document_inspect") {
+      const req =
+        name === "document_read" &&
+        args.operation === "layers" &&
+        args.request &&
+        typeof args.request === "object" &&
+        !Array.isArray(args.request) &&
+        (args.request as Record<string, unknown>).part === "overview" &&
+        !Object.hasOwn(args.request, "detail")
+          ? { ...(args.request as Record<string, unknown>), detail: "brief" }
+          : args.request;
       return executeQuery(
         q,
-        `document-${args.operation}` as QueryOperation,
-        args.request,
+        (name === "document_inspect" && args.operation === "reference-texts"
+          ? "document-reference-texts-page"
+          : `document-${args.operation}`) as QueryOperation,
+        req,
         signal,
       );
+    }
     if (name === "search_context")
       return executeQuery(
         q,
@@ -818,7 +832,7 @@ export function createMcpServer(options: McpOptions = {}) {
       acquire_pdf_preview: "acquire-pdf-preview",
       form_drafts_preview: "form-drafts-preview",
       index_status: "index-status",
-      read_literature: "literature-read",
+      read_literature: "literature-read-mcp",
       read_task: "task-detail",
       read_article_identity: "article-identity",
       prepare_analysis_inputs: "analysis-inputs",
@@ -1083,6 +1097,9 @@ export function createMcpServer(options: McpOptions = {}) {
           failure: {
             code,
             ...(error instanceof NoteError && error.details
+              ? error.details
+              : {}),
+            ...(error instanceof MarkError && error.details
               ? error.details
               : {}),
             ...(error instanceof ProcessorQueryError

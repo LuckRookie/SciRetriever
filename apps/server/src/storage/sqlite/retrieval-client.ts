@@ -214,6 +214,7 @@ export class RetrievalStorageClient {
       readonly document_version_id: string;
       readonly unit_ordinal: number;
     } | null,
+    collectedOnly = false,
   ): Promise<{
     readonly hits: readonly RetrievalHit[];
     readonly candidateLimit: boolean;
@@ -228,6 +229,7 @@ export class RetrievalStorageClient {
       explicitVersions,
       limit,
       after,
+      collectedOnly,
     ]);
   }
   documentCoverage(
@@ -240,13 +242,19 @@ export class RetrievalStorageClient {
         }[]
       | null,
     includeGaps = true,
+    collectedOnly = false,
   ): Promise<
     readonly {
       code: "material-missing" | "representation-missing";
       literature_id: string | null;
     }[]
   > {
-    return this.call("documentCoverage", [scope, explicit, includeGaps]);
+    return this.call("documentCoverage", [
+      scope,
+      explicit,
+      includeGaps,
+      collectedOnly,
+    ]);
   }
   hasDefault(literatureId: string, assetId: string): Promise<boolean> {
     return this.call("hasDefault", [literatureId, assetId]);

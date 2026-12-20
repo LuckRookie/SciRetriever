@@ -15,7 +15,10 @@ const utf8 = new TextEncoder();
 const hashPattern = /^[0-9a-f]{64}$/;
 export const RELEVANCE_RESULT_LIMIT = 1000;
 function fail(issues: readonly ExactRecordIssue[] = []): never {
-  throw new ContractValidationError([], issues);
+  throw new ContractValidationError(
+    issues.map((i) => i.path),
+    issues,
+  );
 }
 const exact = (value: unknown, keys: readonly string[], prefix = "") =>
   exactRecord(value, keys, (issues) => fail(issues ?? []), prefix);
@@ -51,7 +54,10 @@ function continuation(value: unknown): string | null {
   return value;
 }
 export type MaterialContextScope =
-  | { readonly kind: "library" }
+  | {
+      readonly kind: "library";
+      readonly collection_scope?: "collected" | "all";
+    }
   | {
       readonly kind: "literatures";
       readonly literature_ids: readonly string[];
@@ -104,122 +110,10 @@ export interface MaterialContextRequest {
   };
   readonly continuation: string | null;
 }
-export function parseMaterialContextRequest(
-  value: unknown,
-): MaterialContextRequest {
-  const r = exact(value, [
-    "query",
-    "scope",
-    "kinds",
-    "versions",
-    "budget",
-    "continuation",
-  ]);
-  if (typeof r.query !== "string") fail();
-  const query = r.query.trim();
-  if (!query || utf8.encode(query).length > 512) fail();
-  const rawScope = r.scope as Record<string, unknown> | null;
-  let scope: MaterialContextScope;
-  if (rawScope?.kind === "library") {
-    exact(r.scope, ["kind"], "scope");
-    scope = Object.freeze({ kind: "library" });
-  } else if (rawScope?.kind === "literatures") {
-    const s = exact(r.scope, ["kind", "literature_ids"], "scope");
-    if (
-      !Array.isArray(s.literature_ids) ||
-      s.literature_ids.length < 1 ||
-      s.literature_ids.length > 1000
-    )
-      fail();
-    const ids = s.literature_ids.map((id) => String(parseLiteratureId(id)));
-    if (new Set(ids).size !== ids.length) fail();
-    scope = Object.freeze({
-      kind: "literatures",
-      literature_ids: Object.freeze(ids),
-    });
-  } else return fail();
-  if (
-    !Array.isArray(r.kinds) ||
-    r.kinds.length < 1 ||
-    r.kinds.length > 2 ||
-    r.kinds.some((kind) => kind !== "metadata" && kind !== "document") ||
-    new Set(r.kinds).size !== r.kinds.length
-  )
-    fail();
-  const kinds = Object.freeze([...r.kinds]) as readonly (
-    | "metadata"
-    | "document"
-  )[];
-  const rawVersions = r.versions as Record<string, unknown> | null;
-  let versions: MaterialContextVersions;
-  if (rawVersions?.kind === "default") {
-    exact(r.versions, ["kind"], "versions");
-    versions = Object.freeze({ kind: "default" });
-  } else if (rawVersions?.kind === "explicit") {
-    const v = exact(r.versions, ["kind", "documents"], "versions");
-    if (
-      !Array.isArray(v.documents) ||
-      v.documents.length < 1 ||
-      v.documents.length > 1000
-    )
-      fail();
-    const documents = v.documents.map((item) => {
-      const d = exact(item, [
-        "literature_id",
-        "document_version_id",
-        "representation_sha256",
-      ]);
-      return Object.freeze({
-        literature_id: String(parseLiteratureId(d.literature_id)),
-        document_version_id: uuid(d.document_version_id),
-        representation_sha256: sha(d.representation_sha256),
-      });
-    });
-    if (
-      new Set(documents.map((d) => d.document_version_id)).size !==
-        documents.length ||
-      (scope.kind === "literatures" &&
-        documents.some((d) => !scope.literature_ids.includes(d.literature_id)))
-    )
-      fail();
-    versions = Object.freeze({
-      kind: "explicit",
-      documents: Object.freeze(documents),
-    });
-  } else return fail();
-  const b = exact(
-    r.budget,
-    ["max_items", "max_bytes", "token_limit"],
-    "budget",
-  );
-  const max_items = integer(b.max_items, 1, 20);
-  const max_bytes = integer(b.max_bytes, 1024, 262144);
-  let token_limit: MaterialContextRequest["budget"]["token_limit"] = null;
-  if (b.token_limit !== null) {
-    const t = exact(
-      b.token_limit,
-      ["tokenizer", "max_tokens"],
-      "budget.token_limit",
-    );
-    if (
-      typeof t.tokenizer !== "string" ||
-      !/^[a-z][a-z0-9._-]{0,63}$/.test(t.tokenizer)
-    )
-      fail();
-    token_limit = Object.freeze({
-      tokenizer: t.tokenizer,
-      max_tokens: integer(t.max_tokens, 1, 1000000),
-    });
-  }
-  return Object.freeze({
-    query,
-    scope,
-    kinds,
-    versions,
-    budget: Object.freeze({ max_items, max_bytes, token_limit }),
-    continuation: continuation(r.continuation),
-  });
-}
+export {
+  DEFAULT_CONTEXT_BUDGET,
+  parseMaterialContextRequest,
+} from "./retrieval-context-request.js";
 
 export type MaterialContextReference =
   | {

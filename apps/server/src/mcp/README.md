@@ -12,13 +12,13 @@
 - [image-content.ts](image-content.ts)：`proofread_page` 与 `document_inspect`（`operation: "resource"`）共用的 MCP 图片内容返回与缩放（`content` 返回文本说明与 `{type:"image", mimeType, data}`，`structuredContent` 只放 `ImageDescription`）；超过 2 MiB 时经 `@napi-rs/canvas` 缩至长边 `<= 2000` 像素（含透明通道编码为 PNG，否则 JPEG 质量 85），仍超限时以 `image-too-large` 报错且省略图片块。
 - [http.ts](http.ts)：Web 密钥认证后的 HTTP 协议会话、全库 64 会话资源上限与关闭；不保存认证原值。
 - [transport.ts](transport.ts)：SDK 1.27.1 的 exact-optional 类型适配，透传会话 ID、消息和生命周期，不实现第二套协议。
-- [tools.ts](tools.ts)：唯一工具声明、封闭请求 schema 与 HTTP 核心/按需分类表（`HTTP_CORE_TOOL_NAMES`、`HTTP_ON_DEMAND_TOPICS`、`HTTP_DISCOVERY_TOOLS`），加载时校验与已声明工具集合完全一致；`document_read`（`describe`/`outline`/`layers`/`slice`）与 `document_inspect`（其余 13 种读法）在 stdio 与 HTTP 均保持同一拆分，读法传错工具时返回 `mcp-input-invalid` 与 `data.hint`。
+- [tools.ts](tools.ts)：唯一工具声明、封闭请求 schema 与 HTTP 核心/按需分类表（`HTTP_CORE_TOOL_NAMES`、`HTTP_ON_DEMAND_TOPICS`、`HTTP_DISCOVERY_TOOLS`），加载时校验与已声明工具集合完全一致；`document_read`（`describe`/`outline`/`layers`/`slice`/`locate`，均支持直接传 `literature_id` 解析默认可读正文）与 `document_inspect`（其余 13 种读法，其中 `reference-texts` 按条分页返回完整 JSON 对象）在 stdio 与 HTTP 均保持同一拆分，读法传错工具时返回 `mcp-input-invalid` 与 `data.hint`。
 - [task-read-schema.ts](task-read-schema.ts)：`inspect_task`/`read_task` 共用的任务分页参数 schema 与参数/合同校验错误文案辅助。
 - [pdf-upload.ts](pdf-upload.ts)：当前连接的 PDF 磁盘暂存，按块增量 hash，无整文件内存分配或 16 MiB 上限；最多四个在途句柄、每块 192 KiB、十分钟过期，关闭/丢弃/提交后回收自身暂存。
 
 查询、任务投影、书目导入与提取交付复用 `entry/*-operations.ts`；MCP 不再暴露配置写入、预览、发布、应用、凭据变更与来源/服务探测工具（保留在 Web 与 CLI），只保留 `status`、`configuration_status` 与返回脱敏公开快照的 `configuration_read`。`prepare_extraction`、`read_extraction`、`read_extraction_receipt` 及上述只读配置工具属于只读工具组（`QUERY_TOOLS`），只读模式与维护模式均可用；其余写入/维护工具要求 `--maintenance`。PDF 提交以受控流交给入库公共文件通道：`commit_pdf_upload`（stdio 与 HTTP 会话均提供）保留 receipt 格式，`supplement_pdf_upload`（stdio 与 HTTP 均提供）返回 `{batch_id, file}` 并归入各自当天的补充文件开放批次。文件读取使用固定 hash 与有界块；`--workbench-url` 显式连接活 Web owner，提供 Browser 协作与服务任务调用。书目导入（`import_bibliography`）与指定文献（`add_literatures`，接受 `text`/`lines`（可选 `folder_ids`，最多 100 个已有文件夹 UUID）或单条参考文献 `from_reference: {literature_id, reference_id, doi?}`（不接受 `folder_ids`）三选一）同步完成，不启动其它批次的恢复/过期维护；在 stdio 与 HTTP 版均开放。
 
-`search_library` 接受完整的 LibraryQuery，包括主 PDF 默认文本的等级和初稿事实筛选、四种事实降序及分页；`read_literature` 返回主 PDF 事实与各 PDF 的 `default_text`，`archive_query` 在各部分返回同一默认版本的事实。读取这些计数只查 catalog，不形成初稿或启动校订。
+`search_library` 接受完整的 LibraryQuery，包括主 PDF 默认文本的等级和初稿事实筛选、四种事实降序及分页，且每条结果直接携带默认可读正文的 `document_version_id`（无可读正文时为 `null`）；`read_literature` 默认省略原始 `metadata_observations`（返回 `metadata_observations_count`），传 `include: ["observations"]` 显式包含，并返回主 PDF 事实与各 PDF 的 `default_text`；`archive_query` 在各部分返回同一默认版本的事实。读取这些计数只查 catalog，不形成初稿或启动校订。
 
 文本搜索在 `scan_incomplete` 时返回当前窗口的计数下界，零条也可能有更早命中。`scan_side` 表明窗口按原始命中（`hits`）或工作集成员（`members`）划定。保留同一检索词，把 `next_window_cursor` 作为 `window_cursor` 传给 `search_library`、`library_counts` 或 `library_facets` 可查更早一窗。成员窗须保留同一工作集。调用可各自设置筛选。
 
@@ -36,8 +36,8 @@ HTTP `/mcp` 每次请求经 `workbench/machine-http.ts` 与 `workbench/access.ts
 
 `processor_query` 提供纯读取；`submit_processor`、`rebuild_processor_index`、`retain_extraction` 只在 maintenance 模式暴露。共享行为在 `entry/processor-operations.ts` 和 Application，任务控制复用既有工具。
 
-`filters_query` 只读列出或导出保存的筛选，`filters_manage` 管理与导入筛选；HTTP 远程访问统一经 HTTP MCP，不登记直接 Bearer 查询或维护路由。`folders_query` 的 `export` 按 `{cursor, limit}` 读取树与成员，第一页带完整树，成员按文件夹和文献 ID 排序，每页最多 1,000 项。
+`filters_query` 只读列出或导出保存的筛选，`filters_manage` 管理与导入筛选；HTTP 远程访问统一经 HTTP MCP，不登记直接 Bearer 查询或维护路由。`folders_query` 的 `list` 不带参数时保持原样返回 `{items}`，传 `{name?, limit?, cursor?}` 时按名子串过滤与分页并返回 `{items, total, next_cursor}`；`export` 按 `{cursor, limit}` 读取树与成员，第一页带完整树，成员按文件夹和文献 ID 排序，每页最多 1,000 项。
 
 `collect_literatures` 在 maintenance 模式接受 `{selector}`，返回 `target_count` 和 `newly_collected`。`uncollect_literatures` 接受同样的 `{selector}`，把文献移出文献库并去掉它们的文件夹成员关系，返回 `target_count`、`removed` 和 `folder_members_removed`；库还在回填时返回 `library-collection-pending`。`library_trash_manage` 在 maintenance 模式接受 `{operation, selector}`；`library_trash_query` 接受 `{operation: list|count, request}`。`search_library` 接受 `query.collection_scope: "candidates"` 只列候选，在候选上返回 `discovery_origin`；最近读过的列表未给 `collection_scope` 时包含打开过的候选。
 
-`marks_manage` 的 `place` 记录同部分材料上的位置（`target`、`similarity`、`method`）；`marks_query` 的列表和 JSON 导出包含当前方法的 `places`。原锚点和 Markdown 导出保持。
+`marks_manage` 的 `create` 对高亮支持仅传 `quote`（可选 `prefix`/`suffix` 与 `document_version_id`）由服务端定位并校验 UTF-8 区间：单处命中直接建，多处未消歧不写库并返回候选列表，零命中报错（`mark-quote-not-found`）并附最接近片段；原有直接传 `document`/`pdf` 锚点路径不变。`place` 记录同部分材料上的位置（`target`、`similarity`、`method`）；`marks_query` 的列表和 JSON 导出包含当前方法的 `places`。原锚点和 Markdown 导出保持。

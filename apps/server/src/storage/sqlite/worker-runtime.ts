@@ -1119,6 +1119,8 @@ function searchItem(
     ...(deletedAt === null ? {} : { deleted_at: deletedAt }),
     text_level: defaultTexts.get(String(id))?.text_level ?? null,
     draft_facts: defaultTexts.get(String(id))?.draft_facts ?? null,
+    document_version_id:
+      defaultTexts.get(String(id))?.document_version_id ?? null,
     collected: libraryState.collected(id),
     long_document: archiveModule.archiveLongDocuments(db, [id]).get(id) ?? null,
     missing_step: state.missing_step,
@@ -1429,6 +1431,7 @@ function librarySnapshot(
             long_document: longDocuments.get(rid) ?? null,
             text_level: txt?.text_level ?? null,
             draft_facts: txt?.draft_facts ?? null,
+            document_version_id: txt?.document_version_id ?? null,
             missing_step: __state.missing_step,
             needs_manual_pdf: __state.status === "UNREVIEWED" && hasExhaustion,
             needs_metadata: !!db

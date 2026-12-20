@@ -1,12 +1,10 @@
 import {
   ContractValidationError,
-  parseAssetId,
   parseEvidenceRef,
   type EvidenceRef,
 } from "./index.js";
 import {
   DOCUMENT_READ_MAX_EVIDENCE,
-  DOCUMENT_SLICE_TEXTS,
   parseDocumentReadingRef,
   type DocumentReadingRef,
   type DocumentSliceText,
@@ -23,6 +21,8 @@ import {
   isTranslationLanguage,
   type TranslationLanguage,
 } from "./translation.js";
+import type { LayersOverviewDetail } from "./quote-locate.js";
+export { parseDocumentLayersRequest } from "./quote-locate.js";
 
 /** The `layers` document read (spec 10.7): only stored layers, never a model call. */
 export const LAYERS_PARTS = ["overview", "outline"] as const;
@@ -50,6 +50,8 @@ export interface DocumentLayersRequest {
    * reads as `translation-unavailable`.
    */
   readonly target_language?: TranslationLanguage;
+  /** `overview` verbosity: `"full"` (default on HTTP/Web) or `"brief"` (default on MCP). */
+  readonly detail?: LayersOverviewDetail;
 }
 export interface LayersReadUnitRef {
   readonly unit_id: string;
@@ -335,119 +337,6 @@ const cursor = (v: unknown) => {
     fail();
   return v;
 };
-
-export function parseDocumentLayersRequest(
-  value: unknown,
-): DocumentLayersRequest {
-  const r = record(value);
-  const required = ["document_version_id", "part"];
-  const allowed = new Set([
-    ...required,
-    "text",
-    "format",
-    "limit",
-    "cursor",
-    "target_language",
-  ]);
-  const missing = required.filter((k) => !Object.hasOwn(r, k));
-  const extra = Object.keys(r).filter((k) => !allowed.has(k));
-  if (missing.length > 0 || extra.length > 0) {
-    const fields = [
-      ...missing.map((path) => ({ path, reason: "required" })),
-      ...extra.map((path) => ({ path, reason: "unknown field" })),
-    ];
-    throw new ContractValidationError(
-      fields.map((f) => f.path),
-      fields,
-    );
-  }
-  const part = r.part as LayersPart;
-  if (!LAYERS_PARTS.includes(part))
-    throw new ContractValidationError(
-      ["part"],
-      [{ path: "part", reason: `expected one of: ${LAYERS_PARTS.join(", ")}` }],
-    );
-  const text = (r.text ?? "original") as DocumentSliceText;
-  const format = (r.format ?? "json") as LayersFormat;
-  if (!DOCUMENT_SLICE_TEXTS.includes(text))
-    throw new ContractValidationError(
-      ["text"],
-      [
-        {
-          path: "text",
-          reason: `expected one of: ${DOCUMENT_SLICE_TEXTS.join(", ")}`,
-        },
-      ],
-    );
-  if (!LAYERS_FORMATS.includes(format))
-    throw new ContractValidationError(
-      ["format"],
-      [
-        {
-          path: "format",
-          reason: `expected one of: ${LAYERS_FORMATS.join(", ")}`,
-        },
-      ],
-    );
-  let limit: number;
-  try {
-    limit =
-      r.limit === undefined
-        ? LAYERS_OUTLINE_DEFAULT_LIMIT
-        : count(r.limit, 1, LAYERS_OUTLINE_MAX_LIMIT);
-  } catch {
-    throw new ContractValidationError(
-      ["limit"],
-      [
-        {
-          path: "limit",
-          reason: `expected integer in 1..${LAYERS_OUTLINE_MAX_LIMIT}`,
-        },
-      ],
-    );
-  }
-  let next: string | null;
-  try {
-    next = cursor(r.cursor ?? null);
-  } catch {
-    throw new ContractValidationError(
-      ["cursor"],
-      [{ path: "cursor", reason: "expected opaque cursor string or null" }],
-    );
-  }
-  // The overview is one page.
-  if (part === "overview" && next !== null)
-    throw new ContractValidationError(
-      ["cursor"],
-      [{ path: "cursor", reason: "must be null when part is overview" }],
-    );
-  const language = Object.hasOwn(r, "target_language")
-    ? r.target_language
-    : undefined;
-  if (language !== undefined && !isTranslationLanguage(language))
-    throw new ContractValidationError(
-      ["target_language"],
-      [{ path: "target_language", reason: "unsupported translation language" }],
-    );
-  let documentVersionId: string;
-  try {
-    documentVersionId = String(parseAssetId(r.document_version_id));
-  } catch {
-    throw new ContractValidationError(
-      ["document_version_id"],
-      [{ path: "document_version_id", reason: "expected uuid" }],
-    );
-  }
-  return Object.freeze({
-    document_version_id: documentVersionId,
-    part,
-    text,
-    format,
-    limit,
-    cursor: next,
-    ...(language !== undefined ? { target_language: language } : {}),
-  });
-}
 
 function common(
   r: Record<string, unknown>,

@@ -2,6 +2,7 @@ import { parseTextLevel, type TextLevel } from "./draft-document.js";
 import type { RELEVANCE_RESULT_LIMIT } from "./retrieval-context.js";
 import {
   LIBRARY_BASE_SORTS,
+  optionalDetailFieldKeys,
   optionalTableFieldKeys,
   parseOptionalTableFields,
   type IntakeOrigin,
@@ -385,6 +386,8 @@ export interface LiteratureSearchItem {
   readonly intake_origin?: IntakeOrigin | null;
   readonly draft_facts?: DraftFacts | null;
   readonly text_level?: TextLevel | null;
+  /** Default readable text version id; null when no readable text exists. */
+  readonly document_version_id?: string | null;
   readonly long_document?: LongDocumentInfo | null;
   readonly folder_ids?: readonly string[];
   readonly last_opened_at?: string | null;
@@ -3769,6 +3772,7 @@ export interface LiteratureDetail extends LiteratureSearchItem {
   }[];
   readonly meta_literature: MetaLiterature;
   readonly metadata_observations: readonly MetadataObservation[];
+  readonly metadata_observations_count?: number;
   readonly primary_pdf: LiteratureAssetView | null;
   readonly additional_assets: readonly LiteratureAssetView[];
   readonly other_versions: readonly LiteratureSearchItem[];
@@ -4055,23 +4059,12 @@ export async function parseLiteratureDetail(
       intake_at: null,
       last_opened_at: null,
       folder_ids: [],
+      metadata_observations: [],
       ...input,
     },
     [
-      ...(Object.hasOwn(input, "needs_metadata") ? ["needs_metadata"] : []),
-      ...(Object.hasOwn(input, "bibliography_from_original_text")
-        ? ["bibliography_from_original_text"]
-        : []),
-      ...(Object.hasOwn(input, "has_children") ? ["has_children"] : []),
-      ...(Object.hasOwn(input, "software") ? ["software"] : []),
+      ...optionalDetailFieldKeys(input),
       "intake_batches",
-      ...(Object.hasOwn(input, "collected") ? ["collected"] : []),
-      ...(Object.hasOwn(input, "deleted_at") ? ["deleted_at"] : []),
-      ...(Object.hasOwn(input, "deleted_folder_paths")
-        ? ["deleted_folder_paths"]
-        : []),
-      ...(Object.hasOwn(input, "draft_facts") ? ["draft_facts"] : []),
-      ...(Object.hasOwn(input, "text_level") ? ["text_level"] : []),
       "long_document",
       "tags",
       "intake_at",
@@ -4104,6 +4097,9 @@ export async function parseLiteratureDetail(
       ? { has_children: r.has_children }
       : {}),
     ...(Object.hasOwn(r, "software") ? { software: r.software } : {}),
+    ...(Object.hasOwn(r, "document_version_id")
+      ? { document_version_id: r.document_version_id }
+      : {}),
     ...(Object.hasOwn(r, "draft_facts") ? { draft_facts: r.draft_facts } : {}),
     ...(Object.hasOwn(r, "text_level") ? { text_level: r.text_level } : {}),
     intake_at: r.intake_at,
@@ -4153,6 +4149,16 @@ export async function parseLiteratureDetail(
     metadata_observations: Object.freeze(
       array(r.metadata_observations, []).map(parseMetadataObservation),
     ),
+    ...(Object.hasOwn(r, "metadata_observations_count")
+      ? {
+          metadata_observations_count: integer(
+            r.metadata_observations_count,
+            ["metadata_observations_count"],
+            0,
+            Number.MAX_SAFE_INTEGER,
+          ),
+        }
+      : {}),
     primary_pdf:
       r.primary_pdf === null ? null : parseLiteratureAssetView(r.primary_pdf),
     additional_assets: Object.freeze(
@@ -4225,6 +4231,7 @@ export * from "./duplicates.js";
 export * from "./attachments.js";
 export * from "./notes.js";
 export * from "./accounts.js";
+export * from "./quote-locate.js";
 
 /** The bibliographic sources in use, by name, in the order they are asked. */
 export interface MetadataSourcesInUse {

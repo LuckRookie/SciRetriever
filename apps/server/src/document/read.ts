@@ -4,6 +4,8 @@ import {
   type DocumentTranslationStore,
 } from "../translation/document.js";
 import { segmentLocation, segmentPageRegion, readSegment } from "./location.js";
+import { locateDocumentQuote } from "./quote-locate.js";
+import { buildLayersOverview } from "./layers-overview.js";
 import type { DocumentLayersStore } from "../layers/document.js";
 import {
   LayersReader,
@@ -22,8 +24,10 @@ import {
   parseDocumentDraftDifferencesRequest,
   parseDocumentTranslationRequest,
   parseDocumentLayersRequest,
+  parseDocumentLocateRequest,
   LAYERS_OUTLINE_MAX_LIMIT,
   type DocumentLayersResult,
+  type DocumentLocateResult,
   type DocumentLayersSummary,
   parseDocumentMaterialBytesRequest,
   parseDocumentResourceBytesRequest,
@@ -1011,38 +1015,15 @@ export class DocumentReadService {
             .then((m) => m.literature.metadata.title ?? null)
             .catch(() => null);
           check(signal);
-          if (r.part === "overview") {
-            const sections = reader.sections();
-            if (r.format === "markdown") {
-              let markdown = layersMarkdownHeader(title, reader, r.text);
-              for (const section of sections) {
-                markdown += layersMarkdownSection(section);
-                for (const p of section.points)
-                  markdown += layersMarkdownPoint(p, null) + "\n";
-              }
-              return {
-                ...common,
-                format: "markdown" as const,
-                markdown: markdown.trimEnd() + "\n",
-                total: file.points.length,
-                next_cursor: null,
-                ...marks(),
-              };
-            }
-            return {
-              ...common,
-              format: "json" as const,
+          if (r.part === "overview")
+            return buildLayersOverview(
+              common,
+              marks(),
+              reader,
               title,
-              keywords: reader.keywords(),
-              summary: reader.summary(),
-              primary: reader.primary(),
-              data: reader.data(),
-              limits: reader.limits(),
-              advice: reader.advice(),
-              sections,
-              ...marks(),
-            };
-          }
+              r,
+              file.points.length,
+            );
           const selector = {
             part: r.part,
             text: r.text,
@@ -2148,6 +2129,14 @@ export class DocumentReadService {
             gaps: gaps(document, structure),
           };
         },
+      );
+    });
+  }
+  locate(value: unknown, signal?: AbortSignal): Promise<DocumentLocateResult> {
+    return this.run(async () => {
+      const r = parseDocumentLocateRequest(value);
+      return this.version(r.document_version_id, signal, async (d, b, s) =>
+        locateDocumentQuote(readingRef(d), textLevel(d), b, s, r),
       );
     });
   }
