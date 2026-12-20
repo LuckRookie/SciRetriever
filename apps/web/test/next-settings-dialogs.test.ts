@@ -317,6 +317,25 @@ it("gives each dialog one primary button that names the action and its count, wi
     path: "/?view=lib&sort=title-asc",
     setup: async (env) => {
       owner = new TypeScriptConfigurationOwner(env.home);
+      // coreProcessingFixture starts offline (metadata providers=[]), which
+      // disables “开始发现” (61fa064e). Publish one saved metadata source after
+      // env.app has loaded so Discovery names it without making real requests.
+      const initial = await owner.read();
+      await owner.publishConfiguration(
+        {
+          ...initial.configuration,
+          sources: {
+            ...initial.configuration.sources,
+            metadata: {
+              ...initial.configuration.sources.metadata,
+              mode: "custom",
+              providers: ["crossref"],
+            },
+          },
+        },
+        initial.revision,
+        ["sources"],
+      );
     },
     configuration: () => ({
       runtime_revision: "",
