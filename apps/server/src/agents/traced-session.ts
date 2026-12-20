@@ -32,7 +32,15 @@ export function tracedSession(
         },
         onUsage: (usage) => {
           hooks.onUsage?.(usage);
-          trace.usage(0, usage.input_tokens, usage.output_tokens);
+          const cacheDetails = {
+            ...(usage.cached_input_tokens === undefined
+              ? {}
+              : { cached_input_tokens: usage.cached_input_tokens }),
+            ...(usage.cache_write_tokens === undefined
+              ? {}
+              : { cache_write_tokens: usage.cache_write_tokens }),
+          };
+          trace.usage(0, usage.input_tokens, usage.output_tokens, cacheDetails);
           if (usage.elapsed_ms !== undefined) {
             trace.event("model-response", {
               request_id: request.request_id,
@@ -40,6 +48,7 @@ export function tracedSession(
               elapsed_ms: usage.elapsed_ms,
               input_tokens: usage.input_tokens,
               output_tokens: usage.output_tokens,
+              ...cacheDetails,
             });
           }
         },

@@ -27,6 +27,8 @@ export type ReasoningEffort =
 export interface AgentTextPart {
   readonly media_type: "text/plain" | "application/json";
   readonly text: string;
+  /** Optional prompt-cache breakpoint for Anthropic Messages; ignored on other wires. */
+  readonly cache_control?: "ephemeral";
 }
 export interface AgentImagePart {
   readonly media_type: "image/png" | "image/jpeg" | "image/webp";
@@ -313,9 +315,14 @@ export function validateAgentCall(
       if (
         part.media_type === "text/plain" ||
         part.media_type === "application/json"
-      )
+      ) {
         boundedText(part.text);
-      else if (IMAGE_MEDIA.has(part.media_type)) {
+        if (
+          part.cache_control !== undefined &&
+          part.cache_control !== "ephemeral"
+        )
+          invalid();
+      } else if (IMAGE_MEDIA.has(part.media_type)) {
         if (
           !(part.data instanceof Uint8Array) ||
           part.data.byteLength > 16_777_216 ||

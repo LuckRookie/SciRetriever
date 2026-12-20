@@ -1243,6 +1243,12 @@ export class ArchiveOrchestrator {
                 ?.compaction_calls ?? 0,
             input_tokens: usage?.input_tokens ?? null,
             output_tokens: usage?.output_tokens ?? null,
+            ...(usage?.cached_input_tokens === undefined
+              ? {}
+              : { cached_input_tokens: usage.cached_input_tokens }),
+            ...(usage?.cache_write_tokens === undefined
+              ? {}
+              : { cache_write_tokens: usage.cache_write_tokens }),
             usage_complete: usageComplete,
             elapsed_ms: Math.round(elapsed),
             ...(usage?.rate_limits?.length

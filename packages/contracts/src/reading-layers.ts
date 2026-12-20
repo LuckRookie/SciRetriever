@@ -19,9 +19,9 @@ import {
  */
 export const READING_LAYERS_PROMPT_VERSION = "reading-layers-v5";
 export const READING_LAYERS_SECTION_PROMPT_VERSION =
-  "reading-layers-section-v7";
+  "reading-layers-section-v8";
 export const READING_LAYERS_TRANSLATION_PROMPT_VERSION =
-  "reading-layers-translation-v12";
+  "reading-layers-translation-v13";
 /**
  * The file layout. Version 4 is ADR 0074's (spec 10.2): evidence is quoted
  * by the model and located by the program. A stored file of another version

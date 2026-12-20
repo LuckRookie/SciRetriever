@@ -90,10 +90,7 @@ export function modelRequestBody(
   const messages = call.messages.flatMap(
     (message, messageIndex): Record<string, unknown>[] => {
       const content = message.parts.map((part) => {
-        if (
-          part.media_type === "text/plain" ||
-          part.media_type === "application/json"
-        )
+        if ("text" in part)
           return {
             type:
               protocol === "openai-responses"
@@ -102,6 +99,9 @@ export function modelRequestBody(
                   : "input_text"
                 : "text",
             text: part.text,
+            ...(protocol === "anthropic" && part.cache_control === "ephemeral"
+              ? { cache_control: { type: "ephemeral" } }
+              : {}),
           };
         if (!("data" in part)) throw new AgentFailure("agent-input");
         const encoded = Buffer.from(part.data).toString("base64");
@@ -148,7 +148,7 @@ export function modelRequestBody(
           ];
         // Chat tool messages accept text only. Images stay attached to an explicit
         // user message tied to this tool result, rather than being dropped.
-        const texts = content.filter((part) => part.type === "text");
+        const texts = content.filter((part) => "text" in part);
         const images = content.filter((part) => part.type !== "text");
         if (images.length)
           chatImages.push({

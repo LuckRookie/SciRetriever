@@ -59,7 +59,13 @@ export function traceSummary(value: unknown) {
           /(?:password|secret|credential|cookie|authorization|api[_-]?key|token|^auth$|headers|data|image_bytes|reasoning_content|chain_of_thought)/iu.test(
             key,
           ) &&
-          !["metadata", "input_tokens", "output_tokens"].includes(key)
+          ![
+            "metadata",
+            "input_tokens",
+            "output_tokens",
+            "cached_input_tokens",
+            "cache_write_tokens",
+          ].includes(key)
         ) {
           out[key] = "[omitted]";
           continue;
@@ -149,7 +155,15 @@ export class AgentTraceService implements AgentTraceRecorder {
       ended = false,
       calls = 0,
       input = 0,
-      output = 0;
+      output = 0,
+      cachedInput = 0,
+      cacheWrite = 0,
+      hasCachedInput = false,
+      hasCacheWrite = false;
+    const cacheFields = () => ({
+      ...(hasCachedInput ? { cached_input_tokens: cachedInput } : {}),
+      ...(hasCacheWrite ? { cache_write_tokens: cacheWrite } : {}),
+    });
     const write = (
       action: "session-event" | "session-finish",
       value: unknown,
@@ -174,15 +188,28 @@ export class AgentTraceService implements AgentTraceRecorder {
             created_at: new Date().toISOString(),
           });
       },
-      usage: (c, i, o) => {
+      usage: (c, i, o, details) => {
         calls += c;
         input += i;
         output += o;
+        if (details?.cached_input_tokens !== undefined) {
+          cachedInput += details.cached_input_tokens;
+          hasCachedInput = true;
+        }
+        if (details?.cache_write_tokens !== undefined) {
+          cacheWrite += details.cache_write_tokens;
+          hasCacheWrite = true;
+        }
         if (!ended)
           write("session-event", {
             session_id: info.session_id,
             kind: "usage",
-            summary: { calls, input_tokens: input, output_tokens: output },
+            summary: {
+              calls,
+              input_tokens: input,
+              output_tokens: output,
+              ...cacheFields(),
+            },
             truncated: false,
             created_at: new Date().toISOString(),
           });
@@ -199,6 +226,7 @@ export class AgentTraceService implements AgentTraceRecorder {
             calls,
             input_tokens: input,
             output_tokens: output,
+            ...cacheFields(),
             finished_at: new Date().toISOString(),
           });
         }

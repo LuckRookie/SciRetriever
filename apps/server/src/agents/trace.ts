@@ -19,9 +19,18 @@ export interface AgentTraceInfo {
   readonly context: ActivityContext;
   readonly subject: AgentTraceSubject;
 }
+interface AgentTraceUsageDetails {
+  readonly cached_input_tokens?: number;
+  readonly cache_write_tokens?: number;
+}
 export interface AgentTraceSink {
   event(kind: string, value: unknown): void;
-  usage(calls: number, input: number, output: number): void;
+  usage(
+    calls: number,
+    input: number,
+    output: number,
+    details?: AgentTraceUsageDetails,
+  ): void;
   flush(): Promise<void>;
   finish(status: string): Promise<void>;
 }

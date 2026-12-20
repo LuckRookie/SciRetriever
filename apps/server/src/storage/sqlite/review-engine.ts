@@ -209,6 +209,20 @@ function upsertJobSourceStatisticsRow(
   );
 }
 
+function mergeSessionCacheSubject(
+  raw: unknown,
+  data: Record<string, unknown>,
+): string | null {
+  const c = data.cached_input_tokens,
+    w = data.cache_write_tokens;
+  if (c === undefined && w === undefined) return null;
+  const s = raw ? (JSON.parse(String(raw)) as Record<string, unknown>) : {};
+  if (c !== undefined)
+    s.cached_input_tokens = integer(c, 0, Number.MAX_SAFE_INTEGER);
+  if (w !== undefined)
+    s.cache_write_tokens = integer(w, 0, Number.MAX_SAFE_INTEGER);
+  return JSON.stringify(s);
+}
 export function runReviewStorage(
   db: DatabaseSync,
   action: ReviewStorageAction,
@@ -581,12 +595,20 @@ export function runReviewStorage(
       }
       if (r.kind === "usage") {
         const usage = input(r.summary);
+        const existing = db
+          .prepare("SELECT subject_json FROM agent_sessions WHERE session_id=?")
+          .get(id);
+        const nextSubject = mergeSessionCacheSubject(
+          existing?.subject_json,
+          usage,
+        );
         db.prepare(
-          "UPDATE agent_sessions SET calls=?,input_tokens=?,output_tokens=? WHERE session_id=?",
+          `UPDATE agent_sessions SET calls=?,input_tokens=?,output_tokens=?${nextSubject ? ",subject_json=?" : ""} WHERE session_id=?`,
         ).run(
           integer(usage.calls, 0, Number.MAX_SAFE_INTEGER),
           integer(usage.input_tokens, 0, Number.MAX_SAFE_INTEGER),
           integer(usage.output_tokens, 0, Number.MAX_SAFE_INTEGER),
+          ...(nextSubject ? [nextSubject] : []),
           id,
         );
       }
@@ -597,49 +619,7 @@ export function runReviewStorage(
     }
     return null;
   }
-  if (action === "session-finish") {
-    if (
-      !["completed", "failed", "cancelled", "interrupted"].includes(
-        String(r.status),
-      )
-    )
-      throw new Error("review-invalid");
-    const id = text(r.session_id),
-      session = db
-        .prepare(
-          "SELECT job_id,literature_id,role,status FROM agent_sessions WHERE session_id=?",
-        )
-        .get(id);
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      db.prepare(
-        "UPDATE agent_sessions SET status=?,finished_at=?,calls=?,input_tokens=?,output_tokens=? WHERE session_id=? AND status='running'",
-      ).run(
-        text(r.status),
-        text(r.finished_at),
-        integer(r.calls, 0, Number.MAX_SAFE_INTEGER),
-        integer(r.input_tokens, 0, Number.MAX_SAFE_INTEGER),
-        integer(r.output_tokens, 0, Number.MAX_SAFE_INTEGER),
-        id,
-      );
-      if (session?.status === "running" && session.job_id)
-        db.prepare(
-          "INSERT INTO task_model_usage(job_id,literature_id,role,calls,input_tokens,output_tokens) VALUES(?,?,?,?,?,?) ON CONFLICT(job_id,literature_id,role) DO UPDATE SET calls=calls+excluded.calls,input_tokens=input_tokens+excluded.input_tokens,output_tokens=output_tokens+excluded.output_tokens",
-        ).run(
-          session.job_id,
-          session.literature_id ?? "",
-          String(session.role),
-          Number(r.calls),
-          Number(r.input_tokens),
-          Number(r.output_tokens),
-        );
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-    return null;
-  }
+  if (action === "session-finish") return finishAgentSession(db, r);
   if (action === "session-cleanup")
     return {
       deleted: db
@@ -880,6 +860,54 @@ export function runReviewStorage(
     };
   }
   throw new Error("review-invalid");
+}
+
+function finishAgentSession(db: DatabaseSync, r: Record<string, unknown>) {
+  if (
+    !["completed", "failed", "cancelled", "interrupted"].includes(
+      String(r.status),
+    )
+  )
+    throw new Error("review-invalid");
+  const id = text(r.session_id),
+    session = db
+      .prepare(
+        "SELECT job_id,literature_id,role,status,subject_json FROM agent_sessions WHERE session_id=?",
+      )
+      .get(id);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const nextSubject = session
+      ? mergeSessionCacheSubject(session.subject_json, r)
+      : null;
+    db.prepare(
+      `UPDATE agent_sessions SET status=?,finished_at=?,calls=?,input_tokens=?,output_tokens=?${nextSubject ? ",subject_json=?" : ""} WHERE session_id=? AND status='running'`,
+    ).run(
+      text(r.status),
+      text(r.finished_at),
+      integer(r.calls, 0, Number.MAX_SAFE_INTEGER),
+      integer(r.input_tokens, 0, Number.MAX_SAFE_INTEGER),
+      integer(r.output_tokens, 0, Number.MAX_SAFE_INTEGER),
+      ...(nextSubject ? [nextSubject] : []),
+      id,
+    );
+    if (session?.status === "running" && session.job_id)
+      db.prepare(
+        "INSERT INTO task_model_usage(job_id,literature_id,role,calls,input_tokens,output_tokens) VALUES(?,?,?,?,?,?) ON CONFLICT(job_id,literature_id,role) DO UPDATE SET calls=calls+excluded.calls,input_tokens=input_tokens+excluded.input_tokens,output_tokens=output_tokens+excluded.output_tokens",
+      ).run(
+        session.job_id,
+        session.literature_id ?? "",
+        String(session.role),
+        Number(r.calls),
+        Number(r.input_tokens),
+        Number(r.output_tokens),
+      );
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return null;
 }
 
 function taskRun(db: DatabaseSync, r: Record<string, unknown>) {

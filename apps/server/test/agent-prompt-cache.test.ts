@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { AnthropicMessagesAdapter } from "../src/agents/anthropic.js";
 import { harnessUsage, promptCacheKey } from "../src/agents/common.js";
+import { lane2CacheKey } from "../src/translation/usage.js";
 import { createDshCapabilityRuntime } from "../src/agents/dsh/index.js";
 import { DshAgentRuntime } from "../src/agents/dsh/runtime.js";
 import {
@@ -208,6 +209,115 @@ describe("prompt cache routing and accounting", () => {
       cached_input_tokens: 100,
       cache_write_tokens: 20,
     });
+  });
+
+  it("emits Anthropic cache_control on static prefix text parts and isolates Lane 2 substep keys", async () => {
+    const litId = "11111111-1111-1111-1111-111111111111";
+    const substeps = [
+      "glossary",
+      "translate",
+      "align",
+      "layers-section",
+      "layers-section-line",
+      "layers-document",
+      "layers-translation-section",
+      "layers-translation-section-line",
+      "layers-translation-document",
+    ];
+    const keys = substeps.map((s) => lane2CacheKey(litId, s));
+    expect(new Set(keys).size).toBe(substeps.length);
+    for (const k of keys) {
+      expect(k).toMatch(/^sr-[0-9a-f]{40}$/u);
+      expect(k).not.toContain(litId);
+    }
+    expect(lane2CacheKey(litId, "align")).not.toBe(
+      lane2CacheKey("22222222-2222-2222-2222-222222222222", "align"),
+    );
+
+    const prefixedCall: AgentCall = {
+      ...call,
+      messages: [
+        call.messages[0]!,
+        {
+          role: "user",
+          parts: [
+            {
+              media_type: "text/plain",
+              text: "Title: Static Header\n\nAbstract:\nStatic.\n\n",
+              cache_control: "ephemeral",
+            },
+            {
+              media_type: "text/plain",
+              text: "Current sections:\n▶ [s1] Intro\n",
+            },
+          ],
+        },
+      ],
+    };
+    expect(() => validateAgentCall(prefixedCall)).not.toThrow();
+
+    let anthropicSeen: AgentTransportRequest | undefined;
+    await new AnthropicMessagesAdapter({
+      provider: "anthropic",
+      model: "claude-a",
+      endpoint: "https://api.example.test/v1/messages",
+      credential: "secret",
+      transport: async (request) => {
+        anthropicSeen = request;
+        return reply({
+          type: "message",
+          role: "assistant",
+          model: "claude-a",
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: '{"ok":true}' }],
+          usage: { input_tokens: 10, output_tokens: 2 },
+        });
+      },
+    }).execute(prefixedCall, { reasoning: "default", stream: false });
+    const sentAnthropic = body(anthropicSeen!) as {
+      messages: { content: { text: string; cache_control?: unknown }[] }[];
+    };
+    expect(sentAnthropic.messages[0]!.content).toEqual([
+      {
+        type: "text",
+        text: "Title: Static Header\n\nAbstract:\nStatic.\n\n",
+        cache_control: { type: "ephemeral" },
+      },
+      {
+        type: "text",
+        text: "Current sections:\n▶ [s1] Intro\n",
+        cache_control: { type: "ephemeral" },
+      },
+    ]);
+
+    let openaiSeen: AgentTransportRequest | undefined;
+    await new OpenAIResponsesAdapter({
+      provider: "openai",
+      model: "gpt-a",
+      endpoint: "https://api.openai.com/v1/responses",
+      credential: "secret",
+      transport: async (request) => {
+        openaiSeen = request;
+        return reply({
+          object: "response",
+          status: "completed",
+          model: "gpt-a",
+          output: [
+            {
+              type: "message",
+              status: "completed",
+              role: "assistant",
+              content: [{ type: "output_text", text: '{"ok":true}' }],
+            },
+          ],
+          usage: { input_tokens: 10, output_tokens: 2 },
+        });
+      },
+    }).execute(prefixedCall, { reasoning: "default", stream: false });
+    const sentOpenai = body(openaiSeen!) as {
+      input: { role: string; content: Record<string, unknown>[] }[];
+    };
+    expect(sentOpenai.input[1]!.content[0]).not.toHaveProperty("cache_control");
   });
 
   it("gives every request of one DSH session the same key and other sessions their own", async () => {

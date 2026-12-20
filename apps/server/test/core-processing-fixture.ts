@@ -50,15 +50,11 @@ export type LayersCall =
       readonly kind: "translation-document";
       readonly input: LayersTranslationDocumentInput;
     };
-export interface LayersTranslationSectionInput {
-  readonly title: string | null;
+interface LayersTranslationSectionEntry {
+  readonly section_id: string;
   readonly section: string | null;
   readonly original_section_line?: string;
   readonly part: { readonly index: number; readonly of: number } | null;
-  readonly glossary?: readonly {
-    readonly source: string;
-    readonly translation: string;
-  }[];
   readonly paragraphs: readonly {
     readonly id: string;
     readonly kind: string | null;
@@ -73,6 +69,14 @@ export interface LayersTranslationSectionInput {
     }[];
   }[];
 }
+export interface LayersTranslationSectionInput {
+  readonly title: string | null;
+  readonly glossary?: readonly {
+    readonly source: string;
+    readonly translation: string;
+  }[];
+  readonly sections: readonly LayersTranslationSectionEntry[];
+}
 export interface LayersTranslationDocumentInput {
   readonly title: string | null;
   readonly glossary?: readonly {
@@ -82,7 +86,6 @@ export interface LayersTranslationDocumentInput {
   readonly sections: readonly {
     readonly heading: string | null;
     readonly line: string | null;
-    readonly notes: readonly { readonly id: string; readonly note: string }[];
   }[];
   readonly write: {
     readonly summary: string;
@@ -150,17 +153,29 @@ const words = (s: string, n: number) =>
 export function defaultLayersReply(call: LayersCall): unknown {
   if (call.kind === "section") {
     const paragraphs = layersParagraphs(call.input);
-    const heading = /^This section: (?:\[s\d+\] )?(.*)$/mu.exec(
-      call.input,
-    )?.[1];
-    const part = /^This is part /mu.test(call.input);
+    const sections: { section_id: string; statement: string; label: string }[] =
+      [];
+    const blockRe = /^--- Section \[([^\]]+)\] (.*) ---$/gmu;
+    const matches = [...call.input.matchAll(blockRe)];
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i]!;
+      const sectionId = m[1]!;
+      const heading = m[2]!;
+      const start = m.index! + m[0].length;
+      const end =
+        i + 1 < matches.length ? matches[i + 1]!.index! : call.input.length;
+      const slice = call.input.slice(start, end);
+      const isPart = /^This is part /mu.test(slice);
+      if (!isPart) {
+        sections.push({
+          section_id: sectionId,
+          statement: `The ${heading || "section"} section establishes stable spectra.`,
+          label: "stable spectra",
+        });
+      }
+    }
     return {
-      section: part
-        ? { statement: "", label: "" }
-        : {
-            statement: `The ${heading ?? "section"} section establishes stable spectra.`,
-            label: "stable spectra",
-          },
+      sections,
       units: paragraphs.map((p) => {
         const statement = `${words(p.sentences[0] ?? "", 20)}.`;
         const tokens = statement.split(/\s+/u);
@@ -224,29 +239,33 @@ export function defaultLayersTranslationReply(call: LayersCall): unknown {
   if (call.kind === "translation-section") {
     const { input } = call;
     return {
-      section: input.part
-        ? { statement: "", label: "" }
-        : {
-            statement: `译文：${input.section ?? ""}一节确立了稳定的光谱。`,
-            label: "稳定的光谱",
-          },
-      units: input.paragraphs.map((p) => {
-        const sentences = sentencesOf(p.text);
-        const statement = sentences[0] ?? "";
-        const tokens = statement.split(/\s+/u);
-        return {
-          id: p.id,
-          statement,
-          reason: sentences[1] ?? "",
-          label: tokens.slice(0, 3).join(" "),
-          key_terms: tokens[1] ? [tokens[1]] : [],
-          evidence: p.evidence.map((e) => ({ id: e.id, quote: statement })),
-        };
-      }),
+      sections: input.sections
+        .filter((s) => !s.part && s.original_section_line !== undefined)
+        .map((s) => ({
+          section_id: s.section_id,
+          statement: `译文：${s.section ?? ""}一节确立了稳定的光谱。`,
+          label: "稳定的光谱",
+        })),
+      units: input.sections
+        .flatMap((s) => s.paragraphs)
+        .map((p) => {
+          const sentences = sentencesOf(p.text);
+          const statement = sentences[0] ?? "";
+          const tokens = statement.split(/\s+/u);
+          return {
+            id: p.id,
+            statement,
+            reason: sentences[1] ?? "",
+            label: tokens.slice(0, 3).join(" "),
+            key_terms: tokens[1] ? [tokens[1]] : [],
+            evidence: p.evidence.map((e) => ({ id: e.id, quote: statement })),
+          };
+        }),
     };
   }
   if (call.kind === "translation-line") {
-    const heading = /^This section: (.*)$/mu.exec(call.input)?.[1] ?? "";
+    const heading =
+      /^(?:▶ )?This section: (.*)$/mu.exec(call.input)?.[1] ?? "";
     return {
       section: {
         statement: `译文：${heading}一节确立了稳定的光谱。`,
@@ -273,13 +292,13 @@ export function defaultLayersTranslationReply(call: LayersCall): unknown {
 }
 /** Which layers call a system prompt starts, or null for other calls. */
 export function layersCallOf(system: string, user: string): LayersCall | null {
-  if (system.startsWith("You write the reading notes of one section"))
+  if (system.startsWith("You write the reading notes of one "))
     return { kind: "section", input: user };
   if (system.startsWith("You write the line of one section"))
     return { kind: "line", input: user };
   if (system.startsWith("You write the digest of a whole document"))
     return { kind: "document", input: user };
-  if (/^You rewrite in .+ the reading notes of one section/u.test(system))
+  if (/^You rewrite in .+ the reading notes of one /u.test(system))
     return {
       kind: "translation-section",
       input: JSON.parse(user) as LayersTranslationSectionInput,
@@ -311,6 +330,12 @@ export async function coreProcessingFixture(
     rawParser?: RawParserBackend;
     archiveProfile?: "pipeline" | "vlm-engine";
     inspectResponseSchema?: (schema: unknown) => void;
+    inspectAgentRequest?: (request: {
+      readonly headers: readonly (readonly [string, string])[];
+      readonly system: string;
+      readonly user: string;
+    }) => void;
+    usageDetails?: Record<string, unknown>;
     metadata?: ApplicationOptions["metadata"];
     autoIndexRefresh?: boolean;
     restoreRequestedTasks?: boolean;
@@ -567,7 +592,12 @@ export async function coreProcessingFixture(
       const system = wire.messages[0]?.content;
       const systemText =
         typeof system === "string" ? system : (system?.[0]?.text ?? "");
-      const userText = wire.messages[1]!.content[0]!.text;
+      const userText = wire.messages[1]!.content.map((c) => c.text).join("");
+      optionsInput.inspectAgentRequest?.({
+        headers: request.headers,
+        system: systemText,
+        user: userText,
+      });
       const layers = layersCallOf(systemText, userText);
       const value = await (layers
         ? layers.kind.startsWith("translation-")
@@ -603,7 +633,11 @@ export async function coreProcessingFixture(
                 message: { role: "assistant", content: JSON.stringify(value) },
               },
             ],
-            usage: { prompt_tokens: 100, completion_tokens: 50 },
+            usage: {
+              prompt_tokens: 100,
+              completion_tokens: 50,
+              ...(optionsInput.usageDetails ?? {}),
+            },
           }),
         ),
       };

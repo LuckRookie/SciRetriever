@@ -55,6 +55,16 @@ import {
   scanMathSpans,
 } from "../translation/service.js";
 import { locateQuote, locateQuotes } from "./locate.js";
+import {
+  figureLine,
+  glossaryBlock,
+  layersSectionKey,
+  parseUnitEntries,
+  sectionLineInputParts,
+  sectionRecordsById,
+  sectionsInputParts,
+  translationSectionsInput,
+} from "./batch.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const codePoints = (s: string) => [...s].length;
@@ -482,36 +492,6 @@ export function authorKeywords(
   return out;
 }
 
-/** The headings, indented by level below the highest one. */
-function outline(plan: LayersPlan, here: LayersHeading | null) {
-  const headings = [...plan.headings.values()];
-  const top = Math.min(...headings.map((h) => h.level));
-  return headings
-    .map(
-      (h) =>
-        `${"  ".repeat(h.level - top)}${h === here ? "▶ " : ""}[${h.short}] ${h.line}`,
-    )
-    .join("\n");
-}
-const kindLine = (p: LayersParagraph) =>
-  p.kind === "caption" && p.figure ? `caption of ${p.figure.short}` : p.kind;
-const figureLine = (f: LayersFigure) =>
-  `[${f.short}] ${f.kind}: ${f.caption ?? "(no caption)"}`;
-function context(plan: LayersPlan, group: LayersGroup) {
-  return [
-    `Title: ${plan.title ?? "(none)"}`,
-    ...(plan.language ? [`Document language: ${plan.language}`] : []),
-    "",
-    "Abstract, for context:",
-    plan.abstract || "(none)",
-    "",
-    "Outline (▶ marks this section):",
-    outline(plan, group.heading) || "(the document has no headings)",
-    "",
-    `This section: ${group.heading ? `[${group.heading.short}] ${group.heading.line}` : "(no heading)"}`,
-  ];
-}
-
 /** The input of one section call (spec 10.3); `part` when the section is asked in parts. */
 export function sectionInput(
   plan: LayersPlan,
@@ -519,43 +499,12 @@ export function sectionInput(
   paragraphs: readonly LayersParagraph[],
   part: { readonly index: number; readonly of: number } | null,
 ): string {
-  const lines = context(plan, group);
-  if (part)
-    lines.push(
-      `This is part ${part.index} of ${part.of} of this section: paragraphs ${paragraphs[0]!.short} to ${paragraphs.at(-1)!.short}.`,
-    );
-  lines.push("", "Paragraphs:");
-  for (const p of paragraphs) {
-    // The text as it is, neither split nor numbered (ADR 0074 §4).
-    lines.push("", `[${p.short}] ${kindLine(p)}`, flat(p.source));
-  }
-  if (group.figures.length)
-    lines.push(
-      "",
-      "Figures, schemes and tables of this section:",
-      ...group.figures.map(figureLine),
-    );
-  return lines.join("\n") + "\n";
+  const parts = sectionsInputParts(plan, [{ group, paragraphs, part }]);
+  return parts.prefix + parts.dynamic;
 }
-const glossaryBlock = (
-  glossary: readonly DocumentTranslationGlossaryEntry[] | undefined,
-  texts: readonly string[],
-): string[] => {
-  const matched = filterGlossaryForTexts(glossary, texts);
-  return matched.length
-    ? [
-        "",
-        "Glossary (use these exact translations for the listed terms):",
-        ...matched.map((g) => `- ${g.source} => ${g.translation}`),
-      ]
-    : [];
-};
 
 /**
  * The input of a section-line call: the notes of a section asked in parts.
- * For the translation part (`heading` given) only the title, the heading's
- * translation, the original section line (when given), any matching glossary
- * entries and the notes: the context would be in the original language.
  */
 export function sectionLineInput(
   plan: LayersPlan,
@@ -565,29 +514,15 @@ export function sectionLineInput(
   originalLine?: string | null,
   glossary?: readonly DocumentTranslationGlossaryEntry[],
 ): string {
-  return (
-    [
-      ...(heading === undefined
-        ? context(plan, group)
-        : [
-            `Title: ${plan.title ?? "(none)"}`,
-            "",
-            `This section: ${heading ?? "(no heading)"}`,
-            ...(originalLine
-              ? ["", "Original section line:", flat(originalLine)]
-              : []),
-            ...glossaryBlock(glossary, [
-              plan.title ?? "",
-              group.heading?.line ?? "",
-              originalLine ?? "",
-              ...group.paragraphs.map((p) => p.source),
-            ]),
-          ]),
-      "",
-      "Notes of its paragraphs:",
-      ...notes.map((n) => `[${n.short}] ${n.statement}`),
-    ].join("\n") + "\n"
+  const parts = sectionLineInputParts(
+    plan,
+    group,
+    notes,
+    heading,
+    originalLine,
+    glossary,
   );
+  return (parts.prefix ?? "") + parts.dynamic;
 }
 /**
  * The input of a translated section-line call when a section has an original
@@ -758,29 +693,6 @@ function reasonOf(v: unknown, dropped: { reasons: number }) {
   if (asked && !layersReasonFits(asked)) dropped.reasons++;
   return asked && layersReasonFits(asked) ? asked : null;
 }
-/**
- * The answer's entries for the asked paragraphs, by id. Throws
- * LayersAnswerError when it is not the structure asked for or names fewer
- * than half of them (it is asked again, spec 10.3).
- */
-function entries(
-  value: unknown,
-  asked: readonly LayersParagraph[],
-): Map<LayersParagraph, Record<string, unknown>> {
-  if (!isRecord(value) || !Array.isArray(value.units))
-    throw new LayersAnswerError();
-  const byShort = new Map(asked.map((p) => [p.short, p]));
-  const out = new Map<LayersParagraph, Record<string, unknown>>();
-  for (const raw of value.units) {
-    if (!isRecord(raw) || typeof raw.statement !== "string")
-      throw new LayersAnswerError();
-    const p = byShort.get(trimmed(raw.id).toLowerCase());
-    if (p && !out.has(p)) out.set(p, raw);
-  }
-  if (out.size * 2 < asked.length) throw new LayersAnswerError();
-  return out;
-}
-
 export type MissingAnnotatableReason =
   | "unanswered"
   | "empty"
@@ -800,13 +712,141 @@ export interface CheckedSection {
   /** Annotatable paragraphs in `asked` that produced no note, with their exact reason. */
   readonly missing: readonly MissingAnnotatableUnit[];
 }
+interface CheckedSections {
+  readonly notes: readonly LayersNote[];
+  /** Checked section lines keyed by `group.section_id` (null for untitled). */
+  readonly lines: ReadonlyMap<
+    string | null,
+    { statement: string; label: string | null }
+  >;
+  /** Annotatable paragraphs in the batch that produced no note, with their exact reason. */
+  readonly missing: readonly MissingAnnotatableUnit[];
+  /** Indices into `batch` whose answered paragraphs fell below half (must be retried). */
+  readonly underfilled: readonly number[];
+}
+
 /**
- * The check of one section call's answer (spec 10.3, ADR 0073 §7, ADR 0074
- * §4): ids exist, evidence quotes are found in their paragraph and touching
- * ones become one evidence, lengths fit, label and key terms are found in
- * the statement, `see` names figures of
- * this section. A failing item is dropped and counted; the text is never
- * rewritten. An empty statement means the paragraph has no note.
+ * The check of a multi-section (or single-section) call's answer (spec 10.3,
+ * ADR 0073 §7, ADR 0074 §4). Each section is checked independently against the
+ * half-answered threshold; when all sections fall below half, throws
+ * LayersAnswerError. Each paragraph's `see` is validated against its own
+ * section's figures; each non-part section expects an entry in `sections`
+ * matching its `section_id`.
+ */
+export function checkSectionsAnswer(
+  value: unknown,
+  batch: readonly {
+    readonly group: LayersGroup;
+    readonly paragraphs: readonly LayersParagraph[];
+    readonly part: boolean;
+  }[],
+  dropped: Dropped,
+): CheckedSections {
+  const allAsked = batch.flatMap((s) => s.paragraphs);
+  const found = parseUnitEntries(value, allAsked);
+  if (!found) throw new LayersAnswerError();
+  const notes: LayersNote[] = [];
+  const missing: MissingAnnotatableUnit[] = [];
+  const underfilled: number[] = [];
+  const lines = new Map<
+    string | null,
+    { statement: string; label: string | null }
+  >();
+  const rawSections = sectionRecordsById(value);
+  for (let idx = 0; idx < batch.length; idx++) {
+    const { group, paragraphs: asked, part } = batch[idx]!;
+    if (asked.filter((p) => found.has(p)).length * 2 < asked.length) {
+      underfilled.push(idx);
+      continue;
+    }
+    const figures = new Map(group.figures.map((f) => [f.short, f]));
+    const recordMissing = (
+      p: LayersParagraph,
+      reason: MissingAnnotatableReason,
+    ) => {
+      if (p.annotatable)
+        missing.push({
+          unit_id: p.unit_id,
+          short: p.short,
+          section_id: group.section_id,
+          reason,
+          start_utf8: p.start_utf8,
+        });
+    };
+    for (const p of asked) {
+      const raw = found.get(p);
+      if (!raw) {
+        dropped.unanswered++;
+        recordMissing(p, "unanswered");
+        continue;
+      }
+      const statement = trimmed(raw.statement);
+      if (!statement) {
+        recordMissing(p, "empty");
+        continue;
+      }
+      if (!layersStatementFits(statement)) {
+        dropped.points++;
+        recordMissing(p, "overlong");
+        continue;
+      }
+      const located = quotedEvidence(raw.evidence, p, dropped);
+      if (!located.length) {
+        dropped.points++;
+        recordMissing(p, "no-evidence");
+        continue;
+      }
+      const evidence: LayersEvidence[] = located.map((r) => ({
+        kind: "sentence",
+        unit_id: p.unit_id,
+        ...r,
+      }));
+      // A caption's note also rests on its own figure or table (spec 10.2).
+      if (p.figure)
+        evidence.push({ kind: "block", segment_id: p.figure.segment_id });
+      const kind = LAYERS_POINT_KINDS.includes(raw.kind as LayersPointKind)
+        ? (raw.kind as LayersPointKind)
+        : null;
+      if (!kind && trimmed(raw.kind)) dropped.kinds++;
+      const see: string[] = [];
+      for (const s of strings(raw.see)) {
+        const f = figures.get(s.trim().toLowerCase());
+        if (
+          !f ||
+          f === p.figure ||
+          see.includes(f.segment_id) ||
+          see.length >= LAYERS_SEE_MAX
+        ) {
+          dropped.see++;
+          continue;
+        }
+        see.push(f.segment_id);
+      }
+      const terms = keepTerms(statement, strings(raw.key_terms));
+      dropped.key_terms += terms.dropped;
+      notes.push({
+        paragraph: p,
+        statement,
+        reason: reasonOf(raw.reason, dropped),
+        label: labelOf(statement, raw.label, dropped),
+        kind,
+        key_terms: terms.kept,
+        evidence,
+        see,
+      });
+    }
+    if (!part) {
+      const rawLine = rawSections.get(layersSectionKey(group).toLowerCase());
+      const line = lineOf(rawLine, dropped);
+      if (line) lines.set(group.section_id, line);
+    }
+  }
+  if (underfilled.length === batch.length) throw new LayersAnswerError();
+  return { notes, lines, missing, underfilled };
+}
+
+/**
+ * The check of one section call's answer (spec 10.3, ADR 0073 §7, ADR 0074 §4).
  */
 export function checkSectionAnswer(
   value: unknown,
@@ -815,87 +855,16 @@ export function checkSectionAnswer(
   part: boolean,
   dropped: Dropped,
 ): CheckedSection {
-  const found = entries(value, asked);
-  const figures = new Map(group.figures.map((f) => [f.short, f]));
-  const notes: LayersNote[] = [];
-  const missing: MissingAnnotatableUnit[] = [];
-  const recordMissing = (
-    p: LayersParagraph,
-    reason: MissingAnnotatableReason,
-  ) => {
-    if (p.annotatable)
-      missing.push({
-        unit_id: p.unit_id,
-        short: p.short,
-        section_id: group.section_id,
-        reason,
-        start_utf8: p.start_utf8,
-      });
+  const checked = checkSectionsAnswer(
+    value,
+    [{ group, paragraphs: asked, part }],
+    dropped,
+  );
+  return {
+    notes: checked.notes,
+    line: checked.lines.get(group.section_id) ?? null,
+    missing: checked.missing,
   };
-  for (const p of asked) {
-    const raw = found.get(p);
-    if (!raw) {
-      dropped.unanswered++;
-      recordMissing(p, "unanswered");
-      continue;
-    }
-    const statement = trimmed(raw.statement);
-    if (!statement) {
-      recordMissing(p, "empty");
-      continue;
-    }
-    if (!layersStatementFits(statement)) {
-      dropped.points++;
-      recordMissing(p, "overlong");
-      continue;
-    }
-    const located = quotedEvidence(raw.evidence, p, dropped);
-    if (!located.length) {
-      dropped.points++;
-      recordMissing(p, "no-evidence");
-      continue;
-    }
-    const evidence: LayersEvidence[] = located.map((r) => ({
-      kind: "sentence",
-      unit_id: p.unit_id,
-      ...r,
-    }));
-    // A caption's note also rests on its own figure or table (spec 10.2).
-    if (p.figure)
-      evidence.push({ kind: "block", segment_id: p.figure.segment_id });
-    const kind = LAYERS_POINT_KINDS.includes(raw.kind as LayersPointKind)
-      ? (raw.kind as LayersPointKind)
-      : null;
-    if (!kind && trimmed(raw.kind)) dropped.kinds++;
-    const see: string[] = [];
-    for (const s of strings(raw.see)) {
-      const f = figures.get(s.trim().toLowerCase());
-      if (
-        !f ||
-        f === p.figure ||
-        see.includes(f.segment_id) ||
-        see.length >= LAYERS_SEE_MAX
-      ) {
-        dropped.see++;
-        continue;
-      }
-      see.push(f.segment_id);
-    }
-    const terms = keepTerms(statement, strings(raw.key_terms));
-    dropped.key_terms += terms.dropped;
-    notes.push({
-      paragraph: p,
-      statement,
-      reason: reasonOf(raw.reason, dropped),
-      label: labelOf(statement, raw.label, dropped),
-      kind,
-      key_terms: terms.kept,
-      evidence,
-      see,
-    });
-  }
-  const section = isRecord(value) ? value.section : undefined;
-  return { notes, line: part ? null : lineOf(section, dropped), missing };
 }
 /** The check of a section-line call's answer. Throws when not the structure. */
 export function checkLineAnswer(
@@ -1183,50 +1152,24 @@ export function translationSectionInput(
   glossary?: readonly DocumentTranslationGlossaryEntry[],
 ): string {
   const sectionId = paragraphs[0]?.paragraph.section_id ?? null;
-  const origHeading = sectionId
-    ? ([...plan.headings.values()].find((h) => h.section_id === sectionId)
-        ?.line ?? "")
-    : "";
-  const matchedGlossary = filterGlossaryForTexts(glossary, [
-    plan.title ?? "",
-    origHeading,
-    originalLine ?? "",
-    ...paragraphs.flatMap((t) => [
-      t.paragraph.source,
-      t.point.statement,
-      t.point.reason ?? "",
-    ]),
-  ]);
-  return JSON.stringify({
-    title: plan.title,
-    section: heading,
-    ...(part === null && originalLine
-      ? { original_section_line: flat(originalLine) }
-      : {}),
-    part,
-    ...(matchedGlossary.length ? { glossary: matchedGlossary } : {}),
-    paragraphs: paragraphs.map((t) => ({
-      id: t.paragraph.short,
-      kind: t.point.kind,
-      text: flat(t.translation),
-      original_note: {
-        statement: flat(t.point.statement),
-        reason: t.point.reason ? flat(t.point.reason) : null,
-      },
-      evidence: t.evidence.map((index, k) => {
-        const e = t.point.evidence[index]!;
-        return {
-          id: `e${k + 1}`,
-          original:
-            e.kind === "sentence"
-              ? flat(
-                  decoder.decode(markdown.subarray(e.start_utf8, e.end_utf8)),
-                )
-              : "",
-        };
-      }),
-    })),
-  });
+  const group: LayersGroup = plan.groups.find(
+    (g) => g.section_id === sectionId,
+  ) ?? {
+    section_id: sectionId,
+    heading: sectionId
+      ? ([...plan.headings.values()].find((h) => h.section_id === sectionId) ??
+        null)
+      : null,
+    paragraphs: paragraphs.map((t) => t.paragraph),
+    figures: [],
+    parts: [paragraphs.map((t) => t.paragraph)],
+  };
+  return translationSectionsInput(
+    plan,
+    [{ group, heading, paragraphs, part, originalLine }],
+    markdown,
+    glossary,
+  );
 }
 type PartDropped = {
   points: number;
@@ -1238,12 +1181,104 @@ type PartDropped = {
   places: number;
   data_values: number;
 };
+
 /**
- * The check of a translation section answer (spec 10.5): the same rules as
- * the original's; each evidence's quote is located in the unit's stored
- * translation by the original's locator, or that evidence's translated
- * position is null. Throws LayersAnswerError when it is not the structure or
- * names fewer than half the paragraphs.
+ * The check of a multi-section (or single-section) translation answer (spec 10.5).
+ */
+export function checkTranslationSectionsAnswer(
+  value: unknown,
+  batch: readonly {
+    readonly group: Pick<LayersGroup, "section_id" | "heading">;
+    readonly paragraphs: readonly TranslatedParagraph[];
+    readonly part: boolean;
+    readonly originalLine: string | null;
+  }[],
+  dropped: PartDropped,
+): {
+  readonly points: ReadonlyMap<string, LayersTranslatedPoint>;
+  readonly lines: ReadonlyMap<
+    string | null,
+    { statement: string; label: string | null }
+  >;
+  readonly underfilled: readonly number[];
+} {
+  const allAsked = batch.flatMap((s) => s.paragraphs);
+  const found = parseUnitEntries(
+    value,
+    allAsked.map((t) => t.paragraph),
+  );
+  if (!found) throw new LayersAnswerError();
+  const points = new Map<string, LayersTranslatedPoint>();
+  const lines = new Map<
+    string | null,
+    { statement: string; label: string | null }
+  >();
+  const underfilled: number[] = [];
+  const rawSections = sectionRecordsById(value);
+  for (let idx = 0; idx < batch.length; idx++) {
+    const slice = batch[idx]!;
+    if (
+      slice.paragraphs.filter((t) => found.has(t.paragraph)).length * 2 <
+      slice.paragraphs.length
+    ) {
+      underfilled.push(idx);
+      continue;
+    }
+    for (const t of slice.paragraphs) {
+      const raw = found.get(t.paragraph);
+      const statement = trimmed(raw?.statement);
+      if (
+        !raw ||
+        !statement ||
+        !layersStatementFits(statement) ||
+        sameText(statement, t.point.statement)
+      ) {
+        dropped.points++;
+        continue;
+      }
+      const given = records(raw.evidence);
+      const evidence = t.point.evidence.map((_, index) => {
+        const k = t.evidence.indexOf(index);
+        if (k < 0) return null;
+        const hit = given.find((g) => trimmed(g.id) === `e${k + 1}`);
+        const at = locateQuote(
+          t.translation,
+          typeof hit?.quote === "string" ? hit.quote : "",
+          LAYERS_TRANSLATION_TEXT_MAX,
+        );
+        if ("miss" in at) {
+          dropped.evidence++;
+          return null;
+        }
+        return {
+          start_utf8: utf8Offset(t.translation, at.start),
+          end_utf8: utf8Offset(t.translation, at.end),
+        };
+      });
+      const terms = keepTerms(statement, strings(raw.key_terms));
+      dropped.key_terms += terms.dropped;
+      points.set(t.paragraph.unit_id, {
+        statement,
+        reason: reasonOf(raw.reason, dropped),
+        label: labelOf(statement, raw.label, dropped),
+        key_terms: terms.kept,
+        evidence,
+      });
+    }
+    if (!slice.part) {
+      const rawLine = rawSections.get(
+        layersSectionKey(slice.group).toLowerCase(),
+      );
+      const line = lineOf(rawLine, dropped, slice.originalLine);
+      if (line) lines.set(slice.group.section_id, line);
+    }
+  }
+  if (underfilled.length === batch.length) throw new LayersAnswerError();
+  return { points, lines, underfilled };
+}
+
+/**
+ * The check of a single translation section answer (spec 10.5).
  */
 export function checkTranslationSectionAnswer(
   value: unknown,
@@ -1251,58 +1286,22 @@ export function checkTranslationSectionAnswer(
   part: boolean,
   dropped: PartDropped,
   originalLine: string | null = null,
+  group?: Pick<LayersGroup, "section_id" | "heading">,
 ): {
   readonly points: ReadonlyMap<string, LayersTranslatedPoint>;
   readonly line: { statement: string; label: string | null } | null;
 } {
-  const found = entries(
+  const sectionId = group?.section_id ?? asked[0]?.paragraph.section_id ?? null;
+  const resolvedGroup = group ?? { section_id: sectionId, heading: null };
+  const checked = checkTranslationSectionsAnswer(
     value,
-    asked.map((t) => t.paragraph),
+    [{ group: resolvedGroup, paragraphs: asked, part, originalLine }],
+    dropped,
   );
-  const points = new Map<string, LayersTranslatedPoint>();
-  for (const t of asked) {
-    const raw = found.get(t.paragraph);
-    const statement = trimmed(raw?.statement);
-    if (
-      !raw ||
-      !statement ||
-      !layersStatementFits(statement) ||
-      sameText(statement, t.point.statement)
-    ) {
-      dropped.points++;
-      continue;
-    }
-    const given = records(raw.evidence);
-    const evidence = t.point.evidence.map((_, index) => {
-      const k = t.evidence.indexOf(index);
-      if (k < 0) return null;
-      const hit = given.find((g) => trimmed(g.id) === `e${k + 1}`);
-      const at = locateQuote(
-        t.translation,
-        typeof hit?.quote === "string" ? hit.quote : "",
-        LAYERS_TRANSLATION_TEXT_MAX,
-      );
-      if ("miss" in at) {
-        dropped.evidence++;
-        return null;
-      }
-      return {
-        start_utf8: utf8Offset(t.translation, at.start),
-        end_utf8: utf8Offset(t.translation, at.end),
-      };
-    });
-    const terms = keepTerms(statement, strings(raw.key_terms));
-    dropped.key_terms += terms.dropped;
-    points.set(t.paragraph.unit_id, {
-      statement,
-      reason: reasonOf(raw.reason, dropped),
-      label: labelOf(statement, raw.label, dropped),
-      key_terms: terms.kept,
-      evidence,
-    });
-  }
-  const section = isRecord(value) ? value.section : undefined;
-  return { points, line: part ? null : lineOf(section, dropped, originalLine) };
+  return {
+    points: checked.points,
+    line: checked.lines.get(sectionId) ?? null,
+  };
 }
 
 const WORD_OUTSIDE_MATH =
@@ -1325,7 +1324,7 @@ export function valueNeedsTranslation(value: string): boolean {
   return WORD_OUTSIDE_MATH.test(outsideMath(value));
 }
 
-/** The JSON input of the translation part's whole-document call. */
+/** The JSON input of the translation part's whole-document call (section lines only, no per-paragraph notes). */
 export function translationDocumentInput(
   plan: LayersPlan,
   file: {
@@ -1335,10 +1334,6 @@ export function translationDocumentInput(
   sections: readonly {
     readonly heading: string | null;
     readonly line: string | null;
-    readonly notes: readonly {
-      readonly id: string;
-      readonly note: string;
-    }[];
   }[],
   glossary?: readonly DocumentTranslationGlossaryEntry[],
 ): string {

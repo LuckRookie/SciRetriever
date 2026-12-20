@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lane2CacheKey } from "./usage.js";
 import { withActivity } from "../logging/activity.js";
 import {
   DOCUMENT_TRANSLATION_PROMPT_VERSION,
@@ -37,7 +38,9 @@ import { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
 import { DocumentLayersStore } from "../layers/document.js";
 import {
   TranslationError,
+  combineTranslationUsage,
   countGlossaryMissedUnits,
+  emptyTranslationUsage,
   formulaMismatch,
   formulaMismatchDiagnostic,
   mathSpansMatch,
@@ -598,25 +601,13 @@ export interface TranslateStepInput {
   readonly target_language?: TranslationLanguage;
   readonly onTextReady?: () => void;
 }
-type StepUsage = {
-  readonly calls: number;
-  readonly input_tokens: number | null;
-  readonly output_tokens: number | null;
-};
+type StepUsage = UnitTranslationUsage;
 const sumUsage = (a: StepUsage, b: StepUsage) => {
-  const input_tokens =
-      a.input_tokens === null || b.input_tokens === null
-        ? null
-        : a.input_tokens + b.input_tokens,
-    output_tokens =
-      a.output_tokens === null || b.output_tokens === null
-        ? null
-        : a.output_tokens + b.output_tokens;
+  const summed = combineTranslationUsage(a, b);
   return {
-    calls: a.calls + b.calls,
-    input_tokens,
-    output_tokens,
-    usage_complete: input_tokens !== null && output_tokens !== null,
+    ...summed,
+    usage_complete:
+      summed.input_tokens !== null && summed.output_tokens !== null,
   };
 };
 
@@ -857,9 +848,7 @@ export class DocumentTranslationService {
           sha256: extra.sha256,
         },
         usage: {
-          calls: extra.usage.calls,
-          input_tokens: extra.usage.input_tokens,
-          output_tokens: extra.usage.output_tokens,
+          ...extra.usage,
           usage_complete:
             extra.usage.input_tokens !== null &&
             extra.usage.output_tokens !== null,
@@ -1018,9 +1007,7 @@ export class DocumentTranslationService {
     }
     const reused = done.size;
     const wanted = units.filter((u) => !done.has(u.unit_id));
-    let calls = 0,
-      inputTokens: number | null = 0,
-      outputTokens: number | null = 0,
+    let totalUsage = emptyTranslationUsage(),
       unavailable: unknown = null;
     let glossary: readonly DocumentTranslationGlossaryEntry[] | undefined =
       priorGlossary;
@@ -1136,17 +1123,13 @@ export class DocumentTranslationService {
           glossaryInput,
           language,
           fullText,
-          { force: input.force, ...(signal ? { signal } : {}) },
+          {
+            force: input.force,
+            cache_key: lane2CacheKey(input.literature_id, "glossary"),
+            ...(signal ? { signal } : {}),
+          },
         );
-        calls += extracted.usage.calls;
-        inputTokens =
-          inputTokens === null || extracted.usage.input_tokens === null
-            ? null
-            : inputTokens + extracted.usage.input_tokens;
-        outputTokens =
-          outputTokens === null || extracted.usage.output_tokens === null
-            ? null
-            : outputTokens + extracted.usage.output_tokens;
+        totalUsage = combineTranslationUsage(totalUsage, extracted.usage);
         if (extracted.failed) glossaryFailed = true;
         else glossary = extracted.glossary;
       } catch (error) {
@@ -1236,6 +1219,7 @@ export class DocumentTranslationService {
               {
                 force: input.force || isRepair,
                 retry: false,
+                cache_key: lane2CacheKey(input.literature_id, "translate"),
                 ...(isRepair && formulaFeedback.size
                   ? { feedback: formulaFeedback }
                   : {}),
@@ -1245,9 +1229,11 @@ export class DocumentTranslationService {
           } catch (error) {
             const used = (error as { usage?: UnitTranslationUsage }).usage;
             if (used) {
-              calls += used.calls;
-              inputTokens = null;
-              outputTokens = null;
+              totalUsage = combineTranslationUsage(totalUsage, {
+                calls: used.calls,
+                input_tokens: null,
+                output_tokens: null,
+              });
             }
             if (
               error instanceof TranslationError &&
@@ -1258,7 +1244,7 @@ export class DocumentTranslationService {
             }
             throw error;
           }
-          calls += result.usage.calls;
+          totalUsage = combineTranslationUsage(totalUsage, result.usage);
           for (const id of result.truncated) truncatedIds.add(id);
           if (result.mismatches) {
             for (const [id, mismatch] of result.mismatches)
@@ -1281,14 +1267,6 @@ export class DocumentTranslationService {
                 Date.now() + remoteRetryDelayMs(backoff.retry_after_ms),
               );
           }
-          inputTokens =
-            inputTokens === null || result.usage.input_tokens === null
-              ? null
-              : inputTokens + result.usage.input_tokens;
-          outputTokens =
-            outputTokens === null || result.usage.output_tokens === null
-              ? null
-              : outputTokens + result.usage.output_tokens;
           for (const u of batch) {
             const hit = result.translations.get(u.unit_id);
             // The service checked formulas against the normalized text; recheck the stored source.
@@ -1416,11 +1394,7 @@ export class DocumentTranslationService {
       repaired,
       rejections: rejectionCounts,
       formula_mismatches: formulaMismatches,
-      usage: {
-        calls,
-        input_tokens: inputTokens,
-        output_tokens: outputTokens,
-      },
+      usage: totalUsage,
       sha256: row?.sha256 ?? null,
       glossary: {
         terms: glossary?.length ?? 0,

@@ -10,6 +10,7 @@ import {
   documentMainLanguage,
   checkLineAnswer,
   checkSectionAnswer,
+  checkSectionsAnswer,
   checkTranslationDocumentAnswer,
   checkTranslationSectionAnswer,
   emptyDropped,
@@ -129,11 +130,14 @@ const unit = (n: number, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 const section = (units: unknown[], line: Record<string, unknown> = {}) => ({
-  section: {
-    statement: "The section measures four samples.",
-    label: "four samples",
-    ...line,
-  },
+  sections: [
+    {
+      section_id: "s1",
+      statement: "The section measures four samples.",
+      label: "four samples",
+      ...line,
+    },
+  ],
   units,
 });
 const check = (value: unknown, part = false) => {
@@ -837,7 +841,13 @@ it("locates translated evidence in the unit's translation, or leaves its positio
   };
   const out = checkTranslationSectionAnswer(
     {
-      section: { statement: "本节测量了四个样品。", label: "四个样品" },
+      sections: [
+        {
+          section_id: "s1",
+          statement: "本节测量了四个样品。",
+          label: "四个样品",
+        },
+      ],
       units: [
         {
           id: "p1",
@@ -860,6 +870,8 @@ it("locates translated evidence in the unit's translation, or leaves its positio
     asked,
     false,
     dropped,
+    null,
+    GROUP,
   );
   expect(out.points.get("u1")).toEqual({
     statement: "样品一出现峰。",
@@ -1010,10 +1022,13 @@ it("treats translated items identical to the original text as missing", () => {
   };
   const sec = checkTranslationSectionAnswer(
     {
-      section: {
-        statement: "The section  measures four samples.",
-        label: "four samples",
-      },
+      sections: [
+        {
+          section_id: "s1",
+          statement: "The section  measures four samples.",
+          label: "four samples",
+        },
+      ],
       units: [
         {
           id: "p1",
@@ -1037,6 +1052,7 @@ it("treats translated items identical to the original text as missing", () => {
     false,
     dropped,
     "The section measures four samples.",
+    GROUP,
   );
   expect(sec.points.has("u1")).toBe(false);
   expect(sec.points.get("u2")?.statement).toBe("样品二出现峰。");
@@ -1131,16 +1147,20 @@ it("anchors translation section and line calls to original statement, reason and
       "The section measures four samples.",
     ),
   ) as {
-    original_section_line?: string;
-    paragraphs: {
-      id: string;
-      original_note: { statement: string; reason: string | null };
+    sections: {
+      section_id: string;
+      original_section_line?: string;
+      paragraphs: {
+        id: string;
+        original_note: { statement: string; reason: string | null };
+      }[];
     }[];
   };
-  expect(whole.original_section_line).toBe(
+  expect(whole.sections[0]!.section_id).toBe("s1");
+  expect(whole.sections[0]!.original_section_line).toBe(
     "The section measures four samples.",
   );
-  expect(whole.paragraphs.map((p) => p.original_note)).toEqual([
+  expect(whole.sections[0]!.paragraphs.map((p) => p.original_note)).toEqual([
     { statement: points[0]!.statement, reason: points[0]!.reason },
     { statement: points[1]!.statement, reason: points[1]!.reason },
   ]);
@@ -1153,8 +1173,8 @@ it("anchors translation section and line calls to original statement, reason and
       { index: 1, of: 2 },
       "The section measures four samples.",
     ),
-  ) as Record<string, unknown>;
-  expect(split).not.toHaveProperty("original_section_line");
+  ) as { sections: Record<string, unknown>[] };
+  expect(split.sections[0]).not.toHaveProperty("original_section_line");
 
   const splitLine = sectionLineInput(
     PLAN,
@@ -1256,4 +1276,64 @@ it("filters per-document glossary into translation section, line and document in
     layersTranslationDocumentSystem("zh-Hans"),
   ])
     expect(prompt).toContain("use the exact listed");
+});
+
+it("checks the half-answered threshold per section so a whole omitted section is flagged in underfilled without dropping it", () => {
+  const mkGroup = (n: number, ps: LayersParagraph[]): LayersGroup => ({
+    section_id: `sec${n}`,
+    heading: {
+      short: `s${n}`,
+      segment_id: `h${n}`,
+      section_id: `sec${n}`,
+      line: `Section ${n}`,
+      level: 1,
+    },
+    paragraphs: ps,
+    figures: [],
+    parts: [ps],
+  });
+  const p = (idx: number, sec: number): LayersParagraph => ({
+    ...PS[0]!,
+    short: `p${idx}`,
+    unit_id: `u${idx}`,
+    section_id: `sec${sec}`,
+  });
+  const g1 = mkGroup(1, [p(1, 1), p(2, 1)]);
+  const g2 = mkGroup(2, [p(3, 2), p(4, 2)]);
+  const g3 = mkGroup(3, [p(5, 3), p(6, 3)]);
+  const batch = [g1, g2, g3].map((group) => ({
+    group,
+    paragraphs: group.paragraphs,
+    part: false,
+  }));
+  const dropped = emptyDropped();
+  // Answer g1 (2/2) and g3 (2/2) completely, omit g2 (0/2) entirely -> overall 4/6 > 50%,
+  // yet g2 must be flagged in `underfilled` without bumping dropped.unanswered or dropped.sections.
+  const checked = checkSectionsAnswer(
+    {
+      sections: [
+        { section_id: "s1", statement: "Section one line.", label: "one" },
+        { section_id: "s3", statement: "Section three line.", label: "three" },
+      ],
+      units: [1, 2, 5, 6].map((n) => ({
+        ...unit(1),
+        id: `p${n}`,
+      })),
+    },
+    batch,
+    dropped,
+  );
+  expect(checked.underfilled).toEqual([1]);
+  expect(checked.notes.map((n) => n.paragraph.short)).toEqual([
+    "p1",
+    "p2",
+    "p5",
+    "p6",
+  ]);
+  expect([...checked.lines.keys()]).toEqual(["sec1", "sec3"]);
+  expect(dropped).toMatchObject({ unanswered: 0, sections: 0 });
+  // When every section falls below half, throws LayersAnswerError for a full retry.
+  expect(() =>
+    checkSectionsAnswer({ sections: [], units: [] }, batch, emptyDropped()),
+  ).toThrow(LayersAnswerError);
 });

@@ -44,6 +44,8 @@ export interface AgentCapabilityRequestLifecycle extends AgentCallLifecycle {
   readonly onUsage?: (usage: {
     readonly input_tokens: number;
     readonly output_tokens: number;
+    readonly cached_input_tokens?: number;
+    readonly cache_write_tokens?: number;
     readonly elapsed_ms?: number;
   }) => void;
   readonly onFailed?: (failure: AgentModelFailureRecord) => void;

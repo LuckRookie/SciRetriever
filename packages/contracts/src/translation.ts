@@ -214,8 +214,8 @@ export const TRANSLATION_FIGURE_WORDS: Readonly<
   es: { figure: "Fig.", table: "Tabla", scheme: "Esquema" },
   ru: { figure: "Рис.", table: "Таблица", scheme: "Схема" },
 };
-/** Initial batch limits (plan 28, 8.8 adjusts them after real papers). */
-export const TRANSLATION_BATCH_MAX_CODE_POINTS = 6000;
+/** Batch limits for full-text translation. */
+export const TRANSLATION_BATCH_MAX_CODE_POINTS = 12_000;
 export const TRANSLATION_BATCH_MAX_UNITS = 60;
 export type DocumentTranslationStatus =
   | "complete"

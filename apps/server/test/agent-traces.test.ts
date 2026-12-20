@@ -131,6 +131,65 @@ it(
         db.close();
       }
       await active.finish("cancelled");
+
+      // Prompt cache telemetry persists in agent_sessions.subject_json and agent_session_events.
+      const cacheSink = await traces.start({
+        session_id: "cache-telemetry-session",
+        role: "translation",
+        provider: "fixture",
+        model: "fake",
+        context: {
+          actor: "test:cache",
+          literature_id: e.parseRequest.literature_id,
+          operation: "layers",
+        },
+        subject: { kind: "layers" },
+      });
+      cacheSink.usage(1, 0, 0);
+      cacheSink.usage(0, 1200, 180, {
+        cached_input_tokens: 900,
+        cache_write_tokens: 150,
+      });
+      cacheSink.event("model-response", {
+        elapsed_ms: 42,
+        input_tokens: 1200,
+        output_tokens: 180,
+        cached_input_tokens: 900,
+        cache_write_tokens: 150,
+      });
+      await cacheSink.finish("completed");
+      const cachedRead = await e.app.database.review<{
+        session: {
+          calls: number;
+          input_tokens: number;
+          output_tokens: number;
+          subject: Record<string, unknown>;
+        };
+        events: { kind: string; value: Record<string, unknown> }[];
+      }>("session-read", { session_id: "cache-telemetry-session" });
+      expect(cachedRead.session.subject).toMatchObject({
+        kind: "layers",
+        cached_input_tokens: 900,
+        cache_write_tokens: 150,
+      });
+      const usageEvents = cachedRead.events.filter((ev) => ev.kind === "usage");
+      expect(usageEvents.at(-1)?.value).toEqual({
+        calls: 1,
+        input_tokens: 1200,
+        output_tokens: 180,
+        cached_input_tokens: 900,
+        cache_write_tokens: 150,
+      });
+      const respEvent = cachedRead.events.find(
+        (ev) => ev.kind === "model-response",
+      );
+      expect(respEvent?.value).toEqual({
+        elapsed_ms: 42,
+        input_tokens: 1200,
+        output_tokens: 180,
+        cached_input_tokens: 900,
+        cache_write_tokens: 150,
+      });
       await traces.close();
     } finally {
       await e.close();

@@ -22,6 +22,21 @@ import { AgentFailure } from "../agents/protocol.js";
 import { isQuotaExhaustedError } from "../application/portal-gate.js";
 import { createLogger } from "../logging/index.js";
 import type { TranslationCache } from "./cache.js";
+import {
+  TRANSLATION_BATCH_SCHEMA,
+  TRANSLATION_GLOSSARY_SCHEMA,
+  TRANSLATION_SINGLE_SCHEMA,
+  combineTranslationUsage,
+  emptyTranslationUsage,
+  unknownCallUsage,
+  usageFromAgent,
+  type UnitTranslationUsage,
+} from "./usage.js";
+export {
+  combineTranslationUsage,
+  emptyTranslationUsage,
+  type UnitTranslationUsage,
+};
 
 /** Changing the prompt changes this version, so older cache entries no longer match. */
 export const TRANSLATION_PROMPT_VERSION = "translation-v1";
@@ -430,11 +445,6 @@ export function documentUnitKey(
     )
     .digest("hex");
 }
-export interface UnitTranslationUsage {
-  readonly calls: number;
-  readonly input_tokens: number | null;
-  readonly output_tokens: number | null;
-}
 /** Retryable remote/network/timeout metadata for backoff before a resend (ADR 0047 §4). */
 export interface RemoteRetryBackoff {
   readonly retry_after_ms?: number;
@@ -516,47 +526,6 @@ function failed(cause?: unknown): TranslationError {
   });
   return error;
 }
-const schema = {
-  type: "object",
-  properties: { translation: { type: "string" } },
-  required: ["translation"],
-  additionalProperties: false,
-};
-const glossarySchema = {
-  type: "object",
-  properties: {
-    terms: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          source: { type: "string" },
-          translation: { type: "string" },
-        },
-        required: ["source", "translation"],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ["terms"],
-  additionalProperties: false,
-};
-const batchSchema = {
-  type: "object",
-  properties: {
-    translations: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: { id: { type: "string" }, translation: { type: "string" } },
-        required: ["id", "translation"],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ["translations"],
-  additionalProperties: false,
-};
 export class TranslationService {
   constructor(
     private readonly options: {
@@ -609,7 +578,11 @@ export class TranslationService {
     input: DocumentGlossaryInput,
     language: TranslationLanguage,
     fullText: string,
-    options: { readonly force?: boolean; readonly signal?: AbortSignal } = {},
+    options: {
+      readonly force?: boolean;
+      readonly signal?: AbortSignal;
+      readonly cache_key?: string;
+    } = {},
   ): Promise<{
     readonly glossary: DocumentTranslationGlossaryEntry[];
     readonly failed: boolean;
@@ -653,8 +626,9 @@ export class TranslationService {
         system: documentGlossarySystem(language),
         user: JSON.stringify(body),
         media_type: "application/json",
-        schema: glossarySchema,
+        schema: TRANSLATION_GLOSSARY_SCHEMA,
         input_sha256: key,
+        ...(options.cache_key ? { cache_key: options.cache_key } : {}),
       },
       options.signal,
     );
@@ -697,6 +671,7 @@ export class TranslationService {
       readonly retry?: boolean;
       readonly feedback?: ReadonlyMap<string, FormulaMismatch>;
       readonly signal?: AbortSignal;
+      readonly cache_key?: string;
     } = {},
   ): Promise<{
     translations: Map<string, { translation: string; model: string }>;
@@ -723,10 +698,7 @@ export class TranslationService {
       formulaDiagnostics = new Map<string, FormulaMismatchDiagnostic>(),
       remoteFailures = new Map<string, RemoteRetryBackoff>(),
       digest = glossaryDigest(batch.glossary);
-    let calls = 0,
-      input: number | null = 0,
-      output: number | null = 0;
-    const usage = () => ({ calls, input_tokens: input, output_tokens: output });
+    let totalUsage = emptyTranslationUsage();
     const wanted: { id: string; text: string }[] = [];
     for (const unit of batch.units) {
       const text = normalizeUnitText(unit.text),
@@ -744,7 +716,7 @@ export class TranslationService {
     if (!wanted.length)
       return {
         translations,
-        usage: usage(),
+        usage: totalUsage,
         truncated: [],
         mismatches,
         rejections,
@@ -766,7 +738,6 @@ export class TranslationService {
     ): Promise<void> => {
       const short = new Map(group.map((w, i) => [`u${i + 1}`, w.id]));
       let rows: unknown = undefined;
-      calls++;
       try {
         const groupGlossary = filterGlossaryForTexts(
           batch.glossary,
@@ -785,6 +756,11 @@ export class TranslationService {
             };
           }),
         };
+        const hashInput = JSON.stringify([
+          DOCUMENT_TRANSLATION_PROMPT_VERSION,
+          language,
+          body,
+        ]);
         const result = await runtime.execute(
           {
             role: "translation",
@@ -809,31 +785,25 @@ export class TranslationService {
               },
             ],
             required_capabilities: ["structured_text"],
-            response_schema: batchSchema,
-            input_sha256: createHash("sha256")
-              .update(
-                JSON.stringify([
-                  DOCUMENT_TRANSLATION_PROMPT_VERSION,
-                  language,
-                  body,
-                ]),
-              )
-              .digest("hex"),
+            response_schema: TRANSLATION_BATCH_SCHEMA,
+            ...(options.cache_key ? { cache_key: options.cache_key } : {}),
+            input_sha256: createHash("sha256").update(hashInput).digest("hex"),
           },
           options.signal,
         );
-        if (input !== null) input += result.provenance.usage.input_tokens;
-        if (output !== null) output += result.provenance.usage.output_tokens;
+        totalUsage = combineTranslationUsage(
+          totalUsage,
+          usageFromAgent(result.provenance.usage),
+        );
         rows =
           result.kind === "structured" ? result.value.translations : undefined;
       } catch (error) {
         // A failed call has no reliable usage; record it as unknown, never 0.
-        input = null;
-        output = null;
+        totalUsage = unknownCallUsage(totalUsage);
         if (options.signal?.aborted)
           throw Object.assign(
             new TranslationError("translation-cancelled", { cause: error }),
-            { usage: usage() },
+            { usage: totalUsage },
           );
         if (error instanceof AgentFailure && error.code === "agent-truncated") {
           if (group.length === 1) {
@@ -859,7 +829,7 @@ export class TranslationService {
                   new TranslationError("translation-cancelled", {
                     cause: waitError,
                   }),
-                  { usage: usage() },
+                  { usage: totalUsage },
                 );
               throw waitError;
             }
@@ -933,7 +903,7 @@ export class TranslationService {
     await ask(wanted, options.retry ?? true, options.feedback);
     return {
       translations,
-      usage: usage(),
+      usage: totalUsage,
       truncated,
       mismatches,
       rejections,
@@ -952,10 +922,13 @@ export class TranslationService {
   async structured(
     request: {
       readonly system: string;
+      /** Optional static prefix placed first as its own cacheable text block. */
+      readonly user_prefix?: string;
       readonly user: string;
       readonly media_type: "text/plain" | "application/json";
       readonly schema: Record<string, unknown>;
       readonly input_sha256: string;
+      readonly cache_key?: string;
     },
     signal?: AbortSignal,
   ): Promise<
@@ -974,6 +947,16 @@ export class TranslationService {
   > {
     const { model, runtime } = this.ready(null);
     try {
+      const userParts = request.user_prefix
+        ? [
+            {
+              media_type: request.media_type,
+              text: request.user_prefix,
+              cache_control: "ephemeral" as const,
+            },
+            { media_type: request.media_type, text: request.user },
+          ]
+        : [{ media_type: request.media_type, text: request.user }];
       const result = await runtime.execute(
         {
           role: "translation",
@@ -984,25 +967,26 @@ export class TranslationService {
             },
             {
               role: "user",
-              parts: [{ media_type: request.media_type, text: request.user }],
+              parts: userParts,
             },
           ],
           required_capabilities: ["structured_text"],
           response_schema: request.schema,
           input_sha256: request.input_sha256,
+          ...(request.cache_key ? { cache_key: request.cache_key } : {}),
         },
         signal,
       );
-      const usage = { calls: 1, ...result.provenance.usage };
+      const usage = usageFromAgent(result.provenance.usage);
       return result.kind === "structured"
         ? { kind: "answer", value: result.value, model, usage }
         : { kind: "failed", model, usage };
     } catch (error) {
       if (signal?.aborted)
         throw new TranslationError("translation-cancelled", { cause: error });
-      const { input_tokens = null, output_tokens = null } =
-        (error instanceof AgentFailure && error.usage) || {};
-      const usage = { calls: 1, input_tokens, output_tokens };
+      const usage = usageFromAgent(
+        (error instanceof AgentFailure && error.usage) || {},
+      );
       const kind =
         error instanceof AgentFailure && error.code === "agent-truncated"
           ? "truncated"
@@ -1059,7 +1043,7 @@ export class TranslationService {
                 { role: "user", parts: [{ media_type: "text/plain", text }] },
               ],
               required_capabilities: ["structured_text"],
-              response_schema: schema,
+              response_schema: TRANSLATION_SINGLE_SCHEMA,
               input_sha256: key,
             },
             signal,

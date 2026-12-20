@@ -9,6 +9,9 @@ export const ALIGN_CHUNK_RULE = "align-chunk-v1" as const;
 /** Prompt version recorded in stored alignment files (ADR 0076, spec 9.9). */
 export const DOCUMENT_ALIGNMENT_PROMPT_VERSION =
   "translation-alignment-v1" as const;
+/** Batch limits for chunk alignment (source + translation code points combined). */
+export const ALIGNMENT_BATCH_MAX_CODE_POINTS = 16_000;
+export const ALIGNMENT_BATCH_MAX_UNITS = 60;
 
 export const DOCUMENT_ALIGNMENT_STATES = ["complete", "partial"] as const;
 export type DocumentAlignmentState = (typeof DOCUMENT_ALIGNMENT_STATES)[number];

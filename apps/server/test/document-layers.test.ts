@@ -39,12 +39,33 @@ import {
 } from "./core-processing-fixture.js";
 
 // Spec 10.8: the layers step written paragraph by paragraph and its reads, with the fake model only.
-const sentences = (topic: string, from: number) =>
+const sentences = (topic: string, from: number, count = 5) =>
   Array.from(
-    { length: 5 },
+    { length: count },
     (_, i) =>
       `The ${topic} sample ${from + i} showed a stable synthetic spectrum near ${400 + from + i} nm in water.`,
   ).join(" ");
+const EMPTY_NOTE = {
+  statement: "",
+  reason: "",
+  label: "",
+  evidence: [],
+  key_terms: [],
+  see: [],
+};
+const patchUnits = (
+  base: Loose,
+  patches: Record<string, Record<string, unknown>>,
+) => ({
+  ...base,
+  units: base.units.map((u: Loose) =>
+    patches[u.id] ? { ...u, ...patches[u.id] } : u,
+  ),
+});
+const trSection = (call: LayersCall, heading: string) =>
+  (call.input as Loose).sections.find(
+    (s: Loose) => s.section === `译文：${heading}`,
+  );
 const SECTIONS = ["Introduction", "Methods", "Results", "Conclusion"];
 /**
  * About 3,400 code points of body text: enough for reading layers. Nine
@@ -100,13 +121,19 @@ async function fixture(
       ).length,
   });
 }
-/** Whether a call is about the section of that heading. */
+/** Whether a call includes the section of that heading. */
 const inSection = (call: LayersCall, heading: string) =>
   typeof call.input === "string"
-    ? new RegExp(`^This section: (?:\\[s\\d+\\] )?${heading}$`, "mu").test(
-        call.input,
-      )
-    : "section" in call.input && call.input.section === `译文：${heading}`;
+    ? new RegExp(
+        `^(?:--- Section \\[[^\\]]+\\] ${heading} ---|(?:▶ )?This section: (?:\\[s\\d+\\] )?${heading})$`,
+        "mu",
+      ).test(call.input)
+    : "sections" in call.input &&
+      call.input.sections.some(
+        (s) =>
+          "section" in s &&
+          (s.section === `译文：${heading}` || s.section === heading),
+      );
 const main = async (e: Fixture) =>
   (await e.app.archive.status(e.id)).parts.find((p) => p.part === "main")!;
 const step = async (e: Fixture) =>
@@ -189,7 +216,7 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
       translated_sections: 5,
       aligned: 9,
     });
-    // One call per section, one for the whole document, the same for the translation part.
+    // All 5 small sections pack into 1 section call + 1 document call (was 5 + 1 = 6); same for translation.
     expect(
       [
         "section",
@@ -198,24 +225,27 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
         "translation-section",
         "translation-document",
       ].map((k) => e.count(k as LayersCall["kind"])),
-    ).toEqual([5, 0, 1, 5, 1]);
-    expect(receipt.calls).toBe(6);
-    // The glossary, the full text in one batch, then the six calls of the translation part.
-    expect(translated_receipt.calls).toBe(1 + 1 + 6);
-    // A section call: title, abstract, outline with this section marked, its paragraphs as their text.
+    ).toEqual([1, 0, 1, 1, 1]);
+    expect(receipt.calls).toBe(2);
+    // The glossary, the full text in one batch, then the two calls of the translation part.
+    expect(translated_receipt.calls).toBe(1 + 1 + 2);
+    // A packed section call: static title, abstract, outline (without ▶) first, then Current sections with ▶ and paragraphs.
     const methods = e.calls.find(
       (c) => c.kind === "section" && inSection(c, "Methods"),
     )!.input as string;
     expect(methods).toContain(
       "Abstract, for context:\nThe abstract sample 1 showed",
     );
-    expect(methods).toContain("▶ [s3] Methods");
+    const outlineIdx = methods.indexOf("Outline:");
+    const currentIdx = methods.indexOf("Current sections");
+    expect(outlineIdx).toBeGreaterThan(-1);
+    expect(methods.slice(outlineIdx, currentIdx)).not.toContain("▶");
+    expect(methods.slice(currentIdx)).toContain("▶ [s3] Methods");
     expect(methods).toContain("\n[s2] Introduction\n");
     expect(methods).toMatch(
       /^\[p4\] paragraph\nThe methods sample 20 showed a stable synthetic spectrum near 420 nm in water\. The methods sample 21 .* 424 nm in water\.$/mu,
     );
     expect(methods).not.toContain("<1>");
-    expect(methods).not.toContain("[p2]");
     expect(methods).not.toContain("Example synthetic reference");
     // The whole-document call sees titles, lines and notes, never the full text.
     const whole = e.calls.find((c) => c.kind === "document")!.input as string;
@@ -230,7 +260,8 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
     const translated = e.calls.find(
       (c) => c.kind === "translation-section" && inSection(c, "Methods"),
     )!;
-    expect(translated.input).toMatchObject({
+    expect(trSection(translated, "Methods")).toMatchObject({
+      section_id: "s3",
       section: "译文：Methods",
       part: null,
       paragraphs: [
@@ -667,35 +698,28 @@ it("drops what fails the checks and counts it; a note without evidence is no not
   try {
     e.answer((call) => {
       if (call.kind !== "section" || !inSection(call, "Methods")) return;
-      const base = defaultLayersReply(call) as Loose;
-      const [p4, p5] = base.units;
-      return {
-        ...base,
-        units: [
-          {
-            ...p4,
-            // The first and third sentences are two evidence; a third quote is dropped.
-            evidence: [
-              "The methods sample 22 showed a stable synthetic spectrum near 422 nm in water.",
-              "The methods sample 20 showed a stable synthetic spectrum",
-              "The methods sample 21 showed",
-            ],
-            key_terms: ["absent term", "methods"],
-            label: "not in the note",
-            kind: "bogus",
-            reason: "x ".repeat(40).trim(),
-            see: ["f9"],
-          },
-          // Not in the paragraph, and too long: no evidence, no note.
-          {
-            ...p5,
-            evidence: [
-              "The methods sample 99 showed nothing at all.",
-              "x".repeat(301),
-            ],
-          },
-        ],
-      };
+      return patchUnits(defaultLayersReply(call) as Loose, {
+        p4: {
+          // The first and third sentences are two evidence; a third quote is dropped.
+          evidence: [
+            "The methods sample 22 showed a stable synthetic spectrum near 422 nm in water.",
+            "The methods sample 20 showed a stable synthetic spectrum",
+            "The methods sample 21 showed",
+          ],
+          key_terms: ["absent term", "methods"],
+          label: "not in the note",
+          kind: "bogus",
+          reason: "x ".repeat(40).trim(),
+          see: ["f9"],
+        },
+        // Not in the paragraph, and too long: no evidence, no note.
+        p5: {
+          evidence: [
+            "The methods sample 99 showed nothing at all.",
+            "x".repeat(301),
+          ],
+        },
+      });
     });
     await e.submit("layers-drops");
     const receipt = (await step(e))!;
@@ -737,23 +761,32 @@ it("drops what fails the checks and counts it; a note without evidence is no not
 }, 0);
 
 it("leaves a section answered badly twice without notes and keeps the others", async () => {
-  const e = await fixture();
+  // Batch 1 (Abstract 1 + Intro 7 + Methods 2 = 10 paras, ~11.4k <= 12k); Batch 2 (Results 2 + Conclusion 1 = 3 paras).
+  const twoBatchText = [
+    `# Abstract\n\n${sentences("abstract", 1)}`,
+    `# Introduction\n\n${Array.from({ length: 7 }, (_, k) => sentences("introduction", 10 + k * 20, 16)).join("\n\n")}`,
+    `# Methods\n\n${Array.from({ length: 2 }, (_, k) => sentences("methods", 200 + k * 20, 10)).join("\n\n")}`,
+    `# Results\n\n${sentences("results", 30)}\n\n${sentences("results second", 35)}`,
+    `# Conclusion\n\n${sentences("conclusion", 40)}`,
+    "# References\n\n[1] Example synthetic reference.\n",
+  ].join("\n\n");
+  const e = await fixture({}, twoBatchText);
   try {
     e.answer((call) =>
       call.kind === "section" && inSection(call, "Results")
-        ? { section: { statement: "", label: "" }, units: "nothing" }
+        ? { sections: [], units: "nothing" }
         : undefined,
     );
     await e.submit("layers-bad-section");
     const receipt = (await step(e))!;
     expect(receipt).toMatchObject({ status: "done" });
     expect(e.count("section", "Results")).toBe(2);
-    // Seven of nine paragraphs have notes: at least two thirds.
+    // Batch 2 (Results + Conclusion, 3 paragraphs) failed twice; batch 1 (10 paragraphs) succeeded (>= 2/3).
     expect(receipt.output.layers).toMatchObject({
-      annotatable: 9,
-      points: 7,
-      sections: 4,
-      dropped: { unanswered: 2 },
+      annotatable: 13,
+      points: 10,
+      sections: 3,
+      dropped: { unanswered: 3, sections: 2 },
     });
     const document_version_id = (await main(e)).document_version_id!;
     const overview = await layers(e, { document_version_id, part: "overview" });
@@ -761,7 +794,6 @@ it("leaves a section answered badly twice without notes and keeps the others", a
       "Abstract",
       "Introduction",
       "Methods",
-      "Conclusion",
     ]);
   } finally {
     await e.close();
@@ -771,12 +803,19 @@ it("leaves a section answered badly twice without notes and keeps the others", a
 it("fails below two thirds of the paragraphs, keeps the full text ready, and redoes the step on resume", async () => {
   const e = await fixture();
   try {
-    e.answer((call) =>
-      call.kind === "section" &&
-      ["Methods", "Results", "Conclusion"].some((s) => inSection(call, s))
-        ? { section: { statement: "", label: "" }, units: [] }
-        : undefined,
-    );
+    e.answer((call) => {
+      if (call.kind !== "section") return undefined;
+      const base = defaultLayersReply(call) as Loose;
+      // Drop Methods, Results and Conclusion (p4..p9), keeping only p1..p3 (3/9 < 2/3).
+      return {
+        sections: base.sections.filter((s: Loose) =>
+          ["s1", "s2"].includes(s.section_id),
+        ),
+        units: base.units.filter((u: Loose) =>
+          ["p1", "p2", "p3"].includes(u.id),
+        ),
+      };
+    });
     await e.submit("layers-too-few");
     const state = await e.app.archive.status(e.id);
     expect(state.status).toBe("READY");
@@ -785,6 +824,7 @@ it("fails below two thirds of the paragraphs, keeps the full text ready, and red
       status: "failed",
       reason: "layers-incomplete",
     });
+    // Abstract & Introduction (p1..p3) passed per-section checks; Methods/Results/Conclusion (p4..p9) were retried and left unanswered.
     expect(failed.output.layers).toMatchObject({
       annotatable: 9,
       annotated: 3,
@@ -854,39 +894,17 @@ it("explains every missing annotatable paragraph in a layers-incomplete receipt,
     // unlocatable evidence, leaving 5/9 (< 2/3) annotated.
     e.answer((call) => {
       if (call.kind !== "section") return undefined;
-      if (inSection(call, "Methods")) {
-        const ps = layersParagraphs(call.input);
-        return {
-          section: { statement: "Methods summary.", label: "Methods" },
-          units: ps.map((p, idx) => ({
-            id: p.id,
-            kind: "method",
-            statement: idx === 0 ? "Method statement." : "",
-            reason: "",
-            label: "",
-            evidence: idx === 0 ? ["not present anywhere in paragraph"] : [],
-            key_terms: [],
-            see: [],
-          })),
-        };
-      }
-      if (inSection(call, "Results")) {
-        const ps = layersParagraphs(call.input);
-        return {
-          section: { statement: "Results summary.", label: "Results" },
-          units: ps.map((p) => ({
-            id: p.id,
-            kind: "result",
-            statement: "",
-            reason: "",
-            label: "",
-            evidence: [],
-            key_terms: [],
-            see: [],
-          })),
-        };
-      }
-      return undefined;
+      return patchUnits(defaultLayersReply(call) as Loose, {
+        p4: {
+          ...EMPTY_NOTE,
+          kind: "method",
+          statement: "Method statement.",
+          evidence: ["not present anywhere in paragraph"],
+        },
+        p5: EMPTY_NOTE,
+        p6: EMPTY_NOTE,
+        p7: EMPTY_NOTE,
+      });
     });
     await e.submit("layers-empty-explain");
     const failed = (await step(e))!;
@@ -959,14 +977,16 @@ it("splits a cut-off section in halves and writes its line from their notes; a c
     await e.submit("layers-truncated");
     const receipt = (await step(e))!;
     expect(receipt).toMatchObject({ status: "done" });
-    // The whole section, then each half with one paragraph; then its line.
-    const intro = e.calls.filter(
-      (c) => c.kind === "section" && inSection(c, "Introduction"),
+    // Packed batch containing Introduction splits by section first, then single Introduction splits into p2 & p3 and writes its line.
+    const introParts = e.calls.filter(
+      (c) =>
+        c.kind === "section" &&
+        inSection(c, "Introduction") &&
+        /^This is part /mu.test(c.input as string),
     );
-    expect(intro).toHaveLength(3);
+    expect(introParts).toHaveLength(2);
     expect(
-      intro
-        .slice(1)
+      introParts
         .map(
           (c) =>
             /^This is part \d of 2 of this section: paragraphs (p\d+) to \1\.$/mu.exec(
@@ -1060,8 +1080,12 @@ it("writes no note for a table note: it goes with its table and is still transla
       (c) => c.kind === "section" && inSection(c, "Results"),
     )!.input as string;
     expect(results).toMatch(/^\[f1\] table: /mu);
+    const resultsSlice = results.slice(
+      results.indexOf("--- Section [s4] Results ---"),
+      results.indexOf("--- Section [s5] Conclusion ---"),
+    );
     expect(
-      [...results.matchAll(/^\[p\d+\] (.+)$/gmu)].map((m) => m[1]),
+      [...resultsSlice.matchAll(/^\[p\d+\] (.+)$/gmu)].map((m) => m[1]),
     ).toEqual(["paragraph", "paragraph", "caption"]);
     expect(
       e.calls.some((c) =>
@@ -1213,10 +1237,13 @@ it("writes the translation part per section; a paragraph missing in the translat
     });
     expect(await step(e)).toMatchObject({ status: "done" });
     const beforeSha = (await layersRow(e))!.sha256;
-    // The Methods call was asked for the translated paragraph only.
-    const methods = e.calls.find(
-      (c) => c.kind === "translation-section" && inSection(c, "Methods"),
-    )!.input as Loose;
+    // The Methods slice in the packed translation call was asked for the translated paragraph only.
+    const methods = trSection(
+      e.calls.find(
+        (c) => c.kind === "translation-section" && inSection(c, "Methods"),
+      )!,
+      "Methods",
+    );
     expect(methods.paragraphs.map((p: Loose) => p.id)).toEqual(["p4"]);
     const document_version_id = (await main(e)).document_version_id!;
     const partial = await layers(e, {
@@ -1254,14 +1281,14 @@ it("writes the translation part per section; a paragraph missing in the translat
       translated_points: 9,
     });
     expect((await layersRow(e))!.sha256).not.toBe(beforeSha);
-    // The layers step is kept; only the translation part's calls: one per
-    // section and one for the digest, after the missing unit's batch.
+    // The layers step is kept; only the translation part's calls: one packed
+    // section call and one for the digest, after the missing unit's batch.
     expect(await step(e)).toMatchObject({ status: "done", calls: 0 });
     expect(e.calls.slice(asked).map((c) => c.kind)).toEqual([
-      ...Array(5).fill("translation-section"),
+      "translation-section",
       "translation-document",
     ]);
-    expect(after.calls).toBe(1 + 6);
+    expect(after.calls).toBe(1 + 2);
     const full = await layers(e, {
       document_version_id,
       part: "outline",
@@ -1283,18 +1310,15 @@ it("leaves unconfirmed translated evidence without a position and drops what fai
     e.answer((call) => {
       if (call.kind !== "translation-section" || !inSection(call, "Abstract"))
         return;
-      const base = defaultLayersTranslationReply(call) as Loose;
-      return {
-        ...base,
-        units: base.units.map((u: Loose) => ({
-          ...u,
+      return patchUnits(defaultLayersTranslationReply(call) as Loose, {
+        p1: {
           evidence: [
             { id: "e1", quote: "这一段不在译文里，也找不到相近的地方。" },
           ],
           key_terms: ["不存在的词"],
           label: "不在批语里",
-        })),
-      };
+        },
+      });
     });
     await e.submit("layers-translation-checks");
     const receipt = (await translateStep(e))!;
@@ -1593,18 +1617,18 @@ it("translates last: the full text after the original layers, then the layers' t
     expect(text).toBeGreaterThan(0);
     expect(order.slice(0, text).every((k) => ORIGINAL.includes(k))).toBe(true);
     expect(order.slice(text + 1).every((k) => PART.includes(k))).toBe(true);
-    expect(order.filter((k) => PART.includes(k))).toHaveLength(6);
-    // Two-lane step order (Technical 04 §6.5 / commit 7f10ca24).
-    const events = await e.app.jobs!.listEvents(run.job.job_id, -1, 1000);
-    expect(
-      events
-        .filter(
-          (v) =>
-            v.kind === "archive-progress" &&
-            (v.payload as { phase: string }).phase === "completed",
-        )
-        .map((v) => (v.payload as { step: string }).step),
-    ).toEqual([
+    expect(order.filter((k) => PART.includes(k))).toHaveLength(2);
+    // Two-lane step order (Technical 04 §6.5); align and layers.translate run in parallel once full text is ready.
+    const completedSteps = (
+      await e.app.jobs!.listEvents(run.job.job_id, -1, 1000)
+    )
+      .filter(
+        (v) =>
+          v.kind === "archive-progress" &&
+          (v.payload as { phase: string }).phase === "completed",
+      )
+      .map((v) => (v.payload as { step: string }).step);
+    expect(completedSteps.slice(0, 8)).toEqual([
       "parse",
       "arrange",
       "proofread",
@@ -1613,9 +1637,8 @@ it("translates last: the full text after the original layers, then the layers' t
       "references",
       "tags",
       "layers",
-      "translate",
-      "align",
     ]);
+    expect(completedSteps.slice(8).sort()).toEqual(["align", "translate"]);
   } finally {
     await e.close();
   }
@@ -1632,10 +1655,10 @@ it("from_step layers redoes the layers and their translation part only; the full
     const order = track(e);
     await e.submit("layers-again-from-step", undefined, "layers");
     expect(order.filter((k) => k === "text")).toEqual([]);
-    expect(order.filter((k) => ORIGINAL.includes(k))).toHaveLength(6);
-    expect(order.filter((k) => PART.includes(k))).toHaveLength(6);
+    expect(order.filter((k) => ORIGINAL.includes(k))).toHaveLength(2);
+    expect(order.filter((k) => PART.includes(k))).toHaveLength(2);
     const after = (await translateStep(e))!;
-    expect(after).toMatchObject({ status: "done", calls: 6 });
+    expect(after).toMatchObject({ status: "done", calls: 2 });
     // The full text is reused untouched: the same file, nothing asked.
     expect(after.output.translation).toMatchObject({
       status: "complete",
@@ -1679,10 +1702,7 @@ it("when only the original layers changed, keeps the full-text translation and r
     });
     const order = track(e);
     await e.submit("layers-after-change");
-    expect(order).toEqual([
-      ...Array(5).fill("translation-section"),
-      "translation-document",
-    ]);
+    expect(order).toEqual(["translation-section", "translation-document"]);
     expect(await step(e)).toMatchObject({ status: "done", calls: 0 });
     const after = (await translateStep(e))!;
     expect(after.output.translation).toMatchObject({
@@ -1789,22 +1809,10 @@ it("translates a section line even when the section has no paragraph with both a
     // (like a setup or figure-only section), leaving asked.length === 0 during translate.
     e.answer((call) => {
       if (call.kind !== "section" || !inSection(call, "Methods")) return;
-      const base = defaultLayersReply(call) as {
-        section: { statement: string; label: string };
-        units: Record<string, unknown>[];
-      };
-      return {
-        ...base,
-        units: base.units.map((u) => ({
-          ...u,
-          statement: "",
-          reason: "",
-          label: "",
-          evidence: [],
-          key_terms: [],
-          see: [],
-        })),
-      };
+      return patchUnits(defaultLayersReply(call) as Loose, {
+        p4: EMPTY_NOTE,
+        p5: EMPTY_NOTE,
+      });
     });
     await e.submit("layers-noteless-section-line");
     const receipt = (await step(e))!;
@@ -1824,8 +1832,8 @@ it("translates a section line even when the section has no paragraph with both a
       translated_sections: 5,
       dropped: { sections: 0 },
     });
-    // Four normal section calls plus one standalone translation-line call for Methods.
-    expect(e.count("translation-section")).toBe(4);
+    // One packed section call for the 4 noted sections plus one standalone translation-line call for Methods.
+    expect(e.count("translation-section")).toBe(1);
     expect(e.count("translation-line")).toBe(1);
     const lineCall = e.calls.find((c) => c.kind === "translation-line")!;
     expect(lineCall.input).toContain("This section: 译文：Methods");
@@ -1836,7 +1844,7 @@ it("translates a section line even when the section has no paragraph with both a
     const store = new DocumentLayersStore(e.app.database, e.app.files);
     const saved = await store.load((await layersRow(e))!);
     expect(saved.translation?.prompt_version).toBe(
-      "reading-layers-translation-v12",
+      "reading-layers-translation-v13",
     );
     const document_version_id = (await main(e)).document_version_id!;
     const overview = await layers(e, {
@@ -1868,26 +1876,16 @@ it("repairs a missing or copied-original translated note in one repair round", a
       if (call.kind !== "translation-section" || !inSection(call, "Methods"))
         return;
       methodsCalls++;
-      const base = defaultLayersTranslationReply(call) as {
-        section: { statement: string; label: string };
-        units: { id: string; statement: string }[];
-      };
-      if (methodsCalls === 1) {
-        // First pass echoes the original English statement for p5: treated as missing.
-        return {
-          ...base,
-          units: base.units.map((u) =>
-            u.id === "p5"
-              ? {
-                  ...u,
-                  statement:
-                    "The methods second sample 25 showed a stable synthetic spectrum near 425 nm in water.",
-                }
-              : u,
-          ),
-        };
-      }
-      return base;
+      const base = defaultLayersTranslationReply(call) as Loose;
+      // First pass echoes the original English statement for p5: treated as missing.
+      return methodsCalls === 1
+        ? patchUnits(base, {
+            p5: {
+              statement:
+                "The methods second sample 25 showed a stable synthetic spectrum near 425 nm in water.",
+            },
+          })
+        : base;
     });
     await e.submit("layers-repair-once");
     const translated = (await translateStep(e))!;
@@ -1902,12 +1900,12 @@ it("repairs a missing or copied-original translated note in one repair round", a
       repair_rounds: 1,
       repaired: 1,
     });
-    // One normal Methods call plus one single-paragraph repair call for p5.
+    // One packed call containing Methods plus one single-paragraph repair call for p5.
     const methodsInputs = e.calls
       .filter(
         (c) => c.kind === "translation-section" && inSection(c, "Methods"),
       )
-      .map((c) => (c.input as Loose).paragraphs.map((p: Loose) => p.id));
+      .map((c) => trSection(c, "Methods").paragraphs.map((p: Loose) => p.id));
     expect(methodsInputs).toEqual([["p4", "p5"], ["p5"]]);
   } finally {
     await e.close();
@@ -1918,27 +1916,14 @@ it("reports layers-translation-incomplete after two repair rounds, publishes par
   const e = await fixture();
   try {
     e.answer((call) => {
-      if (call.kind === "translation-section" && inSection(call, "Methods")) {
-        const base = defaultLayersTranslationReply(call) as {
-          section: { statement: string; label: string };
-          units: { id: string; statement: string }[];
-        };
-        return {
-          ...base,
-          units: base.units.map((u) =>
-            u.id === "p5" ? { ...u, statement: "" } : u,
-          ),
-        };
-      }
+      if (call.kind === "translation-section" && inSection(call, "Methods"))
+        return patchUnits(defaultLayersTranslationReply(call) as Loose, {
+          p5: { statement: "" },
+        });
       if (call.kind === "translation-document") {
-        const base = defaultLayersTranslationReply(call) as {
-          summary: { text: string; key_terms: string[] };
-          limits: { id: string; text: string }[];
-          data: { id: string; name: string }[];
-        };
         // Return the original English data name unchanged: counted as missing.
         return {
-          ...base,
+          ...(defaultLayersTranslationReply(call) as Loose),
           data: call.input.write.data.map((d) => ({
             id: d.id,
             name: d.name,
@@ -2009,7 +1994,9 @@ it("reports layers-translation-incomplete after two repair rounds, publishes par
       "translation-document",
     ]);
     expect(
-      (resumeCalls[0]!.input as Loose).paragraphs.map((p: Loose) => p.id),
+      (resumeCalls[0]!.input as Loose).sections[0].paragraphs.map(
+        (p: Loose) => p.id,
+      ),
     ).toEqual(["p5"]);
     expect((resumeCalls[1]!.input as Loose).write).toMatchObject({
       summary: "",
@@ -2060,14 +2047,16 @@ it("passes the document primary language so an English abstract in a Chinese pap
       if (call.kind === "section") {
         const lang = /^Document language: (.+)$/mu.exec(call.input)?.[1];
         const paragraphs = layersParagraphs(call.input);
-        const heading =
-          /^This section: (?:\[s\d+\] )?(.*)$/mu.exec(call.input)?.[1] ?? "";
+        const sections = [
+          ...call.input.matchAll(/^--- Section \[([^\]]+)\] (.*) ---$/gmu),
+        ].map((m) => ({
+          section_id: m[1]!,
+          statement: `${m[2]!}一节确立了稳定的合成光谱特征。`,
+          label: "合成光谱特征",
+        }));
         if (lang === "Chinese") {
           return {
-            section: {
-              statement: `${heading}一节确立了稳定的合成光谱特征。`,
-              label: "合成光谱特征",
-            },
+            sections,
             units: paragraphs.map((p, idx) => ({
               id: p.id,
               kind: idx === 0 ? "context" : "result",
@@ -2193,7 +2182,8 @@ it("translates data values with words, rejects altered-number values without mar
     const secCall = e.calls.find(
       (c) => c.kind === "translation-section" && inSection(c, "Abstract"),
     )!;
-    expect(secCall.input).toMatchObject({
+    expect(trSection(secCall, "Abstract")).toMatchObject({
+      section_id: "s1",
       original_section_line: "The Abstract section establishes stable spectra.",
       paragraphs: [
         {
@@ -2336,18 +2326,11 @@ it("passes matching glossary terms to translation layers, translates section tit
     const translated = (await translateStep(e))!;
     expect(translated.output.layers).toMatchObject({ status: "done" });
 
-    // Glossary entries appearing in each call's input are passed along; unrelated terms are omitted.
-    const abstractCall = e.calls.find(
+    // Glossary entries appearing in the packed call's input are passed along; unrelated terms are omitted.
+    const packedCall = e.calls.find(
       (c) => c.kind === "translation-section" && inSection(c, "Abstract"),
     )!;
-    expect((abstractCall.input as Loose).glossary).toEqual([
-      { source: "synthetic spectrum", translation: "合成光谱" },
-      { source: "water", translation: "水相介质" },
-    ]);
-    const introCall = e.calls.find(
-      (c) => c.kind === "translation-section" && inSection(c, "Introduction"),
-    )!;
-    expect((introCall.input as Loose).glossary).toEqual([
+    expect((packedCall.input as Loose).glossary).toEqual([
       { source: "synthetic spectrum", translation: "合成光谱" },
       { source: "water", translation: "水相介质" },
       { source: "introduction", translation: "引言部分" },
@@ -2356,6 +2339,10 @@ it("passes matching glossary terms to translation layers, translates section tit
     expect((docCall.input as Loose).glossary).toEqual([
       { source: "water", translation: "水相介质" },
     ]);
+    // Scheme 3: translationDocumentInput omits per-paragraph notes.
+    for (const s of (docCall.input as Loose).sections) {
+      expect(s).not.toHaveProperty("notes");
+    }
 
     const document_version_id = (await main(e)).document_version_id!;
     const zhOverview = await layers(e, {
@@ -2486,7 +2473,16 @@ it("records layers model-response and model-failed events without body text and 
 }, 30_000);
 
 it("waits jittered backoff or Retry-After before retrying layers on retryable remote failures without pausing sibling sections or non-retryable retries", async () => {
-  const e = await fixture();
+  // Three ~6.7k–7.1k-char sections so each forms its own packed batch (>12,000 combined, <12,000 alone).
+  const bigSection = (topic: string, start: number) =>
+    `${sentences(topic, start, 42)}\n\n${sentences(topic, start + 50, 42)}`;
+  const threeBatchText = [
+    `# Abstract\n\n${bigSection("abstract", 1)}`,
+    `# Introduction\n\n${bigSection("introduction", 100)}`,
+    `# Methods\n\n${bigSection("methods", 200)}`,
+    "# References\n\n[1] Synthetic.\n",
+  ].join("\n\n");
+  const e = await fixture({}, threeBatchText);
   try {
     await e.submit("layers-backoff-setup");
     const baseInput = await mainBuildTarget(e);
@@ -2551,4 +2547,4 @@ it("waits jittered backoff or Retry-After before retrying layers on retryable re
   } finally {
     await e.close();
   }
-}, 30_000);
+}, 0);

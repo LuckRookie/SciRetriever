@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lane2CacheKey } from "../translation/usage.js";
 import { withActivity } from "../logging/activity.js";
 import {
   LAYERS_FILE_SCHEMA_VERSION,
@@ -9,14 +10,7 @@ import {
   READING_LAYERS_TRANSLATION_PROMPT_VERSION,
   SENTENCE_SPLIT_RULE,
   archiveContentVersion,
-  canonicalJsonBytes,
-  documentLayersFileVersion,
-  parseArtifactRef,
-  parseDocumentLayersFile,
   type DocumentLayersFile,
-  type DocumentLayersState,
-  type DocumentLayersSummary,
-  type DocumentRef,
   type DocumentTranslationFile,
   type LayersDigest,
   type LayersNotApplicableReason,
@@ -33,10 +27,8 @@ import {
   isArrangedBuilder,
 } from "../archive/render.js";
 import { SqliteDocumentStorage } from "../document/storage.js";
-import { artifactReference } from "../storage/artifact-layout.js";
 import { SqliteArchiveTextStorage } from "../storage/archive-text.js";
 import type { FileStore } from "../storage/files/store.js";
-import type { DocumentLayersRow } from "../storage/sqlite/document-layers-engine.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
 import {
@@ -48,22 +40,35 @@ import {
   waitForTranslationRetry,
   type RemoteRetryBackoff,
   type TranslationService,
-  type UnitTranslationUsage,
 } from "../translation/service.js";
+import {
+  addUsage,
+  halves,
+  packLayersSections,
+  recordUnansweredSlices,
+  sectionLineInputParts,
+  sectionsInputParts,
+  translationSectionsInput,
+  type PackedSectionSlice,
+  type Usage,
+} from "./batch.js";
+import {
+  DocumentLayersStore,
+  layersTranslationComplete,
+  layersTranslationCurrent,
+} from "./store.js";
 import {
   LayersAnswerError,
   checkDocumentAnswer,
   checkLineAnswer,
-  checkSectionAnswer,
+  checkSectionsAnswer,
   checkTranslationDocumentAnswer,
   checkTranslationSectionAnswer,
+  checkTranslationSectionsAnswer,
   documentInput,
   emptyDropped,
-  layersParts,
   layersPlan,
   numberedPoints,
-  sectionInput,
-  sectionLineInput,
   sectionLineTranslationInput,
   translationDocumentInput,
   translationSectionInput,
@@ -91,12 +96,16 @@ import {
   layersTranslationSectionSystem,
 } from "./prompt.js";
 
-const decoder = new TextDecoder("utf-8", { fatal: true });
 const sha = (bytes: Uint8Array | string) =>
   createHash("sha256").update(bytes).digest("hex");
 const LAYERS_TRANSLATION_REPAIR_MAX_ROUNDS = 2;
 
 type Structure = LayersStructure;
+export {
+  DocumentLayersStore,
+  layersTranslationComplete,
+  layersTranslationCurrent,
+};
 export {
   LayersAnswerError,
   checkDocumentAnswer,
@@ -121,323 +130,6 @@ export class LayersStepError extends Error {
   }
 }
 
-/** Catalog registration and immutable files of reading layers. */
-export class DocumentLayersStore {
-  constructor(
-    private readonly database: SqliteWorker,
-    private readonly files: FileStore,
-  ) {}
-  row(
-    key: {
-      readonly literature_id: string;
-      readonly asset_id: string;
-      readonly document_version_id: string;
-      readonly content_version: string;
-    },
-    signal?: AbortSignal,
-  ) {
-    return this.database.archive<DocumentLayersRow | null>(
-      "layers",
-      key,
-      signal,
-    );
-  }
-  async latest(literature_id: string, signal?: AbortSignal) {
-    try {
-      return await this.database.archive<DocumentLayersRow | null>(
-        "layers-latest",
-        { literature_id },
-        signal,
-      );
-    } catch {
-      // A withdrawn literature has no layers to offer.
-      return null;
-    }
-  }
-  /** File versions by sha256: a stored file never changes. */
-  private readonly versions = new Map<string, number | null>();
-  /**
-   * Whether a complete row's file has the current layout. A file written by
-   * an earlier version reads as stale (spec 10.2.1, 10.6); it is not migrated.
-   */
-  async current(row: DocumentLayersRow, signal?: AbortSignal) {
-    if (row.status !== "complete" || !row.sha256) return true;
-    let version = this.versions.get(row.sha256);
-    if (version === undefined) {
-      try {
-        version = documentLayersFileVersion(
-          JSON.parse(decoder.decode(await this.bytes(row, signal))),
-        );
-      } catch (error) {
-        signal?.throwIfAborted();
-        throw error;
-      }
-      if (this.versions.size >= 4096) this.versions.clear();
-      this.versions.set(row.sha256, version);
-    }
-    return version === LAYERS_FILE_SCHEMA_VERSION;
-  }
-  private async bytes(row: DocumentLayersRow, signal?: AbortSignal) {
-    if (row.status !== "complete" || !row.artifact_reference || !row.sha256)
-      throw new Error("layers-integrity");
-    const ref = parseArtifactRef({
-      sha256: row.sha256,
-      byte_size: row.byte_size,
-      media_type: row.media_type,
-    });
-    const bytes = await this.files.withVerified(
-      row.artifact_reference,
-      ref,
-      async (chunks) => {
-        const all: Uint8Array[] = [];
-        for await (const b of chunks) {
-          signal?.throwIfAborted();
-          all.push(b);
-        }
-        return Buffer.concat(all);
-      },
-      { maxBytes: row.byte_size!, ...(signal ? { signal } : {}) },
-    );
-    return bytes;
-  }
-  async load(
-    row: DocumentLayersRow,
-    signal?: AbortSignal,
-  ): Promise<DocumentLayersFile> {
-    const bytes = await this.bytes(row, signal);
-    const file = parseDocumentLayersFile(JSON.parse(decoder.decode(bytes)));
-    if (
-      file.literature_id !== row.literature_id ||
-      file.asset_id !== row.asset_id ||
-      file.content_version !== row.content_version ||
-      file.document_version_id !== row.document_version_id ||
-      file.points.length !== row.point_count ||
-      (file.translation?.target_language ?? null) !== row.target_language ||
-      (file.translation?.translation_sha256 ?? null) !== row.translation_sha256
-    )
-      throw new Error("layers-integrity");
-    return file;
-  }
-  /**
-   * The identity of a content version's current original-language layers:
-   * the sha256 of the file without its translation part, so writing that
-   * part leaves it unchanged. null without complete layers of the current
-   * file version (none, not applicable, failed, stale or unreadable).
-   */
-  async originalSha256(
-    key: {
-      readonly literature_id: string;
-      readonly asset_id: string;
-      readonly document_version_id: string;
-      readonly content_version: string;
-    },
-    signal?: AbortSignal,
-  ): Promise<string | null> {
-    const row = await this.row(key, signal);
-    if (row?.status !== "complete") return null;
-    try {
-      const file = await this.load(row, signal);
-      return sha(canonicalJsonBytes({ ...file, translation: null }));
-    } catch {
-      signal?.throwIfAborted();
-      return null;
-    }
-  }
-  /** Write the file, then register it; one row per combination, replaced. */
-  async publish(
-    file: DocumentLayersFile,
-    signal?: AbortSignal,
-  ): Promise<DocumentLayersRow> {
-    const bytes = canonicalJsonBytes(parseDocumentLayersFile(file));
-    const ref = parseArtifactRef({
-      sha256: sha(bytes),
-      byte_size: bytes.length,
-      media_type: "application/json",
-    });
-    return this.files.withWrite(async () => {
-      signal?.throwIfAborted();
-      const reference =
-        (await this.database.locateArtifact(ref))?.reference ??
-        artifactReference("document-layers", ref);
-      const stage = await this.files.stage({ maxBytes: bytes.length });
-      try {
-        await stage.write(bytes);
-        const saved = await this.files.publish(stage, reference);
-        if (saved.sha256 !== ref.sha256) throw new Error("layers-integrity");
-      } finally {
-        await stage.discard();
-      }
-      return this.database.archive<DocumentLayersRow>(
-        "layers-publish",
-        {
-          row: {
-            literature_id: file.literature_id,
-            asset_id: file.asset_id,
-            content_version: file.content_version,
-            document_version_id: file.document_version_id,
-            annotation_id: file.annotation_id,
-            status: "complete",
-            reason: null,
-            artifact_reference: reference,
-            sha256: ref.sha256,
-            byte_size: ref.byte_size,
-            media_type: "application/json",
-            point_count: file.points.length,
-            target_language: file.translation?.target_language ?? null,
-            translation_sha256: file.translation?.translation_sha256 ?? null,
-          },
-        },
-        signal,
-      );
-    }, signal);
-  }
-  /** A not-applicable result has a row and no file. */
-  publishNotApplicable(
-    key: {
-      readonly literature_id: string;
-      readonly asset_id: string;
-      readonly document_version_id: string;
-      readonly annotation_id: string;
-      readonly content_version: string;
-    },
-    reason: LayersNotApplicableReason,
-    signal?: AbortSignal,
-  ) {
-    return this.database.archive<DocumentLayersRow>(
-      "layers-publish",
-      {
-        row: {
-          ...key,
-          status: "not-applicable",
-          reason,
-          artifact_reference: null,
-          sha256: null,
-          byte_size: null,
-          media_type: null,
-          point_count: 0,
-          target_language: null,
-          translation_sha256: null,
-        },
-      },
-      signal,
-    );
-  }
-  /**
-   * The layers of a fixed version (spec 10.7): a draft or a version without
-   * annotation has none; a version whose content version has no layers,
-   * while another content version of the literature has, is `stale`.
-   */
-  async lookup(
-    document: DocumentRef,
-    annotation_id: string | null,
-    signal?: AbortSignal,
-  ): Promise<{
-    readonly state: DocumentLayersState;
-    readonly row: DocumentLayersRow | null;
-    readonly content_version: string | null;
-  }> {
-    if (document.schema_version !== 2 || !annotation_id)
-      return { state: "none", row: null, content_version: null };
-    const content_version = await archiveContentVersion(
-      document.document_version_id,
-      annotation_id,
-    );
-    const row = await this.row(
-      {
-        literature_id: document.source_material_ref.literature_id,
-        asset_id: document.source_material_ref.asset_id,
-        document_version_id: document.document_version_id,
-        content_version,
-      },
-      signal,
-    );
-    if (row && (await this.current(row, signal)))
-      return { state: row.status, row, content_version };
-    // Layers of an earlier file version are stale, like another content version's.
-    if (row) return { state: "stale", row: null, content_version };
-    const other = await this.latest(
-      document.source_material_ref.literature_id,
-      signal,
-    );
-    return { state: other ? "stale" : "none", row: null, content_version };
-  }
-  /** `describe.layers`: the language of the translation part, if any. */
-  async summary(
-    document: DocumentRef,
-    annotation_id: string | null,
-    signal?: AbortSignal,
-  ): Promise<DocumentLayersSummary> {
-    const found = await this.lookup(document, annotation_id, signal);
-    const row = found.row;
-    // Given whenever the layers have a translation part; a superseded
-    // translation file only makes the evidence positions fall back on read.
-    const target =
-      row?.status === "complete"
-        ? (row.target_language as TranslationLanguage | null)
-        : null;
-    return {
-      state: found.state,
-      points: row?.status === "complete" ? row.point_count : 0,
-      target_language: target,
-      reason: row?.status === "not-applicable" ? row.reason : null,
-    };
-  }
-}
-
-/**
- * Whether the `translate` step has nothing to write into a content
- * version's layers (spec 10.5): they are not complete, there is no
- * translation in the library language, the paper is already in it, or the
- * translation part was made from the current translation file.
- */
-export function layersTranslationCurrent(
-  layers: DocumentLayersRow | null,
-  translation: { readonly status: string; readonly sha256: string } | null,
-  language: TranslationLanguage,
-): boolean {
-  if (layers?.status !== "complete") return true;
-  if (!translation || translation.status === "same-language") return true;
-  return (
-    layers.translation_sha256 === translation.sha256 &&
-    layers.target_language === language
-  );
-}
-/**
- * Whether a layers file's stored translation part is complete against the
- * current full-text translation (spec 10.5): matches its sha256 and language,
- * and has zero missing items in the expected set (points whose unit has a
- * stored translation, section lines, summary, limits and data quantities).
- */
-export function layersTranslationComplete(
-  file: DocumentLayersFile,
-  stored: DocumentTranslationFile,
-  storedSha256: string,
-  language: TranslationLanguage,
-): boolean {
-  const part = file.translation;
-  if (
-    !part ||
-    part.target_language !== language ||
-    part.translation_sha256 !== storedSha256
-  )
-    return false;
-  const translatedUnits = new Set(
-    stored.units.filter((u) => u.translation !== null).map((u) => u.unit_id),
-  );
-  if (
-    file.points.some(
-      (p, i) => translatedUnits.has(p.unit_id) && part.points[i] === null,
-    )
-  )
-    return false;
-  if (file.sections.some((_, i) => part.sections[i] === null)) return false;
-  if (part.digest.summary.text === null) return false;
-  if (file.digest.limits.some((_, i) => part.digest.limits[i] === null))
-    return false;
-  if (file.data.some((_, i) => part.data[i]!.quantity === null)) return false;
-  return true;
-}
-
 export interface LayersStepInput {
   readonly literature_id: string;
   readonly asset_id: string;
@@ -449,22 +141,6 @@ export interface LayersStepInput {
    */
   readonly force: boolean;
 }
-type Usage = {
-  calls: number;
-  input_tokens: number | null;
-  output_tokens: number | null;
-};
-const addUsage = (a: Usage, b: UnitTranslationUsage) => {
-  a.calls += b.calls;
-  a.input_tokens =
-    a.input_tokens === null || b.input_tokens === null
-      ? null
-      : a.input_tokens + b.input_tokens;
-  a.output_tokens =
-    a.output_tokens === null || b.output_tokens === null
-      ? null
-      : a.output_tokens + b.output_tokens;
-};
 /** The model is not configured: no call can be made (spec 10.3). */
 class ModelUnavailable extends Error {
   constructor(options: ErrorOptions) {
@@ -478,15 +154,19 @@ interface Calls {
   answered: number;
 }
 type Reply = Awaited<ReturnType<TranslationService["structured"]>>;
-const halves = <T>(items: readonly T[]) => {
-  const n = Math.ceil(items.length / 2);
-  return [items.slice(0, n), items.slice(n)] as const;
-};
 type Part = { readonly index: number; readonly of: number } | null;
 type Line = { statement: string; label: string | null };
 type PartDropped = LayersTranslationPart["dropped"] extends infer D
   ? { -readonly [K in keyof D]: number }
   : never;
+interface TranslationBatchSlice {
+  readonly group: LayersGroup;
+  readonly heading: string | null;
+  readonly paragraphs: readonly TranslatedParagraph[];
+  readonly part: Part;
+  readonly originalLine: string | null;
+  readonly needsLine: boolean;
+}
 
 interface MissingAnnotatableSummary {
   readonly unanswered: number;
@@ -675,7 +355,7 @@ export class DocumentLayersService {
       });
     let made: Original;
     try {
-      made = await this.original(plan, calls, signal);
+      made = await this.original(input.literature_id, plan, calls, signal);
     } catch (error) {
       if (error instanceof ModelUnavailable)
         throw new LayersStepError(
@@ -807,6 +487,7 @@ export class DocumentLayersService {
         : null;
     const { plan, markdown } = await this.prepare(input, signal);
     const made = await this.translationPart(
+      input.literature_id,
       file,
       plan,
       translationFile,
@@ -929,11 +610,13 @@ export class DocumentLayersService {
   private async call(
     request: {
       readonly system: string;
+      readonly user_prefix?: string;
       readonly user: string;
       readonly media_type: "text/plain" | "application/json";
       readonly schema: Record<string, unknown>;
       readonly version: string;
       readonly language?: TranslationLanguage;
+      readonly cache_key?: string;
     },
     calls: Calls,
     signal?: AbortSignal,
@@ -941,7 +624,11 @@ export class DocumentLayersService {
     let reply: Reply;
     const { version, language, ...rest } = request;
     const input_sha256 = sha(
-      JSON.stringify([version, language ?? null, rest.user]),
+      JSON.stringify([
+        version,
+        language ?? null,
+        (rest.user_prefix ?? "") + rest.user,
+      ]),
     );
     try {
       reply = await withLane2ModelSlot(
@@ -972,6 +659,7 @@ export class DocumentLayersService {
     originalLine: string | null = null,
     attempts = 2,
     onRetryableFailure?: (backoff: RemoteRetryBackoff) => void,
+    options?: { readonly user_prefix?: string; readonly cache_key?: string },
   ): Promise<Line | null> {
     for (let attempt = 0; attempt < attempts; attempt++) {
       const reply = await this.call(
@@ -979,11 +667,13 @@ export class DocumentLayersService {
           system: language
             ? layersTranslationSectionLineSystem(language)
             : LAYERS_SECTION_LINE_SYSTEM,
+          ...(options?.user_prefix ? { user_prefix: options.user_prefix } : {}),
           user,
           media_type: "text/plain",
           schema: LAYERS_SECTION_LINE_SCHEMA,
           version,
           ...(language ? { language } : {}),
+          ...(options?.cache_key ? { cache_key: options.cache_key } : {}),
         },
         calls,
         signal,
@@ -1006,15 +696,15 @@ export class DocumentLayersService {
     return null;
   }
   /**
-   * One run of a section (spec 10.3): an invalid answer is asked once more;
-   * a cut-off one is split in halves, each asked as a part. A run that gets
-   * no valid answer leaves its paragraphs without notes.
+   * One run of a packed section batch (spec 10.3): an invalid answer is asked
+   * once more; a cut-off one splits the batch in halves by section first, or
+   * halves a single section's paragraphs into parts. A run that gets no valid
+   * answer leaves its paragraphs without notes and counts dropped sections.
    */
-  private async sectionRun(
+  private async sectionsRun(
+    literatureId: string,
     plan: LayersPlan,
-    group: LayersGroup,
-    paragraphs: readonly LayersParagraph[],
-    part: Part,
+    batch: readonly PackedSectionSlice<LayersParagraph>[],
     retries: number,
     dropped: Dropped,
     calls: Calls,
@@ -1022,146 +712,229 @@ export class DocumentLayersService {
   ): Promise<{
     notes: LayersNote[];
     missing: MissingAnnotatableUnit[];
-    line: Line | null;
-    split: boolean;
+    lines: Map<string | null, Line>;
+    splitSections: Set<string | null>;
   }> {
+    const run = (
+      nextBatch: readonly PackedSectionSlice<LayersParagraph>[],
+      nextRetries: number,
+    ) =>
+      this.sectionsRun(
+        literatureId,
+        plan,
+        nextBatch,
+        nextRetries,
+        dropped,
+        calls,
+        signal,
+      );
+    const slices = batch.map((s) => ({
+      group: s.group,
+      paragraphs: s.items,
+      part: s.part,
+    }));
+    const parts = sectionsInputParts(plan, slices);
     const reply = await this.call(
       {
         system: LAYERS_SECTION_SYSTEM,
-        user: sectionInput(plan, group, paragraphs, part),
+        user_prefix: parts.prefix,
+        user: parts.dynamic,
         media_type: "text/plain",
         schema: LAYERS_SECTION_SCHEMA,
         version: READING_LAYERS_SECTION_PROMPT_VERSION,
+        cache_key: lane2CacheKey(literatureId, "layers-section"),
       },
       calls,
       signal,
     );
     if (reply.kind === "answer") {
       try {
-        const checked = checkSectionAnswer(
+        const checked = checkSectionsAnswer(
           reply.value,
-          group,
-          paragraphs,
-          part !== null,
+          batch.map((s) => ({
+            group: s.group,
+            paragraphs: s.items,
+            part: s.part !== null,
+          })),
           dropped,
         );
-        return {
-          notes: [...checked.notes],
-          missing: [...checked.missing],
-          line: checked.line,
-          split: false,
-        };
+        const notes = [...checked.notes],
+          missing = [...checked.missing],
+          lines = new Map(checked.lines),
+          splitSections = new Set<string | null>();
+        if (checked.underfilled.length) {
+          const redo = checked.underfilled.map((i) => batch[i]!);
+          if (retries > 0) {
+            const rerun = await run(redo, retries - 1);
+            notes.push(...rerun.notes);
+            missing.push(...rerun.missing);
+            for (const [k, v] of rerun.lines) lines.set(k, v);
+            for (const s of rerun.splitSections) splitSections.add(s);
+          } else {
+            recordUnansweredSlices(redo, dropped, missing);
+          }
+        }
+        return { notes, missing, lines, splitSections };
       } catch (error) {
         if (!(error instanceof LayersAnswerError)) throw error;
       }
-    } else if (reply.kind === "truncated" && paragraphs.length > 1) {
-      const runs = await Promise.all(
-        halves(paragraphs).map((half, i) =>
-          this.sectionRun(
-            plan,
-            group,
-            half,
-            part ?? { index: i + 1, of: 2 },
-            1,
-            dropped,
-            calls,
-            signal,
+    } else if (reply.kind === "truncated") {
+      if (batch.length > 1) {
+        const runs = await Promise.all(
+          halves(batch).map((half) => run(half, 1)),
+        );
+        const lines = new Map<string | null, Line>();
+        const splitSections = new Set<string | null>();
+        for (const r of runs) {
+          for (const [k, v] of r.lines) lines.set(k, v);
+          for (const s of r.splitSections) splitSections.add(s);
+        }
+        return {
+          notes: runs.flatMap((r) => r.notes),
+          missing: runs.flatMap((r) => r.missing),
+          lines,
+          splitSections,
+        };
+      }
+      const only = batch[0]!;
+      if (only.items.length > 1) {
+        const runs = await Promise.all(
+          halves(only.items).map((half, i) =>
+            run(
+              [
+                {
+                  group: only.group,
+                  items: half,
+                  part: only.part ?? { index: i + 1, of: 2 },
+                },
+              ],
+              1,
+            ),
           ),
-        ),
-      );
-      return {
-        notes: runs.flatMap((r) => r.notes),
-        missing: runs.flatMap((r) => r.missing),
-        line: null,
-        split: true,
-      };
+        );
+        return {
+          notes: runs.flatMap((r) => r.notes),
+          missing: runs.flatMap((r) => r.missing),
+          lines: new Map(),
+          splitSections: new Set([only.group.section_id]),
+        };
+      }
     }
     if (retries > 0) {
       if (reply.kind === "failed" && reply.retryable_remote)
         await waitForTranslationRetry(reply.retryable_remote, signal);
-      return this.sectionRun(
-        plan,
-        group,
-        paragraphs,
-        part,
-        retries - 1,
-        dropped,
-        calls,
-        signal,
-      );
+      return run(batch, retries - 1);
     }
-    dropped.unanswered += paragraphs.length;
+    const missing: MissingAnnotatableUnit[] = [];
+    recordUnansweredSlices(batch, dropped, missing);
     return {
       notes: [],
-      missing: paragraphs
-        .filter((p) => p.annotatable)
-        .map((p) => ({
-          unit_id: p.unit_id,
-          short: p.short,
-          section_id: group.section_id,
-          reason: "unanswered" as const,
-          start_utf8: p.start_utf8,
-        })),
-      line: null,
-      split: false,
+      missing,
+      lines: new Map(),
+      splitSections: new Set(),
     };
   }
+  private async originalSplitLines(
+    literatureId: string,
+    plan: LayersPlan,
+    splitGroups: readonly LayersGroup[],
+    notes: readonly LayersNote[],
+    lines: Map<string | null, Line>,
+    dropped: Dropped,
+    calls: Calls,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const notesBySection = new Map<string | null, LayersNote[]>();
+    for (const n of notes) {
+      const list = notesBySection.get(n.paragraph.section_id) ?? [];
+      if (!notesBySection.has(n.paragraph.section_id))
+        notesBySection.set(n.paragraph.section_id, list);
+      list.push(n);
+    }
+    await Promise.all(
+      splitGroups.map(async (group) => {
+        const sectionNotes = notesBySection.get(group.section_id) ?? [];
+        if (!sectionNotes.length) return;
+        const parts = sectionLineInputParts(
+          plan,
+          group,
+          sectionNotes.map((n) => ({
+            short: n.paragraph.short,
+            statement: n.statement,
+          })),
+        );
+        const line = await this.line(
+          parts.dynamic,
+          READING_LAYERS_SECTION_PROMPT_VERSION,
+          undefined,
+          dropped,
+          calls,
+          signal,
+          null,
+          2,
+          undefined,
+          {
+            ...(parts.prefix ? { user_prefix: parts.prefix } : {}),
+            cache_key: lane2CacheKey(literatureId, "layers-section-line"),
+          },
+        );
+        if (line) lines.set(group.section_id, line);
+      }),
+    );
+  }
   /**
-   * The original version (spec 10.3): every section in parallel, then the
+   * The original version (spec 10.3): adjacent small sections packed into
+   * batches up to 12,000 code points / 40 units in parallel, then the
    * whole-document call over titles, lines and notes. The document call is
    * not made when the notes already cover less than two thirds.
    */
   private async original(
+    literatureId: string,
     plan: LayersPlan,
     calls: Calls,
     signal?: AbortSignal,
   ): Promise<Original> {
     const dropped = emptyDropped();
-    const groups = await Promise.all(
-      plan.groups.map(async (group) => {
-        const split = group.parts.length > 1;
-        const runs = await Promise.all(
-          group.parts.map((paragraphs, i) =>
-            this.sectionRun(
-              plan,
-              group,
-              paragraphs,
-              split ? { index: i + 1, of: group.parts.length } : null,
-              1,
-              dropped,
-              calls,
-              signal,
-            ),
-          ),
-        );
-        const notes = runs.flatMap((r) => r.notes);
-        const missing = runs.flatMap((r) => r.missing);
-        let line = !split && !runs[0]!.split ? runs[0]!.line : null;
-        if ((split || runs[0]!.split) && notes.length)
-          line = await this.line(
-            sectionLineInput(
-              plan,
-              group,
-              notes.map((n) => ({
-                short: n.paragraph.short,
-                statement: n.statement,
-              })),
-            ),
-            READING_LAYERS_SECTION_PROMPT_VERSION,
-            undefined,
-            dropped,
-            calls,
-            signal,
-          );
-        return { section_id: group.section_id, notes, missing, line };
-      }),
+    const batches = packLayersSections(
+      plan.groups.map((group) => ({ group, items: group.paragraphs })),
+      (p) => p.source,
     );
-    const notes = groups
-      .flatMap((g) => g.notes)
+    const preSplit = new Set<string | null>(
+      plan.groups
+        .filter((g) => g.paragraphs.length > 0 && g.parts.length > 1)
+        .map((g) => g.section_id),
+    );
+    const runs = await Promise.all(
+      batches.map((batch) =>
+        this.sectionsRun(literatureId, plan, batch, 1, dropped, calls, signal),
+      ),
+    );
+    const notes = runs
+      .flatMap((r) => r.notes)
       .sort((a, b) => a.paragraph.start_utf8 - b.paragraph.start_utf8);
-    const missing = groups
-      .flatMap((g) => g.missing)
+    const missing = runs
+      .flatMap((r) => r.missing)
       .sort((a, b) => a.start_utf8 - b.start_utf8);
+    const lines = new Map<string | null, Line>();
+    const splitSections = new Set<string | null>(preSplit);
+    for (const r of runs) {
+      for (const [k, v] of r.lines) lines.set(k, v);
+      for (const s of r.splitSections) splitSections.add(s);
+    }
+    const splitGroups = plan.groups.filter((g) =>
+      splitSections.has(g.section_id),
+    );
+    if (splitGroups.length)
+      await this.originalSplitLines(
+        literatureId,
+        plan,
+        splitGroups,
+        notes,
+        lines,
+        dropped,
+        calls,
+        signal,
+      );
     const missing_annotatable: MissingAnnotatableSummary = {
       unanswered: missing.filter((m) => m.reason === "unanswered").length,
       empty: missing.filter((m) => m.reason === "empty").length,
@@ -1177,8 +950,6 @@ export class DocumentLayersService {
         })),
       units_truncated: missing.length > 50,
     };
-    const lines = new Map<string | null, Line>();
-    for (const g of groups) if (g.line) lines.set(g.section_id, g.line);
     const annotated = notes.filter((n) => n.paragraph.annotatable).length;
     const covered = annotated * 3 >= plan.annotatable * 2 && notes.length > 0;
     const outcome = (
@@ -1218,6 +989,7 @@ export class DocumentLayersService {
           media_type: "text/plain",
           schema: LAYERS_DOCUMENT_SCHEMA,
           version: READING_LAYERS_PROMPT_VERSION,
+          cache_key: lane2CacheKey(literatureId, "layers-document"),
         },
         calls,
         signal,
@@ -1243,14 +1015,135 @@ export class DocumentLayersService {
     // The sections were answered: a digest that fails twice is incomplete.
     return outcome(null, false);
   }
+  private async translateSectionBatch(
+    batch: readonly TranslationBatchSlice[],
+    retries: number,
+    ctx: {
+      readonly plan: LayersPlan;
+      readonly markdown: Uint8Array;
+      readonly glossary: DocumentTranslationFile["glossary"];
+      readonly system: string;
+      readonly language: TranslationLanguage;
+      readonly cacheKey: string;
+      readonly dropped: PartDropped;
+      readonly notes: Map<string, LayersTranslatedPoint>;
+      readonly lines: Map<string | null, LayersTranslatedLine>;
+      readonly pointBackoff: Map<string, number>;
+      readonly sectionBackoff: Map<string | null, number>;
+      readonly ask: (
+        request: Parameters<DocumentLayersService["call"]>[0],
+      ) => Promise<Reply | null>;
+      readonly signal: AbortSignal | undefined;
+    },
+  ): Promise<{ splitSections: Set<string | null> }> {
+    const requestSlices = batch.map((s) => ({
+      group: s.group,
+      heading: s.heading,
+      paragraphs: s.paragraphs,
+      part: s.part ?? (s.needsLine ? null : { index: 1, of: 1 }),
+      originalLine: s.needsLine && s.part === null ? s.originalLine : null,
+    }));
+    const reply = await ctx.ask({
+      system: ctx.system,
+      user: translationSectionsInput(
+        ctx.plan,
+        requestSlices,
+        ctx.markdown,
+        ctx.glossary,
+      ),
+      media_type: "application/json",
+      schema: LAYERS_TRANSLATION_SECTION_SCHEMA,
+      version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
+      language: ctx.language,
+      cache_key: ctx.cacheKey,
+    });
+    if (reply?.kind === "answer") {
+      try {
+        const checked = checkTranslationSectionsAnswer(
+          reply.value,
+          requestSlices.map((s) => ({
+            group: s.group,
+            paragraphs: s.paragraphs,
+            part: s.part !== null,
+            originalLine: s.originalLine,
+          })),
+          ctx.dropped,
+        );
+        for (const [unit, point] of checked.points) ctx.notes.set(unit, point);
+        for (const [secId, line] of checked.lines) ctx.lines.set(secId, line);
+        if (checked.underfilled.length) {
+          const redo = checked.underfilled.map((i) => batch[i]!);
+          if (retries > 0)
+            return this.translateSectionBatch(redo, retries - 1, ctx);
+          for (const slice of redo) {
+            ctx.dropped.points += slice.paragraphs.length;
+            if (slice.needsLine && slice.part === null) ctx.dropped.sections++;
+          }
+        }
+        return { splitSections: new Set() };
+      } catch (error) {
+        if (!(error instanceof LayersAnswerError)) throw error;
+      }
+    } else if (reply?.kind === "truncated") {
+      if (batch.length > 1) {
+        const runs = await Promise.all(
+          halves(batch).map((half) => this.translateSectionBatch(half, 1, ctx)),
+        );
+        const splitSections = new Set<string | null>();
+        for (const r of runs)
+          for (const s of r.splitSections) splitSections.add(s);
+        return { splitSections };
+      }
+      const only = batch[0]!;
+      if (only.paragraphs.length > 1) {
+        await Promise.all(
+          halves(only.paragraphs).map((half, i) =>
+            this.translateSectionBatch(
+              [
+                {
+                  ...only,
+                  paragraphs: half,
+                  part: only.part ?? { index: i + 1, of: 2 },
+                  needsLine: false,
+                },
+              ],
+              1,
+              ctx,
+            ),
+          ),
+        );
+        return { splitSections: new Set([only.group.section_id]) };
+      }
+    }
+    if (reply && retries > 0) {
+      if (reply.kind === "failed" && reply.retryable_remote)
+        await waitForTranslationRetry(reply.retryable_remote, ctx.signal);
+      return this.translateSectionBatch(batch, retries - 1, ctx);
+    }
+    for (const slice of batch) {
+      if (reply?.kind === "failed" && reply.retryable_remote) {
+        const until =
+          Date.now() +
+          remoteRetryDelayMs(reply.retryable_remote.retry_after_ms);
+        for (const t of slice.paragraphs)
+          ctx.pointBackoff.set(t.paragraph.unit_id, until);
+        if (slice.needsLine && slice.part === null)
+          ctx.sectionBackoff.set(slice.group.section_id, until);
+      }
+      ctx.dropped.points += slice.paragraphs.length;
+      if (slice.needsLine && slice.part === null) ctx.dropped.sections++;
+    }
+    return { splitSections: new Set() };
+  }
   /**
-   * The translation part (spec 10.5): each section's notes written directly
-   * in the target language from the stored translation of its paragraphs,
-   * then the digest from those notes. Kinds, the trunk, relations and data
+   * The translation part (spec 10.5): adjacent small sections packed into
+   * multi-section calls up to 12,000 code points / 40 units, then the digest
+   * from section headings and lines only. Kinds, the trunk, relations and data
    * values stay the original's. Evidence is aligned by a quote located in
    * the unit's stored translation.
    */
   private async translationPart(
+    literatureId: string,
     file: DocumentLayersFile,
     plan: LayersPlan,
     stored: DocumentTranslationFile,
@@ -1329,71 +1222,37 @@ export class DocumentLayersService {
     };
     const system = layersTranslationSectionSystem(language);
     const documentSystem = layersTranslationDocumentSystem(language);
-    const run = async (
-      heading: string | null,
-      asked: readonly TranslatedParagraph[],
-      part: Part,
+    const trSectionCacheKey = lane2CacheKey(
+      literatureId,
+      "layers-translation-section",
+    );
+    const trLineCacheKey = lane2CacheKey(
+      literatureId,
+      "layers-translation-section-line",
+    );
+    const trDocCacheKey = lane2CacheKey(
+      literatureId,
+      "layers-translation-document",
+    );
+    const runBatch = (
+      batch: readonly TranslationBatchSlice[],
       retries: number,
-      originalLine: string | null,
-    ): Promise<{ line: Line | null; split: boolean }> => {
-      const reply = await ask({
+    ) =>
+      this.translateSectionBatch(batch, retries, {
+        plan,
+        markdown,
+        glossary,
         system,
-        user: translationSectionInput(
-          plan,
-          heading,
-          asked,
-          markdown,
-          part,
-          originalLine,
-          glossary,
-        ),
-        media_type: "application/json",
-        schema: LAYERS_TRANSLATION_SECTION_SCHEMA,
-        version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
         language,
+        cacheKey: trSectionCacheKey,
+        dropped,
+        notes,
+        lines,
+        pointBackoff,
+        sectionBackoff,
+        ask,
+        signal,
       });
-      if (reply?.kind === "answer") {
-        try {
-          const checked = checkTranslationSectionAnswer(
-            reply.value,
-            asked,
-            part !== null,
-            dropped,
-            originalLine,
-          );
-          for (const [unit, point] of checked.points) notes.set(unit, point);
-          return { line: checked.line, split: false };
-        } catch (error) {
-          if (!(error instanceof LayersAnswerError)) throw error;
-        }
-      } else if (reply?.kind === "truncated" && asked.length > 1) {
-        await Promise.all(
-          halves(asked).map((half, i) =>
-            run(
-              heading,
-              half,
-              part ?? { index: i + 1, of: 2 },
-              1,
-              originalLine,
-            ),
-          ),
-        );
-        return { line: null, split: true };
-      }
-      if (reply && retries > 0) {
-        if (reply.kind === "failed" && reply.retryable_remote)
-          await waitForTranslationRetry(reply.retryable_remote, signal);
-        return run(heading, asked, part, retries - 1, originalLine);
-      }
-      if (reply?.kind === "failed" && reply.retryable_remote) {
-        const until =
-          Date.now() +
-          remoteRetryDelayMs(reply.retryable_remote.retry_after_ms);
-        for (const t of asked) pointBackoff.set(t.paragraph.unit_id, until);
-      }
-      dropped.points += asked.length;
-      return { line: null, split: false };
-    };
     const translateLine = async (
       user: string,
       originalLine: string | null,
@@ -1412,6 +1271,7 @@ export class DocumentLayersService {
           originalLine,
           attempts,
           onRetryableFailure,
+          { cache_key: trLineCacheKey },
         );
       } catch (error) {
         if (!(error instanceof ModelUnavailable)) throw error;
@@ -1454,14 +1314,14 @@ export class DocumentLayersService {
         return n ? [{ short: t.paragraph.short, statement: n.statement }] : [];
       });
       return written.length
-        ? sectionLineInput(
+        ? sectionLineInputParts(
             plan,
             group,
             written,
             heading,
             originalLine.statement,
             glossary,
-          )
+          ).dynamic
         : sectionLineTranslationInput(
             plan,
             heading,
@@ -1477,77 +1337,101 @@ export class DocumentLayersService {
             ],
           );
     };
-    await Promise.all(
-      plan.groups.map(async (group) => {
-        const heading = headings.get(group.section_id) ?? null;
-        const asked = groupAsked.get(group.section_id) ?? [];
-        const missingAsked = asked.filter(
-          (t) => !notes.has(t.paragraph.unit_id),
-        );
-        const originalLine = sectionOf.get(group.section_id) ?? null;
-        const needsLine = originalLine !== null && !lines.has(group.section_id);
-        if (!missingAsked.length) {
-          if (!needsLine) return;
-          const user = lineInputFor(group);
-          const line = user
-            ? await translateLine(user, originalLine.statement, 2, (b) => {
-                sectionBackoff.set(
-                  group.section_id,
-                  Date.now() + remoteRetryDelayMs(b.retry_after_ms),
-                );
-              })
-            : null;
-          if (line) lines.set(group.section_id, line);
-          return;
-        }
-        const parts = layersParts(missingAsked, (t) => t.translation);
-        const split = parts.length > 1;
-        const runs = await Promise.all(
-          parts.map((p, i) =>
-            run(
-              heading,
-              p,
-              split
-                ? { index: i + 1, of: parts.length }
-                : needsLine
-                  ? null
-                  : { index: 1, of: 1 },
-              1,
-              originalLine?.statement ?? null,
-            ),
-          ),
-        );
-        if (!needsLine) return;
-        let line = !split && !runs[0]!.split ? runs[0]!.line : null;
-        if (split || runs[0]!.split) {
-          const user = lineInputFor(group);
-          if (user)
-            line = await translateLine(user, originalLine.statement, 2, (b) => {
-              sectionBackoff.set(
-                group.section_id,
-                Date.now() + remoteRetryDelayMs(b.retry_after_ms),
-              );
-            });
-        }
-        if (line) lines.set(group.section_id, line);
-      }),
+    const lineOnlyGroups: LayersGroup[] = [];
+    const sectionEntries: {
+      readonly group: LayersGroup;
+      readonly items: readonly TranslatedParagraph[];
+    }[] = [];
+    for (const group of plan.groups) {
+      const asked = groupAsked.get(group.section_id) ?? [];
+      const missingAsked = asked.filter((t) => !notes.has(t.paragraph.unit_id));
+      const originalLine = sectionOf.get(group.section_id) ?? null;
+      const needsLine = originalLine !== null && !lines.has(group.section_id);
+      if (!missingAsked.length) {
+        if (needsLine) lineOnlyGroups.push(group);
+        continue;
+      }
+      sectionEntries.push({ group, items: missingAsked });
+    }
+    const packedBatches = packLayersSections(
+      sectionEntries,
+      (t) => t.translation,
     );
+    const splitTranslationSections = new Set<string | null>();
+    for (const batch of packedBatches) {
+      for (const slice of batch) {
+        if (slice.part !== null)
+          splitTranslationSections.add(slice.group.section_id);
+      }
+    }
+    const batchTasks = packedBatches.map((batch) =>
+      runBatch(
+        batch.map((slice) => {
+          const originalLine =
+            sectionOf.get(slice.group.section_id)?.statement ?? null;
+          const needsLine =
+            originalLine !== null && !lines.has(slice.group.section_id);
+          return {
+            group: slice.group,
+            heading: headings.get(slice.group.section_id) ?? null,
+            paragraphs: slice.items,
+            part: slice.part,
+            originalLine,
+            needsLine,
+          };
+        }),
+        1,
+      ),
+    );
+    const lineOnlyTasks = lineOnlyGroups.map(async (group) => {
+      const originalLine = sectionOf.get(group.section_id)!;
+      const user = lineInputFor(group);
+      const line = user
+        ? await translateLine(user, originalLine.statement, 2, (b) => {
+            sectionBackoff.set(
+              group.section_id,
+              Date.now() + remoteRetryDelayMs(b.retry_after_ms),
+            );
+          })
+        : null;
+      if (line) lines.set(group.section_id, line);
+    });
+    const [batchRuns] = await Promise.all([
+      Promise.all(batchTasks),
+      Promise.all(lineOnlyTasks),
+    ]);
+    for (const r of batchRuns)
+      for (const s of r.splitSections) splitTranslationSections.add(s);
+    if (splitTranslationSections.size) {
+      await Promise.all(
+        plan.groups
+          .filter(
+            (g) =>
+              splitTranslationSections.has(g.section_id) &&
+              sectionOf.has(g.section_id) &&
+              !lines.has(g.section_id),
+          )
+          .map(async (group) => {
+            const originalLine = sectionOf.get(group.section_id)!;
+            const user = lineInputFor(group);
+            const line = user
+              ? await translateLine(user, originalLine.statement, 2, (b) => {
+                  sectionBackoff.set(
+                    group.section_id,
+                    Date.now() + remoteRetryDelayMs(b.retry_after_ms),
+                  );
+                })
+              : null;
+            if (line) lines.set(group.section_id, line);
+          }),
+      );
+    }
     const sectionSummaries = () =>
       plan.groups.flatMap((g) => {
-        const written = g.paragraphs.flatMap((p) => {
-          const n = notes.get(p.unit_id);
-          return n ? [{ id: p.short, note: n.statement }] : [];
-        });
+        const heading = headings.get(g.section_id) ?? null;
         const line = lines.get(g.section_id)?.statement ?? null;
-        return written.length || line
-          ? [
-              {
-                heading: headings.get(g.section_id) ?? null,
-                line,
-                notes: written,
-              },
-            ]
-          : [];
+        const hasWritten = g.paragraphs.some((p) => notes.has(p.unit_id));
+        return hasWritten || line ? [{ heading, line }] : [];
       });
     const emptyDigest: LayersDigest = {
       summary: { text: "", units: [], key_terms: [] },
@@ -1583,6 +1467,7 @@ export class DocumentLayersService {
           schema: LAYERS_TRANSLATION_DOCUMENT_SCHEMA,
           version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
           language,
+          cache_key: trDocCacheKey,
         });
         if (reply?.kind !== "answer") {
           if (reply?.kind === "failed" && reply.retryable_remote) {
@@ -1764,6 +1649,7 @@ export class DocumentLayersService {
             schema: LAYERS_TRANSLATION_SECTION_SCHEMA,
             version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
             language,
+            cache_key: trSectionCacheKey,
           });
           if (reply?.kind !== "answer") {
             if (reply?.kind === "failed" && reply.retryable_remote) {

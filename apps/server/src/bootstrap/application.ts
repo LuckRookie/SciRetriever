@@ -1741,7 +1741,7 @@ async function createApplicationOwned(
             if (kind === "model-response" || kind === "model-failed")
               sink.event(kind, value);
           },
-          usage: (calls, input, output) => sink.usage(calls, input, output),
+          usage: (c, i, o, d) => sink.usage(c, i, o, d),
           flush: () => sink.flush(),
           finish: (status) => sink.finish(status),
         };

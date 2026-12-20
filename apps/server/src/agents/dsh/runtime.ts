@@ -206,15 +206,21 @@ export class DshAgentRuntime {
       );
       const elapsedMs =
         dispatchedAt === undefined ? 0 : Math.max(0, Date.now() - dispatchedAt);
-      trace?.usage(
-        0,
-        result.provenance.usage.input_tokens,
-        result.provenance.usage.output_tokens,
-      );
+      const u = result.provenance.usage;
+      const cacheDetails = {
+        ...(u.cached_input_tokens === undefined
+          ? {}
+          : { cached_input_tokens: u.cached_input_tokens }),
+        ...(u.cache_write_tokens === undefined
+          ? {}
+          : { cache_write_tokens: u.cache_write_tokens }),
+      };
+      trace?.usage(0, u.input_tokens, u.output_tokens, cacheDetails);
       trace?.event("model-response", {
         elapsed_ms: elapsedMs,
-        input_tokens: result.provenance.usage.input_tokens,
-        output_tokens: result.provenance.usage.output_tokens,
+        input_tokens: u.input_tokens,
+        output_tokens: u.output_tokens,
+        ...cacheDetails,
       });
       trace?.event(
         "submission",
@@ -227,7 +233,14 @@ export class DshAgentRuntime {
     } catch (error) {
       const cancelled = signal?.aborted || this.stop.signal.aborted;
       if (error instanceof AgentFailure && error.usage)
-        trace?.usage(0, error.usage.input_tokens, error.usage.output_tokens);
+        trace?.usage(0, error.usage.input_tokens, error.usage.output_tokens, {
+          ...(error.usage.cached_input_tokens === undefined
+            ? {}
+            : { cached_input_tokens: error.usage.cached_input_tokens }),
+          ...(error.usage.cache_write_tokens === undefined
+            ? {}
+            : { cache_write_tokens: error.usage.cache_write_tokens }),
+        });
       if (!cancelled) {
         const elapsedMs =
           dispatchedAt === undefined

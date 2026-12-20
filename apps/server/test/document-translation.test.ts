@@ -922,7 +922,7 @@ it("extracts one per-document glossary using reading layers, injects only batch-
   try {
     const filler = (label: string) =>
       Array.from(
-        { length: 45 },
+        { length: 85 },
         (_, i) =>
           `The ${label} observation ${i + 1} records a repeatable synthetic measurement in vacuum.`,
       ).join(" ");

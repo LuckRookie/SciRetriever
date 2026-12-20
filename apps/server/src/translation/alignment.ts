@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
+import { lane2CacheKey } from "./usage.js";
 import { withActivity } from "../logging/activity.js";
 import {
   ALIGN_CHUNK_RULE,
+  ALIGNMENT_BATCH_MAX_CODE_POINTS,
+  ALIGNMENT_BATCH_MAX_UNITS,
   DOCUMENT_ALIGNMENT_PROMPT_VERSION,
-  TRANSLATION_BATCH_MAX_CODE_POINTS,
-  TRANSLATION_BATCH_MAX_UNITS,
   TRANSLATION_LANGUAGES,
   alignChunks,
   archiveContentVersion,
@@ -36,6 +37,8 @@ import {
 } from "./document.js";
 import {
   TranslationError,
+  combineTranslationUsage,
+  emptyTranslationUsage,
   waitForTranslationRetry,
   type TranslationService,
   type UnitTranslationUsage,
@@ -797,8 +800,8 @@ export class DocumentAlignmentService {
     }
 
     const limits = this.options.limits ?? {
-      code_points: TRANSLATION_BATCH_MAX_CODE_POINTS,
-      units: TRANSLATION_BATCH_MAX_UNITS,
+      code_points: ALIGNMENT_BATCH_MAX_CODE_POINTS,
+      units: ALIGNMENT_BATCH_MAX_UNITS,
     };
     const batches: PreparedAlignUnit[][] = [];
     let batchSize = 0;
@@ -819,24 +822,14 @@ export class DocumentAlignmentService {
     }
 
     const system = documentAlignmentSystem(language);
-    let calls = 0;
-    let inputTokens: number | null = 0;
-    let outputTokens: number | null = 0;
+    let totalUsage = emptyTranslationUsage();
     let modelUsed: string | null = null;
     let unavailable: unknown = null;
     const truncatedIds = new Set<string>();
     const pendingBackoff = new Map<string, number>();
 
     const addUsage = (usage: UnitTranslationUsage) => {
-      calls += usage.calls;
-      inputTokens =
-        inputTokens === null || usage.input_tokens === null
-          ? null
-          : inputTokens + usage.input_tokens;
-      outputTokens =
-        outputTokens === null || usage.output_tokens === null
-          ? null
-          : outputTokens + usage.output_tokens;
+      totalUsage = combineTranslationUsage(totalUsage, usage);
     };
 
     const askGroup = async (
@@ -866,6 +859,7 @@ export class DocumentAlignmentService {
           media_type: "application/json" as const,
           schema: alignmentBatchSchema,
           input_sha256: alignBatchHash(language, body),
+          cache_key: lane2CacheKey(input.literature_id, "align"),
         };
       let result;
       try {
@@ -1056,10 +1050,9 @@ export class DocumentAlignmentService {
         sha256: alignmentSha256,
       },
       usage: {
-        calls,
-        input_tokens: inputTokens,
-        output_tokens: outputTokens,
-        usage_complete: inputTokens !== null && outputTokens !== null,
+        ...totalUsage,
+        usage_complete:
+          totalUsage.input_tokens !== null && totalUsage.output_tokens !== null,
       },
       stats: {
         pages: text.bundle.page_count,
