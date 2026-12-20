@@ -794,6 +794,7 @@ export function estimateStageName(kind: string) {
         proofread: "校订",
         render: "全文发布",
         translate: "翻译",
+        align: "译文对应",
         layers: "分层",
         references: "引用关系",
         structure: "结构",

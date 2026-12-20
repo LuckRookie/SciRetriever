@@ -9,6 +9,7 @@ import {
 import {
   Button,
   Checkbox as AriaCheckbox,
+  Collection,
   ComboBox as AriaComboBox,
   FieldError,
   Group,
@@ -16,6 +17,7 @@ import {
   Label,
   ListBox,
   ListBoxItem,
+  ListBoxLoadMoreItem,
   NumberField as AriaNumberField,
   Popover,
   Radio as AriaRadio,
@@ -198,6 +200,17 @@ export interface SelectOption {
   disabled?: boolean;
   description?: string;
 }
+/** One choice of a list: its name, and a line under it when it has one. */
+const optionItem = (option: SelectOption) => (
+  <ListBoxItem className="ui-option" id={option.value} textValue={option.label}>
+    <Text slot="label">{option.label}</Text>
+    {option.description ? (
+      <Text slot="description" className="ui-description">
+        {option.description}
+      </Text>
+    ) : null}
+  </ListBoxItem>
+);
 export function Select({
   value,
   onChange,
@@ -254,20 +267,7 @@ export function Select({
             items={options}
             {...(note ? { "aria-describedby": noteId } : {})}
           >
-            {(option) => (
-              <ListBoxItem
-                className="ui-option"
-                id={option.value}
-                textValue={option.label}
-              >
-                <Text slot="label">{option.label}</Text>
-                {option.description ? (
-                  <Text slot="description" className="ui-description">
-                    {option.description}
-                  </Text>
-                ) : null}
-              </ListBoxItem>
-            )}
+            {optionItem}
           </ListBox>
         </Popover>
       </Field>
@@ -285,6 +285,7 @@ export function SuggestField({
   onSelect,
   suggestions,
   placeholder,
+  more,
   ...field
 }: FieldProps & {
   text: string;
@@ -293,6 +294,8 @@ export function SuggestField({
   onSelect: (value: string) => void;
   suggestions: readonly SelectOption[];
   placeholder?: string;
+  /** Suggestions read a page at a time: the next, read at the list's end. */
+  more?: { load: () => void; loading: boolean };
 }) {
   const label = suggestions.find((option) => option.value === selected)?.label;
   return (
@@ -337,20 +340,16 @@ export function SuggestField({
         </Group>
         <Popover className="ui-popover" placement="bottom start">
           <ListBox className="ui-listbox">
-            {(option: SelectOption) => (
-              <ListBoxItem
-                className="ui-option"
-                id={option.value}
-                textValue={option.label}
+            <Collection items={suggestions}>{optionItem}</Collection>
+            {more ? (
+              <ListBoxLoadMoreItem
+                className="ui-option ui-description"
+                onLoadMore={more.load}
+                isLoading={more.loading}
               >
-                <Text slot="label">{option.label}</Text>
-                {option.description ? (
-                  <Text slot="description" className="ui-description">
-                    {option.description}
-                  </Text>
-                ) : null}
-              </ListBoxItem>
-            )}
+                正在读取更多…
+              </ListBoxLoadMoreItem>
+            ) : null}
           </ListBox>
         </Popover>
       </Field>

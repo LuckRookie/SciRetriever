@@ -43,6 +43,8 @@ interface RowActionDefinition {
   shown?: (row: Row) => boolean;
   /** Why it cannot act yet: it stays, disabled, saying so (rule 12). */
   blocked?: (item: LiteratureSearchItem) => string | null;
+  /** First of its group when true: the next step once the others are spent. */
+  leads?: (row: Row) => boolean;
   act: (page: RowActionPage, id: string, title: string) => void;
 }
 // A candidate is one press from the library; a paper of the library can
@@ -112,17 +114,26 @@ export const ROW_ACTIONS = {
       status(item) === "UNREVIEWED" ? "尚无 PDF，无法识别书目" : null,
     act: (page, id) => page.recognize([id]),
   },
+  // Named, a paper already tried without a PDF found is tried again, as a
+  // selection of several is (DECISIONS 2-D8).
   acquire: {
     group: "material",
-    label: "获取 PDF",
+    label: ({ item }) => acquireLabel(item),
     // A software item is never searched for a PDF (literature materials 4.5).
-    shown: ({ item }) => status(item) === "UNREVIEWED" && !item.software,
-    blocked: (item) =>
-      item.needs_manual_pdf
-        ? "自动途径均已试过，没找到 PDF；可将 PDF 拖到该行上传"
-        : null,
+    shown: ({ item }) => needsPdf(item),
     act: (page, id, title) =>
       page.acquire({ kind: "literatures", ids: [id], label: `《${title}》` }),
+  },
+  // The reader's own upload (OperationDialog “补充 PDF”); dropping a PDF on
+  // the row stays the shortcut. Once the automatic routes are spent it is
+  // the paper's next step, so it leads.
+  upload: {
+    group: "material",
+    label: "上传 PDF…",
+    shown: ({ item }) => needsPdf(item),
+    leads: ({ item }) => !!item.needs_manual_pdf,
+    act: (page, id, title) =>
+      page.operate({ ids: [id], kind: "upload", label: `《${title}》` }),
   },
   archive: {
     group: "material",
@@ -146,8 +157,7 @@ export const ROW_ACTIONS = {
   run: {
     group: "material",
     label: "运行算子…",
-    blocked: (item) =>
-      status(item) === "READY" ? null : "尚无全文，无法运行算子",
+    blocked: (item) => runBlocked(item),
     act: (page, id, title) =>
       page.runOperator({
         scope: { kind: "literatures", ids: [id] },
@@ -194,7 +204,7 @@ export function rowMenuItems(
   const row = { item, folder },
     items: MenuOption[] = [];
   let group: RowActionDefinition["group"] | null = null;
-  for (const id of NAMES) {
+  for (const id of ordered(row)) {
     const action: RowActionDefinition = ROW_ACTIONS[id];
     if (action.shown && !action.shown(row)) continue;
     const reason = action.blocked?.(item);
@@ -211,6 +221,45 @@ export function rowMenuItems(
   }
   return items;
 }
+
+/** The actions in menu order: one that leads goes first in its group. */
+function ordered(row: Row): RowActionName[] {
+  const leading = NAMES.filter((id) => {
+    const action: RowActionDefinition = ROW_ACTIONS[id];
+    return action.leads?.(row) === true;
+  });
+  if (!leading.length) return NAMES;
+  const rest = NAMES.filter((id) => !leading.includes(id));
+  for (const id of leading) {
+    const first = rest.findIndex(
+      (other) => ROW_ACTIONS[other].group === ROW_ACTIONS[id].group,
+    );
+    rest.splice(first < 0 ? rest.length : first, 0, id);
+  }
+  return rest;
+}
+
+/** No PDF yet and one to look for: a software item has none (literature materials 4.5). */
+export const needsPdf = (item: LiteratureSearchItem) =>
+  status(item) === "UNREVIEWED" && !item.software;
+/** “获取 PDF”, or once the automatic routes found none, trying them again. */
+export const acquireLabel = (item: LiteratureSearchItem) =>
+  item.needs_manual_pdf ? "重新获取 PDF" : "获取 PDF";
+/**
+ * Why “运行算子” waits: an operator reads the proofread full text, so a
+ * paper with only the unproofread one says it has that much (2-B2).
+ */
+export function runBlocked(item: LiteratureSearchItem): string | null {
+  if (status(item) === "READY") return null;
+  return item.text_level === "draft"
+    ? "已有未校对的全文；运行算子需要已校对的全文"
+    : "尚无全文，无法运行算子";
+}
+/** The same, as a gap of the chosen operator's scope (RunOperator). */
+export const fullTextGap = (item: LiteratureSearchItem) =>
+  item.text_level === "draft"
+    ? "已有未校对的全文；本算子需要已校对的全文"
+    : "尚无全文";
 
 /** Inside a folder the default takes papers out of it; at the root they are only put in (D11). */
 export const moveLabel = (folder: string | null | undefined) =>

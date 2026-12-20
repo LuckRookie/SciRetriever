@@ -106,6 +106,7 @@ import {
   type HeadSorting,
 } from "./LibraryHead.js";
 import { TableCells } from "./table-cells.js";
+import { TagFilterField } from "./TagFilterField.js";
 import {
   CountFigure,
   SearchScope,
@@ -133,12 +134,7 @@ import {
   paperSubject,
   trackTask,
 } from "../../data/progress-tasks.js";
-import {
-  archiveQuery,
-  archiveWrite,
-  useArchiveAction,
-  rows,
-} from "../../data/archive.js";
+import { archiveWrite, useArchiveAction } from "../../data/archive.js";
 import { record } from "../../data/wire.js";
 import {
   archiveReason,
@@ -209,6 +205,8 @@ import {
 import {
   moveLabel,
   ROW_ACTIONS,
+  acquireLabel,
+  needsPdf,
   rowMenuItems,
   type RowActionName,
   type RowActionPage,
@@ -2953,6 +2951,9 @@ export default function Library() {
               label: `《${title}》`,
             })
           }
+          onUpload={(id, title) =>
+            setOperation({ ids: [id], kind: "upload", label: `《${title}》` })
+          }
         />
       ) : null}
       <ContextMenu
@@ -3056,6 +3057,7 @@ function LibraryPreview({
   onClose,
   onOpen,
   onAcquire,
+  onUpload,
 }: {
   id: string;
   /** Standing beside the list (wide) rather than opened over it. */
@@ -3068,6 +3070,7 @@ function LibraryPreview({
   onClose: () => void;
   onOpen: (id: string, title: string) => void;
   onAcquire: (id: string, title: string) => void;
+  onUpload: (id: string, title: string) => void;
 }) {
   const api = useApi();
   const panel = useRef<HTMLElement>(null);
@@ -3160,20 +3163,16 @@ function LibraryPreview({
                       恢复
                     </Button>
                   ) : null
-                ) : mutable &&
-                  item.literature.status === "UNREVIEWED" &&
-                  !item.software ? (
-                  <Button
-                    isDisabled={waiting}
-                    disabledReason={
-                      item.needs_manual_pdf
-                        ? "自动途径都已试过，没找到 PDF"
-                        : undefined
-                    }
-                    onPress={() => onAcquire(shownId, title)}
-                  >
-                    获取 PDF
-                  </Button>
+                ) : mutable && needsPdf(item) ? (
+                  // Getting it, then uploading it; once the automatic
+                  // routes found none, uploading comes first and getting
+                  // it again stays (2-B8, 2-D8).
+                  <PdfActions
+                    item={item}
+                    disabled={waiting}
+                    onAcquire={() => onAcquire(shownId, title)}
+                    onUpload={() => onUpload(shownId, title)}
+                  />
                 ) : null}
               </>
             }
@@ -3183,6 +3182,30 @@ function LibraryPreview({
       ) : null}
     </aside>
   );
+}
+/** The right column's way to a PDF: in the order the row's menu has them. */
+function PdfActions({
+  item,
+  disabled,
+  onAcquire,
+  onUpload,
+}: {
+  item: LiteratureSearchItem;
+  disabled: boolean;
+  onAcquire: () => void;
+  onUpload: () => void;
+}) {
+  const acquire = (
+    <Button key="acquire" isDisabled={disabled} onPress={onAcquire}>
+      {acquireLabel(item)}
+    </Button>
+  );
+  const upload = (
+    <Button key="upload" isDisabled={disabled} onPress={onUpload}>
+      上传 PDF…
+    </Button>
+  );
+  return <>{item.needs_manual_pdf ? [upload, acquire] : [acquire, upload]}</>;
 }
 /**
  * “文件夹” (page specs “右栏”): the path of each folder the paper is in, a
@@ -4068,17 +4091,6 @@ function Filters({
       typeof query.has_image_only_pages === "boolean" ||
       query.needs_metadata === true,
   );
-  const api = useApi();
-  const vocabulary = useQuery({
-    queryKey: ["tags", "filter-options"],
-    queryFn: ({ signal }) =>
-      archiveQuery(
-        api,
-        "tags",
-        { operation: "list", request: { limit: 200 } },
-        signal,
-      ),
-  });
   /** What the fields say, as a query; a field passed here wins over its state. */
   type Fields = {
     form: string;
@@ -4222,22 +4234,12 @@ function Filters({
               placeholder="如 2026"
             />
           </div>
-          <Select
-            label="标签（包含下级）"
+          <TagFilterField
             value={tag}
             onChange={(value) => {
               setTag(value);
               apply({ tag: value });
             }}
-            options={[
-              { value: "", label: "不限标签" },
-              ...(vocabulary.data
-                ? rows(vocabulary.data).map((t) => ({
-                    value: String(t.tag_id),
-                    label: String(t.name_zh || t.name_en),
-                  }))
-                : []),
-            ]}
           />
         </div>
         <div className="library-filters-menu">{menu}</div>

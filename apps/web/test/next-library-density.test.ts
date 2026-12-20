@@ -190,6 +190,11 @@ it("opens the conditions at one press: author, journal, years and tag first, the
       "年份止",
       "标签（包含下级）",
     ]);
+    // The tag is typed and looked up in the whole vocabulary, not picked
+    // from the first 200 read (2-B24).
+    await panel
+      .getByRole("combobox", { name: "标签（包含下级）", exact: true })
+      .waitFor();
     // “更多条件”: the rest, and the list still in the window under them.
     await panel.getByRole("button", { name: "更多条件", exact: true }).click();
     expect(await labels()).toEqual(
@@ -275,6 +280,7 @@ it("lists only what a paper can use in its menu, by what it has, and the same on
       "移出文献库…",
       "删除",
       "获取 PDF",
+      "上传 PDF…",
       "解析全文（停用）",
       "扩展引用…",
       "运行算子…（停用）",
@@ -295,6 +301,7 @@ it("lists only what a paper can use in its menu, by what it has, and the same on
       "移出文献库…",
       "删除",
       "获取 PDF",
+      "上传 PDF…",
       "解析全文（停用）",
       "扩展引用…",
       "运行算子…（停用）",
@@ -481,11 +488,11 @@ it("shows the current row in the right column without a veil, steps with ↑ ↓
     await preview
       .getByRole("button", { name: "打开阅读", exact: true })
       .waitFor();
-    expect(
-      await preview
-        .getByRole("button", { name: "获取 PDF", exact: true })
-        .count(),
-    ).toBe(unparsed ? 1 : 0);
+    for (const name of ["获取 PDF", "上传 PDF…"])
+      expect(
+        await preview.getByRole("button", { name, exact: true }).count(),
+        name,
+      ).toBe(unparsed ? 1 : 0);
     expect(text).toContain(unparsed ? "只有书目" : "有全文");
     // Esc leaves it. Its edge drags to any width between the limits, kept
     // in this browser; a double press returns the default.

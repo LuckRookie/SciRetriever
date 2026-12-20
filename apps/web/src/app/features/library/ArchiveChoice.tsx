@@ -20,6 +20,14 @@ export type ArchiveMode = (typeof MODES)[number];
 const isMode = (value: string): value is ArchiveMode =>
   (MODES as readonly string[]).includes(value);
 
+/**
+ * What the full processing does, every step the estimate counts (2-B4):
+ * parsing, then the proofread full text with its bibliography and tags,
+ * then the reading layers, the translation and its alignment.
+ */
+const FULL_ARCHIVE_NOTE =
+  "尚未解析的 PDF 先由解析服务读取版面与文字，已有解析结果将被复用。随后整理版面、逐页校订全文、补全书目与标签，再为全文分层、译为设置的译文语言，并将译文与原文逐段对应。解析以外的各步需调用模型。";
+
 /** The primary button's action for the chosen way (design core rule 9). */
 export const archiveAction = (mode: ArchiveMode) =>
   mode === "draft" ? "解析" : "解析全文";
@@ -59,9 +67,7 @@ export function ArchiveChoice({
         />
       ) : null}
       <p className="muted">
-        {mode === "full"
-          ? "尚未解析的 PDF 由解析服务读取版面与文字，已有解析结果将被复用；随后整理、逐页校订并补全书目与标签，需调用模型。"
-          : PARSE_DRAFT_NOTE}
+        {mode === "full" ? FULL_ARCHIVE_NOTE : PARSE_DRAFT_NOTE}
       </p>
     </>
   );

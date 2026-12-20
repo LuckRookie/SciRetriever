@@ -11,6 +11,16 @@
   .usage-estimate > p:last-child {
     margin-bottom: 0;
   }
+  /* The steps to be done, one per line: what and how much (2-B4). */
+  .usage-estimate-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+    margin: 0 0 var(--space-2);
+    padding: 0;
+    list-style: none;
+    color: var(--fg2);
+  }
   .usage-estimate-total {
     font-weight: 600;
   }

@@ -14,24 +14,47 @@ const formatted = (range: unknown) =>
           .filter((n, i, all) => i === 0 || n !== all[0])
           .join("–")
       : null;
+/** What one step will work through, in its own unit (“校订 24 页”). */
+function stepWork(
+  step: Record<string, unknown>,
+  basis: unknown,
+): string | null {
+  const name = estimateStageName(String(step.step ?? step.kind));
+  if (step.units === null) return `${name}（页数将在执行时核对）`;
+  const units = Number(step.units);
+  if (!units) return null;
+  const amount = `${units.toLocaleString()} ${step.unit === "page" ? "页" : "篇"}`;
+  return step.step === "proofread" && basis !== "accepted-arrangement"
+    ? `${name} ${amount}（按全部页数估计）`
+    : `${name} ${amount}`;
+}
 /**
- * Archive V2: one line for the whole task, as the translation dialog writes
- * it (design core rule 8: no line per step).
+ * Archive V2 (2-B4): the steps to be done, each with how much of it, then
+ * the model use as one total for the whole task, as the translation dialog
+ * writes it (design core rule 8: usage is a task's total, never per step).
+ * Steps that call no model and steps already done are left out.
  */
 function ArchiveEstimate({ value }: { value: Record<string, unknown> }) {
-  const total = record(value.total, "estimate total"),
-    pages =
-      typeof value.expected_proofread_pages === "number"
-        ? value.page_basis === "accepted-arrangement"
-          ? `预计校订 ${value.expected_proofread_pages} 页`
-          : `按全部 ${value.expected_proofread_pages} 页估计`
-        : "页数将在执行时核对";
+  const total = record(value.total, "estimate total");
+  const steps = rows(value, "components")
+    .filter((c) => c.basis !== "deterministic")
+    .map((c) => stepWork(c, value.page_basis))
+    .filter((line): line is string => line !== null);
   return (
     <section className="usage-estimate" aria-label="启动前用量预估">
       <p>
         {Number(value.count)} 篇文献 · 可整篇复用 {Number(value.reused_count)}{" "}
-        篇 · {pages}
+        篇
       </p>
+      {steps.length ? (
+        <ul className="usage-estimate-steps" aria-label="各步工作量">
+          {steps.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      ) : (
+        <p>各步均可复用已有结果。</p>
+      )}
       <p className="usage-estimate-total">
         {formatted(total.calls) === null
           ? "合计暂时无法预估"

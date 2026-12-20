@@ -27,6 +27,7 @@ import { useApi } from "../../data/query.js";
 import { navigate, useUrlState } from "../../data/url.js";
 import { jobRecord, record } from "../../data/wire.js";
 import { paperTitle, readLiterature, scopeIds } from "../../data/library.js";
+import { fullTextGap } from "../library/row-actions.js";
 import { useShell } from "../../shell/context.js";
 import { processorName, sectionRoleNames, shortTime } from "../../strings.js";
 import { randomId } from "../../../browser-platform.js";
@@ -216,7 +217,7 @@ export function RunOperatorDialog({
               paper = await readLiterature(api, id, signal),
               asset = paper.primary_pdf?.asset;
             if (paper.literature.status !== "READY") {
-              gaps.push(`${paperTitle(paper)} · 尚无全文`);
+              gaps.push(`${paperTitle(paper)} · ${fullTextGap(paper)}`);
               continue;
             }
             if (!asset) {
@@ -704,14 +705,13 @@ export function RunOperatorDialog({
             {resolved.data?.gaps.length ? (
               <div>
                 <dt>缺口</dt>
-                <dd>{resolved.data.gaps.length} 篇缺少解析正文，保留为缺口</dd>
+                <dd>{resolved.data.gaps.length} 篇无已校对全文，保留为缺口</dd>
               </div>
             ) : null}
           </dl>
           <ScopeStatus resolved={resolved} listOnly />
           {!outcome ? (
-            // The estimate for the whole task, said before it starts, as the
-            // translation and full-text dialogs do (ADR 0072).
+            // The whole task's estimate before it starts (ADR 0072).
             <UsageEstimate request={confirmRequest(request)} />
           ) : null}
           <p className="ui-description">
@@ -769,7 +769,7 @@ function ScopeStatus({
       {resolved.data.gaps.length ? (
         <>
           {listOnly ? null : (
-            <p>{resolved.data.gaps.length} 篇缺少解析正文，将保留为缺口。</p>
+            <p>{resolved.data.gaps.length} 篇无已校对全文，将保留为缺口。</p>
           )}
           <Disclosure title="查看缺少材料的文献">
             <ul>

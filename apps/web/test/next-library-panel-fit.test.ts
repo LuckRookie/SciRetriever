@@ -140,9 +140,28 @@ it("runs a long journal name the panel's full width with the DOI after it, keeps
     );
     expect(lastBottom).toBeLessThanOrEqual(barTop);
     await shot(page, "selection-bar-last-row");
-    // The room goes with the bar.
+    // The room goes with the bar, and the 找 ball at the lower right keeps
+    // its own: the last row still ends above the ball (2-B13).
     await page.keyboard.press("Escape");
     await bar.waitFor({ state: "detached" });
+    // Short enough that the rows reach below the ball's top unless the
+    // list leaves room for it.
+    await page.setViewportSize({ width: 1280, height: 340 });
+    await page.waitForTimeout(200);
+    await last.evaluate((element) => {
+      let box: HTMLElement | null = element.parentElement;
+      while (box && box.scrollHeight <= box.clientHeight)
+        box = box.parentElement;
+      if (box) box.scrollTop = box.scrollHeight;
+    });
+    await page.waitForTimeout(200);
+    const ballTop = await page
+      .locator(".find-corner")
+      .evaluate((element) => element.getBoundingClientRect().top);
+    expect(
+      await last.evaluate((element) => element.getBoundingClientRect().bottom),
+    ).toBeLessThanOrEqual(ballTop);
+    await shot(page, "find-ball-last-row");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

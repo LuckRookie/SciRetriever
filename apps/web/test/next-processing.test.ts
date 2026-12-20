@@ -301,7 +301,7 @@ it("submits enum labels on an explicit search scope and retains unparsed materia
     // The gap is said once, in the summary's “缺口” row.
     await expect
       .poll(() => runner(w.page).locator(".run-operator-summary").textContent())
-      .toContain("缺口1 篇缺少解析正文，保留为缺口");
+      .toContain("缺口1 篇无已校对全文，保留为缺口");
     expect(
       await runner(w.page).locator(".ui-dialog-footer").textContent(),
     ).not.toContain("缺口");

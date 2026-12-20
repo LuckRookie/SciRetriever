@@ -66,7 +66,12 @@
     background: var(--hover);
     color: var(--fg);
   }
+  /* Its height, which the library leaves room for at the list's foot. */
+  :root {
+    --progress-chip-height: calc(12px + var(--text-secondary) * 1.5);
+  }
   .progress-chip {
+    min-height: var(--progress-chip-height);
     display: inline-flex;
     align-items: center;
     gap: var(--space-2);

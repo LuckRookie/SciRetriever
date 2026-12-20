@@ -763,6 +763,34 @@
   .library-quick > .library-select-all + .library-toolbar-actions {
     margin-inline-start: 0;
   }
+  /* Where the classes and the tools do not fit on one line (the right
+     column open in a 1440 px window), the tools move up to the right end
+     of the title row and the classes have their line to themselves. The
+     column's width decides it, not the counts, so nothing moves when they
+     arrive (2-B14). A phone has “更多操作” instead. */
+  .library-controls {
+    container: library-controls / inline-size;
+  }
+  @media (min-width: 721px) {
+    @container library-controls (max-width: 899px) {
+      .library-controls > .ui-page-header > :first-child {
+        flex: 1 1 auto;
+      }
+      .library-controls > .ui-page-header > .library-quick {
+        display: contents;
+      }
+      .library-quick > .library-toolbar-actions {
+        order: 1;
+      }
+      .library-quick > .library-status-filters {
+        order: 2;
+        flex: 1 0 100%;
+      }
+      .library-quick > .library-select-all {
+        order: 3;
+      }
+    }
+  }
   .library-toolbar-actions .ui-label {
     position: absolute;
     width: 1px;
@@ -853,12 +881,36 @@
     /* Down to the page's foot. */
     flex: 1 0 auto;
   }
-  /* While the selection bar floats over the list's foot, the list leaves
-     room for it: the last row scrolls clear of the bar. */
-  .library-page:has(.selection-bar) .library-results-region {
-    padding-bottom: calc(
+  /* What floats over the list's foot, the list leaves room for: the last
+     row scrolls clear of the selection bar, and of the 找 ball with
+     “进行中” folded to its chip above it at the lower right (2-B13). The
+     room is the higher of the two. The chip stands 12 px above the ball
+     (find-ball.css), or at the corner when there is no ball. */
+  .library-page {
+    --library-bar-room: 0px;
+    --library-float-room: 0px;
+  }
+  .library-page:has(.selection-bar) {
+    --library-bar-room: calc(
       var(--space-5) + var(--selection-bar-height, 52px) + var(--space-3)
     );
+  }
+  .library-page:has(.find-corner) {
+    --library-float-room: calc(20px + var(--ball-size) + var(--space-3));
+  }
+  body:has(.progress-area[data-collapsed]) .library-page {
+    --library-float-room: calc(
+      var(--space-4) + var(--progress-chip-height) + var(--space-3)
+    );
+  }
+  body:has(.progress-area[data-collapsed]) .library-page:has(.find-corner) {
+    --library-float-room: calc(
+      20px + var(--ball-size) + 12px + var(--progress-chip-height) +
+        var(--space-3)
+    );
+  }
+  .library-results-region {
+    padding-bottom: max(var(--library-bar-room), var(--library-float-room));
   }
   .library-scroll {
     position: relative;

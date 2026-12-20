@@ -158,6 +158,12 @@ it("parses into an unproofread full text only when that is chosen; full processi
     const way = (name: string) => build.getByRole("tab", { name, exact: true });
     expect(await way("完整处理").getAttribute("aria-selected")).toBe("true");
     await build.getByRole("button", { name: /^解析全文 \d+ 篇$/u }).waitFor();
+    // Every step it will do is named, and the estimate lists how much of
+    // each before the one total (2-B4).
+    expect(await build.innerText()).toContain("并将译文与原文逐段对应");
+    const steps = build.getByRole("list", { name: "各步工作量", exact: true });
+    await expect.poll(() => steps.innerText()).toContain("校订");
+    expect(await steps.innerText()).toContain("翻译");
     await way("只形成未校对的全文").click();
     await expect.poll(() => build.innerText()).toContain("不调用模型");
     expect(await build.getByLabel("启动前用量预估").count()).toBe(0);
