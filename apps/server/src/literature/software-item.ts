@@ -108,7 +108,32 @@ export function softwareLiteratureSql(
   literatureIdExpr: string,
   publicationFormExpr: string,
 ): string {
-  return `(NOT EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=${literatureIdExpr} AND a.role='primary-pdf') AND (${publicationFormExpr} IS NULL OR ${publicationFormExpr}='') AND NOT EXISTS(SELECT 1 FROM literature_metadata_identifiers li WHERE li.literature_id=${literatureIdExpr}) AND EXISTS(SELECT 1 FROM literature_metadata_observations lo JOIN metadata_observations o ON o.observation_id=lo.observation_id WHERE lo.literature_id=${literatureIdExpr} AND o.source_type='${SOFTWARE_SOURCE_TYPE}'))`;
+  return `(NOT ${hasPrimaryPdfSql(literatureIdExpr)} AND (${publicationFormExpr} IS NULL OR ${publicationFormExpr}='') AND NOT EXISTS(SELECT 1 FROM literature_metadata_identifiers li WHERE li.literature_id=${literatureIdExpr}) AND EXISTS(SELECT 1 FROM literature_metadata_observations lo JOIN metadata_observations o ON o.observation_id=lo.observation_id WHERE lo.literature_id=${literatureIdExpr} AND o.source_type='${SOFTWARE_SOURCE_TYPE}'))`;
+}
+
+/** SQL boolean expression for whether a literature row already has a primary PDF. */
+export function hasPrimaryPdfSql(literatureIdExpr: string): string {
+  return `EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=${literatureIdExpr} AND a.role='primary-pdf')`;
+}
+
+/** SQL boolean expression for whether automatic PDF acquisition is exhausted. */
+export function exhaustedPdfSql(
+  literatureIdExpr: string,
+  statusExpr: string,
+): string {
+  return `(EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions ex WHERE ex.literature_id=${literatureIdExpr}) AND COALESCE(${statusExpr}='UNREVIEWED',0))`;
+}
+
+/**
+ * Shared SQL predicate matching `evaluatePdfAcquisitionEligibility` for query
+ * selectors (no primary PDF, not a software item, and not exhausted).
+ */
+export function pdfAcquisitionEligibleSql(
+  literatureIdExpr: string,
+  publicationFormExpr: string,
+  statusExpr: string,
+): string {
+  return `(NOT ${hasPrimaryPdfSql(literatureIdExpr)} AND NOT ${softwareLiteratureSql(literatureIdExpr, publicationFormExpr)} AND NOT ${exhaustedPdfSql(literatureIdExpr, statusExpr)})`;
 }
 
 export type PdfAcquisitionEligibility =

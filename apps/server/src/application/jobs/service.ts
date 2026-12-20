@@ -2,7 +2,6 @@ import type { CatalogWriteAdmission } from "../../storage/write-admission.js";
 import {
   parseAcquirePdfSelector,
   type IntakeTaskScope,
-  parseIntakeTaskScope,
 } from "@sciretriever/contracts";
 import { randomUUID } from "node:crypto";
 import type {
@@ -18,8 +17,6 @@ import {
 } from "../../storage/execution/repository.js";
 import { canonicalJsonBytes, sha256 } from "@sciretriever/contracts";
 import {
-  parseLiteratureId,
-  parseMetaLiteratureId,
   type BatchGoal,
   type CompletionTarget,
   type StableFailure,
@@ -31,6 +28,11 @@ import {
   type DatabaseCompletionTargetOutcome,
   type FrozenCompletionTarget,
 } from "../../entry/database-completion.js";
+import {
+  createSelectionJob,
+  decodeCompletionHeader,
+  decodeCompletionTarget,
+} from "./selection-freeze.js";
 import type { DraftBackfillService } from "./drafts.js";
 
 export interface ExecutionRunResult {
@@ -1105,9 +1107,86 @@ export class ExecutionJobService {
       readonly parse_only?: boolean;
     },
   ) {
+    const goal = input.goal ?? "parser";
+    const parseOnly = input.parse_only ?? false;
+    const isSelection =
+      input.goal !== "draft" &&
+      (parseOnly ||
+        (goal === "pdf" &&
+          Boolean(this.library.pdfSelection) &&
+          (input.selector.kind === "query" ||
+            input.selector.kind === "literatures")));
+    if (isSelection) return this.createSelection(input);
     return this.writes
       ? this.writes.run(() => this.createOwned(input))
       : this.createOwned(input);
+  }
+  private async createSelection(
+    input: Omit<CreateExecutionJobInput, "selector"> & {
+      readonly selector: LiteratureSelector;
+      readonly goal?: "pdf" | "parser" | "draft";
+      readonly parse_only?: boolean;
+    },
+  ) {
+    const {
+      selector,
+      goal = "parser",
+      parse_only = false,
+      ...jobInput
+    } = input;
+    if (goal !== "pdf" && goal !== "parser")
+      throw new TypeError("parse selector is invalid");
+    if (
+      parse_only &&
+      (goal !== "parser" ||
+        (selector.kind !== "query" && selector.kind !== "literatures"))
+    )
+      throw new TypeError("parse selector is invalid");
+    if (parse_only && !this.library.parseSelection)
+      throw new TypeError("parse selection is unavailable");
+    const admissionPolicy = async (count: number, scoped: boolean) => {
+      const raw =
+        jobInput.policy.max_attempts === undefined
+          ? {
+              ...jobInput.policy,
+              max_attempts: Math.max(
+                normalizeExecutionPolicy({}).max_attempts,
+                count,
+              ),
+            }
+          : jobInput.policy;
+      const policy = normalizeExecutionPolicy(raw);
+      return {
+        policy,
+        policy_version: scoped
+          ? `${jobInput.policy_version}:${await sha256(canonicalJsonBytes(policy))}`
+          : jobInput.policy_version,
+      };
+    };
+    const jobId =
+      jobInput.job_id ??
+      `job-${(
+        await sha256(
+          canonicalJsonBytes({ idempotency_key: jobInput.idempotency_key }),
+        )
+      ).slice(0, 32)}`;
+    const runWrite = <T>(op: () => Promise<T>) =>
+      this.writes ? this.writes.run(op) : op();
+    return createSelectionJob(
+      {
+        repository: this.repository,
+        library: this.library,
+        runWrite,
+        admissionPolicy,
+      },
+      {
+        jobInput,
+        jobId,
+        selector: parseAcquirePdfSelector(selector),
+        goal,
+        parse_only,
+      },
+    );
   }
   private async createOwned(
     input: Omit<CreateExecutionJobInput, "selector"> & {
@@ -1131,34 +1210,8 @@ export class ExecutionJobService {
       parse_only = false,
       ...jobInput
     } = input;
-    if (
-      parse_only &&
-      (goal !== "parser" ||
-        (selector.kind !== "query" && selector.kind !== "literatures"))
-    )
-      throw new TypeError("parse selector is invalid");
-    if (parse_only && !this.library.parseSelection)
-      throw new TypeError("parse selection is unavailable");
-    const policyForCount = (count: number) =>
-      jobInput.policy.max_attempts === undefined &&
-      (goal === "pdf" || parse_only)
-        ? {
-            ...jobInput.policy,
-            max_attempts: Math.max(
-              normalizeExecutionPolicy({}).max_attempts,
-              count,
-            ),
-          }
-        : jobInput.policy;
-    const admissionPolicy = async (count: number, scoped: boolean) => {
-      const policy = normalizeExecutionPolicy(policyForCount(count));
-      return {
-        policy,
-        policy_version: scoped
-          ? `${jobInput.policy_version}:${await sha256(canonicalJsonBytes(policy))}`
-          : jobInput.policy_version,
-      };
-    };
+    if (parse_only) throw new TypeError("parse selector is invalid");
+    const policy = normalizeExecutionPolicy(jobInput.policy);
     const jobId =
       jobInput.job_id ??
       `job-${(
@@ -1174,16 +1227,12 @@ export class ExecutionJobService {
         scope?: IntakeTaskScope;
         parse_only?: boolean;
       };
-      const savedPolicy = await admissionPolicy(
-        saved.scope?.counts.process ?? 0,
-        saved.scope !== undefined,
-      );
       if (
         existing.idempotency_key !== jobInput.idempotency_key ||
         existing.target_kind !== jobInput.target_kind ||
-        existing.policy_version !== savedPolicy.policy_version ||
+        existing.policy_version !== jobInput.policy_version ||
         saved.goal !== goal ||
-        Boolean(saved.parse_only) !== parse_only ||
+        Boolean(saved.parse_only) !== false ||
         !Buffer.from(canonicalJsonBytes(saved.selector)).equals(
           Buffer.from(canonicalJsonBytes(selector)),
         )
@@ -1193,33 +1242,15 @@ export class ExecutionJobService {
         ...jobInput,
         job_id: jobId,
         selector: existing.selector,
-        ...savedPolicy,
+        policy,
       });
     }
-    const selection = parse_only
-      ? await this.library.parseSelection!(parseAcquirePdfSelector(selector))
-      : goal === "pdf" &&
-          this.library.pdfSelection &&
-          (selector.kind === "query" || selector.kind === "literatures")
-        ? await this.library.pdfSelection(parseAcquirePdfSelector(selector))
-        : null;
-    const scope: IntakeTaskScope | null = selection
-      ? parseIntakeTaskScope({
-          selector: parseAcquirePdfSelector(selector),
-          counts: selection.counts,
-        })
-      : null;
-    const frozen: readonly FrozenCompletionTarget[] = selection
-      ? selection.items.map((item) => ({
-          target: { kind: "literature", literature_id: item.literature_id },
-          candidates: [item.literature_id],
-          clear_exhaustion: goal === "pdf" && selector.kind === "literatures",
-        }))
-      : await this.completion.freezeRequest({
-          selector,
-          goal: goal === "pdf" ? "ASSET_READY" : "PARSER_RESULT_READY",
-        });
-    if (!selection && frozen.length > 10_000)
+    const frozen: readonly FrozenCompletionTarget[] =
+      await this.completion.freezeRequest({
+        selector,
+        goal: goal === "pdf" ? "ASSET_READY" : "PARSER_RESULT_READY",
+      });
+    if (frozen.length > 10_000)
       throw new TypeError("execution selector is too large");
     const targetInputs: ExecutionTarget[] = [];
     for (const [ordinal, item] of frozen.entries()) {
@@ -1235,10 +1266,8 @@ export class ExecutionJobService {
         job_id: jobId,
         ordinal,
         literature_id: item.candidates[0] ?? null,
-        version_role: selection
-          ? selection.items[ordinal]!.version_role
-          : (await this.library.detail(item.candidates[0]!)).literature
-              .version_role,
+        version_role: (await this.library.detail(item.candidates[0]!))
+          .literature.version_role,
         stage: "queued",
         disposition: "pending",
         next_eligible_at: null,
@@ -1250,16 +1279,11 @@ export class ExecutionJobService {
       selector: {
         schema_version: 2,
         goal,
-        ...(parse_only ? { parse_only: true } : {}),
         selector,
         frozen_targets: frozen,
-        ...(scope ? { scope } : {}),
       },
       targets: targetInputs,
-      ...(await admissionPolicy(
-        selection?.counts.process ?? 0,
-        selection !== null,
-      )),
+      policy,
     });
   }
 }
@@ -1739,94 +1763,6 @@ function completionFallback(goal: BatchGoal): StableFailure {
         action: "Configure raw Parsing, then resume the task.",
         retryable: false,
       };
-}
-
-type CompletionSnapshotHeader =
-  | { readonly goal: BatchGoal; readonly version: 1 }
-  | {
-      readonly goal: BatchGoal;
-      readonly version: 2;
-      readonly frozen_targets: readonly unknown[];
-    };
-
-function decodeCompletionHeader(
-  selector: unknown,
-  totalTargets: number,
-): CompletionSnapshotHeader {
-  const source =
-    selector && typeof selector === "object" && !Array.isArray(selector)
-      ? (selector as Record<string, unknown>)
-      : {};
-  if (source.goal !== "pdf" && source.goal !== "parser")
-    throw new TypeError("execution completion goal is unsupported");
-  const goal: BatchGoal =
-    source.goal === "pdf" ? "ASSET_READY" : "PARSER_RESULT_READY";
-  if (source.schema_version === undefined || source.schema_version === 1)
-    return { goal, version: 1 };
-  if (source.schema_version !== 2)
-    throw new TypeError("execution selector version is unsupported");
-  if (
-    !Array.isArray(source.frozen_targets) ||
-    source.frozen_targets.length !== totalTargets
-  )
-    throw new TypeError("frozen execution targets are invalid");
-  return {
-    goal,
-    version: 2,
-    frozen_targets: source.frozen_targets,
-  };
-}
-
-function decodeCompletionTarget(
-  header: CompletionSnapshotHeader,
-  row: ExecutionTarget,
-): FrozenCompletionTarget {
-  if (header.version === 1) {
-    if (!row.literature_id)
-      throw new TypeError("legacy execution target is invalid");
-    const id = parseLiteratureId(row.literature_id);
-    return {
-      target: { kind: "literature", literature_id: id },
-      candidates: [id],
-      // v1 Jobs never cleared a prior automatic exhaustion fact.
-      clear_exhaustion: false,
-    };
-  }
-  const value = header.frozen_targets[row.ordinal];
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new TypeError("frozen execution target is invalid");
-  const item = value as Record<string, unknown>;
-  const raw = item.target as Record<string, unknown>;
-  if (
-    !raw ||
-    typeof raw !== "object" ||
-    !Array.isArray(item.candidates) ||
-    item.candidates.length === 0 ||
-    typeof item.clear_exhaustion !== "boolean"
-  )
-    throw new TypeError("frozen execution target is invalid");
-  const target: CompletionTarget =
-    raw.kind === "literature"
-      ? {
-          kind: "literature",
-          literature_id: parseLiteratureId(raw.literature_id),
-        }
-      : raw.kind === "meta-literature"
-        ? {
-            kind: "meta-literature",
-            meta_literature_id: parseMetaLiteratureId(raw.meta_literature_id),
-          }
-        : (() => {
-            throw new TypeError("frozen execution target is invalid");
-          })();
-  const candidates = item.candidates.map((id: unknown) =>
-    parseLiteratureId(id),
-  );
-  if (row.literature_id !== candidates[0])
-    throw new TypeError(
-      "frozen execution target does not match its durable row",
-    );
-  return { target, candidates, clear_exhaustion: item.clear_exhaustion };
 }
 
 export class QueueInterruptedError extends Error {

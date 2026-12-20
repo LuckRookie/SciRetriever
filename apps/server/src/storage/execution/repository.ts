@@ -69,12 +69,39 @@ export interface ExecutionRuntimeAdmission {
   newWork<T>(operation: () => Promise<T>): Promise<T>;
   continuation<T>(operation: () => Promise<T>): Promise<T>;
 }
+export const SELECTION_SELECTOR_MAX_BYTES = 4_194_304;
+
+function executionSelectorByteLimit(selector: unknown): number {
+  if (
+    selector &&
+    typeof selector === "object" &&
+    "schema_version" in selector
+  ) {
+    if (selector.schema_version === 4) return SELECTION_SELECTOR_MAX_BYTES;
+    if (selector.schema_version === 2 || selector.schema_version === 3)
+      return "scope" in selector
+        ? 32 * 1024 * 1024
+        : SELECTION_SELECTOR_MAX_BYTES;
+  }
+  return 65_536;
+}
+
 /** Typed repository for the v2 durable execution surface. */
 export class ExecutionRepository {
+  private readonly activeFreezing = new Set<string>();
+
   constructor(
     private readonly database: SqliteWorker,
     private readonly restart?: ExecutionRuntimeAdmission,
   ) {}
+
+  /** Track a selection job currently freezing in this process so recovery cannot reap it. */
+  trackFreezing(jobId: string): () => void {
+    this.activeFreezing.add(jobId);
+    return () => {
+      this.activeFreezing.delete(jobId);
+    };
+  }
 
   get canWriteReview(): boolean {
     return this.database.canWriteReview;
@@ -96,19 +123,7 @@ export class ExecutionRepository {
     const createdAt = input.created_at ?? new Date().toISOString();
     const policy = normalizeExecutionPolicy(input.policy);
     const selectorBytes = canonicalJsonBytes(input.selector);
-    // Schema v2 snapshots include the frozen MetaLiterature candidate lists.
-    // Ten thousand bounded targets can exceed the legacy selector-only cap.
-    const selectorLimit =
-      input.selector &&
-      typeof input.selector === "object" &&
-      "schema_version" in input.selector &&
-      (input.selector.schema_version === 2 ||
-        input.selector.schema_version === 3)
-        ? "scope" in input.selector
-          ? 32 * 1024 * 1024
-          : 4_194_304
-        : 65_536;
-    if (selectorBytes.byteLength > selectorLimit)
+    if (selectorBytes.byteLength > executionSelectorByteLimit(input.selector))
       throw new TypeError("execution selector is invalid");
     const job: ExecutionJob = {
       job_id: input.job_id ?? `job-${randomUUID()}`,
@@ -218,7 +233,9 @@ export class ExecutionRepository {
     return this.database.listExecutionAttempts(targetId, limit);
   }
   recover(bootId: string, now?: string): Promise<ExecutionRecoveryResult> {
-    return this.database.recoverExecution(bootId, now);
+    return this.database.recoverExecution(bootId, now, [
+      ...this.activeFreezing,
+    ]);
   }
 
   updateJob(
@@ -249,6 +266,54 @@ export class ExecutionRepository {
 
   putTarget(target: ExecutionTarget): Promise<ExecutionTarget> {
     return this.database.putExecutionTarget(target);
+  }
+
+  /** Insert one bounded page of frozen targets in its own short write transaction. */
+  putTargetsPage(
+    jobId: string,
+    targets: readonly ExecutionTarget[],
+  ): Promise<{ readonly written: number }> {
+    return this.database.executionTargetsBatch<{ readonly written: number }>({
+      op: "put-page",
+      job_id: jobId,
+      targets,
+    });
+  }
+
+  /** Finalize a paged frozen job header and budget once all target pages are written. */
+  async finalizeFrozenJob(
+    jobId: string,
+    selector: unknown,
+    policyVersion: string,
+    policyInput: Partial<ExecutionPolicySnapshot>,
+    updatedAt = new Date().toISOString(),
+  ): Promise<ExecutionJob> {
+    const policy = normalizeExecutionPolicy(policyInput);
+    const policySha256 = await sha256(canonicalJsonBytes(policy));
+    const selectorBytes = canonicalJsonBytes(selector);
+    if (selectorBytes.byteLength > executionSelectorByteLimit(selector))
+      throw new TypeError("execution selector is invalid");
+    return this.database.executionTargetsBatch<ExecutionJob>({
+      op: "finalize-frozen",
+      job_id: jobId,
+      selector,
+      policy_version: policyVersion,
+      policy_sha256: policySha256,
+      policy,
+      updated_at: updatedAt,
+    });
+  }
+
+  /** Remove an incomplete freezing job and cascade its partially written targets. */
+  abortFreezingJob(
+    jobId: string,
+    olderThan?: string,
+  ): Promise<{ readonly deleted: boolean }> {
+    return this.database.executionTargetsBatch<{ readonly deleted: boolean }>({
+      op: "abort-freezing",
+      job_id: jobId,
+      ...(olderThan !== undefined ? { older_than: olderThan } : {}),
+    });
   }
 
   getTarget(targetId: string): Promise<ExecutionTarget | null> {

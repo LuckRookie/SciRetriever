@@ -82,7 +82,7 @@
 
 [library-count-store.ts](library-count-store.ts) 按 MetaLiterature 保存全部文献与文献库范围的贡献，状态提交钩子在同一事务内把差额计入两个汇总行。耗尽、撤回、文献库成员和版本移组或删除通过触发器记录受影响论文。旧写入者的提交由状态维护循环按批核对。计数回填与设置重算期间，读取同一快照中的文献事实并带进度标记。最近打开按时间索引最多取 100 个当前版本。
 
-[library-page.ts](library-page.ts) 的普通筛选计数及分面用第 10,001 个匹配判定截断，列表游标保留第一页总数。显式准确数在长请求道持有一个可取消的读快照并返回 `snapshot_at`。批量选择保持全量。
+[library-page.ts](library-page.ts) 的普通筛选计数及分面用第 10,001 个匹配判定截断，列表游标保留第一页总数。显式准确数在长请求道持有一个可取消的读快照并返回 `snapshot_at`。[library-selection.ts](library-selection.ts) 与 [library-selection-support.ts](library-selection-support.ts) 承担按查询获取 PDF 与解析的有界预览（以 10,000 条匹配或 FTS 窗口为界，超出时返回下界并置 `count_truncated`/`scan_incomplete`）、下推资格谓词（含软件条目与已耗尽排除）与 `LIMIT`/游标分页，以及不给 `limit` 时按主键或 FTS rowid 穷尽分页与提前超量检查；[execution-targets-batch.ts](execution-targets-batch.ts) 提供短写事务按页追加 `execution_targets`、定稿 `schema_version: 4` 任务头、清理未完成冻结任务及启动恢复清扫的原语。
 
 `literature_intake` 是最早关联元数据观测时间的查询投影，保留 `min(julianday(observed_at))` 的 UTC 毫秒语义；无观测时为 null。观测关系、观测的 provenance 和 provenance 时间发生增删改时，在原事务中重新计算受影响文献；索引按时间降序、文献 ID 升序排列。`library-page.ts` 的入库排序直接使用索引，null 在末尾，其它排序继续保持原游标语义。已有 catalog 必须在停服后的副本上显式追加结构并执行 `LIBRARY_INTAKE_BACKFILL_SQL`，启动和查询不自动迁移。
 

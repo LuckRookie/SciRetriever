@@ -33,6 +33,7 @@ import {
 } from "../../storage/sqlite/worker.js";
 import { WriteAdmissionError } from "../../storage/write-admission.js";
 import { SOURCE_RESULT_KINDS } from "../../storage/execution/source-result-events.js";
+import { isCompletionJobSelector } from "./selection-freeze.js";
 import {
   ExecutionQueue,
   QueueInterruptedError,
@@ -1076,14 +1077,11 @@ export class ProcessingTaskService {
   private async executeOwned(jobId: string, signal: AbortSignal) {
     const job = await this.repository.getJob(jobId);
     if (!job) throw new ProcessingTaskError("processing-not-found");
-    const snapshot = job.selector as {
-      schema_version?: unknown;
-      request?: unknown;
-    };
-    if (snapshot?.schema_version !== 3) {
+    if (isCompletionJobSelector(job.selector)) {
       if (!this.legacy) throw new ProcessingTaskError("processing-unavailable");
       return this.legacy.runJob(jobId, { signal, boot_id: this.bootId });
     }
+    const snapshot = job.selector as { request?: unknown };
     const request = await parseProcessingTaskRequest(snapshot.request);
     const hasArchive = request.operations.some(
       (o) => o.operation === "build-archive",

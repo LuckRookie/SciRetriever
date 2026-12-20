@@ -449,6 +449,8 @@ AcquirePdfSelector =
 
 AcquirePdfCounts
   matched, process, skipped_has_pdf, skipped_unavailable, over_limit
+  count_truncated?: true                      # 预览样本超过 10,000 篇命中，各项为已扫描前缀内的下界
+  scan_incomplete?: true                      # 预览仅扫过有界搜索窗口，窗口外仍有未扫描命中
 ```
 
 - **批次**：每次主题发现、引用扩展各形成一个批次；入库过程的批次在建立时就存在，确认后才接纳成员。CLI 与 stdio 的书目入口同样经入库过程。设备 HTTP 的 origin 为 web，`initiated_by` 区分设备与 local:web/cli/mcp。接口见[入库 HTTP](01-product-interface.md#242-入库-http)，导入规则见[书目交换](03-literature-materials.md#61-书目交换规则)与[入库](03-literature-materials.md#64-入库)。成员与身份发布在同一事务提交；同一篇按 created > enriched > matched 计一次。`counts.hits` 是成员数；`legacy` 批次的 hits 不满足 created + enriched + matched 等式。异常或进程退出的发现批次保留已接纳的成员，结果读作 `interrupted`。列表按 `created_at` 倒序翻页，人工改名为单行 1–120 字。
@@ -456,10 +458,13 @@ AcquirePdfCounts
   - 标签只计 `active` 的标签直接标注的篇数，主次都算；`tag_id` 即标签筛选用的 ID。标签筛选包含子标签，所以父标签筛出的篇数可能多于词频。
   - 作者关键词规范化后等于某个 `active` 标签的名称或别名时，`tag` 给出该标签，否则为 `None`。
   - `coverage` 各项是当前结果里至少有一个该层词的篇数，不超过 `total`。
-- **PDF 范围**：预览与创建任务使用同一个选择函数。
-  - `query`：服务端展开全部命中，不受前端已加载行数限制；先跳过已有主 PDF 的和已标记无法获取的，再按 `sort` 取前 `limit` 篇，其余计入 `over_limit`。
-  - `literatures`：调用方明确点名的文献全部处理，包括已有 PDF（重新获取）和已标记无法获取的；`process = matched`，三项跳过都为 0。
-  - 成员在创建任务时固定，之后入库的文献不加入。任务保存 `scope: {selector, counts}`，任务列表、详情和运行记录返回同一份；旧任务为 `None`。
+- **PDF 与解析范围**：预览与创建任务共用同一套 SQL 资格判定（获取 PDF 跳过已有主 PDF、软件条目与自动获取已耗尽项；解析跳过无主 PDF 与已有当前部署 profile 原始解析项），并将资格判定与 `limit` 下推到 SQL。
+  - **预览有界与下界口径**：预览最多扫描 `10,000` 条匹配（带 `text` 时同时受搜索窗口约束），不装载目标列表。未截断时五项计数精确且满足 `matched = process + skipped_* + over_limit`；超出样本上限时带 `count_truncated: true`，搜索窗口未扫完时带 `scan_incomplete: true`。带任一标记时，所有计数字段都是已扫描样本内的**下界**（给出显式 `limit` 且样本内已凑满 `limit` 时，`process = limit` 同时即为上界）；`process = 0` 在截断时**不代表全范围内没有可处理论文**，服务端不会因此跳过查询或拒绝建任务，前端也不得据此提示“无可获取论文”或禁用提交。
+  - **创建任务冻结与排序一致性**：
+    - `query` 且 `limit` 为 `None`：有索引支撑的排序（如全库与候选的 `intake-desc`、各范围的 `added-desc`、文献库的 `collected-desc`）仍按 `sort` 走键集分页冻结，保持“最新入库的先处理”等顺序不变；`relevance`、没有索引的排序以及带 `text` 的全量冻结改按主键（`literature_id`）或 FTS `rowid` 游标分页穷尽全部合格命中（不受 1,000 相关度上限与 10,000 预览样本上限影响，全部命中都会处理，顺序不影响结果）。单任务目标超过 `100,000` 时在写满前提前拒绝。
+    - `query` 且给定有限 `limit`：按 `sort` 取前 `limit` 篇合格文献。带 `text` 且 `sort = relevance` 时，仅当 `limit > 1,000` 且实际合格命中超过相关度窗口（超过 1,000 条或 `scan_incomplete` 为真）时，由预览与冻结一致返回 `library-sort-scope-limit`（小命中集传大 `limit` 照常运行）；其余无索引排序在合格项超过 `10,000` 或搜索窗口未扫完时，同样由预览与冻结一致返回 `library-sort-scope-limit`。
+    - `literatures`：调用方明确点名的文献全部保留（获取 PDF 含已有 PDF 与已耗尽项，三项跳过都为 0；解析仍跳过无 PDF 与已解析项）。
+  - 成员在创建任务时按页冻结写入 `execution_targets`，任务头仅存范围引用与 `scope`（不把目标列表塞进 `selector`），之后入库的文献不加入；任务列表、详情和运行记录返回同一份 `scope`，旧任务为 `None`。
 - 补形成初稿的维护操作复用 `AcquirePdfSelector`，计数与跳过规则另行规定，见[文档与证据 8.11](04-document-evidence.md#811-补形成初稿的维护操作)。
 
 #### 2.1.7 文本等级与选择校订范围的事实

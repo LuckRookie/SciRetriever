@@ -5,6 +5,7 @@
 ## 内容入口
 
 - [service.ts](service.ts)：任务队列和执行调度，提供单道 `runUntilIdle` 与建档两道流水线 `runTwoLane`（两道各自限并发，共用同一租约与取消信号）。
+- [selection-freeze.ts](selection-freeze.ts)：获取 PDF 与显式 `parse_only` 解析任务的按页流式冻结与 `schema_version: 4` 任务头编解码；目标按页（每页 1,000 条，页间释放写许可，上限 100,000 条）写入 `execution_targets`，任务头仅保存 `selector_ref` 与 `scope`，不把目标列表放进 `selector_json`，并兼容读取历史 v1/v2 任务头。
 - [processing.ts](processing.ts)：解析/分析等加工任务接线；建档任务通过 `ARCHIVE_LANE_CONCURRENCY`（默认两道各 4 篇）按两道调度，第一道完成时写入幂等 `archive-lane1-published` 事件以投影 `progress.published`，恢复时第一道已完成的篇直接进入第二道。`recognize-literature` 目标逐篇重新识别书目，跳过的目标记为 skipped；这类任务的详情另带 `literature_recognition` 计数。
 - [drafts.ts](drafts.ts)：已有 raw 的初稿补形成；同一个只读选择函数用于预览与固定成员，沿用 execution queue、analysis 阶段、尝试、控制和事件，业务目标为 draft。
 

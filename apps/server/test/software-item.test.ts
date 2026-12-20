@@ -369,12 +369,18 @@ it("skips software items before PDF acquisition channels while acquiring normal 
 
     // Clear paperId exhaustion so paperId is eligible while swId stays ineligible as software.
     await app.database.clearAutomaticPdfExhaustion(paperId);
-    const queryPreview = await app.library.pdfSelection({
-      kind: "query",
+    const querySelector = {
+      kind: "query" as const,
       query: parseLibrarySearchRequest({ query: {} }).query,
-      sort: "title-asc",
+      sort: "title-asc" as const,
       limit: 1,
-    });
+    };
+    const queryPreview = await app.library.pdfSelection(querySelector);
+    expect(
+      await app.library.pdfSelection(querySelector, undefined, {
+        previewOnly: true,
+      }),
+    ).toEqual({ counts: queryPreview.counts, items: [] });
     expect(queryPreview.counts).toEqual({
       matched: 2,
       process: 1,

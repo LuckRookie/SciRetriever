@@ -1,3 +1,6 @@
+/** Minimum age before an unowned freezing selection job is considered abandoned. */
+export const FREEZING_STALE_MS = 10 * 60_000;
+
 const DOCUMENT_COMMIT_CODES = [
   "document-source-stale",
   "document-version-invalid",
@@ -10,7 +13,7 @@ const DOCUMENT_COMMIT_CODES = [
   "document-version-conflict",
   "document-publication-failed",
 ] as const;
-export type DocumentCommitFailureCode = (typeof DOCUMENT_COMMIT_CODES)[number];
+type DocumentCommitFailureCode = (typeof DOCUMENT_COMMIT_CODES)[number];
 export function isDocumentCommitFailureCode(
   value: unknown,
 ): value is DocumentCommitFailureCode {
@@ -18,6 +21,18 @@ export function isDocumentCommitFailureCode(
     typeof value === "string" &&
     (DOCUMENT_COMMIT_CODES as readonly string[]).includes(value)
   );
+}
+export type WorkerFailureCode =
+  | "sqlite-worker"
+  | "execution-selector-too-large"
+  | DocumentCommitFailureCode;
+export function workerFailureCode(value: unknown): WorkerFailureCode {
+  if (
+    isDocumentCommitFailureCode(value) ||
+    value === "execution-selector-too-large"
+  )
+    return value;
+  return "sqlite-worker";
 }
 /** Stable publication diagnostics; raw SQLite messages and paths stay private. */
 export class DocumentCommitError extends Error {

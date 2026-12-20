@@ -143,17 +143,16 @@ import {
 
 import {
   CatalogCorruptionError,
-  isDocumentCommitFailureCode,
-  type DocumentCommitFailureCode,
+  workerFailureCode,
+  type WorkerFailureCode,
 } from "./errors.js";
 export { CatalogCorruptionError } from "./errors.js";
 
 export class SqliteWorkerError extends Error {
   constructor(
     readonly code:
-      | "sqlite-worker"
-      | "execution-job-terminal"
-      | DocumentCommitFailureCode = "sqlite-worker",
+      | WorkerFailureCode
+      | "execution-job-terminal" = "sqlite-worker",
   ) {
     super("sqlite worker operation failed");
     this.name = "SqliteWorkerError";
@@ -705,6 +704,7 @@ export type SqliteCommand =
       readonly kind: "execution_recover";
       readonly bootId: string;
       readonly now: string;
+      readonly activeFreezingJobIds?: readonly string[];
     }
   | { readonly kind: "execution_get_policy"; readonly jobId: string }
   | { readonly kind: "execution_get_budget"; readonly jobId: string }
@@ -727,10 +727,8 @@ export type SqliteCommand =
       readonly status: "paused" | "cancelled";
       readonly finishedAt: string | null;
     }
-  | {
-      readonly kind: "execution_put_target";
-      readonly target: ExecutionTarget;
-    }
+  | { readonly kind: "execution_put_target"; readonly target: ExecutionTarget }
+  | { readonly kind: "execution_targets_batch"; readonly args: unknown }
   | { readonly kind: "execution_get_target"; readonly targetId: string }
   | {
       readonly kind: "execution_claim_target";
@@ -1695,11 +1693,7 @@ export class SqliteWorker {
                 ? new CatalogSchemaError(reply.code, undefined, reply.addition)
                 : reply.code === LIBRARY_SORT_SCOPE_LIMIT
                   ? new LibrarySortScopeLimitError()
-                  : new SqliteWorkerError(
-                      isDocumentCommitFailureCode(reply.code)
-                        ? reply.code
-                        : "sqlite-worker",
-                    ),
+                  : new SqliteWorkerError(workerFailureCode(reply.code)),
         );
     });
     this.worker.on("error", () => {
@@ -2990,6 +2984,7 @@ export class SqliteWorker {
   async recoverExecution(
     bootId: string,
     now = new Date().toISOString(),
+    activeFreezingJobIds: readonly string[] = [],
   ): Promise<ExecutionRecoveryResult> {
     executionText(bootId);
     executionText(now, 64);
@@ -2997,6 +2992,7 @@ export class SqliteWorker {
       kind: "execution_recover",
       bootId,
       now,
+      activeFreezingJobIds,
     });
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw new SqliteWorkerError();
@@ -3045,10 +3041,15 @@ export class SqliteWorker {
     return job;
   }
   async putExecutionTarget(target: ExecutionTarget): Promise<ExecutionTarget> {
-    const parsed = parseExecutionTarget(target);
     return parseExecutionTarget(
-      await this.run({ kind: "execution_put_target", target: parsed }),
+      await this.run({
+        kind: "execution_put_target",
+        target: parseExecutionTarget(target),
+      }),
     );
+  }
+  executionTargetsBatch<T>(args: unknown): Promise<T> {
+    return this.run<T>({ kind: "execution_targets_batch", args });
   }
   async getExecutionTarget(targetId: string): Promise<ExecutionTarget | null> {
     executionText(targetId);

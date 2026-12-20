@@ -112,6 +112,7 @@ export async function executeExtractionRead(
   const value = await reader.operation(id);
   return value === null ? null : parseExtractionOperationResult(value);
 }
+const PDF_PREVIEW = { previewOnly: true } as const;
 export const QUERY_OPERATIONS = [
   "intake-batch-status",
   "intake-batch-report",
@@ -329,16 +330,12 @@ async function readQuery(
   if (operation === "library-facets") return q.query.facets(value, signal);
   if (operation === "acquire-pdf-preview") {
     const r = operationRecord(value, ["selector"]);
-    return (await q.query.pdfSelection(r.selector, signal)).counts;
+    return (await q.query.pdfSelection(r.selector, signal, PDF_PREVIEW)).counts;
   }
-  if (operation === "form-drafts-preview") {
-    if (!q.formDraftsPreview) unavailable();
-    return q.formDraftsPreview(value, signal);
-  }
-  if (operation === "usage-estimate") {
-    if (!q.usageEstimate) unavailable();
-    return q.usageEstimate(value, signal);
-  }
+  if (operation === "form-drafts-preview")
+    return (q.formDraftsPreview ?? unavailable)(value, signal);
+  if (operation === "usage-estimate")
+    return (q.usageEstimate ?? unavailable)(value, signal);
   if (operation === "task-run") {
     if (!q.reviewRead) unavailable();
     const r = operationRecord(

@@ -9,28 +9,22 @@ import {
   parseLiteratureMetadata,
   type Identifier,
   type LiteratureMetadata,
-  type LibraryQuery,
-  type LibrarySort,
   type LiteratureId,
 } from "./index.js";
 import { tagInteger } from "./tags.js";
 import {
   LIBRARY_COUNT_FLAGS,
   LIBRARY_COUNT_LIMIT,
-  parseAcquirePdfCounts,
   parseFullTextCounts,
   parseLibraryCountFlags,
   parseOptionalCollectionScope,
-  parseParseDocumentCounts,
-  type AcquirePdfCounts,
   type FullTextCounts,
   type LibraryCollectionScope,
   type LibraryCountFlags,
-  type ParseDocumentCounts,
 } from "./library-counts.js";
-import { parseFormDraftsCounts } from "./form-drafts.js";
 import { validateAttachmentUrl } from "./attachments.js";
 import { NOTE_LIMITS } from "./notes.js";
+export * from "./intake-selection.js";
 function tagRecord(
   value: unknown,
   required: readonly string[],
@@ -212,48 +206,6 @@ export interface LibraryFacets extends LibraryCountFlags {
     readonly count: number;
   }[];
 }
-/** Query scopes skip existing PDFs/exhaustion; explicit Literature IDs retain all targets. */
-export type AcquirePdfSelector =
-  | {
-      readonly kind: "query";
-      readonly query: LibraryQuery;
-      readonly sort: LibrarySort;
-      readonly limit: number | null;
-    }
-  | {
-      readonly kind: "literatures";
-      readonly literature_ids: readonly LiteratureId[];
-    };
-export interface AcquirePdfScope {
-  readonly selector: AcquirePdfSelector;
-  readonly counts: AcquirePdfCounts;
-}
-export interface ParseDocumentScope {
-  readonly selector: AcquirePdfSelector;
-  readonly counts: ParseDocumentCounts;
-}
-export type IntakeTaskScope =
-  | AcquirePdfScope
-  | ParseDocumentScope
-  | import("./form-drafts.js").FormDraftsScope;
-export function parseIntakeTaskScope(value: unknown): IntakeTaskScope {
-  const r = tagRecord(value, ["selector", "counts"]);
-  if (
-    r.counts &&
-    typeof r.counts === "object" &&
-    "skipped_no_raw_parse" in r.counts
-  )
-    return {
-      selector: parseAcquirePdfSelector(r.selector),
-      counts: parseFormDraftsCounts(r.counts),
-    };
-  if (r.counts && typeof r.counts === "object" && "skipped_no_pdf" in r.counts)
-    return {
-      selector: parseAcquirePdfSelector(r.selector),
-      counts: parseParseDocumentCounts(r.counts),
-    };
-  return parseAcquirePdfScope(value);
-}
 function fail(): never {
   throw new ContractValidationError(["intake"]);
 }
@@ -420,42 +372,6 @@ export function parseLibraryFacetsRequest(value: unknown) {
   if (limit > 30) fail();
   const query = parseLibrarySearchRequest({ query: r.query }).query;
   return { query, limit, ...parseOptionalLibraryWindowCursor(r, query) };
-}
-export function parseAcquirePdfSelector(value: unknown): AcquirePdfSelector {
-  const r = tagRecord(
-    value,
-    ["kind"],
-    ["query", "sort", "limit", "literature_ids"],
-  );
-  if (r.kind === "literatures") {
-    tagRecord(value, ["kind", "literature_ids"]);
-    if (
-      !Array.isArray(r.literature_ids) ||
-      !r.literature_ids.length ||
-      r.literature_ids.length > 10000
-    )
-      fail();
-    return {
-      kind: "literatures",
-      literature_ids: [...new Set(r.literature_ids.map(parseLiteratureId))],
-    };
-  }
-  if (r.kind !== "query") fail();
-  tagRecord(value, ["kind", "query", "sort", "limit"]);
-  const parsed = parseLibrarySearchRequest({ query: r.query, sort: r.sort });
-  return {
-    kind: "query",
-    query: parsed.query,
-    sort: parsed.sort,
-    limit: r.limit === null ? null : tagInteger(r.limit, 1),
-  };
-}
-export function parseAcquirePdfScope(value: unknown): AcquirePdfScope {
-  const r = tagRecord(value, ["selector", "counts"]);
-  return {
-    selector: parseAcquirePdfSelector(r.selector),
-    counts: parseAcquirePdfCounts(r.counts),
-  };
 }
 const INTAKE_BATCH_SUMMARY_FIELDS = [
   "batch_id",

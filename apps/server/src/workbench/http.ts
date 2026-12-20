@@ -2446,6 +2446,7 @@ export async function startWorkbenchHttp(
                 await library.queries.pdfSelection(
                   r.selector,
                   stopUploads.signal,
+                  { previewOnly: true },
                 )
               ).counts,
             });

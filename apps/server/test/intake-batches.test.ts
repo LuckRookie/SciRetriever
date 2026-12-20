@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   EMPTY_METADATA,
   parseAcquirePdfSelector,
@@ -21,6 +21,7 @@ import { withActivity } from "../src/logging/activity.js";
 import { TopicDiscoveryService } from "../src/entry/discovery.js";
 import { ObservationRepository } from "../src/storage/sqlite/repositories.js";
 import { ExecutionTaskService } from "../src/application/jobs/service.js";
+import { ProcessingTaskService } from "../src/application/jobs/processing.js";
 import { DatabaseCompletionService } from "../src/entry/database-completion.js";
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
 
@@ -370,6 +371,9 @@ it("previews and freezes ordered PDF scope beyond one thousand rows, with disjoi
           metadata.title,
           metadata.publication_year,
         );
+        db.prepare(
+          "UPDATE literature_intake SET intake_at=? WHERE literature_id=?",
+        ).run(new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString(), id);
       }
       const asset = randomUUID(),
         p = randomUUID();
@@ -398,6 +402,10 @@ it("previews and freezes ordered PDF scope beyond one thousand rows, with disjoi
       limit: 3,
     };
     const preview = await app.library.pdfSelection(selector);
+    const previewOnly = await app.library.pdfSelection(selector, undefined, {
+      previewOnly: true,
+    });
+    expect(previewOnly).toEqual({ counts: preview.counts, items: [] });
     expect(preview.counts).toEqual({
       collection_scope: "all",
       matched: 1005,
@@ -427,12 +435,68 @@ it("previews and freezes ordered PDF scope beyond one thousand rows, with disjoi
       selector: { ...selector, limit: null },
       idempotency_key: "unlimited",
     });
+    expect(complete.selector).toMatchObject({
+      schema_version: 4,
+      goal: "pdf",
+      clear_exhaustion: false,
+    });
+    expect(
+      "frozen_targets" in (complete.selector as Record<string, unknown>),
+    ).toBe(false);
+    expect((await app.jobs!.targetStageCounts(complete.job_id)).total).toBe(
+      1003,
+    );
     expect((await tasks.read(complete.job_id)).scope?.counts.process).toBe(
       1003,
     );
     expect((await app.jobs!.getPolicy(complete.job_id))?.max_attempts).toBe(
       1003,
     );
+    // Indexed sort with limit:null preserves newest-intake-first ordinal order across pages,
+    // and concurrent retries with the same idempotency_key share the in-flight freeze safely.
+    const unlimitedIntake = {
+      kind: "query" as const,
+      query: selector.query,
+      sort: "intake-desc" as const,
+      limit: null,
+    };
+    const [concurrentA, concurrentB] = await Promise.all([
+      tasks.create({
+        kind: "acquire-pdf",
+        selector: unlimitedIntake,
+        idempotency_key: "unlimited-intake-concurrent",
+      }),
+      tasks.create({
+        kind: "acquire-pdf",
+        selector: unlimitedIntake,
+        idempotency_key: "unlimited-intake-concurrent",
+      }),
+    ]);
+    expect(concurrentB.job_id).toBe(concurrentA.job_id);
+    expect(concurrentA.status).toBe("queued");
+    expect(
+      "freezing" in (concurrentA.selector as Record<string, unknown>),
+    ).toBe(false);
+    expect((await app.jobs!.targetStageCounts(concurrentA.job_id)).total).toBe(
+      1003,
+    );
+    const verifyDb = new DatabaseSync(join(home, "catalog.sqlite"));
+    try {
+      const frozenRows = verifyDb
+        .prepare(
+          "SELECT ordinal, literature_id FROM execution_targets WHERE job_id=? ORDER BY ordinal ASC",
+        )
+        .all(concurrentA.job_id);
+      const expectedIntakeOrder = ids.slice(2).reverse();
+      expect(frozenRows.map((r) => r.ordinal)).toEqual(
+        expectedIntakeOrder.map((_, idx) => idx),
+      );
+      expect(frozenRows.map((r) => String(r.literature_id))).toEqual(
+        expectedIntakeOrder,
+      );
+    } finally {
+      verifyDb.close();
+    }
     // A later arrival never changes the already saved scope or idempotent receipt.
     await app.identity.observe(intakeObservation("later"));
     expect((await tasks.read(complete.job_id)).scope?.counts.process).toBe(
@@ -529,6 +593,10 @@ it("uses the first collection time to order and freeze a limited PDF scope", () 
       );
     }
     const preview = await app.library.pdfSelection(selector);
+    const previewOnly = await app.library.pdfSelection(selector, undefined, {
+      previewOnly: true,
+    });
+    expect(previewOnly).toEqual({ counts: preview.counts, items: [] });
     expect(preview.counts).toEqual({
       collection_scope: "all",
       matched: 3,
@@ -571,6 +639,10 @@ it("keeps explicit PDF and exhausted targets in preview and submission, and retr
     await app.database.setAutomaticPdfExhaustion(ids[1]!);
     const selector = { kind: "literatures" as const, literature_ids: ids };
     const preview = await app.library.pdfSelection(selector);
+    const previewOnly = await app.library.pdfSelection(selector, undefined, {
+      previewOnly: true,
+    });
+    expect(previewOnly).toEqual({ counts: preview.counts, items: [] });
     expect(preview.counts).toEqual({
       matched: 3,
       process: 3,
@@ -606,12 +678,15 @@ it("keeps explicit PDF and exhausted targets in preview and submission, and retr
     expect(saved.scope).toEqual({ selector, counts: preview.counts });
     expect(saved.targets.map((target) => target.literature_id)).toEqual(ids);
     expect(job.selector).toMatchObject({
-      frozen_targets: ids.map((id) => ({
-        target: { kind: "literature", literature_id: id },
-        candidates: [id],
-        clear_exhaustion: true,
-      })),
+      schema_version: 4,
+      goal: "pdf",
+      clear_exhaustion: true,
+      selector_ref: { kind: "literatures", count: ids.length },
     });
+    expect("frozen_targets" in (job.selector as Record<string, unknown>)).toBe(
+      false,
+    );
+    expect("selector" in (job.selector as Record<string, unknown>)).toBe(false);
     expect(await app.database.hasAutomaticPdfExhaustion(ids[1]!)).toBe(true);
     const acquired: LiteratureId[] = [];
     const completion = new DatabaseCompletionService({
@@ -636,4 +711,399 @@ it("keeps explicit PDF and exhausted targets in preview and submission, and retr
     expect(results).toHaveLength(3);
     expect(acquired).toEqual([ids[1], ids[2]]);
     expect((await tasks.read(job.job_id)).job.status).toBe("completed");
+  }));
+
+it("dispatches v4 query PDF and parse jobs via ProcessingTaskService start and restoreRequested", () =>
+  fixture(async (app) => {
+    const { createTaskOperations } = await import(
+      "../src/entry/task-operations.js"
+    );
+    const missing = await app.identity.observe(intakeObservation("needs-pdf"));
+    const withPdf = await app.identity.observe(
+      intakeObservation("needs-parse"),
+    );
+    if (
+      missing.disposition !== "accepted" ||
+      withPdf.disposition !== "accepted"
+    )
+      throw new Error("fixture literature was not accepted");
+    const missingId = parseLiteratureId(missing.literature_id);
+    const withPdfId = parseLiteratureId(withPdf.literature_id);
+    await app.maintenance!.ingestPdf({
+      literature_id: withPdfId,
+      bytes: workbenchPdf(),
+    });
+    const tasks = createTaskOperations(app)!;
+    const selector = {
+      kind: "query" as const,
+      query: parseLibrarySearchRequest({ query: { collection_scope: "all" } })
+        .query,
+      sort: "intake-desc" as const,
+      limit: null,
+    };
+    const acquired: LiteratureId[] = [];
+    const parsed: LiteratureId[] = [];
+    const makeService = (bootId: string) => {
+      const completion = new DatabaseCompletionService({
+        library: app.library,
+        database: app.database,
+        writes: app.writes,
+        completion: {
+          isReady: async (literature_id: string) => {
+            parsed.push(parseLiteratureId(literature_id));
+            return true;
+          },
+          complete: async () => {
+            throw new Error("unexpected complete call");
+          },
+        },
+        acquisition: {
+          acquire: async ({ literature_id }) => {
+            acquired.push(literature_id);
+            return { kind: "exhausted" };
+          },
+        },
+      });
+      const legacy = new ExecutionTaskService(app.jobs!, app.queue!, {
+        completion,
+      });
+      return new ProcessingTaskService(
+        app.jobs!,
+        app.queue!,
+        { documents: app.documentProcessing!, identity: null },
+        legacy,
+        bootId,
+      );
+    };
+
+    // 1. Direct start path through ProcessingTaskService.start
+    const pdfJob = await tasks.create({
+      kind: "acquire-pdf",
+      selector,
+      idempotency_key: "v4-direct-pdf",
+    });
+    const parseJob = await tasks.create({
+      kind: "parse-documents",
+      selector,
+      idempotency_key: "v4-direct-parse",
+    });
+    const first = makeService("boot-1");
+    expect(await first.start(pdfJob.job_id)).toBe(true);
+    expect(await first.start(parseJob.job_id)).toBe(true);
+    await vi.waitFor(
+      async () => {
+        expect((await tasks.read(pdfJob.job_id)).job.status).toBe("completed");
+        expect((await tasks.read(parseJob.job_id)).job.status).toBe(
+          "completed",
+        );
+      },
+      { timeout: 20_000 },
+    );
+    await first.close();
+    expect(acquired).toEqual([missingId]);
+    expect(parsed).toEqual([withPdfId]);
+
+    // 2. Restart recovery path through ProcessingTaskService.restoreRequested
+    await app.database.clearAutomaticPdfExhaustion(missingId);
+    acquired.length = 0;
+    parsed.length = 0;
+    const restoredPdf = await tasks.create({
+      kind: "acquire-pdf",
+      selector,
+      idempotency_key: "v4-restore-pdf",
+    });
+    const restoredParse = await tasks.create({
+      kind: "parse-documents",
+      selector,
+      idempotency_key: "v4-restore-parse",
+    });
+    await app.jobs!.requestStart(restoredPdf.job_id);
+    await app.jobs!.requestStart(restoredParse.job_id);
+    const restarted = makeService("boot-2");
+    await restarted.restoreRequested();
+    await vi.waitFor(
+      async () => {
+        expect((await tasks.read(restoredPdf.job_id)).job.status).toBe(
+          "completed",
+        );
+        expect((await tasks.read(restoredParse.job_id)).job.status).toBe(
+          "completed",
+        );
+      },
+      { timeout: 20_000 },
+    );
+    await restarted.close();
+    expect(acquired).toEqual([missingId]);
+    expect(parsed).toEqual([withPdfId]);
+  }));
+
+it("exhaustively freezes >1,000 FTS hits when limit is null and aligns relevance limit errors", () =>
+  fixture(async (app, home) => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { createTaskOperations } = await import(
+      "../src/entry/task-operations.js"
+    );
+    const ids: string[] = [];
+    const total = 1150;
+    const db = new DatabaseSync(join(home, "catalog.sqlite"));
+    try {
+      db.exec("BEGIN");
+      const meta = db.prepare("INSERT INTO meta_literatures VALUES(?,?)");
+      const lit = db.prepare("INSERT INTO literatures VALUES(?,?,'published')");
+      const md = db.prepare(
+        "INSERT INTO literature_metadata(literature_id,metadata_revision,metadata_sha256,title) VALUES(?,1,?,?)",
+      );
+      const fts = db.prepare(
+        "INSERT INTO literature_search_fts(literature_id,title) VALUES(?,?)",
+      );
+      const hash = "c".repeat(64);
+      for (let i = 0; i < total; i++) {
+        const id = randomUUID();
+        ids.push(id);
+        const title =
+          i < 20
+            ? `Catalyst zeolite sample ${String(i).padStart(4, "0")}`
+            : `Catalyst sample ${String(i).padStart(4, "0")}`;
+        meta.run(id, id);
+        lit.run(id, id);
+        md.run(id, hash, title);
+        fts.run(id, title.toLowerCase());
+      }
+      const p = randomUUID();
+      const a = randomUUID();
+      const asset = randomUUID();
+      db.prepare(
+        "INSERT INTO provenances VALUES(?,'user','fixture',NULL,'2026-01-01T00:00:00Z',NULL,NULL)",
+      ).run(p);
+      db.prepare(
+        "INSERT INTO artifact_objects VALUES(?,?,4,'application/pdf','objects/fts.pdf')",
+      ).run(a, hash);
+      db.prepare(
+        "INSERT INTO assets VALUES(?,?,4,'application/pdf','objects/fts.pdf')",
+      ).run(asset, hash);
+      for (let i = 0; i < 2; i++)
+        db.prepare(
+          "INSERT INTO literature_assets VALUES(?,?,?,'primary-pdf',?,NULL)",
+        ).run(randomUUID(), ids[i]!, asset, p);
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+    const baseQuery = parseLibrarySearchRequest({
+      query: { text: "catalyst" },
+    }).query;
+    const unlimited = {
+      kind: "query" as const,
+      query: baseQuery,
+      sort: "relevance" as const,
+      limit: null,
+    };
+    const preview = await app.library.pdfSelection(unlimited, undefined, {
+      previewOnly: true,
+    });
+    expect(preview.counts).toEqual({
+      collection_scope: "all",
+      matched: 1150,
+      process: 1148,
+      skipped_has_pdf: 2,
+      skipped_unavailable: 0,
+      over_limit: 0,
+    });
+    const tasks = createTaskOperations(app)!;
+    const job = await tasks.create({
+      kind: "acquire-pdf",
+      selector: unlimited,
+      idempotency_key: "fts-exhaustive-1148",
+    });
+    expect((await app.jobs!.targetStageCounts(job.job_id)).total).toBe(1148);
+    expect((await tasks.read(job.job_id)).scope?.counts.process).toBe(1148);
+
+    const overRelevanceWindow = { ...unlimited, limit: 1001 };
+    await expect(
+      app.library.pdfSelection(overRelevanceWindow, undefined, {
+        previewOnly: true,
+      }),
+    ).rejects.toMatchObject({ code: "library-sort-scope-limit" });
+    await expect(
+      tasks.create({
+        kind: "acquire-pdf",
+        selector: overRelevanceWindow,
+        idempotency_key: "fts-over-relevance-1001",
+      }),
+    ).rejects.toMatchObject({ code: "library-sort-scope-limit" });
+
+    // Small FTS hit set (20 matches, 18 eligible) with limit: 5000 succeeds in both preview and freeze.
+    const smallLargeLimit = {
+      kind: "query" as const,
+      query: parseLibrarySearchRequest({ query: { text: "zeolite" } }).query,
+      sort: "relevance" as const,
+      limit: 5000,
+    };
+    const smallPreview = await app.library.pdfSelection(
+      smallLargeLimit,
+      undefined,
+      { previewOnly: true },
+    );
+    expect(smallPreview.counts).toEqual({
+      collection_scope: "all",
+      matched: 20,
+      process: 18,
+      skipped_has_pdf: 2,
+      skipped_unavailable: 0,
+      over_limit: 0,
+    });
+    const smallSelection = await app.library.pdfSelection(smallLargeLimit);
+    expect(smallSelection.items).toHaveLength(18);
+    const smallJob = await tasks.create({
+      kind: "acquire-pdf",
+      selector: smallLargeLimit,
+      idempotency_key: "fts-small-limit-5000",
+    });
+    expect((await app.jobs!.targetStageCounts(smallJob.job_id)).total).toBe(18);
+  }));
+
+it("hides, blocks, cleans up cancelled and recovers leftover freezing jobs", () =>
+  fixture(async (app) => {
+    const created = await app.identity.observe(
+      intakeObservation("freezing-lit"),
+    );
+    if (created.disposition !== "accepted")
+      throw new Error("fixture literature was not accepted");
+    const litId = parseLiteratureId(created.literature_id);
+    const makeFreezing = async (
+      key: string,
+      opts?: { readonly job_id?: string; readonly created_at?: string },
+    ) => {
+      const jobId = opts?.job_id ?? `job-${key}`;
+      const selector = parseAcquirePdfSelector({
+        kind: "query",
+        query: { collection_scope: "all" },
+        sort: "intake-desc",
+        limit: 1,
+      });
+      return app.jobs!.createJob({
+        target_kind: "selector",
+        selector: {
+          schema_version: 4,
+          goal: "pdf",
+          selector_ref: selector,
+          scope: {
+            selector,
+            counts: {
+              matched: 1,
+              process: 1,
+              skipped_has_pdf: 0,
+              skipped_unavailable: 0,
+              over_limit: 0,
+            },
+          },
+          clear_exhaustion: false,
+          freezing: true,
+        },
+        policy_version: "freeze-test",
+        policy: { max_attempts: 10 },
+        idempotency_key: key,
+        ...(opts?.created_at ? { created_at: opts.created_at } : {}),
+        targets: [
+          {
+            target_id: `target-${randomUUID()}`,
+            job_id: jobId,
+            ordinal: 0,
+            literature_id: litId,
+            version_role: "published",
+            stage: "queued",
+            disposition: "pending",
+            next_eligible_at: null,
+          },
+        ],
+        job_id: jobId,
+      });
+    };
+
+    const cancelled = await makeFreezing("freeze-cancel");
+    expect((await app.jobs!.listJobs()).map((j) => j.job_id)).not.toContain(
+      cancelled.job_id,
+    );
+    expect(await app.jobs!.requestStart(cancelled.job_id)).toBeNull();
+    expect(await app.jobs!.claimTarget(cancelled.job_id)).toBeNull();
+    await app.jobs!.controlJob(
+      cancelled.job_id,
+      "cancelled",
+      new Date().toISOString(),
+    );
+    expect(await app.jobs!.abortFreezingJob(cancelled.job_id)).toEqual({
+      deleted: true,
+    });
+    expect(await app.jobs!.getJob(cancelled.job_id)).toBeNull();
+
+    const crashed = await makeFreezing("freeze-crash");
+    const inFlight = await makeFreezing("freeze-inflight");
+    const releaseInFlight = app.jobs!.trackFreezing(inFlight.job_id);
+    try {
+      // Fresh freezing jobs are not swept prematurely by recovery.
+      await app.jobs!.recover("boot-fresh");
+      expect(await app.jobs!.getJob(crashed.job_id)).not.toBeNull();
+      expect(await app.jobs!.getJob(inFlight.job_id)).not.toBeNull();
+
+      // Past the staleness threshold, unowned leftovers are swept while in-process freezes stay intact.
+      const futureNow = new Date(Date.now() + 20 * 60_000).toISOString();
+      await app.jobs!.recover("boot-stale", futureNow);
+      expect(await app.jobs!.getJob(crashed.job_id)).toBeNull();
+      expect((await app.jobs!.targetStageCounts(crashed.job_id)).total).toBe(0);
+      expect(await app.jobs!.getJob(inFlight.job_id)).not.toBeNull();
+    } finally {
+      releaseInFlight();
+    }
+    const finalNow = new Date(Date.now() + 20 * 60_000).toISOString();
+    await app.jobs!.recover("boot-cleanup", finalNow);
+    expect(await app.jobs!.getJob(inFlight.job_id)).toBeNull();
+    expect((await app.jobs!.targetStageCounts(inFlight.job_id)).total).toBe(0);
+
+    // Unowned fresh freezing job is rejected on retry without deleting it; once stale, retry replaces it.
+    const { createHash } = await import("node:crypto");
+    const { canonicalJsonBytes } = await import("@sciretriever/contracts");
+    const { createTaskOperations } = await import(
+      "../src/entry/task-operations.js"
+    );
+    const tasks = createTaskOperations(app)!;
+    const retrySelector = parseAcquirePdfSelector({
+      kind: "query",
+      query: { collection_scope: "all" },
+      sort: "intake-desc",
+      limit: 1,
+    });
+    const freshKey = "unowned-fresh-retry";
+    const freshId = `job-${createHash("sha256")
+      .update(canonicalJsonBytes({ idempotency_key: freshKey }))
+      .digest("hex")
+      .slice(0, 32)}`;
+    await makeFreezing(freshKey, { job_id: freshId });
+    await expect(
+      tasks.create({
+        kind: "acquire-pdf",
+        selector: retrySelector,
+        idempotency_key: freshKey,
+      }),
+    ).rejects.toThrow("execution job is still freezing");
+    expect(await app.jobs!.getJob(freshId)).not.toBeNull();
+
+    const staleKey = "unowned-stale-retry";
+    const staleId = `job-${createHash("sha256")
+      .update(canonicalJsonBytes({ idempotency_key: staleKey }))
+      .digest("hex")
+      .slice(0, 32)}`;
+    await makeFreezing(staleKey, {
+      job_id: staleId,
+      created_at: new Date(Date.now() - 20 * 60_000).toISOString(),
+    });
+    const replaced = await tasks.create({
+      kind: "acquire-pdf",
+      selector: retrySelector,
+      idempotency_key: staleKey,
+    });
+    expect(replaced.job_id).toBe(staleId);
+    expect("freezing" in (replaced.selector as Record<string, unknown>)).toBe(
+      false,
+    );
+    expect((await app.jobs!.targetStageCounts(staleId)).total).toBe(1);
   }));

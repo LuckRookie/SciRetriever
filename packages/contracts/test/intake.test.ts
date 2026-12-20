@@ -309,6 +309,19 @@ it("decodes historic metadata and queries with empty new fields and preserves ne
     selector,
     counts,
   });
+  expect(
+    parseAcquirePdfCounts({
+      ...counts,
+      count_truncated: true,
+      scan_incomplete: true,
+    }),
+  ).toEqual({ ...counts, count_truncated: true, scan_incomplete: true });
+  expect(() =>
+    parseAcquirePdfCounts({ ...counts, count_truncated: false }),
+  ).toThrow();
+  expect(() =>
+    parseAcquirePdfCounts({ ...counts, scan_incomplete: false }),
+  ).toThrow();
   expect(() => parseAcquirePdfCounts({ ...counts, matched: 11 })).toThrow();
   for (const v of [
     { ...selector, limit: 0 },

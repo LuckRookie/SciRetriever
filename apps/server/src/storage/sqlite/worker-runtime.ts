@@ -78,6 +78,15 @@ const draftFactsModule = await import(
     import.meta.url,
   ).href
 );
+const targetsBatch: typeof import("./execution-targets-batch.js") =
+  await import(
+    new URL(
+      import.meta.url.endsWith(".ts")
+        ? "./execution-targets-batch.ts"
+        : "./execution-targets-batch.js",
+      import.meta.url,
+    ).href
+  );
 let cancellation: Int32Array | undefined;
 function queryCheckpoint() {
   if (cancellation && Atomics.load(cancellation, 0))
@@ -3838,7 +3847,9 @@ function listExecutionJobs(
     fail();
   const timeColumn =
     order === "finished" ? "COALESCE(finished_at,created_at)" : "created_at";
-  const filters: string[] = [];
+  const filters: string[] = [
+    "COALESCE(json_extract(selector_json,'$.freezing'),0)<>1",
+  ];
   const args: Dynamic[] = [];
   if (before !== null) {
     filters.push(`(${timeColumn} < ? OR (${timeColumn} = ? AND job_id < ?))`);
@@ -3903,6 +3914,7 @@ function requestExecutionStart(
   requireRuntime();
   return transaction(() => {
     const job = getExecutionJob(jobId);
+    if (job?.selector?.freezing === true) return null;
     if (job && ["queued", "running"].includes(job.status))
       insertExecutionEvent({
         event_id: eventId,
@@ -3921,7 +3933,7 @@ function listRequestedExecutionJobs(): Dynamic {
     .prepare(
       `SELECT job.job_id FROM execution_jobs job
        JOIN execution_events event ON event.job_id=job.job_id AND event.kind='task-start-requested'
-       WHERE job.status='queued' AND NOT EXISTS (
+       WHERE job.status='queued' AND COALESCE(json_extract(job.selector_json,'$.freezing'),0)<>1 AND NOT EXISTS (
          SELECT 1 FROM execution_targets target
          JOIN execution_attempts attempt ON attempt.target_id=target.target_id
          WHERE target.job_id=job.job_id
@@ -4138,7 +4150,8 @@ function listExecutionAttempts(targetId: Dynamic, limit: Dynamic): Dynamic {
 const citationCheckpointsSql =
   "SELECT sequence,payload_json FROM execution_events INDEXED BY task_event_target WHERE job_id=? AND kind='citation-write-checkpoint' AND json_extract(payload_json,'$.target_id')=?";
 
-function recoverExecution(bootId: Dynamic, now: Dynamic): Dynamic {
+function recoverExecution(cmd: Dynamic): Dynamic {
+  const { bootId, now, activeFreezingJobIds = [] } = cmd;
   requireRuntime();
   if (
     typeof bootId !== "string" ||
@@ -4211,6 +4224,7 @@ function recoverExecution(bootId: Dynamic, now: Dynamic): Dynamic {
         "UPDATE execution_interventions SET status='expired',resolved_at=?,resolution_json=? WHERE status='open' AND expires_at<=?",
       )
       .run(now, JSON.stringify({ kind: "timeout" }), now).changes;
+    targetsBatch.cleanupFreezingExecutionJobs(db, now, activeFreezingJobIds);
     return {
       boot_id: bootId,
       recovered_attempts: running.length,
@@ -4330,14 +4344,14 @@ function claimExecutionTarget(
     if (targetId === null && afterOrdinal >= 0) {
       row = db
         .prepare(
-          "SELECT target.target_id,target.job_id,target.ordinal,target.literature_id,target.version_role,target.stage,target.disposition,target.next_eligible_at FROM execution_targets target JOIN execution_jobs job ON job.job_id=target.job_id WHERE target.job_id=? AND job.status IN ('queued','running') AND target.stage='queued' AND target.ordinal>? AND (target.next_eligible_at IS NULL OR target.next_eligible_at<=?) ORDER BY target.ordinal,target.target_id LIMIT 1",
+          "SELECT target.target_id,target.job_id,target.ordinal,target.literature_id,target.version_role,target.stage,target.disposition,target.next_eligible_at FROM execution_targets target JOIN execution_jobs job ON job.job_id=target.job_id WHERE target.job_id=? AND job.status IN ('queued','running') AND COALESCE(json_extract(job.selector_json,'$.freezing'),0)<>1 AND target.stage='queued' AND target.ordinal>? AND (target.next_eligible_at IS NULL OR target.next_eligible_at<=?) ORDER BY target.ordinal,target.target_id LIMIT 1",
         )
         .get(jobId, afterOrdinal, now);
     }
     if (!row) {
       row = db
         .prepare(
-          "SELECT target.target_id,target.job_id,target.ordinal,target.literature_id,target.version_role,target.stage,target.disposition,target.next_eligible_at FROM execution_targets target JOIN execution_jobs job ON job.job_id=target.job_id WHERE target.job_id=? AND job.status IN ('queued','running') AND target.stage='queued' AND (target.next_eligible_at IS NULL OR target.next_eligible_at<=?) AND (? IS NULL OR target.target_id=?) ORDER BY target.ordinal,target.target_id LIMIT 1",
+          "SELECT target.target_id,target.job_id,target.ordinal,target.literature_id,target.version_role,target.stage,target.disposition,target.next_eligible_at FROM execution_targets target JOIN execution_jobs job ON job.job_id=target.job_id WHERE target.job_id=? AND job.status IN ('queued','running') AND COALESCE(json_extract(job.selector_json,'$.freezing'),0)<>1 AND target.stage='queued' AND (target.next_eligible_at IS NULL OR target.next_eligible_at<=?) AND (? IS NULL OR target.target_id=?) ORDER BY target.ordinal,target.target_id LIMIT 1",
         )
         .get(jobId, now, targetId, targetId);
     }
@@ -7234,7 +7248,7 @@ port.on("message", (message: WorkerMessage) => {
         );
         break;
       case "execution_recover":
-        value = recoverExecution(message.command.bootId, message.command.now);
+        value = recoverExecution(message.command);
         break;
       case "execution_get_policy":
         value = getExecutionPolicy(message.command.jobId);
@@ -7265,25 +7279,20 @@ port.on("message", (message: WorkerMessage) => {
         );
         break;
       case "execution_put_target":
-        value = putExecutionTarget(message.command.target);
-        break;
+      case "execution_targets_batch":
       case "execution_get_target":
-        value = getExecutionTarget(message.command.targetId);
-        break;
       case "execution_claim_target":
-        value = claimExecutionTarget(
-          message.command.jobId,
-          message.command.now,
-          message.command.targetId,
-          message.command.afterOrdinal ?? -1,
-        );
-        break;
       case "execution_update_target":
-        value = updateExecutionTarget(
-          message.command.targetId,
-          message.command.stage,
-          message.command.disposition,
-          message.command.nextEligibleAt,
+        value = targetsBatch.dispatchExecutionTargetCommand(
+          db,
+          message.command as unknown as Record<string, unknown>,
+          {
+            requireRuntime,
+            putExecutionTarget,
+            getExecutionTarget,
+            claimExecutionTarget,
+            updateExecutionTarget,
+          },
         );
         break;
       case "execution_start_attempt":
@@ -7814,12 +7823,11 @@ port.on("message", (message: WorkerMessage) => {
           ? { code: error.reason, addition: error.addition }
           : message.command.kind === "document_commit"
             ? { code: publicationCode }
-            : message.command.kind === "library_search_page" &&
-                error instanceof Error &&
-                "code" in error &&
-                error.code === LIBRARY_SORT_SCOPE_LIMIT
-              ? { code: LIBRARY_SORT_SCOPE_LIMIT }
-              : {}),
+            : (targetsBatch.selectionErrorReply(
+                message.command.kind,
+                error,
+                LIBRARY_SORT_SCOPE_LIMIT,
+              ) ?? {})),
       cancelled: !!cancellation && Atomics.load(cancellation, 0) !== 0,
     });
   } finally {

@@ -274,6 +274,10 @@ export interface AcquirePdfCounts {
   readonly skipped_has_pdf: number;
   readonly skipped_unavailable: number;
   readonly over_limit: number;
+  /** Preview hit the 10,000-match scan bound; every count is a lower bound over the scanned prefix, and `process === 0` does not prove the scope is empty. */
+  readonly count_truncated?: true;
+  /** Preview inspected only a bounded text-search window; earlier matches were not scanned. */
+  readonly scan_incomplete?: true;
 }
 export interface ParseDocumentCounts {
   readonly collection_scope?: LibraryCollectionScope;
@@ -282,6 +286,26 @@ export interface ParseDocumentCounts {
   readonly skipped_no_pdf: number;
   readonly skipped_parsed: number;
   readonly over_limit: number;
+  /** Preview hit the 10,000-match scan bound; every count is a lower bound over the scanned prefix, and `process === 0` does not prove the scope is empty. */
+  readonly count_truncated?: true;
+  /** Preview inspected only a bounded text-search window; earlier matches were not scanned. */
+  readonly scan_incomplete?: true;
+}
+function selectionBoundFlags(r: Record<string, unknown>): {
+  readonly count_truncated?: true;
+  readonly scan_incomplete?: true;
+} {
+  const truncated = Object.hasOwn(r, "count_truncated");
+  const incomplete = Object.hasOwn(r, "scan_incomplete");
+  if (
+    (truncated && r.count_truncated !== true) ||
+    (incomplete && r.scan_incomplete !== true)
+  )
+    fail();
+  return {
+    ...(truncated ? { count_truncated: true as const } : {}),
+    ...(incomplete ? { scan_incomplete: true as const } : {}),
+  };
 }
 export function parseAcquirePdfCounts(value: unknown): AcquirePdfCounts {
   const r = record(
@@ -293,7 +317,7 @@ export function parseAcquirePdfCounts(value: unknown): AcquirePdfCounts {
       "skipped_unavailable",
       "over_limit",
     ],
-    ["collection_scope"],
+    ["collection_scope", "count_truncated", "scan_incomplete"],
   );
   const counts: AcquirePdfCounts = {
     ...parseOptionalCollectionScope(r),
@@ -302,6 +326,7 @@ export function parseAcquirePdfCounts(value: unknown): AcquirePdfCounts {
     skipped_has_pdf: count(r.skipped_has_pdf),
     skipped_unavailable: count(r.skipped_unavailable),
     over_limit: count(r.over_limit),
+    ...selectionBoundFlags(r),
   };
   if (
     counts.matched !==
@@ -317,7 +342,7 @@ export function parseParseDocumentCounts(value: unknown): ParseDocumentCounts {
   const r = record(
     value,
     ["matched", "process", "skipped_no_pdf", "skipped_parsed", "over_limit"],
-    ["collection_scope"],
+    ["collection_scope", "count_truncated", "scan_incomplete"],
   );
   const counts: ParseDocumentCounts = {
     ...parseOptionalCollectionScope(r),
@@ -326,6 +351,7 @@ export function parseParseDocumentCounts(value: unknown): ParseDocumentCounts {
     skipped_no_pdf: count(r.skipped_no_pdf),
     skipped_parsed: count(r.skipped_parsed),
     over_limit: count(r.over_limit),
+    ...selectionBoundFlags(r),
   };
   if (
     counts.matched !==

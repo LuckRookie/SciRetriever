@@ -25,11 +25,19 @@ import type * as DraftFacts from "./draft-facts.js";
 const { PRIMARY_TEXT_LEVEL_SQL, primaryDraftFactSql }: typeof DraftFacts =
   await import(new URL("./draft-facts" + suffix, import.meta.url).href);
 const {
-  pdfSelectionSkipBucket,
-  softwareLiteratureSql,
-}: typeof import("../../literature/software-item.js") = await import(
-  new URL("../../literature/software-item" + suffix, import.meta.url).href
+  CURRENT_PARSE_SQL,
+  runAcquirePdfSelection,
+  runParseDocumentSelection,
+}: typeof import("./library-selection.js") = await import(
+  new URL("./library-selection" + suffix, import.meta.url).href
 );
+const {
+  createLibrarySelectionSupport,
+}: typeof import("./library-selection-support.js") = await import(
+  new URL("./library-selection-support" + suffix, import.meta.url).href
+);
+export { CURRENT_PARSE_SQL };
+import type { ExtraSqlPredicate } from "./library-selection-support.js";
 import type {
   LibraryCounts,
   LibraryFacets,
@@ -192,6 +200,30 @@ function orderedWorkset(q: LibraryQuery): Workset | undefined {
   return undefined;
 }
 
+type LibraryFilterOptions = {
+  intakeOrder?: boolean;
+  countStatuses?: boolean;
+  recentCutoff?: string;
+  textScope?: boolean;
+  allowDeleted?: boolean;
+  extraPredicate?: ExtraSqlPredicate;
+};
+
+function addDraftFactFilters(
+  q: LibraryQuery,
+  add: (sql: string, ...values: SQLInputValue[]) => void,
+) {
+  for (const [key, field] of [
+    ["has_draft_differences", "differs_segments"],
+    ["has_image_only_pages", "image_only_pages"],
+    ["cited_by_results", "citing_results"],
+    ["has_unfound_citations", "unfound_citations"],
+  ] as const) {
+    if (typeof q[key] === "boolean")
+      add(`${primaryDraftFactSql(field)} ${q[key] ? ">" : "="} 0`);
+  }
+}
+
 /** SQL read projection of LibraryQuery; full domain rows are read only for this page. */
 function libraryFilter(
   db: DatabaseSync,
@@ -203,7 +235,8 @@ function libraryFilter(
     recentCutoff = recentCutoffAt(Date.now()),
     textScope = false,
     allowDeleted = false,
-  } = {},
+    extraPredicate,
+  }: LibraryFilterOptions = {},
 ) {
   const state = storedLibraryState(db).readPlan();
   const pagingReady = libraryPagingReady(db);
@@ -352,14 +385,10 @@ function libraryFilter(
       Number(q.needs_metadata),
     );
   if (q.text_levels?.length) any(PRIMARY_TEXT_LEVEL_SQL, q.text_levels);
-  for (const [key, field] of [
-    ["has_draft_differences", "differs_segments"],
-    ["has_image_only_pages", "image_only_pages"],
-    ["cited_by_results", "citing_results"],
-    ["has_unfound_citations", "unfound_citations"],
-  ] as const) {
-    if (typeof q[key] === "boolean")
-      add(`${primaryDraftFactSql(field)} ${q[key] ? ">" : "="} 0`);
+  addDraftFactFilters(q, add);
+  if (extraPredicate) {
+    const e = extraPredicate(status);
+    add(e.sql, ...e.args);
   }
   const criteria = terms.join(" AND ");
   const criteriaArgs = [...args];
@@ -636,8 +665,10 @@ function textScope(
   ftsQuery: string,
   cutoff: string,
   countStatuses = false,
+  allowDeleted = true,
+  extraPredicate?: ExtraSqlPredicate,
 ) {
-  const deleted = query.deleted === true;
+  const deleted = query.deleted === true && allowDeleted;
   const recentOnly = !deleted && query.recently_opened === true;
   const filter = libraryFilter(
     db,
@@ -647,7 +678,8 @@ function textScope(
       countStatuses,
       recentCutoff: cutoff,
       textScope: true,
-      allowDeleted: true,
+      allowDeleted,
+      ...(extraPredicate ? { extraPredicate } : {}),
     },
   );
   const source = memberTextSource(query, filter, cutoff);
@@ -1176,8 +1208,16 @@ function textAggregation(
   windowStart?: LibraryWindowStart,
   countStatuses = false,
   limits = defaultWindowLimits,
+  allowDeleted = true,
 ) {
-  const scope = textScope(db, query, ftsQuery, cutoff, countStatuses);
+  const scope = textScope(
+    db,
+    query,
+    ftsQuery,
+    cutoff,
+    countStatuses,
+    allowDeleted,
+  );
   const { filter, windowMatches } = scope;
   if (scope.source) {
     const read = readWorksetText(
@@ -1714,19 +1754,12 @@ function searchWindowRows(
   };
 }
 
-function textLibraryPage(
+function tagBackfillField(
   db: DatabaseSync,
-  request: LibraryPageQuery,
-  cache?: LibraryRelevanceCache,
-): Page {
-  const { query, ftsQuery, after, limit, rankingKey, windowStart } = request;
-  let { sort } = request;
-  const cutoff = recentCutoffAt(Date.now());
-  const scope = textScope(db, query, ftsQuery!, cutoff);
-  const { filter } = scope;
-  const limits = cache ?? defaultWindowLimits;
-  const flags = countReadFlags(storedLibraryState(db), filter.updating);
-  const tags = filter.tagIds.length
+  filter: Pick<Filter, "tagIds">,
+  query: LibraryQuery,
+) {
+  return filter.tagIds.length
     ? {
         tag_backfill_pending: tagBackfillPending(
           db,
@@ -1735,6 +1768,36 @@ function textLibraryPage(
         ),
       }
     : {};
+}
+
+type TextPageExtra = {
+  readonly countStatuses?: boolean;
+  readonly allowDeleted?: boolean;
+  readonly extraPredicate?: ExtraSqlPredicate;
+};
+
+function textLibraryPage(
+  db: DatabaseSync,
+  request: LibraryPageQuery,
+  cache?: LibraryRelevanceCache,
+  extra?: TextPageExtra,
+): Page {
+  const { query, ftsQuery, after, limit, rankingKey, windowStart } = request;
+  let { sort } = request;
+  const cutoff = recentCutoffAt(Date.now());
+  const scope = textScope(
+    db,
+    query,
+    ftsQuery!,
+    cutoff,
+    extra?.countStatuses ?? false,
+    extra?.allowDeleted ?? true,
+    extra?.extraPredicate,
+  );
+  const { filter } = scope;
+  const limits = cache ?? defaultWindowLimits;
+  const flags = countReadFlags(storedLibraryState(db), filter.updating);
+  const tags = tagBackfillField(db, filter, query);
   const previousId = after?.ranking_id;
   const cached =
     previousId && rankingKey ? cache?.get(previousId, rankingKey) : undefined;
@@ -2225,7 +2288,7 @@ function materializedPage(
     }
     const rows = db
       .prepare(
-        `WITH matches AS MATERIALIZED (SELECT l.literature_id,${primaryDraftFactSql(metrics[0]!)} AS sort_value${second ? `,${primaryDraftFactSql(metrics[1]!)} AS sort_secondary` : ""},${relevance} AS relevance ${from} ${where}) SELECT literature_id,relevance FROM matches ${cursor} ORDER BY sort_value IS NULL,sort_value DESC,${second ? "sort_secondary DESC," : ""}literature_id ASC LIMIT ?`,
+        `WITH matches AS MATERIALIZED (SELECT l.literature_id,${primaryDraftFactSql(metrics[0]!)} AS sort_value${second ? `,${primaryDraftFactSql(metrics[1]!)} AS sort_secondary` : ""},${relevance} AS relevance ${from} ${where}) SELECT literature_id,relevance,sort_value${second ? ",sort_secondary" : ""} FROM matches ${cursor} ORDER BY sort_value IS NULL,sort_value DESC,${second ? "sort_secondary DESC," : ""}literature_id ASC LIMIT ?`,
       )
       .all(...pageArgs, limit + 1);
     return rows;
@@ -2255,7 +2318,7 @@ function materializedPage(
   // keeps bm25 in its FTS context and computes each sort key once.
   const rows = db
     .prepare(
-      `WITH matches AS MATERIALIZED (SELECT l.literature_id, ${sortExpr.sql} AS sort_value, ${relevance} AS relevance ${from} ${where}) SELECT literature_id,relevance FROM matches ${cursor} ORDER BY sort_value IS NULL, sort_value ${sort.endsWith("desc") ? "DESC" : "ASC"}, literature_id ASC LIMIT ?`,
+      `WITH matches AS MATERIALIZED (SELECT l.literature_id, ${sortExpr.sql} AS sort_value, ${relevance} AS relevance ${from} ${where}) SELECT literature_id,relevance,sort_value FROM matches ${cursor} ORDER BY sort_value IS NULL, sort_value ${sort.endsWith("desc") ? "DESC" : "ASC"}, literature_id ASC LIMIT ?`,
     )
     .all(...pageArgs, limit + 1);
   return rows;
@@ -2376,118 +2439,27 @@ export function libraryFacets(
     ) as LibraryFacets["subject_terms"],
   };
 }
-import type {
-  PdfSelectionRequest,
-  PdfSelection,
-} from "../../literature/query.js";
+import type { PdfSelectionRequest } from "../../literature/query.js";
+const selectionSupport = createLibrarySelectionSupport({
+  orderedWorkset,
+  libraryFilter,
+  textAggregation,
+  textLibraryPage,
+  indexedLibraryPage,
+  materializedPage,
+  largeScopeAllowedSorts,
+  sortScopeLimit,
+});
 export function acquirePdfSelection(
   db: DatabaseSync,
   request: PdfSelectionRequest,
-): PdfSelection {
-  const { selector } = request,
-    ids = selectionIds(db, request),
-    facts = db
-      .prepare(
-        `SELECT l.literature_id,l.version_role,EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=l.literature_id AND a.role='primary-pdf') AS has_pdf,${softwareLiteratureSql("l.literature_id", "m.publication_form")} AS is_software,CASE WHEN EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions ex WHERE ex.literature_id=l.literature_id) THEN sr_status(l.literature_id)='UNREVIEWED' ELSE 0 END AS unavailable FROM literatures l LEFT JOIN literature_metadata m ON m.literature_id=l.literature_id WHERE ${visibleLiteratureSql("l.literature_id")} AND l.literature_id IN (SELECT value FROM json_each(?))`,
-      )
-      .all(JSON.stringify(ids));
-  if (facts.length !== ids.length)
-    throw Object.assign(new Error("literature not found"), {
-      code: "literature-not-found",
-    });
-  const byId = new Map(facts.map((r) => [r.literature_id, r])),
-    counts = {
-      matched: ids.length,
-      process: 0,
-      skipped_has_pdf: 0,
-      skipped_unavailable: 0,
-      over_limit: 0,
-    },
-    items: Array<PdfSelection["items"][number]> = [];
-  for (const id of ids) {
-    const row = byId.get(id)!,
-      skip = pdfSelectionSkipBucket(selector.kind, row);
-    if (skip) counts[skip]++;
-    else if (
-      selector.kind === "query" &&
-      selector.limit !== null &&
-      items.length >= selector.limit
-    )
-      counts.over_limit++;
-    else {
-      items.push({
-        literature_id: id as PdfSelection["items"][number]["literature_id"],
-        version_role:
-          row.version_role as PdfSelection["items"][number]["version_role"],
-      });
-      counts.process++;
-    }
-  }
-  return { counts, items };
+) {
+  return runAcquirePdfSelection(db, selectionSupport, request);
 }
-function selectionIds(
-  db: DatabaseSync,
-  request: PdfSelectionRequest,
-): string[] {
-  const selector = request.selector;
-  return selector.kind === "query"
-    ? libraryPageIds(db, {
-        query: selector.query,
-        sort: selector.sort,
-        after: null,
-        limit: Number.MAX_SAFE_INTEGER,
-        ftsQuery: request.ftsQuery,
-        fullRelevance: true,
-      }).rows.map((row) => String(row.literature_id))
-    : [...selector.literature_ids];
-}
-
-export const CURRENT_PARSE_SQL =
-  "EXISTS(SELECT 1 FROM raw_parse_current c WHERE c.source_asset_id=a.asset_id AND c.source_sha256=a.sha256 AND c.profile=? AND c.raw_parse_id IS NOT NULL)";
-
 export function parseDocumentSelection(
   db: DatabaseSync,
   request: PdfSelectionRequest,
   profile: string,
-): import("../../literature/query.js").ParseDocumentSelection {
-  const selector = request.selector,
-    ids = selectionIds(db, request);
-  const facts = db
-    .prepare(
-      `SELECT l.literature_id,l.version_role,a.asset_id AS asset_id,${CURRENT_PARSE_SQL} AS parsed FROM literatures l LEFT JOIN literature_assets la ON la.literature_id=l.literature_id AND la.role='primary-pdf' LEFT JOIN assets a ON a.asset_id=la.asset_id WHERE ${visibleLiteratureSql("l.literature_id")} AND l.literature_id IN (SELECT value FROM json_each(?))`,
-    )
-    .all(profile, JSON.stringify(ids));
-  if (facts.length !== ids.length)
-    throw Object.assign(new Error("literature not found"), {
-      code: "literature-not-found",
-    });
-  const byId = new Map(facts.map((r) => [r.literature_id, r]));
-  const counts = {
-    matched: ids.length,
-    process: 0,
-    skipped_no_pdf: 0,
-    skipped_parsed: 0,
-    over_limit: 0,
-  };
-  const items: Array<PdfSelection["items"][number]> = [];
-  for (const id of ids) {
-    const row = byId.get(id)!;
-    if (!row.asset_id) counts.skipped_no_pdf++;
-    else if (row.parsed) counts.skipped_parsed++;
-    else if (
-      selector.kind === "query" &&
-      selector.limit !== null &&
-      items.length >= selector.limit
-    )
-      counts.over_limit++;
-    else {
-      items.push({
-        literature_id: id as PdfSelection["items"][number]["literature_id"],
-        version_role:
-          row.version_role as PdfSelection["items"][number]["version_role"],
-      });
-      counts.process++;
-    }
-  }
-  return { counts, items };
+) {
+  return runParseDocumentSelection(db, selectionSupport, request, profile);
 }

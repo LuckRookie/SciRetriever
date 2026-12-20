@@ -9,7 +9,7 @@ import {
   withReadOnlyCatalog,
 } from "./library-count-fixture.js";
 
-it("counts 9,999 and 10,000 exactly, limits a larger sample, and keeps complete selection", async () => {
+it("counts 9,999 and 10,000 exactly, limits a larger sample, and bounds selection preview", async () => {
   await withReadOnlyCatalog(
     "sciretriever-count-bounds-",
     async ({ home, db, service, prepareLiteratureInserts }) => {
@@ -129,7 +129,9 @@ it("counts 9,999 and 10,000 exactly, limits a larger sample, and keeps complete 
         kind: "facets",
         facets: { total: 10_001, coverage: { keywords: 10_001 } },
       });
-      expect(await service.facets({ query: {}, limit: 20 })).toMatchObject({
+      expect(
+        await service.facets({ query: { collection_scope: "all" }, limit: 20 }),
+      ).toMatchObject({
         total: 10_001,
         facets_truncated: true,
         coverage: { keywords: 10_000 },
@@ -145,10 +147,16 @@ it("counts 9,999 and 10,000 exactly, limits a larger sample, and keeps complete 
         sort: "relevance",
         limit: 1,
       });
-      expect(selection.counts).toMatchObject({
-        matched: 10_001,
-        over_limit: 10_000,
+      expect(selection.counts).toEqual({
+        collection_scope: "all",
+        matched: 10_000,
+        process: 1,
+        skipped_has_pdf: 0,
+        skipped_unavailable: 0,
+        over_limit: 9_999,
+        count_truncated: true,
       });
+      expect(selection.items).toHaveLength(1);
 
       const request = {
         query: { title: "Sample record", publication_year_to: 2020 },
@@ -189,6 +197,65 @@ it("counts 9,999 and 10,000 exactly, limits a larger sample, and keeps complete 
           query: parseLibrarySearchRequest({ query: full }).query,
         }),
       ).toMatchObject({ total_count: 10_001 });
+
+      // Preview and selection agree on large-scope unsupported sort rejection.
+      const largeUnsupported = {
+        kind: "query" as const,
+        query: { collection_scope: "all" as const },
+        sort: "title-desc" as const,
+        limit: 1,
+      };
+      await expect(
+        service.pdfSelection(largeUnsupported, undefined, {
+          previewOnly: true,
+        }),
+      ).rejects.toMatchObject({ code: "library-sort-scope-limit" });
+      await expect(
+        service.pdfSelection(largeUnsupported),
+      ).rejects.toMatchObject({ code: "library-sort-scope-limit" });
+
+      // When the first 10,000 rows all have PDFs, truncated preview reports process:0
+      // as a lower bound, yet selection still finds the 10,001st eligible literature.
+      db.exec("BEGIN");
+      const hash = "b".repeat(64);
+      db.prepare(
+        "INSERT INTO provenances VALUES('p-bound','user','fixture',NULL,'2026-01-01T00:00:00Z',NULL,NULL)",
+      ).run();
+      db.prepare(
+        "INSERT INTO artifact_objects VALUES('a-bound',?,4,'application/pdf','objects/b.pdf')",
+      ).run(hash);
+      db.prepare(
+        "INSERT INTO assets VALUES('asset-bound',?,4,'application/pdf','objects/b.pdf')",
+      ).run(hash);
+      const linkPdf = db.prepare(
+        "INSERT INTO literature_assets VALUES(?,?,'asset-bound','primary-pdf','p-bound',NULL)",
+      );
+      for (let n = 1; n <= 10_000; n++) linkPdf.run(`la-${n}`, id(n));
+      db.exec("COMMIT");
+
+      const tailSelector = {
+        kind: "query" as const,
+        query: { collection_scope: "all" as const },
+        sort: "intake-desc" as const,
+        limit: 1,
+      };
+      const zeroPreview = await service.pdfSelection(tailSelector, undefined, {
+        previewOnly: true,
+      });
+      expect(zeroPreview.counts).toEqual({
+        collection_scope: "all",
+        matched: 10_000,
+        process: 0,
+        skipped_has_pdf: 10_000,
+        skipped_unavailable: 0,
+        over_limit: 0,
+        count_truncated: true,
+      });
+      const tailSelection = await service.pdfSelection(tailSelector);
+      expect(tailSelection.items.map((item) => item.literature_id)).toEqual([
+        id(10_001),
+      ]);
+      expect(tailSelection.counts.process).toBe(1);
     },
   );
 }, 30_000);

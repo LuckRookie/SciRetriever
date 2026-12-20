@@ -70,7 +70,15 @@ export interface SearchSnapshotRow {
   readonly tag_match?: boolean;
   readonly scope_match?: boolean;
 }
-export interface PdfSelectionRequest {
+export interface PdfSelectionOptions {
+  /** Preview counts only: skip loading eligible target rows. */
+  readonly previewOnly?: boolean;
+  /** Continuation cursor returned by a prior selection page. */
+  readonly after?: Position | null;
+  /** Page size when streaming frozen targets. */
+  readonly pageSize?: number;
+}
+export interface PdfSelectionRequest extends PdfSelectionOptions {
   readonly selector: import("@sciretriever/contracts").AcquirePdfSelector;
   readonly ftsQuery: string | null;
 }
@@ -80,10 +88,12 @@ export interface PdfSelection {
     readonly literature_id: import("@sciretriever/contracts").LiteratureId;
     readonly version_role: import("@sciretriever/contracts").VersionRole;
   }[];
+  readonly next_cursor?: Position | null;
 }
 export interface ParseDocumentSelection {
   readonly counts: import("@sciretriever/contracts").ParseDocumentCounts;
   readonly items: PdfSelection["items"];
+  readonly next_cursor?: Position | null;
 }
 export interface LibraryQueryRepository {
   literatureBibliographies?(
@@ -1089,7 +1099,11 @@ export class LiteratureQueryService {
     );
     return { ...result, collection_scope: scope };
   }
-  async pdfSelection(value: unknown, signal?: AbortSignal) {
+  async pdfSelection(
+    value: unknown,
+    signal?: AbortSignal,
+    options?: PdfSelectionOptions,
+  ): Promise<PdfSelection> {
     if (!this.repository.acquirePdfSelection) throw new LiteratureQueryError();
     const parsed = parseAcquirePdfSelector(value);
     const selector =
@@ -1115,18 +1129,23 @@ export class LiteratureQueryService {
           over_limit: 0,
         },
         items: [],
+        ...(options?.pageSize !== undefined ? { next_cursor: null } : {}),
       };
     const ftsQuery =
       selector.kind !== "query" || selector.query.text === null
         ? null
         : ftsMatchQuery(selector.query.text);
     const result = await this.repository.acquirePdfSelection(
-      { selector, ftsQuery },
+      { selector, ftsQuery, ...(options ?? {}) },
       signal,
     );
     return { ...result, counts: { ...result.counts, ...scope } };
   }
-  async parseSelection(value: unknown, signal?: AbortSignal) {
+  async parseSelection(
+    value: unknown,
+    signal?: AbortSignal,
+    options?: PdfSelectionOptions,
+  ): Promise<ParseDocumentSelection> {
     if (!this.repository.parseDocumentSelection)
       throw new LiteratureQueryError();
     const parsed = parseAcquirePdfSelector(value);
@@ -1153,6 +1172,7 @@ export class LiteratureQueryService {
           over_limit: 0,
         },
         items: [],
+        ...(options?.pageSize !== undefined ? { next_cursor: null } : {}),
       } as ParseDocumentSelection;
     const result = await this.repository.parseDocumentSelection(
       {
@@ -1161,6 +1181,7 @@ export class LiteratureQueryService {
           selector.kind === "query" && selector.query.text !== null
             ? ftsMatchQuery(selector.query.text)
             : null,
+        ...(options ?? {}),
       },
       signal,
     );
