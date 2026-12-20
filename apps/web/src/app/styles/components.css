@@ -905,6 +905,11 @@
     outline: none;
     padding: 0;
   }
+  /* A typed-or-picked field's list can be long (a service's models): it
+     scrolls inside its own height. */
+  .ui-combo-list {
+    max-height: min(360px, 50vh);
+  }
   /* Said once for the whole list, above its options. */
   .ui-select-note {
     margin: 0;

@@ -1,8 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
-  Checkbox,
   ExpandRow,
   FormLine,
   FormNote,
@@ -10,7 +9,6 @@ import {
   RowForm,
   RowSection,
   Rows,
-  SegmentedControl,
   Select,
   Switch,
   TextField,
@@ -19,10 +17,9 @@ import {
 } from "../../components/index.js";
 import { Reveal, usePresenceList } from "../../motion/templates.js";
 import { errorMessage, localTime, shortTime } from "../../strings.js";
-import { MODEL_APIS } from "./configuration-data.js";
+import { MODEL_APIS, MODEL_SERVICE_PRESETS } from "./configuration-data.js";
 import {
   field,
-  fieldAt,
   useSettingsConfiguration,
   type FieldChange,
 } from "./configuration.js";
@@ -32,9 +29,9 @@ import {
   modelName,
   modelPage,
   namedBy,
-  reasoningChoices,
   reasoningText,
   remoteOnly,
+  testState,
   usesOf,
   WORKS,
   type ModelEntry,
@@ -42,8 +39,9 @@ import {
   type ProviderEntry,
   type WorkSpec,
 } from "./models.js";
+import { ModelForm } from "./ModelForm.js";
 import { networkOf } from "./Network.js";
-import { Probe } from "./Probe.js";
+import { forgetProviderModels } from "./provider-models.js";
 import { SecretField } from "./SecretField.js";
 
 /** The menu's first choice: no model of the work's own. */
@@ -177,187 +175,11 @@ function Assignments({ page }: { page: ModelPage }) {
   );
 }
 
-/** A model's last connection test in words, for its dot and its editor. */
-function testState(m: ModelEntry) {
-  if (!m.lastTest) return { state: "untested", text: "未测试" } as const;
-  return m.lastTest.outcome === "passed"
-    ? ({ state: "passed", text: "测试通过" } as const)
-    : ({ state: "failed", text: "测试未通过" } as const);
-}
 /** 推理强度 中 · 支持图像 */
 function modelTraits(m: ModelEntry) {
   return [reasoningText(m.reasoning), m.image ? "支持图像" : ""]
     .filter(Boolean)
     .join(" · ");
-}
-
-interface ModelDraft {
-  name: string;
-  reasoning: string;
-  image: boolean;
-  stream: boolean;
-}
-/**
- * A model's editor, for a new one too: its name, 推理强度 as segments
- * (滑块), and what it can take; 保存 and 测试连接 bottom right, 删除 bottom
- * left. A renamed model keeps its works: the choices naming it follow.
- */
-function ModelForm({
-  provider,
-  model,
-  onDone,
-}: {
-  provider: ProviderEntry;
-  model?: ModelEntry;
-  onDone: () => void;
-}) {
-  const configuration = useSettingsConfiguration();
-  const saved = configuration.saved;
-  const [draft, setDraft] = useState<ModelDraft>({
-    name: model?.model ?? "",
-    reasoning: model?.reasoning ?? "default",
-    image: model?.image ?? false,
-    stream: model?.stream ?? true,
-  });
-  const reference = `${provider.name}/${draft.name.trim()}`;
-  const taken =
-    draft.name.trim() !== (model?.model ?? "") &&
-    provider.models.some((m) => m.model === draft.name.trim());
-  const changed =
-    !model ||
-    draft.name.trim() !== model.model ||
-    draft.reasoning !== model.reasoning ||
-    draft.image !== model.image ||
-    draft.stream !== model.stream;
-  const named = model ? namedBy(saved, model.reference) : [];
-  const save = useMutation({
-    mutationFn: async () => {
-      // What else the model's entry holds (向成员提供) stays as it is.
-      const kept = model ? fieldAt(saved, "models", [model.reference]) : null;
-      const value = {
-        ...(kept && typeof kept === "object" ? kept : {}),
-        reasoning: draft.reasoning,
-        image: draft.image,
-        stream: draft.stream,
-      };
-      const changes: FieldChange[] = [];
-      if (model && model.reference !== reference) {
-        changes.push(["models", [model.reference], undefined]);
-        for (const spec of named)
-          changes.push([spec.field[0], spec.field[1], reference]);
-      }
-      changes.push(["models", [reference], value]);
-      await configuration.saveFields(changes);
-    },
-    onSuccess: () => {
-      if (!model) onDone();
-    },
-  });
-  const remove = useMutation({
-    mutationFn: () =>
-      configuration.saveFields([["models", [model!.reference], undefined]]),
-    onSuccess: onDone,
-  });
-  const label = model ? `模型 ${model.model}` : `${provider.name} 的新模型`;
-  return (
-    <RowForm
-      label={label}
-      start={
-        model ? (
-          <Button
-            variant="text"
-            className="ui-button-danger"
-            aria-label={`删除模型 ${model.model}`}
-            isPending={remove.isPending}
-            disabledReason={
-              named.length
-                ? `${named.map((s) => s.name).join("、")}选了它，先在模型分配中改选其他模型`
-                : undefined
-            }
-            confirm={{
-              title: `删除模型「${model.model}」？`,
-              description: "删除后，它的连接测试结果一并移除。",
-              confirmLabel: "删除",
-            }}
-            onPress={() => remove.mutate()}
-          >
-            删除
-          </Button>
-        ) : null
-      }
-      end={
-        <>
-          {model ? (
-            <Probe
-              owner="model"
-              target={model.reference}
-              image={model.image}
-              name={model.model}
-              onDone={configuration.reread}
-            />
-          ) : null}
-          <Button
-            variant="primary"
-            isPending={save.isPending}
-            disabledReason={
-              !draft.name.trim()
-                ? "先填写模型名"
-                : /\s/u.test(draft.name.trim())
-                  ? "模型名不能含空格"
-                  : taken
-                    ? "这个服务已有同名模型"
-                    : changed
-                      ? undefined
-                      : "尚无改动"
-            }
-            onPress={() => save.mutate()}
-          >
-            {model ? "保存" : "添加"}
-          </Button>
-        </>
-      }
-    >
-      <FormLine label="模型名">
-        <TextField
-          label={`${label} 的模型名`}
-          value={draft.name}
-          onChange={(name) => setDraft({ ...draft, name })}
-        />
-      </FormLine>
-      <FormLine label="推理强度">
-        <SegmentedControl
-          label={`${label} 的推理强度`}
-          value={draft.reasoning}
-          onChange={(reasoning) => setDraft({ ...draft, reasoning })}
-          items={reasoningChoices(draft.reasoning)}
-        />
-      </FormLine>
-      <FormLine label="能力">
-        <Checkbox
-          label="图像输入"
-          isSelected={draft.image}
-          onChange={(image) => setDraft({ ...draft, image })}
-        />
-        <Checkbox
-          label="流式输出"
-          isSelected={draft.stream}
-          onChange={(stream) => setDraft({ ...draft, stream })}
-        />
-      </FormLine>
-      {model?.lastTest ? (
-        <FormLine label="上次测试">
-          <span title={localTime(model.lastTest.tested_at)}>
-            {testState(model).text} · {shortTime(model.lastTest.tested_at)}
-          </span>
-        </FormLine>
-      ) : null}
-      {save.isError || remove.isError ? (
-        <FormNote tone="problem" role="alert">
-          {errorMessage(save.error ?? remove.error)}
-        </FormNote>
-      ) : null}
-    </RowForm>
-  );
 }
 
 /** A model the administrator provides, as a member reads it. */
@@ -484,6 +306,8 @@ function ProviderForm({
   onDone: () => void;
 }) {
   const configuration = useSettingsConfiguration();
+  const queries = useQueryClient();
+  const forget = () => forgetProviderModels(queries, provider.name);
   const [draft, setDraft] = useState({ api: provider.api, url: provider.url });
   const invalid = page.member ? remoteOnly(draft.url) : undefined;
   const changed =
@@ -497,6 +321,7 @@ function ProviderForm({
           { api: draft.api, base_url: draft.url.trim() },
         ],
       ]),
+    onSuccess: forget,
   });
   const named = provider.models.flatMap((m) =>
     namedBy(configuration.saved, m.reference),
@@ -509,7 +334,10 @@ function ProviderForm({
         ),
         ["providers", [provider.name], undefined],
       ]),
-    onSuccess: onDone,
+    onSuccess: () => {
+      forget();
+      onDone();
+    },
   });
   const keySaved =
     configuration.readiness?.credentials.models.find(
@@ -583,7 +411,10 @@ function ProviderForm({
           namespace="model"
           target={provider.name}
           baseline={configuration.revision}
-          onResult={configuration.onCredential}
+          onResult={(result) => {
+            forget();
+            configuration.onCredential(result);
+          }}
         />
       </FormLine>
       {save.isError || remove.isError ? (
@@ -595,7 +426,27 @@ function ProviderForm({
   );
 }
 
-/** 添加模型服务: a name, the protocol and the address; the key once it exists. */
+/** 常见服务: 自定义 (the empty form) first, then the presets by name. */
+const CUSTOM = "custom";
+const PRESET_OPTIONS = [
+  { value: CUSTOM, label: "自定义" },
+  ...MODEL_SERVICE_PRESETS.map((p) => ({
+    value: p.name,
+    label: p.label ?? p.name,
+  })),
+];
+const EMPTY_SERVICE = { name: "", api: "openai-chat-completions", url: "" };
+/** The common service the form still holds as filled in; 自定义 once edited. */
+const presetOf = (draft: typeof EMPTY_SERVICE) =>
+  MODEL_SERVICE_PRESETS.find(
+    (p) => p.name === draft.name && p.api === draft.api && p.url === draft.url,
+  )?.name ?? CUSTOM;
+
+/**
+ * 添加模型服务: a common service or 自定义, then a name, the protocol and
+ * the address (filled in by the common service, still editable); the key
+ * once it exists.
+ */
 function NewProvider({
   page,
   onAdded,
@@ -604,11 +455,8 @@ function NewProvider({
   onAdded: (name: string) => void;
 }) {
   const configuration = useSettingsConfiguration();
-  const [draft, setDraft] = useState({
-    name: "",
-    api: "openai-chat-completions",
-    url: "",
-  });
+  const queries = useQueryClient();
+  const [draft, setDraft] = useState(EMPTY_SERVICE);
   const name = draft.name.trim();
   const invalid = page.member ? remoteOnly(draft.url) : undefined;
   const save = useMutation({
@@ -616,7 +464,10 @@ function NewProvider({
       configuration.saveFields([
         ["providers", [name], { api: draft.api, base_url: draft.url.trim() }],
       ]),
-    onSuccess: () => onAdded(name),
+    onSuccess: () => {
+      forgetProviderModels(queries, name);
+      onAdded(name);
+    },
   });
   return (
     <RowForm
@@ -642,6 +493,25 @@ function NewProvider({
         </Button>
       }
     >
+      <FormLine label="常见服务">
+        <Select
+          label="常见服务"
+          value={presetOf(draft)}
+          onChange={(preset) => {
+            const chosen = MODEL_SERVICE_PRESETS.find((p) => p.name === preset);
+            setDraft(
+              chosen
+                ? {
+                    name: chosen.name,
+                    api: chosen.api,
+                    url: chosen.url,
+                  }
+                : EMPTY_SERVICE,
+            );
+          }}
+          options={PRESET_OPTIONS}
+        />
+      </FormLine>
       <FormLine label="名称">
         <TextField
           label="模型服务名称"

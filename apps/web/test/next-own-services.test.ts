@@ -219,12 +219,19 @@ it("lets the administrator provide models and parsing, and a member choose them 
       .getByRole("button", { name: "保存", exact: true })
       .click();
     await own.getByText("已保存", { exact: true }).waitFor();
+    // With its key saved, 添加模型 asks the service for its models: answered
+    // here by the page, so no request leaves the test; the name is typed.
+    await member.route(
+      (url) => url.pathname === "/api/configuration/provider-models",
+      (route) =>
+        route.fulfill({ status: 502, json: { code: "provider-unreachable" } }),
+    );
     await member
       .getByRole("button", { name: "为 mine 添加模型", exact: true })
       .click();
     const model = member.getByRole("group", { name: "mine 的新模型" });
     await model
-      .getByRole("textbox", { name: "mine 的新模型 的模型名", exact: true })
+      .getByRole("combobox", { name: "mine 的新模型 的模型名", exact: true })
       .fill("m1");
     await model.getByRole("button", { name: "添加", exact: true }).click();
     await member.locator('[data-item="model:mine/m1"]').waitFor();

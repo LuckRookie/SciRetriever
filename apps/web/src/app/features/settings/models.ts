@@ -1,3 +1,7 @@
+import {
+  parseModelReasoningLevels,
+  type ModelReasoningLevel,
+} from "@sciretriever/contracts";
 import type { JsonRecord } from "../../data/wire.js";
 import { field, text } from "./configuration.js";
 
@@ -82,6 +86,10 @@ export interface ModelEntry {
   image: boolean;
   stream: boolean;
   reasoning: string;
+  /** The levels it declares; none means its protocol's defaults. */
+  levels: readonly ModelReasoningLevel[] | undefined;
+  /** Anthropic adaptive thinking. */
+  adaptive: boolean;
   /** An administrator's model offered to members. */
   shared: boolean;
   lastTest: ProbeRecord | null;
@@ -141,6 +149,8 @@ export function modelPage(
       image: item.image === true,
       stream: item.stream === true,
       reasoning: text(item.reasoning) || "default",
+      levels: undefined,
+      adaptive: false,
       shared: item.shared === true,
       lastTest: probe(item.last_test),
       credential:
@@ -178,6 +188,8 @@ export function modelPage(
       image: config.image === true,
       stream: config.stream === true,
       reasoning: text(config.reasoning) || "default",
+      levels: parseModelReasoningLevels(config.reasoning_levels) ?? undefined,
+      adaptive: config.adaptive_thinking === true,
       shared: config.shared === true,
       lastTest: read?.lastTest ?? null,
       credential: read?.credential ?? null,
@@ -249,7 +261,7 @@ export function modelPage(
 }
 
 const REASONING: Readonly<Record<string, string>> = {
-  none: "不推理",
+  none: "关闭",
   minimal: "最低",
   low: "低",
   medium: "中",
@@ -260,17 +272,31 @@ const REASONING: Readonly<Record<string, string>> = {
 /** “推理强度 中”; nothing for a model left at its service's default. */
 export const reasoningText = (value: string) =>
   REASONING[value] ? `推理强度 ${REASONING[value]}` : "";
-/** The segments of 推理强度: low, medium, high, and the service's default. */
-export function reasoningChoices(current: string) {
+/** A level in words: “中”; an unknown one as it is saved. */
+export const reasoningLabel = (value: string) => REASONING[value] ?? value;
+/**
+ * The segments of 推理强度: the service's default, then the model's levels;
+ * a saved value outside them stays as one more, to be chosen away from.
+ */
+export function reasoningChoices(
+  current: string,
+  levels: readonly ModelReasoningLevel[],
+) {
   const items = [
     { id: "default", label: "默认" },
-    { id: "low", label: "低" },
-    { id: "medium", label: "中" },
-    { id: "high", label: "高" },
+    ...levels.map((id) => ({ id, label: reasoningLabel(id) })),
   ];
   return items.some((item) => item.id === current)
     ? items
-    : [...items, { id: current, label: REASONING[current] ?? current }];
+    : [...items, { id: current, label: reasoningLabel(current) }];
+}
+
+/** A model's last connection test in words, for its dot and its editor. */
+export function testState(m: ModelEntry) {
+  if (!m.lastTest) return { state: "untested", text: "未测试" } as const;
+  return m.lastTest.outcome === "passed"
+    ? ({ state: "passed", text: "测试通过" } as const)
+    : ({ state: "failed", text: "测试未通过" } as const);
 }
 
 /** A model's name for people: “gpt-6-luna”, never its reference. */

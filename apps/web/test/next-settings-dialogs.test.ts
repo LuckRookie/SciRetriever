@@ -152,7 +152,7 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
       name: "synthetic-service 的新模型",
     });
     await model
-      .getByRole("textbox", {
+      .getByRole("combobox", {
         name: "synthetic-service 的新模型 的模型名",
         exact: true,
       })

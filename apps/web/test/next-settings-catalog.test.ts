@@ -1,9 +1,12 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, it } from "vitest";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import {
   ConfigurationProbeSession,
   TypeScriptConfigurationOwner,
 } from "../../server/src/configuration/owner.js";
+import { ProviderModelListError } from "../../server/src/configuration/provider-models.js";
 import type { AgentTransport } from "../../server/src/agents/protocol.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
@@ -169,7 +172,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
       name: "vision-fixture 的新模型",
     });
     await newModel
-      .getByRole("textbox", {
+      .getByRole("combobox", {
         name: "vision-fixture 的新模型 的模型名",
         exact: true,
       })
@@ -338,7 +341,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     expect(await model.textContent()).toContain("浏览器获取 PDF选了它");
     // Renamed, the works that chose it follow it in the same save.
     await model
-      .getByRole("textbox", {
+      .getByRole("combobox", {
         name: "模型 remote-vision 的模型名",
         exact: true,
       })
@@ -400,6 +403,359 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
       .click();
     expect((await saved).status()).toBe(200);
     expect((await owner!.read()).configuration.providers).toEqual({});
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60000);
+
+const shots = process.env.SCIRETRIEVER_MODEL_SERVICE_SHOTS;
+async function shoot(page: Page, name: string, focus?: Locator) {
+  if (!shots) return;
+  await mkdir(shots, { recursive: true });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await focus?.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: join(shots, `${name}.png`) });
+}
+it("offers each model its own reasoning levels, fills a new model from what the service lists, words a list that did not come, and fills in a common service (page specs “设置 → 模型”)", async () => {
+  let owner: TypeScriptConfigurationOwner;
+  let baseline = "";
+  const asked: string[] = [];
+  let hold: Promise<void> | undefined;
+  const listed = [
+    {
+      id: "claude-haiku-9",
+      display_name: "Claude Haiku 9",
+      image: true,
+      adaptive_thinking: true,
+      reasoning_levels: ["low", "medium", "high"] as const,
+      context_window: 200_000,
+      max_output_tokens: 64_000,
+    },
+    ...Array.from({ length: 230 }, (_, i) => ({
+      id: `claude-archive-${i + 1}`,
+      context_window: 100_000,
+    })),
+  ];
+  const w = await nextWorkspace({
+    path: "/?view=set&setting=models",
+    ready: ".settings-content",
+    setup: async (env) => {
+      owner = new TypeScriptConfigurationOwner(env.home);
+      const initial = await owner.read();
+      await owner.publishConfiguration(
+        {
+          ...initial.configuration,
+          providers: {
+            claude: {
+              api: "anthropic-messages",
+              base_url: "https://anthropic.example.test/v1",
+            },
+            gpt: {
+              api: "openai-responses",
+              base_url: "https://openai.example.test/v1",
+            },
+          },
+          models: {
+            "claude/sonnet": {
+              reasoning: "high",
+              image: false,
+              stream: true,
+              shared: false,
+            },
+            "gpt/mini": {
+              reasoning: "default",
+              image: false,
+              stream: true,
+              shared: false,
+            },
+            "gpt/fixed": {
+              reasoning: "default",
+              reasoning_levels: [],
+              image: false,
+              stream: true,
+              shared: false,
+            },
+          },
+          analyze: { ...initial.configuration.analyze, model: null },
+          browser: { ...initial.configuration.browser, model: null },
+        },
+        initial.revision,
+        ["providers", "models", "analyze", "browser"],
+      );
+      for (const target of ["claude", "gpt"])
+        await owner.credential(
+          { namespace: "model", target, kind: "set", value: "synthetic-key" },
+          (await owner.read()).revision,
+        );
+      baseline = (await owner.read()).revision;
+    },
+    configuration: () => ({
+      runtime_revision: baseline,
+      read: (signal) => owner.read(signal),
+      status: (signal) => owner.status(signal),
+      publishConfiguration: (configuration, revision, sections, signal) =>
+        owner.publishConfiguration(configuration, revision, sections, signal),
+      credential: (edit, revision, signal) =>
+        owner.credential(edit, revision, signal),
+      listProviderModels: async (provider) => {
+        asked.push(provider);
+        await hold;
+        hold = undefined;
+        if (provider !== "claude")
+          throw new ProviderModelListError("provider-credential-rejected");
+        return {
+          provider,
+          api: "anthropic-messages",
+          endpoint: "https://anthropic.example.test/v1/models",
+          models: listed,
+          truncated: false,
+          total_returned: listed.length,
+        };
+      },
+    }),
+  });
+  try {
+    const page = w.page;
+    const segments = (scope: Locator) =>
+      scope.getByRole("tab").allTextContents();
+    const published = () =>
+      page.waitForResponse(
+        (r) => new URL(r.url()).pathname === "/api/configuration/publish-json",
+      );
+    // Anthropic: 默认 (the service decides), then low to max; adaptive
+    // thinking beside the other capabilities.
+    await page.getByRole("button", { name: "sonnet", exact: true }).click();
+    const sonnet = page.getByRole("group", { name: "模型 sonnet" });
+    await expect
+      .poll(() => segments(sonnet))
+      .toEqual(["默认", "低", "中", "高", "很高", "最高"]);
+    expect(
+      await sonnet
+        .getByRole("tab", { name: "默认", exact: true })
+        .locator("[title]")
+        .getAttribute("title"),
+    ).toBe("由服务商决定");
+    expect(
+      await sonnet.getByRole("checkbox", { name: "自适应思考" }).count(),
+    ).toBe(1);
+    await shoot(page, "anthropic-model-levels", sonnet);
+    // OpenAI: off and minimal too, no adaptive thinking.
+    await page.getByRole("button", { name: "mini", exact: true }).click();
+    const mini = page.getByRole("group", { name: "模型 mini" });
+    await expect
+      .poll(() => segments(mini))
+      .toEqual(["默认", "关闭", "最低", "低", "中", "高", "很高"]);
+    expect(
+      await mini.getByRole("checkbox", { name: "自适应思考" }).count(),
+    ).toBe(0);
+    // A model that takes no level says so instead of the segments.
+    await page.getByRole("button", { name: "fixed", exact: true }).click();
+    const fixed = page.getByRole("group", { name: "模型 fixed" });
+    await fixed.getByText("这个模型不调推理强度", { exact: true }).waitFor();
+    expect(await fixed.getByRole("tablist").count()).toBe(0);
+    // Editing a model asks the service nothing.
+    expect(asked).toEqual([]);
+
+    // 添加模型 on a service with its key asks it once for its models; a
+    // name typed before the list comes is filled in when it does.
+    let release = () => {};
+    hold = new Promise<void>((done) => (release = done));
+    const listing = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/configuration/provider-models",
+    );
+    await page
+      .getByRole("button", { name: "为 claude 添加模型", exact: true })
+      .click();
+    const adding = page.getByRole("group", { name: "claude 的新模型" });
+    const name = adding.getByRole("combobox", {
+      name: "claude 的新模型 的模型名",
+      exact: true,
+    });
+    const checked = (label: string) =>
+      adding.getByRole("checkbox", { name: label, exact: true }).isChecked();
+    await name.fill("claude-haiku-9");
+    release();
+    expect((await listing).status()).toBe(200);
+    await expect.poll(() => checked("自适应思考")).toBe(true);
+    expect(await checked("图像输入")).toBe(true);
+    expect(await segments(adding)).toEqual(["默认", "低", "中", "高"]);
+    // Typed away from a listed name, what it filled in goes back.
+    await name.fill("");
+    expect(await checked("自适应思考")).toBe(false);
+    expect(await segments(adding)).toEqual([
+      "默认",
+      "低",
+      "中",
+      "高",
+      "很高",
+      "最高",
+    ]);
+    await adding.getByRole("tab", { name: "最高", exact: true }).click();
+    // A long list draws its first 200 and asks for more letters.
+    await adding.getByRole("button", { name: "全部选项" }).click();
+    const options = page.getByRole("listbox").getByRole("option");
+    await expect.poll(() => options.count()).toBe(200);
+    await page.getByText("继续输入以缩小范围", { exact: true }).waitFor();
+    await shoot(page, "add-model-list");
+    await name.fill("haiku");
+    await expect.poll(() => options.count()).toBe(1);
+    expect(await options.first().textContent()).toBe(
+      "Claude Haiku 9上下文 200K · 输出 64K",
+    );
+    await options.first().click();
+    expect(await name.inputValue()).toBe("claude-haiku-9");
+    expect(await checked("图像输入")).toBe(true);
+    expect(await checked("自适应思考")).toBe(true);
+    expect(await segments(adding)).toEqual(["默认", "低", "中", "高"]);
+    // 最高 is not one of its levels: back to 默认, nothing to block the save.
+    const selectedTab = () =>
+      adding.locator('[role="tab"][aria-selected="true"]').textContent();
+    expect(await selectedTab()).toBe("默认");
+    // An item that says nothing of image or adaptive thinking: off again.
+    await name.fill("archive-7");
+    await page
+      .getByRole("option", { name: "claude-archive-7", exact: true })
+      .click();
+    expect(await name.inputValue()).toBe("claude-archive-7");
+    expect(await checked("图像输入")).toBe(false);
+    expect(await checked("自适应思考")).toBe(false);
+    await name.fill("haiku");
+    await options.first().click();
+    expect(await checked("自适应思考")).toBe(true);
+    // What was filled in can still be changed.
+    await adding.getByRole("tab", { name: "中", exact: true }).click();
+    let saved = published();
+    await adding.getByRole("button", { name: "添加", exact: true }).click();
+    const request = await saved;
+    expect(request.status()).toBe(200);
+    const body = request.request().postDataJSON() as {
+      configuration: { models: Record<string, unknown> };
+    };
+    expect(body.configuration.models["claude/claude-haiku-9"]).toEqual({
+      reasoning: "medium",
+      image: true,
+      stream: true,
+      reasoning_levels: ["low", "medium", "high"],
+      adaptive_thinking: true,
+    });
+    expect(
+      (await owner!.read()).configuration.models["claude/claude-haiku-9"],
+    ).toMatchObject({
+      reasoning: "medium",
+      reasoning_levels: ["low", "medium", "high"],
+      adaptive_thinking: true,
+      image: true,
+    });
+    // Opened again, the list is the one that came; 重新获取 asks again.
+    await page
+      .getByRole("button", { name: "为 claude 添加模型", exact: true })
+      .click();
+    const again = page.getByRole("group", { name: "claude 的新模型" });
+    const refetch = again.getByRole("button", {
+      name: "重新获取",
+      exact: true,
+    });
+    await refetch.waitFor();
+    expect(asked).toEqual(["claude"]);
+    await refetch.click();
+    await expect.poll(() => asked).toEqual(["claude", "claude"]);
+    // The service's address changed: 添加模型 asks it again.
+    await page
+      .getByRole("button", { name: "编辑服务 claude", exact: true })
+      .click();
+    const claude = page.getByRole("group", { name: "claude 的服务设置" });
+    await claude
+      .getByRole("textbox", { name: "claude 的地址", exact: true })
+      .fill("https://anthropic.example.test/v2");
+    saved = published();
+    await claude.getByRole("button", { name: "保存", exact: true }).click();
+    expect((await saved).status()).toBe(200);
+    await page
+      .getByRole("button", { name: "为 claude 添加模型", exact: true })
+      .click();
+    await expect.poll(() => asked.length).toBe(3);
+
+    // A list that did not come says why in plain words; the name is typed
+    // and saved, with the protocol's levels and nothing declared.
+    await page
+      .getByRole("button", { name: "为 gpt 添加模型", exact: true })
+      .click();
+    const typed = page.getByRole("group", { name: "gpt 的新模型" });
+    await typed
+      .getByText("未能获取模型列表：密钥被服务商拒绝", { exact: true })
+      .waitFor();
+    await typed
+      .getByRole("combobox", { name: "gpt 的新模型 的模型名", exact: true })
+      .fill("typed-model");
+    expect(await segments(typed)).toEqual([
+      "默认",
+      "关闭",
+      "最低",
+      "低",
+      "中",
+      "高",
+      "很高",
+    ]);
+    saved = published();
+    await typed.getByRole("button", { name: "添加", exact: true }).click();
+    expect((await saved).status()).toBe(200);
+    const typedModel = (await owner!.read()).configuration.models[
+      "gpt/typed-model"
+    ];
+    expect(typedModel).toMatchObject({ reasoning: "default" });
+    expect(typedModel).not.toHaveProperty("reasoning_levels");
+    // An existing model's editor does not repeat why the list did not come.
+    await page.getByRole("button", { name: "mini", exact: true }).click();
+    const miniAgain = page.getByRole("group", { name: "模型 mini" });
+    await miniAgain.waitFor();
+    expect(await miniAgain.getByText(/未能获取模型列表/u).count()).toBe(0);
+
+    // 常见服务 fills in the name, protocol and address, still editable.
+    await page
+      .getByRole("button", { name: "添加模型服务", exact: true })
+      .click();
+    const service = page.getByRole("group", { name: "新的模型服务" });
+    await select(page, "常见服务", "anthropic");
+    expect(
+      await service
+        .getByRole("textbox", { name: "模型服务名称", exact: true })
+        .inputValue(),
+    ).toBe("anthropic");
+    expect(
+      await service
+        .getByRole("textbox", { name: "模型服务地址", exact: true })
+        .inputValue(),
+    ).toBe("https://api.anthropic.com/v1");
+    expect(
+      await service
+        .getByRole("button", { name: /模型服务协议/u })
+        .textContent(),
+    ).toContain("Anthropic Messages");
+    await select(page, "常见服务", "zhipu（智谱）");
+    expect(
+      await service
+        .getByRole("textbox", { name: "模型服务地址", exact: true })
+        .inputValue(),
+    ).toBe("https://open.bigmodel.cn/api/paas/v4");
+    expect(
+      await service
+        .getByRole("button", { name: /模型服务协议/u })
+        .textContent(),
+    ).toContain("OpenAI Chat Completions");
+    // Edited after a common service was chosen: 自定义, the edits kept.
+    await service
+      .getByRole("textbox", { name: "模型服务地址", exact: true })
+      .fill("https://open.bigmodel.cn/api/paas/v5");
+    expect(
+      await service.getByRole("button", { name: /常见服务/u }).textContent(),
+    ).toContain("自定义");
+    expect(
+      await service
+        .getByRole("textbox", { name: "模型服务名称", exact: true })
+        .inputValue(),
+    ).toBe("zhipu");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

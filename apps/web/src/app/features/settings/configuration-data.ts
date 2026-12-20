@@ -100,6 +100,66 @@ export const MODEL_APIS = [
   { value: "anthropic-messages", label: "Anthropic Messages" },
 ] as const;
 
+/**
+ * 常见服务: a new model service's name, protocol and address, filled in
+ * when chosen and still editable; the label adds a Chinese name.
+ */
+export const MODEL_SERVICE_PRESETS: readonly {
+  name: string;
+  label?: string;
+  api: (typeof MODEL_APIS)[number]["value"];
+  url: string;
+}[] = [
+  {
+    name: "openai",
+    api: "openai-responses",
+    url: "https://api.openai.com/v1",
+  },
+  {
+    name: "anthropic",
+    api: "anthropic-messages",
+    url: "https://api.anthropic.com/v1",
+  },
+  {
+    name: "deepseek",
+    api: "openai-chat-completions",
+    url: "https://api.deepseek.com/v1",
+  },
+  {
+    name: "openrouter",
+    api: "openai-chat-completions",
+    url: "https://openrouter.ai/api/v1",
+  },
+  {
+    name: "gemini",
+    api: "openai-chat-completions",
+    url: "https://generativelanguage.googleapis.com/v1beta/openai",
+  },
+  {
+    name: "dashscope",
+    label: "dashscope（阿里云百炼）",
+    api: "openai-chat-completions",
+    url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  },
+  {
+    name: "siliconflow",
+    label: "siliconflow（硅基流动）",
+    api: "openai-chat-completions",
+    url: "https://api.siliconflow.cn/v1",
+  },
+  {
+    name: "moonshot",
+    api: "openai-chat-completions",
+    url: "https://api.moonshot.cn/v1",
+  },
+  {
+    name: "zhipu",
+    label: "zhipu（智谱）",
+    api: "openai-chat-completions",
+    url: "https://open.bigmodel.cn/api/paas/v4",
+  },
+];
+
 export const MODEL_REASONING = [
   "default",
   "none",
