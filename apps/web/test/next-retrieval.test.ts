@@ -393,10 +393,9 @@ it("ends a search capped by relevance with the sentence that says so, in place o
     await w.close();
   }
 }, 60000);
-it("groups hits by paper with their place in it, folds after three, opens the context column with the first chosen hit, and says one thing when nothing matches", async () => {
+it("groups hits by paper with their place in it, folds after three, offers one length control and no context column, and says one thing when nothing matches", async () => {
   const w = await workspace();
   try {
-    const context = w.page.getByRole("complementary", { name: "上下文" });
     // The paper read as a long document, which was not proofread page by page.
     await w.page.route(
       (url) => url.pathname.endsWith("/query/read"),
@@ -465,15 +464,27 @@ it("groups hits by paper with their place in it, folds after three, opens the co
     expect(await first.getByRole("button", { name: "固定来源" }).count()).toBe(
       0,
     );
-    // No context column until a hit is chosen.
-    expect(await context.count()).toBe(0);
-    await first.getByTestId("retrieval-basket").click();
-    await context.waitFor();
-    expect(await context.textContent()).toContain("已选择 1 条片段");
-    await first
-      .getByRole("button", { name: "移出上下文", exact: true })
-      .click();
-    await context.waitFor({ state: "detached" });
+    // 2-D22: no context column, nothing to add to one.
+    expect(await first.getByRole("button", { name: /上下文/u }).count()).toBe(
+      0,
+    );
+    expect(
+      await w.page.getByRole("complementary", { name: "上下文" }).count(),
+    ).toBe(0);
+    // 2-B15: one length control in words; its bytes stay in the request.
+    await choose(w.page, "结果长度", "标准");
+    expect(
+      await w.page.locator(".retrieval-options").textContent(),
+    ).not.toMatch(/字节|传输预算|最长/u);
+    await w.page.getByRole("button", { name: /结果长度/u }).click();
+    expect(await w.page.getByRole("option").allTextContents()).toEqual([
+      "简短",
+      "标准",
+      "较长",
+    ]);
+    await w.page.getByRole("option", { name: "较长", exact: true }).click();
+    await search(w.page, "observation", "source");
+    expect(w.requests.at(-1)?.budget.max_bytes).toBe(65536);
     // Nothing found: one sentence and one suggestion, nothing else.
     await search(w.page, "nonexistentfixtureword", "source");
     await expect
@@ -618,7 +629,7 @@ it("keeps late or failed searches from replacing a newer page and permits an exp
 
 // Each poll follows a full page navigation, which can take more than the
 // default second to boot and render on a loaded machine.
-it("opens the fixed hit after a new default is published and restores the query and basket on return", async () => {
+it("opens the fixed hit after a new default is published and restores the query and its results on return", async () => {
   const w = await workspace();
   try {
     await search(w.page, "纳米晶", "knowledge");
@@ -639,7 +650,6 @@ it("opens the fixed hit after a new default is published and restores the query 
         .inputValue(),
     ).toBe("纳米晶");
     await search(w.page, "observation", "source");
-    await w.page.locator('[data-testid="retrieval-basket"]').first().click();
     const count = await w.page
       .locator('[data-testid="retrieval-result"]')
       .count();
@@ -680,7 +690,6 @@ it("opens the fixed hit after a new default is published and restores the query 
     expect(
       await w.page.locator('[data-testid="retrieval-result"]').count(),
     ).toBe(count);
-    expect(await w.page.locator(".context-basket li").count()).toBe(1);
     await w.page.goto(knowledgeUrl);
     await expect
       .poll(() => w.page.locator("main").textContent(), { timeout: 20_000 })
@@ -890,42 +899,6 @@ it("marks a hit on the library's translation, shows that translation in sans and
     await expect
       .poll(() => translated.locator(".fixed-quote").textContent())
       .toContain("nanocrystal");
-    // 加入上下文 keeps the original's reference and evidence.
-    await translated.getByTestId("retrieval-basket").click();
-    const collected = await page.evaluate(
-      () => document.querySelector(".context-basket")?.textContent ?? "",
-    );
-    expect(collected).toContain("纳米晶的合成与原始观测");
-    const basket = page.getByRole("complementary", { name: "上下文" });
-    expect(await basket.getByTestId("basket-translated").textContent()).toBe(
-      "译文",
-    );
-    // The copy says it is a machine translation; its source is the original's.
-    await page
-      .context()
-      .grantPermissions(["clipboard-read", "clipboard-write"], {
-        origin: w.origin,
-      });
-    await basket.getByRole("button", { name: "复制为 Markdown" }).click();
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toContain(retrievalStrings.translatedNote("zh-Hans"));
-    const markdown = await page.evaluate(() => navigator.clipboard.readText());
-    expect(retrievalStrings.translatedNote("zh-Hans")).toBe(
-      "译文（机器翻译，简体中文）；引用请以出处的原文为准。",
-    );
-    // For a person: the quote, the reference as the reader's “复制引用”
-    // writes it, and the place, where the translation says so.
-    const { title } = (
-      await w.env.app.library.detail(w.env.parseRequest.literature_id)
-    ).literature.metadata;
-    expect(markdown.split("\n\n")).toEqual([
-      "> 纳米晶的合成与原始观测。",
-      expect.stringContaining(`${title}.`),
-      expect.stringMatching(
-        /^\S.* · 译文（机器翻译，简体中文）；引用请以出处的原文为准。$/u,
-      ),
-    ]);
     // 在全文中查看 opens the original's passage in the full text view, its
     // reading left as chosen.
     await translated.getByTestId("retrieval-source").click();

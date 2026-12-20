@@ -660,7 +660,7 @@ React以React Aria管理键盘/焦点/浮层，TanStack Query管理请求生命�
 
 工作区将命中映射为有类型的固定来源：文档保留 literature/document/asset ID、表示与资产 hash、UTF-8 范围；旧知识／综合保留 artifact、content/manifest/statement hash；元数据保留 literature、revision/hash。URL 的 `source` 区分来源种类，`from=ask` 表达返回入口；服务端只接受有界 scalar 字段，客户端重新解析并在读取时校验。它们不是处理器 result ID，后续结果导航必须另行绑定 result 引用。
 
-`RetrievalState` 由单个工作区实例持有，保存检索草稿、已返回结果、continuation 与上下文篮子；离开页面 abort 当前请求，旧回执不能覆盖新页面。浏览器后退和“返回检索”使用会话内状态；刷新仍可读取固定来源，但不承诺恢复整份结果篮子或自动重发检索。UI 状态不写 catalog，也不成为另一份知识事实。
+`RetrievalState` 由单个工作区实例持有，保存检索草稿、已返回结果与 continuation；离开页面 abort 当前请求，旧回执不能覆盖新页面。浏览器后退和“返回检索”使用会话内状态；刷新仍可读取固定来源，但不承诺恢复结果或自动重发检索。UI 状态不写 catalog，也不成为另一份知识事实。
 
 合成预览的 `WorkbenchSession.runAgent()` 仍只执行一次决定。生产 flow 则在每次安全点使用同一会话的 `runAutomaticStep()`，可在模型调用之间受理指导、暂停、接管、人工动作与交还。生产工作台的配置 HTTP 接口复用同一 TypeScript Configuration owner；保存普通配置后分别显示已保存 revision 和运行中 Application 的重启需求。当前正式 TS/HTTP/Web 回环测试覆盖真实 Cloak page、统一 PDF 接纳、最终反馈及 Library 阅读衔接；真实 Publisher 站点仍需独立现场证据。
 

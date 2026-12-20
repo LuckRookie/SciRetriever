@@ -551,9 +551,10 @@ it("recovers archive issues and parses a new supplement in the same run, readabl
     expect(await issue.locator(".archive-issue-steps").innerText()).toBe(
       "问题步骤：文献标签",
     );
-    // A failed tags step skips nothing (technical 04 §6.8): no “连带跳过”.
+    // A failed tags step skips nothing (technical 04 §6.8): no “连带跳过”;
+    // the paper still reads, only its arrangement is not complete (2-B3).
     expect(await issue.locator(".ui-description").innerText()).toMatch(
-      /^(影响阅读|不影响阅读)$/u,
+      /^(影响整理完成|不影响阅读)$/u,
     );
     expect(
       await issue
@@ -573,13 +574,16 @@ it("recovers archive issues and parses a new supplement in the same run, readabl
       });
       await issue.getByRole("checkbox").uncheck({ force: true });
     }
-    // The raw code is not on the page; “复制诊断信息” copies it (rule 8).
+    // The raw code is not on the page; the group's “更多 → 复制诊断信息”
+    // copies it (rule 8, 2-B30).
     expect(await group.innerText()).not.toContain("tags-failed");
+    expect(await group.getByText("复制诊断信息").count()).toBe(0);
     await p.context().grantPermissions(["clipboard-read", "clipboard-write"], {
       origin: new URL(p.url()).origin,
     });
-    await group
-      .getByRole("button", { name: "复制诊断信息", exact: true })
+    await group.getByRole("button", { name: "更多", exact: true }).click();
+    await p
+      .getByRole("menuitem", { name: "复制诊断信息", exact: true })
       .click();
     await p.locator(".ui-toast", { hasText: "已复制诊断信息" }).waitFor();
     const copied = await p.evaluate(() => navigator.clipboard.readText());

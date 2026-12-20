@@ -193,6 +193,18 @@ function subscribeDocking(change: () => void) {
   return () => media.removeEventListener("change", change);
 }
 
+/**
+ * How wide a doubt's differences may open to the left of its margin mark
+ * (reading-experience 2.5), so they keep off the text; undefined when the
+ * window leaves less than a readable width there, and they open below.
+ */
+function doubtRoom(anchor: HTMLElement | undefined): number | undefined {
+  if (!anchor) return undefined;
+  // The popover's 8 px offset and 8 px from the window's edge.
+  const room = anchor.getBoundingClientRect().left - 16;
+  return room >= 260 ? Math.min(400, room) : undefined;
+}
+
 /** “排版 → 标出重点词”, on unless turned off in this browser (spec 3.3.2). */
 const KEY_TERMS = "sciretriever:reader:key-terms:v1";
 /** The left page's width while the PDF stands beside the reading copy (ADR 0071). */
@@ -4519,6 +4531,9 @@ export default function Reader() {
       <AnchoredPopover
         label="疑点"
         triggerRef={doubtAnchor}
+        // Beside the margin's “疑点”, off the text, when the window leaves
+        // room on the left; below it otherwise.
+        beside={doubtRoom(doubt?.anchor)}
         isOpen={!!doubt}
         onOpenChange={(open) => {
           if (!open) setDoubt(null);

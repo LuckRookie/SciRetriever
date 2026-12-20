@@ -210,8 +210,8 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
     const rows = tagging.locator(".ui-row");
     expect(await rows.locator(".ui-row-name").allTextContents()).toEqual([
       "每篇标签上限",
-      "候选标签数量",
-      "补标批量",
+      "候选标签数量每个主题交给模型挑选的候选标签数",
+      "补标批量为已有文献补标签时每批的篇数",
     ]);
     expect(await tagging.getByRole("button", { name: /保存/u }).count()).toBe(
       0,

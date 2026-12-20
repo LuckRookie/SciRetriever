@@ -243,9 +243,6 @@ export const retrievalStrings = {
     "按词匹配，不扩展同义词。解析全文时保存的译文也已建入索引，可用中文检索英文文献。",
   translated: "译文",
   translatedLabel: "命中的是文献库中的译文，出处为原文的对应段落",
-  /** Before a translated hit's text in the copied context. */
-  translatedNote: (language: string) =>
-    `译文（机器翻译，${translationLanguageName(language)}）；引用请以出处的原文为准。`,
   kindsAll: "全文与知识",
   kindsSource: "仅全文",
   kindsKnowledge: "仅知识",
@@ -567,6 +564,13 @@ export function lookupReason(code: string): string {
 /** Transport diagnostics are codes, never copy for a human-facing notification. */
 export function serviceMessage(code: string): string {
   return (
+    knownServiceMessage(code) ??
+    "操作未完成，请重试；若问题持续，请查看任务详情或服务日志。"
+  );
+}
+/** The words for a code, or null when the code has none. */
+export function knownServiceMessage(code: string): string | null {
+  return (
     (
       {
         "invalid-contract": "返回内容无法通过验证，未显示不匹配的材料。",
@@ -671,7 +675,7 @@ export function serviceMessage(code: string): string {
         "correction-edit-conflict": "矫正与当前文字存在冲突，请重新核对",
         "page-content-missing": "页面正文尚未完整确认",
       } as Record<string, string>
-    )[code] ?? "操作未完成，请重试；若问题持续，请查看任务详情或服务日志。"
+    )[code] ?? null
   );
 }
 

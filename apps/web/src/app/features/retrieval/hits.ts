@@ -2,15 +2,13 @@ import type {
   KnowledgeContextItem,
   LiteratureDetail,
 } from "@sciretriever/contracts";
-import { paperCitation, paperTitle } from "../../data/library.js";
-import { retrievalStrings } from "../../strings.js";
 
 /** The translation language of a hit on the library's translation; null for any other. */
 export const translatedHit = (item: KnowledgeContextItem) =>
   "matched" in item && item.matched === "translation"
     ? (item.language ?? "zh-Hans")
     : null;
-export const textOf = (item: KnowledgeContextItem) =>
+const textOf = (item: KnowledgeContextItem) =>
   item.kind === "generated-result"
     ? item.text || "该结果超过本次预算，可打开完整结果。"
     : item.text;
@@ -116,41 +114,4 @@ export function hitText(
   )
     lines.shift();
   return lines.join("\n");
-}
-/**
- * The chosen hits as Markdown for a person (page specs “全文检索”): the
- * quote, the paper's reference as the reader's “复制引用” writes it, and
- * where in the paper the quote sits. A translated hit says so on that last
- * line. The fixed references for an Agent stay in the JSON export.
- */
-export function contextMarkdown(
-  items: readonly KnowledgeContextItem[],
-  paper: (id: string) => LiteratureDetail | undefined,
-): string {
-  return items
-    .map((item) => {
-      const papers = (
-        item.kind === "generated-result"
-          ? item.source_literature_ids
-          : [item.literature_id]
-      )
-        .map(paper)
-        .filter((found): found is LiteratureDetail => !!found);
-      const title =
-        item.kind === "generated-result" || !papers[0]
-          ? null
-          : paperTitle(papers[0]);
-      const quote = hitText(item, title)
-        .replace(/^#{1,6}[ \t]+/gmu, "")
-        .trimEnd()
-        .split("\n")
-        .map((line) => `> ${line}`.trimEnd())
-        .join("\n");
-      const language = translatedHit(item);
-      const place = language
-        ? `${hitPlace(item, title)} · ${retrievalStrings.translatedNote(language)}`
-        : hitPlace(item, title);
-      return [quote, ...papers.map(paperCitation), place].join("\n\n");
-    })
-    .join("\n\n---\n\n");
 }

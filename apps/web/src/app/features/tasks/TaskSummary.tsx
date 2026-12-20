@@ -29,7 +29,7 @@ import {
   shortTime,
   skipReasons,
 } from "../../strings.js";
-import { TaskUsage } from "./TaskRun.js";
+import { IssuesLink, TaskUsage } from "./TaskRun.js";
 import { problemText } from "../sources/problem.js";
 import { CitationScope, TaskScope } from "./TaskScope.js";
 import { CitationSources } from "./CitationSources.js";
@@ -237,19 +237,19 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
         )}
         {!pdf && !running && ended.action ? (
           <div className="task-summary-actions">
-            <Button
-              variant="text"
-              size="compact"
-              onPress={() =>
-                navigate(
-                  ended.action === "models"
-                    ? { view: "set", setting: "models", literature: null }
-                    : { view: "archive", literature: null },
-                )
-              }
-            >
-              {ended.action === "models" ? "前往模型设置" : "查看解析待补"}
-            </Button>
+            {ended.action === "models" ? (
+              <Button
+                variant="text"
+                size="compact"
+                onPress={() =>
+                  navigate({ view: "set", setting: "models", literature: null })
+                }
+              >
+                前往模型设置
+              </Button>
+            ) : (
+              <IssuesLink literature={ended.paper} />
+            )}
           </div>
         ) : null}
         {running && total > 1 ? (
@@ -310,11 +310,13 @@ function failureCode(value: JsonRecord): string | null {
 /**
  * Why the failed and unhandled items ended, grouped by a short phrase
  * (“1 篇书目缺少必填项”), and the one thing a person can do about them
- * (page specs “解析全文与加工任务的逐篇结果”).
+ * (page specs “解析全文与加工任务的逐篇结果”). 解析待补 is narrowed to the
+ * one paper that failed (2-B6); with several, each paper's row carries it.
  */
 function endedReasons(task: TaskDetail): {
   groups: [string, number][];
   action: "models" | "issues" | null;
+  paper: string | null;
 } {
   const groups = new Map<string, number>();
   const add = (phrase: string) =>
@@ -361,7 +363,12 @@ function endedReasons(task: TaskDetail): {
           : null;
     add((outcome && problemPhrase(outcome)) ?? "未处理");
   }
-  return { groups: [...groups.entries()], action };
+  const failed = task.targets.filter((t) => t.stage === "failed");
+  return {
+    groups: [...groups.entries()],
+    action,
+    paper: failed.length === 1 ? taskLiteratureId(task.job, failed[0]!) : null,
+  };
 }
 
 function PdfSummary({

@@ -18,6 +18,7 @@ import {
   IconButton,
   LocalTime,
   Menu,
+  RichTitle,
   SearchField,
   Skeleton,
   progressTone,
@@ -27,13 +28,18 @@ import { useApi } from "../../data/query.js";
 import { publishedCount } from "../../data/progress-tasks.js";
 import { pacedInterval } from "../../data/polling.js";
 import { ApiError } from "../../data/api.js";
-import { paperTitle, readLiterature } from "../../data/library.js";
+import {
+  paperTitle,
+  paperTitleParts,
+  readLiterature,
+} from "../../data/library.js";
 import { navigate, useUrlState } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import { TaskPage } from "./TaskPage.js";
 import { SourceResults } from "./SourceResults.js";
 import { TaskSummary } from "./TaskSummary.js";
-import { errorMessage, skipReasons } from "../../strings.js";
+import { TaskProblems } from "./TaskProblems.js";
+import { errorMessage } from "../../strings.js";
 import { jobRecord, record, type JsonRecord } from "../../data/wire.js";
 import {
   acquisitionTask,
@@ -110,9 +116,6 @@ export function TaskBadge({ job }: { job: JsonRecord }) {
  * other place that shows the paper, so the list does not read it twice).
  */
 export function TaskName({ job }: { job: JsonRecord }) {
-  return <>{useTaskName(job)}</>;
-}
-function useTaskName(job: JsonRecord): string {
   const api = useApi(),
     id = taskPaperId(job);
   const paper = useQuery({
@@ -121,7 +124,17 @@ function useTaskName(job: JsonRecord): string {
     enabled: !!id,
     staleTime: 60_000,
   });
-  return taskTitle(job, paper.data ? paperTitle(paper.data) : null);
+  const title = paper.data ? paperTitle(paper.data) : null,
+    name = taskTitle(job, title);
+  // The paper's title with its sub- and superscripts, as the library shows it (2-B7).
+  return paper.data && title && name.endsWith(title) ? (
+    <>
+      {name.slice(0, name.length - title.length)}
+      <RichTitle parts={paperTitleParts(paper.data)} />
+    </>
+  ) : (
+    <>{name}</>
+  );
 }
 export default function Tasks() {
   const api = useApi(),
@@ -469,6 +482,8 @@ function diagnostics(
       ...(task
         ? {
             status: task.job.status,
+            // Every target by id: the number “原因未记录” gives is the end of one.
+            targets: task.targets,
             policy: task.policy,
             budget: task.budget,
             runtime_failure: task.runtime_failure,
@@ -591,26 +606,6 @@ function ProgressBar({
     </span>
   );
 }
-function detailsText(value: JsonRecord, task: TaskDetail): string {
-  // Why it was skipped: the operation's receipt, else the skip's own event.
-  const receipt = task.results.find((r) => r.target_id === value.target_id),
-    outcome =
-      receipt?.disposition === "skipped" &&
-      receipt.result &&
-      typeof receipt.result === "object" &&
-      "outcome" in receipt.result
-        ? String(receipt.result.outcome)
-        : String(value.skipped_reason);
-  if (skipReasons[outcome]) return skipReasons[outcome];
-  // A failed attempt keeps its stable failure as `{code, …}`.
-  const failure = value.failure;
-  if (failure && typeof failure === "object" && "code" in failure)
-    return errorMessage(new Error(String(failure.code)));
-  for (const name of ["reason", "message", "detail", "code", "kind", "status"])
-    if (typeof value[name] === "string")
-      return errorMessage(new Error(String(value[name])));
-  return "未记录原因。";
-}
 /** What a refused control means, in words (31.6). */
 const TASK_CONFLICTS: Readonly<Record<string, string>> = {
   "processing-terminal": "该任务已结束，无法再操作；状态已刷新。",
@@ -696,6 +691,8 @@ export function TaskDetails({ id }: { id: string }) {
     await refresh();
   };
   const collection = task.collections.at(-1);
+  // 逐篇结果 lists each target, its failure on its row (page specs “解析全文与加工任务的逐篇结果”).
+  const rowsShown = !task.acquisition_traces?.length;
   return (
     <div className="task-detail">
       <header className="task-detail-header">
@@ -789,7 +786,7 @@ export function TaskDetails({ id }: { id: string }) {
           </ul>
         </Card>
       ) : null}
-      <TaskRun id={id} targets={!task.acquisition_traces?.length} />
+      <TaskRun id={id} targets={rowsShown} />
       {processor &&
       collection &&
       typeof collection.collection_id === "string" ? (
@@ -835,39 +832,7 @@ export function TaskDetails({ id }: { id: string }) {
       {task.results.map((result, index) => (
         <ResultLink key={index} result={result} task={task} id={id} />
       ))}
-      {[
-        ["未处理", task.skipped],
-        ["失败", task.failures],
-      ].map(([label, values]) => {
-        const list = values as readonly JsonRecord[];
-        return list.length ? (
-          <Disclosure
-            key={String(label)}
-            title={`${label} ${list.length} 项`}
-            defaultExpanded={label === "失败"}
-          >
-            {list.map((value, index) => (
-              <div key={index}>
-                <p>{detailsText(value, task)}</p>
-                {[
-                  "knowledge-unconfigured",
-                  "agent-role-unconfigured",
-                  "agent-unconfigured",
-                  "agent-configuration",
-                ].some((code) =>
-                  JSON.stringify(value).includes(`"${code}"`),
-                ) ? (
-                  // The summary carries “前往模型设置”: one action per failure.
-                  <p>
-                    分析模型尚未配置或配置不可用。请在设置中配置模型与角色，保存并重启
-                    Web 后，回到此任务重试；未修复配置时重试仍会失败。
-                  </p>
-                ) : null}
-              </div>
-            ))}
-          </Disclosure>
-        ) : null;
-      })}
+      <TaskProblems task={task} rowsShown={rowsShown} />
       {!task.targets.length && !task.results.length ? (
         <EmptyState title="任务尚未形成逐项结果" />
       ) : null}

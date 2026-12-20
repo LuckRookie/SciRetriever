@@ -1,5 +1,5 @@
 import { correctedDocumentFixture } from "../../server/test/corrected-document-fixture.js";
-import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,10 +131,6 @@ it("rebuilds the v4 index explicitly and searches Context in the real browser pa
     await page
       .getByRole("searchbox", { name: "问题或关键词", exact: true })
       .fill("synthetic");
-    // The context column appears only with the first chosen hit.
-    expect(
-      await page.getByRole("complementary", { name: "上下文" }).count(),
-    ).toBe(0);
     await page
       .getByRole("main")
       .getByRole("button", { name: "检索", exact: true })
@@ -157,44 +153,6 @@ it("rebuilds the v4 index explicitly and searches Context in the real browser pa
     await expect
       .poll(() => document.locator(".fixed-source").textContent())
       .toContain("Synthetic evidence paragraph.");
-    await document
-      .getByRole("button", { name: "加入上下文", exact: true })
-      .click();
-    await page
-      .context()
-      .grantPermissions(["clipboard-read", "clipboard-write"], {
-        origin: web.origin,
-      });
-    await page
-      .getByRole("button", { name: "复制为 Markdown", exact: true })
-      .click();
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toContain("Synthetic evidence paragraph.");
-    const clipboard = await page.evaluate(() => navigator.clipboard.readText());
-    // The Markdown is for a person: the quote and the paper's reference.
-    // The fixed references are the JSON export's, below.
-    expect(clipboard).toContain("> Synthetic evidence paragraph.");
-    expect(clipboard).toContain(String(FIXTURE_LITERATURE.metadata.title));
-    expect(clipboard).not.toContain("document_version_id");
-    const downloaded = page.waitForEvent("download");
-    await page.getByRole("button", { name: "导出 JSON", exact: true }).click();
-    const file = await downloaded,
-      path = await file.path();
-    expect(file.suggestedFilename()).toBe("sciretriever-context.json");
-    if (!path) throw new Error("No exported context");
-    const exported = JSON.parse(await readFile(path, "utf8"));
-    expect(exported.items).toHaveLength(1);
-    expect(exported.items[0]).toMatchObject({
-      kind: "source-text",
-      literature_id: FIXTURE_LITERATURE.literature_id,
-      text: "Synthetic evidence paragraph.\n\n",
-      reference: {
-        kind: "document",
-        literature_id: FIXTURE_LITERATURE.literature_id,
-      },
-    });
-    expect(exported.query.query).toBe("synthetic");
     expect(errors).toEqual([]);
   } finally {
     await browser?.close();

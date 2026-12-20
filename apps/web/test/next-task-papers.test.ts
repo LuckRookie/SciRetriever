@@ -591,3 +591,168 @@ it("says which step a running parse task is on, for one paper and for many, with
     await w.close();
   }
 }, 150_000);
+
+/**
+ * 2-B5, 2-B6, 2-B7: a failed paper's row says where it failed and, with no
+ * reason kept, “原因未记录” and a number found in the diagnostics, once;
+ * its title sets sub- and superscripts as the library does; “查看解析待补”
+ * shows only when the paper has an issue there and opens 解析待补 narrowed
+ * to it, where an unfinished tags step “影响整理完成” (2-B3) and the group's
+ * diagnostics sit in its “更多” menu (2-B30).
+ */
+it("words a failed paper once with its stage, sets its title's subscripts, and links 解析待补 narrowed to it only when it has an issue there", async () => {
+  const { w, job } = await archivedPaper();
+  const id = job.job_id,
+    target = "target-failed-1234abcd";
+  let issues = 0;
+  try {
+    const p = w.page;
+    await p.route(
+      (url) => url.pathname === `/api/tasks/${id}`,
+      async (r) => {
+        const response = await r.fetch();
+        const value = (await response.json()) as { task: Json };
+        const task = value.task,
+          first = (task.targets as Json[])[0]!;
+        task.job = { ...(task.job as Json), status: "failed" };
+        task.targets = [{ ...first, target_id: target, stage: "failed" }];
+        task.failures = [
+          {
+            target_id: target,
+            attempt_id: "attempt-0000-5678efgh",
+            failure: { code: "processing-failed" },
+          },
+        ];
+        await r.fulfill({ response, json: value });
+      },
+    );
+    await p.route(
+      (url) => url.pathname === "/api/v1/query/task-run",
+      async (r) => {
+        const response = await r.fetch();
+        const value = (await response.json()) as { result: Json };
+        value.result.job = { ...(value.result.job as Json), status: "failed" };
+        value.result.items = [
+          {
+            target_id: target,
+            status: "failed",
+            operation: "build-archive",
+            processor: null,
+            literatures: [
+              {
+                literature_id: missingId,
+                title: "Li<sub>6</sub>PS<sub>5</sub>Cl cathodes",
+              },
+            ],
+            literature_count: 1,
+            synthesis: false,
+            sessions: [],
+            result: null,
+            failure: "processing-failed",
+            skipped_because: null,
+            steps: [],
+          },
+        ];
+        value.result.next_offset = null;
+        await r.fulfill({ response, json: value });
+      },
+    );
+    // 解析待补 for this paper: `issues` of them, one tags step left unfinished.
+    await p.route(
+      (url) => url.pathname === "/api/v1/query/archive",
+      async (r) => {
+        const body = r.request().postDataJSON() as { request: Json };
+        const asked = body.request.request as Json | undefined;
+        if (body.request.operation !== "issues" || !asked?.literature_id)
+          return r.continue();
+        expect(asked.literature_id).toBe(missingId);
+        const response = await r.fetch();
+        const value = (await response.json()) as { result: Json };
+        value.result = {
+          items: Array.from({ length: issues }, () => ({
+            issue_id: "issue-task-papers",
+            literature_id: missingId,
+            asset_id: "asset-task-papers",
+            part: "main",
+            step: "tags",
+            reason: "tags-failed",
+            affects_readiness: true,
+            skipped_steps: [],
+          })),
+          groups: issues ? [{ reason: "tags-failed", count: issues }] : [],
+          total_count: issues,
+          next_offset: null,
+        };
+        await r.fulfill({ response, json: value });
+      },
+    );
+    await p.setViewportSize({ width: 1440, height: 1000 });
+    const panel = p.getByRole("region", { name: "任务详情" });
+    const open = async () => {
+      await p.goto(`${w.origin}/?view=task&task=${id}`);
+      await panel
+        .getByRole("region", { name: "逐篇结果" })
+        .waitFor({ timeout: 20_000 });
+    };
+    // The paper's issues are asked for once its detail is read.
+    const asked = p.waitForResponse((r) => {
+      if (new URL(r.url()).pathname !== "/api/v1/query/archive") return false;
+      const { request } = r.request().postDataJSON() as { request: Json };
+      return (
+        request.operation === "issues" &&
+        (request.request as Json | undefined)?.literature_id === missingId
+      );
+    });
+    await open();
+    await asked;
+    const row = panel.locator(".task-run-row");
+    // The stage, then the reason; none was kept, so its number instead.
+    await expect
+      .poll(() => row.locator(".task-paper-outcome").innerText())
+      .toBe("解析全文 · 原因未记录（诊断编号 1234abcd）");
+    expect(await row.locator(".task-run-title sub").count()).toBe(2);
+    expect(await row.innerText()).not.toContain("<sub>");
+    const text = await panel.innerText();
+    expect(text).not.toContain("服务日志");
+    expect(text.match(/原因未记录/gu)).toHaveLength(1);
+    expect(
+      await panel.getByRole("button", { name: /^失败 \d+ 项$/u }).count(),
+    ).toBe(0);
+    // No issue for it in 解析待补: no link.
+    expect(
+      await panel.getByRole("button", { name: "查看解析待补" }).count(),
+    ).toBe(0);
+    // With one, the summary's link opens 解析待补 narrowed to this paper.
+    issues = 1;
+    await open();
+    await panel
+      .getByRole("button", { name: "查看解析待补", exact: true })
+      .click();
+    await expect
+      .poll(() => new URL(p.url()).searchParams.get("focusLiterature"))
+      .toBe(missingId);
+    expect(new URL(p.url()).searchParams.get("view")).toBe("archive");
+    const focus = p.locator(".archive-focus");
+    await expect
+      .poll(() => focus.innerText())
+      .toMatch(/^仅《.+》\s*显示全部$/u);
+    const group = p.locator(".archive-group").first();
+    expect(await group.locator(".ui-description").innerText()).toBe(
+      "影响整理完成",
+    );
+    expect(await group.getByText("复制诊断信息").count()).toBe(0);
+    await group.getByRole("button", { name: "更多", exact: true }).click();
+    await p
+      .getByRole("menuitem", { name: "复制诊断信息", exact: true })
+      .waitFor();
+    await p.keyboard.press("Escape");
+    // 显示全部: the whole list again.
+    await focus.getByRole("button", { name: "显示全部", exact: true }).click();
+    await expect
+      .poll(() => new URL(p.url()).searchParams.get("focusLiterature"))
+      .toBe(null);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 120_000);

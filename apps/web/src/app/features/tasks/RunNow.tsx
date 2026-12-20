@@ -1,4 +1,5 @@
 import { Fragment } from "react";
+import { RichTitle } from "../../components/index.js";
 import { rows } from "../../data/archive.js";
 import { record } from "../../data/wire.js";
 import { useTaskRun } from "./TaskRun.js";
@@ -90,13 +91,13 @@ export function PapersNow({ id }: { id: string }) {
   return (
     <p className="task-summary-doing">
       正在：
-      {[
-        ...named.map(
-          ({ title, lives }) =>
-            `《${title}》 ${lives.map(liveShort).join("、")}`,
-        ),
-        ...(rest > 0 ? [`等 ${count.format(rest)} 篇`] : []),
-      ].join(" · ")}
+      {named.map(({ title, lives }, i) => (
+        <Fragment key={i}>
+          {i ? " · " : null}《<RichTitle parts={title} />》{" "}
+          {lives.map(liveShort).join("、")}
+        </Fragment>
+      ))}
+      {rest > 0 ? ` · 等 ${count.format(rest)} 篇` : null}
     </p>
   );
 }

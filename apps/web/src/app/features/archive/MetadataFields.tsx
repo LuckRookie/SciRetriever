@@ -26,7 +26,15 @@ import {
   errorMessage,
   metadataFieldNames,
 } from "../../strings.js";
+import { editedAuthors } from "./authors-edit.js";
+// The fields' own spacing (2-B9): the reader shows them without the archive page.
+import "./archive.css";
 const names = metadataFieldNames;
+const HINTS: Partial<Record<MetadataField, string>> = {
+  authors: "每行一位作者；只改名字时，这一行作者的其他信息保留。",
+  keywords: "每行一个。",
+  identifiers: "每行格式：doi: 10.…",
+};
 function text(
   field: MetadataField,
   value: LiteratureMetadata[MetadataField],
@@ -50,18 +58,7 @@ function parseValue(
     .split("\n")
     .map((v) => v.trim())
     .filter(Boolean);
-  if (field === "authors")
-    return lines.map(
-      (name) =>
-        current.authors.find((a) => a.display_name === name) ?? {
-          kind: "person" as const,
-          display_name: name,
-          given_name: null,
-          family_name: null,
-          orcid: null,
-          affiliations: [],
-        },
-    );
+  if (field === "authors") return editedAuthors(lines, current.authors);
   if (field === "identifiers")
     return lines.map((line) => {
       const colon = line.indexOf(":");
@@ -188,13 +185,7 @@ export function MetadataFields({ id }: { id: string }) {
                     label={names[field]}
                     value={draft}
                     onChange={setDraft}
-                    description={
-                      field === "authors" || field === "keywords"
-                        ? "每行一个；已有作者的其它信息会保留。"
-                        : field === "identifiers"
-                          ? "每行格式：doi: 10.…"
-                          : ""
-                    }
+                    description={HINTS[field] ?? ""}
                   />
                 )}
                 <div className="form-actions">

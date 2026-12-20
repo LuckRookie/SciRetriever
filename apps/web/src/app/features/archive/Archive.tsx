@@ -4,20 +4,20 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Button,
   Checkbox,
-  CopyDiagnostics,
   Disclosure,
   ErrorNotice,
   Menu,
   Select,
   Skeleton,
   RichTitle,
+  useCopyDiagnostics,
 } from "../../components/index.js";
 import { archiveQuery, rows, useArchiveAction } from "../../data/archive.js";
 import { useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import { readLiterature, paperTitleParts } from "../../data/library.js";
 import { record } from "../../data/wire.js";
-import { navigate } from "../../data/url.js";
+import { navigate, useUrlState } from "../../data/url.js";
 import {
   archiveStrings,
   errorMessage,
@@ -50,12 +50,14 @@ function PaperName({ id }: { id: string }) {
 export default function Archive() {
   const api = useApi(),
     action = useArchiveAction();
+  // One paper's issues, opened from a task's “查看解析待补” (2-B6).
+  const focus = useUrlState().parameters.get("focusLiterature");
   const [offset, setOffset] = useState(0),
     [reason, setReason] = useState(""),
     [selected, setSelected] = useState<ReadonlySet<string>>(new Set()),
     [editing, setEditing] = useState<string | null>(null);
   const query = useQuery({
-    queryKey: ["archive", "issues", reason, offset],
+    queryKey: ["archive", "issues", focus, reason, offset],
     queryFn: async ({ signal }) =>
       record(
         await archiveQuery(
@@ -63,7 +65,12 @@ export default function Archive() {
           "archive",
           {
             operation: "issues",
-            request: { offset, limit: 50, ...(reason ? { reason } : {}) },
+            request: {
+              offset,
+              limit: 50,
+              ...(reason ? { reason } : {}),
+              ...(focus ? { literature_id: focus } : {}),
+            },
           },
           signal,
         ),
@@ -187,6 +194,15 @@ export default function Archive() {
             <span className="archive-count" role="status">
               共 {Number(query.data?.total_count ?? 0)} 项
             </span>
+            {focus ? (
+              <FocusNote
+                id={focus}
+                onClear={() => {
+                  setOffset(0);
+                  setSelected(new Set());
+                }}
+              />
+            ) : null}
             {selected.size ? (
               <>
                 <Button
@@ -225,10 +241,7 @@ export default function Archive() {
           <div className="archive-issues" aria-label="需处理的问题列表">
             {byReason.map(([group, items]) => (
               <section key={group} className="archive-group">
-                <h2>
-                  {group}
-                  <span>{items.length}</span>
-                </h2>
+                <GroupHead title={group} items={items} />
                 {items.map((issue) => {
                   const key = String(issue.issue_id),
                     id = String(issue.literature_id);
@@ -256,21 +269,6 @@ export default function Archive() {
                     />
                   );
                 })}
-                <div className="archive-group-details">
-                  {/* Design core rule 8: the raw reason codes and the
-                      issues' ids only through this copy. */}
-                  <CopyDiagnostics
-                    text={() =>
-                      [
-                        `reason: ${[...new Set(items.map((i) => String(i.reason)))].join(", ")}`,
-                        ...items.map(
-                          (i) =>
-                            `issue: ${String(i.issue_id)} · literature_id ${String(i.literature_id)} · step ${String(i.step)}`,
-                        ),
-                      ].join("\n")
-                    }
-                  />
-                </div>
               </section>
             ))}
             {!issues.length ? (
@@ -353,6 +351,68 @@ export default function Archive() {
     </TaskPage>
   );
 }
+/** One paper's issues (2-B6): its title, and “显示全部” back to the whole list. */
+function FocusNote({ id, onClear }: { id: string; onClear: () => void }) {
+  return (
+    <span className="archive-focus">
+      <span>
+        仅《
+        <PaperName id={id} />》
+      </span>
+      <Button
+        variant="text"
+        size="compact"
+        onPress={() => {
+          navigate({ focusLiterature: null });
+          onClear();
+        }}
+      >
+        显示全部
+      </Button>
+    </span>
+  );
+}
+/**
+ * A group's title and count, and “更多” at its end: design core rule 8, the
+ * raw reason codes and the issues' ids only through “复制诊断信息” (2-B30).
+ */
+function GroupHead({
+  title,
+  items,
+}: {
+  title: string;
+  items: readonly Record<string, unknown>[];
+}) {
+  const copy = useCopyDiagnostics();
+  return (
+    <header>
+      <h2>
+        {title}
+        <span>{items.length}</span>
+      </h2>
+      <Menu
+        label="更多"
+        iconOnly
+        items={[
+          {
+            id: "diagnostics",
+            label: "复制诊断信息",
+            onAction: () =>
+              void copy(
+                [
+                  `reason: ${[...new Set(items.map((i) => String(i.reason)))].join(", ")}`,
+                  ...items.map(
+                    (i) =>
+                      `issue: ${String(i.issue_id)} · literature_id ${String(i.literature_id)} · step ${String(i.step)}`,
+                  ),
+                ].join("\n"),
+              ),
+          },
+        ]}
+      />
+    </header>
+  );
+}
 /** A step's name; the translation and alignment into one language as theirs. */
 export function archiveStepName(step: string): string {
   const base = step.replace(/^(translate|align)-.+$/u, "$1");
@@ -363,7 +423,8 @@ export function archiveStepName(step: string): string {
 /**
  * The step that went wrong, the steps skipped because of it (“连带跳过：…”,
  * only when there are some), and whether the paper reads: page specs “需处
- * 理” asks only 是否影响阅读; technical 04 §6.8 says a failed step skips
+ * 理” asks only 是否影响阅读, and a bibliography or tags left unfinished
+ * says “影响整理完成” instead; technical 04 §6.8 says a failed step skips
  * only the steps that depend on it.
  */
 function issueHint(issue: Record<string, unknown>, stepName: string) {
@@ -373,11 +434,15 @@ function issueHint(issue: Record<string, unknown>, stepName: string) {
   const steps = `问题步骤：${stepName}${skipped.length ? `；连带跳过：${skipped.join("、")}` : ""}`;
   // Technical 04 §9.3: a translation problem never holds the full text back.
   const translation = translationIssueHint(String(issue.reason));
+  // An unfinished bibliography or tags leave the paper readable; only its
+  // arrangement is not complete (2-B3).
   const reading =
     issue.part === "supplementary"
       ? "补充材料的问题，不影响正文"
       : issue.affects_readiness !== false
-        ? "影响阅读"
+        ? issue.step === "metadata" || issue.step === "tags"
+          ? "影响整理完成"
+          : "影响阅读"
         : translation
           ? `不影响阅读。${translation}`
           : "不影响阅读";

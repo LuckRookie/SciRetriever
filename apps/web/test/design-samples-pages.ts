@@ -1316,17 +1316,6 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     },
     ready: '[data-testid="retrieval-group"] .retrieval-more',
   },
-  {
-    id: "retrieval-context",
-    name: "全文检索 · 选了片段后的上下文",
-    route: route("ask"),
-    interaction: "检索“spectroscopy”，把第一条命中加入上下文",
-    prepare: async (p) => {
-      await searchSample(p, "spectroscopy");
-      await p.getByTestId("retrieval-basket").first().click();
-    },
-    ready: '[aria-label="上下文"]',
-  },
   ...[false, true].map(
     (advanced): DesignSamplePage => ({
       id: advanced ? "acquire-dialog-advanced" : "acquire-dialog",

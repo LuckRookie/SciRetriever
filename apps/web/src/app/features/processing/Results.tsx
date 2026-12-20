@@ -22,7 +22,6 @@ import {
 import {
   Badge,
   Button,
-  CopyDiagnostics,
   DataTable,
   Dialog,
   Disclosure,
@@ -67,6 +66,7 @@ import {
 import { processingError } from "./form.js";
 import { EvidencePeek, ResultEvidence } from "./Evidence.js";
 import { CoverageBadge } from "./CoverageBadge.js";
+import { ResultHead } from "./ResultHead.js";
 // Also rendered inside 全文检索, which does not load the operator page.
 import "./processing.css";
 interface Filter {
@@ -847,17 +847,7 @@ function Detail({
       >
         全部结果
       </Button>
-      <h2 className="result-title">
-        {collection?.name ??
-          (standalone?.result.invocation.processor.id === "labels"
-            ? "问答标注"
-            : standalone?.result.invocation.processor.id === "summary"
-              ? "文献总结"
-              : standalone?.result.invocation.processor.id ===
-                  "knowledge-synthesis"
-                ? "文献综合"
-                : "记录提取")}
-      </h2>
+      <ResultHead collection={collection} standalone={standalone} />
       <p className="result-meta">
         {collection
           ? `${collection.members.length} 项输入 · ${collection.members.filter((item) => item.result).length} 项已有结果 · ${collection.members.filter((item) => !item.result).length} 项缺口`
@@ -890,23 +880,6 @@ function Detail({
           ) : null}
         </>
       ) : null}
-      {/* Design core rule 8: the spec, refs, coverage and provenance only
-          through this copy, for a problem report; the members that formed
-          no result are counted in the line above. */}
-      <CopyDiagnostics
-        text={() =>
-          JSON.stringify(
-            collection ?? {
-              ref: standalone?.ref,
-              invocation: standalone?.result.invocation,
-              coverage: standalone?.result.coverage,
-              provenance: standalone?.result.provenance,
-            },
-            null,
-            2,
-          )
-        }
-      />
       {standalone?.result.content.kind === "report" ? (
         <section>
           <h3>已保存的结果正文</h3>

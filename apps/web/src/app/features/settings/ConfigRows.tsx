@@ -23,8 +23,11 @@ export function ConfigNumberRow({
   empty = false,
   fallback,
   onSaved,
+  hint,
 }: {
   name: string;
+  /** What the number decides, in one line after the name (design core rule 3). */
+  hint?: string;
   section: string;
   keyName: string;
   min?: number;
@@ -50,7 +53,17 @@ export function ConfigNumberRow({
   const shown = pending === undefined ? saved : pending;
   return (
     <Row
-      name={name}
+      name={
+        hint ? (
+          <>
+            {name}
+            <small>{hint}</small>
+          </>
+        ) : (
+          name
+        )
+      }
+      label={name}
       save={save.state}
       error={save.error}
       item={`${section}.${keyName}`}

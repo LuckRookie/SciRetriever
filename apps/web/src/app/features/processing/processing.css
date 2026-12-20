@@ -190,6 +190,12 @@
   .result-back svg {
     transform: scaleX(-1);
   }
+  /* The result's name, and “更多” with its diagnostics beside it (2-B30). */
+  .result-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
   .result-title {
     margin: var(--space-2) 0 var(--space-1);
   }

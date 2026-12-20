@@ -1,7 +1,14 @@
 import { useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { Button, ErrorNotice, Icon, Skeleton } from "../../components/index.js";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  Button,
+  ErrorNotice,
+  Icon,
+  RichTitle,
+  Skeleton,
+} from "../../components/index.js";
 import { archiveQuery, rows } from "../../data/archive.js";
+import { metadataTitleParts } from "../../data/library.js";
 import { pacedInterval } from "../../data/polling.js";
 import { useApi } from "../../data/query.js";
 import { record, type JsonRecord } from "../../data/wire.js";
@@ -13,14 +20,15 @@ import {
   processorMapStatus,
   skipReasons,
 } from "../../strings.js";
-import { targetStatusLabel } from "../../data/tasks.js";
+import { operationLabels, targetStatusLabel } from "../../data/tasks.js";
+import { failureCode, failureReason } from "./failure-words.js";
 import { duration, useNow } from "./TaskSummary.js";
 import {
   allReused,
   livePhrase,
   liveSteps,
   paperElapsed,
-  paperTitle,
+  runTitle,
   stepLines,
 } from "./run-steps.js";
 import { readablePhrase, useReadable } from "./RunReadable.js";
@@ -141,6 +149,55 @@ export function TaskRun({
 }
 
 const CONFIG_FAILURE = /config|unconfigured/;
+/**
+ * Whether 解析待补 holds anything for this paper (2-B6): its open issues,
+ * read once; under the archive prefix, so resolving one reads it again.
+ */
+function useHasIssues(literature: string | null) {
+  const api = useApi();
+  const query = useQuery({
+    queryKey: ["archive", "issues", "literature", literature],
+    enabled: !!literature,
+    queryFn: async ({ signal }) =>
+      Number(
+        record(
+          await archiveQuery(
+            api,
+            "archive",
+            {
+              operation: "issues",
+              request: { literature_id: literature, limit: 1 },
+            },
+            signal,
+          ),
+          "archive issues",
+        ).total_count ?? 0,
+      ),
+  });
+  return (query.data ?? 0) > 0;
+}
+/**
+ * “查看解析待补” for one paper: 解析待补 narrowed to it; nothing when it has
+ * no issue there (2-B6).
+ */
+export function IssuesLink({ literature }: { literature: string | null }) {
+  const has = useHasIssues(literature);
+  if (!literature || !has) return null;
+  return (
+    <Button
+      variant="text"
+      size="compact"
+      onPress={() =>
+        navigate(
+          { view: "archive", literature: null, focusLiterature: literature },
+          { clearSource: true },
+        )
+      }
+    >
+      查看解析待补
+    </Button>
+  );
+}
 const openResult = (result: JsonRecord) =>
   navigate(
     {
@@ -152,13 +209,6 @@ const openResult = (result: JsonRecord) =>
     },
     { clearSource: true },
   );
-function failureCode(failure: unknown): string {
-  return typeof failure === "string"
-    ? failure
-    : failure && typeof failure === "object" && "code" in failure
-      ? String(failure.code)
-      : "processing-failed";
-}
 
 /** One paper: title, result, time and what can be done; opened, its steps. */
 function RunRow({
@@ -180,7 +230,7 @@ function RunRow({
     sessions = rows(item, "sessions"),
     result = item.result ? record(item.result, "result") : null;
   const paper = literatures[0] ? String(literatures[0].literature_id) : null;
-  const title = paperTitle(item);
+  const title = <RichTitle parts={runTitle(item)} />;
   const parts = stepLines(item, ended),
     lives = liveSteps(parts),
     now = useNow(lives.length > 0),
@@ -192,14 +242,15 @@ function RunRow({
     !failed &&
     item.status === "completed" &&
     (result?.reused === true || allReused(parts));
-  // The step that stopped says why in its own words (“书目缺少出版形式”);
-  // the task-level code (“archive-failed”) only says that something did.
+  // Where it failed and why (2-B5): the step that stopped says why in its
+  // own words (“书目缺少出版形式”); otherwise the operation and the code; with
+  // no reason kept, “原因未记录” and a number to find in the diagnostics.
   const stopped = parts.flatMap((p) => p.steps).find((s) => s.failed);
   const outcome = failed ? (
     <span className="problem-label">
       {stopped
         ? `${stopped.name} · ${stopped.text.replace(/^已停止：/u, "")}`
-        : archiveReason(code)}
+        : `${operationLabels[String(item.operation)] ?? "处理"} · ${failureReason(code, String(item.target_id))}`}
     </span>
   ) : typeof item.skipped_because === "string" ? (
     (skipReasons[item.skipped_because] ?? archiveReason(item.skipped_because))
@@ -226,7 +277,10 @@ function RunRow({
           <span>{title}</span>
         </button>
       ) : (
-        <span className="task-run-title">{title}</span>
+        // One inline run, so a title's sub- and superscripts stay in its line.
+        <span className="task-run-title">
+          <span>{title}</span>
+        </span>
       )}
       <span className="task-paper-outcome">
         {outcome}
@@ -290,19 +344,19 @@ function RunRow({
         ) : null}
         {/* A one-paper task's action is already in the summary: one action per failure. */}
         {failed && !opened ? (
-          <Button
-            variant="text"
-            size="compact"
-            onPress={() =>
-              navigate(
-                CONFIG_FAILURE.test(code)
-                  ? { view: "set", setting: "models", literature: null }
-                  : { view: "archive", literature: null },
-              )
-            }
-          >
-            {CONFIG_FAILURE.test(code) ? "前往模型设置" : "查看解析待补"}
-          </Button>
+          code && CONFIG_FAILURE.test(code) ? (
+            <Button
+              variant="text"
+              size="compact"
+              onPress={() =>
+                navigate({ view: "set", setting: "models", literature: null })
+              }
+            >
+              前往模型设置
+            </Button>
+          ) : (
+            <IssuesLink literature={paper} />
+          )
         ) : null}
         {/* The sessions are kept 7 days after they end; without one, no link. */}
         {paper && sessions.length ? (
@@ -366,7 +420,9 @@ function MappedPapers({ id, target }: { id: string; target: string }) {
           const result = p.result ? record(p.result, "result") : null;
           return (
             <article key={String(p.literature_id)} className="mapped-paper">
-              <strong>{String(p.title ?? "未命名文献")}</strong>
+              <strong>
+                <RichTitle parts={metadataTitleParts(p.title)} />
+              </strong>
               <p>{processorMapStatus(String(p.status))}</p>
               <div className="form-actions">
                 <Button

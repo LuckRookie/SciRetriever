@@ -518,9 +518,11 @@ describe("durable task workbench", () => {
       await expect
         .poll(() => drawer.innerText(), { timeout: 20_000 })
         .toMatch(/1 篇完成，1 篇/u);
-      await drawer
-        .getByRole("button", { name: "失败 1 项", exact: true })
-        .waitFor();
+      // The failure is said once, on its row of 逐篇结果 (2-B5).
+      await drawer.locator(".task-run-row[data-missed]").waitFor();
+      expect(
+        await drawer.getByRole("button", { name: /^失败 \d+ 项$/u }).count(),
+      ).toBe(0);
       const firstResult = (await env.app.processingTasks!.read(jobId))
         .results[0];
       await page.reload();

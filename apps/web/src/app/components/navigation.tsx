@@ -504,20 +504,38 @@ export function AnchoredPopover({
   onOpenChange,
   triggerRef,
   children,
+  beside,
 }: {
   label: string;
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   triggerRef: RefObject<Element | null>;
   children: ReactNode;
+  /**
+   * Opens to the left of its trigger, top edges level and no wider than
+   * this: a margin note that keeps off the text beside it. Without it, it
+   * opens below.
+   */
+  beside?: number | undefined;
 }) {
-  const boundary = usePreviewBoundary(triggerRef, isOpen);
+  const { maxHeight, ...boundary } = usePreviewBoundary(triggerRef, isOpen);
+  const width =
+    beside === undefined
+      ? null
+      : Math.min(beside, boundary.style?.width ?? beside);
   return (
     <AriaPopover
       className="ui-popover ui-evidence-popover"
-      placement="bottom"
+      placement={width === null ? "bottom" : "left top"}
       containerPadding={8}
       {...boundary}
+      // Beside, the height is the positioner's own: content read after it
+      // opens moves it up to fit rather than being cut at the window's edge.
+      {...(width === null
+        ? maxHeight === undefined
+          ? {}
+          : { maxHeight }
+        : { style: { width, maxWidth: width } })}
       trigger="PreviewTrigger"
       aria-label={label}
       triggerRef={triggerRef}

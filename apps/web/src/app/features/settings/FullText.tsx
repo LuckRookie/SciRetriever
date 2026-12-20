@@ -402,6 +402,7 @@ export function FullTextSettings() {
             />
             <ConfigNumberRow
               name="候选标签数量"
+              hint="每个主题交给模型挑选的候选标签数"
               section="tags"
               keyName="candidate_k"
               min={1}
@@ -410,6 +411,7 @@ export function FullTextSettings() {
             />
             <ConfigNumberRow
               name="补标批量"
+              hint="为已有文献补标签时每批的篇数"
               section="tags"
               keyName="backfill_batch"
               min={1}

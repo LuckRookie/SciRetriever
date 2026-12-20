@@ -22,6 +22,7 @@ import { useApi } from "../../data/query.js";
 import { record } from "../../data/wire.js";
 import { processingTask } from "../../data/operations.js";
 import { TagEditor } from "./TagEditor.js";
+import { ordered, TagCard } from "./vocabulary-rows.js";
 import { useUrlState } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage, archiveStrings } from "../../strings.js";
@@ -376,9 +377,9 @@ export default function Tags() {
                       {selected === t.tag_id ? (
                         <tr className="vocabulary-detail">
                           <td colSpan={3}>
-                            <section aria-label="标签详情">
+                            <TagCard shown={detail.data?.tag.tag_id}>
                               {detailPanel}
-                            </section>
+                            </TagCard>
                           </td>
                         </tr>
                       ) : null}
@@ -604,22 +605,4 @@ export default function Tags() {
       </Dialog>
     </div>
   );
-}
-/** Top-level tags of a category, each followed by its children; orphans last. */
-function ordered(vocabulary: readonly Tag[], group: string) {
-  const inGroup = vocabulary.filter((t) => (t.category ?? "未分类") === group);
-  const ids = new Set(vocabulary.map((t) => t.tag_id));
-  return [
-    ...inGroup
-      .filter((t) => !t.parent_id)
-      .flatMap((t) => [
-        { tag: t, depth: 0 },
-        ...vocabulary
-          .filter((c) => c.parent_id === t.tag_id)
-          .map((c) => ({ tag: c, depth: 1 })),
-      ]),
-    ...inGroup
-      .filter((t) => t.parent_id && !ids.has(t.parent_id))
-      .map((t) => ({ tag: t, depth: 1 })),
-  ];
 }

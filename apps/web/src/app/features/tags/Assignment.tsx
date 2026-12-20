@@ -4,7 +4,6 @@ import {
   parseTag,
   parseTagListItem,
   parseTagAssignment,
-  parseDocumentReadResult,
   type TagAssignmentItem,
 } from "@sciretriever/contracts";
 import {
@@ -18,6 +17,7 @@ import { archiveQuery, rows, useArchiveAction } from "../../data/archive.js";
 import { useApi } from "../../data/query.js";
 import { record } from "../../data/wire.js";
 import { navigate } from "../../data/url.js";
+import { useTagEvidence } from "./tag-evidence.js";
 import { errorMessage } from "../../strings.js";
 export function Assignment({ id }: { id: string }) {
   const api = useApi(),
@@ -66,55 +66,8 @@ export function Assignment({ id }: { id: string }) {
         ),
       ).map(parseTagListItem),
   });
-  const docs = useQuery({
-    queryKey: ["document", "tag-source", id],
-    queryFn: async ({ signal }) => {
-      const state = record(
-          await archiveQuery(
-            api,
-            "archive",
-            { operation: "status", request: { literature_id: id } },
-            signal,
-          ),
-          "archive",
-        ),
-        part = rows(state, "parts").find((p) => p.part === "main");
-      if (!part?.document_version_id) return null;
-      const request = {
-        document_version_id: String(part.document_version_id),
-        section_id: null,
-        cursor: null,
-        limit: 100,
-      };
-      return parseDocumentReadResult(
-        "segments",
-        (await api.query("document-segments", request, signal)).result,
-        request,
-      );
-    },
-  });
-  const excerpt = useQuery({
-    queryKey: [
-      "document",
-      "tag-excerpt",
-      docs.data?.document.document_version_id,
-      segment,
-    ],
-    enabled: !!segment && !!docs.data,
-    queryFn: async ({ signal }) => {
-      const request = {
-        document_version_id: docs.data!.document.document_version_id,
-        selector: { kind: "segment" as const, segment_id: segment },
-        max_bytes: 4096,
-        continuation: null,
-      };
-      return parseDocumentReadResult(
-        "slice",
-        (await api.query("document-slice", request, signal)).result,
-        request,
-      );
-    },
-  });
+  const evidence = useTagEvidence(id, segment),
+    { excerpt, noEvidence } = evidence;
   const items = assignment.data?.items ?? [],
     max = Number(state.data?.max_per_literature ?? 6),
     names = new Map(
@@ -168,10 +121,16 @@ export function Assignment({ id }: { id: string }) {
       <p className="ui-description">
         第一个是主标签，最多 {max} 个；人工修改后锁定。自动处理不会覆盖。
       </p>
-      {action.error || assignment.error || docs.error || vocabulary.error ? (
+      {action.error ||
+      assignment.error ||
+      evidence.error ||
+      vocabulary.error ? (
         <ErrorNotice
           message={errorMessage(
-            action.error ?? assignment.error ?? docs.error ?? vocabulary.error,
+            action.error ??
+              assignment.error ??
+              evidence.error ??
+              vocabulary.error,
           )}
         />
       ) : null}
@@ -259,39 +218,37 @@ export function Assignment({ id }: { id: string }) {
             .map((t) => ({ value: t.tag_id, label: t.name_zh || t.name_en })),
         ]}
       />
+      {noEvidence ? <p className="ui-description">{noEvidence}</p> : null}
       <Select
         label="支持该标签的原文片段"
         value={segment}
+        isDisabled={!!noEvidence}
         onChange={setSegment}
-        options={[
-          { value: "", label: "选择原文证据" },
-          ...(docs.data?.segments ?? []).map((s, index) => ({
-            value: s.segment_id,
-            label: `片段 ${index + 1}${s.page ? ` · 第 ${s.page} 页` : ""}`,
-          })),
-        ]}
+        options={[{ value: "", label: "选择原文证据" }, ...evidence.segments]}
       />
-      {excerpt.data ? (
+      {excerpt ? (
         <blockquote>
-          {excerpt.data.text}
-          {excerpt.data.truncated ? "…" : ""}
+          {excerpt.text}
+          {excerpt.truncated ? "…" : ""}
         </blockquote>
       ) : null}
-      {excerpt.error ? (
-        <ErrorNotice message={errorMessage(excerpt.error)} />
+      {evidence.excerptError ? (
+        <ErrorNotice message={errorMessage(evidence.excerptError)} />
       ) : null}
       <TextField
         label="标签理由"
         width="long"
         value={reason}
+        isDisabled={!!noEvidence}
         onChange={setReason}
       />
       <Button
+        disabledReason={noEvidence ?? undefined}
         isDisabled={
           !tag ||
           !segment ||
           !reason.trim() ||
-          !excerpt.data ||
+          !excerpt ||
           items.length >= max ||
           action.isPending
         }
@@ -304,7 +261,7 @@ export function Assignment({ id }: { id: string }) {
               reason,
               evidence: [
                 {
-                  document_version_id: docs.data!.document.document_version_id,
+                  document_version_id: evidence.document!,
                   segment_ids: [segment],
                 },
               ],
@@ -316,7 +273,6 @@ export function Assignment({ id }: { id: string }) {
       >
         添加并锁定
       </Button>
-      {!docs.data ? <p>本文献有全文后，方可选择标签的支持证据。</p> : null}
       <Button
         variant="text"
         onPress={() => navigate({ view: "tags", literature: null })}

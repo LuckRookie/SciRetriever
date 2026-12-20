@@ -14,6 +14,15 @@
   font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
 }
+/* One paper's issues, from a task (2-B6): its title and “显示全部”. */
+.archive-focus {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--fg2);
+  font-size: var(--text-caption);
+}
 .archive-toolbar .ui-field {
   width: auto;
   min-width: 220px;
@@ -31,16 +40,23 @@
   gap: var(--space-5);
   margin-top: var(--space-2);
 }
-.archive-group > h2 {
+/* The group's title, and “更多” with its diagnostics at the end (2-B30). */
+.archive-group > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--space-2) var(--space-2);
+  border-bottom: 1px solid var(--line);
+}
+.archive-group h2 {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
   margin: 0;
-  padding: 0 var(--space-2) var(--space-2);
-  border-bottom: 1px solid var(--line);
   font: 600 var(--type-section) / 1.35 var(--sans);
 }
-.archive-group > h2 > span {
+.archive-group h2 > span {
   font-size: var(--text-caption);
   font-weight: 400;
   color: var(--fg2);
@@ -85,9 +101,6 @@
   padding: var(--space-4);
   background: var(--surface-sunken);
   border-radius: var(--radius-lg);
-}
-.archive-group-details {
-  padding: var(--space-2) var(--space-2) 0;
 }
 .archive-paging {
   justify-content: center;

@@ -1,6 +1,9 @@
 import { rows } from "../../data/archive.js";
+import { metadataTitleParts } from "../../data/library.js";
 import { record, type JsonRecord } from "../../data/wire.js";
-import { archiveReason, archiveStrings, processorName } from "../../strings.js";
+import { archiveStrings, processorName } from "../../strings.js";
+import type { TitlePart } from "../../../reading/title.js";
+import { failureReason } from "./failure-words.js";
 import { duration } from "./TaskSummary.js";
 
 const count = new Intl.NumberFormat("zh-CN");
@@ -107,12 +110,10 @@ export function stepLines(
         failed = true;
         const reason = runs.find((s) => s.reason)?.reason ?? last?.reason;
         text = stop
-          ? `已停止：${archiveReason(String(stop.code))}${typeof stop.page_index === "number" ? `（第 ${stop.page_index + 1} 页）` : ""}`
-          : reason
-            ? archiveReason(String(reason))
-            : "已停止";
+          ? `已停止：${failureReason(String(stop.code))}${typeof stop.page_index === "number" ? `（第 ${stop.page_index + 1} 页）` : ""}`
+          : failureReason(reason ? String(reason) : null);
       } else if (status === "unavailable")
-        text = last?.reason ? archiveReason(String(last.reason)) : "暂不可用";
+        text = last?.reason ? failureReason(String(last.reason)) : "暂不可用";
       else if (status === "running")
         text =
           pages && Number(pages.required) > 0
@@ -268,14 +269,15 @@ export function paperElapsed(
   return total;
 }
 
-/** A paper's title in the run, or the processor's name for a run over many. */
-export function paperTitle(item: JsonRecord): string {
+/**
+ * A paper's title in the run, its sub- and superscripts read as the library
+ * reads them (2-B7), or the processor's name for a run over many.
+ */
+export function runTitle(item: JsonRecord): TitlePart[] {
   const first = rows(item, "literatures")[0];
   return first?.title
-    ? String(first.title)
-    : item.processor
-      ? processorName(String(item.processor))
-      : "文献处理";
+    ? metadataTitleParts(first.title)
+    : [item.processor ? processorName(String(item.processor)) : "文献处理"];
 }
 
 /** Every step of every material took an earlier result. */
@@ -292,7 +294,7 @@ export function allReused(parts: ReturnType<typeof stepLines>): boolean {
  * from servers before them), the first one timed from when it began.
  */
 export function activeLive(entry: JsonRecord): {
-  title: string;
+  title: TitlePart[];
   lives: LiveStep[];
 } {
   const since = Date.parse(String(entry.started_at));
@@ -301,7 +303,7 @@ export function activeLive(entry: JsonRecord): {
       ? entry.steps.map((v) => record(v, "active step"))
       : [{ step: entry.step, pages: entry.pages }];
   return {
-    title: entry.title ? String(entry.title) : "未命名文献",
+    title: metadataTitleParts(entry.title),
     lives: steps.map((value, i) => {
       const step = canonical(value.step),
         pages = value.pages ? record(value.pages, "pages") : null;

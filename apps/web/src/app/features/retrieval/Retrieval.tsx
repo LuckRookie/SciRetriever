@@ -4,7 +4,6 @@ import {
   parseKnowledgeContextBundle,
   type KnowledgeContextItem,
   type KnowledgeContextRequest,
-  type LiteratureDetail,
 } from "@sciretriever/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -15,7 +14,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { copyText } from "../../../browser-platform.js";
 import {
   Button,
   Disclosure,
@@ -26,7 +24,6 @@ import {
   Select,
   Skeleton,
   Tabs,
-  TextField,
   RichTitle,
 } from "../../components/index.js";
 import type { ApiClient } from "../../data/api.js";
@@ -43,7 +40,6 @@ import { sourceParameters } from "../../data/sources.js";
 import { navigate, useUrlState } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage, retrievalStrings } from "../../strings.js";
-import { download } from "../library/OperationDialog.js";
 import {
   answerIndex,
   IndexLine,
@@ -52,15 +48,7 @@ import {
   type AnswerIndex,
 } from "./IndexLine.js";
 import { retrievalRequest, type RetrievalDraft } from "./request.js";
-import {
-  contextMarkdown,
-  hitLevel,
-  hitPlace,
-  hitText,
-  kindOf,
-  textOf,
-  translatedHit,
-} from "./hits.js";
+import { hitLevel, hitPlace, hitText, kindOf, translatedHit } from "./hits.js";
 import "./retrieval.css";
 // Saved operator results are searched here too; the list lives with the results.
 const ResultList = lazy(() =>
@@ -80,7 +68,6 @@ interface State {
    * results no longer reads the capped hits and does not repeat it.
    */
   relevanceLimit: number | null;
-  basket: ReadonlyMap<string, KnowledgeContextItem>;
   status: string;
   /** Index the last answer was read from; the index line reads it. */
   answerIndex: AnswerIndex | null;
@@ -101,7 +88,6 @@ const initial = (): State => ({
   current: null,
   next: null,
   relevanceLimit: null,
-  basket: new Map(),
   status: "",
   answerIndex: null,
   indexMark: null,
@@ -264,13 +250,6 @@ function TextRetrieval({ header }: { header: ReactNode }) {
       status: value.current ? "检索已取消，保留上次结果。" : "检索已取消。",
     }));
   };
-  const toggle = (item: KnowledgeContextItem) =>
-    setState((value) => {
-      const basket = new Map(value.basket);
-      if (basket.has(key(item))) basket.delete(key(item));
-      else basket.set(key(item), item);
-      return { ...value, basket };
-    });
   const open = (item: KnowledgeContextItem) => {
     const parameters = { ...sourceParameters(item.reference), from: "ask" };
     if (item.kind === "generated-result")
@@ -286,10 +265,7 @@ function TextRetrieval({ header }: { header: ReactNode }) {
     else shell.openPaper(item.literature_id, "doc", parameters);
   };
   return (
-    <div
-      className="retrieval-page"
-      data-context={state.basket.size ? "open" : "closed"}
-    >
+    <div className="retrieval-page">
       <section className="retrieval-main">
         {header}
         <form
@@ -353,23 +329,17 @@ function TextRetrieval({ header }: { header: ReactNode }) {
                   { value: "20", label: "20 条" },
                 ]}
               />
+              {/* One control for how much text comes back (2-B15); its
+                  size in bytes is the machine interface's, not shown here. */}
               <Select
-                label="上下文长度"
+                label="结果长度"
                 value={state.draft.bytes}
                 onChange={(bytes) => draft({ bytes })}
                 options={[
                   { value: "8192", label: "简短" },
                   { value: "32768", label: "标准" },
                   { value: "65536", label: "较长" },
-                  { value: "262144", label: "最长" },
                 ]}
-              />
-              <TextField
-                label="精确传输预算"
-                width="short"
-                value={state.draft.bytes}
-                onChange={(bytes) => draft({ bytes })}
-                description="高级选项：1,024–262,144 UTF-8 字节，包含引用信息。"
               />
             </div>
           </Disclosure>
@@ -399,7 +369,7 @@ function TextRetrieval({ header }: { header: ReactNode }) {
         {error && (
           <ErrorNotice
             message={`检索未完成：${error.message}`}
-            retained="保留上一次结果与已选择的上下文。"
+            retained="保留上一次结果。"
             onRetry={() => run(error.append)}
           />
         )}
@@ -410,8 +380,6 @@ function TextRetrieval({ header }: { header: ReactNode }) {
               group={group}
               generation={state.generation}
               terms={terms(state.current?.query ?? "")}
-              basket={state.basket}
-              onToggle={toggle}
               onOpen={open}
             />
           ))}
@@ -441,75 +409,6 @@ function TextRetrieval({ header }: { header: ReactNode }) {
           </p>
         ) : null}
       </section>
-      {/* The context column appears with the first chosen hit. */}
-      {state.basket.size ? (
-        <aside className="context-basket" aria-label="上下文">
-          <h2>上下文</h2>
-          <p>已选择 {state.basket.size} 条片段</p>
-          <ol>
-            {[...state.basket.values()].map((item) => (
-              <li key={key(item)}>
-                {translatedHit(item) ? (
-                  <span
-                    className="retrieval-level"
-                    data-testid="basket-translated"
-                  >
-                    {retrievalStrings.translated}
-                  </span>
-                ) : null}
-                <p>{textOf(item).slice(0, 180)}</p>
-                <Button
-                  variant="text"
-                  size="compact"
-                  onPress={() => toggle(item)}
-                >
-                  移除片段
-                </Button>
-              </li>
-            ))}
-          </ol>
-          <div className="context-actions">
-            <Button
-              onPress={() =>
-                void copyText(
-                  // The papers' details are already cached by their groups.
-                  contextMarkdown([...state.basket.values()], (id) =>
-                    queries.getQueryData<LiteratureDetail>(["literature", id]),
-                  ),
-                ).then(
-                  () => shell.notify("上下文已复制"),
-                  (error: unknown) => shell.notify(errorMessage(error)),
-                )
-              }
-            >
-              复制为 Markdown
-            </Button>
-            <Button
-              onPress={() =>
-                download(
-                  new Blob(
-                    [
-                      JSON.stringify(
-                        {
-                          query: state.current,
-                          items: [...state.basket.values()],
-                        },
-                        null,
-                        2,
-                      ),
-                    ],
-                    { type: "application/json" },
-                  ),
-                  "sciretriever-context.json",
-                )
-              }
-            >
-              导出 JSON
-            </Button>
-          </div>
-          <p className="muted">保留固定版本和证据引用，可交给 Agent 使用。</p>
-        </aside>
-      ) : null}
     </div>
   );
 }
@@ -544,15 +443,11 @@ function Group({
   group,
   generation,
   terms,
-  basket,
-  onToggle,
   onOpen,
 }: {
   group: HitGroup;
   generation: number;
   terms: string[];
-  basket: ReadonlyMap<string, KnowledgeContextItem>;
-  onToggle: (item: KnowledgeContextItem) => void;
   onOpen: (item: KnowledgeContextItem) => void;
 }) {
   const api = useApi();
@@ -576,8 +471,6 @@ function Group({
           paperTitle={title}
           level={hitLevel(item, literature.data)}
           terms={terms}
-          selected={basket.has(key(item))}
-          onToggle={() => onToggle(item)}
           onOpen={() => onOpen(item)}
         />
       ))}
@@ -662,16 +555,12 @@ function Result({
   paperTitle,
   level,
   terms,
-  selected,
-  onToggle,
   onOpen,
 }: {
   item: KnowledgeContextItem;
   paperTitle: string | null;
   level: string | null;
   terms: string[];
-  selected: boolean;
-  onToggle: () => void;
   onOpen: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -727,13 +616,6 @@ function Result({
           onPress={() => setExpanded(!expanded)}
         >
           核对出处
-        </Button>
-        <Button
-          data-testid="retrieval-basket"
-          variant="text"
-          onPress={onToggle}
-        >
-          {selected ? "移出上下文" : "加入上下文"}
         </Button>
       </div>
       {expanded && <FixedSource item={item} onOpen={onOpen} />}

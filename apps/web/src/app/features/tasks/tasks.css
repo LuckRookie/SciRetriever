@@ -502,6 +502,10 @@
     flex-wrap: wrap;
     gap: var(--space-2);
   }
+  /* “查看解析待补” only when the paper has an issue there (2-B6). */
+  .task-summary-actions:empty {
+    display: none;
+  }
   .task-panel-tools {
     display: inline-flex;
     align-items: center;
