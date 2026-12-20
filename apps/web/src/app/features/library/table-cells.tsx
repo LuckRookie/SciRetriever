@@ -9,6 +9,7 @@ import { languageName, localTime, shortTime } from "../../strings.js";
 import { useFolders, usePaperFolders } from "./Folders.js";
 import { TEXT_LEVEL_LABELS } from "./conditions.js";
 import { columnAlign, type ColumnId } from "./columns.js";
+import { TagsCell } from "./TagsCell.js";
 
 const CJK = /[㐀-鿿豈-﫿]/u;
 /**
@@ -42,15 +43,6 @@ function issueLine(item: LiteratureSearchItem): string {
   const range = pages?.replace(/-+/gu, "–") ?? "";
   return head && range ? `${head}: ${range}` : head || range;
 }
-function tagsLine(item: LiteratureSearchItem) {
-  const tags = [...(item.tags ?? [])].sort((a, b) => a.rank - b.rank);
-  if (!tags.length) return null;
-  const names = tags.slice(0, 2).map((tag) => tag.name);
-  return {
-    text: `${names.join("、")}${tags.length > 2 ? ` +${tags.length - 2}` : ""}`,
-    title: tags.map((tag) => tag.name).join("、"),
-  };
-}
 function Time({ value }: { value: string | null | undefined }) {
   return value ? (
     <time dateTime={value} title={localTime(value)}>
@@ -76,6 +68,7 @@ function cell(
   id: ColumnId,
   item: LiteratureSearchItem,
   material: ReactNode,
+  editable: boolean,
 ): ReactNode {
   const m = item.literature.metadata;
   switch (id) {
@@ -105,10 +98,8 @@ function cell(
       return m.identifiers.find((i) => i.namespace === "doi")?.value ?? null;
     case "language":
       return m.language ? languageName(m.language) : null;
-    case "tags": {
-      const tags = tagsLine(item);
-      return tags ? <span title={tags.title}>{tags.text}</span> : null;
-    }
+    case "tags":
+      return <TagsCell item={item} editable={editable} />;
     case "folders":
       return <FoldersCell ids={item.folder_ids} />;
     case "attachments": {
@@ -144,11 +135,14 @@ export function TableCells({
   item,
   columns,
   material,
+  editable,
 }: {
   item: LiteratureSearchItem;
   columns: readonly ColumnId[];
   /** The material column: the row's state, or the work in progress. */
   material: ReactNode;
+  /** A person may change this paper's tags from the tag cell. */
+  editable: boolean;
 }) {
   return columns.map((id) => (
     <span
@@ -158,7 +152,7 @@ export function TableCells({
       data-column={id}
       data-align={columnAlign(id)}
     >
-      {cell(id, item, material)}
+      {cell(id, item, material, editable)}
     </span>
   ));
 }

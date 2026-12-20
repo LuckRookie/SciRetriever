@@ -3893,6 +3893,7 @@ const LibraryRow = memo(function LibraryRow({
         <TableCells
           item={item}
           columns={columns}
+          editable={mutable && !deleted}
           material={
             workingCell ??
             (quietState(item) ? null : <MaterialBadge item={item} />)

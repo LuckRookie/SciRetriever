@@ -1,0 +1,144 @@
+@layer pages {
+  /*
+   * A paper's tags as grey labels (design core “标签”), each with its ✕;
+   * the model's carry the number of passages they cite, a person's none.
+   */
+  .tag-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) 6px;
+    font-size: var(--text-caption);
+  }
+  ul.tag-chips {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .tag-chip {
+    align-items: center;
+    gap: 2px;
+    padding-inline-end: 2px;
+  }
+  .tag-chip-evidence {
+    color: var(--fg3);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+  }
+  .tag-chip .ui-icon-button {
+    width: 18px;
+    height: 18px;
+    min-width: 18px;
+    color: var(--fg3);
+  }
+  .tag-chip .ui-icon-button svg {
+    width: 12px;
+    height: 12px;
+  }
+  .tag-add {
+    display: grid;
+    gap: var(--space-2);
+  }
+  .tag-add .ui-field {
+    max-width: 320px;
+  }
+  /* The tag editor that opens from a library row's tag cell. */
+  .tag-edit-popover {
+    width: 340px;
+  }
+  .tag-edit-dialog {
+    outline: none;
+  }
+  .tag-edit-panel {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-3);
+  }
+  .tag-edit-empty {
+    margin: 0;
+    color: var(--fg3);
+    font-size: var(--text-caption);
+  }
+  /* A table cell's tags, and the button that edits them on touch. */
+  .tags-cell {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .tags-cell-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tags-cell > .ui-icon-button {
+    flex: none;
+    opacity: var(--untouched);
+    transition: opacity var(--dur-out) var(--ease-out);
+  }
+  .paper-row:is(:hover, :focus-within) .tags-cell > .ui-icon-button,
+  .tags-cell > .ui-icon-button[aria-expanded="true"] {
+    opacity: 1;
+    transition-duration: 0ms;
+  }
+  @media (hover: none) {
+    .tags-cell > .ui-icon-button {
+      opacity: 1;
+    }
+  }
+  /* 编辑标签 in a paper's own page: one line per tag. */
+  .tag-assignment {
+    display: grid;
+    gap: var(--space-2);
+    margin: 0 0 var(--space-3);
+    padding: 0;
+    list-style: none;
+  }
+  .tag-assignment > li {
+    display: grid;
+    gap: var(--space-1);
+    justify-items: start;
+  }
+  /* The tag on the left, what can be done with it on the right. */
+  .tag-assignment-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    justify-self: stretch;
+  }
+  /* A name is never broken: a long one sends the actions to the next line. */
+  .tag-assignment-line .tag-chip {
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+  .tag-assignment-actions {
+    display: flex;
+    flex: none;
+    margin-inline-start: auto;
+  }
+  .tag-assignment-evidence {
+    justify-self: stretch;
+  }
+  /* The passages a model tag cites: the author's words, set in the
+     literature face (design core “三种话的写法”). */
+  .tag-assignment-evidence {
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .tag-assignment-evidence > :is(p, blockquote) {
+    margin: 0;
+  }
+  .tag-assignment-evidence > blockquote {
+    color: var(--fg);
+    font-family: var(--serif);
+  }
+  /* 词表: the filter beside the search. */
+  .vocabulary-toolbar .ui-chip-group {
+    flex: none;
+  }
+}

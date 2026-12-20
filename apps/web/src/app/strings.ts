@@ -66,22 +66,6 @@ export function errorMessage(error: unknown): string {
 }
 
 export const archiveStrings = {
-  tagOperations: {
-    create: "新建",
-    merge: "合并",
-    "set-parent": "调整层级",
-    "set-category": "修改类别",
-    "edit-definition": "修改定义",
-    rename: "修改名称",
-    "set-lock": "修改锁定",
-    undo: "撤销",
-  },
-  tagActors: {
-    tagging: "自动添加标签",
-    consolidation: "词表整理",
-    manual: "人工",
-    backfill: "标签回溯",
-  },
   metadata: "字段与来源",
   empty: "无需处理的问题",
   stats: "解析全文的用量",

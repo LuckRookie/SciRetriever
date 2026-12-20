@@ -1,15 +1,16 @@
 import { openTask, trackTask } from "../../data/progress-tasks.js";
 import { UsageEstimate } from "../processing/UsageEstimate.js";
-import { serviceMessage, shortTime } from "../../strings.js";
 import { Fragment, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { parseTag, parseTagListItem, type Tag } from "@sciretriever/contracts";
 import {
   Button,
+  ChipGroup,
   Dialog,
   Disclosure,
   EmptyState,
   ErrorNotice,
+  FilterChip,
   Icon,
   SearchField,
   Select,
@@ -22,10 +23,13 @@ import { useApi } from "../../data/query.js";
 import { record } from "../../data/wire.js";
 import { processingTask } from "../../data/operations.js";
 import { TagEditor } from "./TagEditor.js";
-import { ordered, TagCard } from "./vocabulary-rows.js";
+import { FREE_TAGS, groups, ordered, TagCard } from "./vocabulary-rows.js";
+import { VocabularyChanges } from "./VocabularyChanges.js";
+import { FreeTag } from "./FreeTag.js";
+import { useParentTags } from "./manual-tags.js";
 import { useUrlState } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
-import { errorMessage, archiveStrings } from "../../strings.js";
+import { errorMessage } from "../../strings.js";
 import { randomId } from "../../../browser-platform.js";
 import { ProcessingHeader } from "../processing/ProcessingPage.js";
 import "../archive/archive.css";
@@ -36,6 +40,8 @@ export default function Tags() {
     shell = useShell(),
     action = useArchiveAction();
   const [search, setSearch] = useState(""),
+    // Vocabulary tags, those not in it, or both (page specs “词表”).
+    [kind, setKind] = useState<"" | "controlled" | "free">(""),
     [selected, setSelected] = useState(route.parameters.get("tag") ?? ""),
     [form, setForm] = useState(false),
     [consolidate, setConsolidate] = useState(false),
@@ -53,7 +59,8 @@ export default function Tags() {
     [failure, setFailure] = useState(""),
     [busy, setBusy] = useState(false);
   const query = useInfiniteQuery({
-    queryKey: ["tags", "vocabulary", search],
+    // Unfiltered, the library's tag condition shares this cache.
+    queryKey: ["tags", "vocabulary", search, ...(kind ? [kind] : [])],
     initialPageParam: 0,
     queryFn: async ({ signal, pageParam }) =>
       record(
@@ -67,6 +74,7 @@ export default function Tags() {
               limit: 100,
               offset: pageParam,
               status: "active",
+              ...(kind ? { controlled: kind === "controlled" } : {}),
             },
           },
           signal,
@@ -112,23 +120,6 @@ export default function Tags() {
       };
     },
   });
-  const changes = useInfiniteQuery({
-    queryKey: ["tags", "changes"],
-    initialPageParam: 0,
-    queryFn: async ({ signal, pageParam }) => {
-      const result = await archiveQuery(
-        api,
-        "tags",
-        { operation: "changes", request: { since: pageParam, limit: 100 } },
-        signal,
-      );
-      if (!Array.isArray(result))
-        throw new Error("词表变更记录无效，请刷新后重试");
-      return result.map((v) => record(v, "change"));
-    },
-    getNextPageParam: (p) =>
-      p.length === 100 ? Number(p.at(-1)!.version) : undefined,
-  });
   const change = async (mutation: unknown, why = reason) => {
     if (!state.data) throw new Error("词表版本尚未读取，请刷新后重试");
     await action.mutateAsync({
@@ -154,8 +145,18 @@ export default function Tags() {
       setBusy(false);
     }
   };
+  const controlled = vocabulary.filter((t) => t.controlled),
+    parents = useParentTags();
   const detailPanel = detail.error ? (
     <ErrorNotice message={errorMessage(detail.error)} />
+  ) : detail.data && !detail.data.tag.controlled ? (
+    <FreeTag
+      tag={detail.data.tag}
+      uses={detail.data.uses}
+      parents={parents}
+      version={state.data?.version}
+      onMerged={() => setSelected("")}
+    />
   ) : detail.data ? (
     <>
       <h2>{tagName(detail.data.tag)}</h2>
@@ -181,7 +182,7 @@ export default function Tags() {
       <TagEditor
         key={`${selected}:${state.data?.version}`}
         tag={detail.data.tag}
-        vocabulary={vocabulary}
+        vocabulary={parents}
         busy={busy || action.isPending}
         change={change}
       />
@@ -192,7 +193,7 @@ export default function Tags() {
           onChange={setMerge}
           options={[
             { value: "", label: "选择目标" },
-            ...vocabulary
+            ...controlled
               .filter((t) => t.tag_id !== selected)
               .map((t) => ({ value: t.tag_id, label: tagName(t) })),
           ]}
@@ -298,6 +299,26 @@ export default function Tags() {
             setSelected("");
           }}
         />
+        <ChipGroup label="标签范围">
+          {(
+            [
+              ["", "全部"],
+              ["controlled", "词表标签"],
+              ["free", FREE_TAGS],
+            ] as const
+          ).map(([id, label]) => (
+            <FilterChip
+              key={id || "all"}
+              isSelected={kind === id}
+              onChange={() => {
+                setKind(id);
+                setSelected("");
+              }}
+            >
+              {label}
+            </FilterChip>
+          ))}
+        </ChipGroup>
         <Button variant="text" onPress={() => setConsolidate(true)}>
           整理词表
         </Button>
@@ -339,55 +360,51 @@ export default function Tags() {
                 </th>
               </tr>
             </thead>
-            {[...new Set(vocabulary.map((t) => t.category ?? "未分类"))].map(
-              (group) => (
-                <tbody key={group}>
-                  <tr className="vocabulary-group">
-                    <th scope="rowgroup" colSpan={3}>
-                      {group}
-                    </th>
-                  </tr>
-                  {ordered(vocabulary, group).map(({ tag: t, depth }) => (
-                    <Fragment key={t.tag_id}>
-                      <tr
-                        data-selected={selected === t.tag_id || undefined}
-                        data-depth={depth}
-                      >
-                        <td>
-                          <Button
-                            variant="text"
-                            aria-expanded={selected === t.tag_id}
-                            onPress={() => {
-                              setSelected(
-                                selected === t.tag_id ? "" : t.tag_id,
-                              );
-                              setPreview(null);
-                            }}
-                          >
-                            {tagName(t)}
-                          </Button>
-                        </td>
-                        <td className="vocabulary-aliases">
-                          {t.aliases.join("、") || "—"}
-                        </td>
-                        <td data-numeric>
-                          {uses.get(t.tag_id)?.toLocaleString() ?? "—"}
+            {groups(vocabulary).map((group) => (
+              <tbody key={group}>
+                <tr className="vocabulary-group">
+                  <th scope="rowgroup" colSpan={3}>
+                    {group}
+                  </th>
+                </tr>
+                {ordered(vocabulary, group).map(({ tag: t, depth }) => (
+                  <Fragment key={t.tag_id}>
+                    <tr
+                      data-selected={selected === t.tag_id || undefined}
+                      data-depth={depth}
+                    >
+                      <td>
+                        <Button
+                          variant="text"
+                          aria-expanded={selected === t.tag_id}
+                          onPress={() => {
+                            setSelected(selected === t.tag_id ? "" : t.tag_id);
+                            setPreview(null);
+                          }}
+                        >
+                          {tagName(t)}
+                        </Button>
+                      </td>
+                      <td className="vocabulary-aliases">
+                        {t.aliases.join("、") || "—"}
+                      </td>
+                      <td data-numeric>
+                        {uses.get(t.tag_id)?.toLocaleString() ?? "—"}
+                      </td>
+                    </tr>
+                    {selected === t.tag_id ? (
+                      <tr className="vocabulary-detail">
+                        <td colSpan={3}>
+                          <TagCard shown={detail.data?.tag.tag_id}>
+                            {detailPanel}
+                          </TagCard>
                         </td>
                       </tr>
-                      {selected === t.tag_id ? (
-                        <tr className="vocabulary-detail">
-                          <td colSpan={3}>
-                            <TagCard shown={detail.data?.tag.tag_id}>
-                              {detailPanel}
-                            </TagCard>
-                          </td>
-                        </tr>
-                      ) : null}
-                    </Fragment>
-                  ))}
-                </tbody>
-              ),
-            )}
+                    ) : null}
+                  </Fragment>
+                ))}
+              </tbody>
+            ))}
           </table>
         )}
         {query.hasNextPage ? (
@@ -399,65 +416,22 @@ export default function Tags() {
           </Button>
         ) : null}
       </section>
-      <Disclosure title="词表变更日志">
-        {changes.error ? (
-          <ErrorNotice message={errorMessage(changes.error)} />
-        ) : null}
-        {changes.data?.pages
-          .flatMap((p) => p)
-          .map((c) => (
-            <article
-              aria-label={`词表变更 ${c.version}`}
-              className="archive-field"
-              key={String(c.version)}
-            >
-              <strong>
-                第 {Number(c.version)} 版 ·{" "}
-                {archiveStrings.tagOperations[
-                  String(c.op) as keyof typeof archiveStrings.tagOperations
-                ] ?? String(c.op)}
-              </strong>
-              <p>
-                <time dateTime={String(c.created_at)}>
-                  {shortTime(c.created_at)}
-                </time>
-              </p>
-              <p>
-                {c.actor === "tagging"
-                  ? serviceMessage("archive-tagging")
-                  : String(c.reason)}{" "}
-                ·{" "}
-                {archiveStrings.tagActors[
-                  String(c.actor) as keyof typeof archiveStrings.tagActors
-                ] ?? String(c.actor)}{" "}
-                · 影响 {Number(c.affected_literatures)} 篇
-              </p>
-              <Button
-                isDisabled={c.undone_by !== null || c.op === "undo" || busy}
-                onPress={() =>
-                  void execute(async () =>
-                    setUndo(
-                      record(
-                        await archiveQuery(api, "tags", {
-                          operation: "undo-preview",
-                          request: { change_version: c.version },
-                        }),
-                        "undo preview",
-                      ),
-                    ),
-                  )
-                }
-              >
-                查看撤销影响
-              </Button>
-            </article>
-          ))}
-        {changes.hasNextPage ? (
-          <Button onPress={() => changes.fetchNextPage().then(() => {})}>
-            加载更多变更
-          </Button>
-        ) : null}
-      </Disclosure>
+      <VocabularyChanges
+        busy={busy}
+        onUndo={(version) =>
+          void execute(async () =>
+            setUndo(
+              record(
+                await archiveQuery(api, "tags", {
+                  operation: "undo-preview",
+                  request: { change_version: version },
+                }),
+                "undo preview",
+              ),
+            ),
+          )
+        }
+      />
       <Dialog
         title="整理词表"
         isOpen={consolidate}
@@ -547,9 +521,7 @@ export default function Tags() {
           onChange={setParent}
           options={[
             { value: "", label: "无上级" },
-            ...vocabulary
-              .filter((t) => !t.parent_id)
-              .map((t) => ({ value: t.tag_id, label: tagName(t) })),
+            ...parents.map((t) => ({ value: t.tag_id, label: tagName(t) })),
           ]}
         />
         <TextField

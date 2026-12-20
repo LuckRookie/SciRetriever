@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import type { Route } from "playwright";
 import { nextWorkspace } from "./next-workspace-fixture.js";
+import { captureLightDark } from "./next-feature-capture-fixture.js";
 
 /**
  * 任务 → 疑似重复 (page specs “疑似重复”, ADR 0079 §2): the last scan's
@@ -264,3 +265,60 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
     await w.close();
   }
 }, 120000);
+
+it("lists pairs found before any scan of the whole library, saying so in the toolbar", async () => {
+  const w = await nextWorkspace({ path: "/?view=dups", ready: ".dups-page" });
+  try {
+    const page = w.page;
+    // Pairs from intake (task 171) with no scan yet: listed all the same.
+    await page.route(
+      (url: URL) => url.pathname === "/api/v1/query/duplicates",
+      (route: Route) =>
+        route.fulfill(
+          ok({
+            scan: null,
+            items: [
+              {
+                pair_id: "intake:pair-1",
+                literatures: [
+                  {
+                    literature_id: w.env.parseRequest.literature_id,
+                    title: "Layered oxides at high voltage",
+                    authors: ["Lee"],
+                    publication_year: 2021,
+                    container_title: "Chemistry of Materials",
+                    doi: "10.1021/cm.2021.1",
+                    has_pdf: true,
+                  },
+                  {
+                    literature_id: other,
+                    title: "Layered oxides at high voltage (preprint)",
+                    authors: ["Lee"],
+                    publication_year: 2020,
+                    container_title: null,
+                    doi: null,
+                    has_pdf: false,
+                  },
+                ],
+                similarity: 0.91,
+                reasons: ["title-similarity", "first-author"],
+              },
+            ],
+            next_cursor: null,
+          }),
+        ),
+    );
+    await page.reload();
+    const list = page.getByRole("list", { name: "疑似重复的文献" });
+    await list.getByText("Layered oxides at high voltage (preprint)").waitFor();
+    await page.getByText("尚未扫描全库", { exact: true }).waitFor();
+    expect(await page.getByText("尚未扫描。").count()).toBe(0);
+    // The way to scan is the one it always was.
+    await page.getByRole("button", { name: "开始扫描", exact: true }).waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await captureLightDark(page, "fe-d-duplicates-unscanned-1440");
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60000);

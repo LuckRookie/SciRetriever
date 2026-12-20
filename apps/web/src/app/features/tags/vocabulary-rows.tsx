@@ -1,9 +1,21 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import type { Tag } from "@sciretriever/contracts";
 
-/** Top-level tags of a category, each followed by its children; orphans last. */
+/** The group of tags not in the vocabulary (Zotero's, a person's own). */
+export const FREE_TAGS = "未收入词表的标签";
+const groupOf = (t: Tag) =>
+  t.controlled ? (t.category ?? "未分类") : FREE_TAGS;
+/** The list's groups: the vocabulary's categories, the free tags last. */
+export function groups(vocabulary: readonly Tag[]) {
+  const names = [...new Set(vocabulary.map(groupOf))];
+  return [
+    ...names.filter((g) => g !== FREE_TAGS),
+    ...names.filter((g) => g === FREE_TAGS),
+  ];
+}
+/** Top-level tags of a group, each followed by its children; orphans last. */
 export function ordered(vocabulary: readonly Tag[], group: string) {
-  const inGroup = vocabulary.filter((t) => (t.category ?? "未分类") === group);
+  const inGroup = vocabulary.filter((t) => groupOf(t) === group);
   const ids = new Set(vocabulary.map((t) => t.tag_id));
   return [
     ...inGroup

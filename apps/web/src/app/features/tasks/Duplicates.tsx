@@ -324,6 +324,31 @@ function MergeDialog({
 }
 
 /**
+ * The toolbar's words: when the last scan finished and how many pairs it
+ * left (once all are read). Before any scan of the whole library, pairs
+ * found at intake are listed all the same, under “尚未扫描全库”.
+ */
+function ScanSummary({
+  listing,
+  pairs,
+}: {
+  listing: Listing | undefined;
+  /** Pairs listed, or null while more are still to read. */
+  pairs: number | null;
+}) {
+  if (listing?.scan?.finished_at)
+    return (
+      <span className="dups-summary" role="status">
+        最近一次扫描 <LocalTime value={listing.scan.finished_at} />
+        {pairs ? ` · 共 ${pairs.toLocaleString()} 对` : ""}
+      </span>
+    );
+  return listing && !listing.scan && listing.items.length ? (
+    <span className="dups-summary">尚未扫描全库</span>
+  ) : null;
+}
+
+/**
  * 疑似重复, a tab of 任务 after 解析待补 (page specs “疑似重复”; ADR 0079 §2):
  * a scan of the whole library, on request, lists pairs that may be one
  * paper; each pair side by side, and “保留这一篇” merges the other into it.
@@ -418,14 +443,7 @@ export default function Duplicates() {
         >
           {scanning ? "正在扫描" : "开始扫描"}
         </Button>
-        {first?.scan?.finished_at ? (
-          <span className="dups-summary" role="status">
-            最近一次扫描 <LocalTime value={first.scan.finished_at} />
-            {more || !pairs.length
-              ? ""
-              : ` · 共 ${pairs.length.toLocaleString()} 对`}
-          </span>
-        ) : null}
+        <ScanSummary listing={first} pairs={more ? null : pairs.length} />
       </div>
       {listing.error || scan.error ? (
         <ErrorNotice
@@ -435,10 +453,10 @@ export default function Duplicates() {
       ) : null}
       {listing.isPending ? (
         <Skeleton label="正在读取疑似重复" />
-      ) : !first?.scan ? (
-        <p className="dups-empty">尚未扫描。</p>
       ) : !pairs.length ? (
-        <p className="dups-empty">最近一次扫描未发现疑似重复。</p>
+        <p className="dups-empty">
+          {first?.scan ? "最近一次扫描未发现疑似重复。" : "尚未扫描。"}
+        </p>
       ) : (
         <ol className="dups-list" aria-label="疑似重复的文献">
           {pairs.map((pair) => (

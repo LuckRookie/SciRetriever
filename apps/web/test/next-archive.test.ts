@@ -18,13 +18,6 @@ import {
 import { missingId } from "./processor-workspace-fixture.js";
 import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
 import { topicDraft } from "../../server/test/tag-fixture.js";
-async function select(page: Page, label: string, option: string) {
-  await page
-    .getByRole("button", { name: new RegExp(label) })
-    .and(page.locator('[aria-haspopup="listbox"]'))
-    .click();
-  await page.getByRole("option", { name: option, exact: true }).click();
-}
 /** A library whose one paper has a PDF and no full text yet. */
 const unparsedWorkspace = () =>
   nextWorkspace({
@@ -311,13 +304,11 @@ it("previews undo dependencies before reverting a vocabulary change", async () =
     );
     await readerPanel(p);
     await p.getByRole("button", { name: "编辑标签", exact: true }).click();
-    await select(p, "要添加的标签", "Extra topic");
-    await p.getByRole("button", { name: /支持该标签的原文片段/ }).click();
-    await p.getByRole("option", { name: /片段 1 ·/ }).click();
+    // A person's tag needs no evidence and no reason (ADR 0086 §3).
     await p
-      .getByRole("textbox", { name: "标签理由", exact: true })
-      .fill("Manually checked synthetic evidence");
-    await p.getByRole("button", { name: "添加并锁定", exact: true }).click();
+      .getByRole("textbox", { name: "添加标签", exact: true })
+      .fill("Extra");
+    await p.getByRole("button", { name: "Extra topic", exact: true }).click();
     await expect
       .poll(
         async () =>
