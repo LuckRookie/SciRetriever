@@ -77,6 +77,14 @@
     font-size: var(--text-caption);
     color: var(--fg2);
   }
+  /* Result-branch gaps (missing or damaged results, an index being
+     checked): one sentence each under the count, a note, not an error. */
+  .retrieval-gap {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-caption);
+    line-height: var(--lh-caption);
+    color: var(--fg2);
+  }
   /* The end of a search capped by relevance; the library's own line. */
   .retrieval-relevance-end {
     margin: 0;
@@ -167,6 +175,41 @@
     color: var(--fg2);
   }
   .retrieval-level {
+    color: var(--fg3);
+  }
+  .retrieval-stale {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  /* A record hit's fields (2-B16): the name in the secondary colour, the
+     value as text; an empty one reads “缺” in the tertiary. */
+  .retrieval-fields {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: var(--space-1) var(--space-3);
+    margin: 0;
+    max-width: 80ch;
+    font-size: var(--text-interface);
+    line-height: var(--lh-body);
+  }
+  .retrieval-fields > div {
+    display: contents;
+  }
+  .retrieval-fields dt {
+    color: var(--fg2);
+  }
+  /* Each value at most four lines, as a passage hit. */
+  .retrieval-fields dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .retrieval-fields dd[data-missing] {
     color: var(--fg3);
   }
   .retrieval-source .ui-button {

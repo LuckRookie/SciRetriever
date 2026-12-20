@@ -12,16 +12,63 @@ export type ResultRow = ProcessorRecord & {
   result_id: string;
   value_checks: readonly ProcessorValueCheck[];
 };
+/**
+ * A field value in words, never as JSON (2-B16); result details and
+ * knowledge hits share it. A measured value reads “值 单位”, a list is
+ * joined, any other object reads “键：值” pairs; empty is “缺”, with the
+ * reason the operator gave.
+ */
+export function fieldValue(
+  value: ProcessorJson,
+  missing: string | null = null,
+  depth = 0,
+): string {
+  if (value === null) return missing ? `缺（${missing}）` : "缺";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (typeof value !== "object") return String(value);
+  if (Array.isArray(value))
+    return value.length
+      ? value.map((entry) => fieldValue(entry, null, depth + 1)).join("；")
+      : "无";
+  const measured = measuredValue(value);
+  if (measured !== undefined) return measured;
+  if (depth >= 4) return "…";
+  const entries = Object.entries(value);
+  return entries.length
+    ? entries
+        .map(
+          ([name, entry]) => `${name}：${fieldValue(entry, null, depth + 1)}`,
+        )
+        .join("；")
+    : "无";
+}
+/**
+ * “值 单位” for an object holding only `value`, `raw` and `unit` (the
+ * written form first, then the number); undefined for any other object.
+ */
+function measuredValue(value: { [key: string]: ProcessorJson }) {
+  const keys = Object.keys(value),
+    { value: number, raw, unit } = value;
+  if (
+    !keys.some((key) => key === "value" || key === "raw") ||
+    keys.some((key) => key !== "value" && key !== "raw" && key !== "unit") ||
+    !(number === undefined || number === null || typeof number === "number") ||
+    !(raw === undefined || raw === null || typeof raw === "string") ||
+    !(unit === undefined || unit === null || typeof unit === "string")
+  )
+    return undefined;
+  const base =
+    (typeof raw === "string" && raw.trim()) ||
+    (typeof number === "number" ? String(number) : "");
+  if (!base) return "缺";
+  const suffix = unit?.trim() ?? "";
+  return suffix && !base.endsWith(suffix) ? `${base} ${suffix}` : base;
+}
+/** A cell or evidence value; null keeps its own meaning there. */
 export function display(value: ProcessorJson): string {
   if (value === null) return "无法判断 / 未报告";
-  if (typeof value === "boolean") return value ? "是" : "否";
-  if (typeof value !== "object") {
-    const text = String(value);
-    return text.length > 800 ? `${text.slice(0, 800)}…` : text;
-  }
-  if (!Array.isArray(value) && typeof value.raw === "string")
-    return `${value.raw}${typeof value.unit === "string" ? ` ${value.unit}` : ""}`;
-  return JSON.stringify(value);
+  const text = fieldValue(value);
+  return text.length > 800 ? `${text.slice(0, 800)}…` : text;
 }
 export const rowKey = (row: ResultRow) =>
   JSON.stringify([row.result_id, row.record_id]);

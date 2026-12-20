@@ -523,6 +523,11 @@ function Detail({
         throw new Error("记录分页返回的数据无效，请刷新后重试");
       return {
         rows,
+        // A record's place in the filtered, sorted list, for people; its
+        // record id is a machine locator (2-B16).
+        ordinals: new Map(
+          rows.map((row, i) => [rowKey(row), state.offset + i + 1]),
+        ),
         descriptions,
         schema,
         sources,
@@ -629,7 +634,7 @@ function Detail({
                   : "无已验证来源"}
               </span>
               <p className="ui-description">
-                {ids.length} 篇来源文献 · {row.record_id}
+                第 {data.ordinals.get(rowKey(row))} 条 · {ids.length} 篇来源文献
               </p>
               {ids.length > 1 ? (
                 <Disclosure title="查看全部来源">

@@ -1,4 +1,6 @@
 import type {
+  GeneratedKnowledgeContextItem,
+  KnowledgeContextBundle,
   KnowledgeContextItem,
   LiteratureDetail,
 } from "@sciretriever/contracts";
@@ -84,6 +86,8 @@ export function hitLevel(
 ): string | null {
   if (!("text_level" in item) || !item.text_level) return null;
   if (item.text_level === "draft") return "全文 · 未校对";
+  // A result read from proofread and unproofread full texts alike.
+  if (item.text_level === "mixed") return "全文 · 部分未校对";
   return paper?.long_document &&
     item.reference.kind === "document" &&
     item.reference.asset_id === paper.primary_pdf?.asset.asset_id
@@ -114,4 +118,43 @@ export function hitText(
   )
     lines.shift();
   return lines.join("\n");
+}
+
+/** Why a result is out of date, in plain words. */
+const STALE_REASONS: Record<string, string> = {
+  "content-version-changed": "所读全文已更新",
+  "method-changed": "算子已更新",
+  "description-version-changed": "所用书目或标签已变化",
+};
+/** Why a result is “已过时”, or null for a current one. */
+export function staleReason(item: GeneratedKnowledgeContextItem) {
+  if (item.freshness !== "stale") return null;
+  return [
+    ...new Set(
+      item.freshness_reasons.map(
+        (reason) => STALE_REASONS[reason] ?? "来源已变化",
+      ),
+    ),
+  ].join("；");
+}
+/** “覆盖 m/n” when the result read only some of its inputs. */
+export const coverageNote = ({
+  result_coverage: c,
+}: GeneratedKnowledgeContextItem) =>
+  c.status === "complete" ? null : `覆盖 ${c.covered_inputs}/${c.total_inputs}`;
+
+/** One sentence per result-branch gap, counted; other gaps are the index line's. */
+const GAP_WORDS: Record<string, (count: number) => string> = {
+  "result-source-missing": (n) => `${n} 条算子结果所需的文件缺失，未能列出。`,
+  "result-source-corrupt": (n) => `${n} 条算子结果所需的文件已损坏，未能列出。`,
+  "result-index-unverified": () => "索引正在后台核对，结果可能不全。",
+  "result-index-stale": () =>
+    "索引还没跟上新的算子结果，这次可能缺少最新的命中。",
+  "result-index-unavailable": () => "索引暂时不可用，这次没有列出算子结果。",
+};
+export function gapNotes(gaps: KnowledgeContextBundle["gaps"]) {
+  const counts = new Map<string, number>();
+  for (const { code } of gaps)
+    if (GAP_WORDS[code]) counts.set(code, (counts.get(code) ?? 0) + 1);
+  return [...counts].map(([code, count]) => GAP_WORDS[code]!(count));
 }

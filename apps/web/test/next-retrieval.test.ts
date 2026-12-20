@@ -9,6 +9,7 @@ import {
 } from "./next-workspace-fixture.js";
 import { retrievalStrings } from "../src/app/strings.js";
 import { readingAssets } from "./reading-assets-fixture.js";
+import { captureLightDark } from "./next-feature-capture-fixture.js";
 import { chromium, type Page } from "playwright";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
@@ -268,7 +269,8 @@ it("searches source and knowledge in all three modes, paginates, and explains Ch
     expect(
       await w.page.locator('[data-testid="retrieval-level"]').allTextContents(),
     ).toEqual(
-      kinds.filter((kind) => kind === "source").map(() => "全文 · 已校对"),
+      // A result that read the proofread full text says so too (2-B17).
+      kinds.filter((kind) => kind !== "metadata").map(() => "全文 · 已校对"),
     );
     await search(w.page, "nanocrystal", "source");
     expect(w.requests.at(-1)?.kinds).toEqual(["metadata", "document"]);
@@ -1038,3 +1040,132 @@ it("says when the index's rule or translation language is older and when the lib
     await w.close();
   }
 }, 120000);
+
+it("asks with schema 4 and shows a result hit's fields in words, its staleness, text level and coverage, and one sentence per result gap (2-B16, 2-B17)", async () => {
+  const w = await workspace();
+  try {
+    const page = w.page;
+    await page.route(
+      (url) => url.pathname.endsWith("/query/knowledge-context"),
+      async (route) => {
+        const response = await route.fetch();
+        const value = await response.json();
+        const result = value.result as {
+          items: Record<string, unknown>[];
+          gaps: { code: string; literature_id: null }[];
+          coverage: string;
+          usage: { bytes: number };
+        };
+        const hit = result.items.find(
+          (item) => item.kind === "generated-result",
+        );
+        if (hit)
+          Object.assign(hit, {
+            freshness: "stale",
+            freshness_reasons: ["content-version-changed", "method-changed"],
+            text_level: "mixed",
+            result_coverage: {
+              status: "partial",
+              scope: "snapshot",
+              covered_inputs: 1,
+              total_inputs: 2,
+            },
+            fields: [
+              {
+                key: "method",
+                label: "方法",
+                value: "热注入",
+                missing_reason: null,
+              },
+              {
+                key: "yield",
+                label: null,
+                value: null,
+                missing_reason: "原文未报告",
+              },
+              {
+                key: "temperature",
+                label: "温度",
+                value: { value: 400, raw: "400", unit: "K" },
+                missing_reason: null,
+              },
+              {
+                key: "yield_measured",
+                label: "产率",
+                value: { value: 0 },
+                missing_reason: null,
+              },
+              {
+                key: "conditions",
+                label: "条件",
+                value: { atmosphere: "氩气", time: null },
+                missing_reason: null,
+              },
+              {
+                key: "solvents",
+                label: "溶剂",
+                value: ["油胺", "十八烯"],
+                missing_reason: null,
+              },
+            ],
+            text: "方法: 热注入",
+          });
+        result.gaps.push(
+          { code: "result-index-unverified", literature_id: null },
+          { code: "result-source-missing", literature_id: null },
+          { code: "result-source-missing", literature_id: null },
+          { code: "result-source-corrupt", literature_id: null },
+          { code: "result-index-stale", literature_id: null },
+          { code: "result-index-unavailable", literature_id: null },
+        );
+        result.coverage = "partial";
+        for (let i = 0, last = -1; i < 10 && last !== result.usage.bytes; i++) {
+          last = result.usage.bytes;
+          result.usage.bytes = Buffer.byteLength(JSON.stringify(result));
+        }
+        await route.fulfill({ response, json: value });
+      },
+    );
+    await search(page, "nanocrystal", "knowledge");
+    expect(w.requests.at(-1)?.schema_version).toBe(4);
+    const hit = page.getByTestId("retrieval-result").first();
+    // Each field on its own line, by its label or else its key; no JSON.
+    const fields = hit.locator(".retrieval-fields");
+    expect(await fields.locator("dt").allTextContents()).toEqual([
+      "方法",
+      "yield",
+      "温度",
+      "产率",
+      "条件",
+      "溶剂",
+    ]);
+    expect(await fields.locator("dd").allTextContents()).toEqual([
+      "热注入",
+      "缺（原文未报告）",
+      "400 K",
+      "0",
+      "atmosphere：氩气；time：缺",
+      "油胺；十八烯",
+    ]);
+    expect(await hit.textContent()).not.toMatch(/[{}]|"/u);
+    expect(await hit.getByTestId("retrieval-level").textContent()).toBe(
+      "全文 · 部分未校对",
+    );
+    expect(await hit.getByTestId("retrieval-coverage").textContent()).toBe(
+      "覆盖 1/2",
+    );
+    expect(await hit.getByTestId("retrieval-stale").textContent()).toBe(
+      "已过时所读全文已更新；算子已更新",
+    );
+    expect(await page.locator(".retrieval-gap").allTextContents()).toEqual([
+      "索引正在后台核对，结果可能不全。",
+      "2 条算子结果所需的文件缺失，未能列出。",
+      "1 条算子结果所需的文件已损坏，未能列出。",
+      "索引还没跟上新的算子结果，这次可能缺少最新的命中。",
+      "索引暂时不可用，这次没有列出算子结果。",
+    ]);
+    await captureLightDark(page, "fe-c-retrieval-result-hit-1440");
+  } finally {
+    await w.close();
+  }
+}, 90000);

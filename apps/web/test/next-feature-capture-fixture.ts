@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect } from "vitest";
@@ -32,6 +32,40 @@ export async function captureFeature(page: Page, name: string) {
       ).toBe(true);
     }
   await page.setViewportSize(previous);
+  await page.evaluate((theme) => {
+    document.documentElement.dataset.theme = theme ?? "light";
+  }, theme);
+}
+
+/**
+ * The page as it is, light then dark, into SCIRETRIEVER_WEB_SHOTS when set.
+ * Taken over CDP: Playwright's own screenshot waits for every web font,
+ * which a page under the production CSP may never finish.
+ */
+export async function captureLightDark(page: Page, name: string) {
+  const output = process.env.SCIRETRIEVER_WEB_SHOTS;
+  if (!output) return;
+  await mkdir(output, { recursive: true });
+  const theme = await page.locator("html").getAttribute("data-theme");
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    for (const choice of ["light", "dark"]) {
+      await page.evaluate(async (choice) => {
+        document.documentElement.dataset.theme = choice;
+        await new Promise((done) => requestAnimationFrame(() => done(null)));
+      }, choice);
+      await page.waitForTimeout(300);
+      const { data } = await cdp.send("Page.captureScreenshot", {
+        format: "png",
+      });
+      await writeFile(
+        join(output, `${name}${choice === "dark" ? "-dark" : ""}.png`),
+        Buffer.from(data, "base64"),
+      );
+    }
+  } finally {
+    await cdp.detach();
+  }
   await page.evaluate((theme) => {
     document.documentElement.dataset.theme = theme ?? "light";
   }, theme);

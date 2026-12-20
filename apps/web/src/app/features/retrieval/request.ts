@@ -32,7 +32,7 @@ export async function retrievalRequest(
       continuation: committed.next,
     });
   return parseKnowledgeContextRequest({
-    schema_version: 3,
+    schema_version: 4,
     query: draft.query,
     scope:
       draft.scope === "library"

@@ -40,8 +40,19 @@ export type AcquireScope =
       label: string;
     };
 
+/**
+ * The preview read only the front of a large scope (`count_truncated`,
+ * `scan_incomplete`): every count is a lower bound, and none found there
+ * does not mean none in the whole scope.
+ */
+export const previewBounded = (counts: {
+  count_truncated?: true;
+  scan_incomplete?: true;
+}) => counts.count_truncated === true || counts.scan_incomplete === true;
+
 /** “Skipped” as a sentence, leaving out the empty reasons. */
 export function skippedText(counts: AcquirePdfCounts) {
+  const least = previewBounded(counts) ? "至少 " : "";
   const parts = [
     counts.skipped_has_pdf ? `${counts.skipped_has_pdf} 篇已有 PDF` : "",
     counts.skipped_unavailable
@@ -49,7 +60,7 @@ export function skippedText(counts: AcquirePdfCounts) {
       : "",
     counts.over_limit ? `${counts.over_limit} 篇超出本次上限` : "",
   ].filter(Boolean);
-  return parts.length ? parts.join(" · ") : "无";
+  return parts.length ? parts.map((part) => least + part).join(" · ") : "无";
 }
 
 /** Get PDFs for a stated scope: the counts are read before anything is submitted. */
@@ -96,6 +107,11 @@ export function AcquireDialog({
     enabled: !task,
   });
   const counts = preview.data;
+  const process = counts?.process ?? 0,
+    bounded = !!counts && previewBounded(counts),
+    // A cap reached is exact even when the scan stopped early.
+    exact =
+      !bounded || (selector.kind === "query" && selector.limit === process);
   const submit = useMutation({
     mutationFn: async () => {
       const create = () =>
@@ -134,7 +150,9 @@ export function AcquireDialog({
                 scope.label.startsWith("《") ? scope.label : null,
               )
             : {
-                title: `获取 PDF · ${(counts?.process ?? ids.length).toLocaleString()} 篇`,
+                title: exact
+                  ? `获取 PDF · ${(counts?.process ?? ids.length).toLocaleString()} 篇`
+                  : "获取 PDF",
               }),
           stage: "排队中",
           kind: "acquire",
@@ -146,7 +164,9 @@ export function AcquireDialog({
             result:
               ids.length === 1
                 ? "已取得 PDF"
-                : `已处理 ${(counts?.process ?? ids.length).toLocaleString()} 篇`,
+                : exact
+                  ? `已处理 ${(counts?.process ?? ids.length).toLocaleString()} 篇`
+                  : "已处理完范围内的文献",
             actions: ids.length === 1 ? [openPaperAction(ids[0]!)] : [],
           }),
         },
@@ -159,7 +179,6 @@ export function AcquireDialog({
       guard.current = false;
     },
   });
-  const process = counts?.process ?? 0;
   return (
     <Dialog
       title="获取 PDF"
@@ -197,7 +216,7 @@ export function AcquireDialog({
                   ? "“本次最多”须为正整数，留空表示不限。"
                   : !counts
                     ? "正在核对范围…"
-                    : process === 0
+                    : process === 0 && !bounded
                       ? "范围内无待获取 PDF 的文献。"
                       : undefined
               }
@@ -207,34 +226,20 @@ export function AcquireDialog({
                 submit.mutate();
               }}
             >
-              获取 {process.toLocaleString()} 篇
+              {exact ? `获取 ${process.toLocaleString()} 篇` : "按完整范围获取"}
             </Button>
           </>
         )
       }
     >
       <div className="acquire-form">
-        <dl className="acquire-scope">
-          <dt>范围</dt>
-          <dd>{scope.label}</dd>
-          <dt>处理</dt>
-          <dd role="status">
-            {preview.isPending ? (
-              "正在核对…"
-            ) : counts ? (
-              <>
-                <b>{process.toLocaleString()} 篇</b>
-                {scope.kind === "query" ? "尚无 PDF 的文献" : null}
-              </>
-            ) : (
-              "—"
-            )}
-          </dd>
-          <dt>跳过</dt>
-          <dd className="acquire-skipped">
-            {counts ? skippedText(counts) : "—"}
-          </dd>
-        </dl>
+        <AcquireCounts
+          label={scope.label}
+          query={scope.kind === "query"}
+          pending={preview.isPending}
+          counts={counts}
+          exact={exact}
+        />
         {preview.isError ? (
           <ErrorNotice
             message={errorMessage(preview.error)}
@@ -297,5 +302,62 @@ export function AcquireDialog({
         )}
       </div>
     </Dialog>
+  );
+}
+
+/** The dialog's first block: the scope, how many are fetched and skipped. */
+function AcquireCounts({
+  label,
+  query,
+  pending,
+  counts,
+  exact,
+}: {
+  label: string;
+  query: boolean;
+  pending: boolean;
+  counts: AcquirePdfCounts | undefined;
+  /** False when the preview gives only a lower bound for the papers fetched. */
+  exact: boolean;
+}) {
+  const process = counts?.process ?? 0;
+  return (
+    <>
+      <dl className="acquire-scope">
+        <dt>范围</dt>
+        <dd>{label}</dd>
+        <dt>处理</dt>
+        <dd role="status">
+          {pending ? (
+            "正在核对…"
+          ) : counts && !exact && process === 0 ? (
+            "提交时确定"
+          ) : counts ? (
+            <>
+              <b>
+                {exact ? "" : "至少 "}
+                {process.toLocaleString()} 篇
+              </b>
+              {query ? "尚无 PDF 的文献" : null}
+            </>
+          ) : (
+            "—"
+          )}
+        </dd>
+        <dt>跳过</dt>
+        <dd className="acquire-skipped">
+          {counts ? skippedText(counts) : "—"}
+        </dd>
+      </dl>
+      {counts && previewBounded(counts) ? (
+        <p className="muted" data-testid="acquire-bounded">
+          {exact
+            ? "范围较大，只核对了前一部分文献，跳过的篇数是下限。"
+            : process === 0
+              ? "范围较大，只核对了前一部分文献，其中暂时没有待获取 PDF 的；完整范围里可能还有，提交时按完整范围确定。"
+              : "范围较大，只核对了前一部分文献，以上篇数是下限；提交时按完整范围确定。"}
+        </p>
+      ) : null}
+    </>
   );
 }

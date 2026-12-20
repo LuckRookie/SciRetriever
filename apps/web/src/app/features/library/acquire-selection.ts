@@ -7,7 +7,7 @@ import type {
 
 import { previewAcquisition } from "../../data/intake-batches.js";
 import { useApi } from "../../data/query.js";
-import type { AcquireScope } from "./AcquireDialog.js";
+import { previewBounded, type AcquireScope } from "./AcquireDialog.js";
 
 /**
  * The selection bar's 获取 PDF: what it submits and how many papers that is
@@ -37,8 +37,12 @@ export function useSelectionAcquire({
   label: string;
 }): {
   scope: AcquireScope;
-  /** Papers that would be fetched; null while the preview is read. */
-  count: number | null;
+  /**
+   * Papers that would be fetched, as the button writes it; null while the
+   * preview is read. A preview that read only the front of a large scope
+   * gives a lower bound (“n+”), and none there leaves the number out.
+   */
+  count: string | null;
   reason: string | undefined;
 } {
   const api = useApi();
@@ -64,7 +68,7 @@ export function useSelectionAcquire({
             ? `已选的 ${size.toLocaleString()} 篇`
             : `已选的 ${size.toLocaleString()} 篇中尚无 PDF 的 ${noPdf.length.toLocaleString()} 篇`,
       },
-      count: noPdf.length,
+      count: noPdf.length.toLocaleString(),
       reason:
         noPdf.length === 0
           ? withoutPdf
@@ -74,12 +78,20 @@ export function useSelectionAcquire({
             ? "一次最多处理 1,000 篇，请减少选择。"
             : undefined,
     };
-  const counts = preview.data;
+  const counts = preview.data,
+    bounded = !!counts && previewBounded(counts);
   return {
     scope: { kind: "query", query, sort, label },
-    count: counts?.process ?? null,
+    count: !counts
+      ? null
+      : bounded
+        ? counts.process
+          ? `${counts.process.toLocaleString()}+`
+          : ""
+        : counts.process.toLocaleString(),
     reason:
-      counts?.process !== 0
+      // None in the front of a large scope proves nothing about the rest.
+      counts?.process !== 0 || bounded
         ? undefined
         : counts.skipped_unavailable
           ? "所选尚无 PDF 的文献均已试过自动途径，没找到 PDF"

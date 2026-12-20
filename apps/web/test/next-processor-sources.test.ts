@@ -13,6 +13,7 @@ import { SqliteProcessorStorage } from "../../server/src/storage/processor-resul
 import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
+import { captureLightDark } from "./next-feature-capture-fixture.js";
 async function choose(page: Page, label: string, option: string) {
   await page.getByRole("button", { name: new RegExp(label) }).click();
   await page.getByRole("option", { name: option, exact: true }).click();
@@ -154,7 +155,12 @@ it("shows verified record sources separately from whole-result inputs and filter
     expect(
       await first.getByText("Unparsed source", { exact: true }).textContent(),
     ).toBe("Unparsed source");
-    expect(await first.textContent()).toContain("1 篇来源文献");
+    // Its place in the list, not its record id (2-B16).
+    expect(await first.textContent()).toContain("第 1 条 · 1 篇来源文献");
+    expect(await first.textContent()).not.toMatch(/\br[23]\b/u);
+    // A measured value without its written form reads as the number, not JSON.
+    expect(await first.textContent()).not.toMatch(/[{}"]/u);
+    await captureLightDark(w.page, "fe-c-result-detail-records-1440");
     expect(
       await first
         .getByRole("button", { name: "查看全部来源", exact: true })

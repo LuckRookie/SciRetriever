@@ -2,6 +2,7 @@ import {
   parseDocumentReadRequest,
   parseDocumentReadResult,
   parseKnowledgeContextBundle,
+  type KnowledgeContextBundle,
   type KnowledgeContextItem,
   type KnowledgeContextRequest,
 } from "@sciretriever/contracts";
@@ -48,7 +49,15 @@ import {
   type AnswerIndex,
 } from "./IndexLine.js";
 import { retrievalRequest, type RetrievalDraft } from "./request.js";
-import { hitLevel, hitPlace, hitText, kindOf, translatedHit } from "./hits.js";
+import {
+  gapNotes,
+  hitLevel,
+  hitPlace,
+  hitText,
+  kindOf,
+  translatedHit,
+} from "./hits.js";
+import { HitFields, ResultNotes } from "./result-hit.js";
 import "./retrieval.css";
 // Saved operator results are searched here too; the list lives with the results.
 const ResultList = lazy(() =>
@@ -69,6 +78,8 @@ interface State {
    */
   relevanceLimit: number | null;
   status: string;
+  /** Gaps of every page read so far; the result-branch ones get a sentence. */
+  gaps: KnowledgeContextBundle["gaps"];
   /** Index the last answer was read from; the index line reads it. */
   answerIndex: AnswerIndex | null;
   /** Index state the last answer was read against. */
@@ -89,6 +100,7 @@ const initial = (): State => ({
   next: null,
   relevanceLimit: null,
   status: "",
+  gaps: [],
   answerIndex: null,
   indexMark: null,
   generation: 0,
@@ -216,6 +228,7 @@ function TextRetrieval({ header }: { header: ReactNode }) {
           relevanceLimit:
             bundle.relevance_limit ?? (append ? value.relevanceLimit : null),
           items,
+          gaps: append ? [...value.gaps, ...bundle.gaps] : bundle.gaps,
           generation: append ? value.generation : value.generation + 1,
           answerIndex: answer,
           indexMark: mark,
@@ -366,6 +379,11 @@ function TextRetrieval({ header }: { header: ReactNode }) {
             </Button>
           )}
         </p>
+        {gapNotes(state.gaps).map((note) => (
+          <p key={note} className="retrieval-gap">
+            {note}
+          </p>
+        ))}
         {error && (
           <ErrorNotice
             message={`检索未完成：${error.message}`}
@@ -574,18 +592,25 @@ function Result({
       data-testid="retrieval-result"
       data-kind={kind}
     >
-      <p
-        data-testid="retrieval-text"
-        // Spec 2.4: the author's words in serif, a translation in sans.
-        {...(kind === "source"
-          ? { "data-origin": translated ? "machine" : "author" }
-          : {})}
-        {...(translated && "language" in item && item.language
-          ? { lang: item.language }
-          : {})}
-      >
-        <Highlighted text={hitText(item, paperTitle)} terms={terms} />
-      </p>
+      {item.kind === "generated-result" && item.fields.length ? (
+        <HitFields
+          item={item}
+          highlight={(text) => <Highlighted text={text} terms={terms} />}
+        />
+      ) : (
+        <p
+          data-testid="retrieval-text"
+          // Spec 2.4: the author's words in serif, a translation in sans.
+          {...(kind === "source"
+            ? { "data-origin": translated ? "machine" : "author" }
+            : {})}
+          {...(translated && "language" in item && item.language
+            ? { lang: item.language }
+            : {})}
+        >
+          <Highlighted text={hitText(item, paperTitle)} terms={terms} />
+        </p>
+      )}
       <div className="retrieval-source">
         {/* Notes in the secondary colour, then the actions in the pen's. */}
         <span className="retrieval-note-group">
@@ -596,6 +621,9 @@ function Result({
             <span className="retrieval-level" data-testid="retrieval-level">
               {level}
             </span>
+          ) : null}
+          {item.kind === "generated-result" ? (
+            <ResultNotes item={item} />
           ) : null}
           {translated ? (
             <span

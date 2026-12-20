@@ -47,7 +47,12 @@ function useQueryText(query: LibraryQuery | null) {
   );
 }
 
-/** What a scoped PDF task was asked to cover, as fixed when it was created. */
+/**
+ * What a scoped PDF task was asked to cover, as fixed when it was created.
+ * Papers are counted from the fixed counts, not the selector's id list, which
+ * the service may leave out. The number processed is the frozen one; the
+ * skipped ones carry “至少” when the preview read only the front of the scope.
+ */
 export function TaskScope({ value }: { value: unknown }) {
   const scope = readScope(value);
   const query = scope?.selector.kind === "query" ? scope.selector.query : null;
@@ -60,7 +65,7 @@ export function TaskScope({ value }: { value: unknown }) {
       <dt>范围</dt>
       <dd>
         {s.kind === "literatures"
-          ? `${s.literature_ids.length.toLocaleString()} 篇指定文献`
+          ? `${c.matched.toLocaleString()} 篇指定文献`
           : text}
         {s.kind === "query" && s.limit !== null
           ? `；最多 ${s.limit.toLocaleString()} 篇，按“${SORT_LABELS[s.sort]}”`

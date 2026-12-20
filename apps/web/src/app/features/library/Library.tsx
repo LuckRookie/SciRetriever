@@ -1554,7 +1554,7 @@ export default function Library() {
       ...recognizeItem.map((item) => ({ ...item, divider: true })),
       {
         id: "acquire",
-        label: `获取 PDF ${acquiring.count?.toLocaleString() ?? ""}`.trim(),
+        label: `获取 PDF ${acquiring.count ?? ""}`.trim(),
         ...(recognizeItem.length ? {} : { divider: true }),
         ...unless(acquireReason),
         onAction: acquireSelected,
