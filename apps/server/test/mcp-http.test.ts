@@ -278,7 +278,13 @@ it("uses the official HTTP client, lists the full tool set and matches the share
     );
     const localByName = new Map(localTools.map((t) => [t.name, t]));
     for (const t of tools) {
-      if (t.name === "more_tools" || t.name === "call_tool") continue;
+      if (
+        t.name === "more_tools" ||
+        t.name === "call_readonly_tool" ||
+        t.name === "call_write_tool" ||
+        t.name === "call_tool"
+      )
+        continue;
       expect(t).toEqual(localByName.get(t.name));
     }
     for (const [name, args] of [
@@ -810,6 +816,8 @@ it.each(["password", "api-key"] as const)(
         "import_bibliography",
         "add_literatures",
         "more_tools",
+        "call_readonly_tool",
+        "call_write_tool",
         "call_tool",
       ])
         expect(
@@ -824,12 +832,17 @@ it.each(["password", "api-key"] as const)(
       for (const onDemand of [
         "verify_catalog",
         "configuration_status",
-        "configuration_publish",
-        "configuration_credential",
+        "configuration_read",
+        "source_statistics",
         "begin_pdf_upload",
         "supplement_pdf_upload",
       ])
         expect(topics, onDemand).toContain(onDemand);
+      for (const removed of [
+        "configuration_publish",
+        "configuration_credential",
+      ])
+        expect(topics, removed).not.toContain(removed);
 
       const status = await remote.client.callTool({
         name: "status",

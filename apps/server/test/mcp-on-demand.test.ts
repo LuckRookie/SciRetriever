@@ -22,15 +22,22 @@ import {
   SHARED_VIEW_TOOLS,
 } from "../src/mcp/tools.js";
 import { SharedViewService } from "../src/workbench/shared-view.js";
+import { classifyMcpToolCall } from "../src/mcp/access-classification.js";
+import { TypeScriptConfigurationOwner } from "../src/configuration/owner.js";
+import { LayeredConfigurationOwner } from "../src/configuration/account-layer.js";
+import { coreProcessingFixture } from "./core-processing-fixture.js";
 
 const SPEC_CORE_TOOLS = [
   "status",
   "search_library",
+  "library_counts",
   "read_literature",
   "document_read",
+  "search_context",
   "read_references",
   "marks_query",
   "marks_manage",
+  "notes_query",
   "shared_view_query",
   "shared_view_show",
   "folders_query",
@@ -50,6 +57,7 @@ const SPEC_CORE_TOOLS = [
   "archive_manage",
   "list_tasks",
   "inspect_task",
+  "task_run",
   "export_bibliography",
 ] as const;
 
@@ -57,7 +65,6 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
   reading: [
     "document_inspect",
     "document_annotation",
-    "search_context",
     "read_artifact_chunk",
     "read_reference",
     "reading_open",
@@ -74,7 +81,6 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "metadata_edit",
     "metadata_fields",
     "library_trash_query",
-    "library_counts",
     "library_facets",
     "library_exact_count",
     "recognize_literatures",
@@ -86,7 +92,6 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "duplicates_merge",
     "attachments_query",
     "attachments_manage",
-    "notes_query",
     "notes_manage",
   ],
   intake: [
@@ -102,13 +107,7 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "discard_pdf_upload",
     "commit_pdf_upload",
   ],
-  tasks: [
-    "read_task",
-    "task_run",
-    "control_task",
-    "create_task",
-    "usage_estimate",
-  ],
+  tasks: ["read_task", "control_task", "create_task", "usage_estimate"],
   processing: [
     "processor_query",
     "submit_processor",
@@ -145,18 +144,6 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
   configuration: [
     "configuration_status",
     "configuration_read",
-    "configuration_sources",
-    "configuration_source_selection",
-    "configuration_source_save",
-    "configuration_source_test",
-    "configuration_source_test_all",
-    "configuration_credential",
-    "configuration_probe",
-    "configuration_preview",
-    "configuration_publish",
-    "configuration_apply",
-    "configuration_apply_state",
-    "configuration_apply_cancel",
     "source_statistics",
     "agent_sessions",
   ],
@@ -167,9 +154,25 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "refresh_index",
     "verify_catalog",
     "verify_index",
+    "verify_projections",
     "index_status",
   ],
 };
+
+const REMOVED_CONFIG_TOOLS = [
+  "configuration_preview",
+  "configuration_publish",
+  "configuration_credential",
+  "configuration_probe",
+  "configuration_sources",
+  "configuration_source_save",
+  "configuration_source_selection",
+  "configuration_source_test",
+  "configuration_source_test_all",
+  "configuration_apply",
+  "configuration_apply_state",
+  "configuration_apply_cancel",
+] as const;
 
 describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/document_inspect split", () => {
   it("matches the ADR 0078 core/category roster without duplicates or gaps and enforces description/size budgets", () => {
@@ -193,8 +196,34 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(124);
+    expect(catalogNames.length).toBe(113);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
+    for (const promoted of [
+      "search_context",
+      "library_counts",
+      "task_run",
+      "notes_query",
+    ])
+      expect(HTTP_CORE_TOOL_NAMES).toContain(promoted);
+    for (const removed of REMOVED_CONFIG_TOOLS)
+      expect(declared.has(removed)).toBe(false);
+
+    // Paid-model initiation tools name usage_estimate in their descriptions.
+    for (const paidTool of [
+      "archive_manage",
+      "translate_document",
+      "tags_manage",
+      "submit_processor",
+      "submit_processing",
+      "recognize_literatures",
+      "proofread_build",
+      "create_task",
+      "control_task",
+    ]) {
+      expect(declared.get(paidTool)?.description, paidTool).toContain(
+        "usage_estimate",
+      );
+    }
 
     // Discovery tool annotations match spec.
     const more = HTTP_DISCOVERY_TOOLS.find((t) => t.name === "more_tools")!;
@@ -202,17 +231,26 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
     expect("destructiveHint" in (more.annotations ?? {})).toBe(false);
     expect(more.annotations?.openWorldHint).toBe(false);
 
-    const invoke = HTTP_DISCOVERY_TOOLS.find((t) => t.name === "call_tool")!;
-    expect(invoke.annotations?.readOnlyHint).toBe(false);
-    expect(invoke.annotations?.destructiveHint).toBe(true);
-    expect(invoke.annotations?.openWorldHint).toBe(true);
+    const readOnlyInvoke = HTTP_DISCOVERY_TOOLS.find(
+      (t) => t.name === "call_readonly_tool",
+    )!;
+    expect(readOnlyInvoke.annotations?.readOnlyHint).toBe(true);
+    expect("destructiveHint" in (readOnlyInvoke.annotations ?? {})).toBe(false);
+    expect(readOnlyInvoke.annotations?.openWorldHint).toBe(false);
+
+    for (const writeName of ["call_write_tool", "call_tool"] as const) {
+      const invoke = HTTP_DISCOVERY_TOOLS.find((t) => t.name === writeName)!;
+      expect(invoke.annotations?.readOnlyHint).toBe(false);
+      expect(invoke.annotations?.destructiveHint).toBe(true);
+      expect(invoke.annotations?.openWorldHint).toBe(true);
+    }
 
     // Every listed HTTP tool description <= 400 chars and full tools/list JSON <= 28,000 chars.
     const listed = [
       ...HTTP_CORE_TOOL_NAMES.map((name) => declared.get(name)!),
       ...HTTP_DISCOVERY_TOOLS,
     ];
-    expect(listed).toHaveLength(29);
+    expect(listed).toHaveLength(35);
     for (const item of listed) {
       expect(
         (item.description ?? "").length,
@@ -256,12 +294,14 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         stdioClient.connect(sClientTr),
       ]);
 
-      // HTTP tools/list: exactly 29 tools and <= 28,000 chars serialized.
+      // HTTP tools/list: exactly 35 tools (31 core + 4 discovery) and <= 28,000 chars serialized.
       const httpList = await httpClient.listTools();
-      expect(httpList.tools).toHaveLength(29);
+      expect(httpList.tools).toHaveLength(35);
       expect(httpList.tools.map((t) => t.name)).toEqual([
         ...SPEC_CORE_TOOLS,
         "more_tools",
+        "call_readonly_tool",
+        "call_write_tool",
         "call_tool",
       ]);
       expect(JSON.stringify(httpList).length).toBeLessThanOrEqual(28_000);
@@ -269,14 +309,31 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         expect((t.description ?? "").length, t.name).toBeLessThanOrEqual(400);
       }
 
-      // stdio tools/list: all query + maintenance tools, NO more_tools or call_tool, both document_read & document_inspect present.
+      // stdio tools/list: all query + maintenance tools, NO discovery tools, NO removed config tools.
       const stdioList = await stdioClient.listTools();
       const stdioNames = stdioList.tools.map((t) => t.name);
       expect(stdioNames).toEqual(
         [...QUERY_TOOLS, ...MAINTENANCE_TOOLS].map((t) => t.name),
       );
-      expect(stdioNames).not.toContain("more_tools");
-      expect(stdioNames).not.toContain("call_tool");
+      for (const discovery of [
+        "more_tools",
+        "call_readonly_tool",
+        "call_write_tool",
+        "call_tool",
+      ])
+        expect(stdioNames).not.toContain(discovery);
+      for (const removed of REMOVED_CONFIG_TOOLS) {
+        expect(stdioNames).not.toContain(removed);
+        expect(httpList.tools.map((t) => t.name)).not.toContain(removed);
+        const directRejected = await httpClient.callTool({
+          name: removed,
+          arguments: {},
+        });
+        expect(directRejected.isError, removed).toBe(true);
+        expect(directRejected.structuredContent, removed).toMatchObject({
+          result: { failure: { code: "unknown-tool" } },
+        });
+      }
       expect(stdioNames).toContain("document_read");
       expect(stdioNames).toContain("document_inspect");
 
@@ -338,23 +395,54 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       for (const topic of Object.keys(SPEC_TOPICS))
         expect(badTopicFailure.data?.hint).toContain(topic);
 
-      // call_tool: read-only tool matches direct stdio call.
-      const directCounts = await stdioClient.callTool({
-        name: "library_counts",
-        arguments: { query: {} },
+      // call_readonly_tool: read-only on-demand tool matches direct stdio call.
+      const directFilters = await stdioClient.callTool({
+        name: "filters_query",
+        arguments: { operation: "list", request: {} },
       });
-      const viaCallTool = await httpClient.callTool({
-        name: "call_tool",
-        arguments: { name: "library_counts", arguments: { query: {} } },
+      const viaReadOnly = await httpClient.callTool({
+        name: "call_readonly_tool",
+        arguments: {
+          name: "filters_query",
+          arguments: { operation: "list", request: {} },
+        },
       });
-      expect(viaCallTool.isError).not.toBe(true);
-      expect(viaCallTool.structuredContent).toEqual(
-        directCounts.structuredContent,
+      expect(viaReadOnly.isError).not.toBe(true);
+      expect(viaReadOnly.structuredContent).toEqual(
+        directFilters.structuredContent,
       );
 
-      // call_tool: write tool (filters_manage) executes and records its real operation (not call_tool) in operation_records.
+      // call_readonly_tool: rejects write, network, model, and maintenance tools server-side.
+      for (const [deniedTool, deniedArgs] of [
+        [
+          "filters_manage",
+          {
+            operation: "create",
+            request: { name: "Blocked", query: {}, sort: "title-asc" },
+          },
+        ],
+        ["lookup_metadata", { literature_ids: [randomUUID()] }],
+        ["tags_manage", { operation: "build", request: {} }],
+        ["refresh_index", {}],
+      ] as const) {
+        const denied = await httpClient.callTool({
+          name: "call_readonly_tool",
+          arguments: { name: deniedTool, arguments: deniedArgs },
+        });
+        expect(denied.isError, deniedTool).toBe(true);
+        expect(denied.structuredContent, deniedTool).toMatchObject({
+          result: {
+            failure: {
+              code: "mcp-input-invalid",
+              data: { hint: expect.stringContaining("call_write_tool") },
+            },
+          },
+        });
+      }
+
+      // call_write_tool (and alias call_tool): write tool executes and records its real operation in operation_records.
       const filterCreate = await httpClient.callTool({
-        name: "call_tool",
+        name: "call_write_tool",
         arguments: {
           name: "filters_manage",
           arguments: {
@@ -364,6 +452,17 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         },
       });
       expect(filterCreate.isError).not.toBe(true);
+      const filterCreateAlias = await httpClient.callTool({
+        name: "call_tool",
+        arguments: {
+          name: "filters_manage",
+          arguments: {
+            operation: "create",
+            request: { name: "Alias filter", query: {}, sort: "title-asc" },
+          },
+        },
+      });
+      expect(filterCreateAlias.isError).not.toBe(true);
       const db = new DatabaseSync(join(home, "catalog.sqlite"), {
         readOnly: true,
       });
@@ -377,18 +476,30 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       }
       expect(ops.length).toBeGreaterThan(0);
       expect(ops.some((row) => row.operation.includes("filter"))).toBe(true);
-      expect(ops.every((row) => row.operation !== "call_tool")).toBe(true);
+      expect(
+        ops.every(
+          (row) =>
+            row.operation !== "call_tool" &&
+            row.operation !== "call_write_tool",
+        ),
+      ).toBe(true);
       expect(ops.every((row) => row.actor === "mcp:web-key")).toBe(true);
 
-      // call_tool: core tool, discovery tool, and unknown tool -> mcp-input-invalid + data.hint.
+      // call_tool / call_write_tool / call_readonly_tool: core tool, discovery tool, and unknown tool -> mcp-input-invalid + data.hint.
       for (const [badName, expectedHintSub] of [
         ["status", "core tool"],
+        ["search_context", "core tool"],
+        ["library_counts", "core tool"],
+        ["task_run", "core tool"],
+        ["notes_query", "core tool"],
         ["more_tools", "discovery tool"],
+        ["call_readonly_tool", "discovery tool"],
+        ["call_write_tool", "discovery tool"],
         ["call_tool", "discovery tool"],
         ["totally_nonexistent_tool", "more_tools"],
       ] as const) {
         const rejected = await httpClient.callTool({
-          name: "call_tool",
+          name: "call_write_tool",
           arguments: { name: badName, arguments: {} },
         });
         expect(rejected.isError, badName).toBe(true);
@@ -484,6 +595,284 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       await query.close();
       await app.close();
       await rm(home, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("classifies tool + sub-operation tiers consistently for 1-D4 and 1-D2 reuse", () => {
+    expect(classifyMcpToolCall("filters_query", { operation: "list" })).toEqual(
+      { tier: "read", effects: ["read"] },
+    );
+    expect(
+      classifyMcpToolCall("tags_manage", { operation: "assign" })?.tier,
+    ).toBe("organize-intake");
+    expect(
+      classifyMcpToolCall("tags_manage", { operation: "build" })?.tier,
+    ).toBe("network-process");
+    expect(
+      classifyMcpToolCall("archive_manage", {
+        operation: "resolve",
+        request: { resolution: "acknowledge" },
+      })?.tier,
+    ).toBe("organize-intake");
+    expect(
+      classifyMcpToolCall("archive_manage", {
+        operation: "resolve",
+        request: { resolution: "redo" },
+      })?.tier,
+    ).toBe("network-process");
+    expect(classifyMcpToolCall("control_task", { action: "pause" })?.tier).toBe(
+      "organize-intake",
+    );
+    expect(classifyMcpToolCall("control_task", { action: "run" })?.tier).toBe(
+      "network-process",
+    );
+    expect(classifyMcpToolCall("rebuild_index", {})?.tier).toBe("admin");
+    expect(classifyMcpToolCall("configuration_publish", {})).toBeNull();
+  });
+
+  it("returns only allowlisted public configuration fields from configuration_read (single and layered)", async () => {
+    const sysHome = await mkdtemp(join(tmpdir(), "sciretriever-pubcfg-sys-"));
+    const memberHome = await mkdtemp(
+      join(tmpdir(), "sciretriever-pubcfg-member-"),
+    );
+    const secret = "synthetic-secret-never-appear-in-config-read";
+    const privateModelUrl = "https://private-model.example.invalid/v1";
+    const privateParserUrl = "https://private-parser.example.invalid/v2";
+    const privateProxy = "http://127.0.0.1:18888";
+    try {
+      const sysOwner = new TypeScriptConfigurationOwner(sysHome);
+      const published = await sysOwner.publish(
+        [
+          "[network]",
+          `proxy = "${privateProxy}"`,
+          "[providers.fixture]",
+          'api = "openai-responses"',
+          `base_url = "${privateModelUrl}"`,
+          '[models."fixture/chat"]',
+          "shared = true",
+          "[defaults]",
+          'model = "fixture/chat"',
+          "[parsing]",
+          'connection_mode = "remote"',
+          `base_url = "${privateParserUrl}"`,
+          'model_identity = "mineru-3.4.4-vlm"',
+          "remote_upload_authorized = true",
+          "shared = true",
+        ].join("\n"),
+        "missing",
+        ["network", "providers", "models", "defaults", "parsing"],
+      );
+      await sysOwner.credential(
+        {
+          namespace: "model",
+          target: "fixture",
+          kind: "set",
+          value: secret,
+        },
+        published.revision,
+      );
+
+      const layeredOwner = new LayeredConfigurationOwner(sysHome, memberHome);
+      for (const [label, owner] of [
+        ["single", sysOwner],
+        ["layered", layeredOwner],
+      ] as const) {
+        const host = createMcpServer({
+          home: label === "single" ? sysHome : memberHome,
+          ...(label === "layered" ? { systemHome: sysHome } : {}),
+          configurationOwner: owner,
+        });
+        const client = new Client({ name: `pubcfg-${label}`, version: "1" });
+        const [cTr, sTr] = InMemoryTransport.createLinkedPair();
+        try {
+          await Promise.all([host.connect(sTr), client.connect(cTr)]);
+          const res = await client.callTool({
+            name: "configuration_read",
+            arguments: {},
+          });
+          expect(res.isError, label).not.toBe(true);
+          const raw = JSON.stringify(res.structuredContent);
+          for (const forbidden of [
+            secret,
+            privateModelUrl,
+            privateParserUrl,
+            privateProxy,
+            sysHome,
+            memberHome,
+          ])
+            expect(raw, `${label} must not leak ${forbidden}`).not.toContain(
+              forbidden,
+            );
+
+          const payload = (
+            res.structuredContent as { result: Record<string, unknown> }
+          ).result;
+          const allowedRootKeys = new Set([
+            "revision",
+            "configuration",
+            "services",
+            "assignments",
+            "admin_default",
+            "parsing",
+            "available_models",
+          ]);
+          for (const key of Object.keys(payload))
+            expect(allowedRootKeys.has(key), `${label} root.${key}`).toBe(true);
+
+          const cfg = payload.configuration as Record<string, unknown>;
+          expect(Object.keys(cfg).sort()).toEqual([
+            "analyze",
+            "browser",
+            "defaults",
+            "execution",
+            "library",
+            "models",
+            "parsing",
+            "proofread",
+            "sources",
+            "tags",
+            "translation",
+          ]);
+          expect(
+            Object.keys(cfg.parsing as Record<string, unknown>).sort(),
+          ).toEqual([
+            "archive_profile",
+            "connection_mode",
+            "model_identity",
+            "remote_upload_authorized",
+            "shared",
+          ]);
+          expect(
+            Object.keys(cfg.browser as Record<string, unknown>).sort(),
+          ).toEqual(["enabled", "max_concurrency", "model"]);
+          const sources = cfg.sources as {
+            metadata: Record<string, unknown>;
+            acquisition: Record<string, unknown>;
+          };
+          expect(Object.keys(sources).sort()).toEqual([
+            "acquisition",
+            "metadata",
+          ]);
+          for (const k of Object.keys(sources.metadata))
+            expect(["mode", "providers", "limit"]).toContain(k);
+          expect(Object.keys(sources.acquisition).sort()).toEqual([
+            "mode",
+            "providers",
+          ]);
+          if (Array.isArray(payload.available_models)) {
+            const allowedModelKeys = new Set([
+              "reference",
+              "source",
+              "provider",
+              "model",
+              "api",
+              "image",
+              "stream",
+              "reasoning",
+              "reasoning_levels",
+              "adaptive_thinking",
+              "last_test",
+              "shared",
+            ]);
+            for (const entry of payload.available_models as Record<
+              string,
+              unknown
+            >[])
+              for (const k of Object.keys(entry))
+                expect(
+                  allowedModelKeys.has(k),
+                  `${label} available_models.${k}`,
+                ).toBe(true);
+          }
+        } finally {
+          await client.close();
+          await host.close();
+        }
+      }
+    } finally {
+      await rm(sysHome, { recursive: true, force: true });
+      await rm(memberHome, { recursive: true, force: true });
+    }
+  });
+
+  it("defaults discover_citations result_limit to 200 and echoes effective limits on discover_citations and discover_metadata", async () => {
+    const emptyPort = {
+      provider_name: "crossref",
+      open_topic_search: () => ({
+        pull_raw_item: () => null,
+        convert_raw_item: () => ({ observations: [], relations: [] }),
+      }),
+      open_reference_query: () => ({
+        pull_raw_item: () => null,
+        convert_raw_item: () => ({ observations: [], relations: [] }),
+      }),
+    };
+    const env = await coreProcessingFixture({
+      offline: true,
+      analysisModel: false,
+      metadata: {
+        topic_search_ports: [emptyPort],
+        reference_query_ports: [emptyPort],
+      },
+    });
+    const host = createMcpServer({
+      home: env.home,
+      maintenance: true,
+      applicationFactory: async () => env.app,
+    });
+    const client = new Client({ name: "discover-limits", version: "1" });
+    const [cTr, sTr] = InMemoryTransport.createLinkedPair();
+    try {
+      await Promise.all([host.connect(sTr), client.connect(cTr)]);
+      const citeDefault = await client.callTool({
+        name: "discover_citations",
+        arguments: { seed_literature_id: env.parseRequest.literature_id },
+      });
+      expect(citeDefault.isError).not.toBe(true);
+      expect(citeDefault.structuredContent).toEqual({
+        protocol_version: 1,
+        result: {
+          job_id: expect.any(String),
+          result_limit: 200,
+          scan_limit: null,
+        },
+      });
+
+      const citeUnlimited = await client.callTool({
+        name: "discover_citations",
+        arguments: {
+          seed_literature_id: env.parseRequest.literature_id,
+          result_limit: null,
+          scan_limit: 30,
+        },
+      });
+      expect(citeUnlimited.isError).not.toBe(true);
+      expect(citeUnlimited.structuredContent).toEqual({
+        protocol_version: 1,
+        result: {
+          job_id: expect.any(String),
+          result_limit: null,
+          scan_limit: 30,
+        },
+      });
+
+      const topicDefault = await client.callTool({
+        name: "discover_metadata",
+        arguments: { query: "effective limit check" },
+      });
+      expect(topicDefault.isError).not.toBe(true);
+      expect(topicDefault.structuredContent).toEqual({
+        protocol_version: 1,
+        result: {
+          job_id: expect.any(String),
+          scan_limit: 500,
+          providers: [{ provider_name: "crossref", scan_limit: 500 }],
+        },
+      });
+    } finally {
+      await client.close();
+      await host.close();
+      await env.close();
     }
   }, 30_000);
 });

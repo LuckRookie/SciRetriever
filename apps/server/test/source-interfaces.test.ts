@@ -106,11 +106,10 @@ it("uses one source contract and CAS through HTTP, CLI and MCP without literatur
       name: "configuration_sources",
       arguments: {},
     });
-    expect(mcp.isError).not.toBe(true);
-    const directory = parseSourceDirectory(
-      (mcp.structuredContent as { result: unknown }).result,
-    );
-    expect(directory.catalog_revision).toBe(http.catalog_revision);
+    expect(mcp.isError).toBe(true);
+    expect(mcp.structuredContent).toMatchObject({
+      result: { failure: { code: "unknown-tool" } },
+    });
     const secret = "synthetic-source-value-never-echo";
     const saved = await call("source-save", {
       source: "wiley",
@@ -162,25 +161,13 @@ it("uses one source contract and CAS through HTTP, CLI and MCP without literatur
       arguments: stale,
     });
     expect(rejectedMcp.isError).toBe(true);
-    expect(
-      (rejectedMcp.structuredContent as { result: unknown }).result,
-    ).toMatchObject({
-      failure: {
-        code: conflict.body.code,
-        current_revision: conflict.body.current_revision,
-        problem: { display: "error" },
-      },
+    expect(rejectedMcp.structuredContent).toMatchObject({
+      result: { failure: { code: "unknown-tool" } },
     });
     expect(JSON.stringify([conflict, errors, rejectedMcp])).not.toContain(
       secret,
     );
-    const current = await client.callTool({
-      name: "configuration_sources",
-      arguments: {},
-    });
-    const next = parseSourceDirectory(
-      (current.structuredContent as { result: unknown }).result,
-    );
+    const next = parseSourceDirectory((await call("sources")).result);
     expect(next.catalog_revision).not.toBe(http.catalog_revision);
     const admission = new RestartAdmission(home);
     await admission.newWork(async () => {
@@ -216,14 +203,14 @@ it("uses one source contract and CAS through HTTP, CLI and MCP without literatur
         });
         expect(mcpResult.isError).toBe(true);
         expect(mcpResult.structuredContent).toMatchObject({
-          result: { failure: { code: "configuration-apply-busy" } },
+          result: { failure: { code: "unknown-tool" } },
         });
       } finally {
         await intent.release();
       }
     });
     const source = next.rows.find((r) => r.source === "opencitations")!;
-    const tested = await client.callTool({
+    const mcpTested = await client.callTool({
       name: "configuration_source_test",
       arguments: {
         source: "opencitations",
@@ -231,16 +218,21 @@ it("uses one source contract and CAS through HTTP, CLI and MCP without literatur
         request_id: randomUUID(),
       },
     });
-    expect(tested.isError).not.toBe(true);
+    expect(mcpTested.isError).toBe(true);
+    expect(mcpTested.structuredContent).toMatchObject({
+      result: { failure: { code: "unknown-tool" } },
+    });
+    const tested = await call("source-test", {
+      source: "opencitations",
+      source_revision: source.source_revision,
+      request_id: randomUUID(),
+    });
+    expect(tested.status).toBe(202);
     await expect
       .poll(async () => {
-        const read = await client.callTool({
-          name: "configuration_sources",
-          arguments: {},
-        });
-        return parseSourceDirectory(
-          (read.structuredContent as { result: unknown }).result,
-        ).rows.find((r) => r.source === "opencitations")!.test.latest?.status;
+        const read = parseSourceDirectory((await call("sources")).result);
+        return read.rows.find((r) => r.source === "opencitations")!.test.latest
+          ?.status;
       })
       .toBe("available");
     expect((await call("apply")).result).toMatchObject({

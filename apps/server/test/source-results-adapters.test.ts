@@ -150,7 +150,11 @@ it("reads identical metadata task summaries and source statistics over HTTP and 
       year_to: null,
       providers: [{ provider_name: "crossref", scan_limit: 50000 }],
     })) as { job_id: string };
-    expect(discovered).toEqual({ job_id: expect.any(String) });
+    expect(discovered).toEqual({
+      job_id: expect.any(String),
+      scan_limit: 50000,
+      providers: [{ provider_name: "crossref", scan_limit: 50000 }],
+    });
     await vi.waitFor(
       async () => {
         const inspected = (await mcp("inspect_task", {
@@ -223,6 +227,7 @@ it("keeps citation limits null through MCP execution, stored Runs and read-only 
       arguments: {
         seed_literature_id: FIXTURE_LITERATURE.literature_id,
         direction: "references",
+        result_limit: null,
       },
     });
     expect(reply.isError, JSON.stringify(reply)).not.toBe(true);

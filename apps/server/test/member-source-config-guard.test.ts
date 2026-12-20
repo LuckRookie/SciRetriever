@@ -404,7 +404,7 @@ describe("member configuration-layer guards for system sources and probes", () =
         const res = await mcp.client.callTool({ name, arguments: args });
         expect(res.isError, name).toBe(true);
         expect(res.structuredContent, name).toMatchObject({
-          result: { failure: { code: "admin-only" } },
+          result: { failure: { code: "unknown-tool" } },
         });
       }
 
@@ -490,7 +490,10 @@ describe("member configuration-layer guards for system sources and probes", () =
           test_after_save: false,
         },
       });
-      expect(mcpSaved.isError).not.toBe(true);
+      expect(mcpSaved.isError).toBe(true);
+      expect(mcpSaved.structuredContent).toMatchObject({
+        result: { failure: { code: "unknown-tool" } },
+      });
     } finally {
       await mcp.close();
       await env.close();

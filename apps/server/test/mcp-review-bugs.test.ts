@@ -10,7 +10,6 @@ import {
   createApplication,
   createQueryApplication,
 } from "../src/bootstrap/application.js";
-import { CONFIGURATION_SECTIONS } from "../src/configuration/owner.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { withActivity } from "../src/logging/activity.js";
 import { createMcpServer } from "../src/mcp/server.js";
@@ -23,12 +22,6 @@ import {
 } from "../src/mcp/tools.js";
 
 const EXPECTED_DESTRUCTIVE_TOOLS = new Set([
-  "configuration_apply",
-  "configuration_apply_cancel",
-  "configuration_source_save",
-  "configuration_source_selection",
-  "configuration_publish",
-  "configuration_credential",
   "filters_manage",
   "folders_manage",
   "marks_manage",
@@ -138,7 +131,6 @@ describe("MCP and task review bug regressions (Task 25)", () => {
       "archive_manage",
       "submit_processing",
       "submit_processor",
-      "configuration_probe",
     ]) {
       expect(
         byName.get(externalWrite)!.annotations?.openWorldHint,
@@ -146,7 +138,7 @@ describe("MCP and task review bug regressions (Task 25)", () => {
       ).toBe(true);
     }
 
-    // C-3: configuration_publish sections enum matches CONFIGURATION_SECTIONS.
+    // C-3 / 1-D3: configuration_publish is no longer exposed on MCP.
     const isRecord = (value: unknown): value is Record<string, unknown> =>
       typeof value === "object" && value !== null;
     const readPath = (value: unknown, ...keys: string[]): unknown => {
@@ -157,15 +149,7 @@ describe("MCP and task review bug regressions (Task 25)", () => {
       }
       return current;
     };
-    expect(
-      readPath(
-        byName.get("configuration_publish")!.inputSchema,
-        "properties",
-        "sections",
-        "items",
-        "enum",
-      ),
-    ).toEqual([...CONFIGURATION_SECTIONS]);
+    expect(byName.has("configuration_publish")).toBe(false);
 
     // C-4: retired v1 tools are removed.
     for (const retired of [

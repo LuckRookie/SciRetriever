@@ -964,8 +964,7 @@ loopback 代理上游共用 `proxy-tunnel.ts`，Chromium 的 loopback 配置不�
 `Proxy-Authorization` 中出现；primary/next 过渡槽保留旧进程 origin，每次 CONNECT
 重新读取授权，清除后后续隧道不再携带认证。
 
-显式 `config test proxy`、HTTP `/api/configuration/probe` 和 MCP
-`configuration_probe` 使用同一 owner=proxy 请求，只审核固定 `api.crossref.org:443`
+显式 `config test proxy` 与 HTTP `/api/configuration/probe`（MCP 不暴露探测工具）使用同一 owner=proxy 请求，只审核固定 `api.crossref.org:443`
 并测试 CONNECT，不发送目标 HTTP 或证明文献权限。它们沿用配置操作的授权、CSRF、
 预算与取消边界；耗时在 `execution.elapsed_ms`，代理故障码为 `proxy-unavailable`。
 配置字段和默认值由[配置手册](../../guides/configuration.md)统一维护。

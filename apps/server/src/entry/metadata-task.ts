@@ -41,7 +41,15 @@ export async function submitMetadataTask(
     readonly start?: boolean;
     readonly idempotencyKey?: string;
   } = {},
-): Promise<{ readonly job_id: string }> {
+): Promise<{
+  readonly job_id: string;
+  readonly result_limit?: number | null;
+  readonly scan_limit?: number | null;
+  readonly providers?: readonly {
+    readonly provider_name: string;
+    readonly scan_limit: number | null;
+  }[];
+}> {
   const runtime = app.processingTasks;
   if (!runtime) throw new ProcessingTaskError("metadata-unavailable");
   const request = prepareMetadataTask(app, value);
@@ -51,6 +59,29 @@ export async function submitMetadataTask(
     operations: [{ operation: "acquire-metadata", request }],
   });
   if (options.start) await runtime.start(job.job_id);
+  if (request.kind === "citation") {
+    return {
+      job_id: job.job_id,
+      result_limit: request.result_limit,
+      scan_limit: request.providers[0]?.scan_limit ?? null,
+    };
+  }
+  if (request.kind === "topic") {
+    const providers = request.providers.map((provider) => ({
+      provider_name: provider.source,
+      scan_limit: provider.scan_limit,
+    }));
+    const uniqueLimits = new Set(
+      providers.map((provider) => provider.scan_limit),
+    );
+    return {
+      job_id: job.job_id,
+      ...(uniqueLimits.size === 1
+        ? { scan_limit: providers[0]!.scan_limit }
+        : {}),
+      providers,
+    };
+  }
   return { job_id: job.job_id };
 }
 export async function runMetadataTask(

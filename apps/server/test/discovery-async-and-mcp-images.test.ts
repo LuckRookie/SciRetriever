@@ -168,7 +168,11 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
       ).result.job_id;
       expect(topicReply.structuredContent).toEqual({
         protocol_version: 1,
-        result: { job_id: topicJobId },
+        result: {
+          job_id: topicJobId,
+          scan_limit: 5,
+          providers: [{ provider_name: "crossref", scan_limit: 5 }],
+        },
       });
 
       const citeReply = await client.callTool({
@@ -184,7 +188,7 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
       ).result.job_id;
       expect(citeReply.structuredContent).toEqual({
         protocol_version: 1,
-        result: { job_id: citeJobId },
+        result: { job_id: citeJobId, result_limit: 200, scan_limit: null },
       });
 
       // lookup_metadata via call_tool omitting optional scan_limit!

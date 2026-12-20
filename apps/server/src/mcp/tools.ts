@@ -5,9 +5,10 @@ import {
   METADATA_FIELDS,
   TRANSLATION_LANGUAGES,
 } from "@sciretriever/contracts";
-import { CONFIGURATION_SECTIONS } from "../configuration/owner.js";
 import { withdrawalTools } from "./intake-withdrawal.js";
 import { TASK_READ_SCHEMA } from "./task-read-schema.js";
+import { DEFAULT_CITATION_RESULT_LIMIT } from "./discovery-args.js";
+import { assertMcpAccessTableComplete } from "./access-classification.js";
 
 export const DOCUMENT_READ_OPERATIONS = [
   "describe",
@@ -688,7 +689,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "library_counts",
-    "Count library quick filters, ignoring statuses and needs_manual_pdf but preserving all other LibraryQuery facets, including has_primary_pdf. full_text counts papers (MetaLiterature) using all current sibling versions; statuses and with_primary_pdf count versions. count_truncated marks a scope limited to 10,000 matching versions. All counts share one read-only snapshot. scan_incomplete means earlier hits or workset members remain to scan. Pass search_library's next_window_cursor as window_cursor with the same search terms and, for member windows, the same workset.",
+    "Count library quick filters for a LibraryQuery (ignoring statuses and needs_manual_pdf). full_text counts papers across sibling versions; statuses and with_primary_pdf count versions. count_truncated/scan_incomplete mark bounded scopes; pass next_window_cursor as window_cursor.",
     object({ query: { type: "object" }, window_cursor: text }, ["query"]),
   ),
   tool(
@@ -747,7 +748,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_literature",
-    "Read metadata, assets, parse info, software flag (true for computerProgram items with no publication_form, identifiers, or primary PDF), and identity assessment (also works for recently deleted papers, adding deleted_at and deleted_folder_paths). draft_facts describes the primary PDF default; each PDF's default_text carries document_version_id, text_level, and nullable draft_facts. Never starts proofreading; IDs and hashes are stable.",
+    "Read metadata, assets, parse info, software flag, identity assessment, draft_facts and each PDF's default_text (document_version_id, text_level, draft_facts). Works for recently deleted papers (adds deleted_at, deleted_folder_paths). Never starts proofreading; IDs and hashes are stable.",
     object({ literature_id: id }),
   ),
   tool(
@@ -785,7 +786,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "search_context",
-    "Retrieve existing source or mixed knowledge context (knowledge bundle v4, score_rule=sources-then-current-results-v1; requests accept schema_version 4 or 3). Source-text hits carry text_level=draft|proofread from their verified fixed version. Generated processor-result hits carry freshness=current|stale (with freshness_reasons; current sorts before stale), text_level=draft|proofread|mixed|null, result_coverage={status,scope,covered_inputs,total_inputs}, and structured fields (preserving null values without raw JSON.stringify). Missing vs corrupt result sources use result-source-missing vs result-source-corrupt gaps; pending post-upgrade verification returns hits with result-index-unverified (not complete). Both kinds can return index-stale coverage with verified items and continuation; mixed context keeps per-literature index-stale gaps and material-index-stale summary. Material receipts include current source_revision and active indexed_revision. An index mutation invalidates old cursors and requires a new query. This read-only tool never refreshes/rebuilds an index or generates content.",
+    "Search existing source text (kind:'material') or mixed source + processor results (kind:'knowledge', schema_version 4 or 3). Source hits carry text_level=draft|proofread; result hits carry freshness, text_level, coverage and structured fields. Follows continuation; index-stale still returns verified hits. Read-only; never rebuilds or calls models.",
     object({
       kind: { enum: ["material", "knowledge"] },
       request: { type: "object" },
@@ -850,36 +851,18 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "inspect_task",
-    "Read task progress {total,done,published?}, paginated targets (default target_limit 100, max 1000; pass target_cursor from next_target_cursor), results, skipped (including skipped_reason such as software-item), failures, paginated events (default event_limit 0 so events are omitted until requested via event_limit 1-500 and event_cursor from next_event_cursor), acquisition_traces, policy and budget. published (on archive build tasks) counts targets that completed lane 1; acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
+    "Read task progress {total,done,published?}, paginated targets (target_limit default 100, max 1000; target_cursor), results, skipped, failures, paginated events (event_limit default 0, pass 1-500 + event_cursor), acquisition_traces, policy and budget. published counts archive lane-1 completions. Read-only, including Web/CLI tasks.",
     TASK_READ_SCHEMA,
   ),
   tool(
-    "configuration_apply_state",
-    "Read configuration apply lifecycle state; configuration-only processes are unmanaged.",
-    object({}),
-  ),
-  tool(
-    "configuration_sources",
-    "Read all 15 source capabilities, presence, saved/effective routes and safe recent test results. No external requests.",
-    object({}),
-  ),
-  tool(
     "configuration_read",
-    "Read the supported ordinary configuration and revision from the fixed user home. No secret values or external probes.",
+    "Read the sanitized public configuration snapshot and revision (model capabilities, source modes, parsing profile, language/tag/concurrency settings). Never returns credentials, secrets, private service/proxy URLs, or server filesystem paths; no external probes.",
     object({}),
   ),
   tool(
     "configuration_status",
     "Read local configuration, credential-presence readiness and acquisition_routes (effective runtime or null, pending selection, restart difference). No external requests.",
     object({}),
-  ),
-  tool(
-    "configuration_preview",
-    "Validate a complete ordinary configuration candidate and show changed fields against baseline revision; does not publish. Supply exactly one of payload (TOML) or configuration (typed projection).",
-    object(
-      { baseline: text, payload: text, configuration: { type: "object" } },
-      ["baseline"],
-    ),
   ),
 ];
 export const MAINTENANCE_TOOLS: readonly Tool[] = [
@@ -895,105 +878,6 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
       ["selector", "idempotency_key"],
     ),
     WRITE_LOCAL,
-  ),
-  tool(
-    "configuration_apply",
-    "Apply a saved binding in a managed runtime. Configuration-only processes return unmanaged and do not stop themselves.",
-    object({
-      request_id: id,
-      runtime_id: sessionId,
-      target_binding_revision: hash,
-    }),
-    DESTRUCTIVE_LOCAL,
-  ),
-  tool(
-    "configuration_apply_cancel",
-    "Cancel an uncommitted apply request in its owning managed runtime.",
-    object({ request_id: id, runtime_id: sessionId }),
-    DESTRUCTIVE_LOCAL,
-  ),
-  tool(
-    "configuration_source_save",
-    "Save exactly one source. Secret fields are replace/clear only; test_after_save explicitly authorizes the fixed probe. Partial publications enumerate committed fields.",
-    object({
-      source: {
-        enum: [
-          "web-of-science",
-          "crossref",
-          "semantic-scholar",
-          "arxiv",
-          "openalex",
-          "europe-pmc",
-          "elsevier",
-          "springer",
-          "datacite",
-          "core",
-          "opencitations",
-          "unpaywall",
-          "wiley",
-          "sci-hub",
-          "plos",
-        ],
-      },
-      baseline: text,
-      parameters: {
-        anyOf: [
-          object({ action: { const: "keep" } }),
-          object({ action: { const: "reset" } }),
-          object({ action: { const: "set" }, value: { type: "object" } }),
-        ],
-      },
-      credentials: {
-        type: "array",
-        maxItems: 8,
-        items: {
-          anyOf: [
-            object({ field: text, action: { const: "clear" } }),
-            object({
-              field: text,
-              action: { const: "replace" },
-              value: { type: "string", minLength: 1, maxLength: 65536 },
-            }),
-          ],
-        },
-      },
-      test_after_save: { type: "boolean" },
-    }),
-    DESTRUCTIVE_EXTERNAL,
-  ),
-  tool(
-    "configuration_source_selection",
-    "Save one exact metadata/PDF selection; Auto has no provider list. No probes.",
-    object({
-      baseline: text,
-      domain: { enum: ["metadata", "pdf"] },
-      selection: object({
-        mode: { enum: ["auto", "custom"] },
-        providers: {
-          type: "array",
-          maxItems: 15,
-          uniqueItems: true,
-          items: text,
-        },
-      }),
-    }),
-    DESTRUCTIVE_LOCAL,
-  ),
-  tool(
-    "configuration_source_test",
-    "Explicitly test one source on its fixed fixture; no library writes.",
-    object({ source: text, source_revision: text, request_id: id }),
-    WRITE_EXTERNAL,
-  ),
-  tool(
-    "configuration_source_test_all",
-    "Explicitly test configured sources serially, using shared access budgets.",
-    object({
-      catalog_revision: text,
-      request_id: id,
-      scope: { const: "configured" },
-    }),
-    WRITE_EXTERNAL,
   ),
   tool(
     "proofread_save",
@@ -1137,7 +1021,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "uncollect_literatures",
-    "Remove selected literature versions from the library; they become candidates again and leave every folder. Bibliography, sources, files, full text, annotations, tags, reading history and batches stay. Same selector as collect_literatures (omitting collection_scope on an unfiltered query targets collected papers only; pass collection_scope:'all' to include candidates). Reports target_count, removed, folder_members_removed, and effective collection_scope for query selectors.",
+    "Remove selected papers from the library back to candidates and drop folder memberships (bibliography, files, text, marks and tags stay). Pass literature_ids or a LibraryQuery (omitting collection_scope on an unfiltered query targets collected papers only; pass 'all' to include candidates). Reports target_count, removed, folder_members_removed and effective collection_scope.",
     object({
       selector: {
         oneOf: [
@@ -1197,7 +1081,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "archive_manage",
-    "Build, resume, or resolve full-text archiving issues. build: {schema_version:2, selector, mode:'full'|'legacy-vlm-markdown', from_step:null|step, idempotency_key} (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes collection_scope); resume: {literature_id}; resolve: {issue_ids, resolution:'redo'|'acknowledge'} (redo merges per paper and returns {job}; acknowledge returns {issues}).",
+    "Build, resume, or resolve full-text archiving issues. Estimate first with usage_estimate (kind=archive or archive-issues). build: {schema_version:2,selector,mode:'full'|'legacy-vlm-markdown',from_step:null|step,idempotency_key} (query omits collection_scope -> collected; 'all' for candidates); resume: {literature_id}; resolve: {issue_ids,resolution:'redo'|'acknowledge'}.",
     object({
       operation: { enum: ["build", "resume", "resolve"] },
       request: { type: "object" },
@@ -1215,7 +1099,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "tags_manage",
-    "Explicitly change/undo the vocabulary, assign or lock literature tags, build tags from corrected main-document evidence, consolidate, or backfill. Requires expected revisions for edits. Run tags_query backfill-preview before executing backfill. Main themes only; compounds require literal title/abstract support; no conditions, reagents or publication-kind tags. Automation respects manual locks. Uses the shared DSH runtime for model work.",
+    "Explicitly change/undo the vocabulary, assign or lock literature tags, build tags from corrected main-document evidence, consolidate, or backfill. Requires expected revisions for edits. Run tags_query backfill-preview and estimate model usage with usage_estimate (kind=tags) before build/consolidate/backfill. Main themes only; compounds require literal title/abstract support; no conditions, reagents or publication-kind tags. Automation respects manual locks. Uses the shared DSH runtime for model work.",
     object({
       operation: {
         enum: ["change", "assign", "lock", "build", "consolidate", "backfill"],
@@ -1270,7 +1154,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "proofread_build",
-    "Proofread retained leaves of an already accepted arrangement, page by page. Does not arrange, parse or fetch. Old unbound raw-draft requests are obsolete.",
+    "Proofread retained leaves of an already accepted arrangement, page by page. Calls the proofreading model (estimate full-text archiving usage with usage_estimate kind=archive). Does not arrange, parse or fetch. Old unbound raw-draft requests are obsolete.",
     object({
       schema_version: { const: 2 },
       asset_id: id,
@@ -1286,7 +1170,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "submit_processor",
-    "Enqueue an explicitly chosen processor on READY corrected archive documents or a frozen snapshot. Single-paper processors cannot consume other results or raw parsing. Reuse depends on selected content versions, processor, spec and model; description edits do not invalidate single-paper results. Collection map results are reused; no automatic rebuild. Returns a durable job; use read_task for progress.",
+    "Enqueue an explicitly chosen processor on READY corrected archive documents or a frozen snapshot. Estimate token usage first with usage_estimate (kind=processor). Single-paper processors cannot consume other results or raw parsing. Reuse depends on content versions, processor, spec and model. Collection map results are reused. Returns a durable job; use task_run or inspect_task for progress.",
     object({ request: { type: "object" } }),
     WRITE_EXTERNAL,
   ),
@@ -1350,7 +1234,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "submit_processing",
-    "Submit explicitly USER-REQUESTED processing of EXISTING fixed materials. Operations are independent frozen targets, not an implicit dependency pipeline. Omit parse-documents profiles to use the deployment profile; another explicit profile is for inspection and does not participate in proofreading. Parsing returns per-profile raw outcomes and a separate draft result; draft failure never invalidates a successful raw parse. Use result IDs to submit a later stage. Persists an idempotent job, then starts it in this process; returns its ID immediately. Read_task provides results. No implicit discovery or download.",
+    "Submit explicitly USER-REQUESTED processing of EXISTING fixed materials. Estimate token usage first with usage_estimate (kind=processing). Operations are independent frozen targets, not an implicit dependency pipeline. Omit parse-documents profiles to use the deployment profile; another explicit profile is for inspection and does not participate in proofreading. Parsing returns per-profile raw outcomes and a separate draft result; draft failure never invalidates a successful raw parse. Use result IDs to submit a later stage. Persists an idempotent job, then starts it in this process; returns its ID immediately. inspect_task or task_run provides results. No implicit discovery or download.",
     object({
       schema_version: { const: 1 },
       idempotency_key: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,128}$" },
@@ -1380,7 +1264,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "discover_metadata",
-    "Start a durable topic discovery task and immediately return {job_id}. Omit providers to use the configured default sources (optional scan_limit applies per default source). Saves metadata only; never downloads PDFs. Read progress, source_results, and counts via inspect_task or read_task.",
+    "Start a durable topic discovery task and immediately return {job_id, scan_limit?, providers} with effective per-source scan limits. Omit providers to use configured default sources (optional scan_limit applies per default source). Saves metadata only; never downloads PDFs. Track via inspect_task or task_run.",
     object(
       {
         query: text,
@@ -1403,7 +1287,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "control_task",
-    "Explicitly run, pause, cancel, resume or retry a durable job. Resume/retry preserves completed targets. A stopped stdio process performs no background work; reopen and explicitly run/retry. Remote model calls cannot be guaranteed exactly once after a crash.",
+    "Explicitly run, pause, cancel, resume or retry a durable job. Estimate model usage with usage_estimate before running or retrying paid tasks. Resume/retry preserves completed targets. A stopped stdio process performs no background work; reopen and explicitly run/retry. Remote model calls cannot be guaranteed exactly once after a crash.",
     object({
       job_id: text,
       action: { enum: ["run", "pause", "cancel", "resume", "retry"] },
@@ -1453,7 +1337,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "recognize_literatures",
-    "Explicitly re-read the saved primary PDF of literatures marked needs-metadata and recognize them with intake rules and configured bibliographic sources; when a paper still remains unrecognized and an analysis model is configured, sends the opening pages' text to the model. Never downloads PDFs. Pass literature IDs or {kind:'needs-metadata'} for every marked paper with a PDF (at most 10,000). Returns the durable task; refused with pdf-reader-missing when this server cannot read PDFs.",
+    "Explicitly re-read the saved primary PDF of literatures marked needs-metadata and recognize them with intake rules and configured bibliographic sources; when a paper still remains unrecognized and an analysis model is configured, sends the opening pages' text to the model (estimate first with usage_estimate kind=bibliography-from-text). Never downloads PDFs. Pass literature IDs or {kind:'needs-metadata'} for every marked paper with a PDF (at most 10,000). Returns the durable task; refused with pdf-reader-missing when this server cannot read PDFs.",
     object({
       selector: {
         oneOf: [
@@ -1481,7 +1365,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "discover_citations",
-    "Start a durable citation expansion task for seed_literature_id or 1-1000 seed_literature_ids (direction defaults to both: references, cited-by, or both) and immediately return {job_id}. Saves metadata/relations only; never downloads PDFs. Read progress via inspect_task.",
+    "Start a durable citation expansion task for seed_literature_id or 1-1000 seed_literature_ids (direction defaults to both; result_limit defaults to 200, pass null for unlimited) and immediately return {job_id, result_limit, scan_limit} with effective limits. Saves metadata/relations only; never downloads PDFs.",
     object(
       {
         seed_literature_id: id,
@@ -1500,8 +1384,9 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
         result_limit: nullable({
           type: "integer",
           minimum: 1,
+          default: DEFAULT_CITATION_RESULT_LIMIT,
           description:
-            "Optional run-wide result limit; omitted or null means unlimited.",
+            "Run-wide result limit; defaults to 200 when omitted, or pass null for unlimited.",
         }),
         scan_limit: nullable({
           type: "integer",
@@ -1527,7 +1412,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   WR,
   tool(
     "create_task",
-    "Save a durable Web-compatible task without executing it. request is {kind: processing, request: ProcessingTaskRequest}, {kind: metadata, idempotency_key, request: MetadataTaskRequest (providers optional)}, or {kind: acquire-pdf|parse-documents, idempotency_key, selector, policy?} (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes collection_scope). Scoped parsing selects only primary PDFs without the current deployment parse. Call control_task run explicitly after inspecting the saved scope.",
+    "Save a durable Web-compatible task without executing it. Estimate model usage with usage_estimate before running paid tasks. request is {kind: processing, request: ProcessingTaskRequest}, {kind: metadata, idempotency_key, request: MetadataTaskRequest (providers optional)}, or {kind: acquire-pdf|parse-documents, idempotency_key, selector, policy?} (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes collection_scope). Scoped parsing selects only primary PDFs without the current deployment parse. Call control_task run explicitly after inspecting the saved scope.",
     object({ request: { type: "object" } }),
     WRITE_LOCAL,
   ),
@@ -1597,61 +1482,13 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     object({ limit: { type: "integer", minimum: 1, maximum: 1000 } }),
     DESTRUCTIVE_LOCAL,
   ),
-  tool(
-    "configuration_publish",
-    "Explicitly publish selected ordinary configuration sections with baseline CAS. Supply exactly one of payload (TOML) or configuration. Existing runtimes retain startup configuration; restart them to apply changes.",
-    object(
-      {
-        baseline: text,
-        sections: {
-          type: "array",
-          minItems: 1,
-          uniqueItems: true,
-          items: { enum: [...CONFIGURATION_SECTIONS] },
-        },
-        payload: text,
-        configuration: { type: "object" },
-      },
-      ["baseline", "sections"],
-    ),
-    DESTRUCTIVE_LOCAL,
-  ),
-  tool(
-    "configuration_credential",
-    "Explicitly set/remove a credential through the configuration owner. Never reads or returns secret values. edit uses namespace model/source/mineru/proxy, target, kind keep/remove/set and value (model/mineru/proxy) or fields (source) only for set. Proxy authentication is bound to the saved network.proxy origin.",
-    object({ baseline: text, edit: { type: "object" } }),
-    DESTRUCTIVE_LOCAL,
-  ),
-  tool(
-    "configuration_probe",
-    "Explicitly test one configured capability. May contact external services, consume quota or launch the controlled Browser; does not write literature.",
-    object({
-      owner: {
-        enum: [
-          "proxy",
-          "provider",
-          "model",
-          "search",
-          "download",
-          "parse",
-          "analyze",
-          "browser-model",
-          "browser-site",
-          "all",
-        ],
-      },
-      target: nullable(text),
-      image: { type: "boolean" },
-    }),
-    WRITE_EXTERNAL,
-  ),
 ];
 
 /** HTTP MCP only (no open Web pages exist over stdio). */
 export const SHARED_VIEW_TOOLS: readonly Tool[] = [
   tool(
     "shared_view_query",
-    "Read the shared view of open Web workbench pages ({enabled, views, shows}). Call first when the user refers to 'this paper', 'this paragraph', 'here', or their current selection; rely on current=true. Returns IDs and anchors only (PDF page numbers are 1-based; convert with proofread_page = shared_view_page - 1 for 0-based proofread_page). Records the last-read timestamp in memory for the user's shared-view settings; makes no library writes.",
+    "Read the shared view of open Web pages ({enabled, views, shows}). Call first for 'this paper'/'this paragraph'/current selection; use current=true. Returns IDs/anchors only (PDF pages are 1-based; proofread_page = shared_view_page - 1). Records last-read time in memory; makes no library writes.",
     object({}),
     true,
   ),
@@ -1682,15 +1519,18 @@ export interface HttpOnDemandTopic {
   readonly tools: readonly string[];
 }
 
-/** Single source of truth for HTTP MCP core tools (ADR 0078). */
+/** Single source of truth for HTTP MCP core tools (ADR 0078, revised 2026-12-20). */
 export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "status",
   "search_library",
+  "library_counts",
   "read_literature",
   "document_read",
+  "search_context",
   "read_references",
   "marks_query",
   "marks_manage",
+  "notes_query",
   "shared_view_query",
   "shared_view_show",
   "folders_query",
@@ -1710,10 +1550,11 @@ export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "archive_manage",
   "list_tasks",
   "inspect_task",
+  "task_run",
   "export_bibliography",
 ] as const;
 
-/** Single source of truth for HTTP MCP on-demand topics (ADR 0078). */
+/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, revised 2026-12-20). */
 export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
   {
     topic: "reading",
@@ -1723,7 +1564,6 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     tools: [
       "document_inspect",
       "document_annotation",
-      "search_context",
       "read_artifact_chunk",
       "read_reference",
       "reading_open",
@@ -1738,7 +1578,7 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "organize",
     title: "整理",
     summary:
-      "Manage tags, saved filters, metadata edits, trash listing, exact/faceted library counts, recognition, duplicate scanning/merging, and document structure edits.",
+      "Manage tags, saved filters, metadata edits, trash listing, faceted/exact library counts, recognition, duplicates, attachments, and note writes.",
     tools: [
       "tags_manage",
       "filters_query",
@@ -1746,7 +1586,6 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
       "metadata_edit",
       "metadata_fields",
       "library_trash_query",
-      "library_counts",
       "library_facets",
       "library_exact_count",
       "recognize_literatures",
@@ -1758,7 +1597,6 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
       "duplicates_merge",
       "attachments_query",
       "attachments_manage",
-      "notes_query",
       "notes_manage",
     ],
   },
@@ -1785,14 +1623,8 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "tasks",
     title: "任务",
     summary:
-      "Read task details/runs, create or control durable jobs, and estimate token/model usage.",
-    tools: [
-      "read_task",
-      "task_run",
-      "control_task",
-      "create_task",
-      "usage_estimate",
-    ],
+      "Read task alias (read_task), create or control durable jobs, and estimate token/model usage.",
+    tools: ["read_task", "control_task", "create_task", "usage_estimate"],
   },
   {
     topic: "processing",
@@ -1849,22 +1681,10 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "configuration",
     title: "配置",
     summary:
-      "Inspect, preview, publish, apply, or probe library configuration, sources, credentials, source statistics, and agent sessions.",
+      "Read sanitized public library configuration, readiness status, source statistics, and agent sessions (config writes stay in Web/CLI).",
     tools: [
       "configuration_status",
       "configuration_read",
-      "configuration_sources",
-      "configuration_source_selection",
-      "configuration_source_save",
-      "configuration_source_test",
-      "configuration_source_test_all",
-      "configuration_credential",
-      "configuration_probe",
-      "configuration_preview",
-      "configuration_publish",
-      "configuration_apply",
-      "configuration_apply_state",
-      "configuration_apply_cancel",
       "source_statistics",
       "agent_sessions",
     ],
@@ -1896,17 +1716,29 @@ export const HTTP_ON_DEMAND_TOOL_SET: ReadonlySet<string> = new Set(
   HTTP_ON_DEMAND_TOPICS.flatMap((entry) => entry.tools),
 );
 
-/** HTTP MCP discovery tools (ADR 0078); never listed or offered over stdio. */
+/** HTTP MCP discovery tools (ADR 0078, revised 2026-12-20); never listed or offered over stdio. */
 export const HTTP_DISCOVERY_TOOLS: readonly Tool[] = [
   tool(
     "more_tools",
-    "List on-demand MCP tool topics or fetch full definitions for one topic. Call with {} to list all 9 topics and tool names; pass {topic} to get full schemas and annotations, then call any tool via call_tool. Read-only.",
+    "List on-demand MCP tool topics or fetch full definitions for one topic. Call {} to list all 9 topics and tool names; pass {topic} for full schemas and annotations, then call read-only tools via call_readonly_tool and write/network tools via call_write_tool (alias call_tool).",
     object({ topic: text }, []),
     true,
   ),
   tool(
+    "call_readonly_tool",
+    "Call one read-only on-demand (non-core) MCP tool by name and arguments. Server enforces tool+operation read-only classification and rejects any write, network, or model operation. Fetch schemas via more_tools first; call core tools directly. Read-only.",
+    object({ name: text, arguments: { type: "object" } }, ["name"]),
+    true,
+  ),
+  tool(
+    "call_write_tool",
+    "Call one on-demand (non-core) MCP tool by name and arguments, including write, network, model, or maintenance operations (checked against server tool+operation access classification). Prefer call_readonly_tool for read-only tools. Core tools must be called directly.",
+    object({ name: text, arguments: { type: "object" } }, ["name"]),
+    DESTRUCTIVE_EXTERNAL,
+  ),
+  tool(
     "call_tool",
-    "Call one on-demand (non-core) MCP tool by name with its arguments object. Fetch definitions via more_tools first. Core tools must be called directly. Runs the same validation, errors, and audit recording as direct calls.",
+    "Alias of call_write_tool for calling on-demand (non-core) MCP tools by name and arguments (including write/network/model operations). Prefer call_readonly_tool for read-only tools. Core tools must be called directly.",
     object({ name: text, arguments: { type: "object" } }, ["name"]),
     DESTRUCTIVE_EXTERNAL,
   ),
@@ -1915,7 +1747,7 @@ export const HTTP_DISCOVERY_TOOL_SET: ReadonlySet<string> = new Set(
   HTTP_DISCOVERY_TOOLS.map((item) => item.name),
 );
 
-/** Fail fast at startup if the ADR 0078 catalog drifts from declared tools. */
+/** Fail fast at startup if the ADR 0078 catalog or access table drifts from declared tools. */
 function assertHttpCatalogIntegrity(): void {
   const declared = new Set(
     [...QUERY_TOOLS, ...MAINTENANCE_TOOLS, ...SHARED_VIEW_TOOLS].map(
@@ -1936,5 +1768,10 @@ function assertHttpCatalogIntegrity(): void {
   for (const name of declared)
     if (!seen.has(name))
       throw new Error(`Declared MCP tool missing from HTTP catalog: ${name}`);
+  assertMcpAccessTableComplete([
+    ...declared,
+    ...BROWSER_QUERY_TOOLS.map((item) => item.name),
+    ...BROWSER_MAINTENANCE_TOOLS.map((item) => item.name),
+  ]);
 }
 assertHttpCatalogIntegrity();

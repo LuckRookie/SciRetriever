@@ -7,12 +7,6 @@ import { applyBrowseQueryArgs } from "../literature/query.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import { NetworkBudgetCoordinator } from "../network/budget.js";
 import { withoutRestartAdmission } from "../application/restart-admission.js";
-import {
-  sourceConfiguration,
-  SourceConfigurationError,
-  sourceDetails,
-} from "../configuration/sources.js";
-import { closeSourceProbes } from "../configuration/source-probes.js";
 import { withActivity, machineActor } from "../logging/activity.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -41,13 +35,11 @@ import {
   type ConfigurationProbeSeams,
 } from "../configuration/owner.js";
 import {
-  executeConfiguration,
-  type ConfigurationOperation,
-} from "../entry/configuration-operations.js";
-import {
   executeMaintenance,
   type MaintenanceOperation,
 } from "../entry/maintenance-operations.js";
+import { classifyMcpToolCall } from "./access-classification.js";
+import { readMcpPublicConfigurationSnapshot } from "./public-configuration.js";
 import {
   queryProcessors,
   submitProcessor,
@@ -559,45 +551,14 @@ export function createMcpServer(options: McpOptions = {}) {
           return uploads.discard(args);
       }
     }
-    const configurationRoutes: Readonly<
-      Record<string, ConfigurationOperation>
-    > = {
-      configuration_read: "read",
-      configuration_status: "status",
-      configuration_preview: "preview",
-      configuration_publish: "publish",
-      configuration_credential: "credential",
-      configuration_probe: "probe",
-      configuration_sources: "sources",
-      configuration_apply_state: "apply",
-      configuration_apply: "apply",
-      configuration_apply_cancel: "apply-cancel",
-      configuration_source_save: "source-save",
-      configuration_source_selection: "source-selection",
-      configuration_source_test: "source-test",
-      configuration_source_test_all: "source-test-all",
-    };
-    if (Object.hasOwn(configurationRoutes, name)) {
-      if (
-        !options.maintenance &&
-        ![
-          "configuration_read",
-          "configuration_status",
-          "configuration_preview",
-          "configuration_sources",
-          "configuration_apply_state",
-        ].includes(name)
-      )
-        unavailable();
-      if (name === "configuration_status" && app)
-        return (await app).configurationStatus(signal);
-      return executeConfiguration(
-        configurationOwner,
-        configurationRoutes[name]!,
-        args,
-        signal,
-        { ...options.probeSeams, network: configurationNetwork },
-      );
+    if (name === "configuration_read") {
+      operationRecord(args, []);
+      return readMcpPublicConfigurationSnapshot(configurationOwner, signal);
+    }
+    if (name === "configuration_status") {
+      operationRecord(args, []);
+      if (app) return (await app).configurationStatus(signal);
+      return configurationOwner.status(signal);
     }
     const maintenanceRoutes: Readonly<Record<string, MaintenanceOperation>> = {
       form_drafts: "form-drafts",
@@ -974,7 +935,7 @@ export function createMcpServer(options: McpOptions = {}) {
       )
         throw new McpInputInvalidError(
           options.httpAccess
-            ? `Operation '${args.operation}' belongs to document_inspect (in more_tools topic 'reading'); fetch its schema with more_tools and invoke it via call_tool.`
+            ? `Operation '${args.operation}' belongs to document_inspect (in more_tools topic 'reading'); fetch its schema with more_tools and invoke it via call_readonly_tool.`
             : `Operation '${args.operation}' belongs to document_inspect; call document_inspect instead of document_read.`,
         );
       if (
@@ -1124,17 +1085,6 @@ export function createMcpServer(options: McpOptions = {}) {
             ...(error instanceof NoteError && error.details
               ? error.details
               : {}),
-            ...(error instanceof SourceConfigurationError
-              ? {
-                  problem: {
-                    display: "error",
-                    technical_details: sourceDetails(error.code),
-                  },
-                  ...(error.current_revision
-                    ? { current_revision: error.current_revision }
-                    : {}),
-                }
-              : {}),
             ...(error instanceof ProcessorQueryError
               ? { fields: error.fields }
               : validationFields && validationFields.length > 0
@@ -1208,15 +1158,16 @@ export function createMcpServer(options: McpOptions = {}) {
           }),
         });
       }
-      // call_tool: delegate to the exact same validation, execution, error, and audit path.
+      // call_readonly_tool / call_write_tool / call_tool (alias of call_write_tool):
+      // enforce server-side tool+operation classification, then delegate to the normal tool path.
       const targetName = String(args.name);
       if (HTTP_CORE_TOOL_SET.has(targetName))
         throw new McpInputInvalidError(
-          `Tool '${targetName}' is a core tool; call it directly instead of via call_tool.`,
+          `Tool '${targetName}' is a core tool; call it directly instead of via ${name}.`,
         );
       if (HTTP_DISCOVERY_TOOL_SET.has(targetName))
         throw new McpInputInvalidError(
-          `Tool '${targetName}' is a discovery tool; call it directly instead of via call_tool.`,
+          `Tool '${targetName}' is a discovery tool; call it directly instead of via ${name}.`,
         );
       if (
         !HTTP_ON_DEMAND_TOOL_SET.has(targetName) ||
@@ -1234,11 +1185,24 @@ export function createMcpServer(options: McpOptions = {}) {
         throw new McpInputInvalidError(
           `Field 'arguments' for '${targetName}' must be a JSON object.`,
         );
-      return await invokeTool(
-        targetName,
-        rawTargetArgs as Record<string, unknown>,
-        signal,
-      );
+      const targetArgs = rawTargetArgs as Record<string, unknown>;
+      const classification = classifyMcpToolCall(targetName, targetArgs);
+      if (!classification)
+        throw new McpInputInvalidError(
+          `Unknown on-demand tool '${targetName}'. Call more_tools first to inspect available topics and tool names.`,
+        );
+      if (name === "call_readonly_tool" && classification.tier !== "read") {
+        const op =
+          typeof targetArgs.operation === "string"
+            ? ` (operation '${targetArgs.operation}')`
+            : typeof targetArgs.action === "string"
+              ? ` (action '${targetArgs.action}')`
+              : "";
+        throw new McpInputInvalidError(
+          `Tool '${targetName}'${op} is not read-only (tier: ${classification.tier}); call it via call_write_tool instead of call_readonly_tool.`,
+        );
+      }
+      return await invokeTool(targetName, targetArgs, signal);
     } catch (error) {
       if (error instanceof McpInputInvalidError)
         return {
@@ -1304,10 +1268,6 @@ export function createMcpServer(options: McpOptions = {}) {
           failures.push(error);
         }
       };
-      if (!options.sharedApplications)
-        await record(() =>
-          closeSourceProbes(sourceConfiguration(configurationOwner)),
-        );
       await record(async () => browser?.close());
       for (const value of options.sharedApplications ? [] : opened)
         if (value.status === "fulfilled" && value.value) {

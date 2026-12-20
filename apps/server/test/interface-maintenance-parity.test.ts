@@ -684,7 +684,10 @@ describe("machine interfaces over shared maintenance owners", () => {
         name: "configuration_preview",
         arguments: { baseline: snapshot.revision, configuration },
       });
-      expect(preview.isError, JSON.stringify(preview)).not.toBe(true);
+      expect(preview.isError, JSON.stringify(preview)).toBe(true);
+      expect(preview.structuredContent).toMatchObject({
+        result: { failure: { code: "unknown-tool" } },
+      });
       expect((await owner.read()).revision).toBe(snapshot.revision);
       const published = await runCli(
         ["config", "publish", "--request", "-", "--json"],
@@ -711,7 +714,7 @@ describe("machine interfaces over shared maintenance owners", () => {
       });
       expect(stale.isError).toBe(true);
       expect(stale.structuredContent).toMatchObject({
-        result: { failure: { code: "configuration-conflict" } },
+        result: { failure: { code: "unknown-tool" } },
       });
       const baseline = (await owner.read()).revision;
       const secret = "synthetic-interface-key-not-for-output";
@@ -725,8 +728,19 @@ describe("machine interfaces over shared maintenance owners", () => {
         name: "configuration_credential",
         arguments: { baseline, edit },
       });
-      expect(credential.isError, JSON.stringify(credential)).not.toBe(true);
-      expect(JSON.stringify(credential)).not.toContain(secret);
+      expect(credential.isError, JSON.stringify(credential)).toBe(true);
+      expect(credential.structuredContent).toMatchObject({
+        result: { failure: { code: "unknown-tool" } },
+      });
+      const setViaCli = await runCli(
+        ["config", "credential", "--request", "-"],
+        {
+          home: env.home,
+          stdin: stdin({ baseline, edit }),
+        },
+      );
+      expect(setViaCli.code).toBe(0);
+      expect(JSON.stringify(setViaCli)).not.toContain(secret);
       const read = await client.callTool({
         name: "configuration_read",
         arguments: {},

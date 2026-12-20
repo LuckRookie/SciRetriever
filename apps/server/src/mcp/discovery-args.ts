@@ -1,3 +1,5 @@
+export const DEFAULT_CITATION_RESULT_LIMIT = 200;
+
 export function citationDiscoveryInput(
   args: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -5,6 +7,10 @@ export function citationDiscoveryInput(
     kind: "citation",
     ...args,
     direction: args.direction ?? "both",
+    result_limit:
+      args.result_limit === undefined
+        ? DEFAULT_CITATION_RESULT_LIMIT
+        : args.result_limit,
   };
 }
 

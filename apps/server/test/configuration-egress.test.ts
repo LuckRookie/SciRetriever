@@ -248,17 +248,11 @@ it("offers authorized CONNECT-only proxy tests through the owner, CLI and MCP sc
   expect(result.code).toBe(0);
   expect(result.value).toMatchObject({ outcome: "passed", egress: "proxy" });
   expect(
-    JSON.stringify(
-      MAINTENANCE_TOOLS.find((t) => t.name === "configuration_probe")
-        ?.inputSchema,
-    ),
-  ).toContain('"proxy"');
+    MAINTENANCE_TOOLS.find((t) => t.name === "configuration_probe"),
+  ).toBeUndefined();
   expect(
-    JSON.stringify(
-      MAINTENANCE_TOOLS.find((t) => t.name === "configuration_publish")
-        ?.inputSchema,
-    ),
-  ).toContain('"network"');
+    MAINTENANCE_TOOLS.find((t) => t.name === "configuration_publish"),
+  ).toBeUndefined();
 });
 it("preserves proxy failure and egress on real source/model/parser probe paths and invalidates cached source results", async () => {
   const p = await connectProxyFixture({ status: 407 });

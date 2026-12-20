@@ -1,6 +1,6 @@
 # 整理与导出
 
-文件夹、标签、保存的筛选、附件与笔记、疑似重复和导出书目。每项操作只对使用者指定的文献或对象做。使用者明确说了“放进哪个文件夹”“改成什么名字”就照做；范围要你自己按检索结果定的，先报篇数再做。删除前先问，并说清能否恢复。请求与返回的完整字段以工具定义为准。`tags_manage`、`filters_query`、`filters_manage`、`attachments_*`、`notes_*` 与 `duplicates_*` 是按需取用的工具（`organize` 一类），见 [SKILL.md](SKILL.md) 的约定。
+文件夹、标签、保存的筛选、附件与笔记、疑似重复和导出书目。每项操作只对使用者指定的文献或对象做。使用者明确说了“放进哪个文件夹”“改成什么名字”就照做；范围要你自己按检索结果定的，先报篇数再做。删除前先问，并说清能否恢复。请求与返回的完整字段以工具定义为准。`notes_query` 是核心工具；`tags_manage`、`filters_query`、`filters_manage`、`attachments_*`、`notes_manage` 与 `duplicates_*` 是按需取用的工具（`organize` 一类；只读用 `call_readonly_tool`，写入用 `call_write_tool`），见 [SKILL.md](SKILL.md) 的约定。
 
 ## 文件夹
 
