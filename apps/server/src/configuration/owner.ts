@@ -107,6 +107,10 @@ import {
   type OrdinaryConfiguration,
 } from "./index.js";
 import {
+  invalidChangedModelReasoningMessage,
+  modelSectionForRender,
+} from "./model-entries.js";
+import {
   recordServiceProbeResult,
   type ServiceProbeRecord,
 } from "./service-probe-state.js";
@@ -203,6 +207,8 @@ export type AvailableModelEntry =
       readonly image: boolean;
       readonly stream: boolean;
       readonly reasoning: ModelConfig["reasoning"];
+      readonly reasoning_levels?: ModelConfig["reasoning_levels"];
+      readonly adaptive_thinking?: boolean;
       readonly last_test: ServiceProbeRecord | null;
       readonly shared?: boolean;
     }
@@ -217,6 +223,8 @@ export type AvailableModelEntry =
       readonly image: boolean;
       readonly stream: boolean;
       readonly reasoning: ModelConfig["reasoning"];
+      readonly reasoning_levels?: ModelConfig["reasoning_levels"];
+      readonly adaptive_thinking?: boolean;
       readonly last_test: ServiceProbeRecord | null;
       readonly shared?: boolean;
     };
@@ -371,38 +379,31 @@ function writeTable(
 function accountsSectionForRender(
   accounts: AccountsConfig | undefined,
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (!accounts) return out;
-  if (accounts.data_root !== null && accounts.data_root !== undefined)
-    out.data_root = accounts.data_root;
-  if (
-    accounts.default_agents_quota !== null &&
-    accounts.default_agents_quota !== undefined
-  )
-    out.default_agents_quota = accounts.default_agents_quota;
-  if (
-    accounts.default_parsing_quota !== null &&
-    accounts.default_parsing_quota !== undefined
-  )
-    out.default_parsing_quota = accounts.default_parsing_quota;
-  if (
-    accounts.model_concurrency !== undefined &&
+  if (!accounts) return {};
+  return {
+    ...(accounts.data_root != null ? { data_root: accounts.data_root } : {}),
+    ...(accounts.default_agents_quota != null
+      ? { default_agents_quota: accounts.default_agents_quota }
+      : {}),
+    ...(accounts.default_parsing_quota != null
+      ? { default_parsing_quota: accounts.default_parsing_quota }
+      : {}),
+    ...(accounts.model_concurrency !== undefined &&
     accounts.model_concurrency !== DEFAULT_ACCOUNTS_MODEL_CONCURRENCY
-  )
-    out.model_concurrency = accounts.model_concurrency;
-  if (
-    accounts.parsing_concurrency !== undefined &&
+      ? { model_concurrency: accounts.model_concurrency }
+      : {}),
+    ...(accounts.parsing_concurrency !== undefined &&
     accounts.parsing_concurrency !== DEFAULT_ACCOUNTS_PARSING_CONCURRENCY
-  )
-    out.parsing_concurrency = accounts.parsing_concurrency;
-  if (
-    accounts.browser_sessions !== undefined &&
+      ? { parsing_concurrency: accounts.parsing_concurrency }
+      : {}),
+    ...(accounts.browser_sessions !== undefined &&
     accounts.browser_sessions !== DEFAULT_ACCOUNTS_BROWSER_SESSIONS
-  )
-    out.browser_sessions = accounts.browser_sessions;
-  if (accounts.model_weights && Object.keys(accounts.model_weights).length > 0)
-    out.model_weights = accounts.model_weights;
-  return out;
+      ? { browser_sessions: accounts.browser_sessions }
+      : {}),
+    ...(accounts.model_weights && Object.keys(accounts.model_weights).length > 0
+      ? { model_weights: accounts.model_weights }
+      : {}),
+  };
 }
 
 function parsingSectionForRender(
@@ -428,19 +429,27 @@ function defaultsSectionForRender(
   return { model: defaults.model };
 }
 
-function modelSectionForRender(model: ModelConfig): Record<string, unknown> {
-  const out: Record<string, unknown> = {
-    reasoning: model.reasoning,
-    image: model.image,
-    stream: model.stream,
-  };
-  if (model.shared) out.shared = true;
-  return out;
+function sectionForRender(
+  configuration: OrdinaryConfiguration,
+  section: string,
+): Record<string, unknown> {
+  const root = configuration as unknown as Record<string, unknown>;
+  if (section === "network")
+    return (root.network ?? parseOutboundNetworkConfiguration()) as Record<
+      string,
+      unknown
+    >;
+  if (section === "accounts")
+    return accountsSectionForRender(configuration.accounts);
+  if (section === "parsing")
+    return parsingSectionForRender(configuration.parsing);
+  if (section === "defaults")
+    return defaultsSectionForRender(configuration.defaults);
+  return root[section] as Record<string, unknown>;
 }
 
 function renderConfiguration(configuration: OrdinaryConfiguration): string {
   const lines: string[] = [];
-  const root = configuration as unknown as Record<string, unknown>;
   for (const section of [
     "network",
     "paths",
@@ -456,19 +465,7 @@ function renderConfiguration(configuration: OrdinaryConfiguration): string {
     "library",
     "accounts",
   ] as const)
-    writeTable(
-      lines,
-      [section],
-      (section === "network"
-        ? (root[section] ?? parseOutboundNetworkConfiguration())
-        : section === "accounts"
-          ? accountsSectionForRender(configuration.accounts)
-          : section === "parsing"
-            ? parsingSectionForRender(configuration.parsing)
-            : section === "defaults"
-              ? defaultsSectionForRender(configuration.defaults)
-              : root[section]) as Record<string, unknown>,
-    );
+    writeTable(lines, [section], sectionForRender(configuration, section));
   for (const [provider, value] of Object.entries(configuration.providers))
     writeTable(
       lines,
@@ -492,22 +489,9 @@ function renderSections(
   sections: readonly ConfigurationSection[],
 ): string {
   const lines: string[] = [];
-  const root = configuration as unknown as Record<string, unknown>;
   for (const section of sections) {
     if (section === "providers" || section === "models") continue;
-    writeTable(
-      lines,
-      [section],
-      (section === "network"
-        ? (root[section] ?? parseOutboundNetworkConfiguration())
-        : section === "accounts"
-          ? accountsSectionForRender(configuration.accounts)
-          : section === "parsing"
-            ? parsingSectionForRender(configuration.parsing)
-            : section === "defaults"
-              ? defaultsSectionForRender(configuration.defaults)
-              : root[section]) as Record<string, unknown>,
-    );
+    writeTable(lines, [section], sectionForRender(configuration, section));
   }
   if (sections.includes("providers"))
     for (const [provider, value] of Object.entries(configuration.providers))
@@ -1086,6 +1070,12 @@ export class TypeScriptConfigurationOwner {
         );
       }
     }
+    const badReasoning =
+      sections.includes("models") || sections.includes("providers")
+        ? invalidChangedModelReasoningMessage(current.configuration, merged)
+        : null;
+    if (badReasoning)
+      throw new ConfigurationOwnerError("configuration-invalid", badReasoning);
     // Validate the committed graph: selected exits may belong to an untouched section.
     await validateNetworkServiceDns(
       merged.network,

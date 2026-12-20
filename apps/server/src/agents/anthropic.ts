@@ -77,6 +77,8 @@ function assertAnthropicStop(
     failWithUsage("agent-protocol", u);
 }
 
+const THINKING_MIN_MAX_TOKENS = 16_384;
+
 export class AnthropicMessagesAdapter implements AgentAdapter {
   readonly provider: string;
   readonly model: string;
@@ -112,19 +114,26 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
     validateModelRequest(request);
     return this.runModel(request, options, signal, lifecycle, false);
   }
-  private async runModel(
-    call: ModelRequest,
+  private buildModelBody(
+    request: Record<string, unknown>,
     options: { readonly reasoning: ReasoningEffort; readonly stream: boolean },
-    signal: AbortSignal | undefined,
-    lifecycle: AgentCallLifecycle | undefined,
-    legacy: boolean,
-  ): Promise<ModelResponse> {
-    validateModelContinuations(call, this.provider, this.model, "anthropic");
-    const request = modelRequestBody(call, "anthropic");
-    const body = {
+  ): Record<string, unknown> {
+    if (options.reasoning === "none")
+      throw new AgentFailure("agent-configuration");
+    const useAdaptiveThinking =
+      options.reasoning !== "default" && this.config.adaptive_thinking === true;
+    const requestedMaxTokens =
+      typeof request.max_tokens === "number" ? request.max_tokens : 0;
+    return {
       ...request,
       model: this.model,
       ...(options.stream ? { stream: true } : {}),
+      ...(useAdaptiveThinking
+        ? {
+            max_tokens: Math.max(requestedMaxTokens, THINKING_MIN_MAX_TOKENS),
+            thinking: { type: "adaptive" },
+          }
+        : {}),
       ...(options.reasoning !== "default"
         ? {
             output_config: {
@@ -134,6 +143,19 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
           }
         : {}),
     };
+  }
+  private async runModel(
+    call: ModelRequest,
+    options: { readonly reasoning: ReasoningEffort; readonly stream: boolean },
+    signal: AbortSignal | undefined,
+    lifecycle: AgentCallLifecycle | undefined,
+    legacy: boolean,
+  ): Promise<ModelResponse> {
+    validateModelContinuations(call, this.provider, this.model, "anthropic");
+    const body = this.buildModelBody(
+      modelRequestBody(call, "anthropic"),
+      options,
+    );
     const response = await post(
       this.config,
       call,

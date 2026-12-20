@@ -186,7 +186,10 @@ function config(
     credential: "synthetic-key",
     transport: async (request) => {
       expect(request.method).toBe("POST");
-      expect(request.timeout_ms).toBe(120_000);
+      const isStream = request.headers.some(
+        ([k, v]) => k === "accept" && v === "text/event-stream",
+      );
+      expect(request.timeout_ms).toBe(isStream ? 120_000 : 600_000);
       inspect(
         JSON.parse(Buffer.from(request.body).toString()) as Record<
           string,

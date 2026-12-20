@@ -26,8 +26,7 @@ import {
   type ReasoningEffort,
 } from "./protocol.js";
 import { DshAgentRuntime, type AgentBinding } from "./dsh/runtime.js";
-import { AnthropicMessagesAdapter } from "./anthropic.js";
-import { OpenAIChatAdapter, OpenAIResponsesAdapter } from "./openai.js";
+import { createModelAdapter } from "./model-adapter.js";
 
 /**
  * The configuration probe's Agent payloads are fixed, minimal and closed: they
@@ -83,6 +82,7 @@ export interface ProbeModelTarget {
   readonly api: string;
   readonly credential: string | null;
   readonly reasoning: ReasoningEffort;
+  readonly adaptive_thinking: boolean;
   readonly stream: boolean;
   readonly image: boolean;
 }
@@ -184,6 +184,7 @@ export function resolveProbeModelTarget(
     api: provider.api,
     credential,
     reasoning: model.reasoning,
+    adaptive_thinking: model.adaptive_thinking === true,
     stream: model.stream,
     image: model.image,
   };
@@ -276,18 +277,17 @@ function adapterFor(
   target: ProbeModelTarget,
   transport: AgentTransport,
 ): AgentBinding["adapter"] {
-  const config = {
-    provider: target.provider_name,
-    model: target.model_name,
-    endpoint: target.endpoint,
-    credential: target.credential,
-    transport,
-  };
-  if (target.api === "openai-responses")
-    return new OpenAIResponsesAdapter(config);
-  if (target.api === "openai-chat-completions")
-    return new OpenAIChatAdapter(config);
-  return new AnthropicMessagesAdapter(config);
+  return createModelAdapter(
+    target.api,
+    {
+      provider: target.provider_name,
+      model: target.model_name,
+      endpoint: target.endpoint,
+      credential: target.credential,
+      transport,
+    },
+    target.adaptive_thinking,
+  );
 }
 
 function fixedInputSha256(): string {

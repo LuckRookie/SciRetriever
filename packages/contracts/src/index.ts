@@ -37,6 +37,7 @@ import {
   type SourceTechnicalDetails,
 } from "./source-configuration.js";
 export * from "./acquisition.js";
+export * from "./model-configuration.js";
 export * from "./snapshots.js";
 export * from "./archive.js";
 import {

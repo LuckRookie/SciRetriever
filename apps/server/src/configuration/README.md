@@ -9,6 +9,8 @@
 - [service-probe-state.ts](service-probe-state.ts)：原子缓存管理员最近一次模型与解析连接测试结果及时间（`0600`，不含密钥与地址），供成员读取放出服务的测试状态。
 - [account-library.ts](account-library.ts)：为成员库进程与 CLI/stdio MCP `--account` 共享的“系统配置 + 账号库目录”两层上下文加载，不把成员路径或服务回写到系统 `config.toml`。
 - [owner.ts](owner.ts)：配置读取、保存和诊断的所有者；Web 启动通过 `ensureStoragePaths` 仅补齐缺失路径并保存共享配置，默认数据位于用户 `~/.sciretriever/` 下。数据库初始化仍由 Storage 负责。
+- [model-entries.ts](model-entries.ts)：模型条目的 `reasoning_levels`/`adaptive_thinking` 解析、渲染与改动条目校验。
+- [provider-models.ts](provider-models.ts)：已保存模型服务的只读模型列表拉取（Anthropic 翻页、OpenAI 兼容单页），复用出站代理/凭据授权与成员 `assertProbeAllowed` 权限，不写配置、不记录测试状态。
 - [acquisition-selection.ts](acquisition-selection.ts)：只根据配置与字段存在性解析 PDF Auto/Custom 来源及生效/待生效路线差异；owner 的 `acquisitionRoutes` 按指定配置快照投影，供读取和保存响应使用，不调用独立的 `status` 就绪检查。
 - [sources.ts](sources.ts)：15 家来源的能力/字段目录、来源级 CAS 保存与选择；只输出凭据存在性，跨文件失败明确返回部分发布；成员 owner（`isAccountLayered`）写保存、选择或测试结果时直接抛 `ConfigurationAdminOnlyError`（`admin-only`）。
 - [source-probes.ts](source-probes.ts)：显式固定样本测试与串行队列，共用 Application Network；不产生文献或资产事实；成员 owner 发起 `test`/`test-all` 时直接抛 `ConfigurationAdminOnlyError`。

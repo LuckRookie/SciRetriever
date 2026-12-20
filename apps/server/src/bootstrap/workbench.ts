@@ -60,6 +60,7 @@ import {
   type TypeScriptConfigurationSnapshot,
 } from "../configuration/owner.js";
 import { readServiceProbeState } from "../configuration/service-probe-state.js";
+import { listProviderModels } from "../configuration/provider-models.js";
 import { WorkbenchSession } from "../workbench/session.js";
 import { ProductionWorkbenchSession } from "../workbench/production-session.js";
 import { resolveMupdfRuntime } from "../proofread/mupdf.js";
@@ -88,28 +89,28 @@ export function describeWorkbenchRuntime(
   application: Application,
 ): WorkbenchRuntimeCapabilities {
   const parsingConfiguration = application.configuration.parsing;
+  const hasEndpoint =
+    parsingConfiguration.base_url !== null &&
+    parsingConfiguration.model_identity !== null;
   const remoteParserConfigured =
+    hasEndpoint &&
     parsingConfiguration.connection_mode === "remote" &&
-    parsingConfiguration.remote_upload_authorized &&
-    parsingConfiguration.base_url !== null &&
-    parsingConfiguration.model_identity !== null;
-  const loopbackParserConfigured =
-    parsingConfiguration.connection_mode === "loopback" &&
-    parsingConfiguration.base_url !== null &&
-    parsingConfiguration.model_identity !== null;
-  const parserConfigured = remoteParserConfigured || loopbackParserConfigured;
-  const parserCredentialPresent = (() => {
-    if (!remoteParserConfigured || !parsingConfiguration.base_url) return false;
-    const origin = new URL(parsingConfiguration.base_url).origin;
-    return bundlePreview(application.credentials).sections.some(
-      (section) =>
-        section.section === "mineru" &&
-        section.origin === origin &&
-        section.fields.some(
-          (field) => field.field === "bearer_token" && field.present,
-        ),
+    parsingConfiguration.remote_upload_authorized;
+  const parserConfigured =
+    remoteParserConfigured ||
+    (hasEndpoint && parsingConfiguration.connection_mode === "loopback");
+  const parserOrigin =
+    remoteParserConfigured && parsingConfiguration.base_url
+      ? new URL(parsingConfiguration.base_url).origin
+      : null;
+  const parserCredentialPresent =
+    parserOrigin !== null &&
+    bundlePreview(application.credentials).sections.some(
+      (s) =>
+        s.section === "mineru" &&
+        s.origin === parserOrigin &&
+        s.fields.some((f) => f.field === "bearer_token" && f.present),
     );
-  })();
   const parsingAssembled = application.rawParsing !== null;
   const parsingReason: WorkbenchRuntimeCapabilities["parsing"]["unavailable_reason"] =
     parsingAssembled
@@ -128,12 +129,9 @@ export function describeWorkbenchRuntime(
     acquisitionSelection.mode === "custom"
       ? acquisitionSelection.providers
       : application.acquisition.statuses
-          .map((status) => status.source_name)
+          .map((s) => s.source_name)
           .filter(
-            (source) =>
-              source !== "direct" &&
-              source !== "doi-landing" &&
-              source !== "browser",
+            (s) => s !== "direct" && s !== "doi-landing" && s !== "browser",
           ),
   );
   if (application.configuration.browser.enabled)
@@ -160,6 +158,27 @@ export function describeWorkbenchRuntime(
       failure_code: status.failure_code,
     })),
   };
+}
+
+async function readConfigurationProjection(
+  owner: TypeScriptConfigurationOwner,
+  snap: TypeScriptConfigurationSnapshot,
+  signal?: AbortSignal,
+) {
+  if (owner instanceof LayeredConfigurationOwner) {
+    const { assignments, admin_default, parsing, available_models } = snap;
+    return {
+      ...(assignments ? { assignments } : {}),
+      ...(admin_default ? { admin_default } : {}),
+      ...(parsing ? { parsing } : {}),
+      ...(available_models ? { available_models } : {}),
+    };
+  }
+  const [creds, probeState] = await Promise.all([
+    owner.loadCredentials(signal),
+    readServiceProbeState(owner.home),
+  ]);
+  return buildAdminReadProjection(snap.configuration, creds, probeState);
 }
 
 function configurationHttpAdapter(
@@ -190,47 +209,31 @@ function configurationHttpAdapter(
       : {}),
   });
   lifecycle?.bind(application, sources);
-  const updateLibraryState = async (
-    snapshot: Awaited<ReturnType<TypeScriptConfigurationOwner["read"]>>,
-  ) => {
-    const { configuration } = snapshot;
-    const defaultCatalog = join(application.home, "catalog.sqlite");
+  const updateLibraryState = async (snap: TypeScriptConfigurationSnapshot) => {
+    const def = join(application.home, "catalog.sqlite");
     if (
-      resolve(configuration.paths.catalog_path ?? defaultCatalog) ===
-      resolve(application.configuration.paths.catalog_path ?? defaultCatalog)
+      resolve(snap.configuration.paths.catalog_path ?? def) ===
+      resolve(application.configuration.paths.catalog_path ?? def)
     )
       await application.database.configureLibraryState(
-        configuration.tags.max_per_literature,
-        configuration.parsing.archive_profile,
+        snap.configuration.tags.max_per_literature,
+        snap.configuration.parsing.archive_profile,
       );
-    return snapshot;
+    return snap;
   };
-  const readProjection = async (
-    snap: TypeScriptConfigurationSnapshot,
+  const isLayered = owner instanceof LayeredConfigurationOwner;
+  const readPublicSnapshot = (signal?: AbortSignal) =>
+    isLayered ? owner.readPublicSnapshot(signal) : owner.read(signal);
+  const finishPublish = async (
+    promise: Promise<TypeScriptConfigurationSnapshot>,
+    sections: readonly string[],
     signal?: AbortSignal,
   ) => {
-    if (owner instanceof LayeredConfigurationOwner) {
-      return {
-        ...(snap.assignments ? { assignments: snap.assignments } : {}),
-        ...(snap.admin_default ? { admin_default: snap.admin_default } : {}),
-        ...(snap.parsing ? { parsing: snap.parsing } : {}),
-        ...(snap.available_models
-          ? { available_models: snap.available_models }
-          : {}),
-      };
-    }
-    const [creds, probeState] = await Promise.all([
-      owner.loadCredentials(signal),
-      readServiceProbeState(owner.home),
-    ]);
-    return buildAdminReadProjection(snap.configuration, creds, probeState);
+    const updated = await promise.then(updateLibraryState);
+    if (!isLayered) await onSystemConfigurationPublished?.(sections);
+    return readPublicSnapshot(signal).catch(() => updated);
   };
-  const readPublicSnapshot = async (signal?: AbortSignal) => {
-    if (owner instanceof LayeredConfigurationOwner) {
-      return owner.readPublicSnapshot(signal);
-    }
-    return owner.read(signal);
-  };
+  const opSeams = { ...probeSeams, network: application.networkBudget };
   return {
     lifecycleFlushed: () => lifecycle?.flushed(),
     sourceOperation: async (operation, value, signal) => {
@@ -239,17 +242,13 @@ function configurationHttpAdapter(
         operation,
         value,
         signal,
-        {
-          ...probeSeams,
-          network: application.networkBudget,
-        },
+        opSeams,
       );
       if (
-        !(owner instanceof LayeredConfigurationOwner) &&
+        !isLayered &&
         (operation === "source-save" || operation === "source-selection")
-      ) {
+      )
         await onSystemConfigurationPublished?.(["sources"]);
-      }
       return result;
     },
     runtime_revision: application.configuration_revision,
@@ -262,30 +261,25 @@ function configurationHttpAdapter(
       : {}),
     runtime_capabilities: describeWorkbenchRuntime(application),
     status: (signal) => application.configurationStatus(signal),
-    read: (signal) => readPublicSnapshot(signal),
-    readProjection,
+    read: readPublicSnapshot,
+    readProjection: (snap, signal) =>
+      readConfigurationProjection(owner, snap, signal),
     acquisitionRoutes: (snapshot, signal) =>
       application.configurationAcquisitionRoutes(snapshot, signal),
     diff: (payload, baseline, signal) => owner.diff(payload, baseline, signal),
-    publish: async (payload, baseline, sections, signal) => {
-      const updated = await owner
-        .publish(payload, baseline, sections, signal)
-        .then(updateLibraryState);
-      if (!(owner instanceof LayeredConfigurationOwner)) {
-        await onSystemConfigurationPublished?.(sections);
-      }
-      return readPublicSnapshot(signal).catch(() => updated);
-    },
-    publishConfiguration: async (configuration, baseline, sections, signal) => {
-      const updated = await owner
-        .publishConfiguration(configuration, baseline, sections, signal)
-        .then(updateLibraryState);
-      if (!(owner instanceof LayeredConfigurationOwner)) {
-        await onSystemConfigurationPublished?.(sections);
-      }
-      return readPublicSnapshot(signal).catch(() => updated);
-    },
-    ...(owner instanceof LayeredConfigurationOwner
+    publish: (payload, baseline, sections, signal) =>
+      finishPublish(
+        owner.publish(payload, baseline, sections, signal),
+        sections,
+        signal,
+      ),
+    publishConfiguration: (configuration, baseline, sections, signal) =>
+      finishPublish(
+        owner.publishConfiguration(configuration, baseline, sections, signal),
+        sections,
+        signal,
+      ),
+    ...(isLayered
       ? {
           resetAccountService: async (
             category: AccountServiceCategory,
@@ -313,6 +307,12 @@ function configurationHttpAdapter(
         probe.close();
       }
     },
+    listProviderModels: (provider, signal) =>
+      listProviderModels(
+        owner,
+        provider,
+        signal ? { seams: opSeams, signal } : { seams: opSeams },
+      ),
     credential: async (edit, baseline, signal) => {
       await owner.credential(edit, baseline, signal);
       if (!(owner instanceof LayeredConfigurationOwner)) {

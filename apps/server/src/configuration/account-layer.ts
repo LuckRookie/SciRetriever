@@ -31,6 +31,12 @@ import {
   type ModelConfig,
   type OrdinaryConfiguration,
 } from "./index.js";
+import {
+  invalidChangedModelReasoningMessage,
+  modelReasoningExtras,
+  modelSectionForRender,
+  rawModelReasoningExtras,
+} from "./model-entries.js";
 import { validateNetworkServiceDns } from "./network.js";
 import { assertMemberProbeAllowed } from "./member-guard.js";
 import {
@@ -98,7 +104,13 @@ const ACCOUNT_PARSING_FIELDS = new Set<string>([
   "archive_profile",
 ]);
 
-const ACCOUNT_MODEL_FIELDS = new Set<string>(["reasoning", "image", "stream"]);
+const ACCOUNT_MODEL_FIELDS = new Set<string>([
+  "reasoning",
+  "reasoning_levels",
+  "adaptive_thinking",
+  "image",
+  "stream",
+]);
 const ACCOUNT_DEFAULTS_FIELDS = new Set<string>(["model"]);
 const ACCOUNT_ANALYZE_FIELDS = new Set<string>(["model"]);
 const ACCOUNT_PROOFREAD_FIELDS = new Set<string>(["model"]);
@@ -743,6 +755,7 @@ export function buildAvailableModelsForMember(
         image: modelCfg.image,
         stream: modelCfg.stream,
         reasoning: modelCfg.reasoning,
+        ...modelReasoningExtras(modelCfg),
         last_test: probeState.models[ref] ?? null,
       }),
     );
@@ -792,6 +805,7 @@ export function buildAvailableModelsForMember(
           typeof rawModel.reasoning === "string"
             ? (rawModel.reasoning as ModelConfig["reasoning"])
             : "default",
+        ...rawModelReasoningExtras(rawModel),
         last_test: null,
       }),
     );
@@ -848,6 +862,7 @@ export function buildAdminReadProjection(
         image: modelCfg.image,
         stream: modelCfg.stream,
         reasoning: modelCfg.reasoning,
+        ...modelReasoningExtras(modelCfg),
         shared: modelCfg.shared,
         last_test: probeState.models[ref] ?? null,
       }),
@@ -1318,29 +1333,15 @@ function buildSynthesizedPlainObject(
   };
   for (const [internalProvider, sysProvider] of plan.sharedProviders) {
     const cfg = systemConfig.providers[sysProvider];
-    if (cfg) {
+    if (cfg)
       providers[internalProvider] = { api: cfg.api, base_url: cfg.base_url };
-    }
   }
-
-  const models: Record<string, unknown> = {
-    ...(accountLayer?.models ?? {}),
-  };
+  const models: Record<string, unknown> = { ...(accountLayer?.models ?? {}) };
   for (const info of plan.internalToSharedModels.values()) {
     const cfg = systemConfig.models[info.systemRef];
-    if (cfg) {
-      models[info.internalRef] = {
-        reasoning: cfg.reasoning,
-        image: cfg.image,
-        stream: cfg.stream,
-      };
-    }
+    if (cfg) models[info.internalRef] = modelSectionForRender(cfg, false);
   }
-
-  // 3. Default model & work assignments resolved to exact runtime model refs.
-  const defaults = {
-    model: plan.runtimeDefaultModel,
-  };
+  const defaults = { model: plan.runtimeDefaultModel };
   const analyze = {
     ...systemConfig.analyze,
     model: plan.runtimeWorkModels.analyze,
@@ -1356,18 +1357,12 @@ function buildSynthesizedPlainObject(
     backfill_model: plan.runtimeWorkModels.tag_backfill,
   };
 
-  // 4. Outbound proxy bindings: map shared system providers to their internal names;
-  // never accidentally apply system via_proxy to a member's same-named own provider.
   const sysProxyProviders = new Set(systemConfig.network.via_proxy.providers);
-  const mappedViaProxyProviders: string[] = [];
-  for (const [internalProvider, sysProvider] of plan.sharedProviders) {
-    if (sysProxyProviders.has(sysProvider)) {
-      mappedViaProxyProviders.push(internalProvider);
-    }
-  }
   const viaProxy = {
     ...systemConfig.network.via_proxy,
-    providers: mappedViaProxyProviders,
+    providers: [...plan.sharedProviders]
+      .filter(([, sysProvider]) => sysProxyProviders.has(sysProvider))
+      .map(([internalProvider]) => internalProvider),
     mineru:
       plan.parsing.source === "shared"
         ? systemConfig.network.via_proxy.mineru
@@ -1538,6 +1533,7 @@ function tomlScalar(value: unknown): string {
   if (typeof value === "string") return tomlQuote(value);
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (Array.isArray(value)) return `[${value.map(tomlScalar).join(", ")}]`;
   throw new ConfigurationOwnerError("configuration-invalid");
 }
 
@@ -2303,6 +2299,16 @@ export class LayeredConfigurationOwner extends TypeScriptConfigurationOwner {
       if (error instanceof NetworkConfigurationError) throw error;
       throw new ConfigurationOwnerError("configuration-invalid");
     }
+    const badReasoning =
+      sections.includes("models") || sections.includes("providers")
+        ? invalidChangedModelReasoningMessage(
+            current.configuration,
+            validated,
+            new Set(Object.keys(nextLayer.models ?? {})),
+          )
+        : null;
+    if (badReasoning)
+      throw new ConfigurationOwnerError("configuration-invalid", badReasoning);
     await validateNetworkServiceDns(
       validated.network,
       validated,
@@ -2323,22 +2329,10 @@ export class LayeredConfigurationOwner extends TypeScriptConfigurationOwner {
           x !== null,
       );
 
-    const ownModelEntries: [
-      string,
-      {
-        reasoning: ModelConfig["reasoning"];
-        image: boolean;
-        stream: boolean;
-      },
-    ][] = [];
+    const ownModelEntries: [string, Record<string, unknown>][] = [];
     for (const ref of Object.keys(nextLayer.models ?? {})) {
       const v = validated.models[ref];
-      if (v) {
-        ownModelEntries.push([
-          ref,
-          { reasoning: v.reasoning, image: v.image, stream: v.stream },
-        ]);
-      }
+      if (v) ownModelEntries.push([ref, modelSectionForRender(v, false)]);
     }
 
     let normalizedParsing: Record<string, unknown> | undefined;

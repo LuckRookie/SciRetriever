@@ -68,9 +68,28 @@ function fields(value: SafeLogFields | undefined): string {
     )
     .join(" ");
 }
+const extraSinks = new Set<(line: string) => void>();
+export function addLogSink(sink: (line: string) => void): () => void {
+  extraSinks.add(sink);
+  return () => {
+    extraSinks.delete(sink);
+  };
+}
+function defaultSink(line: string): void {
+  process.stderr.write(`${line}\n`);
+  if (!extraSinks.size) return;
+  const stamped = `${new Date().toISOString()} ${line}`;
+  for (const extra of extraSinks) {
+    try {
+      extra(stamped);
+    } catch {
+      // Secondary log sinks must never disrupt service execution.
+    }
+  }
+}
 export function createLogger(
   component: string,
-  sink: (line: string) => void = (line) => process.stderr.write(`${line}\n`),
+  sink: (line: string) => void = defaultSink,
   minimum: LogLevel = "info",
 ): Logger {
   if (!component || /[\s\p{Cc}]/u.test(component))

@@ -284,6 +284,8 @@
     "apps/server/test/metadata-field-boundaries.test.ts": 0,
     "apps/server/test/metadata-fields.test.ts": 0,
     "apps/server/test/metadata-openalex.test.ts": 0.1,
+    "apps/server/test/model-config-and-logging.test.ts": 2.0,
+    "apps/server/test/model-config-review-fixes.test.ts": 2.0,
     "apps/server/test/metadata-opencitations.test.ts": 0,
     "apps/server/test/metadata-proposals.test.ts": 0,
     "apps/server/test/metadata-reference-adapters.test.ts": 0,

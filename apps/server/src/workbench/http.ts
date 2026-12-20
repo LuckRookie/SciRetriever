@@ -21,6 +21,10 @@ import {
   withoutRestartAdmission,
 } from "../application/restart-admission.js";
 import { SourceConfigurationError } from "../configuration/sources.js";
+import {
+  ProviderModelListError,
+  providerModelListHttpStatus,
+} from "../configuration/provider-models.js";
 import { ConfigurationStartupPreflightError } from "../configuration/startup-preflight.js";
 import {
   CONFIGURATION_OPERATIONS,
@@ -65,7 +69,6 @@ import type { QueryApplication } from "../bootstrap/application.js";
 import type { BrowserPageInfo } from "../browser/host.js";
 import {
   MEMBER_ALLOWED_SECTIONS,
-  SHARED_MODEL_PREFIX,
   type AccountServiceCategory,
 } from "../configuration/account-layer.js";
 import {
@@ -357,6 +360,10 @@ export interface WorkbenchHttpOptions {
       request: ConfigurationProbeRequest,
       signal?: AbortSignal,
     ): Promise<ConfigurationProbeResult>;
+    listProviderModels?(
+      provider: string,
+      signal?: AbortSignal,
+    ): Promise<import("@sciretriever/contracts").ProviderModelListResult>;
     credential?(
       edit: TypeScriptCredentialEdit,
       baseline: string,
@@ -1154,6 +1161,41 @@ function parseHostUrl(
 }
 
 /** Authenticated UI transport. Startup credentials stay with the process owner. */
+function writeConfigurationRequestError(
+  response: ServerResponse,
+  error: unknown,
+): boolean {
+  if (error instanceof ConfigurationAdminOnlyError) {
+    if (!response.destroyed && !response.headersSent)
+      json(response, 403, { code: "admin-only" });
+    return true;
+  }
+  if (error instanceof ProviderModelListError) {
+    if (!response.destroyed && !response.headersSent)
+      json(response, providerModelListHttpStatus(error.code), {
+        code: error.code,
+      });
+    return true;
+  }
+  if (error instanceof ConfigurationStartupPreflightError) {
+    if (!response.destroyed && !response.headersSent) {
+      json(response, 400, {
+        protocol_version: 1,
+        code: error.code,
+        reason: error.reason,
+        problem: {
+          display: "error",
+          technical_details: {
+            diagnostics: [{ code: error.code, scope: "apply" }],
+          },
+        },
+      });
+    }
+    return true;
+  }
+  return false;
+}
+
 export async function startWorkbenchHttp(
   input: WorkbenchHttpOptions,
 ): Promise<WorkbenchHttpServer> {
@@ -1268,28 +1310,7 @@ export async function startWorkbenchHttp(
             });
           return;
         }
-        if (error instanceof ConfigurationAdminOnlyError) {
-          if (!response.destroyed && !response.headersSent) {
-            json(response, 403, { code: "admin-only" });
-          }
-          return;
-        }
-        if (error instanceof ConfigurationStartupPreflightError) {
-          if (!response.destroyed && !response.headersSent) {
-            json(response, 400, {
-              protocol_version: 1,
-              code: error.code,
-              reason: error.reason,
-              problem: {
-                display: "error",
-                technical_details: {
-                  diagnostics: [{ code: error.code, scope: "apply" }],
-                },
-              },
-            });
-          }
-          return;
-        }
+        if (writeConfigurationRequestError(response, error)) return;
         const code =
           error instanceof ProductOperationError
             ? error.code
@@ -2884,34 +2905,6 @@ export async function startWorkbenchHttp(
           typeof command.image !== "boolean"
         )
           invalidInput();
-        if (portal?.role === "member") {
-          const current = await options.configuration.read?.();
-          const ownProviders = current?.configuration.providers ?? {};
-          const ownModels = current?.configuration.models ?? {};
-          const analyzeAssignment = current?.assignments?.find(
-            (a) => a.work === "analyze",
-          );
-          const ownParsingConfigured =
-            current?.parsing?.source === "own" ||
-            (typeof current?.configuration.parsing.base_url === "string" &&
-              current.configuration.parsing.base_url.length > 0 &&
-              current.parsing?.desired_source === "own");
-          const allowed =
-            (command.owner === "parse" && ownParsingConfigured) ||
-            (command.owner === "provider" &&
-              typeof command.target === "string" &&
-              Object.hasOwn(ownProviders, command.target)) ||
-            (command.owner === "model" &&
-              typeof command.target === "string" &&
-              !command.target.startsWith(SHARED_MODEL_PREFIX) &&
-              Object.hasOwn(ownModels, command.target)) ||
-            (command.owner === "analyze" &&
-              analyzeAssignment?.source === "own");
-          if (!allowed) {
-            json(response, 403, { code: "admin-only" });
-            return;
-          }
-        }
         const controller = new AbortController();
         const abort = () => controller.abort();
         response.once("close", abort);
@@ -2919,6 +2912,29 @@ export async function startWorkbenchHttp(
           json(response, 200, {
             result: await options.configuration.probe(
               command as unknown as ConfigurationProbeRequest,
+              AbortSignal.any([controller.signal, stopUploads.signal]),
+            ),
+          });
+        } finally {
+          response.off("close", abort);
+        }
+        return;
+      }
+      if (pathname === "/api/configuration/provider-models") {
+        if (!options.configuration?.listProviderModels) {
+          json(response, 503, { code: "configuration-probe-unavailable" });
+          return;
+        }
+        const command = object(value, ["provider"]);
+        if (typeof command.provider !== "string" || !command.provider.trim())
+          invalidInput();
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        response.once("close", abort);
+        try {
+          json(response, 200, {
+            result: await options.configuration.listProviderModels(
+              command.provider.trim(),
               AbortSignal.any([controller.signal, stopUploads.signal]),
             ),
           });

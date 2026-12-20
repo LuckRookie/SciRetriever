@@ -1,3 +1,11 @@
+import {
+  acquireHttpBudgetPermit,
+  areTimeoutsValid,
+  buildAgentRequestOptions,
+  clampConnectTimeoutMs,
+  inheritAgentMaxTimeout,
+  resolveAgentMaxTimeout,
+} from "./agent-timeout.js";
 import { ProxyUnavailableError, type OutboundEgress } from "./egress.js";
 import {
   networkRequestDispatched,
@@ -82,8 +90,8 @@ export interface HttpRequestOptions {
   readonly credentialQuery?: readonly (readonly [string, string])[];
   readonly body?: Uint8Array;
   readonly timeoutMs?: number;
-  /** Idle response timeout for finite, potentially long model calls. */
   readonly timeoutMode?: "total" | "idle";
+  readonly queueTimeoutMs?: number;
   readonly maxResponseBytes?: number;
   readonly connection?: ConnectionDependencies;
   readonly signal?: AbortSignal;
@@ -110,6 +118,8 @@ export interface AgentTransportOptions {
   readonly connection?: ConnectionDependencies;
   readonly maxRedirects?: number;
   readonly maxRetries?: number;
+  readonly maxTimeoutMs?: number;
+  readonly queueTimeoutMs?: number;
   readonly resolveAccess?: AccessResolver;
   /** Adapter protocol constraint, checked before redirect DNS or connection. */
   readonly allowRedirect?: (from: URL, to: URL) => boolean;
@@ -175,9 +185,7 @@ function validateOptions(options: HttpRequestOptions): void {
   const timeout = options.timeoutMs ?? 10_000;
   const limit = options.maxResponseBytes ?? 1_048_576;
   if (
-    !Number.isSafeInteger(timeout) ||
-    timeout < 1 ||
-    timeout > 120_000 ||
+    !areTimeoutsValid(timeout, options) ||
     (options.timeoutMode !== undefined &&
       options.timeoutMode !== "total" &&
       options.timeoutMode !== "idle") ||
@@ -224,21 +232,18 @@ export async function requestOnce(
   let connection: Awaited<ReturnType<typeof connectVerified>>;
   try {
     if (options.budget)
-      permit = await options.budget.coordinator.acquire(
-        options.budget.scope,
+      permit = await acquireHttpBudgetPermit(
+        options.budget,
         destination.url.hostname,
-        options.budget.limits,
-        {
-          ...(options.timeoutMode === "idle" ? {} : { timeoutMs: remaining() }),
-          ...(signal ? { signal } : {}),
-          ...(options.budget.usage ? { usage: options.budget.usage } : {}),
-        },
+        options,
+        remaining,
+        signal,
       );
     if (options.timeoutMode === "idle") started = performance.now();
     connection = await connectVerified(
       destination,
       address,
-      remaining(),
+      clampConnectTimeoutMs(remaining()),
       options.connection,
       signal,
       options.egress,
@@ -552,50 +557,13 @@ export async function requestOnce(
 export function createAgentTransport(
   options: AgentTransportOptions,
 ): AgentTransport {
+  const maxTimeoutMs = resolveAgentMaxTimeout(options.maxTimeoutMs);
   return (input) =>
     requestFollowingRedirects(
       input.endpoint,
       options.resolver,
       options.policy,
-      {
-        ...(input.method !== undefined ? { method: input.method } : {}),
-        ...(input.timeout_ms !== undefined
-          ? { timeoutMs: input.timeout_ms }
-          : {}),
-        ...(input.timeout_mode === undefined
-          ? {}
-          : { timeoutMode: input.timeout_mode }),
-        maxResponseBytes: options.limits.maxResponseBytes,
-        headers: input.headers,
-        ...(input.credential_query
-          ? { credentialQuery: input.credential_query }
-          : {}),
-        body: input.body,
-        ...(input.onDispatched ? { onDispatched: input.onDispatched } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-        ...(options.egress ? { egress: options.egress } : {}),
-        ...(options.connection ? { connection: options.connection } : {}),
-        ...(options.maxRedirects !== undefined
-          ? { maxRedirects: options.maxRedirects }
-          : {}),
-        ...(options.maxRetries !== undefined
-          ? { maxRetries: options.maxRetries }
-          : {}),
-        ...(input.retry_rate_limited === undefined
-          ? {}
-          : { retryRateLimited: input.retry_rate_limited }),
-        ...(options.allowRedirect
-          ? { allowRedirect: options.allowRedirect }
-          : {}),
-        budget: {
-          coordinator: options.coordinator,
-          scope: options.scope,
-          limits: options.limits,
-          ...(options.resolveAccess
-            ? { resolveAccess: options.resolveAccess }
-            : {}),
-        },
-      },
+      buildAgentRequestOptions(options, input, maxTimeoutMs),
     );
 }
 
@@ -668,7 +636,7 @@ export async function requestFollowingRedirects(
       const response = await requestOnce(
         destination,
         destination.addresses[0]!,
-        {
+        inheritAgentMaxTimeout(options, {
           ...options,
           timeoutMs:
             options.timeoutMode === "idle"
@@ -679,7 +647,7 @@ export async function requestFollowingRedirects(
           credentialQuery,
           body,
           ...(budget ? { budget } : {}),
-        },
+        }),
       );
       const header = (key: string) =>
         response.headers.find(([name]) => name === key)?.[1];

@@ -138,9 +138,34 @@ function checkCredentialHeaders(
   );
 }
 
+function checkQuery(
+  query: readonly (readonly [string, string])[],
+): readonly (readonly [string, string])[] {
+  if (!Array.isArray(query) || query.length > 4) invalid();
+  for (const pair of query) {
+    if (
+      !Array.isArray(pair) ||
+      pair.length !== 2 ||
+      typeof pair[0] !== "string" ||
+      typeof pair[1] !== "string" ||
+      !/^[a-z][a-z0-9_]{0,31}$/u.test(pair[0]) ||
+      /token|secret|key|auth|pass|sig|cookie/iu.test(pair[0]) ||
+      !pair[1].length ||
+      pair[1].length > 256 ||
+      /[\p{Cc}\p{Cf}]/u.test(pair[1])
+    )
+      invalid();
+  }
+  return Object.freeze(
+    query.map((pair) => Object.freeze([pair[0], pair[1]] as const)),
+  );
+}
+
 export interface ReadOnlyProbeRequest {
   readonly egress?: OutboundEgress;
   readonly url: string;
+  /** Optional non-secret query parameters (e.g. pagination cursors) appended after URL validation. */
+  readonly query?: readonly (readonly [string, string])[];
   readonly headers?: readonly (readonly [string, string])[];
   /**
    * The only admitted credential slot. Values never enter results, logs or
@@ -197,7 +222,9 @@ export async function readOnlyProbeRequest(
     hostname: parsed.hostname,
     port: Number(parsed.port || (scheme === "http" ? 80 : 443)),
   });
-  const url = normalizeUrl(request.url, policy);
+  for (const [k, v] of checkQuery(request.query ?? []))
+    parsed.searchParams.set(k, v);
+  const url = normalizeUrl(parsed.toString(), policy);
   const maxResponseBytes =
     request.maxResponseBytes ?? PROBE_LIMITS.maxResponseBytes;
   if (

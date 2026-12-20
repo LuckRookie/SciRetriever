@@ -40,6 +40,7 @@ import {
 } from "../configuration/index.js";
 import { unmanagedApply, sourceDetails } from "../configuration/sources.js";
 import { createLogger } from "../logging/index.js";
+import { installServerFileLog } from "../logging/file-sink.js";
 import type { BudgetClock, BudgetLimits } from "../network/budget.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { openLockedAccountStore } from "./accounts.js";
@@ -1758,6 +1759,7 @@ export async function startWebSupervisor(
   delete process.env.SCIRETRIEVER_WEB_PASSWORD;
 
   const systemHome = resolve(options.home),
+    fileLog = installServerFileLog(systemHome, { role: "supervisor" }),
     host = options.access.host ?? "0.0.0.0",
     idleTimeoutMs = options.idleTimeoutMs ?? LIBRARY_IDLE_TIMEOUT_MS,
     maxOpenLibraries = options.maxOpenLibraries ?? MAX_OPEN_MEMBER_LIBRARIES,
@@ -1880,6 +1882,7 @@ export async function startWebSupervisor(
   } catch (error) {
     resources?.close();
     store?.close();
+    fileLog.close();
     await accountLock.release().catch(() => undefined);
     throw error;
   }
@@ -2461,9 +2464,8 @@ export async function startWebSupervisor(
     if (stopPromise) return stopPromise;
     stopping = true;
     stopPromise = (async () => {
-      if (idleSweepTimer) clearInterval(idleSweepTimer);
-      if (monthCheckTimer) clearInterval(monthCheckTimer);
-      if (diskStatsTimer) clearInterval(diskStatsTimer);
+      for (const timer of [idleSweepTimer, monthCheckTimer, diskStatsTimer])
+        if (timer) clearInterval(timer);
       // Spec §3.4: stop accepting new requests first, then close all library workers in parallel.
       await portal?.stopAccepting().catch(() => undefined);
       await Promise.allSettled(
@@ -2480,14 +2482,13 @@ export async function startWebSupervisor(
         /* Store already closed. */
       }
       await accountLock.release().catch(() => undefined);
+      fileLog.close();
       resolveStopped(protocolFailed ? 1 : 0);
     })();
     return stopPromise;
   }
 
-  const abort = () => {
-    void stop();
-  };
+  const abort = () => void stop();
   options.signal?.addEventListener("abort", abort, { once: true });
 
   try {

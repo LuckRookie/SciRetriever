@@ -2,9 +2,12 @@ import {
   TRANSLATION_DEFAULT_LANGUAGE,
   TRANSLATION_LANGUAGES,
   parseOutboundNetworkConfiguration,
+  type ModelReasoningEffort,
+  type ModelReasoningLevel,
   type OutboundNetworkConfiguration,
   type TranslationLanguage,
 } from "@sciretriever/contracts";
+import { parseModelEntries } from "./model-entries.js";
 import { validateNetworkServices } from "./network.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -83,15 +86,9 @@ export interface ProviderConfig {
   readonly base_url: string;
 }
 export interface ModelConfig {
-  readonly reasoning:
-    | "default"
-    | "none"
-    | "minimal"
-    | "low"
-    | "medium"
-    | "high"
-    | "xhigh"
-    | "max";
+  readonly reasoning: ModelReasoningEffort;
+  readonly reasoning_levels?: readonly ModelReasoningLevel[];
+  readonly adaptive_thinking?: boolean;
   readonly image: boolean;
   readonly stream: boolean;
   readonly shared: boolean;
@@ -209,16 +206,6 @@ const MODEL_APIS = new Set([
   "openai-responses",
   "openai-chat-completions",
   "anthropic-messages",
-]);
-const REASONING = new Set([
-  "default",
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
 ]);
 const POLICY_KEYS = [
   "rate_limit_group",
@@ -767,22 +754,15 @@ function parseSciHub(value: unknown): Record<string, unknown> {
 function parsePolicy(value: unknown): BrowserPolicyOverride {
   const record = exact(value, [], POLICY_KEYS);
   if (record.rate_limit_group !== "browser-generic") invalid();
-  const maxConcurrency =
-    record.max_concurrency === undefined
-      ? null
-      : (positiveInteger(record.max_concurrency, 1, 1) as 1);
-  const minimum =
-    record.minimum_start_interval === undefined
-      ? null
-      : finiteNumber(record.minimum_start_interval);
-  const maximum =
-    record.maximum_starts_per_window === undefined
-      ? null
-      : positiveInteger(record.maximum_starts_per_window);
-  const window =
-    record.window_seconds === undefined
-      ? null
-      : finiteNumber(record.window_seconds, true);
+  const opt = <T>(v: unknown, fn: (x: unknown) => T): T | null =>
+    v === undefined ? null : fn(v);
+  const maxConcurrency = opt(
+    record.max_concurrency,
+    (v) => positiveInteger(v, 1, 1) as 1,
+  );
+  const minimum = opt(record.minimum_start_interval, finiteNumber);
+  const maximum = opt(record.maximum_starts_per_window, positiveInteger);
+  const window = opt(record.window_seconds, (v) => finiteNumber(v, true));
   if (
     (maximum === null) !== (window === null) ||
     (minimum !== null && minimum < 1) ||
@@ -790,35 +770,26 @@ function parsePolicy(value: unknown): BrowserPolicyOverride {
     (window !== null && window < 3600)
   )
     invalid();
-  const cooldown =
-    record.cooldown_after_completion === undefined
-      ? null
-      : finiteNumber(record.cooldown_after_completion);
-  const rateCooldown =
-    record.rate_limit_cooldown === undefined
-      ? null
-      : finiteNumber(record.rate_limit_cooldown, true);
-  const failure =
-    record.failure_cooldown === undefined
-      ? null
-      : finiteNumber(record.failure_cooldown);
-  const threshold =
-    record.runtime_failure_threshold === undefined
-      ? null
-      : positiveInteger(record.runtime_failure_threshold);
+  const cooldown = opt(record.cooldown_after_completion, finiteNumber),
+    rateCooldown = opt(record.rate_limit_cooldown, (v) =>
+      finiteNumber(v, true),
+    ),
+    failure = opt(record.failure_cooldown, finiteNumber),
+    threshold = opt(record.runtime_failure_threshold, positiveInteger);
+  const allNull = [
+    maxConcurrency,
+    minimum,
+    maximum,
+    cooldown,
+    rateCooldown,
+    failure,
+    threshold,
+  ].every((item) => item === null);
   if (
     (rateCooldown !== null && rateCooldown < 60) ||
     (failure !== null && failure < 5) ||
     (threshold !== null && threshold > 3) ||
-    [
-      maxConcurrency,
-      minimum,
-      maximum,
-      cooldown,
-      rateCooldown,
-      failure,
-      threshold,
-    ].every((item) => item === null)
+    allNull
   )
     invalid();
   return Object.freeze({
@@ -862,9 +833,13 @@ function parsePublisherAliases(value: unknown): PublisherAliases {
   );
 }
 
+type ParseConfigOptions = {
+  readonly allowExternalBrowserModel?: boolean;
+};
+
 function parseConfigurationObject(
   raw: Record<string, unknown>,
-  options: { readonly allowExternalBrowserModel?: boolean } = {},
+  options: ParseConfigOptions = {},
 ): OrdinaryConfiguration {
   exact(raw, [], ROOT_KEYS);
   const paths = exact(
@@ -1000,26 +975,12 @@ function parseConfigurationObject(
     );
     providers[name] = Object.freeze({ api, base_url: baseUrl });
   }
-  const models: Record<string, ModelConfig> = {};
-  const modelsRaw = raw.models === undefined ? {} : raw.models;
-  if (!isRecord(modelsRaw)) invalid();
-  for (const [reference, item] of Object.entries(modelsRaw)) {
-    if (normalizeModelReference(reference) !== reference || reference in models)
-      invalid();
-    const record = exact(item, [], ["reasoning", "image", "stream", "shared"]);
-    const provider = reference.slice(0, reference.indexOf("/"));
-    if (!(provider in providers)) invalid();
-    const reasoning = enumValue(
-      record.reasoning ?? "default",
-      REASONING,
-    ) as ModelConfig["reasoning"];
-    models[reference] = Object.freeze({
-      reasoning,
-      image: record.image === undefined ? false : booleanValue(record.image),
-      stream: record.stream === undefined ? true : booleanValue(record.stream),
-      shared: record.shared === undefined ? false : booleanValue(record.shared),
-    });
-  }
+  const models = parseModelEntries(
+    raw.models === undefined ? {} : raw.models,
+    providers,
+    normalizeModelReference,
+    invalid,
+  );
   const analyze: AnalyzeConfig = Object.freeze({
     model: textOrNull(analyzeRaw.model),
     metadata_max_output_tokens: nullablePositive(
@@ -1246,30 +1207,21 @@ export function parseConfiguration(
 ): OrdinaryConfiguration {
   return parseConfigurationObject(parseToml(input));
 }
-/** Validate an ordinary configuration projection through the same TS boundary. */
 export function parseConfigurationProjection(
   value: unknown,
-  options: { readonly allowExternalBrowserModel?: boolean } = {},
+  options: ParseConfigOptions = {},
 ): OrdinaryConfiguration {
   if (!isRecord(value)) invalid();
   return parseConfigurationObject(value, options);
 }
-export function configurationPath(home = homedir()): string {
-  return join(resolve(home), ".sciretriever", "config.toml");
-}
-
-export function defaultAccountsDataRoot(home = homedir()): string {
-  return join(resolve(home), ".sciretriever", "accounts");
-}
-
-export function resolveAccountsDataRoot(
+export const configurationPath = (home = homedir()) =>
+  join(resolve(home), ".sciretriever", "config.toml");
+export const defaultAccountsDataRoot = (home = homedir()) =>
+  join(resolve(home), ".sciretriever", "accounts");
+export const resolveAccountsDataRoot = (
   configuration: OrdinaryConfiguration,
   home = homedir(),
-): string {
-  return resolve(
-    configuration.accounts.data_root ?? defaultAccountsDataRoot(home),
-  );
-}
+) => resolve(configuration.accounts.data_root ?? defaultAccountsDataRoot(home));
 
 export async function publishConfiguration(
   homeValue: string,

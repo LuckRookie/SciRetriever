@@ -35,6 +35,7 @@ export interface AdapterConfig {
   readonly credentialProvider?: () => Promise<string | null>;
   readonly transport: AgentTransport;
   readonly maxResponseBytes?: number;
+  readonly adaptive_thinking?: boolean;
 }
 
 export type AgentWireProtocol =
@@ -469,10 +470,8 @@ export async function post(
     .transport({
       endpoint: config.endpoint,
       method: "POST",
-      timeout_ms: 120_000,
-      ...(["analysis", "proofreading"].includes(call.role)
-        ? { timeout_mode: "idle" as const }
-        : {}),
+      timeout_ms: stream ? 120_000 : 600_000,
+      ...(stream ? { timeout_mode: "idle" as const } : {}),
       headers: [
         ["content-type", "application/json"],
         ...(protocol === "anthropic" ? [ANTHROPIC_API_VERSION_HEADER] : []),

@@ -6,6 +6,7 @@
 
 - [activity.ts](activity.ts)：异步调用范围内的操作人、任务和文献关联；不包含密码、Cookie 或业务内容。
 - [index.ts](index.ts)：日志事件、输出与脱敏。
+- [file-sink.ts](file-sink.ts)：`web` 服务日志落盘与按大小轮转（单个 10 MB，保留 5 个，目录 `0700`、文件 `0600`，保留 stderr 输出，每行带进程角色 `process=supervisor|library`）；总控进程写入 `<home>/.sciretriever/logs/server.log`，管理员库与成员库进程各自写入 `<library_home>/.sciretriever/logs/library.log`。
 
 ## 放置边界
 

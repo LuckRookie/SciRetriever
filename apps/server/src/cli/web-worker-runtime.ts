@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { startProductionWorkbench } from "../bootstrap/workbench.js";
 import { AccountConfigurationError } from "../configuration/account-layer.js";
+import { installServerFileLog } from "../logging/file-sink.js";
 import { loadAccountLibraryContext } from "../configuration/account-library.js";
 import {
   sourceConfiguration,
@@ -190,6 +191,7 @@ export function runWebWorker(
   let start: WebWorkerStart | undefined;
   let running: Awaited<ReturnType<typeof startProductionWorkbench>> | undefined;
   let lifecycle: ManagedConfigurationLifecycle | undefined;
+  let fileLog: { close(): void } | undefined;
   let starting: Promise<void> | undefined, closing: Promise<void> | undefined;
   const cancelRequests = new Map<string, (accepted: boolean) => void>();
   const publishAcks = new Map<string, () => void>();
@@ -208,9 +210,11 @@ export function runWebWorker(
       void close(0);
     }
   };
-  function packet(value: object) {
-    return { version: 1, generation: start?.generation ?? 0, ...value };
-  }
+  const packet = (value: object) => ({
+    version: 1,
+    generation: start?.generation ?? 0,
+    ...value,
+  });
   const portalResources = new IpcPortalResourceClient((event) =>
     send(packet(event)),
   );
@@ -245,12 +249,8 @@ export function runWebWorker(
     return libraryStatsInFlight;
   }
   const triggerLibraryStats = () => {
-    if (closing) return;
-    runDetached(() => {
-      setImmediate(() => {
-        void reportLibraryStats();
-      });
-    });
+    if (!closing)
+      runDetached(() => setImmediate(() => void reportLibraryStats()));
   };
   async function close(code: number): Promise<void> {
     if (closing) return closing;
@@ -259,19 +259,20 @@ export function runWebWorker(
       try {
         portalResources.stopAdmissions();
         await running?.close();
-        portalResources.close();
         process.exitCode = code;
-        if (process.connected) process.disconnect?.();
       } catch {
-        portalResources.close();
         send(packet({ event: "close-failed" }));
         process.exitCode = 1;
+      } finally {
+        portalResources.close();
+        fileLog?.close();
         if (process.connected) process.disconnect?.();
       }
     })();
     return closing;
   }
   async function boot(request: WebWorkerStart): Promise<void> {
+    fileLog = installServerFileLog(request.library_home, { role: "library" });
     const {
       owner,
       snapshot,

@@ -51,7 +51,7 @@ import { CandidateAcceptanceService } from "../acquisition/candidate-acceptance.
 import { CandidatePublisher } from "../acquisition/candidate-publication.js";
 import { acceptPdf, acceptPdfFile } from "../acquisition/pdf-acceptance.js";
 import type { PublicAcquisitionRegistry } from "../acquisition/sources/public.js";
-import { AnthropicMessagesAdapter } from "../agents/anthropic.js";
+import { createModelAdapter } from "../agents/model-adapter.js";
 import { DshAgentRuntime, type AgentBinding } from "../agents/dsh/runtime.js";
 import { TranslationCache } from "../translation/cache.js";
 import { TranslationService } from "../translation/service.js";
@@ -75,7 +75,6 @@ import {
   DocumentLayersStore,
   layersTranslationCurrent,
 } from "../layers/document.js";
-import { OpenAIChatAdapter, OpenAIResponsesAdapter } from "../agents/openai.js";
 import type { AgentTransport } from "../agents/protocol.js";
 import {
   AgentFailure,
@@ -3578,11 +3577,11 @@ function buildAgentBindings(
         },
         transport,
       };
-      if (provider.api === "openai-responses")
-        adapter = new OpenAIResponsesAdapter(adapterConfig);
-      else if (provider.api === "openai-chat-completions")
-        adapter = new OpenAIChatAdapter(adapterConfig);
-      else adapter = new AnthropicMessagesAdapter(adapterConfig);
+      adapter = createModelAdapter(
+        provider.api,
+        adapterConfig,
+        config.adaptive_thinking,
+      );
       adapters.set(key, adapter);
     }
     const capabilities: AgentCapability[] = [

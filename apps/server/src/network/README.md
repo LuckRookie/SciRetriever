@@ -5,6 +5,7 @@
 ## 内容入口
 
 - [http.ts](http.ts)：受控 HTTP 传输。
+- [agent-timeout.ts](agent-timeout.ts)：Agent 请求专用超时上限（600s）与空闲模式排队超时封装。
 - [request-activity.ts](request-activity.ts)：隔离并发请求的无参数派发通知，不携带 URL、凭据或响应。
 - [egress.ts](egress.ts)、[proxy-tunnel.ts](proxy-tunnel.ts)：进程内出口 capability、显式 HTTP CONNECT 与脱敏失败。
 - [policy.ts](policy.ts)：网络访问策略。
