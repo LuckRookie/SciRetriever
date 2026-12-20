@@ -113,9 +113,9 @@ Acquisition 优先解释明确 AssetHint、来源稳定定位、Provider record 
 
 Provider secret 只存在于当前用户的固定 `~/.sciretriever/credentials.toml` 和被 Bootstrap 注入的 adapter 当前进程内存中，不属于普通配置 Model 或文献数据库。`config status` 是纯本地检查；用户显式执行的 `config test` 仍服从统一 Network，但测试结果和时间不持久化，也不能把认证成功解释为任意文献的全文 entitlement。Harness、CI 和离线验收只使用临时凭据文件与 fake Network。
 
-## 10. 单机不等于跨进程限速
+## 10. 单机，限速由门户统一
 
-产品运行边界是个人单机工具，不要求跨机器协调或分布式任务所有权，也不保证多个 SciRetriever 进程共享供应商限速。每个进程由 `sciretriever.bootstrap` 构造自己的共享 Access Coordinator；多个进程同时运行或进程快速重启时，冷却和额度窗口不会延续。Storage 为保护同一 Catalog 而实施的本机写入互斥是独立的数据库完整性机制，不能与 Network 访问调度混为一体。
+产品运行边界是单机服务，不要求跨机器协调或分布式任务所有权。门户模式下，使用统一凭据的供应商访问由门户里唯一的协调器跨库进程统一限额，库进程经 IPC 申请名额（[ADR 0081](decisions/0081-accounts-each-with-own-library.md)，技术篇 10）。单库模式（测试与预览）没有门户，每个进程由 `sciretriever.bootstrap` 构造自己的 Access Coordinator，不与其他进程共享限速；进程重启时，冷却和额度窗口不延续。Storage 为保护同一 Catalog 而实施的本机写入互斥是独立的数据库完整性机制，不能与 Network 访问调度混为一体。
 
 ## 11. 一个事实只有一个写入所有者
 

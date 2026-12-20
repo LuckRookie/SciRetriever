@@ -136,7 +136,7 @@ ADR 记录已经接受并会长期约束后续设计的重要选择。ADR 不替
    - Source Auto/Custom、默认安全 catalog、Custom 冻结列表、逐 Source metadata limit 与旧 `[discovery]` 删除：ADR 0022。
    - 唯一通用 Browser Agent、单步worker/文章session、5秒节奏与300秒/30次模型调用累计预算：ADR 0023；下载取消身份门、PDF 未验证标签：ADR 0029；后台transfer、平台网络资格与candidate/publication交接：ADR 0030。
    - 文献库中心的 Web、日常加工与阅读服务、可选直接操作和无默认人工待办：ADR 0032。
-   - CLI/MCP 分别覆盖 Web 业务、Web 专有视觉交互及维护诊断分工：ADR 0033。
+   - MCP 覆盖 Web 业务、Web 专有视觉交互及维护诊断分工：ADR 0033，CLI 部分由 ADR 0084 修订（CLI 只承担运维与批量）。
    - 统一处理器、默认标签/记录提取、长期结果及输入复用：ADR 0034。
    - 原始解析、校订稿、文献建档、元数据字段、标签词表、就绪状态与算子输入：ADR 0037。
 4. 讨论代码组织、持久化、外部访问和具体运行机制时再读[技术文档](../technical.md)。
