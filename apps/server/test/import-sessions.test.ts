@@ -160,12 +160,7 @@ it("validates an imported group name exactly like FolderService before dispatchi
   }
 }, 30000);
 
-it.each([
-  "root",
-  "source:group",
-  "user-tags",
-  `tag:${createHash("sha256").update(JSON.stringify("topic")).digest("hex")}`,
-])(
+it.each(["root", "source:group"])(
   "recovers interrupted %s folder creation without duplicates or claiming user folders",
   async (key) => {
     const f = await fixture();
@@ -232,14 +227,13 @@ it.each([
           >("SELECT state FROM external_object_mappings WHERE object_kind='group'")
           .every((v) => v.state === "settled"),
       ).toBe(true);
-      const folders = f.sql<{ folder_id: string; name: string }[]>(
-        "SELECT folder_id,name FROM folders",
-      );
-      expect(folders.map((v) => v.name).sort()).toEqual(
-        ["Group", "Library", "topic", "标签"].sort(),
-      );
-      expect(f.sql("SELECT * FROM folder_members")).toHaveLength(2);
+      const folders = f.sql<{ name: string }[]>("SELECT name FROM folders");
+      expect(folders.map((v) => v.name).sort()).toEqual(["Group", "Library"]);
+      expect(f.sql("SELECT * FROM folder_members")).toHaveLength(1);
       expect(f.sql("SELECT * FROM intake_batch_members")).toHaveLength(1);
+      expect((await f.app.tags.list({ controlled: false })).items).toHaveLength(
+        1,
+      );
     } finally {
       vi.restoreAllMocks();
       await f.close();
@@ -557,12 +551,13 @@ it("keeps imported folder hierarchy and multiple memberships without renaming or
     const s = await f.create("folders", "Library old");
     await f.app.importSessions.putData(s.batch_id, 0, data([incoming], groups));
     await f.app.importSessions.confirm(s.batch_id);
-    const folders = f.sql<
-      { folder_id: string; name: string; parent_id: string | null }[]
-    >("SELECT * FROM folders");
-    expect(folders).toHaveLength(7);
+    const folders = f.sql<{ name: string }[]>("SELECT name FROM folders");
+    expect(folders).toHaveLength(5);
     expect(folders.every((v) => v.name.length <= 128)).toBe(true);
-    expect(f.sql("SELECT * FROM folder_members")).toHaveLength(4);
+    expect(f.sql("SELECT * FROM folder_members")).toHaveLength(3);
+    expect((await f.app.tags.list({ controlled: false })).items).toHaveLength(
+      1,
+    );
     const mapping = f.sql<{ internal_id: string }[]>(
       "SELECT internal_id FROM external_object_mappings WHERE object_kind='group' AND external_id='source:a'",
     )[0]!;
@@ -597,7 +592,7 @@ it("keeps imported folder hierarchy and multiple memberships without renaming or
     expect(
       f.sql("SELECT folder_id,parent_id,name FROM folders ORDER BY folder_id"),
     ).toEqual(before);
-    expect(f.sql("SELECT * FROM folder_members")).toHaveLength(4);
+    expect(f.sql("SELECT * FROM folder_members")).toHaveLength(3);
     const cycle = await f.create("cycle");
     await f.app.importSessions.putData(
       cycle.batch_id,

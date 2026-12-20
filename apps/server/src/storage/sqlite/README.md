@@ -68,9 +68,9 @@
 
 `archive-engine.ts` 将建档第一步的完整解析回执写进既有 archive-progress 事件，与 task_steps 的状态更新同事务提交；校验文献、资产与 hash 绑定，不借用 reason。`review-engine.ts` 委托 [task-steps.ts](task-steps.ts) 读取任务用量与步骤投影：按 job、文献、资产取最近的解析事件投影 receipt（旧事件缺字段时省略，不继承较早尝试的回执），结合 `archive-progress` 的 `usage_complete` 将未返回用量的失败调用投影为 `null` 而非 0，并按 `attempt_id` 从步级 `archive-progress` 事件配对每步的真实工作区间 `intervals`（复用不产生区间也不移动旧区间，进行中末段 `ended_at` 为 null）；进行中的会话只在回报用量后计入任务用量。task-run 的建档步骤投影也在这里：进行中的步骤从本次尝试最新的 `archive-progress` 事件补上页数（步骤开始时间仍取 task_steps 行，不随每页事件重置）；第一页另给 `active`，即全任务正在执行的目标数与按任务顺序的前 3 个（含按步骤顺序排列的全部进行中步骤 `steps` 及兼容顶层字段），不受逐篇分页影响。schema 和 task_steps 布局不变。
 
-`tag-engine.ts` 实现词表与有序标签的事务端口、名称唯一索引、检索、回溯覆盖和可逆变更。业务变更规则由源码树内的 `tags/` 模块决定，数据库只提交已裁决事实。
+`tag-engine.ts` 与 [tag-manual-ops.ts](tag-manual-ops.ts) 实现受控/自由词表（`controlled` 存于 `tags.row_json`，缺省 `true`）与有序标签的事务端口、名称唯一索引、检索（含 `controlled` 筛选）、人工免证据增删与外部用户标签批量导入、`suppressed_tag_ids` 持久化、回溯覆盖（仅限受控标签且 `vocab_version > 0`）和可逆变更。业务变更规则由源码树内的 `tags/` 模块决定，数据库只提交已裁决事实。
 
-`archive-engine.ts` 保存建档步骤、问题与统计，读取当前材料和描述的版本投影；就绪状态统一调用 `literature/state.ts`。版本变化在原事实的写入事务中记录，不依赖读取触发，不启动后续任务。
+`archive-engine.ts` 保存建档步骤、问题与统计，读取当前材料和描述的版本投影（READY 的标签计数只统计 `origin <> 'manual'` 的模型标签）；就绪状态统一调用 `literature/state.ts`。版本变化在原事实的写入事务中记录，不依赖读取触发，不启动后续任务。
 
 `folder-engine.ts` 保存目录树、幂等成员与显式阅读历史，阅读历史的触发器给候选加上的文献库成员在同一事务里删去；`library-page.ts` 为列表和快速计数共用 SQL 条件；`snapshot-engine.ts` 将人工显示名称保存在附加表。`processor_result_summaries.method_revision` 是当前生成方法的读取投影标记；`processor_result_currentness` 在读取旧方法结果时返回 stale，不改写旧产物或自动重算。所有 DDL 只在当前 `schema.ts` 维护，不创建额外数据库版本。
 

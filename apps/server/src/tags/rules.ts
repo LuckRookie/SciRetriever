@@ -53,7 +53,9 @@ export function validateTagParent(
 ): void {
   if (tag.parent_id === null) return;
   if (
+    !tag.controlled ||
     !parent ||
+    !parent.controlled ||
     parent.status !== "active" ||
     parent.parent_id !== null ||
     parent.tag_id === tag.tag_id ||
@@ -68,9 +70,13 @@ export function orderedTagItems(
   max: number,
   actor: "auto" | "manual" | "backfill",
 ): readonly TagAssignmentItem[] {
-  if (!proposed.length) throw new TagError("tags-empty");
-  if (!Number.isSafeInteger(max) || max < 1 || proposed.length > max)
+  if (!Number.isSafeInteger(max) || max < 1 || proposed.length > 64)
     throw new TagError("tags-invalid");
+  if (actor !== "manual") {
+    if (!proposed.length) throw new TagError("tags-empty");
+    if (proposed.filter((i) => i.origin !== "manual").length > max)
+      throw new TagError("tags-invalid");
+  }
   if (
     new Set(proposed.map((i) => i.tag_id)).size !== proposed.length ||
     proposed.some((i, index) => i.rank !== index + 1)
@@ -82,18 +88,32 @@ export function orderedTagItems(
   const children = new Set(
     proposed.map((i) => tags.get(i.tag_id)?.parent_id).filter(Boolean),
   );
-  const selected = proposed.filter((i) => !children.has(i.tag_id));
+  const selected = proposed.filter(
+    (i) =>
+      (actor !== "manual" && (i.origin === "manual" || i.locked)) ||
+      !children.has(i.tag_id),
+  );
   if (actor !== "manual") {
-    for (const item of previous.filter((i) => i.locked)) {
-      const candidate = selected.findIndex((i) => i.tag_id === item.tag_id);
-      if (candidate < 0 || candidate + 1 !== item.rank)
+    const nextModels = selected.filter((i) => i.origin !== "manual");
+    for (const item of previous.filter(
+      (i) => i.locked && i.origin !== "manual",
+    )) {
+      const manualBefore = previous.filter(
+        (m) => m.origin === "manual" && m.rank < item.rank,
+      ).length;
+      const candidate = nextModels.findIndex((i) => i.tag_id === item.tag_id);
+      if (candidate < 0 || candidate + 1 !== item.rank - manualBefore)
+        throw new TagError("tag-assignment-locked");
+    }
+    for (const item of previous.filter((i) => i.origin === "manual")) {
+      if (!selected.some((i) => i.tag_id === item.tag_id))
         throw new TagError("tag-assignment-locked");
     }
   }
   return selected.map((item, index) => {
     const old = previous.find((i) => i.tag_id === item.tag_id);
-    return actor !== "manual" && old?.locked
-      ? old
+    return actor !== "manual" && old && (old.locked || old.origin === "manual")
+      ? { ...old, rank: index + 1 }
       : { ...item, rank: index + 1 };
   });
 }
@@ -114,11 +134,20 @@ export function mergeTagItems(
           e,
         ]),
       );
+      const evidence = [...unique.values()];
+      const origin =
+        previous.origin === "manual" || item.origin === "manual"
+          ? "manual"
+          : previous.origin;
+      const reason =
+        previous.reason || item.reason || (origin === "manual" ? "" : "Merged");
       const index = result.indexOf(previous);
       result[index] = {
         ...previous,
+        origin,
+        reason,
         locked: previous.locked || item.locked,
-        evidence: [...unique.values()],
+        evidence,
       };
     } else result.push({ ...item, tag_id: id, rank: result.length + 1 });
   }

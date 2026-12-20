@@ -450,10 +450,16 @@ it("keeps file channels session-bound without importing groups or reusable exter
       kind: "groups",
       count: 1,
     });
-    expect(report.summary.excluded).toContainEqual({
+    expect(report.summary.excluded).not.toContainEqual({
       kind: "user-tags-disabled",
       count: 1,
     });
+    const assigned = await f.app.tags.assignment(a.literature_id);
+    expect(assigned?.items).toHaveLength(1);
+    expect(assigned?.items[0]?.origin).toBe("manual");
+    expect(assigned?.items[0]?.evidence).toEqual([]);
+    const freeTags = await f.app.tags.list({ controlled: false });
+    expect(freeTags.items.map((t) => t.name_en)).toContain("Ignored tag");
     expect(
       (await f.app.library.detail(a.literature_id)).primary_pdf!
         .article_identity_status,

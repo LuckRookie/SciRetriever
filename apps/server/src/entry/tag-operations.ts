@@ -1,4 +1,5 @@
 import {
+  parseLiteratureId,
   parseTagAssignmentItem,
   tagInteger,
   tagRecord,
@@ -6,6 +7,30 @@ import {
 } from "@sciretriever/contracts";
 import type { TagService } from "../tags/service.js";
 import { TagError } from "../tags/rules.js";
+
+export const TAG_QUERY_OPERATIONS = Object.freeze([
+  "list",
+  "search",
+  "show",
+  "state",
+  "changes",
+  "assignment",
+  "assignment-detail",
+  "backfill-preview",
+  "undo-preview",
+] as const);
+export const TAG_MANAGE_OPERATIONS = Object.freeze([
+  "change",
+  "assign",
+  "add",
+  "remove",
+  "promote",
+  "lock",
+  "build",
+  "consolidate",
+  "backfill",
+] as const);
+
 export async function queryTags(
   tags: TagService,
   value: unknown,
@@ -26,8 +51,11 @@ export async function queryTags(
             "status",
             "parent_id",
             "category",
+            "controlled",
           ].includes(k),
-      )
+      ) ||
+      (Object.hasOwn(input, "controlled") &&
+        typeof input.controlled !== "boolean")
     )
       throw new TagError("tags-invalid");
     return tags.list(input, signal);
@@ -77,6 +105,25 @@ export async function manageTags(
 ): Promise<unknown> {
   const r = tagRecord(value, ["operation", "request"]);
   if (r.operation === "change") return tags.change(r.request, "manual", signal);
+  if (r.operation === "promote") {
+    if (!r.request || typeof r.request !== "object" || Array.isArray(r.request))
+      throw new TagError("tags-invalid");
+    const { expected_version, reason, ...rest } = r.request as Record<
+      string,
+      unknown
+    >;
+    return tags.change(
+      {
+        mutation: { op: "promote", ...rest },
+        expected_version,
+        reason: reason ?? "Promote tag to controlled vocabulary",
+      },
+      "manual",
+      signal,
+    );
+  }
+  if (r.operation === "add") return tags.addManual(r.request, signal);
+  if (r.operation === "remove") return tags.removeManual(r.request, signal);
   if (r.operation === "assign") {
     const q = tagRecord(r.request, [
       "literature_id",
@@ -87,14 +134,32 @@ export async function manageTags(
       "model",
     ]);
     if (!Array.isArray(q.items)) throw new TagError("tags-invalid");
+    const prior = await tags.assignment(
+      parseLiteratureId(q.literature_id),
+      signal,
+    );
+    const prevById = new Map((prior?.items ?? []).map((i) => [i.tag_id, i]));
     return tags.assign(
       {
         ...q,
-        items: q.items.map((v) => ({
-          ...parseTagAssignmentItem(v),
-          origin: "manual",
-          locked: true,
-        })),
+        items: q.items.map((v) => {
+          const parsed = parseTagAssignmentItem(v);
+          const old = prevById.get(parsed.tag_id);
+          return old
+            ? {
+                ...parsed,
+                origin: old.origin,
+                locked: old.locked,
+                evidence: old.evidence,
+                reason: parsed.reason || old.reason,
+              }
+            : {
+                ...parsed,
+                origin: "manual" as const,
+                locked: true,
+                evidence: [],
+              };
+        }),
       },
       "manual",
       signal,
@@ -134,9 +199,7 @@ export async function manageTags(
       {
         literature_id: prior.literature_id,
         items: prior.items.map((i) =>
-          i.tag_id === q.tag_id
-            ? { ...i, locked: q.locked, origin: "manual" }
-            : i,
+          i.tag_id === q.tag_id ? { ...i, locked: q.locked } : i,
         ),
         expected_revision: prior.revision,
         expected_version: (await tags.state(signal)).version,

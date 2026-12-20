@@ -401,8 +401,7 @@ export interface LiteratureSearchItem {
     /**
      * Who put the tag there, as stored on the assignment item: `auto` the
      * model from the corrected full text, `backfill` the model from title,
-     * abstract and keywords, `manual` a person added it or saved it while
-     * editing or (un)locking (the data does not tell these two apart).
+     * abstract and keywords, `manual` a person added it (or imported user tags).
      * Absent from older servers.
      */
     readonly origin?: "auto" | "manual" | "backfill";

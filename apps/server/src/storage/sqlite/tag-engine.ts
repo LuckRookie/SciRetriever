@@ -39,11 +39,24 @@ const { changeVocabulary, vocabularyUndoDependencies }: typeof Vocabulary =
       import.meta.url,
     ).href
   );
-const { TagError, orderedTagItems, tagNames }: typeof Rules = await import(
+const { TagError, tagNames }: typeof Rules = await import(
   new URL(
     import.meta.url.endsWith(".ts")
       ? "../../tags/rules.ts"
       : "../../tags/rules.js",
+    import.meta.url,
+  ).href
+);
+const {
+  runAddManualTag,
+  runAssignTag,
+  runImportManualTags,
+  runRemoveManualTag,
+}: typeof import("./tag-manual-ops.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./tag-manual-ops.ts"
+      : "./tag-manual-ops.js",
     import.meta.url,
   ).href
 );
@@ -55,6 +68,9 @@ export type TagStorageAction =
   | "assignment"
   | "change"
   | "assign"
+  | "add-manual"
+  | "remove-manual"
+  | "import-manual-tags"
   | "changes"
   | "undo-preview"
   | "backfill-candidates"
@@ -314,23 +330,31 @@ function vocabularyStore(db: DatabaseSync): VocabularyStore {
       reason,
       new Date().toISOString(),
     );
-    for (const item of next.items) {
-      const t = getTag(item.tag_id)!;
-      if (
-        t.examples.length < 8 &&
-        !t.examples.some((e) => e.literature_id === next.literature_id)
-      )
-        store.saveTag({
-          ...t,
-          examples: [
-            ...t.examples,
-            { literature_id: next.literature_id, evidence: item.evidence[0]! },
-          ],
-        });
-    }
+    for (const item of next.items)
+      appendTagExample(store, getTag(item.tag_id)!, next.literature_id, item);
     return next;
   };
   return store;
+}
+function appendTagExample(
+  store: VocabularyStore,
+  t: Tag,
+  literatureId: string,
+  item: TagAssignment["items"][number],
+) {
+  if (
+    t.controlled &&
+    item.evidence.length > 0 &&
+    t.examples.length < 8 &&
+    !t.examples.some((e) => e.literature_id === literatureId)
+  )
+    store.saveTag({
+      ...t,
+      examples: [
+        ...t.examples,
+        { literature_id: literatureId, evidence: item.evidence[0]! },
+      ],
+    });
 }
 function resolveTags(
   store: VocabularyStore,
@@ -388,18 +412,20 @@ export function runTagStorage(
     if (action === "get") {
       const t = store.tag(tagText(r.tag_id));
       if (!t) return null;
-      const uncovered = Number(
-        db
-          .prepare(
-            "SELECT count(*) AS n FROM literature_tag_assignments a WHERE a.vocab_version<? AND NOT EXISTS(SELECT 1 FROM tag_backfill_coverage c WHERE c.literature_id=a.literature_id AND c.tag_id=? AND c.vocab_version>=?) AND NOT EXISTS(SELECT 1 FROM literature_tag_items i WHERE i.literature_id=a.literature_id AND i.tag_id=?)",
-          )
-          .get(
-            t.created_vocab_version,
-            t.tag_id,
-            t.created_vocab_version,
-            t.tag_id,
-          )!.n,
-      );
+      const uncovered = !t.controlled
+        ? 0
+        : Number(
+            db
+              .prepare(
+                "SELECT count(*) AS n FROM literature_tag_assignments a WHERE a.vocab_version>0 AND a.vocab_version<? AND NOT EXISTS(SELECT 1 FROM tag_backfill_coverage c WHERE c.literature_id=a.literature_id AND c.tag_id=? AND c.vocab_version>=?) AND NOT EXISTS(SELECT 1 FROM literature_tag_items i WHERE i.literature_id=a.literature_id AND i.tag_id=?)",
+              )
+              .get(
+                t.created_vocab_version,
+                t.tag_id,
+                t.created_vocab_version,
+                t.tag_id,
+              )!.n,
+          );
       return {
         tag: t,
         uses: store.assignmentUses(t.tag_id),
@@ -414,6 +440,10 @@ export function runTagStorage(
         bindings: (string | number)[] = [
           r.status === "merged" ? "merged" : "active",
         ];
+      if (typeof r.controlled === "boolean") {
+        clauses.push("coalesce(json_extract(t.row_json,'$.controlled'),1)=?");
+        bindings.push(r.controlled ? 1 : 0);
+      }
       if (typeof r.parent_id === "string") {
         clauses.push("t.parent_id=?");
         bindings.push(r.parent_id);
@@ -488,99 +518,16 @@ export function runTagStorage(
         .all(since, limit)
         .map((v) => store.change(Number(v.version)));
     }
-    if (action === "assign") {
-      const id = parseLiteratureId(r.literature_id),
-        before = store.assignment(id),
-        max = bounded(r.max, 6, 64);
-      if (
-        (before?.revision ?? 0) !== tagInteger(r.expected_revision) ||
-        store.version() !== tagInteger(r.expected_version)
-      )
-        throw new TagError("tag-assignment-stale");
-      if (
-        !Array.isArray(r.items) ||
-        !["auto", "manual", "backfill"].includes(String(r.actor))
-      )
-        throw new TagError("tags-invalid");
-      const items = r.items.map(parseTagAssignmentItem),
-        tags = new Map(items.map((i) => [i.tag_id, store.tag(i.tag_id)!]));
-      for (const item of items)
-        for (const evidence of item.evidence) {
-          if (
-            !db
-              .prepare(
-                "SELECT 1 FROM document_versions d JOIN document_defaults f ON f.document_version_id=d.document_version_id WHERE d.document_version_id=? AND d.literature_id=? AND d.schema_version=2",
-              )
-              .get(evidence.document_version_id, id)
-          )
-            throw new TagError("tag-evidence-stale");
-        }
-      if (r.source !== undefined) {
-        const source = record(r.source);
-        if (
-          db
-            .prepare(
-              "SELECT metadata_revision FROM literature_metadata WHERE literature_id=?",
-            )
-            .get(id)?.metadata_revision !== source.metadata_revision
-        )
-          throw new TagError("tag-input-stale");
-        if (
-          source.document_version_id !== undefined &&
-          !db
-            .prepare(
-              "SELECT 1 FROM document_defaults d JOIN structure_annotation_current a ON a.document_version_id=d.document_version_id JOIN document_versions v ON v.document_version_id=d.document_version_id JOIN literature_assets l ON l.literature_id=v.literature_id AND l.asset_id=v.source_asset_id AND l.role='primary-pdf' WHERE d.document_version_id=? AND d.revision=? AND a.annotation_id=?",
-            )
-            .get(
-              String(source.document_version_id),
-              Number(source.default_revision),
-              String(source.annotation_id),
-            )
-        )
-          throw new TagError("tag-input-stale");
-      }
-      const ordered = orderedTagItems(
-        items,
-        before?.items ?? [],
-        tags,
-        max,
-        r.actor as "auto" | "manual" | "backfill",
-      );
-      const assignment = store.saveAssignment(
-        {
-          literature_id: id,
-          items: ordered,
-          vocab_version: store.version(),
-          revision: 1,
-          assignment_sha256: "0".repeat(64),
-          model: r.model === null ? null : tagText(r.model),
-        },
-        String(r.actor),
-        tagText(r.reason),
-      );
-      if (
-        r.actor === "manual" &&
-        assignment.items.some(
-          (item) =>
-            item.origin === "manual" &&
-            !before?.items.some(
-              (previous) =>
-                previous.tag_id === item.tag_id && previous.origin === "manual",
-            ),
-        )
-      )
-        db.prepare(
-          `INSERT INTO library_collected(literature_id,intake_at) VALUES(
-            ?, (SELECT intake_at FROM literature_intake WHERE literature_id=?)
-          ) ON CONFLICT(literature_id) DO NOTHING`,
-        ).run(id, id);
-      return assignment;
-    }
+    if (action === "add-manual") return runAddManualTag(db, store, r);
+    if (action === "remove-manual") return runRemoveManualTag(db, store, r);
+    if (action === "import-manual-tags")
+      return runImportManualTags(db, store, r);
+    if (action === "assign") return runAssignTag(db, store, r);
     if (action === "backfill-candidates") {
       const ids = resolveTags(store, r.tag_ids, false),
         after = typeof r.after === "string" ? r.after : "",
         limit = bounded(r.limit, 50, 200),
-        tagList = ids.map((id) => store.tag(id)!);
+        tagList = ids.map((id) => store.tag(id)!).filter((t) => t.controlled);
       // Candidate generation is deterministic and contains no model call. Keyset pages remain stable as covered rows disappear.
       const where: string[] = [],
         params: (string | number)[] = [];
@@ -606,7 +553,7 @@ export function runTagStorage(
           params.push(t.tag_id, after);
         } else {
           where.push(
-            `(a.vocab_version<? AND NOT EXISTS(SELECT 1 FROM tag_backfill_coverage c WHERE c.literature_id=a.literature_id AND c.tag_id=? AND c.vocab_version>=?) AND ((${match}) OR (?=0 AND EXISTS(SELECT 1 FROM literature_tag_items i JOIN tags n ON n.tag_id=i.tag_id WHERE i.literature_id=a.literature_id AND (i.tag_id=? OR (? IS NOT NULL AND json_extract(n.row_json,'$.category')=?))))))`,
+            `(a.vocab_version>0 AND a.vocab_version<? AND NOT EXISTS(SELECT 1 FROM tag_backfill_coverage c WHERE c.literature_id=a.literature_id AND c.tag_id=? AND c.vocab_version>=?) AND ((${match}) OR (?=0 AND EXISTS(SELECT 1 FROM literature_tag_items i JOIN tags n ON n.tag_id=i.tag_id WHERE i.literature_id=a.literature_id AND (i.tag_id=? OR (? IS NOT NULL AND json_extract(n.row_json,'$.category')=?))))))`,
           );
           params.push(
             t.created_vocab_version,
@@ -686,7 +633,7 @@ export function tagBackfillPending(
   return Number(
     db
       .prepare(
-        `SELECT count(*) AS n FROM literature_tag_assignments a WHERE EXISTS(SELECT 1 FROM tags t WHERE t.tag_id IN (SELECT value FROM json_each(?)) AND a.vocab_version<t.created_vocab_version AND NOT EXISTS(SELECT 1 FROM tag_backfill_coverage c WHERE c.tag_id=t.tag_id AND c.literature_id=a.literature_id AND c.vocab_version>=t.created_vocab_version)) AND NOT EXISTS(SELECT 1 FROM literature_tag_items i WHERE i.literature_id=a.literature_id AND i.tag_id IN (SELECT value FROM json_each(?)) ${mode === "primary" ? "AND i.rank=1" : ""})`,
+        `SELECT count(*) AS n FROM literature_tag_assignments a WHERE a.vocab_version>0 AND EXISTS(SELECT 1 FROM tags t WHERE t.tag_id IN (SELECT value FROM json_each(?)) AND coalesce(json_extract(t.row_json,'$.controlled'),1)=1 AND a.vocab_version<t.created_vocab_version AND NOT EXISTS(SELECT 1 FROM tag_backfill_coverage c WHERE c.tag_id=t.tag_id AND c.literature_id=a.literature_id AND c.vocab_version>=t.created_vocab_version)) AND NOT EXISTS(SELECT 1 FROM literature_tag_items i WHERE i.literature_id=a.literature_id AND i.tag_id IN (SELECT value FROM json_each(?)) ${mode === "primary" ? "AND i.rank=1" : ""})`,
       )
       .get(wanted, wanted)!.n,
   );

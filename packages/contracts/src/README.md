@@ -9,6 +9,7 @@
 - [exact-keys.ts](exact-keys.ts)：内部精确键校验模块，提供逗号连接与空字符连接两种显式策略供各合同模块复用并保留各自错误构造。
 - [library-table.ts](library-table.ts)：页面、保存筛选与有序范围共用的 `LIBRARY_SORTS` / `LibrarySort`（含 `added-desc/asc`、`author/venue/publisher-asc/desc`、`opened-asc`）、`IntakeOrigin` 与 `LiteratureChildCounts`。`parseLibrarySearchRequest(value)` 接受全部 `LibrarySort`，页面条目另带可空 `added_at`、`last_opened_at`、`intake_origin`、布尔 `software` 与（仅在 `has_children` 为真时的）`child_counts`；`collected_at` 表示首次选用时间，`intake_at` 表示最早书目观测，`library-sort-scope-limit` 表示当前命中范围需要缩小或使用支持的排序。`index.ts` 的 `SkippedCompletionReason` 同时包含 `software-item`。
 - [folders.ts](folders.ts) / [filters.ts](filters.ts)：分组与保存筛选的操作、版本 1 导出格式和精确键解析；分组的机器结果按成员分页，下载文件按文件夹嵌套成员。
+- [tags.ts](tags.ts)：受控与自由标签词表（`Tag.controlled`，旧数据缺省 `true`）、人工免证据赋值（`origin: "manual"` 允许空 `evidence`/`reason`）、空列表 `items: []`、可选 `suppressed_tag_ids` 以及 `promote` 词表变更。
 - [shared-view.ts](shared-view.ts)：共同视野合同（`SharedView`、`SharedShow`、开关设置与 HTTP MCP 工具请求/返回解析）；限定单页选中/划线/摘录/前后文/附注/地址上限，净化或拒绝 `session` 参数、凭据与外部主机，阅读锚点与批注同形校验。
 - [literature-summary.ts](literature-summary.ts)：文献公开批量读取的最小书目投影，只含稳定 ID、已有标识、题名与年份。
 - [library-trash.ts](library-trash.ts)：文献与移除附件/笔记“最近删除”的写请求与回执（`delete`/`restore`，1–1,000 个不重复 ID），以及 `list`、`list-attachments` 和 `count`（含 `attachments_total`）读取的精确键解析。

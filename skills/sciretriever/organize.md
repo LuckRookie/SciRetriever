@@ -14,15 +14,15 @@
 
 ## 标签
 
-标签是文献库的主题词表，每篇文献有一组按名次排列的标签。名次 1 是主标签。
+标签分为受控词表标签（`controlled: true`，用于模型打标、整理与回溯）和自由标签（`controlled: false`，由人工按名新增或从 Zotero 手动标签导入），每篇文献有一组按名次排列的标签，名次 1 是主标签。
 
-- **读词表**：`tags_query` 的 `list` / `search`，请求可带 `query`、`limit`、`offset`、`status`、`parent_id`、`category`，返回 `{items, total, next_offset}`。每项的 `uses` 是直接打在文献上的次数，不含子标签。`show {tag_id}` 读一个标签，`changes {since, limit}` 读词表的修改记录。
+- **读词表**：`tags_query` 的 `list` / `search`，请求可带 `query`、`limit`、`offset`、`status`、`parent_id`、`category`、`controlled`（布尔，按受控/自由筛选），返回 `{items, total, next_offset}`。每项带 `controlled` 和直接打在文献上的 `uses`（不含子标签）。`show {tag_id}` 读一个标签，`changes {since, limit}` 读词表的修改记录。
 - **读一篇的标签**：`assignment {literature_id}`，含这组标签的 `revision`；要理由与全文依据用 `assignment-detail {literature_id}`。
 - **按标签找文献**：`search_library` 的 `query.tags: {ids, mode}`，最多 64 个标签。`mode: "primary"` 只找把它当主标签的，`"any"` 找带这个标签的。
-- **写操作都要带当前版本号**：改词表带 `expected_version`（取 `tags_query` 的 `state {}` 返回的 `version`）；改一篇的标签带 `expected_revision`（取 `assignment` 的 `revision`，这篇还没有标签时为 0）。返回 `tag-vocabulary-stale` 或 `tag-assignment-stale` 表示别人刚改过：重新读一遍，按新内容再确认，不要直接重发。
-- **改词表**：`tags_manage` 的 `change {mutation, expected_version, reason}`。`mutation.op` 可以是新建、合并、改上级、改类别、改定义、改名、锁定或撤销。没有删除，合并到另一个标签是最接近的做法。撤销一次修改前，先用 `tags_query` 的 `undo-preview {change_version}` 看会影响什么，告诉使用者再做。
-- **给一篇手动打标签**：`tags_manage` 的 `assign`。它提交的是这篇的**全部**标签：先读现有的，再连同要加的一起提交。每个标签都要带全文里的依据，所以还没有解析全文的文献不能这样打。经它提交的每一项都记成手动并锁定，以后自动整理不会动。只想锁定或解锁其中一个，用 `lock {literature_id, tag_id, locked, expected_revision}`。
-- **用模型生成或整理标签**：`build`（按一篇的全文生成）、`consolidate`（整理词表）、`backfill`（给旧文献补打某些标签）都要调用模型、产生费用。`backfill` 前必须先用 `tags_query` 的 `backfill-preview {tag_ids}`，它返回 `candidate_count`（涉及篇数）和 `estimated_calls`（模型调用次数）；也可以用 `usage_estimate`（`kind: tags`）估算用量。把这两项告诉使用者，同意后再执行，结束后报告检查了多少篇、改了多少篇。
+- **写操作都要带当前版本号**：改词表带 `expected_version`（取 `tags_query` 的 `state {}` 返回的 `version`）；整组改一篇的标签或锁定时带 `expected_revision`（取 `assignment` 的 `revision`，这篇还没有标签时为 0）；`add` / `remove` 可选带 `expected_revision`。返回 `tag-vocabulary-stale` 或 `tag-assignment-stale` 表示别人刚改过：重新读一遍，按新内容再确认，不要直接重发。
+- **改词表**：`tags_manage` 的 `change {mutation, expected_version, reason}`。`mutation.op` 可以是新建、升格（`promote`，把自由标签收入受控词表）、合并（支持把自由标签并入受控标签）、改上级、改类别、改定义、改名、锁定或撤销；也可用快捷操作 `promote {tag_id, definition, ..., expected_version, reason}`。没有删除，合并到另一个标签是最接近的做法。撤销一次修改前，先用 `tags_query` 的 `undo-preview {change_version}` 看会影响什么，告诉使用者再做。
+- **给一篇手动增删标签（不需要全文依据）**：优先用 `tags_manage` 的 `add {literature_id, tag_id | name, reason?, expected_revision?}`（按名称加时，命中已有标签则复用，否则自动建自由标签，未解析全文也能打）与 `remove {literature_id, tag_id, reason?, expected_revision?}`（允许把一篇的标签全部删空；删掉的模型标签会被记录为抑制，后续自动打标不会加回）。整组保存用 `assign`（允许 `items: []`），锁定或解锁用 `lock {literature_id, tag_id, locked, expected_revision}`；两者都会保留已有模型标签的来源与全文依据，不会改写成手动。
+- **用模型生成或整理标签**：`build`（按一篇的全文生成，不覆盖人工标签）、`consolidate`（整理受控词表）、`backfill`（给已模型打标过的旧文献补打受控标签）都要调用模型、产生费用，模型标签仍强制要求证据。`backfill` 前必须先用 `tags_query` 的 `backfill-preview {tag_ids}`，它返回 `candidate_count`（涉及篇数）和 `estimated_calls`（模型调用次数）；也可以用 `usage_estimate`（`kind: tags`）估算用量。把这两项告诉使用者，同意后再执行，结束后报告检查了多少篇、改了多少篇。
 
 ## 保存的筛选
 

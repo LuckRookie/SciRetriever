@@ -5,6 +5,10 @@ import {
   METADATA_FIELDS,
   TRANSLATION_LANGUAGES,
 } from "@sciretriever/contracts";
+import {
+  TAG_MANAGE_OPERATIONS,
+  TAG_QUERY_OPERATIONS,
+} from "../entry/tag-operations.js";
 import { withdrawalTools } from "./intake-withdrawal.js";
 import { TASK_READ_SCHEMA } from "./task-read-schema.js";
 import { DEFAULT_CITATION_RESULT_LIMIT } from "./discovery-args.js";
@@ -483,21 +487,9 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "tags_query",
-    "Read the library tag vocabulary (list/search/show/state/changes/undo-preview), literature tag assignments (assignment/assignment-detail), or backfill-preview. Returns paginated items/details with direct usage counts (uses). Read-only.",
+    "Read library tags (list/search with optional controlled boolean filter, show/state/changes/undo-preview), literature tag assignments (assignment/assignment-detail), or backfill-preview. Returns paginated items/details with controlled flag and direct usage counts (uses). Read-only.",
     object({
-      operation: {
-        enum: [
-          "list",
-          "search",
-          "show",
-          "state",
-          "changes",
-          "assignment",
-          "assignment-detail",
-          "backfill-preview",
-          "undo-preview",
-        ],
-      },
+      operation: { enum: [...TAG_QUERY_OPERATIONS] },
       request: { type: "object" },
     }),
   ),
@@ -1099,11 +1091,9 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "tags_manage",
-    "Explicitly change/undo the vocabulary, assign or lock literature tags, build tags from corrected main-document evidence, consolidate, or backfill. Requires expected revisions for edits. Run tags_query backfill-preview and estimate model usage with usage_estimate (kind=tags) before build/consolidate/backfill. Main themes only; compounds require literal title/abstract support; no conditions, reagents or publication-kind tags. Automation respects manual locks. Uses the shared DSH runtime for model work.",
+    "Manage tags: manual add/remove without evidence (reusing names or creating free tags), assign/lock (keeps model origin/evidence), change/promote/merge/undo vocabulary, or model build/consolidate/backfill (evidence required; run backfill-preview and usage_estimate kind=tags first). Main themes only; compounds need literal title/abstract support; no conditions/reagents/pub-kinds.",
     object({
-      operation: {
-        enum: ["change", "assign", "lock", "build", "consolidate", "backfill"],
-      },
+      operation: { enum: [...TAG_MANAGE_OPERATIONS] },
       request: { type: "object" },
     }),
     DESTRUCTIVE_EXTERNAL,

@@ -184,7 +184,7 @@ it("gives each listed tag its origin, lock and evidence count, and a detail read
         locator: { kind: "segment", segment_id: evidence.segment_ids[0] },
       });
 
-      // A person locking the model's tag: stored origin becomes manual.
+      // A person locking the model's tag preserves its stored origin and evidence.
       await manageTags(e.tags, {
         operation: "lock",
         request: {
@@ -196,8 +196,9 @@ it("gives each listed tag its origin, lock and evidence count, and a detail read
       });
       expect((await listed())![0]).toMatchObject({
         tag_id: auto.tag_id,
-        origin: "manual",
+        origin: "auto",
         locked: true,
+        evidence_count: 1,
       });
 
       // The full text the evidence cites is no longer current.

@@ -20,8 +20,18 @@ import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { SqliteDocumentStorage } from "../document/storage.js";
 import type { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
 import type { LiteratureMetadataService } from "../literature/metadata-service.js";
-import { TagError, tagNames, validateCompoundName } from "./rules.js";
+import { TagError, validateCompoundName } from "./rules.js";
 import { selectTagInput } from "./input.js";
+import {
+  addTagUsage,
+  attachTagFailureOutput,
+  mergeBuildWithManualItems,
+  parseManualAddRequest,
+  parseManualRemoveRequest,
+  prepareBackfillDecision,
+  resolveOrCreateControlledTag,
+  type TagUsageTotal,
+} from "./manual.js";
 export interface TagConfiguration {
   readonly max_per_literature: number;
   readonly candidate_k: number;
@@ -61,63 +71,6 @@ export interface ConsolidationSkippedOperation {
 function vocabularyTag({ uses, ...tag }: TagListItem): Tag {
   void uses;
   return tag;
-}
-type TagUsageTotal = {
-  calls: number;
-  input_tokens: number | null;
-  output_tokens: number | null;
-};
-function addTagUsage(
-  total: TagUsageTotal,
-  delta: {
-    calls?: number;
-    input_tokens?: number | null;
-    output_tokens?: number | null;
-  },
-) {
-  total.calls += delta.calls ?? 0;
-  total.input_tokens =
-    total.input_tokens === null ||
-    delta.input_tokens === null ||
-    delta.input_tokens === undefined
-      ? null
-      : total.input_tokens + delta.input_tokens;
-  total.output_tokens =
-    total.output_tokens === null ||
-    delta.output_tokens === null ||
-    delta.output_tokens === undefined
-      ? null
-      : total.output_tokens + delta.output_tokens;
-}
-function attachTagFailureOutput(
-  error: unknown,
-  usage: TagUsageTotal,
-  extra: Record<string, unknown> = {},
-) {
-  if (!error || typeof error !== "object") return error;
-  const existing =
-    "output" in error && error.output && typeof error.output === "object"
-      ? (error.output as Record<string, unknown>)
-      : {};
-  const errUsage = existing.usage as
-    | {
-        calls?: number;
-        input_tokens?: number | null;
-        output_tokens?: number | null;
-      }
-    | undefined;
-  const combined: TagUsageTotal = { ...usage };
-  if (errUsage && typeof errUsage.calls === "number" && errUsage.calls > 0)
-    addTagUsage(combined, errUsage);
-  if (combined.calls > 0 || Object.keys(extra).length > 0)
-    Object.assign(error, {
-      output: {
-        ...existing,
-        ...extra,
-        ...(combined.calls > 0 ? { usage: combined } : {}),
-      },
-    });
-  return error;
 }
 export class TagService {
   constructor(
@@ -235,6 +188,20 @@ export class TagService {
       signal,
     );
   }
+  addManual(value: unknown, signal?: AbortSignal) {
+    return this.database.tags<TagAssignment>(
+      "add-manual",
+      parseManualAddRequest(value),
+      signal,
+    );
+  }
+  removeManual(value: unknown, signal?: AbortSignal) {
+    return this.database.tags<TagAssignment>(
+      "remove-manual",
+      parseManualRemoveRequest(value),
+      signal,
+    );
+  }
   async assign(
     value: unknown,
     actor: "manual" | "auto" | "backfill" = "manual",
@@ -246,6 +213,9 @@ export class TagService {
       default_revision?: number;
     },
   ) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new TagError("tags-invalid");
+    const hasSuppressed = Object.hasOwn(value, "suppressed_tag_ids");
     const r = tagRecord(value, [
         "literature_id",
         "items",
@@ -253,17 +223,30 @@ export class TagService {
         "expected_version",
         "reason",
         "model",
+        ...(hasSuppressed ? ["suppressed_tag_ids"] : []),
       ]),
       id = parseLiteratureId(r.literature_id);
     if (!Array.isArray(r.items)) throw new TagError("tags-invalid");
     const items = r.items.map(parseTagAssignmentItem),
       evidence = new Map<string, Set<string>>();
-    for (const item of items)
+    const before =
+      actor === "manual" ? await this.assignment(id, signal) : null;
+    const prevEvidence = new Map(
+      (before?.items ?? []).map((i) => [i.tag_id, JSON.stringify(i.evidence)]),
+    );
+    for (const item of items) {
+      if (item.origin === "manual" && !item.evidence.length) continue;
+      if (
+        actor === "manual" &&
+        prevEvidence.get(item.tag_id) === JSON.stringify(item.evidence)
+      )
+        continue;
       for (const e of item.evidence) {
         const ids = evidence.get(e.document_version_id) ?? new Set<string>();
         for (const s of e.segment_ids) ids.add(s);
         evidence.set(e.document_version_id, ids);
       }
+    }
     for (const [document, ids] of evidence)
       await this.documents.withVerifiedDocument(
         document,
@@ -422,7 +405,11 @@ export class TagService {
       const candidates = await Promise.all(
         topics.map((t) =>
           this.list(
-            { query: t.name, limit: this.configuration.candidate_k },
+            {
+              query: t.name,
+              limit: this.configuration.candidate_k,
+              controlled: true,
+            },
             signal,
           ),
         ),
@@ -434,7 +421,7 @@ export class TagService {
             topic_index: i,
             candidates: candidates[i]!.items.map(vocabularyTag),
           })),
-          current: before?.items ?? [],
+          current: (before?.items ?? []).filter((i) => i.origin !== "manual"),
         }),
         ["choices"],
       );
@@ -490,47 +477,14 @@ export class TagService {
           )
             throw new TagError("tag-create-unjustified");
           if (dropInvalidCompound(draft)) continue;
-          let selected: Tag | undefined;
-          for (let retry = 0; retry < 8 && !selected; retry++) {
-            const existing = new Set<string>();
-            for (const name of tagNames(draft)) {
-              try {
-                for (const found of await this.resolve([name], false, signal))
-                  existing.add(found);
-              } catch (e) {
-                if (!(e instanceof TagError) || e.code !== "tag-unavailable")
-                  throw e;
-              }
-            }
-            if (existing.size > 1) throw new TagError("tag-name-conflict");
-            if (existing.size === 1) {
-              selected = (await this.get([...existing][0]!, signal))!.tag;
-              break;
-            }
-            const state = await this.state(signal);
-            try {
-              const change = await this.change(
-                {
-                  mutation: { op: "create", tag: draft },
-                  expected_version: state.version,
-                  reason: topic.reason,
-                },
-                "tagging",
-                signal,
-              );
-              selected = (await this.get(change.inverse[0]!.tag_id, signal))!
-                .tag;
-              created++;
-            } catch (e) {
-              if (
-                !(e instanceof TagError) ||
-                !["tag-vocabulary-stale", "tag-name-conflict"].includes(e.code)
-              )
-                throw e;
-            }
-          }
-          if (!selected) throw new TagError("tag-vocabulary-busy");
-          tag = selected;
+          const resolved = await resolveOrCreateControlledTag(
+            this,
+            draft,
+            topic.reason,
+            signal,
+          );
+          if (resolved.created) created++;
+          tag = resolved.tag;
         }
         if (dropInvalidCompound(tag)) continue;
         const previous = items.find((i) => i.tag_id === tag.tag_id);
@@ -546,7 +500,13 @@ export class TagService {
             locked: false,
           });
       }
-      if (!items.length) throw new TagError("tags-empty", { dropped });
+      const mergedItems = mergeBuildWithManualItems(
+        items,
+        before?.items ?? [],
+        before?.suppressed_tag_ids ?? [],
+        this.configuration.max_per_literature,
+      );
+      if (!mergedItems.length) throw new TagError("tags-empty", { dropped });
       let assignment: TagAssignment | undefined;
       for (let retry = 0; retry < 8 && !assignment; retry++) {
         const state = await this.state(signal);
@@ -554,11 +514,14 @@ export class TagService {
           assignment = await this.assign(
             {
               literature_id: id,
-              items,
+              items: mergedItems,
               expected_revision: before?.revision ?? 0,
               expected_version: state.version,
               reason: "archive-tagging",
               model: model.identity,
+              ...(before?.suppressed_tag_ids?.length
+                ? { suppressed_tag_ids: before.suppressed_tag_ids }
+                : {}),
             },
             "auto",
             signal,
@@ -676,20 +639,13 @@ export class TagService {
       tags: Tag[] = [];
     for (const id of ids) {
       const found = await this.get(id, signal);
-      if (found?.tag.status === "active") {
-        tags.push(found.tag);
-        tags.push(
-          ...(
-            await this.list(
-              {
-                query: [found.tag.name_zh, found.tag.name_en].join(" "),
-                limit: this.configuration.candidate_k,
-              },
-              signal,
-            )
-          ).items.map(vocabularyTag),
-        );
-      }
+      if (!found?.tag.controlled || found.tag.status !== "active") continue;
+      const query = [found.tag.name_zh, found.tag.name_en].join(" ");
+      const matches = await this.list(
+        { query, limit: this.configuration.candidate_k, controlled: true },
+        signal,
+      );
+      tags.push(found.tag, ...matches.items.map(vocabularyTag));
     }
     const unique = [...new Map(tags.map((t) => [t.tag_id, t])).values()];
     const knownParents = new Set(
@@ -879,9 +835,17 @@ export class TagService {
         batch_size: batch,
       };
     const model = this.requireModel(),
-      tags = await Promise.all(
-        ids.map(async (id) => (await this.get(id, signal))!.tag),
-      );
+      tags = (
+        await Promise.all(
+          ids.map(async (id) => (await this.get(id, signal))!.tag),
+        )
+      ).filter((t) => t.controlled);
+    if (!tags.length)
+      return {
+        examined: 0,
+        updated: 0,
+        usage: { calls: 0, input_tokens: 0, output_tokens: 0 },
+      };
     let examined = 0,
       updated = 0;
     const usage = { calls: 0, input_tokens: 0, output_tokens: 0 };
@@ -923,66 +887,33 @@ export class TagService {
         throw new TagError("tags-invalid");
       const seen = new Set<string>();
       for (const raw of body.decisions) {
-        const d = tagRecord(raw, ["literature_id", "tag_ids", "reason"]),
-          id = parseLiteratureId(d.literature_id),
-          m = materials.find((x) => x.literature_id === id);
-        if (!m || seen.has(id) || !Array.isArray(d.tag_ids))
-          throw new TagError("tags-invalid");
-        seen.add(id);
-        const previous = m.assignment!;
-        const choices = d.tag_ids.map((x) => tagText(x));
-        if (
-          new Set(choices).size !== choices.length ||
-          choices.some(
-            (t) =>
-              !ids.includes(t) && !previous.items.some((i) => i.tag_id === t),
-          )
-        )
-          throw new TagError("tags-invalid");
-        const pinned = previous.items.filter((i) => i.locked);
-        const ordered = choices.slice(0, this.configuration.max_per_literature);
-        if (pinned.some((i) => ordered.indexOf(i.tag_id) !== i.rank - 1))
-          throw new TagError("tag-assignment-locked");
-        if (recheckAssigned && !ordered.length)
-          throw new TagError("tags-empty");
-        if (
-          ordered.length &&
-          (ordered.length !== previous.items.length ||
-            !ordered.every((t, n) => previous.items[n]?.tag_id === t))
-        ) {
-          const evidence = await this.backfillEvidence(id, signal);
-          const items = ordered.map((t, n) => {
-            const old = previous.items.find((i) => i.tag_id === t),
-              tag = tags.find((x) => x.tag_id === t);
-            if (tag)
-              validateCompoundName(
-                tag,
-                [m.title, m.abstract].filter(Boolean).join(" "),
-              );
-            return old
-              ? { ...old, rank: n + 1 }
-              : {
-                  tag_id: t,
-                  rank: n + 1,
-                  reason: tagText(d.reason),
-                  evidence,
-                  origin: "backfill" as const,
-                  locked: false,
-                };
-          });
+        const prepared = await prepareBackfillDecision({
+          raw,
+          ids,
+          tags,
+          materials,
+          seen,
+          maxPerLiterature: this.configuration.max_per_literature,
+          recheckAssigned,
+          loadEvidence: (litId) => this.backfillEvidence(litId, signal),
+        });
+        if (prepared.changed) {
           const current = await this.state(signal);
           await this.assign(
             {
-              literature_id: id,
-              items,
-              expected_revision: previous.revision,
+              literature_id: prepared.literature_id,
+              items: prepared.items,
+              expected_revision: prepared.previous.revision,
               expected_version: current.version,
-              reason: tagText(d.reason),
+              reason: prepared.reason,
               model: model.identity,
+              ...(prepared.suppressed.length
+                ? { suppressed_tag_ids: prepared.suppressed }
+                : {}),
             },
             "backfill",
             signal,
-            { metadata_revision: m.metadata_revision },
+            { metadata_revision: prepared.metadata_revision },
           );
           updated++;
         }

@@ -27,6 +27,7 @@ export interface Tag extends TagDraft {
   readonly tag_id: string;
   readonly status: "active" | "merged";
   readonly merged_into: string | null;
+  readonly controlled: boolean;
   readonly locked: boolean;
   readonly created_vocab_version: number;
   readonly backfilled_vocab_version: number | null;
@@ -54,6 +55,7 @@ export interface TagAssignment {
   readonly model: string | null;
   readonly assignment_sha256: string;
   readonly revision: number;
+  readonly suppressed_tag_ids?: readonly string[];
 }
 export type VocabularyActor =
   | "tagging"
@@ -89,6 +91,17 @@ export type VocabularyMutation =
       readonly op: "set-lock";
       readonly tag_id: string;
       readonly locked: boolean;
+    }
+  | {
+      readonly op: "promote";
+      readonly tag_id: string;
+      readonly definition: TagDefinition;
+      readonly name_zh?: string;
+      readonly name_en?: string;
+      readonly aliases?: readonly string[];
+      readonly parent_id?: string | null;
+      readonly category?: string | null;
+      readonly kind?: "topic" | "compound";
     }
   | {
       readonly op: "undo";
@@ -164,14 +177,17 @@ function bool(value: unknown): boolean {
   if (typeof value !== "boolean") fail();
   return value;
 }
-export function parseTagDefinition(value: unknown): TagDefinition {
+export function parseTagDefinition(
+  value: unknown,
+  allowEmptyIncludes = false,
+): TagDefinition {
   const r = tagRecord(value, ["includes", "excludes"]);
   return Object.freeze({
-    includes: tagText(r.includes),
+    includes: tagText(r.includes, allowEmptyIncludes),
     excludes: tagText(r.excludes, true),
   });
 }
-export function parseTagDraft(value: unknown): TagDraft {
+export function parseTagDraft(value: unknown, controlled = true): TagDraft {
   const r = tagRecord(value, [
     "name_zh",
     "name_en",
@@ -189,7 +205,7 @@ export function parseTagDraft(value: unknown): TagDraft {
     name_zh,
     name_en,
     aliases: names(r.aliases),
-    definition: parseTagDefinition(r.definition),
+    definition: parseTagDefinition(r.definition, !controlled),
     parent_id: r.parent_id === null ? null : parseAssetId(r.parent_id),
     category: r.category === null ? null : tagText(r.category, false, 256),
     kind: r.kind,
@@ -219,18 +235,19 @@ export function parseTagAssignmentItem(value: unknown): TagAssignmentItem {
     "origin",
     "locked",
   ]);
+  if (r.origin !== "auto" && r.origin !== "manual" && r.origin !== "backfill")
+    fail();
+  const manual = r.origin === "manual";
   if (
     !Array.isArray(r.evidence) ||
-    !r.evidence.length ||
+    (!manual && !r.evidence.length) ||
     r.evidence.length > 64
   )
-    fail();
-  if (r.origin !== "auto" && r.origin !== "manual" && r.origin !== "backfill")
     fail();
   return Object.freeze({
     tag_id: parseAssetId(r.tag_id),
     rank: tagInteger(r.rank, 1),
-    reason: tagText(r.reason),
+    reason: tagText(r.reason, manual),
     evidence: Object.freeze(r.evidence.map(parseTagEvidence)),
     origin: r.origin,
     locked: bool(r.locked),
@@ -355,6 +372,44 @@ export function parseVocabularyMutation(value: unknown): VocabularyMutation {
       cascade: bool(r.cascade),
     });
   }
+  if (op === "promote") {
+    const raw = value as Record<string, unknown>;
+    const opt = [
+      "name_zh",
+      "name_en",
+      "aliases",
+      "parent_id",
+      "category",
+      "kind",
+    ].filter((k) => Object.hasOwn(raw, k));
+    const r = tagRecord(value, ["op", "tag_id", "definition", ...opt]);
+    const kind = Object.hasOwn(r, "kind") ? r.kind : undefined;
+    if (kind !== undefined && kind !== "topic" && kind !== "compound") fail();
+    return Object.freeze({
+      op,
+      tag_id: parseAssetId(r.tag_id),
+      definition: parseTagDefinition(r.definition, false),
+      ...(Object.hasOwn(r, "name_zh")
+        ? { name_zh: tagText(r.name_zh, true, 256) }
+        : {}),
+      ...(Object.hasOwn(r, "name_en")
+        ? { name_en: tagText(r.name_en, true, 256) }
+        : {}),
+      ...(Object.hasOwn(r, "aliases") ? { aliases: names(r.aliases) } : {}),
+      ...(Object.hasOwn(r, "parent_id")
+        ? {
+            parent_id: r.parent_id === null ? null : parseAssetId(r.parent_id),
+          }
+        : {}),
+      ...(Object.hasOwn(r, "category")
+        ? {
+            category:
+              r.category === null ? null : tagText(r.category, false, 256),
+          }
+        : {}),
+      ...(kind !== undefined ? { kind } : {}),
+    });
+  }
   const extra =
     op === "merge"
       ? ["into"]
@@ -412,6 +467,8 @@ export function parseVocabularyMutation(value: unknown): VocabularyMutation {
 }
 
 export function parseTag(value: unknown): Tag {
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail();
+  const hasControlled = Object.hasOwn(value, "controlled");
   const r = tagRecord(value, [
     "name_zh",
     "name_en",
@@ -423,11 +480,13 @@ export function parseTag(value: unknown): Tag {
     "tag_id",
     "status",
     "merged_into",
+    ...(hasControlled ? ["controlled"] : []),
     "locked",
     "created_vocab_version",
     "backfilled_vocab_version",
     "examples",
   ]);
+  const controlled = hasControlled ? bool(r.controlled) : true;
   const draft = parseTagDraft(
     Object.fromEntries(
       [
@@ -440,6 +499,7 @@ export function parseTag(value: unknown): Tag {
         "kind",
       ].map((k) => [k, r[k]]),
     ),
+    controlled,
   );
   if (r.status !== "active" && r.status !== "merged") fail();
   const into = r.merged_into === null ? null : parseAssetId(r.merged_into);
@@ -454,6 +514,7 @@ export function parseTag(value: unknown): Tag {
     tag_id: parseAssetId(r.tag_id),
     status: r.status,
     merged_into: into,
+    controlled,
     locked: bool(r.locked),
     created_vocab_version: tagInteger(r.created_vocab_version, 1),
     backfilled_vocab_version:
@@ -483,6 +544,8 @@ export function parseTagListItem(value: unknown): TagListItem {
   return Object.freeze({ ...parseTag(tag), uses: tagInteger(uses) });
 }
 export function parseTagAssignment(value: unknown): TagAssignment {
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail();
+  const hasSuppressed = Object.hasOwn(value, "suppressed_tag_ids");
   const r = tagRecord(value, [
     "literature_id",
     "items",
@@ -490,10 +553,10 @@ export function parseTagAssignment(value: unknown): TagAssignment {
     "model",
     "assignment_sha256",
     "revision",
+    ...(hasSuppressed ? ["suppressed_tag_ids"] : []),
   ]);
   if (
     !Array.isArray(r.items) ||
-    r.items.length < 1 ||
     r.items.length > 64 ||
     typeof r.assignment_sha256 !== "string" ||
     !/^[a-f0-9]{64}$/u.test(r.assignment_sha256)
@@ -505,6 +568,17 @@ export function parseTagAssignment(value: unknown): TagAssignment {
     items.some((i, n) => i.rank !== n + 1)
   )
     fail();
+  let suppressed: readonly string[] | undefined;
+  if (hasSuppressed) {
+    if (
+      !Array.isArray(r.suppressed_tag_ids) ||
+      r.suppressed_tag_ids.length > 128
+    )
+      fail();
+    const ids = r.suppressed_tag_ids.map((v) => parseAssetId(v));
+    if (new Set(ids).size !== ids.length) fail();
+    if (ids.length) suppressed = Object.freeze(ids);
+  }
   return Object.freeze({
     literature_id: parseLiteratureId(r.literature_id),
     items: Object.freeze(items),
@@ -512,5 +586,6 @@ export function parseTagAssignment(value: unknown): TagAssignment {
     model: r.model === null ? null : tagText(r.model),
     assignment_sha256: r.assignment_sha256,
     revision: tagInteger(r.revision, 1),
+    ...(suppressed ? { suppressed_tag_ids: suppressed } : {}),
   });
 }

@@ -133,7 +133,7 @@ it("filters primary/any/parent/aliases consistently for pages and frozen selecti
     const primary = await e.create("Energy"),
       parent = await e.create("Catalysis"),
       child = await e.create("Photoredox", parent);
-    await e.assign([primary, child]);
+    await e.assign([primary, child], false, "auto");
     const search = (ids: string[], mode: "primary" | "any") =>
       e.app.library.search({ query: { tags: { ids, mode } } });
     expect((await search([parent], "any")).total_count).toBe(1);
@@ -245,7 +245,7 @@ it("previews backfill without a model and groups each paper with all candidate t
   };
   const e = await tagFixture(model);
   try {
-    await e.assign([await e.create("Photoredox")]);
+    await e.assign([await e.create("Photoredox")], false, "auto");
     const tag = await e.create("Synthetic");
     expect(await e.tags.backfill([tag])).toMatchObject({
       candidate_count: 1,
@@ -400,7 +400,7 @@ it("backfills a new tag using corrected abstract evidence, and can undo a chain 
       unlock: [],
     });
     const first = await e.create("Topic A");
-    await e.assign([first]);
+    await e.assign([first], false, "auto");
     const newer = await e.create("Synthetic");
     const result = await e.tags.backfill([newer], false);
     expect(result).toMatchObject({ updated: 1 });

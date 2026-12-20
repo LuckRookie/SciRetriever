@@ -71,27 +71,31 @@ export async function tagFixture(model: TagModel | null = null) {
     const assign = async (
       ids: readonly string[],
       locked = false,
+      actor: "manual" | "auto" = "manual",
     ): Promise<TagAssignment> =>
-      tags.assign({
-        literature_id: id,
-        items: ids.map((tag_id, n) => ({
-          tag_id,
-          rank: n + 1,
-          reason: "Synthetic evidence",
-          evidence: [
-            {
-              document_version_id: doc.document_version_id,
-              segment_ids: segments,
-            },
-          ],
-          origin: "manual",
-          locked,
-        })),
-        expected_revision: (await tags.assignment(id))?.revision ?? 0,
-        expected_version: (await tags.state()).version,
-        model: null,
-        reason: "Synthetic assignment",
-      });
+      tags.assign(
+        {
+          literature_id: id,
+          items: ids.map((tag_id, n) => ({
+            tag_id,
+            rank: n + 1,
+            reason: "Synthetic evidence",
+            evidence: [
+              {
+                document_version_id: doc.document_version_id,
+                segment_ids: segments,
+              },
+            ],
+            origin: actor,
+            locked,
+          })),
+          expected_revision: (await tags.assignment(id))?.revision ?? 0,
+          expected_version: (await tags.state()).version,
+          model: actor === "auto" ? "a".repeat(64) : null,
+          reason: "Synthetic assignment",
+        },
+        actor,
+      );
     return {
       ...e,
       tags,

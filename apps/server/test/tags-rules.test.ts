@@ -1,7 +1,11 @@
 import { expect, it } from "vitest";
 import { parseConfiguration } from "../src/configuration/index.js";
 import { renderConfigurationText } from "../src/configuration/owner.js";
-import { validateCompoundName, orderedTagItems } from "../src/tags/rules.js";
+import {
+  validateCompoundName,
+  orderedTagItems,
+  mergeTagItems,
+} from "../src/tags/rules.js";
 import { topicDraft } from "./tag-fixture.js";
 import type { Tag, TagAssignmentItem } from "@sciretriever/contracts";
 const tag = (id: string, parent_id: string | null = null): Tag => ({
@@ -9,6 +13,7 @@ const tag = (id: string, parent_id: string | null = null): Tag => ({
   tag_id: id,
   status: "active",
   merged_into: null,
+  controlled: true,
   locked: false,
   created_vocab_version: 1,
   backfilled_vocab_version: null,
@@ -64,6 +69,102 @@ it("drops redundant ancestors, enforces contiguous order and prevents implicit m
       "auto",
     ),
   ).toThrow();
+});
+it("keeps manual items out of locked-model rank conflicts, preserves manual children/parents during model runs, and retains manual origin on merge", () => {
+  const tags = new Map([
+    ["parent", tag("parent")],
+    ["child", tag("child", "parent")],
+    ["manual", tag("manual")],
+    ["locked-auto", tag("locked-auto")],
+    ["fresh-auto", tag("fresh-auto")],
+  ]);
+  const manualItem = (id: string, rank: number): TagAssignmentItem => ({
+    tag_id: id,
+    rank,
+    locked: true,
+    reason: "",
+    origin: "manual",
+    evidence: [],
+  });
+  // 1. Manual item ahead of a locked model item does not trigger tag-assignment-locked.
+  const rebuilt = orderedTagItems(
+    [
+      item("locked-auto", 1, true),
+      item("fresh-auto", 2, false),
+      manualItem("manual", 3),
+    ],
+    [manualItem("manual", 1), item("locked-auto", 2, true)],
+    tags,
+    6,
+    "auto",
+  );
+  expect(rebuilt.map((i) => [i.tag_id, i.origin])).toEqual([
+    ["locked-auto", "auto"],
+    ["fresh-auto", "auto"],
+    ["manual", "manual"],
+  ]);
+  // 2. Model selecting parent of a manual child keeps the manual child without error.
+  const withManualChild = orderedTagItems(
+    [item("parent", 1, false), manualItem("child", 2)],
+    [manualItem("child", 1)],
+    tags,
+    6,
+    "auto",
+  );
+  expect(withManualChild.map((i) => [i.tag_id, i.origin])).toEqual([
+    ["child", "manual"],
+  ]);
+  // 3. Model selecting child of a manual parent keeps both without dropping manual parent.
+  const withManualParent = orderedTagItems(
+    [item("child", 1, false), manualItem("parent", 2)],
+    [manualItem("parent", 1)],
+    tags,
+    6,
+    "auto",
+  );
+  expect(withManualParent.map((i) => [i.tag_id, i.origin])).toEqual([
+    ["child", "auto"],
+    ["parent", "manual"],
+  ]);
+  // 4. Merging manual + model item preserves origin:"manual" and attaches model evidence in either order.
+  const ev = [
+    {
+      document_version_id: "00000000-0000-4000-8000-000000000099",
+      segment_ids: ["s1"],
+    },
+  ];
+  const m1 = mergeTagItems(
+    [
+      manualItem("manual", 1),
+      { ...item("fresh-auto", 2, false), evidence: ev },
+    ],
+    "fresh-auto",
+    "manual",
+  );
+  expect(m1).toEqual([
+    expect.objectContaining({
+      tag_id: "manual",
+      origin: "manual",
+      locked: true,
+      evidence: ev,
+    }),
+  ]);
+  const m2 = mergeTagItems(
+    [
+      { ...item("fresh-auto", 1, false), evidence: ev },
+      manualItem("manual", 2),
+    ],
+    "manual",
+    "fresh-auto",
+  );
+  expect(m2).toEqual([
+    expect.objectContaining({
+      tag_id: "fresh-auto",
+      origin: "manual",
+      locked: true,
+      evidence: ev,
+    }),
+  ]);
 });
 it("roundtrips independent tag task bindings and bounded controls without changing the shared runtime backend", () => {
   const text =

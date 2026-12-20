@@ -71,6 +71,92 @@ function checkNames(
       throw new TagError("tag-name-conflict", { tag_id: id });
   }
 }
+function applyMergeMutation(
+  store: VocabularyStore,
+  tag: Tag,
+  mutation: Extract<VocabularyMutation, { op: "merge" }>,
+  actor: VocabularyActor,
+  skipped: boolean,
+  touched: Set<string>,
+  update: (t: Tag) => void,
+): { skipped: boolean; affected: number } {
+  const target = active(store, mutation.into),
+    children = store.children(tag.tag_id);
+  if (
+    tag.tag_id === target.tag_id ||
+    target.parent_id === tag.tag_id ||
+    (tag.controlled && !target.controlled)
+  )
+    throw new TagError("tag-hierarchy-invalid");
+  touched.add(target.tag_id);
+  if (
+    actor !== "manual" &&
+    (target.locked ||
+      children.some((t) => t.locked) ||
+      store.lockedAssignments([tag.tag_id, target.tag_id]))
+  )
+    skipped = true;
+  if (skipped) return { skipped: true, affected: 0 };
+  const aliases = [
+    ...new Map(
+      [...target.aliases, tag.name_zh, tag.name_en, ...tag.aliases]
+        .filter(Boolean)
+        .map((name) => [normalizedTagName(name), name]),
+    ).values(),
+  ];
+  if (aliases.length > 64) throw new TagError("tag-alias-limit");
+  const merged = { ...target, aliases };
+  checkNames(store, merged, [tag.tag_id]);
+  update({
+    ...tag,
+    status: "merged",
+    merged_into: target.tag_id,
+    parent_id: null,
+  });
+  update(merged);
+  for (const child of children) {
+    const next = { ...child, parent_id: target.tag_id };
+    validateTagParent(next, target, store.children(child.tag_id).length > 0);
+    update(next);
+  }
+  return { skipped: false, affected: store.assignmentUses(tag.tag_id) };
+}
+function applyPromoteMutation(
+  store: VocabularyStore,
+  tag: Tag,
+  mutation: Extract<VocabularyMutation, { op: "promote" }>,
+  version: number,
+  skipped: boolean,
+  update: (t: Tag) => void,
+): number {
+  if (tag.controlled) throw new TagError("tags-invalid");
+  if (skipped) return 0;
+  const next: Tag = {
+    ...tag,
+    controlled: true,
+    definition: mutation.definition,
+    name_zh: mutation.name_zh ?? tag.name_zh,
+    name_en: mutation.name_en ?? tag.name_en,
+    aliases: mutation.aliases ?? tag.aliases,
+    parent_id:
+      mutation.parent_id !== undefined ? mutation.parent_id : tag.parent_id,
+    category:
+      mutation.category !== undefined ? mutation.category : tag.category,
+    kind: mutation.kind ?? tag.kind,
+    created_vocab_version: version,
+    backfilled_vocab_version: null,
+  };
+  if (!next.name_zh && !next.name_en) throw new TagError("tags-invalid");
+  validateCompoundName(next);
+  checkNames(store, next);
+  validateTagParent(
+    next,
+    next.parent_id ? store.tag(next.parent_id) : null,
+    store.children(next.tag_id).length > 0,
+  );
+  update(next);
+  return store.assignmentUses(tag.tag_id);
+}
 export function changeVocabulary(
   store: VocabularyStore,
   input: {
@@ -106,6 +192,7 @@ export function changeVocabulary(
       tag_id: randomUUID(),
       status: "active",
       merged_into: null,
+      controlled: true,
       locked: false,
       created_vocab_version: version,
       backfilled_vocab_version: null,
@@ -123,51 +210,35 @@ export function changeVocabulary(
     touched.add(tag.tag_id);
     if (
       input.actor !== "manual" &&
-      (tag.locked || store.lockedAssignments([tag.tag_id]))
+      (tag.locked ||
+        (mutation.op !== "promote" && store.lockedAssignments([tag.tag_id])))
     )
       skipped = true;
     if (mutation.op === "merge") {
-      const target = active(store, mutation.into),
-        children = store.children(tag.tag_id);
-      if (tag.tag_id === target.tag_id || target.parent_id === tag.tag_id)
-        throw new TagError("tag-hierarchy-invalid");
-      touched.add(target.tag_id);
-      if (
-        (target.locked && input.actor !== "manual") ||
-        children.some((t) => t.locked) ||
-        store.lockedAssignments([tag.tag_id, target.tag_id])
-      )
-        skipped = true;
-      if (!skipped) {
-        const aliases = [
-          ...new Map(
-            [...target.aliases, tag.name_zh, tag.name_en, ...tag.aliases]
-              .filter(Boolean)
-              .map((name) => [normalizedTagName(name), name]),
-          ).values(),
-        ];
-        if (aliases.length > 64) throw new TagError("tag-alias-limit");
-        const merged = { ...target, aliases };
-        checkNames(store, merged, [tag.tag_id]);
-        update({
-          ...tag,
-          status: "merged",
-          merged_into: target.tag_id,
-          parent_id: null,
-        });
-        update(merged);
-        for (const child of children) {
-          const next = { ...child, parent_id: target.tag_id };
-          validateTagParent(
-            next,
-            target,
-            store.children(child.tag_id).length > 0,
-          );
-          update(next);
-        }
-        affected = store.assignmentUses(tag.tag_id);
-      }
+      ({ skipped, affected } = applyMergeMutation(
+        store,
+        tag,
+        mutation,
+        input.actor,
+        skipped,
+        touched,
+        update,
+      ));
+    } else if (mutation.op === "promote") {
+      affected = applyPromoteMutation(
+        store,
+        tag,
+        mutation,
+        version,
+        skipped,
+        update,
+      );
     } else if (!skipped) {
+      if (
+        !tag.controlled &&
+        (mutation.op === "edit-definition" || mutation.op === "set-parent")
+      )
+        throw new TagError("tags-invalid");
       const next: Tag =
         mutation.op === "rename"
           ? {
@@ -215,11 +286,21 @@ export function changeVocabulary(
   for (const tag of updates.values()) store.saveTag(tag);
   if (!skipped && mutation.op === "merge") {
     for (const previous of store.assignments(mutation.tag_id)) {
+      const suppressed = previous.suppressed_tag_ids
+        ? [
+            ...new Set(
+              previous.suppressed_tag_ids.map((id) =>
+                id === mutation.tag_id ? mutation.into : id,
+              ),
+            ),
+          ]
+        : undefined;
       const result = store.saveAssignment(
         {
           ...previous,
           items: mergeTagItems(previous.items, mutation.tag_id, mutation.into),
-          vocab_version: version,
+          vocab_version: previous.vocab_version > 0 ? version : 0,
+          ...(suppressed?.length ? { suppressed_tag_ids: suppressed } : {}),
         },
         input.actor,
         input.reason,
@@ -295,7 +376,10 @@ function undo(
     }
     for (const item of changes()) {
       store.saveAssignment(
-        { ...item.before, vocab_version: version },
+        {
+          ...item.before,
+          vocab_version: item.before.vocab_version > 0 ? version : 0,
+        },
         "manual",
         reason,
       );

@@ -607,12 +607,20 @@ ProcessorResult 保存稳定 ID、比较身份、内容、字段证据、覆盖�
 - 学科专属的规则只能作为例子，或作为只在特定内容出现时才触发的防护，不能成为所有文献都必须满足的条件（ADR 0060 第 6 节）。
 - 当前实现：标签种类为 `topic` 与 `compound`，研究对象只支持化合物一种；名称与题名摘要的核对只对 `compound` 执行。通用的研究对象尚未实现。
 - 打标流程：先写主题，再检索词表、优先吸附，确实不合适时才新建，并逐个说明理由。
+- 词表与人工/自由标签边界（[ADR 0086](../decisions/0086-material-levels-and-delivery-order.md) 第 3 条，不迁移 catalog、不加 SQL 列）：
+  - `Tag.controlled` 保存在 `tags.row_json` 中，旧数据缺省读作 `true`；受控词表（`controlled: true`）用于模型打标、自动整理与回溯，自由标签（`controlled: false`）由人工按名新增或外部用户标签导入按需创建，不进入模型候选、不进整理与回溯、不写 `examples`，也不推进 `vocabulary_state.version`。
+  - 人工打标（`origin: "manual"`）跳过全文证据与理由非空校验（允许 `evidence: []`、`reason: ""`），未解析全文的文献同样可用；模型打标（`auto`）与回溯（`backfill`）照旧要求有效全文/书目证据。
+  - 允许把一篇文献的标签清空为 `items: []`，保留 `literature_tag_assignments` 行以维持 `revision` 单调递增；人工删除的标签记入赋值可选字段 `suppressed_tag_ids`，后续模型打标与回溯不会把它重新加回。
+  - 增量操作 `add`（按 `tag_id` 或 `name`，同名复用已有受控或自由标签，否则新建自由标签）与 `remove` 只改目标项、不动其余标签；整组保存 `assign` 按 `tag_id` 保留已有项的 `origin`、`locked` 与 `evidence`（锁定状态只通过 `lock` 修改，新增人工项固定 `locked: true` 并清掉客户端附带的 `evidence`），`lock` 仅改目标项的 `locked`、保留其 `origin` 与 `evidence`。凡是证据非空且与原项不同的保存，存储层均检查证据指向当前默认校订稿（schema 2）。
+  - 模型打标与回溯把人工标签当作保留层按 `tag_id` 合并，永不覆盖或删除人工标签；`max_per_literature` 上限仅约束模型标签（`origin !== "manual"`），总列表上限 64 条；人工项位置不触发锁定模型项的位次冲突，模型选中人工子标签的父标签或人工父标签的子标签时均保留人工项且不报错。
+  - 人工写入与导入用户标签不推进赋值的 `vocab_version`（从未模型打标过保持 `0`）；`merge`/`undo` 重写赋值时，原 `vocab_version` 为 `0` 保持 `0`，大于 `0` 则推进到新词表版本；回溯候选查询与未回溯提示只看 `controlled = true` 且 `a.vocab_version > 0` 的赋值；文献 `READY` 的标签计数只统计模型标签（`origin <> 'manual'`）。
+  - 词表变更支持 `promote`（把自由标签升格为受控标签，补齐定义并记入新词表版本；不受文献级赋值锁约束，升格后强核对 `controlled === true`）与人工 `merge`（把自由标签并入受控标签，允许改写已锁定的人工赋值并同步更新 `suppressed_tag_ids`；合并“人工项 + 模型项”时结果保留 `origin: "manual"` 并可附带模型证据）；不允许把受控标签并入自由标签。
 - 词表变更与版本：
-  - 新建、合并、设上级（最多两层）、归类、修正定义，每次变更都产生新的词表版本并写入日志，可以撤销；
-  - 每批建档后自动整理；整理输入标明各标签是否已有下级（`has_children`），单条违反两层层级、目标不可用或名称/别名等校验的模型建议记入跳过列表并继续执行后续合法操作，整理推进 `consolidated_version` 时跨过整合自身写入的版本且不重复消费整合自己产生的变更；
+  - 新建、升格、合并、设上级（仅受控标签、最多两层）、归类、修正定义，每次变更都产生新的词表版本并写入日志，可以撤销；
+  - 每批建档后自动整理（仅限受控标签）；整理输入标明各标签是否已有下级（`has_children`），单条违反两层层级、目标不可用或名称/别名等校验的模型建议记入跳过列表并继续执行后续合法操作，整理推进 `consolidated_version` 时跨过整合自身写入的版本且不重复消费整合自己产生的变更；
   - 回溯只能手动执行，先显示候选数。
-- 筛选可以按主标签或任一标签，上级标签包含下级；未回溯的标签会提示结果可能不完整。
-- 词表 `list/search` 的分页结果为 `{items,total,next_offset}`；每项保留 `Tag` 的平铺字段并追加 `uses`，由 `parseTagListItem` 校验。`uses` 与详情 `show.uses` 同义，只计直接赋予该标签的不同文献，不累加子标签；无赋值为 0，合并后的重复赋值按同一篇计一次。列表默认仅列 active 标签，原有显式 merged 查询保留；排序与分页不因计数改变。同一只读事务内先限定当前页，再通过 `literature_tag_lookup` 一次聚合计数，HTTP、CLI、MCP 共享此投影；`Tag` 持久化合同、详情形状和模型输入不增加计数字段。
+- 筛选可以按主标签或任一标签，上级标签包含下级；未回溯的受控标签会提示结果可能不完整。
+- 词表 `list/search` 支持可选布尔筛选 `controlled`，分页结果为 `{items,total,next_offset}`；每项保留 `Tag` 的平铺字段（含 `controlled`）并追加 `uses`，由 `parseTagListItem` 校验。`uses` 与详情 `show.uses` 同义，只计直接赋予该标签的不同文献，不累加子标签；无赋值为 0，合并后的重复赋值按同一篇计一次。列表默认仅列 active 标签，原有显式 merged 查询保留；排序与分页不因计数改变。同一只读事务内先限定当前页，再通过 `literature_tag_lookup` 一次聚合计数，HTTP、CLI、MCP 共享此投影；`Tag` 持久化合同、详情形状和模型输入不增加计数字段。注意：Zotero 导入可能建出大量自由标签使 `tags` 表达到十万行级，`controlled` 过滤需扫描 `tags` 并解析 `row_json`（1m 合成库加 10 万自由标签实测：`list` 带 `controlled` 过滤约 120–126 ms，高选择性搜索约 26–31 ms，命中全部 10 万自由标签的宽泛词叠加 `controlled=true` 约 1.1 s）。
 - 现有 `labels` 处理器是逐篇问答，界面改称“问答标注”，与标签词表无关。
 
 ### 7.2 算子输入与复用

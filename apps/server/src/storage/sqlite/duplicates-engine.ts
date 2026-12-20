@@ -499,14 +499,7 @@ function mergeManualTags(
     .filter((item) => !existingTagIds.has(item.tag_id))
     .slice(0, remaining);
   if (!toAdd.length) return 0;
-  const vocabRow = db
-    .prepare("SELECT version FROM vocabulary_state WHERE singleton=1")
-    .get() as { version?: number } | undefined;
-  const vocabVersion = Number(
-    before?.vocab_version ??
-      vocabRow?.version ??
-      removedAssignment.vocab_version,
-  );
+  const vocabVersion = Number(before?.vocab_version ?? 0);
   const combined: TagAssignmentItem[] = [
     ...(before?.items ?? []),
     ...toAdd.map((item) => ({ ...item, origin: "manual" as const })),

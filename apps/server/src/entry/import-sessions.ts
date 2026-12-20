@@ -876,7 +876,7 @@ export class ImportSessionService extends ImportSessionReadService {
       format: r.format,
       scope: r.scope,
       file_name: r.file_name,
-      import_user_tags: adhoc ? false : r.import_user_tags,
+      import_user_tags: r.import_user_tags,
       identity_scope,
     });
     return this.project(await this.stored(batchId));
@@ -3092,24 +3092,12 @@ export class ImportSessionService extends ImportSessionReadService {
       for (const k of versionKeys) seenVersionKeys.add(k);
 
       const sourceFolderKeys: string[] = [];
-      if (
-        s.source.identity !== "adhoc" &&
-        (record.groups.length > 0 ||
-          (s.import_user_tags && record.user_tags.length > 0))
-      ) {
+      if (s.source.identity !== "adhoc" && record.groups.length > 0) {
         folderKeySet.add("root");
         for (const groupId of record.groups) {
           const fk = `source:${groupId}`;
           folderKeySet.add(fk);
           sourceFolderKeys.push(fk);
-        }
-        if (s.import_user_tags && record.user_tags.length > 0) {
-          folderKeySet.add("user-tags");
-          for (const tag of new Set(record.user_tags)) {
-            const fk = `tag:${hash(tag)}`;
-            folderKeySet.add(fk);
-            sourceFolderKeys.push(fk);
-          }
         }
       }
       chunk.push({
@@ -3161,6 +3149,10 @@ export class ImportSessionService extends ImportSessionReadService {
         const commitItems: Parameters<
           SqliteWorker["importAdmitBatch"]
         >[0]["items"][number][] = [];
+        const pendingUserTags: {
+          readonly literature_id: string;
+          readonly names: readonly string[];
+        }[] = [];
         let summaryUpdated = false;
         const batchIdTyped = parseIntakeBatchId(id);
 
@@ -3376,32 +3368,6 @@ export class ImportSessionService extends ImportSessionReadService {
                     }
                     sourceFolderIds.push(folderId);
                   }
-                  if (s.import_user_tags && record.user_tags.length > 0) {
-                    let tagsRootId = resolvedFolderIds.get("user-tags");
-                    if (!tagsRootId) {
-                      tagsRootId = await this.ensureFolder(
-                        s,
-                        "user-tags",
-                        "标签",
-                        rootId,
-                      );
-                      resolvedFolderIds.set("user-tags", tagsRootId);
-                    }
-                    for (const tagName of new Set(record.user_tags)) {
-                      const fk = `tag:${hash(tagName)}`;
-                      let folderId = resolvedFolderIds.get(fk);
-                      if (!folderId) {
-                        folderId = await this.ensureFolder(
-                          s,
-                          fk,
-                          tagName,
-                          tagsRootId,
-                        );
-                        resolvedFolderIds.set(fk, folderId);
-                      }
-                      sourceFolderIds.push(folderId);
-                    }
-                  }
                 } catch (error) {
                   if (
                     (!(error instanceof ImportSessionError) &&
@@ -3418,6 +3384,11 @@ export class ImportSessionService extends ImportSessionReadService {
                   summaryUpdated = true;
                 }
               }
+              if (s.import_user_tags && record.user_tags.length > 0)
+                pendingUserTags.push({
+                  literature_id: accepted.literature_id,
+                  names: record.user_tags,
+                });
               const primary = s.metadata_only ? null : selected(record);
               if (primary) {
                 const hasPrimary =
@@ -3474,6 +3445,10 @@ export class ImportSessionService extends ImportSessionReadService {
               written.missing_target_folders,
             );
           committed = written.committed;
+          if (pendingUserTags.length > 0)
+            await this.database.tags("import-manual-tags", {
+              items: pendingUserTags,
+            });
           this.failures.delete(id);
         }
       } finally {
@@ -4461,14 +4436,15 @@ export class ImportSessionService extends ImportSessionReadService {
         throw error;
       }
     }
-    if (
-      !record.groups.length &&
-      (!s.import_user_tags || !record.user_tags.length)
-    )
+    if (s.import_user_tags && record.user_tags.length > 0)
+      await this.database.tags("import-manual-tags", {
+        literature_id: literatureId,
+        names: record.user_tags,
+      });
+    if (!record.groups.length || s.source.identity === "adhoc")
       return missingTargets;
-    if (s.source.identity === "adhoc") return missingTargets;
-    const root = await this.ensureFolder(s, "root", s.source.name, null),
-      cache = new Map<string, string>();
+    await this.ensureFolder(s, "root", s.source.name, null);
+    const cache = new Map<string, string>();
     for (const id of record.groups)
       await this.folders.manage(
         {
@@ -4481,26 +4457,6 @@ export class ImportSessionService extends ImportSessionReadService {
         undefined,
         s.batch_id,
       );
-    if (s.import_user_tags && record.user_tags.length) {
-      const tags = await this.ensureFolder(s, "user-tags", "标签", root);
-      for (const name of new Set(record.user_tags))
-        await this.folders.manage(
-          {
-            operation: "add",
-            request: {
-              folder_id: await this.ensureFolder(
-                s,
-                `tag:${hash(name)}`,
-                name,
-                tags,
-              ),
-              literature_ids: [literatureId],
-            },
-          },
-          undefined,
-          s.batch_id,
-        );
-    }
     return missingTargets;
   }
   missingFiles(
