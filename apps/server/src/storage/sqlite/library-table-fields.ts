@@ -22,6 +22,11 @@ const {
   new URL("./intake-visibility" + suffix, import.meta.url).href
 );
 const {
+  VISIBLE_TOPIC_RUN_STATUS_PREDICATE,
+}: typeof import("./discovery-publication.js") = await import(
+  new URL("./discovery-publication" + suffix, import.meta.url).href
+);
+const {
   discoveryMemberAddedAtSql,
   intakeMemberAddedAtSql,
 }: typeof import("./library-added-at-schema.js") = await import(
@@ -130,19 +135,20 @@ export function addedTimeExpr(
     };
   }
   if (query.discovery_run_ids.length) {
+    const visibleRun = `NOT EXISTS(SELECT 1 FROM discovery_runs dr WHERE dr.discovery_run_id=om.scope_id AND dr.kind='topic' AND dr.status IN ('RUNNING','INTERRUPTED'))`;
     if (useProjected) {
       if (query.discovery_run_ids.length === 1)
         return {
-          sql: "(SELECT om.added_at FROM library_ordered_members om WHERE om.kind='discovery' AND om.scope_id=? AND om.literature_id=l.literature_id)",
+          sql: `(SELECT om.added_at FROM library_ordered_members om WHERE om.kind='discovery' AND om.scope_id=? AND om.literature_id=l.literature_id AND ${visibleRun})`,
           args: [query.discovery_run_ids[0]!],
         };
       return {
-        sql: "(SELECT max(om.added_at) FROM library_ordered_members om WHERE om.kind='discovery' AND om.scope_id IN (SELECT value FROM json_each(?)) AND om.literature_id=l.literature_id)",
+        sql: `(SELECT max(om.added_at) FROM library_ordered_members om WHERE om.kind='discovery' AND om.scope_id IN (SELECT value FROM json_each(?)) AND om.literature_id=l.literature_id AND ${visibleRun})`,
         args: [JSON.stringify(query.discovery_run_ids)],
       };
     }
     return {
-      sql: `(SELECT max(${discoveryMemberAddedAtSql("r.value", "l.literature_id")}) FROM json_each(?) r WHERE EXISTS(SELECT 1 FROM topic_discovery_causes tc WHERE tc.discovery_run_id=r.value AND tc.actual_literature_id=l.literature_id) OR EXISTS(SELECT 1 FROM citation_discovery_causes cc WHERE cc.discovery_run_id=r.value AND cc.actual_literature_id=l.literature_id AND ${visibleCitationSql("cc")}))`,
+      sql: `(SELECT max(${discoveryMemberAddedAtSql("r.value", "l.literature_id")}) FROM json_each(?) r WHERE EXISTS(SELECT 1 FROM topic_discovery_causes tc JOIN discovery_runs dr ON dr.discovery_run_id=tc.discovery_run_id WHERE tc.discovery_run_id=r.value AND tc.actual_literature_id=l.literature_id AND dr.status ${VISIBLE_TOPIC_RUN_STATUS_PREDICATE}) OR EXISTS(SELECT 1 FROM citation_discovery_causes cc WHERE cc.discovery_run_id=r.value AND cc.actual_literature_id=l.literature_id AND ${visibleCitationSql("cc")}))`,
       args: [JSON.stringify(query.discovery_run_ids)],
     };
   }
@@ -268,6 +274,7 @@ function libraryDiscoveryOrigins(
       ON c.actual_literature_id=p.literature_id
     CROSS JOIN discovery_results r
       ON r.discovery_run_id=c.discovery_run_id AND r.meta_literature_id=c.meta_literature_id
+    ${kind === "topic" ? `CROSS JOIN discovery_runs dr ON dr.discovery_run_id=c.discovery_run_id AND dr.status ${VISIBLE_TOPIC_RUN_STATUS_PREDICATE}` : ""}
     CROSS JOIN intake_batches b ON b.discovery_run_id=c.discovery_run_id AND b.kind='${kind}'
     CROSS JOIN intake_batch_members m ON m.batch_id=b.batch_id AND m.literature_id=p.literature_id
     WHERE sr_query_continue() ${kind === "citation" ? `AND ${visibleCitationSql("c")}` : ""}

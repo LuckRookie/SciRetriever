@@ -116,6 +116,8 @@ const visibilityModule: typeof import("./intake-visibility.js") =
   await loadSibling("./intake-visibility");
 const referenceQueryModule: typeof import("./reference-query.js") =
   await loadSibling("./reference-query");
+const discoveryPublicationModule: typeof import("./discovery-publication.js") =
+  await loadSibling("./discovery-publication");
 const intakeObjectsModule: typeof import("./intake-objects.js") =
   await loadSibling("./intake-objects");
 const importModule = await loadSibling("./import-engine");
@@ -401,7 +403,7 @@ let metadataWrite:
       readonly textNormalization: InstanceType<
         typeof queryTextModule.MetadataTextNormalization
       >;
-      citationRun?: { readonly id: string; finished: boolean };
+      discoveryRun?: import("./discovery-publication.js").DiscoveryRunScope;
     }
   | undefined;
 let observedDataVersion: number | null = null;
@@ -1317,7 +1319,7 @@ function librarySnapshot(
     }
     if (discoveryRunIds.length) {
       conditions.push(
-        `literature_id IN (SELECT actual_literature_id FROM topic_discovery_causes WHERE discovery_run_id IN (SELECT value FROM json_each(?)) UNION SELECT actual_literature_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND discovery_run_id IN (SELECT value FROM json_each(?)))`,
+        `literature_id IN (SELECT c.actual_literature_id FROM ${discoveryPublicationModule.visibleTopicCausesSql("c", "c.discovery_run_id IN (SELECT value FROM json_each(?))")} UNION SELECT actual_literature_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND discovery_run_id IN (SELECT value FROM json_each(?)))`,
       );
       const json = JSON.stringify(discoveryRunIds);
       parameters.push(json, json);
@@ -1396,7 +1398,7 @@ function librarySnapshot(
       const discovery = new Map<Dynamic, Dynamic>();
       for (const item of db
         .prepare(
-          `SELECT actual_literature_id,discovery_run_id FROM topic_discovery_causes WHERE actual_literature_id IN (SELECT value FROM json_each(?)) UNION SELECT actual_literature_id,discovery_run_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND actual_literature_id IN (SELECT value FROM json_each(?)) ORDER BY actual_literature_id,discovery_run_id`,
+          `SELECT c.actual_literature_id,c.discovery_run_id FROM ${discoveryPublicationModule.visibleTopicCausesSql("c", "c.actual_literature_id IN (SELECT value FROM json_each(?))")} UNION SELECT actual_literature_id,discovery_run_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND actual_literature_id IN (SELECT value FROM json_each(?)) ORDER BY 1,2`,
         )
         .all(json, json)) {
         const values = discovery.get(item.actual_literature_id) ?? [];
@@ -1454,7 +1456,7 @@ function librarySnapshot(
           .get(row.literature_id),
         discovery_run_ids: db
           .prepare(
-            `SELECT discovery_run_id FROM topic_discovery_causes WHERE actual_literature_id=? UNION SELECT discovery_run_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND actual_literature_id=?`,
+            `SELECT c.discovery_run_id FROM ${discoveryPublicationModule.visibleTopicCausesSql("c", "c.actual_literature_id=?")} UNION SELECT discovery_run_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND actual_literature_id=?`,
           )
           .all(row.literature_id, row.literature_id)
           .map((x: Dynamic) => x.discovery_run_id),
@@ -1587,7 +1589,7 @@ function librarySearchPage(
         .get(row.literature_id),
       discovery_run_ids: db
         .prepare(
-          `SELECT discovery_run_id FROM topic_discovery_causes WHERE actual_literature_id=? UNION SELECT discovery_run_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND actual_literature_id=?`,
+          `SELECT c.discovery_run_id FROM ${discoveryPublicationModule.visibleTopicCausesSql("c", "c.actual_literature_id=?")} UNION SELECT discovery_run_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND actual_literature_id=?`,
         )
         .all(row.literature_id, row.literature_id)
         .map((r: Dynamic) => r.discovery_run_id),
@@ -1716,7 +1718,7 @@ function materializeSearchSnapshotRows(
       .get(row.literature_id),
     discovery_run_ids: db
       .prepare(
-        `SELECT discovery_run_id FROM topic_discovery_causes WHERE actual_literature_id=? UNION SELECT discovery_run_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND actual_literature_id=?`,
+        `SELECT c.discovery_run_id FROM ${discoveryPublicationModule.visibleTopicCausesSql("c", "c.actual_literature_id=?")} UNION SELECT discovery_run_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND actual_literature_id=?`,
       )
       .all(row.literature_id, row.literature_id)
       .map((r: Dynamic) => r.discovery_run_id),
@@ -5948,262 +5950,48 @@ function locateArtifact(value: Dynamic): Dynamic {
   };
 }
 function getDiscovery(id: Dynamic): Dynamic {
-  const run = db
-    .prepare(
-      "SELECT discovery_run_id,kind,status,started_at FROM discovery_runs WHERE discovery_run_id=?",
-    )
-    .get(id);
-  if (!run) return null;
-  const input =
-    run.kind === "topic"
-      ? db
-          .prepare(
-            "SELECT query,year_from,year_to FROM topic_discovery_inputs WHERE discovery_run_id=?",
-          )
-          .get(id)
-      : db
-          .prepare(
-            "SELECT direction,max_depth,result_limit FROM citation_discovery_inputs WHERE discovery_run_id=?",
-          )
-          .get(id);
-  if (!input) fail();
-  const seeds =
-    run.kind === "citation"
-      ? db
-          .prepare(
-            `SELECT literature_id FROM citation_discovery_seeds WHERE discovery_run_id=? AND ${visibilityModule.visibleLiteratureSql("literature_id")} ORDER BY seed_ordinal`,
-          )
-          .all(id)
-          .map((x: Dynamic) => x.literature_id)
-      : [];
-  const providers = db
-    .prepare(
-      "SELECT provider_name,scan_limit FROM discovery_run_providers WHERE discovery_run_id=? ORDER BY provider_ordinal",
-    )
-    .all(id);
-  const source_results = db
-    .prepare(
-      "SELECT provider_name,outcome,failure_code,failure_reason,failure_action,failure_retryable FROM discovery_source_results WHERE discovery_run_id=? ORDER BY provider_name",
-    )
-    .all(id)
-    .map((x: Dynamic) => ({
-      provider_name: x.provider_name,
-      outcome: x.outcome,
-      failure:
-        x.failure_code === null
-          ? null
-          : {
-              code: x.failure_code,
-              reason: x.failure_reason,
-              action: x.failure_action,
-              retryable: !!x.failure_retryable,
-            },
-    }));
-  const results = db
-    .prepare(
-      `SELECT meta_literature_id FROM discovery_results WHERE discovery_run_id=? AND EXISTS(SELECT 1 FROM literatures l WHERE l.meta_literature_id=discovery_results.meta_literature_id AND ${visibilityModule.visibleLiteratureSql("l.literature_id")}) ORDER BY meta_literature_id`,
-    )
-    .all(id);
-  const topic_causes = db
-    .prepare(
-      `SELECT meta_literature_id,metadata_observation_id,actual_literature_id FROM topic_discovery_causes WHERE discovery_run_id=? AND ${visibilityModule.visibleLiteratureSql("actual_literature_id")} ORDER BY meta_literature_id,metadata_observation_id`,
-    )
-    .all(id);
-  const citation_causes = db
-    .prepare(
-      `SELECT meta_literature_id,source_literature_id,target_literature_id,actual_literature_id,depth FROM citation_discovery_causes WHERE discovery_run_id=? AND ${visibilityModule.visibleLiteratureSql("source_literature_id")} AND ${visibilityModule.visibleLiteratureSql("target_literature_id")} ORDER BY depth,source_literature_id,target_literature_id`,
-    )
-    .all(id);
-  const visibleResults = new Set(
-    [...topic_causes, ...citation_causes].map(
-      (cause: Dynamic) => cause.meta_literature_id,
-    ),
-  );
-  return {
-    run: {
-      ...run,
-      ...input,
-      ...(run.kind === "citation" ? { seed_literature_ids: seeds } : {}),
-    },
-    providers,
-    source_results,
-    results: results.filter((result: Dynamic) =>
-      visibleResults.has(result.meta_literature_id),
-    ),
-    topic_causes,
-    citation_causes,
-  };
-}
-function putDiscoveryHeader(p: Dynamic, resumeCitation: boolean): string {
-  if (
-    !p?.run ||
-    !Array.isArray(p.providers) ||
-    !Array.isArray(p.source_results)
-  )
-    fail();
-  const r = p.run;
-  db.prepare(
-    "INSERT INTO discovery_runs(discovery_run_id,kind,status,started_at) VALUES(?,?,?,?) ON CONFLICT(discovery_run_id) DO NOTHING",
-  ).run(r.discovery_run_id, r.kind, r.status, r.started_at);
-  const saved = db
-    .prepare(
-      "SELECT kind,status,started_at FROM discovery_runs WHERE discovery_run_id=?",
-    )
-    .get(r.discovery_run_id);
-  const resuming =
-    resumeCitation &&
-    r.kind === "citation" &&
-    saved?.kind === "citation" &&
-    saved.started_at === r.started_at &&
-    saved.status === "INTERRUPTED";
-  if (
-    !saved ||
-    saved.kind !== r.kind ||
-    (saved.status !== r.status && !resuming) ||
-    saved.started_at !== r.started_at
-  )
-    fail();
-  if (resuming) {
-    db.prepare(
-      "UPDATE discovery_runs SET status=? WHERE discovery_run_id=?",
-    ).run(r.status, r.discovery_run_id);
-    db.prepare(
-      "DELETE FROM discovery_source_results WHERE discovery_run_id=?",
-    ).run(r.discovery_run_id);
-  }
-  if (r.kind === "topic") {
-    db.prepare(
-      "INSERT INTO topic_discovery_inputs(discovery_run_id,kind,query,year_from,year_to) VALUES(?,'topic',?,?,?) ON CONFLICT(discovery_run_id) DO NOTHING",
-    ).run(r.discovery_run_id, r.query, r.year_from ?? null, r.year_to ?? null);
-  } else if (r.kind === "citation") {
-    db.prepare(
-      "INSERT INTO citation_discovery_inputs(discovery_run_id,kind,direction,max_depth,result_limit) VALUES(?,'citation',?,?,?) ON CONFLICT(discovery_run_id) DO NOTHING",
-    ).run(r.discovery_run_id, r.direction, r.max_depth, r.result_limit);
-    for (let i = 0; i < (r.seed_literature_ids || []).length; i++)
-      db.prepare(
-        "INSERT INTO citation_discovery_seeds(discovery_run_id,seed_ordinal,literature_id) VALUES(?,?,?) ON CONFLICT(discovery_run_id,seed_ordinal) DO NOTHING",
-      ).run(r.discovery_run_id, i, r.seed_literature_ids[i]);
-  } else fail();
-  for (let i = 0; i < p.providers.length; i++) {
-    const x = p.providers[i];
-    db.prepare(
-      "INSERT INTO discovery_run_providers(discovery_run_id,provider_ordinal,provider_name,scan_limit,kind) VALUES(?,?,?,?,?) ON CONFLICT(discovery_run_id,provider_ordinal) DO NOTHING",
-    ).run(r.discovery_run_id, i, x.provider_name, x.scan_limit, r.kind);
-  }
-  putDiscoverySourceResults(r.discovery_run_id, p.source_results);
-  return r.discovery_run_id;
-}
-function putDiscoverySourceResults(id: string, sources: Dynamic) {
-  for (const x of sources) {
-    const f = x.failure;
-    db.prepare(
-      "INSERT INTO discovery_source_results(discovery_run_id,provider_name,outcome,failure_code,failure_reason,failure_action,failure_retryable) VALUES(?,?,?,?,?,?,?) ON CONFLICT(discovery_run_id,provider_name) DO NOTHING",
-    ).run(
-      id,
-      x.provider_name,
-      x.outcome,
-      f?.code ?? null,
-      f?.reason ?? null,
-      f?.action ?? null,
-      f?.retryable === undefined ? null : Number(f.retryable),
-    );
-  }
-}
-function insertDiscoveryResult(runId: string, metaId: string) {
-  db.prepare(
-    "INSERT INTO discovery_results(discovery_run_id,meta_literature_id) VALUES(?,?) ON CONFLICT(discovery_run_id,meta_literature_id) DO NOTHING",
-  ).run(runId, metaId);
-}
-function insertCitationCause(runId: string, cause: Dynamic) {
-  db.prepare(
-    "INSERT INTO citation_discovery_causes(discovery_run_id,meta_literature_id,source_literature_id,target_literature_id,actual_literature_id,depth) VALUES(?,?,?,?,?,?) ON CONFLICT(discovery_run_id,source_literature_id,target_literature_id,depth) DO NOTHING",
-  ).run(
-    runId,
-    cause.meta_literature_id,
-    cause.source_literature_id,
-    cause.target_literature_id,
-    cause.actual_literature_id,
-    cause.depth,
+  return discoveryPublicationModule.readDiscoveryPublication(
+    db,
+    id,
+    visibilityModule.visibleLiteratureSql,
+    fail,
   );
 }
 function putDiscovery(p: Dynamic, resumeCitation = false): Dynamic {
-  return transaction(() => {
-    if (
-      !p ||
-      !Array.isArray(p.results) ||
-      !Array.isArray(p.topic_causes) ||
-      !Array.isArray(p.citation_causes)
-    )
-      fail();
-    const id = putDiscoveryHeader(p, resumeCitation);
-    for (const x of p.results) insertDiscoveryResult(id, x.meta_literature_id);
-    for (const x of p.topic_causes)
-      db.prepare(
-        "INSERT INTO topic_discovery_causes(discovery_run_id,meta_literature_id,metadata_observation_id,actual_literature_id) VALUES(?,?,?,?) ON CONFLICT(discovery_run_id,meta_literature_id,metadata_observation_id) DO NOTHING",
-      ).run(
-        id,
-        x.meta_literature_id,
-        x.metadata_observation_id,
-        x.actual_literature_id,
-      );
-    for (const x of p.citation_causes) insertCitationCause(id, x);
-    validateDiscoveryCauses([id]);
-    return getDiscovery(id);
-  });
+  return transaction(() =>
+    discoveryPublicationModule.writeFullDiscoveryPublication(
+      db,
+      p,
+      resumeCitation,
+      {
+        validateDiscoveryCauses,
+        visibleLiteratureSql: visibilityModule.visibleLiteratureSql,
+        fail,
+      },
+    ),
+  );
 }
 function putCitationPublication(
   part: Extract<SqliteCommand, { kind: "citation_publication" }>["part"],
 ) {
-  if (!metadataWrite) fail();
-  if (part.kind === "start") {
-    const { run } = part.publication;
-    if (
-      metadataWrite.citationRun ||
-      run.kind !== "citation" ||
-      run.status !== "RUNNING"
-    )
-      fail();
-    const existing = db
-      .prepare("SELECT status FROM discovery_runs WHERE discovery_run_id=?")
-      .get(run.discovery_run_id);
-    if (existing && !part.resume) fail();
-    const id = putDiscoveryHeader(
-      { ...part.publication, source_results: [] },
-      part.resume,
-    );
-    metadataWrite.citationRun = { id, finished: false };
-    return existing?.status ?? null;
-  }
-  const id = part.runId;
-  if (!metadataWrite.citationRun) {
-    if (
-      !db
-        .prepare(
-          "SELECT 1 FROM discovery_runs WHERE discovery_run_id=? AND kind='citation' AND status='RUNNING'",
-        )
-        .get(id)
-    )
-      fail();
-    metadataWrite.citationRun = { id, finished: false };
-  }
-  if (metadataWrite.citationRun.id !== id || metadataWrite.citationRun.finished)
-    fail();
-  if (part.kind === "append") {
-    insertDiscoveryResult(id, part.cause.meta_literature_id);
-    insertCitationCause(id, part.cause);
-  } else {
-    if (
-      !Array.isArray(part.sources) ||
-      !["COMPLETED", "PARTIAL", "FAILED", "INTERRUPTED"].includes(part.status)
-    )
-      fail();
-    putDiscoverySourceResults(id, part.sources);
-    db.prepare(
-      "UPDATE discovery_runs SET status=? WHERE discovery_run_id=?",
-    ).run(part.status, id);
-    metadataWrite.citationRun.finished = true;
-  }
-  return true;
+  return discoveryPublicationModule.writeSegmentedDiscoveryPublication(
+    db,
+    metadataWrite,
+    "citation",
+    part,
+    fail,
+  );
+}
+function putTopicPublication(
+  part: Extract<SqliteCommand, { kind: "topic_publication" }>["part"],
+) {
+  return discoveryPublicationModule.writeSegmentedDiscoveryPublication(
+    db,
+    metadataWrite,
+    "topic",
+    part,
+    fail,
+  );
 }
 
 function counts(): Dynamic {
@@ -6463,10 +6251,10 @@ port.on("message", (message: WorkerMessage) => {
       case "metadata_write_rollback": {
         if (!metadataWrite) fail();
         if (message.command.kind === "metadata_write_commit") {
-          if (metadataWrite.citationRun)
+          if (metadataWrite.discoveryRun)
             // Triggers record the rows changed by publication even during the
             // historical backfill. Do not scan the run in a write segment.
-            validateProjectedDiscovery(metadataWrite.citationRun.id);
+            validateProjectedDiscovery(metadataWrite.discoveryRun.id);
           if (message.command.events.length) requireRuntime();
           for (const event of message.command.events)
             insertExecutionEvent(event);
@@ -6500,6 +6288,9 @@ port.on("message", (message: WorkerMessage) => {
       }
       case "citation_publication":
         value = putCitationPublication(message.command.part);
+        break;
+      case "topic_publication":
+        value = putTopicPublication(message.command.part);
         break;
       case "capture_read":
       case "capture_write":

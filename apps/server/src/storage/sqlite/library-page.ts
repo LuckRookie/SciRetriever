@@ -1,4 +1,8 @@
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+const { visibleDiscoveryRunIds }: typeof import("./discovery-publication.js") =
+  await import(
+    new URL("./discovery-publication" + suffix, import.meta.url).href
+  );
 const {
   readableLiteratureSql,
   visibleLiteratureSql,
@@ -187,7 +191,10 @@ const notCollectedSql = (id: string, ready: boolean) =>
   }`;
 
 type Workset = { kind: WorksetKind; ids: readonly string[] };
-function orderedWorkset(q: LibraryQuery): Workset | undefined {
+function orderedWorkset(
+  q: LibraryQuery,
+  discoveryRunIds: readonly string[] = q.discovery_run_ids,
+): Workset | undefined {
   if (q.folder)
     return {
       kind: q.folder.include_descendants ? "folder-tree" : "folder",
@@ -195,8 +202,8 @@ function orderedWorkset(q: LibraryQuery): Workset | undefined {
     };
   if (q.intake_batch_ids.length)
     return { kind: "intake", ids: q.intake_batch_ids };
-  if (q.discovery_run_ids.length)
-    return { kind: "discovery", ids: q.discovery_run_ids };
+  if (discoveryRunIds.length)
+    return { kind: "discovery", ids: discoveryRunIds };
   return undefined;
 }
 
@@ -243,7 +250,10 @@ function libraryFilter(
   const membersReady = orderedMembersReady(db);
   const deletedMode = q.deleted === true && allowDeleted;
   const useOrderedMembers = membersReady && !deletedMode;
-  const workset = useOrderedMembers ? orderedWorkset(q) : undefined;
+  const visibleDiscoveryRuns = visibleDiscoveryRunIds(db, q.discovery_run_ids);
+  const workset = useOrderedMembers
+    ? orderedWorkset(q, visibleDiscoveryRuns)
+    : undefined;
   const singleScope = isSingleWorksetScope(workset, textScope, ftsQuery, q);
   const statusNeeded =
     countStatuses ||
@@ -349,10 +359,11 @@ function libraryFilter(
   if (q.needs_manual_pdf === false) add(`NOT ${HAS_EXHAUSTION_SQL}`);
   if (typeof q.has_primary_pdf === "boolean")
     add(`${HAS_PRIMARY_PDF_SQL} = ?`, Number(q.has_primary_pdf));
-  if (q.discovery_run_ids.length && useOrderedMembers)
-    membership("discovery", q.discovery_run_ids);
-  else if (q.discovery_run_ids.length) {
-    const ids = JSON.stringify(q.discovery_run_ids);
+  if (q.discovery_run_ids.length && !visibleDiscoveryRuns.length) add("0");
+  else if (visibleDiscoveryRuns.length && useOrderedMembers)
+    membership("discovery", visibleDiscoveryRuns);
+  else if (visibleDiscoveryRuns.length) {
+    const ids = JSON.stringify(visibleDiscoveryRuns);
     add(
       `l.literature_id IN (SELECT actual_literature_id FROM topic_discovery_causes WHERE discovery_run_id IN (SELECT value FROM json_each(?)) UNION SELECT actual_literature_id FROM citation_discovery_causes WHERE ${visibleCitationSql()} AND discovery_run_id IN (SELECT value FROM json_each(?)))`,
       ids,
@@ -487,6 +498,7 @@ function libraryFilter(
     memberArgs: args,
     singleScope,
     workset,
+    visibleDiscoveryRuns,
     orderedState,
     orderedCollection,
     tagIds,
@@ -595,7 +607,7 @@ function memberTextSource(
       sql: `SELECT literature_id,last_opened_at FROM reading_history INDEXED BY reading_history_opened WHERE last_opened_at>=?`,
       args: [cutoff],
     };
-  const workset = orderedWorkset(q);
+  const workset = orderedWorkset(q, filter.visibleDiscoveryRuns);
   if (workset && filter.membersReady) {
     const ids = [...new Set(workset.ids)];
     return ids.length === 1
@@ -623,7 +635,10 @@ function memberTextSource(
       args: [JSON.stringify(q.intake_batch_ids)],
     };
   if (q.discovery_run_ids.length) {
-    const ids = JSON.stringify(q.discovery_run_ids);
+    const visible = filter.visibleDiscoveryRuns;
+    if (!visible.length)
+      return { sql: "SELECT NULL AS literature_id WHERE 0", args: [] };
+    const ids = JSON.stringify(visible);
     return {
       sql: `SELECT DISTINCT literature_id FROM (
         SELECT actual_literature_id AS literature_id FROM topic_discovery_causes
@@ -978,7 +993,7 @@ function orderedMemberScans(
         args: [cutoff],
       },
     ];
-  const workset = orderedWorkset(query);
+  const workset = orderedWorkset(query, scope.filter.visibleDiscoveryRuns);
   if (workset && scope.filter.membersReady)
     return canonicalWorksetScopePredicates("l", workset.kind, workset.ids).map(
       (s) => ({

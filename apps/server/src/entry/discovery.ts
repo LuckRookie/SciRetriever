@@ -15,10 +15,7 @@ import {
   type ProviderLiteratureKey,
   type StableFailure,
 } from "@sciretriever/contracts";
-import {
-  topicSearchQuery,
-  type MetadataProviderInvocation,
-} from "../metadata/ports.js";
+import { type MetadataProviderInvocation } from "../metadata/ports.js";
 import {
   withMetadataRateLimitHandling,
   type MetadataService,
@@ -61,34 +58,19 @@ import type { ReferenceRepository } from "../storage/sqlite/repositories.js";
 import { CitationProgress } from "../storage/sqlite/citation-progress.js";
 import {
   METADATA_SEGMENT_ITEMS,
-  type DiscoveryPublication,
   type SqliteWorker,
 } from "../storage/sqlite/worker.js";
 
-export interface TopicDiscoveryRequest {
-  readonly origin?: IntakeOrigin;
-  readonly source_run?: MetadataSourceRun;
-  readonly query: string;
-  readonly year_from?: number | null;
-  readonly year_to?: number | null;
-  readonly providers: readonly {
-    readonly provider_name: string;
-    readonly scan_limit: number;
-  }[];
-  readonly signal?: AbortSignal;
-}
-export interface TopicDiscoveryReport {
-  readonly discovery_run_id: string;
-  readonly intake_batch_id: import("@sciretriever/contracts").IntakeBatchId;
-  readonly status: "COMPLETED" | "PARTIAL" | "FAILED" | "INTERRUPTED";
-  readonly accepted_count: number;
-  readonly matched_count: number;
-  readonly source_results: readonly {
-    readonly provider_name: string;
-    readonly outcome: "EXHAUSTED" | "SCAN_LIMIT_REACHED" | "FAILED";
-    readonly failure: StableFailure | null;
-  }[];
-}
+import {
+  TopicDiscoveryService,
+  type TopicDiscoveryReport,
+  type TopicDiscoveryRequest,
+} from "./topic-discovery.js";
+export {
+  TopicDiscoveryService,
+  type TopicDiscoveryReport,
+  type TopicDiscoveryRequest,
+};
 
 export interface CitationDiscoveryRequest {
   readonly origin?: IntakeOrigin;
@@ -255,223 +237,6 @@ async function fetchCitationLookup(
   }
 }
 class CitationPaused extends Error {}
-
-export class TopicDiscoveryService {
-  constructor(
-    private readonly metadata: Pick<MetadataService, "searchTopicProvider">,
-    private readonly identity: Pick<LiteratureIdentityService, "observe">,
-    private readonly observations: ObservationRepository,
-    private readonly database: SqliteWorker,
-  ) {}
-
-  async run(request: TopicDiscoveryRequest): Promise<TopicDiscoveryReport> {
-    const query = topicSearchQuery(
-      request.query,
-      request.year_from ?? null,
-      request.year_to ?? null,
-    );
-    if (!Array.isArray(request.providers) || request.providers.length === 0)
-      throw new TypeError("discovery providers must be non-empty");
-    const providerNames = new Set<string>();
-    for (const provider of request.providers) {
-      if (
-        !provider.provider_name.trim() ||
-        providerNames.has(provider.provider_name)
-      )
-        throw new TypeError("discovery providers must have unique names");
-      if (!Number.isSafeInteger(provider.scan_limit) || provider.scan_limit < 1)
-        throw new TypeError("discovery scan limit must be positive");
-      providerNames.add(provider.provider_name);
-    }
-    const runId = randomUUID();
-    const batchId = await startIntake(
-      this.database,
-      "topic",
-      query.query,
-      {
-        query: query.query,
-        year_from: query.year_from,
-        year_to: query.year_to,
-        providers: request.providers.map((p) => p.provider_name),
-      },
-      request.origin,
-    );
-    let settled = false;
-    try {
-      const results = new Map<string, { meta_literature_id: string }>();
-      const topicCauses: Array<DiscoveryPublication["topic_causes"][number]> =
-        [];
-      const sourceResults: Array<
-        DiscoveryPublication["source_results"][number]
-      > = [];
-      let accepted = 0;
-      let matched = 0;
-      let interrupted = request.signal?.aborted ?? false;
-      for (const provider of request.providers) {
-        if (interrupted) break;
-        const progress = await request.source_run?.begin(
-          provider.provider_name,
-          "topic-search",
-          runId,
-        );
-        let invocation: MetadataProviderInvocation;
-        try {
-          const invoke = () =>
-            this.metadata.searchTopicProvider(
-              provider.provider_name,
-              query,
-              provider.scan_limit,
-              request.signal,
-              progress ? () => progress.returned(1) : undefined,
-            );
-          invocation = progress ? await progress.run(invoke) : await invoke();
-        } catch (error) {
-          if (error instanceof MetadataProgressError) throw error;
-          if (request.signal?.aborted) {
-            await progress?.finish("cancelled");
-            interrupted = true;
-            break;
-          }
-          const failure =
-            error instanceof MetadataProviderFailure
-              ? error.failure
-              : providerFailure(
-                  "The metadata provider could not complete discovery.",
-                );
-          await progress?.failure(failure.code, error);
-          sourceResults.push({
-            provider_name: provider.provider_name,
-            outcome: "FAILED",
-            failure,
-          });
-          continue;
-        }
-        if (invocation.outcome === "INTERRUPTED" || request.signal?.aborted) {
-          await progress?.finish("cancelled");
-          interrupted = true;
-          break;
-        }
-        sourceResults.push({
-          provider_name: provider.provider_name,
-          outcome: invocation.outcome,
-          failure: invocation.failure,
-        });
-        await writeMetadataItems(
-          this.database,
-          invocation.relations,
-          async (relation) => {
-            await this.observations.publishProviderRelation(relation);
-          },
-        );
-        await writeMetadataItems(
-          this.database,
-          invocation.observations,
-          async (observation) => {
-            const year = observation.metadata.publication_year;
-            if (
-              (query.year_from !== null || query.year_to !== null) &&
-              (year === null ||
-                (query.year_from !== null && year < query.year_from) ||
-                (query.year_to !== null && year > query.year_to))
-            ) {
-              await progress?.rejected();
-              return;
-            }
-            const decision = await this.identity.observe(observation, {
-              intake_batch_id: batchId,
-            });
-            if (
-              decision.disposition !== "accepted" ||
-              !decision.literature_id
-            ) {
-              await progress?.rejected();
-              return;
-            }
-            accepted += decision.created ? 1 : 0;
-            matched += decision.created ? 0 : 1;
-            // A deleted paper stays in recently deleted; the batch still records it.
-            const literature = await this.database.getLiteratureIds(
-              decision.literature_id,
-              true,
-            );
-            if (!literature)
-              throw new Error(
-                "discovery identity refers to missing Literature",
-              );
-            await progress?.observed(
-              literature.meta_literature_id,
-              decision.created,
-            );
-            await progress?.included(literature.meta_literature_id);
-            if (!results.has(literature.meta_literature_id)) {
-              results.set(literature.meta_literature_id, {
-                meta_literature_id: literature.meta_literature_id,
-              });
-            }
-            topicCauses.push({
-              meta_literature_id: literature.meta_literature_id,
-              metadata_observation_id: observation.observation_id,
-              actual_literature_id: literature.literature_id,
-            });
-          },
-        );
-        if (invocation.failure)
-          await progress?.failure(invocation.failure.code);
-        else
-          await progress?.finish(
-            invocation.raw_item_count > 0 ? "hit" : "miss",
-          );
-      }
-      if (request.signal?.aborted) interrupted = true;
-      const status: TopicDiscoveryReport["status"] = interrupted
-        ? "INTERRUPTED"
-        : sourceResults.length === 0 ||
-            sourceResults.every((item) => item.outcome === "FAILED")
-          ? "FAILED"
-          : sourceResults.some((item) => item.outcome === "FAILED")
-            ? "PARTIAL"
-            : "COMPLETED";
-      await this.database.putDiscovery({
-        run: {
-          discovery_run_id: runId,
-          kind: "topic",
-          status,
-          started_at: new Date().toISOString(),
-          query: query.query,
-          year_from: query.year_from,
-          year_to: query.year_to,
-        },
-        providers: request.providers,
-        source_results: sourceResults,
-        results: [...results.values()],
-        topic_causes: topicCauses,
-        citation_causes: [],
-      });
-      await finishIntake(
-        this.database,
-        batchId,
-        status.toLowerCase() as
-          | "completed"
-          | "partial"
-          | "failed"
-          | "interrupted",
-        runId,
-        sourceResults.filter((s) => s.outcome !== "EXHAUSTED").length,
-      );
-      settled = true;
-      return Object.freeze({
-        intake_batch_id: batchId,
-        discovery_run_id: runId,
-        status,
-        accepted_count: accepted,
-        matched_count: matched,
-        source_results: Object.freeze(sourceResults),
-      });
-    } finally {
-      if (!settled) await finishIntake(this.database, batchId, "interrupted");
-    }
-  }
-}
 
 /** A bounded breadth-first citation expansion using the same metadata and identity owners. */
 export class CitationDiscoveryService {

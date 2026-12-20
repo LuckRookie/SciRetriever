@@ -11,6 +11,16 @@ import { CATALOG_BACKFILL_WRITE_MS } from "./catalog-backfill.js";
 import { PROCESSOR_WRITE_ACTIONS } from "./processor-write-actions.js";
 import { isIntakeWithdrawalRead } from "./intake-withdrawal-engine.js";
 import {
+  isValidDiscoveryPublicationShape,
+  type CitationPublicationHeader,
+  type CitationPublicationPart,
+  type DiscoveryPublication,
+  type DiscoveryRunEnd,
+  type TopicPublicationHeader,
+  type TopicPublicationPart,
+} from "./discovery-publication.js";
+export type { DiscoveryPublication, TopicPublicationHeader };
+import {
   canonicalJsonBytes,
   ContractTextValidation,
   globalLibraryCountScope,
@@ -204,63 +214,6 @@ export interface DocumentVersionSnapshot {
   readonly resource_artifact_paths: Readonly<Record<string, string>>;
 }
 
-export interface DiscoveryPublication {
-  readonly run: {
-    readonly discovery_run_id: string;
-    readonly kind: "topic" | "citation";
-    readonly status:
-      | "RUNNING"
-      | "COMPLETED"
-      | "PARTIAL"
-      | "FAILED"
-      | "INTERRUPTED";
-    readonly started_at: string;
-    readonly query?: string;
-    readonly year_from?: number | null;
-    readonly year_to?: number | null;
-    readonly direction?: "references" | "cited-by" | "both";
-    readonly max_depth?: number;
-    readonly result_limit?: number | null;
-    readonly seed_literature_ids?: readonly string[];
-  };
-  readonly providers: readonly {
-    readonly provider_name: string;
-    readonly scan_limit: number | null;
-  }[];
-  readonly source_results: readonly {
-    readonly provider_name: string;
-    readonly outcome: "EXHAUSTED" | "SCAN_LIMIT_REACHED" | "FAILED";
-    readonly failure: {
-      readonly code: string;
-      readonly reason: string;
-      readonly action: string;
-      readonly retryable: boolean;
-    } | null;
-  }[];
-  readonly results: readonly { readonly meta_literature_id: string }[];
-  readonly topic_causes: readonly {
-    readonly meta_literature_id: string;
-    readonly metadata_observation_id: string;
-    readonly actual_literature_id: string;
-  }[];
-  readonly citation_causes: readonly {
-    readonly meta_literature_id: string;
-    readonly source_literature_id: string;
-    readonly target_literature_id: string;
-    readonly actual_literature_id: string;
-    readonly depth: number;
-  }[];
-}
-
-type CitationPublicationHeader = {
-  readonly run: DiscoveryPublication["run"] & {
-    readonly kind: "citation";
-    readonly status: "RUNNING";
-  };
-  readonly providers: DiscoveryPublication["providers"];
-};
-type CitationRunEnd = Exclude<DiscoveryPublication["run"]["status"], "RUNNING">;
-
 export interface CitationCheckpointEvent {
   readonly sequence: number;
   readonly payload: unknown;
@@ -346,27 +299,8 @@ export interface IdentityPublicationCommand {
 }
 
 function parseDiscoveryPublication(value: unknown): DiscoveryPublication {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new SqliteWorkerError();
-  const publication = value as Partial<DiscoveryPublication>;
-  const run = publication.run;
-  if (
-    !run ||
-    typeof run.discovery_run_id !== "string" ||
-    !run.discovery_run_id.trim() ||
-    !["topic", "citation"].includes(run.kind) ||
-    !["RUNNING", "COMPLETED", "PARTIAL", "FAILED", "INTERRUPTED"].includes(
-      run.status,
-    ) ||
-    typeof run.started_at !== "string" ||
-    !Array.isArray(publication.providers) ||
-    !Array.isArray(publication.source_results) ||
-    !Array.isArray(publication.results) ||
-    !Array.isArray(publication.topic_causes) ||
-    !Array.isArray(publication.citation_causes)
-  )
-    throw new SqliteWorkerError();
-  return value as DiscoveryPublication;
+  if (!isValidDiscoveryPublicationShape(value)) throw new SqliteWorkerError();
+  return value;
 }
 
 export type SqliteCommand =
@@ -385,23 +319,11 @@ export type SqliteCommand =
     }
   | {
       readonly kind: "citation_publication";
-      readonly part:
-        | {
-            readonly kind: "start";
-            readonly publication: CitationPublicationHeader;
-            readonly resume: boolean;
-          }
-        | {
-            readonly kind: "append";
-            readonly runId: string;
-            readonly cause: DiscoveryPublication["citation_causes"][number];
-          }
-        | {
-            readonly kind: "finish";
-            readonly runId: string;
-            readonly status: CitationRunEnd;
-            readonly sources: DiscoveryPublication["source_results"];
-          };
+      readonly part: CitationPublicationPart;
+    }
+  | {
+      readonly kind: "topic_publication";
+      readonly part: TopicPublicationPart;
     }
   | { readonly kind: "intake_withdrawn"; readonly literature_id: string }
   | {
@@ -1550,6 +1472,7 @@ const METADATA_WRITE_COMMANDS = new Set<string>([
   "intake_write",
   "put_discovery",
   "citation_publication",
+  "topic_publication",
 ]);
 const LIBRARY_SELECTION_COMMANDS = new Set<string>([
   "metadata_write_begin",
@@ -1577,7 +1500,7 @@ type MetadataWriteScope = {
   readonly done: Promise<void>;
   readonly events: ExecutionEvent[];
   readonly commands: ReadonlySet<string>;
-  citationCauses: number;
+  discoveryCauses: number;
   readonly textValidation?: ContractTextValidation;
   readonly textNormalization?: MetadataTextNormalization;
 };
@@ -1831,7 +1754,7 @@ export class SqliteWorker {
         done,
         events: [],
         commands,
-        citationCauses: 0,
+        discoveryCauses: 0,
         ...(commands === METADATA_WRITE_COMMANDS
           ? {
               textValidation: new ContractTextValidation(),
@@ -1851,7 +1774,7 @@ export class SqliteWorker {
             // for the remainder of the time budget.
             const result = await write(
               () =>
-                scope.citationCauses === METADATA_SEGMENT_ITEMS ||
+                scope.discoveryCauses === METADATA_SEGMENT_ITEMS ||
                 admission.hasQueuedForegroundWrites(
                   performance.now() >= remoteYield,
                 ) ||
@@ -3826,9 +3749,9 @@ export class SqliteWorker {
     cause: DiscoveryPublication["citation_causes"][number],
   ): Promise<void> {
     const scope = this.metadataWrites.getStore();
-    if (!scope || scope.citationCauses >= METADATA_SEGMENT_ITEMS)
+    if (!scope || scope.discoveryCauses >= METADATA_SEGMENT_ITEMS)
       throw new SqliteWorkerError();
-    scope.citationCauses++;
+    scope.discoveryCauses++;
     await this.run({
       kind: "citation_publication",
       part: { kind: "append", runId, cause },
@@ -3836,11 +3759,49 @@ export class SqliteWorker {
   }
   async finishCitationDiscovery(
     runId: string,
-    status: CitationRunEnd,
+    status: DiscoveryRunEnd,
     sources: DiscoveryPublication["source_results"],
   ): Promise<void> {
     await this.run({
       kind: "citation_publication",
+      part: { kind: "finish", runId, status, sources },
+    });
+  }
+  async startTopicDiscovery(
+    publication: TopicPublicationHeader,
+  ): Promise<void> {
+    parseDiscoveryPublication({
+      ...publication,
+      source_results: [],
+      results: [],
+      topic_causes: [],
+      citation_causes: [],
+    });
+    await this.run({
+      kind: "topic_publication",
+      part: { kind: "start", publication },
+    });
+  }
+  async appendTopicCause(
+    runId: string,
+    cause: DiscoveryPublication["topic_causes"][number],
+  ): Promise<void> {
+    const scope = this.metadataWrites.getStore();
+    if (!scope || scope.discoveryCauses >= METADATA_SEGMENT_ITEMS)
+      throw new SqliteWorkerError();
+    scope.discoveryCauses++;
+    await this.run({
+      kind: "topic_publication",
+      part: { kind: "append", runId, cause },
+    });
+  }
+  async finishTopicDiscovery(
+    runId: string,
+    status: DiscoveryRunEnd,
+    sources: DiscoveryPublication["source_results"],
+  ): Promise<void> {
+    await this.run({
+      kind: "topic_publication",
       part: { kind: "finish", runId, status, sources },
     });
   }
