@@ -6,7 +6,11 @@ import {
   type LibraryQuery,
   type LiteratureStatus,
 } from "./index.js";
-import { parseTextLevel } from "./draft-document.js";
+import {
+  MIN_MATERIAL_LEVELS,
+  type MinMaterialLevel,
+} from "./library-query-schema.js";
+export { MIN_MATERIAL_LEVELS, type MinMaterialLevel };
 import {
   parseLibraryFacets,
   parseLibraryFacetsRequest,
@@ -20,16 +24,8 @@ export const MATERIAL_LEVELS = [
   "proofread",
 ] as const;
 export type MaterialLevel = (typeof MATERIAL_LEVELS)[number];
-export const MIN_MATERIAL_LEVELS = ["original", "text", "proofread"] as const;
-export type MinMaterialLevel = (typeof MIN_MATERIAL_LEVELS)[number];
 export const PROCESSOR_MATERIAL_LEVELS = ["text", "proofread"] as const;
 export type ProcessorMaterialLevel = (typeof PROCESSOR_MATERIAL_LEVELS)[number];
-
-export function parseMinMaterialLevel(value: unknown): MinMaterialLevel {
-  if (value !== "original" && value !== "text" && value !== "proofread")
-    return fail();
-  return value;
-}
 
 export function parseProcessorMaterialLevel(
   value: unknown,
@@ -56,54 +52,6 @@ export function missingMaterialReason(
   required: ProcessorMaterialLevel,
 ): "needs-text" | "needs-proofread" {
   return required === "proofread" ? "needs-proofread" : "needs-text";
-}
-
-export function parseLibraryQueryOptionalFields(
-  r: Record<string, unknown>,
-): Partial<
-  Pick<
-    LibraryQuery,
-    | "min_material_level"
-    | "text_levels"
-    | "has_draft_differences"
-    | "has_image_only_pages"
-    | "cited_by_results"
-    | "has_unfound_citations"
-  >
-> {
-  const fields: Partial<
-    Pick<
-      LibraryQuery,
-      | "min_material_level"
-      | "text_levels"
-      | "has_draft_differences"
-      | "has_image_only_pages"
-      | "cited_by_results"
-      | "has_unfound_citations"
-    >
-  > = {};
-  if (r.min_material_level !== undefined && r.min_material_level !== null)
-    Object.assign(fields, {
-      min_material_level: parseMinMaterialLevel(r.min_material_level),
-    });
-  if (Object.hasOwn(r, "text_levels")) {
-    const raw = r.text_levels;
-    if (!Array.isArray(raw)) return fail();
-    const levels = raw.map(parseTextLevel);
-    if (levels.length)
-      Object.assign(fields, { text_levels: [...new Set(levels)].sort() });
-  }
-  for (const key of [
-    "has_draft_differences",
-    "has_image_only_pages",
-    "cited_by_results",
-    "has_unfound_citations",
-  ] as const) {
-    if (r[key] === undefined || r[key] === null) continue;
-    if (typeof r[key] !== "boolean") return fail();
-    Object.assign(fields, { [key]: r[key] });
-  }
-  return fields;
 }
 
 /**

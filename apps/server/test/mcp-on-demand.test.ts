@@ -12,6 +12,15 @@ import {
 } from "../src/bootstrap/application.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import {
+  ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
+  COLLECT_LITERATURES_TOOL_SCHEMA,
+  LIBRARY_COUNTS_TOOL_SCHEMA,
+  SEARCH_LIBRARY_TOOL_SCHEMA,
+  SHARED_VIEW_SHOW_TOOL_SCHEMA,
+  toJsonSchema,
+  type Schema,
+} from "@sciretriever/contracts";
+import {
   DOCUMENT_INSPECT_OPERATIONS,
   DOCUMENT_READ_OPERATIONS,
   HTTP_CORE_TOOL_NAMES,
@@ -20,6 +29,7 @@ import {
   MAINTENANCE_TOOLS,
   QUERY_TOOLS,
   SHARED_VIEW_TOOLS,
+  TOOL_STRICT_SCHEMAS,
 } from "../src/mcp/tools.js";
 import { SharedViewService } from "../src/workbench/shared-view.js";
 import { classifyMcpToolCall } from "../src/mcp/access-classification.js";
@@ -411,17 +421,84 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       for (const topic of Object.keys(SPEC_TOPICS))
         expect(badTopicFailure.data?.hint).toContain(topic);
 
-      // All 10 moved tools are discoverable via more_tools({ tool }) and match stdio definitions.
-      for (const target of ["search_library", ...MOVED_TO_ON_DEMAND]) {
+      // Migrated tools emit wire in tools/list and more_tools({ topic }), strict in more_tools({ tool }) and stdio.
+      const MIGRATED_DSL: Readonly<Record<string, Schema<unknown>>> = {
+        search_library: SEARCH_LIBRARY_TOOL_SCHEMA,
+        library_counts: LIBRARY_COUNTS_TOOL_SCHEMA,
+        collect_literatures: COLLECT_LITERATURES_TOOL_SCHEMA,
+        uncollect_literatures: COLLECT_LITERATURES_TOOL_SCHEMA,
+        acquire_pdf_preview: ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
+        shared_view_show: SHARED_VIEW_SHOW_TOOL_SCHEMA,
+      };
+      const MIGRATED_TOOLS = Object.keys(MIGRATED_DSL);
+      expect([...TOOL_STRICT_SCHEMAS.keys()].sort()).toEqual(
+        [...MIGRATED_TOOLS].sort(),
+      );
+      expect(JSON.stringify(stdioList.tools)).not.toContain("more_tools");
+      const searchWire = httpList.tools.find(
+        (t) => t.name === "search_library",
+      )!.inputSchema as unknown as {
+        anyOf: { properties?: { query?: object } }[];
+      };
+      expect(searchWire.anyOf[1]?.properties?.query).toHaveProperty(
+        "properties",
+      );
+      for (const stubbed of [
+        "library_counts",
+        "collect_literatures",
+        "shared_view_show",
+      ]) {
+        const schema = httpList.tools.find(
+          (t) => t.name === stubbed,
+        )!.inputSchema;
+        expect(JSON.stringify(schema), stubbed).toContain(
+          "search_library.query",
+        );
+        expect(JSON.stringify(schema), stubbed).toContain("more_tools({tool})");
+      }
+      for (const [topic, toolName] of [
+        ["organize", "uncollect_literatures"],
+        ["intake", "acquire_pdf_preview"],
+      ] as const) {
+        const topicReply = await httpClient.callTool({
+          name: "more_tools",
+          arguments: { topic },
+        });
+        const def = (
+          topicReply.structuredContent as {
+            result: { tools: { name: string; inputSchema: unknown }[] };
+          }
+        ).result.tools.find((t) => t.name === toolName)!;
+        expect(JSON.stringify(def.inputSchema), toolName).toContain(
+          "search_library.query",
+        );
+        expect(JSON.stringify(def.inputSchema), toolName).toContain(
+          "more_tools({tool})",
+        );
+      }
+      const independentStrict = (schema: Schema<unknown>) => {
+        const js = toJsonSchema(schema, { mode: "strict" });
+        return Object.hasOwn(js, "type") ? js : { type: "object", ...js };
+      };
+      for (const target of [...MIGRATED_TOOLS, ...MOVED_TO_ON_DEMAND]) {
         const single = await httpClient.callTool({
           name: "more_tools",
           arguments: { tool: target },
         });
         expect(single.isError, target).not.toBe(true);
+        const dsl = MIGRATED_DSL[target];
+        const expectedDef = dsl
+          ? {
+              ...(target === "shared_view_show"
+                ? httpList.tools.find((t) => t.name === target)
+                : stdioByName.get(target)),
+              inputSchema: independentStrict(dsl),
+            }
+          : stdioByName.get(target);
         expect(
           (single.structuredContent as { result: unknown }).result,
           target,
-        ).toEqual(stdioByName.get(target));
+        ).toEqual(expectedDef);
       }
       for (const badArgs of [
         { topic: "intake", tool: "intake_batches" },

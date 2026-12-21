@@ -84,6 +84,7 @@ import {
   MAINTENANCE_TOOLS,
   QUERY_TOOLS,
   SHARED_VIEW_TOOLS,
+  TOOL_STRICT_SCHEMAS,
 } from "./tools.js";
 
 export interface McpOptions {
@@ -361,18 +362,21 @@ function resolveMoreTools(
     throw new McpInputInvalidError(
       "Pass either 'topic' or 'tool' to more_tools, not both.",
     );
+  const toDef = (def: Tool, inputSchema = def.inputSchema) => ({
+    name: def.name,
+    description: def.description,
+    inputSchema,
+    annotations: def.annotations,
+  });
   if (toolName !== undefined) {
     const def = toolsByName.get(String(toolName));
     if (!def)
       throw new McpInputInvalidError(
         `Unknown tool '${String(toolName)}'. Call more_tools({}) to list available topics and tool names.`,
       );
-    return result({
-      name: def.name,
-      description: def.description,
-      inputSchema: def.inputSchema,
-      annotations: def.annotations,
-    });
+    return result(
+      toDef(def, TOOL_STRICT_SCHEMAS.get(def.name) ?? def.inputSchema),
+    );
   }
   if (topic === undefined)
     return result({
@@ -392,16 +396,7 @@ function resolveMoreTools(
     topic: entry.topic,
     tools: entry.tools.flatMap((name) => {
       const def = toolsByName.get(name);
-      return def
-        ? [
-            {
-              name: def.name,
-              description: def.description,
-              inputSchema: def.inputSchema,
-              annotations: def.annotations,
-            },
-          ]
-        : [];
+      return def ? [toDef(def)] : [];
     }),
   });
 }
@@ -442,10 +437,17 @@ export function createMcpServer(options: McpOptions = {}) {
         }),
         ...HTTP_DISCOVERY_TOOLS,
       ]
-    : tools;
+    : tools.map((entry) =>
+        TOOL_STRICT_SCHEMAS.has(entry.name)
+          ? { ...entry, inputSchema: TOOL_STRICT_SCHEMAS.get(entry.name)! }
+          : entry,
+      );
   const ajv = new Ajv2020({ strict: false, allErrors: true });
   const validators = new Map(
-    tools.map((item) => [item.name, ajv.compile(item.inputSchema)]),
+    tools.map((item) => [
+      item.name,
+      ajv.compile(TOOL_STRICT_SCHEMAS.get(item.name) ?? item.inputSchema),
+    ]),
   );
   const discoveryValidators = options.httpAccess
     ? new Map(

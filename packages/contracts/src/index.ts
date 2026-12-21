@@ -1,4 +1,39 @@
-import { parseTextLevel, type TextLevel } from "./draft-document.js";
+// Load-bearing import order: keeps module initialization order stable on cold load.
+import {
+  LITERATURE_STATUSES,
+  MISSING_STEPS,
+  parseLibraryQueryFromDsl,
+  type CollectionScope,
+  type LiteratureStatus,
+  type MinMaterialLevel,
+  type MissingStep,
+  type TextLevel,
+  type VersionRole,
+} from "./library-query-schema.js";
+export {
+  ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
+  COLLECTION_SCOPES,
+  COLLECT_LITERATURES_TOOL_SCHEMA,
+  LIBRARY_COUNTS_TOOL_SCHEMA,
+  LIBRARY_QUERY_PARTIAL_SCHEMA,
+  LIBRARY_QUERY_SCHEMA,
+  LIBRARY_QUERY_STUBS,
+  LIBRARY_QUERY_STUB_SCHEMA,
+  LITERATURE_STATUSES,
+  MIN_MATERIAL_LEVELS,
+  MISSING_STEPS,
+  SEARCH_LIBRARY_TOOL_SCHEMA,
+  SHARED_VIEW_SHOW_TOOL_SCHEMA,
+  TEXT_LEVELS,
+  VERSION_ROLES,
+  type CollectionScope,
+  type LiteratureStatus,
+  type MinMaterialLevel,
+  type MissingStep,
+  type TextLevel,
+  type VersionRole,
+} from "./library-query-schema.js";
+import { parseTextLevel } from "./draft-document.js";
 import {
   assertRawContractText,
   ContractTextValidation,
@@ -15,11 +50,7 @@ import {
   type LiteratureChildCounts,
 } from "./library-table.js";
 export type { IntakeOrigin, LiteratureChildCounts } from "./library-table.js";
-import {
-  parseLibraryQueryOptionalFields,
-  type LibrarySearchTotal,
-  type MinMaterialLevel,
-} from "./library-counts.js";
+import { type LibrarySearchTotal } from "./library-counts.js";
 import {
   parseDraftFacts,
   parseLiteratureDefaultText,
@@ -52,8 +83,6 @@ export * from "./model-configuration.js";
 export * from "./snapshots.js";
 export * from "./archive.js";
 import {
-  PUBLICATION_FORMS,
-  ARTICLE_KINDS,
   parsePublicationForm,
   parseArticleKind,
   type PublicationForm,
@@ -204,20 +233,6 @@ export type SourceKind =
   | "analysis"
   | "user";
 export type AuthorKind = "person" | "organization" | "unknown";
-export type VersionRole =
-  | "published"
-  | "accepted-manuscript"
-  | "preprint"
-  | "other";
-export const LITERATURE_STATUSES = [
-  "UNREVIEWED",
-  "ASSET_READY",
-  "ARCHIVING",
-  "ARCHIVE_FAILED",
-  "READY",
-  "EXCLUDED",
-] as const;
-export type LiteratureStatus = (typeof LITERATURE_STATUSES)[number];
 
 export interface Provenance {
   readonly provenance_id: ProvenanceId;
@@ -285,22 +300,9 @@ export interface Asset {
   readonly media_type: string;
   readonly path: RelativeArtifactPath;
 }
-export const MISSING_STEPS = [
-  "arrange",
-  "render",
-  "primary-pdf",
-  "raw-parse",
-  "proofread",
-  "document",
-  "structure",
-  "metadata",
-  "references",
-  "tags",
-] as const;
-export type MissingStep = (typeof MISSING_STEPS)[number];
 export interface LibraryQuery {
   /** `candidates`: visible papers that are not in the library. */
-  readonly collection_scope?: "collected" | "all" | "candidates";
+  readonly collection_scope?: CollectionScope;
   readonly min_material_level?: MinMaterialLevel | null;
   readonly has_primary_pdf?: boolean | null;
   readonly needs_metadata?: boolean;
@@ -1435,195 +1437,7 @@ export function parseAsset(value: unknown): Asset {
   });
 }
 export function parseLibraryQuery(value: unknown): LibraryQuery {
-  const record = exact(
-    {
-      intake_batch_ids: [],
-      subject_terms: [],
-      tags: undefined,
-      folder: undefined,
-      recently_opened: undefined,
-      deleted: undefined,
-      ...object(value, []),
-    },
-    [
-      "text",
-      "title",
-      "author",
-      "author_orcids",
-      "identifiers",
-      "publication_year_from",
-      "publication_year_to",
-      "venue",
-      "publisher",
-      "publication_forms",
-      "article_kinds",
-      "languages",
-      "keywords",
-      "subject_terms",
-      "intake_batch_ids",
-      "version_roles",
-      "statuses",
-      "missing_steps",
-      "needs_manual_pdf",
-      "discovery_run_ids",
-      "tags",
-      "folder",
-      "recently_opened",
-      "deleted",
-      ...[
-        "collection_scope",
-        "min_material_level",
-        "has_primary_pdf",
-        "needs_metadata",
-        "text_levels",
-        "has_draft_differences",
-        "has_image_only_pages",
-        "cited_by_results",
-        "has_unfound_citations",
-      ].filter((key) => Object.hasOwn(object(value, []), key)),
-    ],
-    [],
-  );
-  const from = optionalInteger(record.publication_year_from, [
-    "publication_year_from",
-  ]);
-  const to = optionalInteger(record.publication_year_to, [
-    "publication_year_to",
-  ]);
-  if (from !== null && to !== null && from > to) fail([]);
-  if ([from, to].some((year) => year !== null && (year < 1 || year > 9999)))
-    fail([]);
-  return Object.freeze({
-    ...(Object.hasOwn(record, "collection_scope")
-      ? {
-          collection_scope: enumeration(
-            record.collection_scope,
-            ["collected", "all", "candidates"] as const,
-            ["collection_scope"],
-          ),
-        }
-      : {}),
-    ...(Object.hasOwn(record, "needs_metadata")
-      ? { needs_metadata: wireBoolean(record.needs_metadata) }
-      : {}),
-    ...(record.has_primary_pdf === null || record.has_primary_pdf === undefined
-      ? {}
-      : { has_primary_pdf: wireBoolean(record.has_primary_pdf) }),
-    text: nullableText(record.text, ["text"]),
-    title: nullableText(record.title, ["title"]),
-    author: nullableText(record.author, ["author"]),
-    author_orcids: list(
-      record.author_orcids,
-      ["author_orcids"],
-      (item, path) => {
-        const candidate = text(item, path, true).toUpperCase();
-        if (!validOrcid(candidate)) fail(path);
-        return candidate;
-      },
-    ),
-    identifiers: list(record.identifiers, ["identifiers"], parseIdentifier),
-    publication_year_from: from,
-    publication_year_to: to,
-    venue: nullableText(record.venue, ["venue"]),
-    publisher: nullableText(record.publisher, ["publisher"]),
-    publication_forms: list(
-      record.publication_forms,
-      ["publication_forms"],
-      (item, path) => enumeration(item, PUBLICATION_FORMS, path),
-    ),
-    article_kinds: list(record.article_kinds, ["article_kinds"], (item, path) =>
-      enumeration(item, ARTICLE_KINDS, path),
-    ),
-    languages: list(record.languages, ["languages"], (item, path) =>
-      text(item, path, true),
-    ),
-    intake_batch_ids: list(
-      record.intake_batch_ids,
-      ["intake_batch_ids"],
-      (v, p) => id<"IntakeBatchId">(v, p),
-    ),
-    subject_terms: list(record.subject_terms, ["subject_terms"], (v, p) =>
-      text(v, p, true),
-    ),
-    keywords: list(record.keywords, ["keywords"], (item, path) =>
-      text(item, path, true),
-    ),
-    version_roles: list<VersionRole>(
-      record.version_roles,
-      ["version_roles"],
-      (item, path) =>
-        enumeration(
-          item,
-          ["published", "accepted-manuscript", "preprint", "other"],
-          path,
-        ),
-    ),
-    statuses: list<LiteratureStatus>(
-      record.statuses,
-      ["statuses"],
-      (item, path) => enumeration(item, LITERATURE_STATUSES, path),
-    ),
-    missing_steps: list<MissingStep>(
-      record.missing_steps,
-      ["missing_steps"],
-      (item, path) => enumeration(item, MISSING_STEPS, path),
-    ),
-    needs_manual_pdf:
-      record.needs_manual_pdf === null
-        ? null
-        : typeof record.needs_manual_pdf === "boolean"
-          ? record.needs_manual_pdf
-          : fail(["needs_manual_pdf"]),
-    ...(record.tags === undefined
-      ? {}
-      : {
-          tags: (() => {
-            const t = exact(record.tags, ["ids", "mode"], []);
-            const ids = list(t.ids, ["tags", "ids"], (v, p) =>
-              text(v, p, true),
-            );
-            if (ids.length > 64 || ids.some((x) => x.length > 256))
-              fail(["tags"]);
-            return Object.freeze({
-              ids,
-              mode: enumeration(t.mode, ["primary", "any"] as const, [
-                "tags",
-                "mode",
-              ]),
-            });
-          })(),
-        }),
-    ...(record.folder === undefined
-      ? {}
-      : {
-          folder:
-            record.folder === null
-              ? null
-              : (() => {
-                  const f = exact(
-                    record.folder,
-                    ["id", "include_descendants"],
-                    [],
-                  );
-                  return {
-                    id: parseAssetId(f.id),
-                    include_descendants: wireBoolean(f.include_descendants),
-                  };
-                })(),
-        }),
-    ...(record.recently_opened === undefined
-      ? {}
-      : { recently_opened: wireBoolean(record.recently_opened) }),
-    ...(record.deleted === undefined
-      ? {}
-      : { deleted: wireBoolean(record.deleted) }),
-    discovery_run_ids: list(
-      record.discovery_run_ids,
-      ["discovery_run_ids"],
-      (item, path) => id<"DiscoveryRunId">(item, path),
-    ),
-    ...parseLibraryQueryOptionalFields(record),
-  });
+  return parseLibraryQueryFromDsl(value, parseIdentifier, validOrcid, fail);
 }
 export function parseStableFailure(value: unknown): StableFailure {
   const record = exact(value, ["code", "reason", "action", "retryable"], []);

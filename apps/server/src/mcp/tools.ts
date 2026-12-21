@@ -1,9 +1,16 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
+  ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
+  COLLECT_LITERATURES_TOOL_SCHEMA,
   INTAKE_BIBLIOGRAPHY_FORMATS,
-  LIBRARY_SORTS,
+  LIBRARY_COUNTS_TOOL_SCHEMA,
+  LIBRARY_QUERY_STUBS,
   METADATA_FIELDS,
+  SEARCH_LIBRARY_TOOL_SCHEMA,
+  SHARED_VIEW_SHOW_TOOL_SCHEMA,
+  toJsonSchema,
   TRANSLATION_LANGUAGES,
+  type Schema,
 } from "@sciretriever/contracts";
 import {
   TAG_MANAGE_OPERATIONS,
@@ -170,6 +177,32 @@ function tool(
           openWorldHint: mode.openWorld ?? false,
         };
   return { name, description, inputSchema, annotations };
+}
+const strictSchemas = new Map<string, Tool["inputSchema"]>();
+export const TOOL_STRICT_SCHEMAS: ReadonlyMap<string, Tool["inputSchema"]> =
+  strictSchemas;
+const asRootObject = (js: Record<string, unknown>) =>
+  (Object.hasOwn(js, "type")
+    ? js
+    : { type: "object", ...js }) as Tool["inputSchema"];
+function contractTool(
+  name: string,
+  description: string,
+  schema: Schema<unknown>,
+  mode: true | ToolMode = true,
+): Tool {
+  strictSchemas.set(
+    name,
+    asRootObject(toJsonSchema(schema, { mode: "strict" })),
+  );
+  return tool(
+    name,
+    description,
+    asRootObject(
+      toJsonSchema(schema, { mode: "wire", stubs: LIBRARY_QUERY_STUBS }),
+    ),
+    mode,
+  );
 }
 const [WP, WW, WR] = withdrawalTools(
   tool,
@@ -420,10 +453,10 @@ export const QUERY_TOOLS: readonly Tool[] = [
       ["query", "limit"],
     ),
   ),
-  tool(
+  contractTool(
     "acquire_pdf_preview",
-    "Preview the frozen PDF acquisition scope. selector is {kind:query,query,sort,limit} or {kind:literatures,literature_ids}.",
-    object({ selector: { type: "object" } }),
+    "Preview the frozen PDF acquisition scope without starting downloads (query selector takes sort and limit; limit:null previews all matches). Returns disjoint counts.",
+    ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
   ),
   tool(
     "agent_sessions",
@@ -680,10 +713,10 @@ export const QUERY_TOOLS: readonly Tool[] = [
       request: { type: "object" },
     }),
   ),
-  tool(
+  contractTool(
     "library_counts",
-    "Count library quick filters for a LibraryQuery (ignoring statuses, needs_manual_pdf, and min_material_level). full_text counts papers across sibling versions; statuses, with_primary_pdf, and overlapping material_levels ({original, text, proofread}) count versions. count_truncated/scan_incomplete mark bounded scopes; pass next_window_cursor as window_cursor.",
-    object({ query: { type: "object" }, window_cursor: text }, ["query"]),
+    "Count library quick filters (ignoring statuses, needs_manual_pdf, min_material_level). full_text counts papers; statuses, with_primary_pdf, and material_levels count versions. count_truncated/scan_incomplete mark bounded scopes; pass next_window_cursor to continue.",
+    LIBRARY_COUNTS_TOOL_SCHEMA,
   ),
   tool(
     "library_exact_count",
@@ -703,41 +736,10 @@ export const QUERY_TOOLS: readonly Tool[] = [
       ],
     },
   ),
-  tool(
+  contractTool(
     "search_library",
-    "Search or list existing literature with LibraryQuery filters, sort, and pagination (or legacy text); never triggers discovery or downloads. Each item includes default text document_version_id (or null). Non-empty query.text defaults sort to relevance. query.deleted: true lists recently deleted papers. Returns items, total, cursors.",
-    {
-      type: "object",
-      oneOf: [
-        object(
-          {
-            text: nullable(text),
-            limit: { type: "integer", minimum: 1, maximum: 100 },
-            cursor: nullable(text),
-            window_cursor: text,
-          },
-          ["text"],
-        ),
-        object(
-          {
-            query: {
-              type: "object",
-              description:
-                "LibraryQuery filters: text, title, author, author_orcids, identifiers, publication_year_from/to, venue, publisher, publication_forms, article_kinds, languages, keywords, version_roles, statuses, missing_steps, needs_manual_pdf, min_material_level (original|text|proofread), has_primary_pdf, needs_metadata, discovery_run_ids, text_levels, has_draft_differences, has_image_only_pages, cited_by_results, has_unfound_citations, collection_scope, folder, recently_opened, deleted.",
-            },
-            limit: { type: "integer", minimum: 1, maximum: 100 },
-            cursor: nullable(text),
-            window_cursor: text,
-            sort: {
-              enum: ["deleted-desc", ...LIBRARY_SORTS],
-              description:
-                "Sort order. added-desc/asc orders by scope-specific added time (folder > batch/discovery > collected > intake); author/venue/publisher-asc/desc use normalized sort keys with missing values last; scopes over 10,000 rows accept indexed sorts such as added-desc.",
-            },
-          },
-          ["query"],
-        ),
-      ],
-    },
+    "Search or list existing literature; never triggers discovery or downloads. Each item includes default text document_version_id (or null). Non-empty query.text defaults sort to relevance; query.deleted: true lists recently deleted papers. Returns items, total, and cursors.",
+    SEARCH_LIBRARY_TOOL_SCHEMA,
   ),
   tool(
     "read_literature",
@@ -1013,36 +1015,16 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     object({ literature_id: id }),
     WRITE_LOCAL,
   ),
-  tool(
+  contractTool(
     "collect_literatures",
-    "Collect selected literature versions. Pass literature IDs or a library query (omitting collection_scope on an unfiltered query targets collected papers only; pass collection_scope:'candidates' or 'all' to collect candidates). Reports target_count, newly_collected, and effective collection_scope for query selectors.",
-    object({
-      selector: {
-        oneOf: [
-          object({
-            kind: { const: "literatures" },
-            literature_ids: { type: "array", minItems: 1, items: id },
-          }),
-          object({ kind: { const: "query" }, query: { type: "object" } }),
-        ],
-      },
-    }),
+    "Collect selected literature versions into the library. An unfiltered query without collection_scope targets collected papers only (set 'candidates' or 'all' to collect candidates). Returns target_count and newly_collected.",
+    COLLECT_LITERATURES_TOOL_SCHEMA,
     WRITE_LOCAL,
   ),
-  tool(
+  contractTool(
     "uncollect_literatures",
-    "Remove selected papers from the library back to candidates and drop folder memberships (bibliography, files, text, marks and tags stay). Pass literature_ids or a LibraryQuery (omitting collection_scope on an unfiltered query targets collected papers only; pass 'all' to include candidates). Reports target_count, removed, folder_members_removed and effective collection_scope.",
-    object({
-      selector: {
-        oneOf: [
-          object({
-            kind: { const: "literatures" },
-            literature_ids: { type: "array", minItems: 1, items: id },
-          }),
-          object({ kind: { const: "query" }, query: { type: "object" } }),
-        ],
-      },
-    }),
+    "Move selected papers back to candidates and drop folder memberships (files, text, marks and tags stay). An unfiltered query defaults to collected papers; pass collection_scope:'all' to include candidates. Returns target_count, removed, folder_members_removed and effective scope.",
+    COLLECT_LITERATURES_TOOL_SCHEMA,
     DESTRUCTIVE_LOCAL,
   ),
   tool(
@@ -1500,13 +1482,10 @@ export const SHARED_VIEW_TOOLS: readonly Tool[] = [
     object({}),
     true,
   ),
-  tool(
+  contractTool(
     "shared_view_show",
-    "Send a waiting 'show to person' item to open Web pages (opens only on user click; returns {show_id, open_pages}). Pass note (1-200 chars) and target: {kind:'literature', literature_id, location?} (PDF page numbers in location are 1-based; proofread_page = shared_view_page - 1), {kind:'scope', folder_id|batch_id|filter_id|query}, or {kind:'address', address}.",
-    object({
-      target: { type: "object" },
-      note: { type: "string", minLength: 1, maxLength: 200 },
-    }),
+    "Send a waiting 'show to person' item to open Web pages (opens only on user click). PDF pages in location are 1-based (proofread_page = shared_view_page - 1); rects are [x,y,w,h]. Returns show_id, open_pages.",
+    SHARED_VIEW_SHOW_TOOL_SCHEMA,
     WRITE_LOCAL,
   ),
 ];

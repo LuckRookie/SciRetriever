@@ -22,6 +22,7 @@ import {
   HTTP_DISCOVERY_TOOLS,
   QUERY_TOOLS,
   MAINTENANCE_TOOLS,
+  TOOL_STRICT_SCHEMAS,
 } from "../src/mcp/tools.js";
 import { MachineRouteRegistry } from "../src/workbench/machine-http.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
@@ -276,6 +277,7 @@ it("uses the official HTTP client, lists the full tool set and matches the share
     expect(localTools.map((t) => t.name)).toEqual(
       [...QUERY_TOOLS, ...MAINTENANCE_TOOLS].map((t) => t.name),
     );
+    expect(JSON.stringify(localTools)).not.toContain("more_tools");
     const localByName = new Map(localTools.map((t) => [t.name, t]));
     for (const t of tools) {
       if (
@@ -285,7 +287,14 @@ it("uses the official HTTP client, lists the full tool set and matches the share
         t.name === "call_tool"
       )
         continue;
-      expect(t).toEqual(localByName.get(t.name));
+      const localTool = localByName.get(t.name);
+      if (TOOL_STRICT_SCHEMAS.has(t.name)) {
+        expect(localTool?.inputSchema).toEqual(TOOL_STRICT_SCHEMAS.get(t.name));
+        expect(localTool?.description).toBe(t.description);
+        expect(localTool?.annotations).toEqual(t.annotations);
+      } else {
+        expect(t).toEqual(localTool);
+      }
     }
     for (const [name, args] of [
       ["status", {}],

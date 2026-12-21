@@ -19,7 +19,8 @@ import {
 } from "./archive-text.js";
 import type { RawParseSourceProfile } from "./raw-parsing.js";
 
-export type TextLevel = "draft" | "proofread";
+import { TEXT_LEVELS, type TextLevel } from "./library-query-schema.js";
+export { TEXT_LEVELS, type TextLevel };
 export function parseTextLevel(value: unknown): TextLevel {
   if (value !== "draft" && value !== "proofread") fail();
   return value;

@@ -1,8 +1,15 @@
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import {
+  ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
+  COLLECT_LITERATURES_TOOL_SCHEMA,
   ContractValidationError,
+  LIBRARY_COUNTS_TOOL_SCHEMA,
+  LIBRARY_QUERY_STUBS,
+  SEARCH_LIBRARY_TOOL_SCHEMA,
+  SHARED_VIEW_SHOW_TOOL_SCHEMA,
   parseFolderOperation,
+  parseLibraryQuery,
   parseLibrarySearchRequest,
   parseLiteratureMetadata,
   tagInteger,
@@ -383,5 +390,254 @@ describe("contract schema DSL", () => {
         ),
       ),
     ).toEqual([{ path: "__proto__", reason: "unexpected field" }]);
+  });
+
+  it("preserves parseLibraryQuery valid normalization and invalid rejection parity", () => {
+    const {
+      subject_terms: _st,
+      intake_batch_ids: _ib,
+      ...baseQ
+    } = parseLibrarySearchRequest({ query: {} }).query;
+    void _st;
+    void _ib;
+    const minimal = parseLibraryQuery(baseQ);
+    expect(Object.isFrozen(minimal)).toBe(true);
+    expect(minimal.intake_batch_ids).toEqual([]);
+    expect(minimal.subject_terms).toEqual([]);
+    expect(minimal).not.toHaveProperty("has_primary_pdf");
+
+    const full = parseLibraryQuery({
+      ...baseQ,
+      text: "  caf\u0065\u0301  ",
+      author_orcids: [" 0000-0002-1694-233x "],
+      identifiers: [
+        { namespace: "isbn", value: "978-0-13-110362-7" },
+        { namespace: " DOI ", value: "DOI:10.1234/Test.1" },
+      ],
+      publication_year_from: 2020,
+      publication_year_to: 2024,
+      publication_forms: ["journal-article"],
+      article_kinds: ["review"],
+      version_roles: ["published"],
+      statuses: ["READY"],
+      missing_steps: ["primary-pdf"],
+      needs_manual_pdf: false,
+      intake_batch_ids: [ID],
+      discovery_run_ids: [ID],
+      subject_terms: ["  optics  "],
+      collection_scope: "collected",
+      min_material_level: "text",
+      has_primary_pdf: true,
+      needs_metadata: false,
+      text_levels: ["proofread", "draft", "draft"],
+      has_draft_differences: true,
+      has_image_only_pages: false,
+      cited_by_results: true,
+      has_unfound_citations: false,
+      tags: { ids: ["  tag-1  "], mode: "primary" },
+      folder: { id: ID, include_descendants: true },
+      recently_opened: true,
+      deleted: false,
+    });
+    expect(full.text).toBe("café");
+    expect(full.author_orcids).toEqual(["0000-0002-1694-233X"]);
+    expect(full.identifiers).toEqual([
+      { namespace: "isbn", value: "978-0-13-110362-7" },
+      { namespace: "doi", value: "10.1234/test.1" },
+    ]);
+    expect(full.subject_terms).toEqual(["optics"]);
+    expect(full.text_levels).toEqual(["draft", "proofread"]);
+    expect(full.tags).toEqual({ ids: ["tag-1"], mode: "primary" });
+
+    const stripped = parseLibraryQuery({
+      ...baseQ,
+      min_material_level: null,
+      has_primary_pdf: null,
+      text_levels: [],
+      has_draft_differences: null,
+      has_image_only_pages: null,
+      cited_by_results: null,
+      has_unfound_citations: null,
+      folder: null,
+    });
+    for (const k of [
+      "min_material_level",
+      "has_primary_pdf",
+      "text_levels",
+      "has_draft_differences",
+      "has_image_only_pages",
+      "cited_by_results",
+      "has_unfound_citations",
+    ])
+      expect(stripped).not.toHaveProperty(k);
+    expect(stripped.folder).toBeNull();
+
+    const FULL_ORACLE =
+      '{"collection_scope":"collected","needs_metadata":false,"has_primary_pdf":true,"text":"café","title":null,"author":null,"author_orcids":["0000-0002-1694-233X"],"identifiers":[{"namespace":"isbn","value":"978-0-13-110362-7"},{"namespace":"doi","value":"10.1234/test.1"}],"publication_year_from":2020,"publication_year_to":2024,"venue":null,"publisher":null,"publication_forms":["journal-article"],"article_kinds":["review"],"languages":["en"],"intake_batch_ids":["00000000-0000-0000-0000-000000000001"],"subject_terms":["optics"],"keywords":["k"],"version_roles":["published"],"statuses":["READY"],"missing_steps":["primary-pdf"],"needs_manual_pdf":false,"tags":{"ids":["tag-1"],"mode":"primary"},"folder":{"id":"00000000-0000-0000-0000-000000000001","include_descendants":true},"recently_opened":true,"deleted":false,"discovery_run_ids":["00000000-0000-0000-0000-000000000001"],"min_material_level":"text","text_levels":["draft","proofread"],"has_draft_differences":true,"has_image_only_pages":false,"cited_by_results":true,"has_unfound_citations":false}';
+    const STRIPPED_ORACLE =
+      '{"collection_scope":"all","needs_metadata":false,"text":"café","title":null,"author":null,"author_orcids":["0000-0002-1694-233X"],"identifiers":[{"namespace":"isbn","value":"978-0-13-110362-7"},{"namespace":"doi","value":"10.1234/test.1"}],"publication_year_from":2020,"publication_year_to":2024,"venue":null,"publisher":null,"publication_forms":["journal-article"],"article_kinds":["review"],"languages":["en"],"intake_batch_ids":["00000000-0000-0000-0000-000000000001"],"subject_terms":["optics"],"keywords":["k"],"version_roles":["published"],"statuses":["READY"],"missing_steps":["primary-pdf"],"needs_manual_pdf":false,"tags":{"ids":["tag-1"],"mode":"primary"},"folder":null,"recently_opened":true,"deleted":false,"discovery_run_ids":["00000000-0000-0000-0000-000000000001"]}';
+    const fullInput = {
+      ...baseQ,
+      text: "  caf\u0065\u0301  ",
+      author_orcids: [" 0000-0002-1694-233x "],
+      identifiers: [
+        { namespace: "isbn", value: "978-0-13-110362-7" },
+        { namespace: " DOI ", value: "DOI:10.1234/Test.1" },
+      ],
+      publication_year_from: 2020,
+      publication_year_to: 2024,
+      publication_forms: ["journal-article"],
+      article_kinds: ["review"],
+      languages: ["en"],
+      intake_batch_ids: [ID],
+      subject_terms: ["  optics  "],
+      keywords: ["k"],
+      version_roles: ["published"],
+      statuses: ["READY"],
+      missing_steps: ["primary-pdf"],
+      needs_manual_pdf: false,
+      discovery_run_ids: [ID],
+      collection_scope: "collected",
+      min_material_level: "text",
+      has_primary_pdf: true,
+      needs_metadata: false,
+      text_levels: ["proofread", "draft", "draft"],
+      has_draft_differences: true,
+      has_image_only_pages: false,
+      cited_by_results: true,
+      has_unfound_citations: false,
+      tags: { ids: ["  tag-1  "], mode: "primary" },
+      folder: { id: ID, include_descendants: true },
+      recently_opened: true,
+      deleted: false,
+    };
+    expect(JSON.stringify(parseLibraryQuery(fullInput))).toBe(FULL_ORACLE);
+    expect(
+      JSON.stringify(
+        parseLibraryQuery({
+          ...fullInput,
+          collection_scope: "all",
+          has_primary_pdf: null,
+          min_material_level: null,
+          text_levels: [],
+          has_draft_differences: null,
+          has_image_only_pages: null,
+          cited_by_results: null,
+          has_unfound_citations: null,
+          folder: null,
+        }),
+      ),
+    ).toBe(STRIPPED_ORACLE);
+
+    for (const bad of [
+      null,
+      [],
+      { ...baseQ, extra: 1 },
+      { ...baseQ, publication_year_from: 0 },
+      { ...baseQ, publication_year_to: 10000 },
+      { ...baseQ, publication_year_from: 2025, publication_year_to: 2020 },
+      { ...baseQ, collection_scope: null },
+      { ...baseQ, needs_metadata: null },
+      { ...baseQ, recently_opened: null },
+      { ...baseQ, deleted: null },
+      { ...baseQ, text_levels: null },
+      { ...baseQ, text_levels: ["bad"] },
+      { ...baseQ, tags: null },
+      { ...baseQ, tags: { ids: Array(65).fill("t"), mode: "any" } },
+      { ...baseQ, tags: { ids: ["x".repeat(257)], mode: "any" } },
+      { ...baseQ, tags: { ids: ["t"], mode: "bad" } },
+      { ...baseQ, author_orcids: ["0000-0002-1825-0090"] },
+      { ...baseQ, identifiers: [{ namespace: "doi", value: "bad" }] },
+      { ...baseQ, intake_batch_ids: ["bad-uuid"] },
+      { ...baseQ, text: "   " },
+      { ...baseQ, text: "a\u0000b" },
+    ]) {
+      let caught: unknown;
+      try {
+        parseLibraryQuery(bad);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught, JSON.stringify(bad)).toBeInstanceOf(
+        ContractValidationError,
+      );
+      expect((caught as ContractValidationError).code).toBe("invalid-contract");
+    }
+
+    // Every migrated MCP tool strict schema compiles under Ajv2020 and accepts valid samples.
+    const ajv = new Ajv2020({ strict: false, allErrors: true });
+    const toolCases: readonly [s.Schema<unknown>, readonly unknown[]][] = [
+      [
+        SEARCH_LIBRARY_TOOL_SCHEMA,
+        [
+          { text: "optics", limit: 20, cursor: null },
+          { text: null },
+          { query: {} },
+          {
+            query: {
+              identifiers: [{ namespace: "isbn", value: "978-0-13-110362-7" }],
+              author_orcids: [" 0000-0002-1694-233x "],
+              min_material_level: null,
+              text_levels: [],
+              folder: null,
+            },
+            sort: "deleted-desc",
+            limit: 100,
+          },
+        ],
+      ],
+      [LIBRARY_COUNTS_TOOL_SCHEMA, [{ query: {} }, { query: { text: "a" } }]],
+      [
+        COLLECT_LITERATURES_TOOL_SCHEMA,
+        [
+          { selector: { kind: "literatures", literature_ids: [ID, ID] } },
+          { selector: { kind: "query", query: {} } },
+        ],
+      ],
+      [
+        ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
+        [
+          { selector: { kind: "literatures", literature_ids: [ID, ID] } },
+          {
+            selector: {
+              kind: "query",
+              query: {},
+              sort: "collected-desc",
+              limit: null,
+            },
+          },
+        ],
+      ],
+      [
+        SHARED_VIEW_SHOW_TOOL_SCHEMA,
+        [
+          {
+            target: {
+              kind: "literature",
+              literature_id: ID,
+              location: {
+                pdf: { sha256: HASH, page: 1, rects: [[0, 0, 10, 10]] },
+              },
+            },
+            note: "  " + "a".repeat(198) + "  ",
+          },
+          { target: { kind: "scope", query: {} }, note: "ok" },
+          { target: { kind: "address", address: "/?view=lib" }, note: "ok" },
+        ],
+      ],
+    ];
+    for (const [schema, samples] of toolCases) {
+      const validate = ajv.compile(s.toJsonSchema(schema, { mode: "strict" }));
+      for (const sample of samples)
+        expect(validate(sample), JSON.stringify(sample)).toBe(true);
+    }
+    const wireStub = s.toJsonSchema(LIBRARY_COUNTS_TOOL_SCHEMA, {
+      mode: "wire",
+      stubs: LIBRARY_QUERY_STUBS,
+    }) as { properties: { query: Record<string, unknown> } };
+    expect(wireStub.properties.query).not.toHaveProperty("properties");
+    expect(String(wireStub.properties.query.description)).toContain(
+      "search_library.query",
+    );
   });
 });

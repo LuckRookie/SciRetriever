@@ -672,9 +672,9 @@ describe("library table sorts, row fields, >10k limits, and added-at migration",
       const searchTool = QUERY_TOOLS.find((t) => t.name === "search_library");
       const sortEnum = (
         searchTool?.inputSchema as {
-          oneOf?: Array<{ properties?: { sort?: { enum?: string[] } } }>;
+          anyOf?: Array<{ properties?: { sort?: { enum?: string[] } } }>;
         }
-      )?.oneOf?.[1]?.properties?.sort?.enum;
+      )?.anyOf?.[1]?.properties?.sort?.enum;
       expect(sortEnum).toEqual(["deleted-desc", ...LIBRARY_SORTS]);
     } finally {
       db.close();
