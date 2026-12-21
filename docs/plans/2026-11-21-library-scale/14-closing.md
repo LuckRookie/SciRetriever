@@ -170,3 +170,4 @@
 - 2026-12-21：部署 f205df43（沙箱 34/34 passed）：MCP wire 模式改用由合同 DSL 生成的紧凑签名（任务 196，`tools/list` 23,756 字符）；批量补全 `all-pending` 显式只补已收录（任务 197，Owner 当日定）。另知 `database-completion-scope` 6 条测试因 d6c30736 后夹具未收录而失败，待收尾 CI Full 一并找全。
 - 2026-12-21：部署 ae3c01e8（沙箱 34/34 passed）：`document_read`、`search_context`、`archive_manage` 的参数改由合同 DSL 生成（任务 198，`tools/list` 26,416 字符）；DSL 工具运行期不再先跑 Ajv，报错回到 `invalid-contract` 带精确字段路径。随后推送并触发收尾 CI Full（Owner 当日同意）。
 - 2026-12-21：部署 f7ce7d6b（沙箱 34/34 passed）：推送 CI 快测 11 条失败已修——CLI 缺库报错不再先加载 SQLite（9172286c 起的回归）、题名无实体时不碰 DOM（407c5dd9 起的回归）、`shared_view_query` 描述恢复 timestamp，其余 8 条为 `d6c30736`、`6407e980`、READY 改名后的过期测试；主检出 10 个文件 39/39。
+- 2026-12-21：部署 dfc4a934（沙箱 34/34 passed）：CI Full 50789304366 的 32 个失败文件已修（任务 202–204 与前端一轮）。真回归 6 处：重复 close() 不再共享同一 Promise（0a75d954）、Zotero 批次撤不回（eaa22bd3）、窄主区开始选中时行下移 38 px（0749fc55）、J 在笔记列表到达前开空白稿纸、批注层读失败后不等重试续读、染墨球无墨色底色；其余为本周设计与合同变化后的过期测试。
