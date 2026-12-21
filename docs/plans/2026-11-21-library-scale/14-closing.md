@@ -159,3 +159,4 @@
 - 2026-12-21：部署 f18b3c6b（沙箱 34/34 passed）：热修，基于 e9d52e20 加 1377a54f——门户与库服务请求头上限 8 KiB→64 KiB，Owner 浏览器因 localhost 共享 cookie 过大全站 431；20 KB Cookie 实测返回 303。第二道压缩（5ad5747f）仍未部署，等对照验证。
 - 2026-12-21：部署 4399ac27（沙箱 34/34 passed）：材料三档迁移上线（Owner 12-21 同意）。门户自动应用增补集 library-material-levels、material-level-gating；正式库 354,587 篇后台回填约 1 分钟完成，结果 original 2,090 / text 9 / proofread 70，其余 none。同批带上任务 178（第二道压缩，5ad5747f），GPT 通道已停用、Sonnet 5.5 适配未合入，所以暂时不会有第二道真实运行；切换默认模型前先做 8 篇对照验证。
 - 2026-12-21：部署 b4a55e66（沙箱 34/34 passed）：版本关系表迁移上线（Owner 12-21 同意，任务 171/182）。门户应用增补集 literature-version-links；正式库 intake_items 3,541 行，后台回填已完成（backfill_step=1），回填出 1 条可能另一版的关系。网页收藏遇到疑似重复改为新建一篇并记下关系；扩展的提示文字要重新安装扩展后才更新。
+- 2026-12-21：部署 8de843ff（沙箱 34/34 passed）：Anthropic 适配支持拒绝强制工具调用或 disabled 思考的模型，比如 claude-sonnet-5-5（任务 181，两轮独立审查，复审提出的两处我自己修）。worker.sh：每个 worker 工作区用自己的分支。
