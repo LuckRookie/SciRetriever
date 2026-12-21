@@ -1,5 +1,6 @@
 import { expect, expectTypeOf, it } from "vitest";
 import {
+  globalLibraryCountScope,
   parseFullTextCounts,
   parseLibraryCounts,
   parseLibraryExactCount,
@@ -8,6 +9,7 @@ import {
   parseLibraryFacetsRequest,
   parseLibrarySearchTotal,
   parseLibrarySearchRequest,
+  resolveQueryMaterialLevels,
   type LibrarySearchPage,
 } from "../src/index.js";
 
@@ -264,4 +266,78 @@ it("accepts true, false and null primary-PDF filters while preserving omitted qu
     expect(read({ has_primary_pdf: value }).has_primary_pdf).toBe(value);
   for (const value of ["true", 0, 1, [], {}])
     expect(() => read({ has_primary_pdf: value })).toThrow();
+});
+it("validates min_material_level, overlapping material_levels counts, and legacy aliases", () => {
+  const read = (query: Record<string, unknown>) =>
+    parseLibrarySearchRequest({ query }).query;
+  expect(Object.hasOwn(read({}), "min_material_level")).toBe(false);
+  expect(JSON.stringify(read({ min_material_level: null }))).toBe(
+    JSON.stringify(read({})),
+  );
+  for (const level of ["original", "text", "proofread"] as const)
+    expect(read({ min_material_level: level }).min_material_level).toBe(level);
+  for (const bad of ["none", "draft", 1, true, []])
+    expect(() => read({ min_material_level: bad })).toThrow();
+
+  expect(resolveQueryMaterialLevels({})).toBeNull();
+  expect(
+    resolveQueryMaterialLevels({ min_material_level: "original" }),
+  ).toEqual(["original", "text", "proofread"]);
+  expect(resolveQueryMaterialLevels({ min_material_level: "text" })).toEqual([
+    "text",
+    "proofread",
+  ]);
+  expect(
+    resolveQueryMaterialLevels({ min_material_level: "proofread" }),
+  ).toEqual(["proofread"]);
+  expect(resolveQueryMaterialLevels({ has_primary_pdf: true })).toEqual([
+    "original",
+    "text",
+    "proofread",
+  ]);
+  expect(resolveQueryMaterialLevels({ has_primary_pdf: false })).toEqual([
+    "none",
+  ]);
+  expect(resolveQueryMaterialLevels({ text_levels: ["draft"] })).toEqual([
+    "text",
+  ]);
+  expect(resolveQueryMaterialLevels({ text_levels: ["proofread"] })).toEqual([
+    "proofread",
+  ]);
+  expect(
+    resolveQueryMaterialLevels({
+      min_material_level: "proofread",
+      has_primary_pdf: false,
+    }),
+  ).toEqual([]);
+  expect(
+    globalLibraryCountScope(read({ min_material_level: "proofread" }), true),
+  ).toBe("all");
+  expect(
+    globalLibraryCountScope(read({ min_material_level: "proofread" }), false),
+  ).toBeNull();
+
+  // Overlapping material_levels do not sum to total; only monotonic bounds hold.
+  const overlapping = {
+    ...counts,
+    total: 5,
+    with_primary_pdf: 4,
+    statuses: { ...counts.statuses, UNREVIEWED: 5 },
+    material_levels: { original: 4, text: 3, proofread: 2 },
+  };
+  expect(parseLibraryCounts(overlapping).material_levels).toEqual({
+    original: 4,
+    text: 3,
+    proofread: 2,
+  });
+  for (const bad of [
+    { original: 6, text: 3, proofread: 2 },
+    { original: 3, text: 4, proofread: 2 },
+    { original: 4, text: 2, proofread: 3 },
+    { original: -1, text: 0, proofread: 0 },
+    { original: 4, text: 3 },
+  ])
+    expect(() =>
+      parseLibraryCounts({ ...overlapping, material_levels: bad }),
+    ).toThrow();
 });

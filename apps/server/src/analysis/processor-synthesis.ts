@@ -31,6 +31,7 @@ export const synthesisProcessor: Processor = {
   version: "2",
   scope: "collection",
   accepts: ["snapshot"],
+  min_material_level: "proofread",
   reads: { parts: "main", roles: "all" },
   map: {
     processor: { id: "summary", version: "2" },

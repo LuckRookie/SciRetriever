@@ -63,7 +63,8 @@ LibraryQuery
   recently_opened: bool | None
   deleted: bool | None
 
-  # 见 2.1.8
+  # 见 2.1.8（min_material_level 为主口径，has_primary_pdf 与 text_levels 换算到材料档保留兼容）
+  min_material_level: "original" | "text" | "proofread" | None
   has_primary_pdf: bool | None
 
   # 见文献与材料 8.4
@@ -543,7 +544,8 @@ LibraryCounts
   statuses: {LiteratureStatus: int}   # 六种状态各多少个版本，合计等于 total
   unavailable_pdf: int            # 状态为 UNREVIEWED 且有自动 PDF 获取耗尽事实的版本数
   recently_opened: int            # 范围内最近 30 天打开过的版本数，最多计到 100
-  with_primary_pdf: int           # 有主 PDF 的版本数，供快速筛选“有 PDF”；“仅元数据”为 total − with_primary_pdf
+  with_primary_pdf: int           # 有主 PDF 的版本数，供兼容筛选；“仅元数据”为 total − with_primary_pdf
+  material_levels: {original: int, text: int, proofread: int}  # 至少达到各材料档的版本数，交叉计数（proofread ≤ text ≤ original ≤ total，不做总和校验）
   full_text: FullTextCounts       # 见下文
   status_updating?: true          # 标签上限或建档方式改变后，状态正在后台重算；重算完后省略
   count_truncated?: true          # 有筛选或搜索且命中超过 10,000 个版本时出现，各数只算到 10,000（显示“1 万以上”）
@@ -558,9 +560,9 @@ FullTextCounts
   exhausted: int                  # missing 中自动途径已试完的论文数
 ```
 
-**范围。** 计数的范围是请求的 `query`，但忽略其中的 `statuses` 与 `needs_manual_pdf`：它们是文献库的快速筛选，计数要给每个快速筛选显示数字，所以不受当前选中的快速筛选影响。其它条件都生效。范围为空时各数为 0。
+**范围。** 计数的范围是请求的 `query`，但忽略其中的 `statuses`、`needs_manual_pdf` 与 `min_material_level`：它们是文献库的快速筛选，计数要给每个快速筛选显示数字，所以不受当前选中的快速筛选影响。其它条件（含兼容字段 `has_primary_pdf` 与 `text_levels`）都生效。范围为空时各数为 0。
 
-**状态计数。** `total`、`statuses`、`unavailable_pdf`、`recently_opened` 与 `with_primary_pdf` 按具体版本（`Literature`）计，与列表的单位相同（[2.2.1](#221-libraryquery-与结果单位)）。同一篇论文的预印本与正式版各计一次。
+**状态与材料档计数。** `total`、`statuses`、`unavailable_pdf`、`recently_opened`、`with_primary_pdf` 与 `material_levels` 按具体版本（`Literature`）计，与列表的单位相同（[2.2.1](#221-libraryquery-与结果单位)）。同一篇论文的预印本与正式版各计一次。`material_levels` 分别统计至少达到 `original`、`text`、`proofread` 的版本数，三项逐档包含且交叉，不要求相加等于 `total`。
 
 **全文取得情况。** `full_text` 回答需求[收2](../requirements.md#收2-取得全文)“多少已经取得，多少还没有，其中多少已经试完了自动途径”，按论文计：
 
@@ -577,7 +579,7 @@ FullTextCounts
 
 **一致性与只读。** 同一次读取的全部数字来自同一个只读快照。计数不联网、不调用模型、不创建任务，不写库（规1）。全部文献与文献库的各数读自写入时维护的计数器（[存储 2.3.6](07-versioned-storage.md#236-有意保存与有意推导)）；有筛选或搜索时的各数是查询时的聚合，不另存。
 
-**筛选“有主 PDF”。** `LibraryQuery.has_primary_pdf` 为 true 时只匹配有主 PDF 的版本，为 false 时只匹配没有主 PDF 的版本，null 或省略时不筛选。它按版本，与列表的单位相同。省略时不进入规范化的查询，已有请求与 cursor 的字节不变。用它列出缺 PDF 的版本时，列表按版本列出，所以条数可以多于对应的论文数。
+**材料档与兼容筛选。** `LibraryQuery.min_material_level`（`original` / `text` / `proofread`，缺省或 null 不限）按版本筛选至少达到该材料档的文献；省略时不进入规范化的查询，已有请求与 cursor 的字节不变。旧筛选 `has_primary_pdf`（true 对应 `original|text|proofread`，false 对应 `none`）与 `text_levels`（`draft` 对应 `text`，`proofread` 对应 `proofread`）统一换算到 `material_level` 取交集，作为兼容别名保留。无其他筛选且计数器就绪时，总数直接取自 `library_count_totals` 的三档列，入库倒序首页沿 `library_literature_states_material` 按档位索引合并取页。
 
 ### 2.2 查询
 

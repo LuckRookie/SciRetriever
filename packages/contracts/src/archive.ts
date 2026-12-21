@@ -299,6 +299,7 @@ export interface ArchiveState {
   readonly mode: ArchiveMode;
   readonly started: boolean;
   readonly running: boolean;
+  readonly lane2_running?: boolean;
   readonly parts: readonly ArchivePart[];
   readonly issues: readonly ArchiveIssue[];
   readonly article_kind: string | null;
@@ -382,6 +383,8 @@ export const archiveContentVersion = (
   structure_annotation_id: string,
 ) =>
   sha256(canonicalJsonBytes({ document_version_id, structure_annotation_id }));
+export const draftArchiveContentVersion = (document_version_id: string) =>
+  sha256(canonicalJsonBytes({ text_level: "draft", document_version_id }));
 export const archiveDescriptionVersion = (
   metadata_revision: number,
   metadata_sha256: string,

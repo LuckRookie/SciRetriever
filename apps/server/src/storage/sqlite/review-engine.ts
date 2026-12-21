@@ -223,6 +223,38 @@ function mergeSessionCacheSubject(
     s.cache_write_tokens = integer(w, 0, Number.MAX_SAFE_INTEGER);
   return JSON.stringify(s);
 }
+function normalizeInputTextLevel(value: unknown) {
+  return value === "draft" || value === "proofread" || value === "mixed"
+    ? value
+    : null;
+}
+function literatureResults(db: DatabaseSync, r: Record<string, unknown>) {
+  const id = text(r.literature_id),
+    offset = integer(r.offset, 0, 100000),
+    limit = integer(r.limit, 30, 200);
+  const found = db
+    .prepare(
+      "SELECT p.result_id,p.comparison_sha256,p.processor_id,p.processor_version,p.complete,p.producer,p.content_reference,p.content_sha256,p.content_size,p.content_media_type,p.created_at,p.input_text_level,f.state AS freshness,s.outcomes_json,s.method_revision,(SELECT count(*) FROM processor_result_literatures l WHERE l.result_id=p.result_id) AS literature_count FROM processor_result_literatures l JOIN processor_results p USING(result_id) LEFT JOIN processor_result_currentness f USING(result_id) LEFT JOIN processor_result_summaries s USING(result_id) WHERE l.literature_id=? ORDER BY p.created_at DESC,p.result_id LIMIT ? OFFSET ?",
+    )
+    .all(id, limit + 1, offset);
+  return {
+    items: found.slice(0, limit).map((p) => ({
+      result_id: p.result_id,
+      content_sha256: p.content_sha256,
+      processor_id: p.processor_id,
+      created_at: p.created_at,
+      freshness: p.freshness,
+      input_text_level: normalizeInputTextLevel(p.input_text_level),
+      complete: p.complete,
+      literature_count: p.literature_count,
+      outcomes:
+        p.outcomes_json && p.method_revision === PROCESSOR_METHOD_REVISION
+          ? parseProcessorOutcomeCounts(JSON.parse(String(p.outcomes_json)))
+          : null,
+    })),
+    next_offset: found.length > limit ? offset + limit : null,
+  };
+}
 export function runReviewStorage(
   db: DatabaseSync,
   action: ReviewStorageAction,
@@ -697,32 +729,7 @@ export function runReviewStorage(
     };
   }
   if (action === "processor-runs") return processorRuns(db, r);
-  if (action === "literature-results") {
-    const id = text(r.literature_id),
-      offset = integer(r.offset, 0, 100000),
-      limit = integer(r.limit, 30, 200);
-    const found = db
-      .prepare(
-        "SELECT p.result_id,p.comparison_sha256,p.processor_id,p.processor_version,p.complete,p.producer,p.content_reference,p.content_sha256,p.content_size,p.content_media_type,p.created_at,f.state AS freshness,s.outcomes_json,s.method_revision,(SELECT count(*) FROM processor_result_literatures l WHERE l.result_id=p.result_id) AS literature_count FROM processor_result_literatures l JOIN processor_results p USING(result_id) LEFT JOIN processor_result_currentness f USING(result_id) LEFT JOIN processor_result_summaries s USING(result_id) WHERE l.literature_id=? ORDER BY p.created_at DESC,p.result_id LIMIT ? OFFSET ?",
-      )
-      .all(id, limit + 1, offset);
-    return {
-      items: found.slice(0, limit).map((p) => ({
-        result_id: p.result_id,
-        content_sha256: p.content_sha256,
-        processor_id: p.processor_id,
-        created_at: p.created_at,
-        freshness: p.freshness,
-        complete: p.complete,
-        literature_count: p.literature_count,
-        outcomes:
-          p.outcomes_json && p.method_revision === PROCESSOR_METHOD_REVISION
-            ? parseProcessorOutcomeCounts(JSON.parse(String(p.outcomes_json)))
-            : null,
-      })),
-      next_offset: found.length > limit ? offset + limit : null,
-    };
-  }
+  if (action === "literature-results") return literatureResults(db, r);
   if (action === "task-run") return taskRun(db, r);
   if (action === "estimate-issues") {
     if (!Array.isArray(r.ids) || r.ids.length > 10000)

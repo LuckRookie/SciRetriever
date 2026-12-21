@@ -8,6 +8,7 @@ import {
   type ProcessorCitation,
   type ProcessorResult,
   type ProcessorJson,
+  type DocumentBasis,
   type ProofreadBasis,
 } from "@sciretriever/contracts";
 import {
@@ -23,6 +24,12 @@ const METHOD = "value-evidence-text-check-v2";
 interface Evidence {
   text: string;
   basis: ProofreadBasis;
+}
+function valueCheckBasis(basis: DocumentBasis): ProofreadBasis {
+  if (basis === "text-layer-match" || basis === "text-layer-differs")
+    return "text-layer";
+  if (basis === "no-text-layer") return "image-only";
+  return basis;
 }
 const REASONS: Readonly<Record<ProcessorCheckStatus, string>> = {
   found: "cited-values-present",
@@ -158,10 +165,13 @@ export class ProcessorValueVerifier {
     const ref = citation.evidence;
     try {
       await this.documents.resolveEvidence(ref, signal);
-      return await this.documents.withVerifiedVersion(
+      return await this.documents.withVerifiedTextVersion(
         ref.document_version_id,
         async (version, bytes, structure) => {
-          if (version.schema_version !== 2 || structure.schema_version !== 2)
+          if (
+            (version.schema_version !== 2 && version.schema_version !== 3) ||
+            structure.schema_version !== 2
+          )
             return null;
           const segment = structure.segments.find(
             (s) => s.segment_id === ref.locator.segment_id,
@@ -171,7 +181,7 @@ export class ProcessorValueVerifier {
             text: new TextDecoder("utf-8", { fatal: true }).decode(
               bytes.subarray(segment.start_utf8, segment.end_utf8),
             ),
-            basis: segment.basis,
+            basis: valueCheckBasis(segment.basis),
           };
         },
         signal,

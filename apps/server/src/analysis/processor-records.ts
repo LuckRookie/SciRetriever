@@ -56,6 +56,7 @@ export const recordsProcessor: Processor = {
   version: "2",
   scope: "document",
   accepts: ["archive-document"],
+  min_material_level: "text",
   reads: { parts: "main", roles: "all" },
   model: true,
   output_kind: "records",

@@ -517,7 +517,7 @@ it("records and replaces relocation caches without rewriting anchors or literatu
         .run(randomUUID(), hash, bytes.length, path);
       e.db
         .prepare(
-          "INSERT INTO processor_results VALUES(?,?, 'synthetic','1',1,'external',?,?,?,'application/json',?)",
+          "INSERT INTO processor_results(result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at) VALUES(?,?, 'synthetic','1',1,'external',?,?,?,'application/json',?)",
         )
         .run(id, hash, path, hash, bytes.length, "2026-11-16T00:00:00Z");
       e.db

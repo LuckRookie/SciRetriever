@@ -99,10 +99,12 @@ it(
       };
       const expected = await app.library.counts(request.query);
       expect(parseLibraryCounts(expected)).toEqual({
+        collection_scope: "all",
         total: 3,
         recently_opened: 0,
         unavailable_pdf: 1,
         with_primary_pdf: 0,
+        material_levels: { original: 0, text: 0, proofread: 0 },
         full_text: { total: 3, obtained: 0, missing: 3, exhausted: 1 },
         statuses: {
           UNREVIEWED: 3,

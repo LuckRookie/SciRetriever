@@ -26,6 +26,7 @@ it("supports metadata-only collection operators and invalidates only declared de
         version: "2",
         scope: "collection",
         accepts: ["snapshot"],
+        min_material_level: "proofread",
         model: false,
         uses_description,
         reads: { parts: "main", roles: "all" },

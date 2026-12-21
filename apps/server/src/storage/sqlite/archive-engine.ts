@@ -1,24 +1,16 @@
+const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const {
   beginCatalogWrite,
   commitCatalogWrite,
 }: typeof import("./catalog-write.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./catalog-write.ts"
-      : "./catalog-write.js",
-    import.meta.url,
-  ).href
+  new URL("./catalog-write" + suffix, import.meta.url).href
 );
 const {
   literatureAbsentById,
   literatureWithdrawn,
+  visibleObjectSql,
 }: typeof import("./intake-visibility.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./intake-visibility.ts"
-      : "./intake-visibility.js",
-    import.meta.url,
-  ).href
+  new URL("./intake-visibility" + suffix, import.meta.url).href
 );
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
@@ -138,6 +130,14 @@ const currentStep = (step: unknown) =>
   (ARCHIVE_STEPS as readonly unknown[]).includes(step) ||
   isArchiveTranslationStep(step) ||
   isArchiveAlignmentStep(step);
+const {
+  archiveRunLaneFlags,
+  isArchiveLane2Running,
+  writeArchiveRunBegin,
+}: typeof import("./material-level-gating-schema.js") = await import(
+  new URL("./material-level-gating-schema" + suffix, import.meta.url).href
+);
+export { isArchiveLane2Running };
 function fail(code: string): never {
   throw Object.assign(new Error("archive storage refused"), { code });
 }
@@ -351,7 +351,7 @@ export function readArchiveCurrentParts(
           WHERE dc.document_version_id=d.document_version_id AND dc.part_asset_id=a.asset_id AND dc.part_sha256=a.sha256)))
     LEFT JOIN structure_annotation_current ac ON ac.document_version_id=d.document_version_id AND d.schema_version=2
     LEFT JOIN structure_annotations an ON an.annotation_id=ac.annotation_id
-    WHERE la.role IN ('primary-pdf','supplementary-pdf') AND a.media_type='application/pdf' ${scope}
+    WHERE la.role IN ('primary-pdf','supplementary-pdf') AND a.media_type='application/pdf' AND ${visibleObjectSql("literature-asset", "la.literature_asset_id")} ${scope}
     ORDER BY part<>'main',a.asset_id`,
     ...args,
   );
@@ -371,7 +371,7 @@ export function archiveStates(
         : " WHERE m.literature_id IN (SELECT value FROM json_each(?))";
   const all = rows(
     db,
-    `SELECT m.literature_id,m.metadata_revision,m.metadata_sha256,m.title,m.abstract,m.publication_date,m.publication_year,m.publication_form,m.article_kind,m.language,m.venue,m.publisher,m.volume,m.issue,m.pages, EXISTS(SELECT 1 FROM literature_metadata_authors a WHERE a.literature_id=m.literature_id) AS has_authors, r.mode, r.asset_id AS run_asset, r.state AS run_state, r.job_id, j.status AS job_status, coalesce((SELECT count(*) FROM literature_tag_assignments ta, json_each(ta.row_json,'$.items') j WHERE ta.literature_id=m.literature_id AND json_extract(j.value,'$.origin')<>'manual'),0) AS tag_count, dh.source_json AS description_json FROM literature_metadata m LEFT JOIN archive_runs r ON r.literature_id=m.literature_id LEFT JOIN execution_jobs j ON j.job_id=r.job_id LEFT JOIN archive_description_heads dh ON dh.literature_id=m.literature_id ${where}`,
+    `SELECT m.literature_id,m.metadata_revision,m.metadata_sha256,m.title,m.abstract,m.publication_date,m.publication_year,m.publication_form,m.article_kind,m.language,m.venue,m.publisher,m.volume,m.issue,m.pages, EXISTS(SELECT 1 FROM literature_metadata_authors a WHERE a.literature_id=m.literature_id) AS has_authors, r.mode, r.asset_id AS run_asset, r.state AS run_state, r.lane AS run_lane, r.job_id, j.status AS job_status, coalesce((SELECT count(*) FROM literature_tag_assignments ta, json_each(ta.row_json,'$.items') j WHERE ta.literature_id=m.literature_id AND json_extract(j.value,'$.origin')<>'manual'),0) AS tag_count, dh.source_json AS description_json FROM literature_metadata m LEFT JOIN archive_runs r ON r.literature_id=m.literature_id LEFT JOIN execution_jobs j ON j.job_id=r.job_id LEFT JOIN archive_description_heads dh ON dh.literature_id=m.literature_id ${where}`,
     ...args,
   );
   checkpoint();
@@ -461,10 +461,7 @@ export function archiveStates(
       literature_id: key,
       mode: m.mode === "legacy-vlm-markdown" ? m.mode : "full",
       started,
-      running:
-        started &&
-        m.run_state === "running" &&
-        (!m.job_id || m.job_status === "running"),
+      ...archiveRunLaneFlags(started, m),
       article_kind: m.article_kind as string | null,
       metadata_missing: [
         "title",
@@ -681,7 +678,7 @@ export function runArchiveStorage(
         revision: JSON.stringify(
           db
             .prepare(
-              "SELECT (SELECT COALESCE(MAX(sequence),0) FROM archive_version_events) AS facts,(SELECT count(*) FROM processor_results) AS results,(SELECT count(*) FROM snapshots) AS snapshots,(SELECT rowid||status FROM operation_records WHERE operation IN ('folders','snapshot-rename') ORDER BY rowid DESC LIMIT 1) AS organization,(SELECT version FROM vocabulary_state WHERE singleton=1) AS vocabulary,(SELECT MAX(started_at||COALESCE(finished_at,'')||state) FROM archive_runs) AS runs,(SELECT count(*)||':'||COALESCE(MAX(rowid),0) FROM literature_assets) AS files,(SELECT count(*)||':'||COALESCE(MAX(rowid),0) FROM raw_parses) AS parses,(SELECT revision FROM retrieval_source_revision WHERE singleton=1) AS visibility",
+              "SELECT (SELECT COALESCE(MAX(sequence),0) FROM archive_version_events) AS facts,(SELECT count(*) FROM processor_results) AS results,(SELECT count(*) FROM snapshots) AS snapshots,(SELECT rowid||status FROM operation_records WHERE operation IN ('folders','snapshot-rename') ORDER BY rowid DESC LIMIT 1) AS organization,(SELECT version FROM vocabulary_state WHERE singleton=1) AS vocabulary,(SELECT MAX(started_at||COALESCE(finished_at,'')||state||COALESCE(lane,'')) FROM archive_runs) AS runs,(SELECT count(*)||':'||COALESCE(MAX(rowid),0) FROM literature_assets) AS files,(SELECT count(*)||':'||COALESCE(MAX(rowid),0) FROM raw_parses) AS parses,(SELECT revision FROM retrieval_source_revision WHERE singleton=1) AS visibility",
             )
             .get(),
         ),
@@ -722,29 +719,19 @@ export function runArchiveStorage(
           "SELECT state,count(*) AS count FROM archive_batch_hooks GROUP BY state",
         ),
       };
-    if (action === "begin") {
-      const current = archiveState(
+    if (action === "begin")
+      return writeArchiveRunBegin(
         db,
-        String(r.literature_id),
-        maxTags,
-        archiveProfile,
-        false,
+        r,
+        archiveState(
+          db,
+          String(r.literature_id),
+          maxTags,
+          archiveProfile,
+          false,
+        ),
+        fail,
       );
-      const main = current.parts.find((p) => p.part === "main");
-      if (!main || main.asset_id !== r.asset_id) fail("archive-primary-stale");
-      if (current.running) fail("archive-busy");
-      db.prepare(
-        "INSERT INTO archive_runs(literature_id,asset_id,mode,run_id,job_id,state,started_at,finished_at) VALUES(?,?,?,?,?,'running',?,NULL) ON CONFLICT(literature_id) DO UPDATE SET asset_id=excluded.asset_id,mode=excluded.mode,run_id=excluded.run_id,job_id=excluded.job_id,state='running',started_at=excluded.started_at,finished_at=NULL",
-      ).run(
-        String(r.literature_id),
-        String(r.asset_id),
-        String(r.mode),
-        String(r.run_id),
-        r.job_id as string | null,
-        new Date().toISOString(),
-      );
-      return current;
-    }
     if (action === "finish") {
       db.prepare(
         "UPDATE archive_runs SET state=?,finished_at=? WHERE literature_id=? AND run_id=?",

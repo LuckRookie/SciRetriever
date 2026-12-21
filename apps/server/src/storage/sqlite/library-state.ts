@@ -1,4 +1,8 @@
-import type { MissingStep, LiteratureStatus } from "@sciretriever/contracts";
+import type {
+  LiteratureStatus,
+  MaterialLevel,
+  MissingStep,
+} from "@sciretriever/contracts";
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
@@ -31,8 +35,12 @@ const {
 }: typeof import("./library-added-at-schema.js") = await import(
   new URL("./library-added-at-schema" + suffix, import.meta.url).href
 );
-const { visibleLiteratureSql }: typeof import("./intake-visibility.js") =
-  await import(new URL("./intake-visibility" + suffix, import.meta.url).href);
+const {
+  visibleLiteratureSql,
+  visibleObjectSql,
+}: typeof import("./intake-visibility.js") = await import(
+  new URL("./intake-visibility" + suffix, import.meta.url).href
+);
 const { LibraryCountStore }: typeof import("./library-count-store.js") =
   await import(new URL("./library-count-store" + suffix, import.meta.url).href);
 const {
@@ -58,6 +66,7 @@ interface StateProgress extends StateSettings {
 interface LiteratureState {
   status: LiteratureStatus;
   missing_step: MissingStep | null;
+  material_level: MaterialLevel;
 }
 
 function historicalCollectionProofs(id?: string) {
@@ -132,33 +141,6 @@ export function visibleScopeSql(
   return collectedOnly
     ? `${visibleLiteratureSql(expression)} AND ${collectedWhereSql(db, expression)}`
     : visibleLiteratureSql(expression);
-}
-
-export function libraryDocumentCoverageGaps(
-  db: DatabaseSync,
-  collectedOnly: boolean,
-): readonly {
-  code: "material-missing" | "representation-missing";
-  literature_id: null;
-}[] {
-  const missing = !!db
-    .prepare(
-      `SELECT 1 FROM literatures l WHERE ${visibleScopeSql(db, "l.literature_id", collectedOnly)} AND NOT EXISTS(SELECT 1 FROM literature_assets p WHERE p.literature_id=l.literature_id AND p.role='primary-pdf') LIMIT 1`,
-    )
-    .get();
-  const unrepresented = !!db
-    .prepare(
-      `SELECT 1 FROM literature_assets p WHERE ${visibleScopeSql(db, "p.literature_id", collectedOnly)} AND p.role='primary-pdf' AND NOT EXISTS(SELECT 1 FROM document_versions v JOIN document_defaults d ON d.document_version_id=v.document_version_id WHERE v.literature_id=p.literature_id AND v.source_asset_id=p.asset_id) LIMIT 1`,
-    )
-    .get();
-  return [
-    ...(missing
-      ? [{ code: "material-missing" as const, literature_id: null }]
-      : []),
-    ...(unrepresented
-      ? [{ code: "representation-missing" as const, literature_id: null }]
-      : []),
-  ];
 }
 
 export function recordCollectedLiteratures(
@@ -265,6 +247,10 @@ export class StoredLibraryState {
     db.function(
       "sr_derive_missing",
       (id) => this.derive(String(id))?.missing_step ?? null,
+    );
+    db.function(
+      "sr_derive_material_level",
+      (id) => this.derive(String(id))?.material_level ?? null,
     );
     db.function("sr_status", (id) => this.get(String(id))?.status ?? null);
   }
@@ -378,12 +364,17 @@ export class StoredLibraryState {
     this.checkpoint();
     const main = this.statement(
       `SELECT EXISTS(SELECT 1 FROM literature_assets la JOIN assets a USING(asset_id)
-        WHERE la.literature_id=m.literature_id AND la.role='primary-pdf' AND a.media_type='application/pdf') AS present
+        WHERE la.literature_id=m.literature_id AND la.role='primary-pdf' AND a.media_type='application/pdf'
+          AND ${visibleObjectSql("literature-asset", "la.literature_asset_id")}) AS present
         FROM literature_metadata m WHERE m.literature_id=?`,
     ).get(id);
     if (!main) return undefined;
     if (!main.present)
-      return { status: "UNREVIEWED", missing_step: "primary-pdf" } as const;
+      return {
+        status: "UNREVIEWED",
+        missing_step: "primary-pdf",
+        material_level: "none",
+      } as const;
     const settings = this.progress() ?? this.initial;
     const facts = archiveStates(this.db, id, this.checkpoint).get(id);
     return (
@@ -394,7 +385,7 @@ export class StoredLibraryState {
 
   get(id: string): LiteratureState | undefined {
     const row = this.statement(
-      `SELECT s.status,s.missing_step FROM library_literature_states s
+      `SELECT s.status,s.missing_step,s.material_level FROM library_literature_states s
       JOIN library_state_progress p ON p.singleton=1 AND s.generation=p.generation
       WHERE s.literature_id=? AND NOT EXISTS(SELECT 1 FROM library_state_dirty d WHERE d.literature_id=s.literature_id)`,
     ).get(id);
@@ -425,7 +416,8 @@ export class StoredLibraryState {
     const candidates = this.statement(
       `SELECT m.literature_id,i.intake_at,
       EXISTS(SELECT 1 FROM literature_assets la JOIN assets a USING(asset_id)
-        WHERE la.literature_id=m.literature_id AND la.role='primary-pdf' AND a.media_type='application/pdf') AS main
+        WHERE la.literature_id=m.literature_id AND la.role='primary-pdf' AND a.media_type='application/pdf'
+          AND ${visibleObjectSql("literature-asset", "la.literature_asset_id")}) AS main
       FROM json_each(?) scope CROSS JOIN literature_metadata m ON m.literature_id=scope.value
       LEFT JOIN literature_intake i ON i.literature_id=m.literature_id`,
     ).all(JSON.stringify(ids));
@@ -434,18 +426,23 @@ export class StoredLibraryState {
       .map((r) => String(r.literature_id));
     const facts = withPdf.length ? archiveStates(this.db, withPdf) : new Map();
     const upsert = this
-      .statement(`INSERT INTO library_literature_states(literature_id,status,missing_step,generation,intake_at) VALUES(?,?,?,?,?)
-      ON CONFLICT(literature_id) DO UPDATE SET status=excluded.status,missing_step=excluded.missing_step,generation=excluded.generation,intake_at=excluded.intake_at
-      WHERE status<>excluded.status OR missing_step IS NOT excluded.missing_step OR generation<>excluded.generation OR intake_at IS NOT excluded.intake_at`);
+      .statement(`INSERT INTO library_literature_states(literature_id,status,missing_step,material_level,generation,intake_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(literature_id) DO UPDATE SET status=excluded.status,missing_step=excluded.missing_step,material_level=excluded.material_level,generation=excluded.generation,intake_at=excluded.intake_at
+      WHERE status<>excluded.status OR missing_step IS NOT excluded.missing_step OR material_level<>excluded.material_level OR generation<>excluded.generation OR intake_at IS NOT excluded.intake_at`);
     for (const row of candidates) {
       const fact = facts.get(row.literature_id);
       const state = fact
         ? deriveCurrentState(fact, progress.max_tags, progress.archive_profile)
-        : { status: "UNREVIEWED", missing_step: "primary-pdf" };
+        : {
+            status: "UNREVIEWED",
+            missing_step: "primary-pdf",
+            material_level: "none",
+          };
       upsert.run(
         row.literature_id!,
         state.status,
         state.missing_step,
+        state.material_level,
         progress.generation,
         row.intake_at ?? null,
       );

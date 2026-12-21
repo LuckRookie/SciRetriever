@@ -103,7 +103,7 @@ it("distinguishes absent supplementary material and not-ready members without ca
         .result_id,
     );
     expect(first!.result.coverage[0]!.parts).toEqual([
-      expect.objectContaining({ outcome: "incomplete", gaps: ["not-ready"] }),
+      expect.objectContaining({ outcome: "incomplete", gaps: ["needs-text"] }),
     ]);
     await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
     await e.submit("archive-ready");

@@ -19,6 +19,7 @@ export const summaryProcessor: Processor = {
   version: "2",
   scope: "document",
   accepts: ["archive-document"],
+  min_material_level: "proofread",
   reads: { parts: "main", roles: "all" },
   model: true,
   output_kind: "report",

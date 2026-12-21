@@ -110,6 +110,7 @@ it("derives every readiness conjunction with explicit priority and no thresholds
   expect(deriveCurrentState({ ...ready(), parts: [], running: true })).toEqual({
     status: "UNREVIEWED",
     missing_step: "primary-pdf",
+    material_level: "none",
   });
   expect(
     deriveCurrentState({
@@ -117,10 +118,18 @@ it("derives every readiness conjunction with explicit priority and no thresholds
       parts: [{ ...ready().parts[0]!, raw_profiles: ["pipeline"] }],
       running: true,
     }),
-  ).toEqual({ status: "ASSET_READY", missing_step: "raw-parse" });
+  ).toEqual({
+    status: "ASSET_READY",
+    missing_step: "raw-parse",
+    material_level: "proofread",
+  });
   expect(deriveCurrentState({ ...ready(), running: true }).status).toBe(
     "ARCHIVING",
   );
+  expect(
+    deriveCurrentState({ ...ready(), running: false, lane2_running: true })
+      .status,
+  ).toBe("READY");
   expect(
     deriveCurrentState({ ...ready(), article_kind: "correction-or-editorial" })
       .status,
@@ -165,37 +174,34 @@ it("derives every readiness conjunction with explicit priority and no thresholds
       tag_count: 0,
       issues: [{ ...issue, resolution: "acknowledge" }],
     }),
-  ).toEqual({ status: "ASSET_READY", missing_step: "tags" });
-  expect(
-    deriveCurrentState({
-      ...ready(),
-      parts: [{ ...ready().parts[0]!, raw_profiles: [] }],
-      issues: [
-        {
-          ...issue,
-          step: "parse" as const,
-          reason: "parser-unavailable",
-          skipped_steps: ["arrange", "proofread", "render"],
-          resolution: null,
-        },
-      ],
-    }),
-  ).toEqual({ status: "ARCHIVE_FAILED", missing_step: "raw-parse" });
-  expect(
-    deriveCurrentState({
-      ...ready(),
-      parts: [{ ...ready().parts[0]!, raw_profiles: [] }],
-      issues: [
-        {
-          ...issue,
-          step: "parse" as const,
-          reason: "parser-unavailable",
-          skipped_steps: ["arrange", "proofread", "render"],
-          resolution: "acknowledge",
-        },
-      ],
-    }),
-  ).toEqual({ status: "ASSET_READY", missing_step: "raw-parse" });
+  ).toEqual({
+    status: "ASSET_READY",
+    missing_step: "tags",
+    material_level: "proofread",
+  });
+  for (const [resolution, expected] of [
+    [null, "ARCHIVE_FAILED"],
+    ["acknowledge", "ASSET_READY"],
+  ] as const)
+    expect(
+      deriveCurrentState({
+        ...ready(),
+        parts: [{ ...ready().parts[0]!, raw_profiles: [] }],
+        issues: [
+          {
+            ...issue,
+            step: "parse" as const,
+            reason: "parser-unavailable",
+            skipped_steps: ["arrange", "proofread", "render"],
+            resolution,
+          },
+        ],
+      }),
+    ).toEqual({
+      status: expected,
+      missing_step: "raw-parse",
+      material_level: "proofread",
+    });
   expect(
     deriveCurrentState({
       ...ready(),

@@ -66,7 +66,7 @@ Reference 只连接已接纳的两个 Literature，反向被引和 MetaLiteratur
 
 ### 2.7 文献状态
 
-六种状态为 UNREVIEWED、ASSET_READY、ARCHIVING、ARCHIVE_FAILED、READY、EXCLUDED，详见 §8.3。它们由当前事实推导，不是可任意写入的一列。READY 要求正文校订 complete、默认文档及结构、必填元数据、有效模型标签（`origin <> 'manual'`，人工标签既不满足也不阻断 READY）；存疑不阻断，附件与补充角色的资产不参与。获取、解析、建档分别显式启动；总结不参与建档或就绪条件。“书目待补”是文献上的标记，不是状态，见 [8.4](#84-书目待补)。
+六种状态为 UNREVIEWED、ASSET_READY、ARCHIVING、ARCHIVE_FAILED、READY、EXCLUDED，详见 §8.3。它们由当前事实推导，不是可任意写入的一列。READY 要求正文校订 complete、默认文档及结构、必填元数据、有效模型标签（`origin <> 'manual'`，人工标签既不满足也不阻断 READY）；存疑不阻断，附件与补充角色的资产不参与。ARCHIVING 只表示建档第一道正在运行；第二道（阅读层、翻译、配号）运行时另记 `lane2_running`（由 `archive_runs.lane='lane2'` 推导），不把整篇标为 ARCHIVING，也不挡算子、快照、阅读或检索（[ADR 0086](../decisions/0086-material-levels-and-delivery-order.md)）。获取、解析、建档分别显式启动；总结不参与建档或就绪条件。“书目待补”是文献上的标记，不是状态，见 [8.4](#84-书目待补)。
 
 ### 2.8 独立读取、新知识关联与事实边界
 
@@ -1294,7 +1294,7 @@ CLI 与 stdio MCP 的书目导入，以及旧 Web `/api/import`，内部都用�
   - 意图随这次收藏的接纳一起持久保存（重放同一 `request_id` 不重复排任务），由服务端在后台接着做，不依赖扩展在线；服务重启后照样接着做。
   - 时机：等这次收藏的后台书目补全结束（成功、部分、不可用或失败都算结束；跳过的立即算结束），且页面 PDF 的文件通道已有结论（没有要交的文件；或已交上、已核对；或上传期限内没交上）之后，才看这一篇此刻的状态。补全先结束，获取 PDF 能用上新补到的标识。
   - `acquire_pdf`：这一篇此刻没有主 PDF 时，排一个与文献行“获取 PDF”相同的获取任务（同一入口、同一来源规则与出网设置）；已有主 PDF 时不排。
-  - `archive`：这一篇有主 PDF 时（原有的、页面交来的，或上一步获取到的——获取任务结束后再看），排一个与文献行“解析全文”相同的建档任务；已有校订过的全文（`READY`）、正在建档或最终没有主 PDF 时不排；只有未校对全文时照排，与文献行“解析全文”一致。只勾 `archive` 时只看这一篇已有或页面交来的 PDF。
+  - `archive`：这一篇有主 PDF 时（原有的、页面交来的，或上一步获取到的——获取任务结束后再看），排一个与文献行“解析全文”相同的建档任务；已有校订过的全文（材料档为 `proofread`）、第一道正在建档或已有活跃建档任务、或最终没有主 PDF 时不排；只有未校对全文时照排，与文献行“解析全文”一致。只勾 `archive` 时只看这一篇已有或页面交来的 PDF。
   - 排上的任务照常出现在任务列表里，发起者记为这次收藏的 Web 密钥；不新建另一套获取或解析流程。
   - `IntakePageResult.follow_up` 报告这次收藏的后续：`{acquire_pdf: "pending"|"started"|"skipped", archive: "pending"|"started"|"skipped"}`，请求里没要的那一项为 null；没带 `follow_up` 时整个为 null。第一次回应多为 pending，重放读当前结论。
 - 接口见[入库 HTTP](01-product-interface.md#242-入库-http)，每台设备每天的开放批次见 [6.4.2](#642-过程与状态)。
@@ -2376,14 +2376,25 @@ HTTP 和 Browser 测试使用本地受控站点，不连接真实供应商。
 | ---------------- | --------------------------------------------------------------------------- |
 | `UNREVIEWED`     | 无主 PDF                                                                    |
 | `ASSET_READY`    | 有主 PDF、未就绪；`missing_step` 为 `raw-parse` 或建档的下一步              |
-| `ARCHIVING`      | 建档任务运行中                                                              |
+| `ARCHIVING`      | 建档第一道任务运行中（第二道运行记为 `lane2_running`，不进入本状态）        |
 | `ARCHIVE_FAILED` | 正文部分存在未解决的失败                                                    |
 | `READY`          | 正文校订完成并成为默认文档、结构满足、必填元数据齐全、标签数在 1 到上限之间 |
 | `EXCLUDED`       | 文章性质为观点或评论、勘误或社论                                            |
 
 - 状态仍是纯推导结果；
-- 只看主 PDF；附件与补充角色的资产不参与推导；
+- 只看可见的主 PDF（`application/pdf` 且未在 `intake_withdrawn_objects` 中撤回）；附件与补充角色的资产不参与推导；主 PDF 被撤回后，文献的整理状态会变为 `UNREVIEWED`、材料档变为 `none`（2026-12-21 修正：此前 `archiveStates` / `library-state` / `draft-facts` 漏查主 PDF 资产撤回标记，撤回后不会回退到 `UNREVIEWED`）；
 - 获取 PDF、解析、建档各自手动发起。
+
+与六种整理状态并行，每篇文献同时由同一个 `deriveCurrentState` 推导材料档 `material_level`（[ADR 0086](../decisions/0086-material-levels-and-delivery-order.md)），逐档包含、与书目和标签是否齐全无关：
+
+| 材料档      | 条件                                                        |
+| ----------- | ----------------------------------------------------------- |
+| `none`      | 无可见主 PDF（含主 PDF 被撤回）                             |
+| `original`  | 有可见主 PDF（`application/pdf`），尚无默认文档版本         |
+| `text`      | 主 PDF 的默认文档版本为初稿（`schema_version=3`）           |
+| `proofread` | 主 PDF 的默认文档版本为校订稿（`schema_version=2`，已发布） |
+
+- 建档第二道（`layers`、`translate`、`align`）在 `archive_runs` 中标记 `lane='lane2'`，仅通过 `lane2_running` 暴露给建档状态与文献详情供进度和阅读页提示，不使 `running` 为真、不将文献标为 `ARCHIVING`、也不影响材料档或算子/快照/阅读/检索可用性；“解析全文”按第一道 `running`（`ARCHIVING`）判断。
 
 ### 8.4 书目待补
 

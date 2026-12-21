@@ -37,8 +37,7 @@ export function draftFactSql(
     return `(SELECT count(*) FROM processor_unfound_citations uc INDEXED BY processor_unfound_citations_version JOIN processor_result_freshness f ON f.result_id=uc.result_id AND f.state='current' WHERE uc.document_version_id=${version})`;
   return `df.${field}`;
 }
-export const PRIMARY_DEFAULT_VERSION_SQL = `(SELECT d.document_version_id FROM literature_assets pla JOIN assets pa ON pa.asset_id=pla.asset_id JOIN (document_defaults dd JOIN document_versions d ON d.document_version_id=dd.document_version_id) ON d.literature_id=pla.literature_id AND d.source_asset_id=pa.asset_id AND d.source_sha256=pa.sha256 WHERE pla.literature_id=l.literature_id AND pla.role='primary-pdf' AND pa.media_type='application/pdf')`;
-export const PRIMARY_TEXT_LEVEL_SQL = `(SELECT CASE schema_version WHEN 3 THEN 'draft' WHEN 2 THEN 'proofread' END FROM document_versions WHERE document_version_id=${PRIMARY_DEFAULT_VERSION_SQL})`;
+export const PRIMARY_DEFAULT_VERSION_SQL = `(SELECT d.document_version_id FROM literature_assets pla JOIN assets pa ON pa.asset_id=pla.asset_id JOIN (document_defaults dd JOIN document_versions d ON d.document_version_id=dd.document_version_id) ON d.literature_id=pla.literature_id AND d.source_asset_id=pa.asset_id AND d.source_sha256=pa.sha256 WHERE pla.literature_id=l.literature_id AND pla.role='primary-pdf' AND pa.media_type='application/pdf' AND ${visibleObjectSql("literature-asset", "pla.literature_asset_id")})`;
 export function primaryDraftFactSql(field: keyof DraftFacts): string {
   return `(SELECT ${draftFactSql(field)} FROM draft_version_facts df WHERE df.document_version_id=${PRIMARY_DEFAULT_VERSION_SQL})`;
 }

@@ -39,6 +39,8 @@ import {
   type LiteratureSearchItem,
   type MetaLiteratureId,
   draftSortFields,
+  resolveQueryMaterialLevels,
+  type MaterialLevel,
   type ReferenceDetail,
 } from "@sciretriever/contracts";
 import { createHash } from "node:crypto";
@@ -405,6 +407,9 @@ export function queryFingerprint(query: LibraryQuery): string {
     title: contains(query.title),
     venue: contains(query.venue),
     version_roles: unique(query.version_roles),
+    ...(query.min_material_level
+      ? { min_material_level: query.min_material_level }
+      : {}),
     ...(query.text_levels?.length
       ? { text_levels: unique(query.text_levels) }
       : {}),
@@ -916,13 +921,19 @@ function matches(row: SearchSnapshotRow, q: LibraryQuery): boolean {
       normalizeQueryText(actual).includes(normalizeQueryText(wanted)));
   const any = (wanted: readonly unknown[], actual: readonly unknown[]) =>
     !wanted.length || wanted.some((value) => actual.includes(value));
+  const allowedLevels = resolveQueryMaterialLevels(q);
+  const rowLevel: MaterialLevel =
+    row.item.text_level === "proofread"
+      ? "proofread"
+      : row.item.text_level === "draft"
+        ? "text"
+        : row.item.missing_step !== "primary-pdf"
+          ? "original"
+          : "none";
   return (
     (q.needs_metadata === undefined ||
       row.item.needs_metadata === q.needs_metadata) &&
-    (!q.text_levels?.length ||
-      (row.item.text_level !== null &&
-        row.item.text_level !== undefined &&
-        q.text_levels.includes(row.item.text_level))) &&
+    (allowedLevels === null || allowedLevels.includes(rowLevel)) &&
     (
       [
         ["has_draft_differences", "differs_segments"],
@@ -1331,6 +1342,7 @@ export class LiteratureQueryService {
         recently_opened: 0,
         unavailable_pdf: 0,
         with_primary_pdf: 0,
+        material_levels: { original: 0, text: 0, proofread: 0 },
         full_text: { total: 0, obtained: 0, missing: 0, exhausted: 0 },
         statuses: Object.fromEntries(
           LITERATURE_STATUSES.map((s) => [s, 0]),
@@ -1586,6 +1598,7 @@ export class LiteratureQueryService {
         query.collection_scope === "candidates" ||
         query.recently_opened ||
         query.intake_batch_ids?.length ||
+        query.min_material_level ||
         typeof query.has_primary_pdf === "boolean"
         ? query
         : undefined,

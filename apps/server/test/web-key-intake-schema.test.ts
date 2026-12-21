@@ -14,6 +14,8 @@ import {
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_ADDED_AT_ORDER_ADDITION,
+  LIBRARY_MATERIAL_LEVELS_ADDITION,
+  MATERIAL_LEVEL_GATING_ADDITION,
   PROCESSOR_PROJECTION_DIRTY_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
@@ -290,6 +292,52 @@ it("rebuilds the three intake tables via web-key-intake keeping all rows, foreig
       value: {
         name: PROCESSOR_PROJECTION_DIRTY_ADDITION.name,
         ddl_fingerprint: PROCESSOR_PROJECTION_DIRTY_ADDITION.ddl_fingerprint,
+      },
+    });
+    await expect(inspectCatalogSchema(catalogPath)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: LIBRARY_MATERIAL_LEVELS_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          catalogPath,
+          "--addition",
+          LIBRARY_MATERIAL_LEVELS_ADDITION.name,
+        ],
+        { home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({
+      code: 0,
+      value: {
+        name: LIBRARY_MATERIAL_LEVELS_ADDITION.name,
+        ddl_fingerprint: LIBRARY_MATERIAL_LEVELS_ADDITION.ddl_fingerprint,
+      },
+    });
+    await expect(inspectCatalogSchema(catalogPath)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: MATERIAL_LEVEL_GATING_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          catalogPath,
+          "--addition",
+          MATERIAL_LEVEL_GATING_ADDITION.name,
+        ],
+        { home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({
+      code: 0,
+      value: {
+        name: MATERIAL_LEVEL_GATING_ADDITION.name,
+        ddl_fingerprint: MATERIAL_LEVEL_GATING_ADDITION.ddl_fingerprint,
       },
     });
     await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({

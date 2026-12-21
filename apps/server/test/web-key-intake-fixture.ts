@@ -4,6 +4,9 @@ import {
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_ADDED_AT_ORDER_ADDITION,
+  LIBRARY_COUNT_COLUMNS,
+  LIBRARY_MATERIAL_LEVELS_ADDITION,
+  MATERIAL_LEVEL_GATING_ADDITION,
   PROCESSOR_PROJECTION_DIRTY_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
@@ -53,6 +56,67 @@ function restoreTable(
 export function withoutWebKeyIntake(db: DatabaseSync) {
   db.exec("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE");
   try {
+    restoreTable(db, "processor_results", baseTable("processor_results"), [
+      "result_id",
+      "comparison_sha256",
+      "processor_id",
+      "processor_version",
+      "complete",
+      "producer",
+      "content_reference",
+      "content_sha256",
+      "content_size",
+      "content_media_type",
+      "created_at",
+    ]);
+    restoreTable(db, "snapshots", baseTable("snapshots"), [
+      "snapshot_id",
+      "created_at",
+      "definition_json",
+      "content_sha256",
+      "member_count",
+      "excluded_count",
+    ]);
+    restoreTable(db, "archive_runs", baseTable("archive_runs"), [
+      "literature_id",
+      "asset_id",
+      "mode",
+      "run_id",
+      "job_id",
+      "state",
+      "started_at",
+      "finished_at",
+    ]);
+    db.exec("DROP INDEX IF EXISTS library_literature_states_material");
+    for (const table of [
+      "document_defaults",
+      "intake_withdrawn_objects",
+      "literature_assets",
+    ])
+      for (const ev of ["insert", "update", "delete"])
+        db.exec(`DROP TRIGGER IF EXISTS stored_state_${table}_${ev}`);
+    const scaleTable = (name: string) =>
+      LIBRARY_SCALE_ADDITION.manifest.find((sql) =>
+        sql.startsWith(`CREATE TABLE ${name}(`),
+      )!;
+    restoreTable(
+      db,
+      "library_literature_states",
+      scaleTable("library_literature_states"),
+      ["literature_id", "status", "missing_step", "generation", "intake_at"],
+    );
+    restoreTable(
+      db,
+      "library_count_contributions",
+      scaleTable("library_count_contributions"),
+      ["meta_literature_id", "scope", ...LIBRARY_COUNT_COLUMNS],
+    );
+    restoreTable(
+      db,
+      "library_count_totals",
+      scaleTable("library_count_totals"),
+      ["scope", ...LIBRARY_COUNT_COLUMNS],
+    );
     db.exec("DROP TABLE IF EXISTS literature_notes");
     db.exec("DROP TABLE IF EXISTS literature_links");
     db.exec("DROP TABLE IF EXISTS literature_attachments");
@@ -128,7 +192,7 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
     ])
       restoreTable(db, table, baseTable(table));
     db.prepare(
-      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?,?,?,?)",
+      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?,?,?,?,?,?)",
     ).run(
       WEB_KEY_INTAKE_ADDITION.name,
       INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
@@ -136,6 +200,8 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
       JOB_SOURCE_STATISTICS_ADDITION.name,
       LIBRARY_ADDED_AT_ORDER_ADDITION.name,
       PROCESSOR_PROJECTION_DIRTY_ADDITION.name,
+      LIBRARY_MATERIAL_LEVELS_ADDITION.name,
+      MATERIAL_LEVEL_GATING_ADDITION.name,
     );
     db.exec("COMMIT");
   } catch (error) {

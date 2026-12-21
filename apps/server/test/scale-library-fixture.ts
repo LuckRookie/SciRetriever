@@ -668,7 +668,7 @@ export async function generateScaleLibrary(options: ScaleLibraryOptions) {
         if (!first) first = result.version;
       }
       const run = db.prepare(
-        "INSERT INTO archive_runs VALUES(?,?,'full',?,NULL,?,?,?)",
+        "INSERT INTO archive_runs(literature_id,asset_id,mode,run_id,job_id,state,started_at,finished_at) VALUES(?,?,'full',?,NULL,?,?,?)",
       );
       for (const [row, state] of [
         [5, "running"],

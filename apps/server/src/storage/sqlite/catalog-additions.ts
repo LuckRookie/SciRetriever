@@ -12,6 +12,10 @@ import {
 import { CatalogLayoutError, readCatalogLayout } from "./catalog-identity.js";
 import { catalogConfigFor, CURRENT_CATALOG_CONFIG } from "./catalog-layout.js";
 import {
+  LIBRARY_MATERIAL_LEVELS_ADDITION_NAME,
+  scheduleMaterialLevelsBackfillIfNeeded,
+} from "./library-material-levels-schema.js";
+import {
   PROCESSOR_PROJECTION_DIRTY_ADDITION,
   seedProjectionReconcileIfNeeded,
 } from "./processor-projection-schema.js";
@@ -124,6 +128,13 @@ export function rethrowCatalogLayoutAsSchemaError(error: unknown): void {
   }
 }
 
+function runPostApplyHook(db: DatabaseSync, additionName: string): void {
+  if (additionName === PROCESSOR_PROJECTION_DIRTY_ADDITION.name)
+    seedProjectionReconcileIfNeeded(db);
+  if (additionName === LIBRARY_MATERIAL_LEVELS_ADDITION_NAME)
+    scheduleMaterialLevelsBackfillIfNeeded(db);
+}
+
 /** Applies a built-in addition from the applying release under business admission. */
 export async function applyCatalogAddition(
   path: string,
@@ -233,8 +244,7 @@ export async function applyCatalogAddition(
         }
         const appliedAt = new Date().toISOString();
         registerCatalogAddition(db, addition, appliedAt);
-        if (addition.name === PROCESSOR_PROJECTION_DIRTY_ADDITION.name)
-          seedProjectionReconcileIfNeeded(db);
+        runPostApplyHook(db, addition.name);
         readCatalogLayout(
           db,
           catalogConfigFor([

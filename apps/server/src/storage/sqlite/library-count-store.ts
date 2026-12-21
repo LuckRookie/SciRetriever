@@ -2,8 +2,20 @@ import { LITERATURE_STATUSES } from "@sciretriever/contracts";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
-const { LIBRARY_COUNT_COLUMNS: columns }: typeof import("./schema.js") =
-  await import(new URL("./schema" + suffix, import.meta.url).href);
+const { LIBRARY_COUNT_COLUMNS }: typeof import("./schema.js") = await import(
+  new URL("./schema" + suffix, import.meta.url).href
+);
+const {
+  LIBRARY_MATERIAL_LEVEL_COUNT_COLUMNS,
+}: typeof import("./library-material-levels-schema.js") = await import(
+  new URL("./library-material-levels-schema" + suffix, import.meta.url).href
+);
+const columns = [
+  ...LIBRARY_COUNT_COLUMNS,
+  ...LIBRARY_MATERIAL_LEVEL_COUNT_COLUMNS,
+] as const;
+const columnList = columns.join(",");
+const aliasedColumnList = columns.map((c) => `c.${c}`).join(",");
 const {
   visibleLiteratureSql,
   visibleObjectSql,
@@ -29,7 +41,7 @@ export const HAS_EXHAUSTION_SQL =
 // metadata or outside the collected scope. Only the scope membership and
 // version counts depend on which versions are selected.
 const contributionsSql = `WITH facts AS MATERIALIZED (
-  SELECT l.meta_literature_id,s.status,${HAS_PRIMARY_PDF_SQL} AS pdf,
+  SELECT l.meta_literature_id,s.status,s.material_level,${HAS_PRIMARY_PDF_SQL} AS pdf,
     ${HAS_EXHAUSTION_SQL} AS exhausted,
     EXISTS(SELECT 1 FROM library_collected c WHERE c.literature_id=l.literature_id) AS collected
   FROM json_each(?) ids CROSS JOIN literatures l ON l.meta_literature_id=ids.value
@@ -40,7 +52,10 @@ SELECT meta_literature_id,scope,sum(${selected}) AS versions,
   ${countInScope("pdf")} AS with_primary_pdf,
   coalesce(${countInScope("status='UNREVIEWED' AND exhausted")},0) AS unavailable_pdf,
   ${LITERATURE_STATUSES.map((s) => `coalesce(${countInScope(`status='${s}'`)},0) AS ${s.toLowerCase()}`).join(",")},
-  1 AS papers,max(pdf) AS obtained,(max(pdf)=0 AND min(exhausted)=1) AS exhausted
+  1 AS papers,max(pdf) AS obtained,(max(pdf)=0 AND min(exhausted)=1) AS exhausted,
+  coalesce(${countInScope("material_level IN ('original','text','proofread')")},0) AS level_original,
+  coalesce(${countInScope("material_level IN ('text','proofread')")},0) AS level_text,
+  coalesce(${countInScope("material_level='proofread'")},0) AS level_proofread
 FROM facts CROSS JOIN (SELECT 'all' AS scope UNION ALL SELECT 'collected')
 GROUP BY meta_literature_id,scope HAVING versions>0`;
 
@@ -67,7 +82,7 @@ export class LibraryCountStore {
     ).run();
     for (const scope of scopes)
       this.statement(
-        `INSERT INTO library_count_totals(scope,versions,with_primary_pdf,unavailable_pdf,unreviewed,asset_ready,archiving,archive_failed,ready,excluded,papers,obtained,exhausted) VALUES(?,${columns.map(() => "0")}) ON CONFLICT(scope) DO NOTHING`,
+        `INSERT INTO library_count_totals(scope,${columnList}) VALUES(?,${columns.map(() => "0")}) ON CONFLICT(scope) DO NOTHING`,
       ).run(scope);
   }
 
@@ -95,7 +110,7 @@ export class LibraryCountStore {
 
   read(scope: LibraryCountScope) {
     const row = this.statement(
-      "SELECT scope,versions,with_primary_pdf,unavailable_pdf,unreviewed,asset_ready,archiving,archive_failed,ready,excluded,papers,obtained,exhausted FROM library_count_totals WHERE scope=?",
+      `SELECT scope,${columnList} FROM library_count_totals WHERE scope=?`,
     ).get(scope);
     if (!row) throw new Error("missing library count totals");
     return row as unknown as CountColumns;
@@ -141,13 +156,13 @@ export class LibraryCountStore {
   private replace(ids: readonly string[]) {
     const input = JSON.stringify(ids);
     const previous = this.statement(
-      "SELECT c.meta_literature_id,c.scope,c.versions,c.with_primary_pdf,c.unavailable_pdf,c.unreviewed,c.asset_ready,c.archiving,c.archive_failed,c.ready,c.excluded,c.papers,c.obtained,c.exhausted FROM json_each(?) ids CROSS JOIN library_count_contributions c ON c.meta_literature_id=ids.value",
+      `SELECT c.meta_literature_id,c.scope,${aliasedColumnList} FROM json_each(?) ids CROSS JOIN library_count_contributions c ON c.meta_literature_id=ids.value`,
     ).all(input) as unknown as Contribution[];
     const updated = this.statement(contributionsSql).all(
       input,
     ) as unknown as Contribution[];
     const upsert = this.statement(
-      `INSERT INTO library_count_contributions(meta_literature_id,scope,versions,with_primary_pdf,unavailable_pdf,unreviewed,asset_ready,archiving,archive_failed,ready,excluded,papers,obtained,exhausted) VALUES(?,?,${columns.map(() => "?")})
+      `INSERT INTO library_count_contributions(meta_literature_id,scope,${columnList}) VALUES(?,?,${columns.map(() => "?")})
       ON CONFLICT(meta_literature_id,scope) DO UPDATE SET ${columns.map((c) => `${c}=excluded.${c}`)}`,
     );
     const remove = this.statement(

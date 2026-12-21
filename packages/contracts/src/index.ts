@@ -9,7 +9,11 @@ import {
   type LiteratureChildCounts,
 } from "./library-table.js";
 export type { IntakeOrigin, LiteratureChildCounts } from "./library-table.js";
-import type { LibrarySearchTotal } from "./library-counts.js";
+import {
+  parseLibraryQueryOptionalFields,
+  type LibrarySearchTotal,
+  type MinMaterialLevel,
+} from "./library-counts.js";
 import {
   parseDraftFacts,
   parseLiteratureDefaultText,
@@ -290,6 +294,7 @@ export type MissingStep = (typeof MISSING_STEPS)[number];
 export interface LibraryQuery {
   /** `candidates`: visible papers that are not in the library. */
   readonly collection_scope?: "collected" | "all" | "candidates";
+  readonly min_material_level?: MinMaterialLevel | null;
   readonly has_primary_pdf?: boolean | null;
   readonly needs_metadata?: boolean;
   readonly text_levels?: readonly TextLevel[];
@@ -1501,6 +1506,7 @@ export function parseLibraryQuery(value: unknown): LibraryQuery {
       "deleted",
       ...[
         "collection_scope",
+        "min_material_level",
         "has_primary_pdf",
         "needs_metadata",
         "text_levels",
@@ -1650,37 +1656,7 @@ export function parseLibraryQuery(value: unknown): LibraryQuery {
       ["discovery_run_ids"],
       (item, path) => id<"DiscoveryRunId">(item, path),
     ),
-    ...(() => {
-      const fields: Partial<
-        Pick<
-          LibraryQuery,
-          | "text_levels"
-          | "has_draft_differences"
-          | "has_image_only_pages"
-          | "cited_by_results"
-          | "has_unfound_citations"
-        >
-      > = {};
-      if (Object.hasOwn(record, "text_levels")) {
-        const levels = list(
-          record.text_levels,
-          ["text_levels"],
-          parseTextLevel,
-        );
-        if (levels.length)
-          Object.assign(fields, { text_levels: [...new Set(levels)].sort() });
-      }
-      for (const key of [
-        "has_draft_differences",
-        "has_image_only_pages",
-        "cited_by_results",
-        "has_unfound_citations",
-      ] as const) {
-        if (record[key] === undefined || record[key] === null) continue;
-        Object.assign(fields, { [key]: wireBoolean(record[key]) });
-      }
-      return fields;
-    })(),
+    ...parseLibraryQueryOptionalFields(record),
   });
 }
 export function parseStableFailure(value: unknown): StableFailure {
@@ -3764,6 +3740,8 @@ export interface LiteratureAssetView {
   readonly literature_asset: LiteratureAsset;
 }
 export interface LiteratureDetail extends LiteratureSearchItem {
+  /** Whether archive lane 2 (reading layers, translation, alignment) is currently running. */
+  readonly lane2_running?: boolean;
   /** Root-to-leaf folder name paths preserved while in recently deleted; omitted for active papers. */
   readonly deleted_folder_paths?: readonly (readonly string[])[];
   readonly intake_batches: readonly {
@@ -4121,6 +4099,14 @@ export async function parseLiteratureDetail(
     fail(["deleted_folder_paths"]);
   return Object.freeze({
     ...item,
+    ...(Object.hasOwn(r, "lane2_running")
+      ? {
+          lane2_running:
+            typeof r.lane2_running === "boolean"
+              ? r.lane2_running
+              : fail(["lane2_running"]),
+        }
+      : {}),
     ...(Object.hasOwn(r, "deleted_folder_paths")
       ? {
           deleted_folder_paths: Object.freeze(

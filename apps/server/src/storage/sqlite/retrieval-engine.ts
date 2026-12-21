@@ -1,22 +1,13 @@
+const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const { visibleLiteratureSql }: typeof import("./intake-visibility.js") =
-  await import(
-    new URL(
-      import.meta.url.endsWith(".ts")
-        ? "./intake-visibility.ts"
-        : "./intake-visibility.js",
-      import.meta.url,
-    ).href
-  );
+  await import(new URL("./intake-visibility" + ext, import.meta.url).href);
+const { visibleScopeSql }: typeof import("./library-state.js") = await import(
+  new URL("./library-state" + ext, import.meta.url).href
+);
 const {
-  visibleScopeSql,
   libraryDocumentCoverageGaps,
-}: typeof import("./library-state.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./library-state.ts"
-      : "./library-state.js",
-    import.meta.url,
-  ).href
+}: typeof import("./library-material-levels.js") = await import(
+  new URL("./library-material-levels" + ext, import.meta.url).href
 );
 import { createHash, randomUUID } from "node:crypto";
 import { RELEVANCE_RESULT_LIMIT } from "@sciretriever/contracts";
@@ -2008,7 +1999,9 @@ export class RetrievalStorageEngine {
     }
     if (!includeGaps) return [];
     if (!scope.length)
-      return libraryDocumentCoverageGaps(this.db, collectedOnly);
+      return libraryDocumentCoverageGaps(this.db, (col) =>
+        visibleScopeSql(this.db, col, collectedOnly),
+      );
     const rows = this.db
       .prepare(
         `SELECT l.literature_id,(SELECT p.asset_id FROM literature_assets p WHERE p.literature_id=l.literature_id AND p.role='primary-pdf') AS asset_id,EXISTS(SELECT 1 FROM document_defaults d JOIN document_versions v ON v.document_version_id=d.document_version_id WHERE v.literature_id=l.literature_id AND v.source_asset_id=(SELECT p.asset_id FROM literature_assets p WHERE p.literature_id=l.literature_id AND p.role='primary-pdf')) AS ready FROM literatures l WHERE ${visibleLiteratureSql("l.literature_id")} AND (json_array_length(?)=0 OR l.literature_id IN (SELECT value FROM json_each(?)))`,

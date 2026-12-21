@@ -51,7 +51,12 @@ export function bindProcessorFreshness(
               document_version_id: p.document_version_id,
               structure_annotation_id: p.structure_annotation_id,
             })
-          : null,
+          : p.document_version_id
+            ? JSON.stringify({
+                text_level: "draft",
+                document_version_id: p.document_version_id,
+              })
+            : null,
       );
   };
   for (const input of inputs) {

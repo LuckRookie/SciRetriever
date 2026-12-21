@@ -470,7 +470,7 @@ export class CaptureFollowUpCoordinator {
         if (
           status.running ||
           status.status === "ARCHIVING" ||
-          status.status === "READY" ||
+          status.material_level === "proofread" ||
           status.text_level === "proofread" ||
           (await this.hasActiveArchiveJob(literatureId))
         )

@@ -30,6 +30,17 @@ export class ExtractionPreparationError extends Error {
   }
 }
 export type ExtractionPreparation = ExtractionPreparationResult;
+function hasReadableText(
+  literatureLevel: unknown,
+  documentLevel: unknown,
+): boolean {
+  return (
+    literatureLevel === "draft" ||
+    literatureLevel === "proofread" ||
+    documentLevel === "draft" ||
+    documentLevel === "proofread"
+  );
+}
 function check(signal?: AbortSignal): void {
   if (signal?.aborted)
     throw new ExtractionPreparationError("preparation-cancelled");
@@ -79,7 +90,7 @@ export class ExtractionPreparationService {
       const detail = await this.literature.detail(literatureId);
       if (selection.asset_id === null)
         throw new ExtractionPreparationError(
-          detail.literature.status === "READY"
+          detail.text_level === "draft" || detail.text_level === "proofread"
             ? "input-missing"
             : "input-not-ready",
         );
@@ -192,9 +203,7 @@ export class ExtractionPreparationService {
           } else throw error;
         }
       } else gaps.push("document-missing");
-      // A readable draft is an explicit preparation input even before archive
-      // readiness. Other not-ready inputs retain the existing refusal.
-      if (detail.literature.status !== "READY" && textLevel !== "draft")
+      if (!hasReadableText(detail.text_level, textLevel))
         throw new ExtractionPreparationError("input-not-ready");
       items.push({
         input_id: selection.input_id,

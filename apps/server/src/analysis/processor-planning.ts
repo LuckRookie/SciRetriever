@@ -125,6 +125,7 @@ export class ProcessorPlanner {
                   execution.reads,
                   active,
                   member,
+                  p.min_material_level,
                 ),
               );
         } else if (selected.kind === "literature" && p.scope === "document")
@@ -133,6 +134,8 @@ export class ProcessorPlanner {
               selected.literature_id,
               execution.reads,
               active,
+              undefined,
+              p.min_material_level,
             ),
           );
         else processorError("processor-archive-selection-required");

@@ -5785,7 +5785,6 @@ function literatureDetailSnapshot(
       (a: Dynamic) => a.literature_asset.role === "primary-pdf",
     );
     if (primary.length > 1) fail();
-    const primary_pdf = primary[0] || null;
     const versionRows = db
       .prepare(
         `SELECT literature_id FROM literatures WHERE ${visibilityModule.visibleLiteratureSql("literature_id")} AND meta_literature_id=? AND literature_id<>? ORDER BY CASE version_role WHEN 'published' THEN 0 WHEN 'accepted-manuscript' THEN 1 WHEN 'preprint' THEN 2 ELSE 3 END,literature_id`,
@@ -5799,6 +5798,7 @@ function literatureDetailSnapshot(
     );
     const detail = {
       ...searchItem(id, literature, primaryTexts, true),
+      lane2_running: archiveModule.isArchiveLane2Running(db, String(id)),
       ...(deletedAt === null
         ? {}
         : {
@@ -5810,7 +5810,7 @@ function literatureDetailSnapshot(
       intake_batches: intakeModule.intakeMemberships(db, id),
       meta_literature,
       metadata_observations,
-      primary_pdf,
+      primary_pdf: primary[0] || null,
       additional_assets: assets.filter(
         (a: Dynamic) => a.literature_asset.role !== "primary-pdf",
       ),

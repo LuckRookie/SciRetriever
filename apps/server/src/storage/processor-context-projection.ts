@@ -1,16 +1,19 @@
-import type {
-  DocumentMaterialRef,
-  DocumentReadingRef,
-  EvidenceRef,
-  GeneratedKnowledgeContextItem,
-  KnowledgeContextResultCoverage,
-  KnowledgeContextResultField,
-  KnowledgeContextResultTextLevel,
-  ProcessorJson,
-  ProcessorObject,
-  ProcessorOutcomeCounts,
-  ProcessorRecord,
-  ProcessorResult,
+import {
+  archiveContentVersion,
+  draftArchiveContentVersion,
+  type ArchiveInputPart,
+  type DocumentMaterialRef,
+  type DocumentReadingRef,
+  type EvidenceRef,
+  type GeneratedKnowledgeContextItem,
+  type KnowledgeContextResultCoverage,
+  type KnowledgeContextResultField,
+  type KnowledgeContextResultTextLevel,
+  type ProcessorJson,
+  type ProcessorObject,
+  type ProcessorOutcomeCounts,
+  type ProcessorRecord,
+  type ProcessorResult,
 } from "@sciretriever/contracts";
 import {
   ProcessorError,
@@ -32,7 +35,50 @@ export interface StoredProcessorProjection {
     readonly reasons_truncated: boolean;
   };
   readonly text_level?: KnowledgeContextResultTextLevel;
+  readonly input_text_level?: KnowledgeContextResultTextLevel;
   readonly result_coverage?: KnowledgeContextResultCoverage;
+}
+
+/** Parse a persisted `input_text_level` column value (`draft` | `proofread` | `mixed`). */
+export function persistedProcessorTextLevel(
+  value: unknown,
+): KnowledgeContextResultTextLevel {
+  return value === "draft" || value === "proofread" || value === "mixed"
+    ? value
+    : null;
+}
+
+export function resolveProcessorTextLevel(
+  persisted: unknown,
+  textLevels: readonly KnowledgeContextResultTextLevel[],
+): KnowledgeContextResultTextLevel {
+  return (
+    persistedProcessorTextLevel(persisted) ??
+    deriveProcessorTextLevel(textLevels)
+  );
+}
+
+/** Verify one archive-document part binding for either proofread (v2) or draft (v3). */
+export async function verifyArchiveDocumentPartBinding(
+  literatureId: string,
+  part: ArchiveInputPart,
+  document: DocumentReadingRef,
+  textLevel: "draft" | "proofread",
+): Promise<boolean> {
+  const expected =
+    part.structure_annotation_id !== null
+      ? await archiveContentVersion(
+          part.document_version_id!,
+          part.structure_annotation_id,
+        )
+      : await draftArchiveContentVersion(part.document_version_id!);
+  return (
+    document.source_material_ref.literature_id === literatureId &&
+    document.source_material_ref.asset_id === part.asset_id &&
+    document.source_material_ref.asset_sha256 === part.asset_sha256 &&
+    (part.structure_annotation_id !== null || textLevel === "draft") &&
+    expected === part.content_version
+  );
 }
 
 /** Combine source document text levels across direct and upstream snapshot inputs. */

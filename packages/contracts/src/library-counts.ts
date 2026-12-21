@@ -6,11 +6,146 @@ import {
   type LibraryQuery,
   type LiteratureStatus,
 } from "./index.js";
+import { parseTextLevel } from "./draft-document.js";
 import {
   parseLibraryFacets,
   parseLibraryFacetsRequest,
   type LibraryFacets,
 } from "./intake.js";
+
+export const MATERIAL_LEVELS = [
+  "none",
+  "original",
+  "text",
+  "proofread",
+] as const;
+export type MaterialLevel = (typeof MATERIAL_LEVELS)[number];
+export const MIN_MATERIAL_LEVELS = ["original", "text", "proofread"] as const;
+export type MinMaterialLevel = (typeof MIN_MATERIAL_LEVELS)[number];
+export const PROCESSOR_MATERIAL_LEVELS = ["text", "proofread"] as const;
+export type ProcessorMaterialLevel = (typeof PROCESSOR_MATERIAL_LEVELS)[number];
+
+export function parseMinMaterialLevel(value: unknown): MinMaterialLevel {
+  if (value !== "original" && value !== "text" && value !== "proofread")
+    return fail();
+  return value;
+}
+
+export function parseProcessorMaterialLevel(
+  value: unknown,
+): ProcessorMaterialLevel {
+  if (value !== "text" && value !== "proofread") return fail();
+  return value;
+}
+
+const MATERIAL_LEVEL_RANK: Record<MaterialLevel, number> = {
+  none: 0,
+  original: 1,
+  text: 2,
+  proofread: 3,
+};
+
+export function materialLevelMeets(
+  actual: MaterialLevel,
+  required: ProcessorMaterialLevel,
+): boolean {
+  return MATERIAL_LEVEL_RANK[actual] >= MATERIAL_LEVEL_RANK[required];
+}
+
+export function missingMaterialReason(
+  required: ProcessorMaterialLevel,
+): "needs-text" | "needs-proofread" {
+  return required === "proofread" ? "needs-proofread" : "needs-text";
+}
+
+export function parseLibraryQueryOptionalFields(
+  r: Record<string, unknown>,
+): Partial<
+  Pick<
+    LibraryQuery,
+    | "min_material_level"
+    | "text_levels"
+    | "has_draft_differences"
+    | "has_image_only_pages"
+    | "cited_by_results"
+    | "has_unfound_citations"
+  >
+> {
+  const fields: Partial<
+    Pick<
+      LibraryQuery,
+      | "min_material_level"
+      | "text_levels"
+      | "has_draft_differences"
+      | "has_image_only_pages"
+      | "cited_by_results"
+      | "has_unfound_citations"
+    >
+  > = {};
+  if (r.min_material_level !== undefined && r.min_material_level !== null)
+    Object.assign(fields, {
+      min_material_level: parseMinMaterialLevel(r.min_material_level),
+    });
+  if (Object.hasOwn(r, "text_levels")) {
+    const raw = r.text_levels;
+    if (!Array.isArray(raw)) return fail();
+    const levels = raw.map(parseTextLevel);
+    if (levels.length)
+      Object.assign(fields, { text_levels: [...new Set(levels)].sort() });
+  }
+  for (const key of [
+    "has_draft_differences",
+    "has_image_only_pages",
+    "cited_by_results",
+    "has_unfound_citations",
+  ] as const) {
+    if (r[key] === undefined || r[key] === null) continue;
+    if (typeof r[key] !== "boolean") return fail();
+    Object.assign(fields, { [key]: r[key] });
+  }
+  return fields;
+}
+
+/**
+ * Translate `min_material_level` plus legacy `has_primary_pdf` and `text_levels`
+ * into the intersected set of matching `MaterialLevel` values.
+ * Returns `null` when none of those three filters is active.
+ */
+export function resolveQueryMaterialLevels(
+  query: Pick<
+    LibraryQuery,
+    "min_material_level" | "has_primary_pdf" | "text_levels"
+  >,
+): readonly MaterialLevel[] | null {
+  const hasMin =
+    query.min_material_level !== undefined && query.min_material_level !== null;
+  const hasPdf = typeof query.has_primary_pdf === "boolean";
+  const hasText = Boolean(query.text_levels?.length);
+  if (!hasMin && !hasPdf && !hasText) return null;
+  let allowed: MaterialLevel[] = [...MATERIAL_LEVELS];
+  if (hasMin) {
+    const keep: readonly MaterialLevel[] =
+      query.min_material_level === "proofread"
+        ? ["proofread"]
+        : query.min_material_level === "text"
+          ? ["text", "proofread"]
+          : ["original", "text", "proofread"];
+    allowed = allowed.filter((level) => keep.includes(level));
+  }
+  if (hasPdf) {
+    const keep: readonly MaterialLevel[] = query.has_primary_pdf
+      ? ["original", "text", "proofread"]
+      : ["none"];
+    allowed = allowed.filter((level) => keep.includes(level));
+  }
+  if (hasText) {
+    const keep: MaterialLevel[] = [];
+    if (query.text_levels!.includes("draft")) keep.push("text");
+    if (query.text_levels!.includes("proofread")) keep.push("proofread");
+    allowed = allowed.filter((level) => keep.includes(level));
+  }
+  return allowed;
+}
 
 export const LIBRARY_COUNT_LIMIT = 10_000;
 export const LIBRARY_COUNT_FLAGS = [
@@ -34,7 +169,9 @@ export function globalLibraryCountScope(
       (key === "deleted" && value === false) ||
       (key === "tags" && !query.tags?.ids.length) ||
       (ignoreQuickFilters &&
-        (key === "statuses" || key === "needs_manual_pdf")),
+        (key === "statuses" ||
+          key === "needs_manual_pdf" ||
+          key === "min_material_level")),
   );
   return unfiltered ? (query.collection_scope ?? "all") : null;
 }
@@ -162,6 +299,8 @@ export interface LibraryCounts extends LibraryCountFlags {
   readonly statuses: Readonly<Record<LiteratureStatus, number>>;
   readonly unavailable_pdf: number;
   readonly with_primary_pdf: number;
+  /** Overlapping counts of versions reaching at least each material tier. */
+  readonly material_levels?: Readonly<Record<MinMaterialLevel, number>>;
   readonly full_text: FullTextCounts;
   /** Version counts for the unfiltered entire library. */
   readonly collection_counts?: {
@@ -196,6 +335,17 @@ function parseMaterialCounts(
     ) as Record<LibraryMaterialState, LibraryMaterialCount>,
   );
 }
+function parseMaterialLevelsCounts(
+  value: unknown,
+  total: number,
+): Readonly<Record<MinMaterialLevel, number>> {
+  const r = record(value, MIN_MATERIAL_LEVELS);
+  const original = count(r.original);
+  const text = count(r.text);
+  const proofread = count(r.proofread);
+  if (proofread > text || text > original || original > total) fail();
+  return Object.freeze({ original, text, proofread });
+}
 export function parseLibraryCounts(value: unknown): LibraryCounts {
   const r = record(
     value,
@@ -212,6 +362,7 @@ export function parseLibraryCounts(value: unknown): LibraryCounts {
       "collection_counts",
       "collection_scope",
       "material_counts",
+      "material_levels",
     ],
   );
   const states = record(r.statuses, LITERATURE_STATUSES);
@@ -235,10 +386,14 @@ export function parseLibraryCounts(value: unknown): LibraryCounts {
     ? parseMaterialCounts(r.material_counts)
     : undefined;
   if (material_counts && !flags.count_truncated) fail();
+  const material_levels = Object.hasOwn(r, "material_levels")
+    ? parseMaterialLevelsCounts(r.material_levels, total)
+    : undefined;
   return Object.freeze({
     ...flags,
     ...parseOptionalCollectionScope(r),
     ...(material_counts ? { material_counts } : {}),
+    ...(material_levels ? { material_levels } : {}),
     ...(Object.hasOwn(r, "collection_counts")
       ? {
           collection_counts: (() => {

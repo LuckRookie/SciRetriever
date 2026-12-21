@@ -35,7 +35,7 @@ Agents 统一由 DSH 提供模型与持续会话能力。summary 是普通单篇
 
 ### 2.1 有证据的知识压缩
 
-当前实现中，算子只读 READY 文献的校订稿，按部分和章节角色声明范围（按材料准入、可读初稿的目标见 8.4、8.10）。元数据与标签属描述版本；正文和结构属内容版本。单篇复用键包括读取部分的内容版本、算子/规范/方法/模型身份，不包括描述版本。结果为不可变 ProcessorResult，不更新原文或元数据。
+当前实现中，每个算子在定义中显式声明 `min_material_level`（`text` 或 `proofread`，无默认值）：粗筛类 `labels@2` 与提取类 `records@2`（以及外部提取准备 `extraction/prepare.ts`）声明 `text`，可读取初稿或校订稿；`summary@2` 与 `knowledge-synthesis@2` 声明 `proofread`，要求校订稿（[ADR 0086](../decisions/0086-material-levels-and-delivery-order.md)）。输入放行只看文献的 `material_level` 是否达到算子声明的档位，不再判断整理状态 `status === READY`；未达档时写入明确缺口原因（`needs-text` / `needs-proofread`）。元数据与标签属描述版本；正文和结构属内容版本（初稿与校订稿各自绑定不同内容版本）。单篇复用键包括读取部分的内容版本、算子/规范/方法/模型身份，不包括描述版本。结果为不可变 ProcessorResult，发布时持久化 `input_text_level`（`draft` / `proofread` / `mixed`），读取时优先读该列（旧行无值时回退现算），不更新原文或元数据；基于初稿产出的结果在校对发布后由现有版本事件触发器自动标为过时。
 
 ### 2.2 实现结构与公开边界
 
@@ -47,7 +47,7 @@ summary@2 手动发起，完整读取冻结校订文本，检查所有资源可�
 
 ### 2.4 多篇综合
 
-当前实现中，快照冻结 READY 成员及内容/描述版本，记录被排除的未就绪成员（收入全部选中成员的目标见 8.10）。map 算子逐篇读取，reduce 只基于已生成的单篇结果汇总；每项引用保留源文献与原始片段。版本事件只标过时，不自动重算。extracted、not-reported、part-absent、incomplete 分开表达。只读主 PDF 的文本，附件不参与加工（[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)，[文档与证据 6.1](04-document-evidence.md#61-部分与原始解析)）；旧结果里的 part-unavailable 照旧可读。
+当前实现中，快照按显式指定的 `min_material_level`（`text` 或 `proofread`，缺省 `proofread`）冻结达档成员及其内容/描述版本，并记录快照所用档位与缺档被排除成员（`needs-text` / `needs-proofread`），不再按整理状态 `READY` 剔除（收入全部选中成员的目标见 8.10）。map 算子逐篇读取，reduce 只基于已生成的单篇结果汇总；每项引用保留源文献与原始片段。版本事件只标过时，不自动重算。extracted、not-reported、part-absent、incomplete 分开表达。只读主 PDF 的文本，附件不参与加工（[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)，[文档与证据 6.1](04-document-evidence.md#61-部分与原始解析)）；旧结果里的 part-unavailable 照旧可读。
 
 ## 3. 结果格式与发布
 
@@ -55,7 +55,7 @@ summary@2 手动发起，完整读取冻结校订文本，检查所有资源可�
 
 单份完整结果的确定性 JSON 编码限 8 MiB、深度 32、单数组 10,000 项；逐值核对字段计入同一字节预算。完整结果不套用外部 Extraction 的 20,480 节点上限，Extraction 自身限制保持不变。HTTP/CLI/MCP 仍使用各自有界响应与续读，不因文件上限增加单次响应体。
 
-每个提取值由平台按引用的校订文本核对，标为 found/not-found/value-null/no-citation/citation-unavailable/derived。所有来源统一文字比对，来源 basis 单独呈现，不证明科学结论正确；找不到的候选值照常交付，缺失不能写成否定。内容、条件、数字原串及单位不由确定性后处理重写。Web 默认展示阅读栏目和短证据编号，技术 ID/hash 收进详情。
+每个提取值由平台按引用的固定正文（初稿或校订稿）核对，标为 found/not-found/value-null/no-citation/citation-unavailable/derived。所有来源统一文字比对，来源 basis（含初稿与校订稿 basis）单独呈现，不证明科学结论正确；找不到的候选值照常交付，缺失不能写成否定。内容、条件、数字原串及单位不由确定性后处理重写。Web 默认展示阅读栏目和短证据编号，技术 ID/hash 收进详情。
 
 旧两阶段元数据加总结、LiteratureContent、旧知识 artifact 与依赖它们的综合不保留生产兼容接口。外部提取的 schema/领域含义仍由调用方拥有。
 
@@ -638,7 +638,7 @@ ProcessorResult 保存稳定 ID、比较身份、内容、字段证据、覆盖�
 
 当前实现：
 
-- 快照不可变，冻结每个成员各部分的内容版本和描述版本，只选取 `READY` 的文献，可以比较差异。
+- 快照不可变，按声明的 `min_material_level`（`text` 或 `proofread`，默认 `proofread`）冻结达档成员各部分的内容版本和描述版本，并持久记录所用档位，不再按 `READY` 过滤，可以比较差异。
 - 多篇算子执行两步：
   1. 用 `map` 单篇算子逐篇读取，结果可复用；
   2. 只基于单篇结果汇总，输出带引用的报告或表格。

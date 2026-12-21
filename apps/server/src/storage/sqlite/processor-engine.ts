@@ -1,12 +1,22 @@
 import { PROCESSOR_METHOD_REVISION } from "@sciretriever/contracts";
 import type * as Freshness from "./processor-freshness.js";
 import type * as ProjectionDirty from "./processor-projection-dirty.js";
+import type * as PublicationInputs from "./processor-publication-inputs.js";
 const { bindProcessorFreshness, readProcessorFreshness }: typeof Freshness =
   await import(
     new URL(
       import.meta.url.endsWith(".ts")
         ? "./processor-freshness.ts"
         : "./processor-freshness.js",
+      import.meta.url,
+    ).href
+  );
+const { recordProcessorPublicationInputs }: typeof PublicationInputs =
+  await import(
+    new URL(
+      import.meta.url.endsWith(".ts")
+        ? "./processor-publication-inputs.ts"
+        : "./processor-publication-inputs.js",
       import.meta.url,
     ).href
   );
@@ -71,6 +81,7 @@ export interface ProcessorPublication {
   readonly byte_size: number;
   readonly media_type: string;
   readonly created_at: string;
+  readonly input_text_level?: "draft" | "proofread" | "mixed" | null;
   readonly inputs: readonly ProcessorInput[];
 }
 export interface ProcessorProjection {
@@ -127,11 +138,14 @@ function artifact(
     "INSERT INTO artifact_objects(artifact_id,sha256,byte_size,media_type,relative_path) VALUES(?,?,?,?,?)",
   ).run(randomUUID(), p.sha256, p.byte_size, p.media_type, p.reference);
 }
+const RESULT_COLUMNS =
+  "result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at,input_text_level";
+
 function publish(db: DatabaseSync, p: ProcessorPublication): Row {
   return tx(db, () => {
     const existing = one(
       db,
-      "SELECT result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at FROM processor_results WHERE result_id=?",
+      `SELECT ${RESULT_COLUMNS} FROM processor_results WHERE result_id=?`,
       p.result_id,
     );
     if (existing) {
@@ -142,14 +156,14 @@ function publish(db: DatabaseSync, p: ProcessorPublication): Row {
     if (p.complete && p.producer === "internal") {
       const previous = one(
         db,
-        "SELECT result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at FROM processor_results WHERE comparison_sha256=? AND complete=1 AND producer='internal'",
+        `SELECT ${RESULT_COLUMNS} FROM processor_results WHERE comparison_sha256=? AND complete=1 AND producer='internal'`,
         p.comparison_sha256,
       );
       if (previous) return previous;
     }
     artifact(db, p);
     db.prepare(
-      "INSERT INTO processor_results(result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO processor_results(result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at,input_text_level) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
     ).run(
       p.result_id,
       p.comparison_sha256,
@@ -162,6 +176,7 @@ function publish(db: DatabaseSync, p: ProcessorPublication): Row {
       p.byte_size,
       p.media_type,
       p.created_at,
+      null,
     );
     if (p.outcomes)
       db.prepare(
@@ -172,80 +187,17 @@ function publish(db: DatabaseSync, p: ProcessorPublication): Row {
         JSON.stringify(p.outcomes),
         PROCESSOR_METHOD_REVISION,
       );
-    for (const input of p.inputs) {
-      if (input.kind === "snapshot")
-        db.prepare(
-          "INSERT OR IGNORE INTO processor_result_literatures(result_id,literature_id) SELECT ?,literature_id FROM snapshot_members WHERE snapshot_id=?",
-        ).run(p.result_id, input.snapshot_id);
-      else
-        db.prepare(
-          "INSERT OR IGNORE INTO processor_result_literatures(result_id,literature_id) VALUES(?,?)",
-        ).run(p.result_id, input.literature_id);
-      if (input.kind === "archive-document") {
-        for (const part of input.parts)
-          if (part.available) {
-            const d = one(
-              db,
-              "SELECT d.document_version_id,d.document_id,d.schema_version,d.literature_id,d.source_asset_id,d.source_sha256,d.source_byte_size,d.source_media_type,d.source_artifact_path,d.builder_version,d.locator_scheme,d.representation_sha256,d.markdown_artifact_path,d.markdown_sha256,d.markdown_byte_size,d.markdown_media_type,d.structure_artifact_path,d.structure_sha256,d.structure_byte_size,d.structure_media_type,d.proofread_id,d.proofread_content_sha256,d.created_at,d.raw_parse_id,d.raw_parse_result_sha256,d.page_layer_sha256,d.draft_method_sha256,d.draft_content_artifact_path,d.draft_content_sha256,d.draft_content_byte_size,d.draft_content_media_type FROM document_versions d JOIN structure_annotations a ON a.document_version_id=d.document_version_id WHERE d.document_version_id=? AND d.literature_id=? AND d.source_asset_id=? AND d.source_sha256=? AND d.schema_version=2 AND a.annotation_id=?",
-              part.document_version_id!,
-              input.literature_id,
-              part.asset_id,
-              part.asset_sha256,
-              part.structure_annotation_id!,
-            );
-            if (!d) fail("processor-input-changed");
-            db.prepare(
-              "INSERT OR IGNORE INTO processor_result_documents(result_id,literature_id,asset_id,asset_sha256,document_version_id,representation_sha256) VALUES(?,?,?,?,?,?)",
-            ).run(
-              p.result_id,
-              input.literature_id,
-              part.asset_id,
-              part.asset_sha256,
-              part.document_version_id!,
-              String(d.representation_sha256),
-            );
-          }
-      } else if (input.kind === "snapshot") {
-        const snapshot = one(
-          db,
-          "SELECT content_sha256 FROM snapshots WHERE snapshot_id=?",
-          input.snapshot_id,
-        );
-        if (snapshot?.content_sha256 !== input.content_sha256)
-          fail("processor-input-changed");
-        for (const source of input.mapped_results)
-          db.prepare(
-            "INSERT OR IGNORE INTO processor_result_inputs(result_id,source_result_id,source_sha256) VALUES(?,?,?)",
-          ).run(p.result_id, source.result_id, source.content_sha256);
-      } else if (input.kind === "external") {
-        const d = input.document,
-          m = input.material;
-        if (d) {
-          const found = one(
-            db,
-            "SELECT 1 FROM document_versions WHERE document_version_id=? AND literature_id=? AND source_asset_id=? AND representation_sha256=?",
-            d.document_version_id,
-            input.literature_id,
-            d.source_material_ref.asset_id,
-            d.representation_sha256,
-          );
-          if (!found) fail("processor-input-changed");
-          db.prepare(
-            "INSERT OR IGNORE INTO processor_result_documents(result_id,literature_id,asset_id,asset_sha256,document_version_id,representation_sha256) VALUES(?,?,?,?,?,?)",
-          ).run(
-            p.result_id,
-            input.literature_id,
-            d.source_material_ref.asset_id,
-            d.source_material_ref.asset_sha256,
-            d.document_version_id,
-            d.representation_sha256,
-          );
-        } else if (m)
-          db.prepare(
-            "INSERT OR IGNORE INTO processor_result_materials(result_id,literature_id,asset_id,asset_sha256) VALUES(?,?,?,?)",
-          ).run(p.result_id, input.literature_id, m.asset_id, m.asset_sha256);
-      }
-    }
+    const inputTextLevel = recordProcessorPublicationInputs(
+      db,
+      p.result_id,
+      p.inputs,
+      p.input_text_level ?? null,
+      fail,
+    );
+    if (inputTextLevel !== null)
+      db.prepare(
+        "UPDATE processor_results SET input_text_level=? WHERE result_id=?",
+      ).run(inputTextLevel, p.result_id);
     bindProcessorFreshness(
       db,
       p.result_id,
@@ -255,7 +207,7 @@ function publish(db: DatabaseSync, p: ProcessorPublication): Row {
     );
     return one(
       db,
-      "SELECT result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at FROM processor_results WHERE result_id=?",
+      `SELECT ${RESULT_COLUMNS} FROM processor_results WHERE result_id=?`,
       p.result_id,
     )!;
   });
@@ -433,13 +385,13 @@ export function runProcessorStorage(
     case "get":
       return one(
         db,
-        "SELECT result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at FROM processor_results WHERE result_id=?",
+        `SELECT ${RESULT_COLUMNS} FROM processor_results WHERE result_id=?`,
         String(args),
       );
     case "comparison":
       return one(
         db,
-        "SELECT result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at FROM processor_results WHERE comparison_sha256=? AND complete=1 AND producer='internal'",
+        `SELECT ${RESULT_COLUMNS} FROM processor_results WHERE comparison_sha256=? AND complete=1 AND producer='internal'`,
         String(args),
       );
     case "publish":
@@ -486,7 +438,7 @@ export function runProcessorStorage(
         WITH related(result_id) AS (
           SELECT result_id FROM processor_result_literatures WHERE literature_id=?
         )
-        SELECT p.result_id,p.comparison_sha256,p.processor_id,p.processor_version,p.complete,p.producer,p.content_reference,p.content_sha256,p.content_size,p.content_media_type,p.created_at,f.state AS freshness FROM processor_results p JOIN related r ON r.result_id=p.result_id JOIN processor_result_currentness f ON f.result_id=p.result_id
+        SELECT p.result_id,p.comparison_sha256,p.processor_id,p.processor_version,p.complete,p.producer,p.content_reference,p.content_sha256,p.content_size,p.content_media_type,p.created_at,p.input_text_level,f.state AS freshness FROM processor_results p JOIN related r ON r.result_id=p.result_id JOIN processor_result_currentness f ON f.result_id=p.result_id
         WHERE p.result_id>? AND (? IS NULL OR f.state=?) ORDER BY p.result_id LIMIT ?
       `,
           )
@@ -503,7 +455,7 @@ export function runProcessorStorage(
           );
       return db
         .prepare(
-          "SELECT p.result_id,p.comparison_sha256,p.processor_id,p.processor_version,p.complete,p.producer,p.content_reference,p.content_sha256,p.content_size,p.content_media_type,p.created_at,f.state AS freshness FROM processor_results p JOIN processor_result_currentness f ON f.result_id=p.result_id WHERE p.result_id>? AND (? IS NULL OR f.state=?) ORDER BY p.result_id LIMIT ?",
+          "SELECT p.result_id,p.comparison_sha256,p.processor_id,p.processor_version,p.complete,p.producer,p.content_reference,p.content_sha256,p.content_size,p.content_media_type,p.created_at,p.input_text_level,f.state AS freshness FROM processor_results p JOIN processor_result_currentness f ON f.result_id=p.result_id WHERE p.result_id>? AND (? IS NULL OR f.state=?) ORDER BY p.result_id LIMIT ?",
         )
         .all(
           q.after,

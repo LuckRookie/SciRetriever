@@ -226,7 +226,7 @@ async function resultOn(f: Fixture, version: string) {
         path,
       );
       db.prepare(
-        "INSERT INTO processor_results VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO processor_results(result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
       ).run(
         result.result_id,
         result.comparison_sha256,
@@ -768,7 +768,7 @@ it("exposes the missing-text window to reading, default search and the unchanged
     // corrected document here; this drill does not relax that admission.
     expect(await processor.input(f.id, reads, signal)).toMatchObject({
       kind: "missing",
-      reason: "not-ready",
+      reason: "needs-proofread",
     });
     point.release();
     expect((await pending).draft).toMatchObject({ status: "failed" });

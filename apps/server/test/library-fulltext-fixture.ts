@@ -26,6 +26,7 @@ export const FULL_TEXT_EXPECTED = {
   recently_opened: 0,
   unavailable_pdf: 3,
   with_primary_pdf: 2,
+  material_levels: { original: 2, text: 0, proofread: 0 },
   full_text: { total: 8, obtained: 2, missing: 6, exhausted: 2 },
   statuses: {
     UNREVIEWED: 8,

@@ -6,8 +6,10 @@ import {
   buildGeneratedContextItem,
   classifyContextResultError,
   deriveProcessorResultCoverage,
-  deriveProcessorTextLevel,
+  persistedProcessorTextLevel,
+  resolveProcessorTextLevel,
   verifyAndReconcileProcessorProjections,
+  verifyArchiveDocumentPartBinding,
   verifyProcessorResultPins,
 } from "./processor-context-projection.js";
 import type {
@@ -57,7 +59,6 @@ import type {
   ProcessorRecordQuery,
 } from "./sqlite/processor-engine.js";
 import type { SqliteWorker } from "./sqlite/worker.js";
-
 type Row = Record<string, unknown>;
 export interface ResolvedProcessorEvidence {
   readonly value: unknown;
@@ -208,17 +209,12 @@ export class SqliteProcessorStorage implements ProcessorStore {
               );
               textLevels.push(text_level);
               if (
-                document.source_material_ref.literature_id !==
-                  input.literature_id ||
-                document.source_material_ref.asset_id !== part.asset_id ||
-                document.source_material_ref.asset_sha256 !==
-                  part.asset_sha256 ||
-                (await sha256(
-                  canonicalJsonBytes({
-                    document_version_id: part.document_version_id,
-                    structure_annotation_id: part.structure_annotation_id,
-                  }),
-                )) !== part.content_version
+                !(await verifyArchiveDocumentPartBinding(
+                  input.literature_id,
+                  part,
+                  document,
+                  text_level,
+                ))
               )
                 processorError("processor-input-changed");
               expectedDocuments.set(document.document_version_id, document);
@@ -277,10 +273,12 @@ export class SqliteProcessorStorage implements ProcessorStore {
           "kind" in r &&
           r.kind === "method-changed",
       );
+      const level = resolveProcessorTextLevel(row.input_text_level, textLevels);
       const stored = {
         outcomes: oldMethod ? null : processorOutcomeCounts(result, mapped),
         freshness,
-        text_level: deriveProcessorTextLevel(textLevels),
+        text_level: level,
+        input_text_level: level,
         result_coverage: deriveProcessorResultCoverage(result),
         result,
         ref: { result_id: id, content_sha256: String(row.content_sha256) },
@@ -856,6 +854,7 @@ export class SqliteProcessorStorage implements ProcessorStore {
           processor_version: r.processor_version,
           complete: Boolean(r.complete),
           freshness: r.freshness,
+          input_text_level: persistedProcessorTextLevel(r.input_text_level),
           created_at: r.created_at,
         })),
         next_after:

@@ -62,6 +62,7 @@ const DETAIL_OPTIONAL_KEYS = [
   "collected",
   "deleted_at",
   "deleted_folder_paths",
+  "lane2_running",
   "draft_facts",
   "text_level",
   "metadata_observations_count",

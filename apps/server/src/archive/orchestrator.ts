@@ -20,6 +20,7 @@ import {
   type ArchiveStep,
   type ArchiveStepReceipt,
   type LiteratureStatus,
+  type MaterialLevel,
   type ParseDocumentReceipt,
   type TranslationLanguage,
 } from "@sciretriever/contracts";
@@ -120,6 +121,7 @@ export interface ArchiveRuntime {
 export type ArchiveStatus = ArchiveState & {
   status: LiteratureStatus;
   missing_step: string | null;
+  material_level: MaterialLevel;
 };
 /**
  * Why a paper cannot be translated on request (spec 9.6.1): no primary PDF
@@ -139,7 +141,7 @@ export function translationRefusal(
     !main.content_version
   )
     return "translation-needs-proofread";
-  return state.running ? "archive-busy" : null;
+  return state.running || state.lane2_running ? "archive-busy" : null;
 }
 export class ArchiveOrchestrator {
   constructor(
@@ -165,6 +167,21 @@ export class ArchiveOrchestrator {
       return index < 0 ? [] : applicable.slice(index + 1);
     }
     return [];
+  }
+  private beginRun(
+    literature_id: string,
+    asset_id: string,
+    mode: ArchiveBuildRequest["mode"],
+    run_id: string,
+    job_id: string | null,
+    lane: "lane1" | "lane2",
+    signal?: AbortSignal,
+  ) {
+    return this.database.archive(
+      "begin",
+      { literature_id, asset_id, mode, run_id, job_id, lane },
+      signal,
+    );
   }
   status(id: string, signal?: AbortSignal) {
     return this.database.archive<ArchiveStatus>(
@@ -389,15 +406,13 @@ export class ArchiveOrchestrator {
       };
     const runId = randomUUID(),
       before = (await this.runtime.tags.state(signal)).version;
-    await this.database.archive(
-      "begin",
-      {
-        literature_id: id,
-        asset_id: main.asset_id,
-        mode: request.mode,
-        run_id: runId,
-        job_id: jobId,
-      },
+    await this.beginRun(
+      id,
+      main.asset_id,
+      request.mode,
+      runId,
+      jobId,
+      "lane1",
       signal,
     );
     let interrupted = false,
@@ -606,15 +621,13 @@ export class ArchiveOrchestrator {
     if (!main) return { outcome: "needs-pdf", literature_id: id };
     if (!this.hasLane2Runtime()) return this.summarize(id, vocabularyBefore);
     const runId = existingRunId ?? randomUUID();
-    await this.database.archive(
-      "begin",
-      {
-        literature_id: id,
-        asset_id: main.asset_id,
-        mode: request.mode,
-        run_id: runId,
-        job_id: jobId,
-      },
+    await this.beginRun(
+      id,
+      main.asset_id,
+      request.mode,
+      runId,
+      jobId,
+      "lane2",
       signal,
     );
     let interrupted = false;
@@ -706,15 +719,13 @@ export class ArchiveOrchestrator {
     )
       return { ...base, outcome: "skipped", state: existing };
     const runId = randomUUID();
-    await this.database.archive(
-      "begin",
-      {
-        literature_id: id,
-        asset_id: main.asset_id,
-        mode: state.mode,
-        run_id: runId,
-        job_id: jobId,
-      },
+    await this.beginRun(
+      id,
+      main.asset_id,
+      state.mode,
+      runId,
+      jobId,
+      "lane2",
       signal,
     );
     let interrupted = false,

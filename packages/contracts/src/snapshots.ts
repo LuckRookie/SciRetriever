@@ -5,10 +5,12 @@ import {
   parseLibraryQuery,
   parseLiteratureId,
   parseLiteratureMetadata,
+  parseProcessorMaterialLevel,
   parseUtcTimestamp,
   sha256,
   type LibraryQuery,
   type LiteratureMetadata,
+  type ProcessorMaterialLevel,
 } from "./index.js";
 import { tagRecord, tagText, tagInteger } from "./tags.js";
 export type SnapshotDefinition =
@@ -47,6 +49,7 @@ export interface SnapshotHeader extends Omit<Snapshot, "members"> {
   readonly name_source: "generated" | "manual";
   readonly member_count: number;
   readonly excluded_count: number;
+  readonly min_material_level?: ProcessorMaterialLevel;
 }
 /** Display labels are independent of immutable snapshot identity. Empty resets. */
 export function parseSnapshotName(value: unknown): string | null {
@@ -61,10 +64,17 @@ export function parseSnapshotName(value: unknown): string | null {
 }
 export function parseSnapshotCreate(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) fail();
-  const { name, ...definition } = value as Record<string, unknown>;
+  const { name, min_material_level, ...definition } = value as Record<
+    string,
+    unknown
+  >;
   return {
     definition: parseSnapshotDefinition(definition),
     name: parseSnapshotName(name),
+    min_material_level:
+      min_material_level === undefined || min_material_level === null
+        ? ("proofread" as const)
+        : parseProcessorMaterialLevel(min_material_level),
   };
 }
 export function parseSnapshotRename(value: unknown) {
@@ -75,7 +85,11 @@ export function parseSnapshotRename(value: unknown) {
   };
 }
 export function parseSnapshotHeader(value: unknown): SnapshotHeader {
-  const r = tagRecord(value, [
+  const input =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : fail();
+  const r = tagRecord(input, [
     "snapshot_id",
     "created_at",
     "definition",
@@ -84,6 +98,9 @@ export function parseSnapshotHeader(value: unknown): SnapshotHeader {
     "excluded_count",
     "name",
     "name_source",
+    ...(Object.hasOwn(input, "min_material_level")
+      ? ["min_material_level"]
+      : []),
   ]);
   const name = parseSnapshotName(r.name);
   if (!name || !["generated", "manual"].includes(String(r.name_source))) fail();
@@ -96,6 +113,11 @@ export function parseSnapshotHeader(value: unknown): SnapshotHeader {
     excluded_count: tagInteger(r.excluded_count),
     name,
     name_source: r.name_source as SnapshotHeader["name_source"],
+    ...(Object.hasOwn(r, "min_material_level")
+      ? {
+          min_material_level: parseProcessorMaterialLevel(r.min_material_level),
+        }
+      : {}),
   };
 }
 export interface SnapshotDifference {
@@ -128,11 +150,7 @@ export function parseArchiveInputPart(value: unknown): ArchiveInputPart {
     fail();
   if (
     r.available
-      ? [
-          r.content_version,
-          r.document_version_id,
-          r.structure_annotation_id,
-        ].some((v) => v === null)
+      ? [r.content_version, r.document_version_id].some((v) => v === null)
       : [
           r.content_version,
           r.document_version_id,
@@ -178,7 +196,6 @@ export function parseSnapshotDefinition(value: unknown): SnapshotDefinition {
   if (r.kind === "query") {
     tagRecord(r, ["kind", "query"]);
     const query = parseLibraryQuery(r.query);
-    if (query.statuses.some((s) => s !== "READY")) fail();
     return { kind: r.kind, query };
   }
   return fail();

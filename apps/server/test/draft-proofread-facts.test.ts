@@ -73,7 +73,9 @@ it("preserves normalized request, selector and task bytes and resumes legacy cur
       // Plan 26 §5.4 and retrieval §2.1.2 carry the first page's total in v2 cursors.
       cursor:
         "1e3ab85d1755ad420a51b6ddfd8df5a86887f159908dbe3156029c55b6a03400",
-      saved: "86883fa1b282a6683b719ecb13b0dd084b7b8f7280d29d72991775a5e640e8e5",
+      // Task 163 (d6c30736) writes default collection_scope:"collected" into job.selector.scope;
+      // job.selector.request (used for idempotency) and query/request/selector/cursor bytes are unchanged.
+      saved: "aac7fbc6078f877a82bf612da9497c513d8a369e88459b5ac4850ac7128aa6bd",
     });
     expect(
       (
@@ -324,7 +326,7 @@ it("sorts nullable fact tuples with stable ties and cursors, including form-draf
     }
     const selector = {
       kind: "query",
-      query: { has_draft_differences: true },
+      query: { has_draft_differences: true, collection_scope: "all" },
       sort: "draft-differences-desc",
       limit: 2,
     };

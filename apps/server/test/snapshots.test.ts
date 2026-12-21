@@ -33,7 +33,7 @@ it("freezes ready members, reports exclusions and separates content from descrip
     });
     expect(first).toMatchObject({ member_count: 1, excluded_count: 2 });
     expect(first.excluded.map((x) => x.reason).sort()).toEqual([
-      "UNREVIEWED",
+      "needs-proofread",
       "not-found",
     ]);
     const before = await e.app.snapshots.all(first.snapshot_id);

@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import {
   canonicalJsonBytes,
   createInputManifest,
+  type ProcessorMaterialLevel,
   type ProcessorReads,
   type ArchiveProcessorInput,
   type SnapshotProcessorInput,
@@ -95,7 +96,7 @@ export interface ProcessorSegment {
   readonly kind?: import("@sciretriever/contracts").ProofreadSegmentKind;
   readonly page?: number;
   readonly part_key?: string;
-  readonly basis?: import("@sciretriever/contracts").ProofreadBasis;
+  readonly basis?: import("@sciretriever/contracts").DocumentBasis;
   readonly segment_id: string;
   readonly text: string;
   readonly citation: ProcessorCitation;
@@ -142,6 +143,7 @@ export interface Processor {
   readonly version: string;
   readonly scope: "document" | "collection";
   readonly accepts: readonly ProcessorInput["kind"][];
+  readonly min_material_level: ProcessorMaterialLevel;
   readonly reads?: ProcessorReads;
   readonly uses_description?: boolean;
   readonly map?: {
@@ -166,6 +168,8 @@ export class ProcessorRegistry {
       processor.accepts.length !== 1 ||
       processor.accepts[0] !==
         (processor.scope === "document" ? "archive-document" : "snapshot") ||
+      (processor.min_material_level !== "text" &&
+        processor.min_material_level !== "proofread") ||
       (processor.scope === "document" &&
         (processor.map || processor.uses_description))
     )
@@ -185,6 +189,7 @@ export class ProcessorRegistry {
       version: p.version,
       scope: p.scope,
       accepts: p.accepts,
+      min_material_level: p.min_material_level,
       reads: p.reads ?? { parts: "main", roles: "all" },
       uses_description: p.uses_description ?? false,
       map: p.map ?? null,
@@ -308,21 +313,19 @@ export class ProcessorService {
         processorError("processor-input-kind");
       if (!["archive-document", "snapshot", "missing"].includes(input.kind))
         processorError("processor-corrected-required");
-      if (
-        input.kind === "archive-document" &&
-        (await this.archiveSource.archive.status(input.literature_id, active))
-          .status !== "READY"
-      ) {
-        input = {
-          kind: "missing",
-          input_id: input.input_id,
-          literature_id: input.literature_id,
-          reason: "not-ready",
-        };
-        invocation = parseProcessorInvocation({
-          ...invocation,
-          inputs: [input],
-        });
+      if (input.kind === "archive-document") {
+        const checked = await this.archiveSource.admitLiveInput(
+          input,
+          p.min_material_level,
+          active,
+        );
+        if (checked !== input) {
+          input = checked;
+          invocation = parseProcessorInvocation({
+            ...invocation,
+            inputs: [input],
+          });
+        }
       }
       const mapResults: StoredProcessorResult[] = [];
       if (input.kind === "snapshot") {
@@ -358,6 +361,7 @@ export class ProcessorService {
                 binding.reads,
                 active,
                 member,
+                target.min_material_level,
               );
               result = await withActivity(
                 { literature_id: member.literature_id },

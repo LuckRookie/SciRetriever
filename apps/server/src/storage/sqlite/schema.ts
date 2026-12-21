@@ -3,7 +3,6 @@ import {
   PROCESSOR_METHOD_REVISION,
 } from "@sciretriever/contracts";
 import { createHash } from "node:crypto";
-
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const {
   CATALOG_ADDITIONS_DDL,
@@ -29,10 +28,14 @@ export const {
 }: typeof import("./processor-projection-schema.js") = await import(
   new URL("./processor-projection-schema" + suffix, import.meta.url).href
 );
-
+const {
+  createLibraryMaterialLevelsAddition,
+  createMaterialLevelGatingAddition,
+}: typeof import("./library-material-levels-schema.js") = await import(
+  new URL("./library-material-levels-schema" + suffix, import.meta.url).href
+);
 const { DEFAULT_DOCUMENT_LEFT_JOIN }: typeof import("./document-defaults.js") =
   await import(new URL("./document-defaults" + suffix, import.meta.url).href);
-
 // One current catalog layout. This is not a migration ladder or a list of supported historic layouts.
 export const SCHEMA_VERSION = 19 as const;
 // Inputs read by archiveStates/deriveCurrentState, including view dependencies.
@@ -1078,7 +1081,6 @@ export function historicalCollectionTimeSql(id: string) {
     WHERE c.literature_id=${id} AND ${historicalManualTagSql(id)}
   ))`;
 }
-
 export const LIBRARY_PAGING_SCHEMA = libraryPagingSchema(
   historicalCollectionTimeSql("new.literature_id"),
 );
@@ -1526,17 +1528,15 @@ const JOB_SOURCE_STATISTICS_INDEX_SQL = [
   "CREATE INDEX job_source_statistics_created ON job_source_statistics(job_created_at,job_id)",
   "CREATE INDEX job_source_statistics_recorded ON job_source_statistics(has_source_events,job_created_at,job_id) WHERE has_source_events=1",
 ] as const;
-/**
- * Per-job materialized source statistics (task coordination spec 10.1):
- * additive table with two indexes, no table rebuilds, no triggers, no startup
- * or write-path scanning; computed in the long read lane and persisted lazily.
- */
 export const JOB_SOURCE_STATISTICS_ADDITION = defineCatalogAddition(
   "job-source-statistics",
   [JOB_SOURCE_STATISTICS_TABLE_SQL, ...JOB_SOURCE_STATISTICS_INDEX_SQL],
   [],
 );
-
+export const LIBRARY_MATERIAL_LEVELS_ADDITION =
+  createLibraryMaterialLevelsAddition(baseTable);
+export const MATERIAL_LEVEL_GATING_ADDITION =
+  createMaterialLevelGatingAddition(baseTable);
 export const CATALOG_ADDITIONS = [
   LIBRARY_SCALE_ADDITION,
   ARCHIVE_ISSUES_ADDITION,
@@ -1551,6 +1551,8 @@ export const CATALOG_ADDITIONS = [
   JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_ADDED_AT_ORDER_ADDITION,
   PROCESSOR_PROJECTION_DIRTY_ADDITION,
+  LIBRARY_MATERIAL_LEVELS_ADDITION,
+  MATERIAL_LEVEL_GATING_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

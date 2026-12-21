@@ -22,10 +22,14 @@ const {
 );
 import {
   canonicalJsonBytes,
+  materialLevelMeets,
+  missingMaterialReason,
+  parseProcessorMaterialLevel,
   snapshotMemberValue,
   snapshotDefinitionValue,
   parseSnapshotMember,
   parseSnapshotDefinition,
+  type ProcessorMaterialLevel,
   type SnapshotMember,
   type SnapshotHeader,
 } from "@sciretriever/contracts";
@@ -84,6 +88,7 @@ function capture(
   ids: readonly string[],
   maxTags: number,
   archiveProfile: "pipeline" | "vlm-engine",
+  minMaterialLevel: ProcessorMaterialLevel = "proofread",
 ) {
   const states = archiveStates(db, ids),
     members: SnapshotMember[] = [],
@@ -94,9 +99,16 @@ function capture(
       excluded.push({ literature_id: id, reason: "not-found" });
       continue;
     }
-    const { status } = deriveCurrentState(state, maxTags, archiveProfile);
-    if (status !== "READY") {
-      excluded.push({ literature_id: id, reason: status });
+    const { material_level } = deriveCurrentState(
+      state,
+      maxTags,
+      archiveProfile,
+    );
+    if (!materialLevelMeets(material_level, minMaterialLevel)) {
+      excluded.push({
+        literature_id: id,
+        reason: missingMaterialReason(minMaterialLevel),
+      });
       continue;
     }
     const tags = db
@@ -121,19 +133,23 @@ function capture(
       parseSnapshotMember({
         literature_id: id,
         parts: state.parts
-          .map((p) => ({
-            asset_id: p.asset_id,
-            asset_sha256: p.asset_sha256,
-            part: p.part,
-            available: p.content_version !== null,
-            content_version: p.content_version,
-            document_version_id: p.content_version
-              ? p.document_version_id
-              : null,
-            structure_annotation_id: p.content_version
-              ? p.structure_annotation_id
-              : null,
-          }))
+          .map((p) => {
+            const available =
+              p.content_version !== null &&
+              (minMaterialLevel === "text" ||
+                p.structure_annotation_id !== null);
+            return {
+              asset_id: p.asset_id,
+              asset_sha256: p.asset_sha256,
+              part: p.part,
+              available,
+              content_version: available ? p.content_version : null,
+              document_version_id: available ? p.document_version_id : null,
+              structure_annotation_id: available
+                ? p.structure_annotation_id
+                : null,
+            };
+          })
           .sort((a, b) => a.asset_id.localeCompare(b.asset_id)),
         description_version: state.description_version,
         metadata: readMetadataRow(db, "literature", id),
@@ -197,7 +213,76 @@ function header(
     content_sha256: String(row.content_sha256),
     member_count: Number(row.member_count),
     excluded_count: Number(row.excluded_count),
+    min_material_level:
+      row.min_material_level === "text" ? "text" : "proofread",
   };
+}
+function publishSnapshot(
+  db: DatabaseSync,
+  r: Record<string, unknown>,
+  maxTags: number,
+  archiveProfile: "pipeline" | "vlm-engine",
+): SnapshotHeader {
+  const definition = parseSnapshotDefinition(r.definition),
+    minMaterialLevel =
+      r.min_material_level === undefined || r.min_material_level === null
+        ? ("proofread" as const)
+        : parseProcessorMaterialLevel(r.min_material_level),
+    members = (r.members as unknown[]).map(parseSnapshotMember),
+    ids = members.map((m) => m.literature_id);
+  const current = capture(db, ids, maxTags, archiveProfile, minMaterialLevel);
+  if (current.excluded.length || hash(current.members) !== hash(members))
+    fail("snapshot-input-changed");
+  const manifest = members.map((m) => ({
+      literature_id: m.literature_id,
+      sha256: hash(snapshotMemberValue(m)),
+    })),
+    digest = hash({
+      definition: snapshotDefinitionValue(definition),
+      members: manifest,
+    });
+  if (r.content_sha256 !== digest) fail("snapshot-integrity");
+  db.prepare(
+    "INSERT INTO snapshots(snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level) VALUES(?,?,?,?,?,?,?)",
+  ).run(
+    String(r.snapshot_id),
+    String(r.created_at),
+    json(snapshotDefinitionValue(definition)),
+    digest,
+    members.length,
+    Number(r.excluded_count),
+    minMaterialLevel,
+  );
+  for (const member of members)
+    if (Buffer.byteLength(json(member)) > 1024 * 1024)
+      fail("snapshot-member-budget");
+  for (const [ordinal, member] of members.entries())
+    db.prepare(
+      "INSERT INTO snapshot_members(snapshot_id,literature_id,ordinal,member_sha256,member_json) VALUES(?,?,?,?,?)",
+    ).run(
+      String(r.snapshot_id),
+      member.literature_id,
+      ordinal,
+      hash(snapshotMemberValue(member)),
+      json(snapshotMemberValue(member)),
+    );
+  if (r.name !== null && r.name !== undefined)
+    db.prepare(
+      "INSERT INTO snapshot_labels(snapshot_id,name,updated_at,actor) VALUES(?,?,?,?)",
+    ).run(
+      String(r.snapshot_id),
+      String(r.name),
+      String(r.created_at),
+      String(r.actor),
+    );
+  return header(
+    db,
+    db
+      .prepare(
+        "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level FROM snapshots WHERE snapshot_id=?",
+      )
+      .get(String(r.snapshot_id))!,
+  );
 }
 export function runSnapshotStorage(
   db: DatabaseSync,
@@ -212,69 +297,25 @@ export function runSnapshotStorage(
   else db.exec("BEGIN");
   try {
     let result: unknown;
-    if (action === "capture")
-      result = capture(db, r.ids as string[], maxTags, archiveProfile);
-    else if (action === "publish") {
-      const definition = parseSnapshotDefinition(r.definition),
-        members = (r.members as unknown[]).map(parseSnapshotMember),
-        ids = members.map((m) => m.literature_id);
-      const current = capture(db, ids, maxTags, archiveProfile);
-      if (current.excluded.length || hash(current.members) !== hash(members))
-        fail("snapshot-input-changed");
-      const manifest = members.map((m) => ({
-          literature_id: m.literature_id,
-          sha256: hash(snapshotMemberValue(m)),
-        })),
-        digest = hash({
-          definition: snapshotDefinitionValue(definition),
-          members: manifest,
-        });
-      if (r.content_sha256 !== digest) fail("snapshot-integrity");
-      db.prepare(
-        "INSERT INTO snapshots(snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count) VALUES(?,?,?,?,?,?)",
-      ).run(
-        String(r.snapshot_id),
-        String(r.created_at),
-        json(snapshotDefinitionValue(definition)),
-        digest,
-        members.length,
-        Number(r.excluded_count),
-      );
-      for (const member of members)
-        if (Buffer.byteLength(json(member)) > 1024 * 1024)
-          fail("snapshot-member-budget");
-      for (const [ordinal, member] of members.entries())
-        db.prepare(
-          "INSERT INTO snapshot_members(snapshot_id,literature_id,ordinal,member_sha256,member_json) VALUES(?,?,?,?,?)",
-        ).run(
-          String(r.snapshot_id),
-          member.literature_id,
-          ordinal,
-          hash(snapshotMemberValue(member)),
-          json(snapshotMemberValue(member)),
-        );
-      if (r.name !== null && r.name !== undefined)
-        db.prepare(
-          "INSERT INTO snapshot_labels(snapshot_id,name,updated_at,actor) VALUES(?,?,?,?)",
-        ).run(
-          String(r.snapshot_id),
-          String(r.name),
-          String(r.created_at),
-          String(r.actor),
-        );
-      result = header(
+    if (action === "capture") {
+      const minMaterialLevel =
+        r.min_material_level === undefined || r.min_material_level === null
+          ? ("proofread" as const)
+          : parseProcessorMaterialLevel(r.min_material_level);
+      result = capture(
         db,
-        db
-          .prepare(
-            "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count FROM snapshots WHERE snapshot_id=?",
-          )
-          .get(String(r.snapshot_id))!,
+        r.ids as string[],
+        maxTags,
+        archiveProfile,
+        minMaterialLevel,
       );
+    } else if (action === "publish") {
+      result = publishSnapshot(db, r, maxTags, archiveProfile);
     } else if (action === "rename") {
       const id = String(r.snapshot_id),
         row = db
           .prepare(
-            "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count FROM snapshots WHERE snapshot_id=?",
+            "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level FROM snapshots WHERE snapshot_id=?",
           )
           .get(id);
       if (!row) fail("snapshot-not-found");
@@ -288,7 +329,7 @@ export function runSnapshotStorage(
     } else if (action === "member") {
       const row = db
         .prepare(
-          "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count FROM snapshots WHERE snapshot_id=?",
+          "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level FROM snapshots WHERE snapshot_id=?",
         )
         .get(String(r.snapshot_id));
       if (!row) fail("snapshot-not-found");
@@ -324,7 +365,7 @@ export function runSnapshotStorage(
     } else if (action === "read") {
       const row = db
         .prepare(
-          "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count FROM snapshots WHERE snapshot_id=?",
+          "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level FROM snapshots WHERE snapshot_id=?",
         )
         .get(String(r.snapshot_id));
       if (!row) fail("snapshot-not-found");
@@ -368,7 +409,7 @@ export function runSnapshotStorage(
         limit = Math.min(200, Number(r.limit ?? 50)),
         list = db
           .prepare(
-            "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count FROM snapshots WHERE snapshot_id>? ORDER BY snapshot_id LIMIT ?",
+            "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level FROM snapshots WHERE snapshot_id>? ORDER BY snapshot_id LIMIT ?",
           )
           .all(after, limit + 1);
       const items: SnapshotHeader[] = [];

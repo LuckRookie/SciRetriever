@@ -451,7 +451,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "snapshots_query",
-    "Read frozen archive snapshots (read {snapshot_id,offset,limit,max_bytes}; list {after:null|snapshot_id,limit}; diff {before,after}). Read pages are bounded; follow next_offset. Differences separate membership, content versions and descriptions. No models or implicit recomputation.",
+    "Read frozen archive snapshots (read {snapshot_id,offset,limit,max_bytes}; list {after:null|snapshot_id,limit}; diff {before,after}). Snapshot headers include min_material_level ('text'|'proofread'). Read pages are bounded; follow next_offset. Differences separate membership, content versions and descriptions. No models or implicit recomputation.",
     object({
       operation: { enum: ["read", "list", "diff"] },
       request: { type: "object" },
@@ -565,7 +565,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "processor_query",
-    "Read saved processor results, four part outcome counts, freshness reasons, records, evidence, collections or exports. Use action results with stale:true to list stale results. Never invokes models. Use action list for processor schemas. For complete large results or exports use action transfer with result_id, content_sha256, format result/json/csv/markdown, max_bytes (4–262144) and continuation null; follow next until null and verify transfer_sha256 on concatenated UTF-8 text.",
+    "Read saved processor results (including persisted input_text_level: draft|proofread|mixed|null), four part outcome counts, freshness reasons, records, evidence, collections or exports. Use action results with stale:true to list stale results. Never invokes models. Use action list for processor schemas and min_material_level. For complete large results or exports use action transfer with result_id, content_sha256, format result/json/csv/markdown, max_bytes (4–262144) and continuation null; follow next until null and verify transfer_sha256 on concatenated UTF-8 text.",
     object({
       action: {
         enum: [
@@ -682,7 +682,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "library_counts",
-    "Count library quick filters for a LibraryQuery (ignoring statuses and needs_manual_pdf). full_text counts papers across sibling versions; statuses and with_primary_pdf count versions. count_truncated/scan_incomplete mark bounded scopes; pass next_window_cursor as window_cursor.",
+    "Count library quick filters for a LibraryQuery (ignoring statuses, needs_manual_pdf, and min_material_level). full_text counts papers across sibling versions; statuses, with_primary_pdf, and overlapping material_levels ({original, text, proofread}) count versions. count_truncated/scan_incomplete mark bounded scopes; pass next_window_cursor as window_cursor.",
     object({ query: { type: "object" }, window_cursor: text }, ["query"]),
   ),
   tool(
@@ -723,7 +723,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
             query: {
               type: "object",
               description:
-                "LibraryQuery filters: text, title, author, author_orcids, identifiers, publication_year_from/to, venue, publisher, publication_forms, article_kinds, languages, keywords, version_roles, statuses, missing_steps, needs_manual_pdf, has_primary_pdf, needs_metadata, discovery_run_ids, text_levels, has_draft_differences, has_image_only_pages, cited_by_results, has_unfound_citations, collection_scope, folder, recently_opened, deleted.",
+                "LibraryQuery filters: text, title, author, author_orcids, identifiers, publication_year_from/to, venue, publisher, publication_forms, article_kinds, languages, keywords, version_roles, statuses, missing_steps, needs_manual_pdf, min_material_level (original|text|proofread), has_primary_pdf, needs_metadata, discovery_run_ids, text_levels, has_draft_differences, has_image_only_pages, cited_by_results, has_unfound_citations, collection_scope, folder, recently_opened, deleted.",
             },
             limit: { type: "integer", minimum: 1, maximum: 100 },
             cursor: nullable(text),
@@ -741,7 +741,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_literature",
-    "Read metadata, assets, parse info, software flag, identity assessment, draft_facts, and each PDF's default_text. Omits raw metadata_observations by default (reports metadata_observations_count); pass include:['observations'] to include them. Works for recently deleted papers. Never starts proofreading.",
+    "Read metadata, assets, parse info, software flag, status (ARCHIVING=lane 1, READY=complete), lane2_running, identity assessment, draft_facts, and each PDF's default_text. Omits raw metadata_observations by default (reports metadata_observations_count; pass include:['observations'] to include). Works for deleted papers. Never starts proofreading.",
     object(
       {
         literature_id: id,
@@ -1046,11 +1046,12 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "snapshot_create",
-    "Freeze READY literature IDs with their corrected part versions and descriptions. Supply {kind:'literatures',literature_ids} or {kind:'query',query:LibraryQuery} (omitting collection_scope on an unfiltered query targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes effective collection_scope). Reports non-ready exclusions, never builds or analyzes them.",
+    "Freeze literature IDs meeting min_material_level ('text'|'proofread', default 'proofread') with their part versions and descriptions, independent of organization READY status. Supply {kind:'literatures',literature_ids,min_material_level?} or {kind:'query',query:LibraryQuery,min_material_level?} (omitting collection_scope on an unfiltered query targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes effective collection_scope). Reports exclusions with missing material tier (needs-text/needs-proofread), never builds or analyzes them.",
     object(
       {
         name: nullable(text),
         kind: { enum: ["literatures", "query"] },
+        min_material_level: { enum: ["text", "proofread"] },
         literature_ids: { type: "array", items: id },
         query: { type: "object" },
       },
@@ -1140,7 +1141,6 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     }),
     WRITE_LOCAL,
   ),
-
   tool(
     "document_publish_proofread",
     "Explicitly publish a complete immutable proofreading version as the default readable document. Read document_inspect/default first and supply its current revision as expected_default_revision, including when the current default is a draft; null means no default. On publication-conflict, read default again, check the current proofreading input and retry with the returned revision. An accepted fixed version is retained even if the default CAS fails. No parser or model call.",
@@ -1171,7 +1171,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "submit_processor",
-    "Enqueue an explicitly chosen processor on READY corrected archive documents or a frozen snapshot. Estimate token usage first with usage_estimate (kind=processor). Single-paper processors cannot consume other results or raw parsing. Reuse depends on content versions, processor, spec and model. Collection map results are reused. Returns a durable job; use task_run or inspect_task for progress.",
+    "Enqueue a processor on documents meeting its min_material_level (text|proofread, independent of READY) or a snapshot. Estimate first with usage_estimate (kind=processor). Gaps report needs-text/needs-proofread; results record input_text_level (draft|proofread|mixed). Reuse follows content versions, processor, spec, model; returns a job (use task_run/inspect_task).",
     object({ request: { type: "object" } }),
     WRITE_EXTERNAL,
   ),

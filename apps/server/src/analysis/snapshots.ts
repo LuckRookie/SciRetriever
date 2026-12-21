@@ -31,7 +31,7 @@ export class SnapshotService {
     private readonly library: Pick<LiteratureQueryService, "search">,
   ) {}
   async create(value: unknown, signal?: AbortSignal) {
-    const { definition, name } = parseSnapshotCreate(value);
+    const { definition, name, min_material_level } = parseSnapshotCreate(value);
     let ids: readonly string[];
     if (definition.kind === "literatures") ids = definition.literature_ids;
     else {
@@ -52,13 +52,14 @@ export class SnapshotService {
     const captured = await this.database.snapshot<{
       members: SnapshotMember[];
       excluded: { literature_id: string; reason: string }[];
-    }>("capture", { ids }, signal);
+    }>("capture", { ids, min_material_level }, signal);
     const snapshot = {
       snapshot_id: randomUUID(),
       name,
       actor: activityContext().actor,
       created_at: new Date().toISOString(),
       definition,
+      min_material_level,
       members: captured.members,
       content_sha256: await snapshotHash(definition, captured.members),
       excluded_count: captured.excluded.length,

@@ -31,7 +31,10 @@ it("counts folder, batch, discovery and combined scopes by paper, filters PDFs b
   try {
     const before = fullTextCatalogRows(f.home),
       query = f.reader.query!;
-    expect(await query.counts({})).toEqual(FULL_TEXT_GLOBAL_EXPECTED);
+    expect(await query.counts({})).toEqual({
+      ...FULL_TEXT_GLOBAL_EXPECTED,
+      collection_scope: "all",
+    });
     const full = { total: 4, obtained: 1, missing: 3, exhausted: 1 };
     const scopes = [
       { folder: { id: f.root, include_descendants: true } },
@@ -117,9 +120,11 @@ it("counts folder, batch, discovery and combined scopes by paper, filters PDFs b
     const empty = await query.counts({ title: "No matching title" });
     expect(empty).toEqual({
       ...FULL_TEXT_EXPECTED,
+      collection_scope: "all",
       total: 0,
       unavailable_pdf: 0,
       with_primary_pdf: 0,
+      material_levels: { original: 0, text: 0, proofread: 0 },
       full_text: { total: 0, obtained: 0, missing: 0, exhausted: 0 },
       statuses: {
         UNREVIEWED: 0,
@@ -281,8 +286,27 @@ it("counts a primary PDF as obtained in ASSET_READY, READY, ARCHIVING, ARCHIVE_F
     await check("ASSET_READY");
     await e.build(e.parseRequest);
     await check("READY");
+    // e.build() finishes on lane2; running lane2 keeps READY rather than ARCHIVING (ADR 0086).
+    expect(
+      (
+        db
+          .prepare("SELECT lane FROM archive_runs WHERE literature_id=?")
+          .get(e.parseRequest.literature_id) as { lane: string | null }
+      ).lane,
+    ).toBe("lane2");
     await e.app.writes.run(async () => {
       db.exec("UPDATE archive_runs SET state='running',job_id=NULL");
+    });
+    await check("READY");
+    // NULL lane (legacy rows) and explicit 'lane1' both derive ARCHIVING and update counts.
+    await e.app.writes.run(async () => {
+      db.exec("UPDATE archive_runs SET state='running',job_id=NULL,lane=NULL");
+    });
+    await check("ARCHIVING");
+    await e.app.writes.run(async () => {
+      db.exec(
+        "UPDATE archive_runs SET state='running',job_id=NULL,lane='lane1'",
+      );
     });
     await check("ARCHIVING");
     await e.app.writes.run(async () => {

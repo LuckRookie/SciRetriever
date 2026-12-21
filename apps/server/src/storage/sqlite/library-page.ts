@@ -26,8 +26,23 @@ import {
   RELEVANCE_RESULT_LIMIT,
 } from "@sciretriever/contracts";
 import type * as DraftFacts from "./draft-facts.js";
-const { PRIMARY_TEXT_LEVEL_SQL, primaryDraftFactSql }: typeof DraftFacts =
-  await import(new URL("./draft-facts" + suffix, import.meta.url).href);
+const { primaryDraftFactSql }: typeof DraftFacts = await import(
+  new URL("./draft-facts" + suffix, import.meta.url).href
+);
+const {
+  addDraftFactFilters,
+  buildMaterialLevelFilter,
+  formatLibraryCountsRow,
+  MATERIAL_LEVEL_BRANCH_FROM,
+  MATERIAL_LEVEL_COUNT_COLUMNS_SQL,
+  materialLevelsFromRow,
+  materialLevelScopeTotal,
+  mergeMaterialLevelPages,
+  shouldUseSparseCollectedMaterialPath,
+  sparseCollectedMaterialPage,
+}: typeof import("./library-material-levels.js") = await import(
+  new URL("./library-material-levels" + suffix, import.meta.url).href
+);
 const {
   CURRENT_PARSE_SQL,
   runAcquirePdfSelection,
@@ -216,21 +231,6 @@ type LibraryFilterOptions = {
   extraPredicate?: ExtraSqlPredicate;
 };
 
-function addDraftFactFilters(
-  q: LibraryQuery,
-  add: (sql: string, ...values: SQLInputValue[]) => void,
-) {
-  for (const [key, field] of [
-    ["has_draft_differences", "differs_segments"],
-    ["has_image_only_pages", "image_only_pages"],
-    ["cited_by_results", "citing_results"],
-    ["has_unfound_citations", "unfound_citations"],
-  ] as const) {
-    if (typeof q[key] === "boolean")
-      add(`${primaryDraftFactSql(field)} ${q[key] ? ">" : "="} 0`);
-  }
-}
-
 /** SQL read projection of LibraryQuery; full domain rows are read only for this page. */
 function libraryFilter(
   db: DatabaseSync,
@@ -255,22 +255,17 @@ function libraryFilter(
     ? orderedWorkset(q, visibleDiscoveryRuns)
     : undefined;
   const singleScope = isSingleWorksetScope(workset, textScope, ftsQuery, q);
-  const statusNeeded =
-    countStatuses ||
-    !!q.statuses.length ||
-    !!q.missing_steps.length ||
-    q.needs_manual_pdf === true;
-  const fallback = (column: "status" | "missing_step", fn: string) =>
-    `CASE WHEN ls.generation=${state.generation} AND sd.literature_id IS NULL THEN ls.${column}
-      ELSE ${fn}(l.literature_id) END`;
-  const status = state.indexed
-    ? "ls.status"
-    : fallback("status", "sr_derive_status");
-  const missing = state.indexed
-    ? "ls.missing_step"
-    : fallback("missing_step", "sr_derive_missing");
   const collecting = q.collection_scope === "collected";
   const collectedJoin = collecting && state.collectionReady;
+  const material = buildMaterialLevelFilter(
+    q,
+    state.indexed,
+    state.generation,
+    countStatuses,
+    intakeOrder,
+    collectedJoin,
+  );
+  const { statusNeeded, status, missing } = material;
   const terms: string[] = [
       "sr_query_continue()",
       deletedMode
@@ -357,8 +352,7 @@ function libraryFilter(
   if (q.needs_manual_pdf === true)
     add(`(${HAS_EXHAUSTION_SQL} AND ${status}='UNREVIEWED')`);
   if (q.needs_manual_pdf === false) add(`NOT ${HAS_EXHAUSTION_SQL}`);
-  if (typeof q.has_primary_pdf === "boolean")
-    add(`${HAS_PRIMARY_PDF_SQL} = ?`, Number(q.has_primary_pdf));
+  if (material.predicate) add(material.predicate);
   if (q.discovery_run_ids.length && !visibleDiscoveryRuns.length) add("0");
   else if (visibleDiscoveryRuns.length && useOrderedMembers)
     membership("discovery", visibleDiscoveryRuns);
@@ -395,7 +389,6 @@ function libraryFilter(
       `EXISTS(SELECT 1 FROM literature_needs_metadata n WHERE n.literature_id=${singleScope ? "om" : "l"}.literature_id) = ?`,
       Number(q.needs_metadata),
     );
-  if (q.text_levels?.length) any(PRIMARY_TEXT_LEVEL_SQL, q.text_levels);
   addDraftFactFilters(q, add);
   if (extraPredicate) {
     const e = extraPredicate(status);
@@ -446,13 +439,7 @@ function libraryFilter(
   const memberFrom = `FROM library_ordered_members om INDEXED BY library_ordered_members_order
     CROSS JOIN literatures l ON l.literature_id=om.literature_id
     CROSS ${metadata} ${intakeOrder ? "CROSS " + intakeJoin : ""} ${orderedState} ${orderedCollection}`;
-  const stateOrder =
-    state.indexed &&
-    (q.statuses.length === 1
-      ? "library_literature_states_status"
-      : q.missing_steps.length === 1
-        ? "library_literature_states_missing"
-        : null);
+  const { stateOrder, multiLevels } = material;
   const intakeSource = collectedJoin ? "lc" : stateOrder ? "ls" : "li";
   const orderedFrom = intakeOrder
     ? intakeSource === "lc"
@@ -503,6 +490,9 @@ function libraryFilter(
     orderedCollection,
     tagIds,
     status,
+    materialLevel: material.expr,
+    allowedLevels: material.allowed,
+    multiLevels,
     intakeSource,
     updating: state.updating,
     collectionReady: state.collectionReady,
@@ -698,7 +688,7 @@ function textScope(
     },
   );
   const source = memberTextSource(query, filter, cutoff);
-  const columns = `l.literature_id${countStatuses ? `,${filter.status} AS status` : ""}`;
+  const columns = `l.literature_id${countStatuses ? `,${filter.status} AS status,${filter.materialLevel} AS material_level` : ""}`;
   const timeSort = libraryWorksetTimeSort(query);
   const titleMatch = indexedTitleMatch(ftsQuery);
   const worksetAt =
@@ -1342,6 +1332,7 @@ function countsFromTotals(
     ) as LibraryCounts["statuses"],
     unavailable_pdf: row.unavailable_pdf,
     with_primary_pdf: row.with_primary_pdf,
+    material_levels: materialLevelsFromRow(row),
     full_text: fullTextCountsFromRow({
       total: row.papers,
       obtained: row.obtained,
@@ -1359,8 +1350,13 @@ export function libraryCounts(
   windowStart?: LibraryWindowStart,
   limits?: number | WindowLimits,
 ): LibraryCounts {
-  // Quick-filter counts ignore both quick selections, but retain all other facets.
-  const q = { ...query, statuses: [], needs_manual_pdf: null };
+  // Quick-filter counts ignore quick selections, but retain all other facets.
+  const q = {
+    ...query,
+    statuses: [],
+    needs_manual_pdf: null,
+    min_material_level: null,
+  };
   const scope = ftsQuery === null ? globalLibraryCountScope(q) : null;
   const state = storedLibraryState(db);
   const recentCutoff = recentCutoffAt(at);
@@ -1379,16 +1375,25 @@ export function libraryCounts(
           resolvedWindowLimits(limits),
         )
       : undefined;
-  const { from, where, status, updating, collectionReady, args } =
+  const filter =
     text?.filter ??
     libraryFilter(db, q, ftsQuery, {
       countStatuses: true,
       recentCutoff,
       allowDeleted: true,
     });
+  const {
+    from,
+    where,
+    status,
+    materialLevel,
+    updating,
+    collectionReady,
+    args,
+  } = filter;
   const matching =
     text?.matching ??
-    `SELECT l.literature_id,${status} AS status ${from} ${where}`;
+    `SELECT l.literature_id,${status} AS status,${materialLevel} AS material_level ${from} ${where}`;
   // For text queries the hit window is already bounded (75k raw hits), so one
   // materialized pass computes all 7 material categories when truncated.
   // Non-text filtered queries keep per-category bounded probes over the stream.
@@ -1441,6 +1446,7 @@ export function libraryCounts(
           min(100,coalesce(sum(${OPENED_SQL}>=?),0)) AS recently_opened,
           coalesce(sum(matches.status='UNREVIEWED' AND ${HAS_EXHAUSTION_SQL}),0) AS unavailable_pdf,
           coalesce(sum(${HAS_PRIMARY_PDF_SQL}),0) AS with_primary_pdf,
+          ${MATERIAL_LEVEL_COUNT_COLUMNS_SQL},
           ${scope === "all" ? `coalesce(sum(${collectedSql}),0) AS collected,` : ""}
           ${LITERATURE_STATUSES.map((s) => `coalesce(sum(matches.status='${s}'),0) AS ${s.toLowerCase()}`).join(",")}
         FROM matches CROSS JOIN literatures l USING(literature_id) WHERE sr_query_continue()
@@ -1453,47 +1459,16 @@ export function libraryCounts(
        ${singlePassMaterials ? "CROSS JOIN material_totals m" : ""}`,
     )
     .get(...(text?.args ?? args), recentCutoff)!;
-  const total = Number(row.versions);
-  return {
-    ...countReadFlags(state, updating),
-    ...(row.truncated
-      ? {
-          count_truncated: true as const,
-          material_counts: Object.fromEntries(
-            LIBRARY_MATERIAL_STATES.map((state, i) => {
-              const n = Number(row[`material_${i}`]);
-              return [
-                state,
-                n > LIBRARY_COUNT_LIMIT
-                  ? { count: LIBRARY_COUNT_LIMIT, truncated: true as const }
-                  : { count: n },
-              ];
-            }),
-          ) as NonNullable<LibraryCounts["material_counts"]>,
-        }
-      : {}),
-    ...(row.incomplete ? { scan_incomplete: true as const } : {}),
-    ...(scope === "all"
-      ? {
-          collection_counts: {
-            collected: Number(row.collected),
-            discovered_only: total - Number(row.collected),
-          },
-        }
-      : {}),
-    total,
-    recently_opened: Number(row.recently_opened),
-    statuses: Object.fromEntries(
-      LITERATURE_STATUSES.map((s) => [s, Number(row[s.toLowerCase()])]),
-    ) as LibraryCounts["statuses"],
-    unavailable_pdf: Number(row.unavailable_pdf),
-    with_primary_pdf: Number(row.with_primary_pdf),
-    full_text: fullTextCountsFromRow({
+  return formatLibraryCountsRow(
+    row,
+    countReadFlags(state, updating),
+    scope,
+    fullTextCountsFromRow({
       total: row.papers,
       obtained: row.obtained,
       exhausted: row.exhausted,
     }),
-  };
+  );
 }
 
 function countReadFlags(
@@ -1526,8 +1501,10 @@ export function librarySearchTotal(
       allowDeleted,
     });
   const flags = countReadFlags(state, matches.updating);
-  if (scope && state.countsReady())
-    return { total_count: scopeTotals(db, scope).versions, ...flags };
+  const levelTotal = state.countsReady()
+    ? materialLevelScopeTotal(query, ftsQuery, (s) => scopeTotals(db, s))
+    : null;
+  if (levelTotal !== null) return { total_count: levelTotal, ...flags };
   const bounded = !exact && scope === null;
   const { from, where, args } = matches;
   const counts = db
@@ -2142,7 +2119,20 @@ function indexedLibraryPage(
   if (q.recently_opened || q.deleted) return undefined;
   if (sort === "added-desc" && filter.workset)
     return worksetPage(db, filter, after, limit);
-  if ((sort === "intake-desc" || plainIntakeAdded) && !filter.workset)
+  if ((sort === "intake-desc" || plainIntakeAdded) && !filter.workset) {
+    if (filter.multiLevels)
+      return mergeMaterialLevelPages(filter.multiLevels, where, limit, (w) =>
+        indexPage(
+          db,
+          MATERIAL_LEVEL_BRANCH_FROM,
+          w,
+          args,
+          "ls.intake_at",
+          "ls.literature_id",
+          after,
+          limit,
+        ),
+      );
     return indexPage(
       db,
       orderedFrom,
@@ -2153,6 +2143,7 @@ function indexedLibraryPage(
       after,
       limit,
     );
+  }
   if (
     (sort === "collected-desc" ||
       (sort === "added-desc" && !orderedWorkset(q))) &&
@@ -2160,7 +2151,25 @@ function indexedLibraryPage(
     filter.collectionReady &&
     filter.pagingReady &&
     !filter.workset
-  )
+  ) {
+    if (
+      filter.allowedLevels &&
+      storedLibraryState(db).countsReady() &&
+      shouldUseSparseCollectedMaterialPath(
+        filter.allowedLevels,
+        scopeTotals(db, "all"),
+        scopeTotals(db, "collected"),
+        limit,
+      )
+    )
+      return sparseCollectedMaterialPage(
+        db,
+        filter.allowedLevels,
+        where,
+        args,
+        after,
+        limit,
+      );
     return indexPage(
       db,
       `FROM library_collection_times ct INDEXED BY library_collection_time_order CROSS JOIN literatures l ON l.literature_id=ct.literature_id CROSS JOIN literature_metadata m ON m.literature_id=l.literature_id ${filter.orderedState} ${filter.orderedCollection}`,
@@ -2171,6 +2180,7 @@ function indexedLibraryPage(
       after,
       limit,
     );
+  }
   return undefined;
 }
 
