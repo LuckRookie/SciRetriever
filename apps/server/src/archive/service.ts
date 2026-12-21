@@ -128,7 +128,9 @@ export class ArchiveService extends ArchiveReader {
       !value ||
       typeof value !== "object" ||
       !("schema_version" in value) ||
-      value.schema_version !== 2
+      value.schema_version !== 2 ||
+      ("from_step" in value &&
+        ["document", "structure"].includes(String(value.from_step)))
     )
       throw new ArchiveError("archive-contract-obsolete");
     const r = tagRecord(value, [

@@ -17,6 +17,8 @@ import {
 } from "./index.js";
 import { INVALID_CONTRACT_TEXT } from "./text-rules.js";
 import {
+  DEFAULT_SIG_DEPTH,
+  DEFAULT_SIG_LEN,
   opReqField,
   sigAtom,
   sigNoDesc,
@@ -29,7 +31,12 @@ import {
   type SigCtx,
   type WireSignatureOptions,
 } from "./schema-signature.js";
-export { toWireSignature, type WireSignatureOptions };
+export {
+  DEFAULT_SIG_DEPTH,
+  DEFAULT_SIG_LEN,
+  toWireSignature,
+  type WireSignatureOptions,
+};
 
 export type JsonSchema = Record<string, unknown>;
 export type JsonSchemaMode = "strict" | "wire";
@@ -131,6 +138,8 @@ const emit = (s: Schema<unknown>, o: JsonCtx): JsonSchema => {
     const ws = s._meta?.wireSignature;
     if (ws) {
       const opts = typeof ws === "object" ? ws : o.signature;
+      if (s.kind === "discriminated-union")
+        return s._toJson({ ...o, signature: opts });
       return {
         type: wireStubType(s.kind),
         description: toWireSignature(s, { ...opts, stubs: o.stubs }),
@@ -483,11 +492,11 @@ export function discriminatedUnion<
   }
   const allowed = [...byTag.keys()].map(String).join(", ");
   const isOpRequestEnvelope =
-    key === "operation" &&
+    (key === "operation" || key === "kind") &&
     variants.every((v) => Boolean(opReqField(v._shape, key)));
   const envRequired = variants.every((v) => !v._shape.request?._presence)
-    ? ["operation", "request"]
-    : ["operation"];
+    ? [key, "request"]
+    : [key];
   const self: Schema<Infer<V[number]>> = mk(
     "discriminated-union",
     m,
@@ -506,7 +515,7 @@ export function discriminatedUnion<
         ? {
             type: "object",
             properties: {
-              operation: { enum: [...byTag.keys()] },
+              [key]: { enum: [...byTag.keys()] },
               request: {
                 type: "object",
                 description: toWireSignature(self, {
@@ -526,7 +535,13 @@ export function discriminatedUnion<
             ? opReqField(variant._shape, key)
             : undefined;
           if (req) return `${tag}${sigOf(req, c)}${req._presence ? "?" : ""}`;
-          return sigObject(variant._shape, Object.keys(variant._shape), c);
+          const body = sigObject(
+            variant._shape,
+            Object.keys(variant._shape),
+            c,
+          );
+          const vd = variant._meta?.description;
+          return vd ? `${body} ${JSON.stringify(vd)}` : body;
         })
         .join("|"),
   );

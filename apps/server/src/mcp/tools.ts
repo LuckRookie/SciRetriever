@@ -1,7 +1,9 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
   ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
+  ARCHIVE_MANAGE_TOOL_SCHEMA,
   COLLECT_LITERATURES_TOOL_SCHEMA,
+  DOCUMENT_READ_TOOL_SCHEMA,
   FOLDERS_MANAGE_TOOL_SCHEMA,
   FOLDERS_QUERY_TOOL_SCHEMA,
   INTAKE_BIBLIOGRAPHY_FORMATS,
@@ -11,6 +13,7 @@ import {
   MARKS_QUERY_TOOL_SCHEMA,
   METADATA_FIELDS,
   NOTES_QUERY_TOOL_SCHEMA,
+  SEARCH_CONTEXT_TOOL_SCHEMA,
   SEARCH_LIBRARY_TOOL_SCHEMA,
   SHARED_VIEW_SHOW_TOOL_SCHEMA,
   TAGS_QUERY_TOOL_SCHEMA,
@@ -747,15 +750,10 @@ export const QUERY_TOOLS: readonly Tool[] = [
       ["literature_id"],
     ),
   ),
-  tool(
+  contractTool(
     "document_read",
-    "Read a parsed paper's summary, outline, reading layers, bounded slices, or locate a quote (read-only). Accepts document_version_id or literature_id (resolves default readable text and echoes document.document_version_id). Operations: describe, outline, layers (overview = paper overview + section summaries; outline = paged points), slice, locate ({quote, prefix?, suffix?}).",
-    object({
-      operation: {
-        enum: [...DOCUMENT_READ_OPERATIONS],
-      },
-      request: { type: "object" },
-    }),
+    "Read a parsed paper (read-only). Accepts document_version_id or literature_id (resolves default readable text and echoes document.document_version_id). Operations: describe (summary), outline (paged points), layers (overview = overview + section summaries; outline = paged points), slice, locate.",
+    DOCUMENT_READ_TOOL_SCHEMA,
   ),
   tool(
     "document_inspect",
@@ -780,13 +778,10 @@ export const QUERY_TOOLS: readonly Tool[] = [
       },
     }),
   ),
-  tool(
+  contractTool(
     "search_context",
-    "Search source text (kind:'material') or mixed source + processor results (kind:'knowledge'). Only request.query is required; defaults: scope collected library (pass scope.collection_scope:'all' for candidates), default versions, budget 20 items / 32 KiB. Follows continuation; validation errors report field paths. Read-only.",
-    object({
-      kind: { enum: ["material", "knowledge"] },
-      request: { type: "object" },
-    }),
+    "Search source text (kind:'material') or mixed source + processor results (kind:'knowledge'). Defaults: collected library (scope.collection_scope:'all' for candidates), default versions, 20 items / 32 KiB. Read-only.",
+    SEARCH_CONTEXT_TOOL_SCHEMA,
   ),
   tool(
     "search_unified",
@@ -1055,13 +1050,10 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     }),
     DESTRUCTIVE_LOCAL,
   ),
-  tool(
+  contractTool(
     "archive_manage",
-    "Build, resume, or resolve full-text archiving issues. Estimate first with usage_estimate (kind=archive or archive-issues). build: {schema_version:2,selector,mode:'full'|'legacy-vlm-markdown',from_step:null|step,idempotency_key} (query omits collection_scope -> collected; 'all' for candidates); resume: {literature_id}; resolve: {issue_ids,resolution:'redo'|'acknowledge'}.",
-    object({
-      operation: { enum: ["build", "resume", "resolve"] },
-      request: { type: "object" },
-    }),
+    "Build, resume, or resolve full-text archiving issues. Estimate first with usage_estimate (kind=archive or archive-issues). Query omits collection_scope -> collected; 'all' for candidates.",
+    ARCHIVE_MANAGE_TOOL_SCHEMA,
     DESTRUCTIVE_EXTERNAL,
   ),
   tool(

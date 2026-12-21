@@ -1,113 +1,39 @@
 import {
-  ContractValidationError,
-  DOCUMENT_SLICE_TEXTS,
-  LAYERS_FORMATS,
+  DOCUMENT_LAYERS_SCHEMA,
+  DOCUMENT_LOCATE_SCHEMA,
   LAYERS_OUTLINE_DEFAULT_LIMIT,
-  LAYERS_OUTLINE_MAX_LIMIT,
-  LAYERS_PARTS,
-  isTranslationLanguage,
+} from "./document-read-schema.js";
+import {
+  ContractValidationError,
   parseAssetId,
   type DocumentLayersRequest,
   type DocumentReadingRef,
-  type DocumentSliceText,
-  type LayersFormat,
-  type LayersPart,
   type MarkDocumentAnchor,
   type StructureReference,
   type TextLevel,
 } from "./index.js";
-import { MARK_LIMITS } from "./marks.js";
+import { parseSchema } from "./schema.js";
 
 export const DOCUMENT_REFERENCE_TEXTS_DEFAULT_LIMIT = 50;
 export const DOCUMENT_REFERENCE_TEXTS_MAX_LIMIT = 200;
 
 export type LayersOverviewDetail = "full" | "brief";
 
-function parseLayersDetail(value: unknown): LayersOverviewDetail | undefined {
-  if (value === undefined) return undefined;
-  if (value !== "full" && value !== "brief")
-    fail("detail", "expected 'full' or 'brief'");
-  return value;
-}
-
 export function parseDocumentLayersRequest(
   value: unknown,
 ): DocumentLayersRequest {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    fail("$", "must be an object");
-  const r = value as Record<string, unknown>;
-  const required = ["document_version_id", "part"];
-  const allowed = new Set([
-    ...required,
-    "text",
-    "format",
-    "limit",
-    "cursor",
-    "target_language",
-    "detail",
-  ]);
-  const missing = required.filter((k) => !Object.hasOwn(r, k));
-  const extra = Object.keys(r).filter((k) => !allowed.has(k));
-  if (missing.length > 0 || extra.length > 0) {
-    const fields = [
-      ...missing.map((path) => ({ path, reason: "required" })),
-      ...extra.map((path) => ({ path, reason: "unknown field" })),
-    ];
-    throw new ContractValidationError(
-      fields.map((f) => f.path),
-      fields,
-    );
-  }
-  const part = r.part as LayersPart;
-  if (!LAYERS_PARTS.includes(part))
-    fail("part", `expected one of: ${LAYERS_PARTS.join(", ")}`);
-  const text = (r.text ?? "original") as DocumentSliceText;
-  const format = (r.format ?? "json") as LayersFormat;
-  if (!DOCUMENT_SLICE_TEXTS.includes(text))
-    fail("text", `expected one of: ${DOCUMENT_SLICE_TEXTS.join(", ")}`);
-  if (!LAYERS_FORMATS.includes(format))
-    fail("format", `expected one of: ${LAYERS_FORMATS.join(", ")}`);
-  const limitRaw = r.limit ?? LAYERS_OUTLINE_DEFAULT_LIMIT;
-  if (
-    typeof limitRaw !== "number" ||
-    !Number.isSafeInteger(limitRaw) ||
-    limitRaw < 1 ||
-    limitRaw > LAYERS_OUTLINE_MAX_LIMIT
-  )
-    fail("limit", `expected integer in 1..${LAYERS_OUTLINE_MAX_LIMIT}`);
-  const nextRaw = r.cursor ?? null;
-  if (
-    nextRaw !== null &&
-    (typeof nextRaw !== "string" ||
-      nextRaw.length > 1024 ||
-      !/^[A-Za-z0-9_-]+$/u.test(nextRaw))
-  )
-    fail("cursor", "expected opaque cursor string or null");
-  if (part === "overview" && nextRaw !== null)
-    fail("cursor", "must be null when part is overview");
-  const language = Object.hasOwn(r, "target_language")
-    ? r.target_language
-    : undefined;
-  if (language !== undefined && !isTranslationLanguage(language))
-    fail("target_language", "unsupported translation language");
-  let documentVersionId: string;
-  try {
-    documentVersionId = String(parseAssetId(r.document_version_id));
-  } catch {
-    fail("document_version_id", "expected uuid");
-  }
-  const detail = Object.hasOwn(r, "detail")
-    ? parseLayersDetail(r.detail)
-    : undefined;
+  const parsed = parseSchema(DOCUMENT_LAYERS_SCHEMA, value);
   return Object.freeze({
-    document_version_id: documentVersionId,
-    part,
-    text,
-    format,
-    limit: limitRaw,
-    cursor: nextRaw,
-    ...(language !== undefined ? { target_language: language } : {}),
-    ...(detail !== undefined ? { detail } : {}),
+    document_version_id: parsed.document_version_id,
+    part: parsed.part,
+    text: parsed.text ?? "original",
+    format: parsed.format ?? "json",
+    limit: parsed.limit ?? LAYERS_OUTLINE_DEFAULT_LIMIT,
+    cursor: parsed.cursor ?? null,
+    ...(parsed.target_language !== undefined
+      ? { target_language: parsed.target_language }
+      : {}),
+    ...(parsed.detail !== undefined ? { detail: parsed.detail } : {}),
   });
 }
 
@@ -185,8 +111,6 @@ export interface MarkCreateAmbiguousResult {
 }
 
 const HASH = /^[a-f0-9]{64}$/u;
-// eslint-disable-next-line no-control-regex
-const DISALLOWED_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
 
 function fail(path: string, reason: string): never {
   throw new ContractValidationError([path], [{ path, reason }]);
@@ -208,43 +132,10 @@ function record(
   return r;
 }
 
-function quoteText(
-  value: unknown,
-  field: string,
-  max: number,
-  required: boolean,
-): string {
-  if (value === undefined && !required) return "";
-  if (
-    typeof value !== "string" ||
-    value.length > max ||
-    DISALLOWED_CONTROL.test(value)
-  )
-    fail(field, `must be a string of at most ${max} characters`);
-  const normalized = value.normalize("NFC");
-  if (required && !normalized.trim()) fail(field, "must be a non-empty string");
-  return normalized;
-}
-
 export function parseDocumentLocateRequest(
   value: unknown,
 ): DocumentLocateRequest {
-  const r = record(value, ["document_version_id", "quote", "prefix", "suffix"]);
-  if (!Object.hasOwn(r, "document_version_id"))
-    fail("document_version_id", "missing required field");
-  if (!Object.hasOwn(r, "quote")) fail("quote", "missing required field");
-  let document_version_id: string;
-  try {
-    document_version_id = String(parseAssetId(r.document_version_id));
-  } catch {
-    fail("document_version_id", "must be a valid uuid");
-  }
-  return Object.freeze({
-    document_version_id,
-    quote: quoteText(r.quote, "quote", MARK_LIMITS.quote, true),
-    prefix: quoteText(r.prefix, "prefix", MARK_LIMITS.context, false),
-    suffix: quoteText(r.suffix, "suffix", MARK_LIMITS.context, false),
-  });
+  return parseSchema(DOCUMENT_LOCATE_SCHEMA, value);
 }
 
 export function parseDocumentReferenceTextsPageRequest(

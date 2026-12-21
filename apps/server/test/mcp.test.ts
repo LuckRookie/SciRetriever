@@ -1019,7 +1019,7 @@ describe("formal MCP product adapter", () => {
         });
         expect(rejected.isError).toBe(true);
         expect(rejected.structuredContent).toMatchObject({
-          result: { failure: { code: "invalid-request" } },
+          result: { failure: { code: "invalid-contract" } },
         });
       }
     } finally {

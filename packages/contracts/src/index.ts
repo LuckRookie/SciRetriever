@@ -4019,6 +4019,8 @@ export * from "./quote-locate.js";
 export {
   arr,
   bool,
+  DEFAULT_SIG_DEPTH,
+  DEFAULT_SIG_LEN,
   defaulted,
   discriminatedUnion,
   enumOf,

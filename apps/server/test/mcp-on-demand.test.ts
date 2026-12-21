@@ -13,13 +13,17 @@ import {
 import { createMcpServer } from "../src/mcp/server.js";
 import {
   ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
+  ARCHIVE_MANAGE_TOOL_SCHEMA,
   COLLECT_LITERATURES_TOOL_SCHEMA,
+  DOCUMENT_READ_TOOL_SCHEMA,
   FOLDERS_MANAGE_TOOL_SCHEMA,
   FOLDERS_QUERY_TOOL_SCHEMA,
   LIBRARY_COUNTS_TOOL_SCHEMA,
+  LIBRARY_QUERY_STUBS,
   MARKS_MANAGE_TOOL_SCHEMA,
   MARKS_QUERY_TOOL_SCHEMA,
   NOTES_QUERY_TOOL_SCHEMA,
+  SEARCH_CONTEXT_TOOL_SCHEMA,
   SEARCH_LIBRARY_TOOL_SCHEMA,
   SHARED_VIEW_SHOW_TOOL_SCHEMA,
   TAGS_QUERY_TOOL_SCHEMA,
@@ -392,7 +396,27 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         expect(t.tools).toEqual(SPEC_TOPICS[t.topic]);
       }
 
-      // more_tools with a valid topic -> exact tool definitions matching stdio.
+      const MIGRATED_DSL: Readonly<Record<string, Schema<unknown>>> = {
+        search_library: SEARCH_LIBRARY_TOOL_SCHEMA,
+        library_counts: LIBRARY_COUNTS_TOOL_SCHEMA,
+        collect_literatures: COLLECT_LITERATURES_TOOL_SCHEMA,
+        uncollect_literatures: COLLECT_LITERATURES_TOOL_SCHEMA,
+        acquire_pdf_preview: ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
+        shared_view_show: SHARED_VIEW_SHOW_TOOL_SCHEMA,
+        tags_query: TAGS_QUERY_TOOL_SCHEMA,
+        folders_query: FOLDERS_QUERY_TOOL_SCHEMA,
+        folders_manage: FOLDERS_MANAGE_TOOL_SCHEMA,
+        marks_query: MARKS_QUERY_TOOL_SCHEMA,
+        marks_manage: MARKS_MANAGE_TOOL_SCHEMA,
+        notes_query: NOTES_QUERY_TOOL_SCHEMA,
+        document_read: DOCUMENT_READ_TOOL_SCHEMA,
+        search_context: SEARCH_CONTEXT_TOOL_SCHEMA,
+        archive_manage: ARCHIVE_MANAGE_TOOL_SCHEMA,
+      };
+      const asRootObject = (js: Record<string, unknown>) =>
+        Object.hasOwn(js, "type") ? js : { type: "object", ...js };
+
+      // more_tools with a valid topic -> wire shape for DSL tools, exact stdio def otherwise.
       const readingReply = await httpClient.callTool({
         name: "more_tools",
         arguments: { topic: "reading" },
@@ -400,7 +424,15 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       expect(readingReply.isError).not.toBe(true);
       const readingTools = (
         readingReply.structuredContent as {
-          result: { topic: string; tools: { name: string }[] };
+          result: {
+            topic: string;
+            tools: {
+              name: string;
+              description?: string;
+              annotations?: unknown;
+              inputSchema: unknown;
+            }[];
+          };
         }
       ).result;
       expect(readingTools.topic).toBe("reading");
@@ -409,7 +441,20 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       );
       const stdioByName = new Map(stdioList.tools.map((t) => [t.name, t]));
       for (const def of readingTools.tools) {
-        expect(def).toEqual(stdioByName.get(def.name));
+        const stdioDef = stdioByName.get(def.name)!;
+        const dsl = MIGRATED_DSL[def.name];
+        if (dsl) {
+          expect(def.name).toBe(stdioDef.name);
+          expect(def.description).toBe(stdioDef.description);
+          expect(def.annotations).toEqual(stdioDef.annotations);
+          expect(def.inputSchema).toEqual(
+            asRootObject(
+              toJsonSchema(dsl, { mode: "wire", stubs: LIBRARY_QUERY_STUBS }),
+            ),
+          );
+        } else {
+          expect(def).toEqual(stdioDef);
+        }
       }
 
       // more_tools with an unknown topic -> mcp-input-invalid + data.hint listing all topics.
@@ -428,20 +473,6 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         expect(badTopicFailure.data?.hint).toContain(topic);
 
       // Migrated tools emit wire in tools/list and more_tools({ topic }), strict in more_tools({ tool }) and stdio.
-      const MIGRATED_DSL: Readonly<Record<string, Schema<unknown>>> = {
-        search_library: SEARCH_LIBRARY_TOOL_SCHEMA,
-        library_counts: LIBRARY_COUNTS_TOOL_SCHEMA,
-        collect_literatures: COLLECT_LITERATURES_TOOL_SCHEMA,
-        uncollect_literatures: COLLECT_LITERATURES_TOOL_SCHEMA,
-        acquire_pdf_preview: ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
-        shared_view_show: SHARED_VIEW_SHOW_TOOL_SCHEMA,
-        tags_query: TAGS_QUERY_TOOL_SCHEMA,
-        folders_query: FOLDERS_QUERY_TOOL_SCHEMA,
-        folders_manage: FOLDERS_MANAGE_TOOL_SCHEMA,
-        marks_query: MARKS_QUERY_TOOL_SCHEMA,
-        marks_manage: MARKS_MANAGE_TOOL_SCHEMA,
-        notes_query: NOTES_QUERY_TOOL_SCHEMA,
-      };
       const MIGRATED_TOOLS = Object.keys(MIGRATED_DSL);
       expect([...TOOL_STRICT_SCHEMAS.keys()].sort()).toEqual(
         [...MIGRATED_TOOLS].sort(),
@@ -468,6 +499,107 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       expect(marksWire.properties.request.description).toContain(
         "end_utf8:int 1..",
       );
+      const docWire = httpList.tools.find((t) => t.name === "document_read")!
+        .inputSchema as unknown as {
+        properties: { request: { description?: string } };
+      };
+      expect(docWire.properties.request.description).toContain("describe{");
+      expect(docWire.properties.request.description).toContain(
+        "doc_id xor lit_id",
+      );
+      const ctxWire = httpList.tools.find((t) => t.name === "search_context")!
+        .inputSchema as unknown as {
+        properties: {
+          kind: { enum: string[] };
+          request: { type: string; description?: string };
+        };
+        required: string[];
+      };
+      expect(ctxWire.properties.kind.enum).toEqual(["material", "knowledge"]);
+      expect(ctxWire.required).toEqual(["kind", "request"]);
+      expect(ctxWire.properties.request.description).toContain("material{");
+      expect(ctxWire.properties.request.description).toContain("knowledge{");
+
+      // DSL-backed tools skip Ajv pre-validation and surface contract parser errors directly.
+      const docMissingLimit = await httpClient.callTool({
+        name: "document_read",
+        arguments: {
+          operation: "outline",
+          request: { document_version_id: randomUUID(), cursor: null },
+        },
+      });
+      expect(docMissingLimit.isError).toBe(true);
+      expect(
+        (
+          docMissingLimit.structuredContent as {
+            result: {
+              failure: {
+                code: string;
+                fields: { path: string; reason: string }[];
+              };
+            };
+          }
+        ).result.failure,
+      ).toMatchObject({
+        code: "invalid-contract",
+        fields: [{ path: "request.limit", reason: "missing required field" }],
+      });
+      const docUnknownOp = await httpClient.callTool({
+        name: "document_read",
+        arguments: { operation: "bogus", request: {} },
+      });
+      expect(docUnknownOp.isError).toBe(true);
+      expect(
+        (
+          docUnknownOp.structuredContent as {
+            result: { failure: { code: string; fields: { path: string }[] } };
+          }
+        ).result.failure,
+      ).toMatchObject({
+        code: "invalid-contract",
+        fields: [{ path: "operation" }],
+      });
+      for (const [toolName, badArgs, expectedPath] of [
+        [
+          "marks_manage",
+          { operation: "update", request: {} },
+          "request.mark_id",
+        ],
+        ["tags_query", { operation: "show", request: {} }, "request.tag_id"],
+      ] as const) {
+        const res = await httpClient.callTool({
+          name: toolName,
+          arguments: badArgs,
+        });
+        expect(res.isError, toolName).toBe(true);
+        expect(
+          (
+            res.structuredContent as {
+              result: { failure: { code: string; fields: { path: string }[] } };
+            }
+          ).result.failure,
+        ).toMatchObject({
+          code: "invalid-contract",
+          fields: [{ path: expectedPath }],
+        });
+      }
+      const oldArchiveStep = await httpClient.callTool({
+        name: "archive_manage",
+        arguments: {
+          operation: "build",
+          request: {
+            schema_version: 2,
+            selector: { kind: "literatures", literature_ids: [randomUUID()] },
+            mode: "full",
+            from_step: "document",
+            idempotency_key: "old-step",
+          },
+        },
+      });
+      expect(oldArchiveStep.isError).toBe(true);
+      expect(oldArchiveStep.structuredContent).toMatchObject({
+        result: { failure: { code: "archive-contract-obsolete" } },
+      });
       const searchWire = httpList.tools.find(
         (t) => t.name === "search_library",
       )!.inputSchema as unknown as {

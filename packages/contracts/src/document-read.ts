@@ -35,6 +35,23 @@ import {
   type DocumentLayersSummary,
 } from "./reading-layers.js";
 import {
+  DOCUMENT_DESCRIBE_SCHEMA,
+  DOCUMENT_OUTLINE_SCHEMA,
+  DOCUMENT_READ_MAX_BYTES,
+  DOCUMENT_READ_MAX_ITEMS,
+  DOCUMENT_SELECTOR_SCHEMA,
+  DOCUMENT_SLICE_SCHEMA,
+  type DOCUMENT_SLICE_TEXTS,
+} from "./document-read-schema.js";
+export {
+  DOCUMENT_READ_MAX_BYTES,
+  DOCUMENT_READ_MAX_ITEMS,
+  DOCUMENT_READ_TOOL_SCHEMA,
+  DOCUMENT_SELECTOR_SCHEMA,
+  DOCUMENT_SLICE_TEXTS,
+} from "./document-read-schema.js";
+import { parseSchema } from "./schema.js";
+import {
   ContractValidationError,
   parseAssetId,
   parseLiteratureId,
@@ -46,8 +63,6 @@ import {
   type EvidenceRef,
 } from "./index.js";
 
-export const DOCUMENT_READ_MAX_BYTES = 64 * 1024;
-export const DOCUMENT_READ_MAX_ITEMS = 200;
 export const DOCUMENT_READ_MAX_EVIDENCE = DOCUMENT_READ_MAX_ITEMS;
 export const DOCUMENT_READ_MAX_RESOURCE_BYTES = 32 * 1024 * 1024;
 export const DOCUMENT_READ_MAX_TITLE_BYTES = 512;
@@ -164,30 +179,7 @@ export type DocumentSelector =
       readonly end_utf8: number;
     };
 export function parseDocumentSelector(value: unknown): DocumentSelector {
-  const kind =
-    value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>).kind
-      : undefined;
-  if (kind === "section") {
-    const r = object(value, ["kind", "section_id"]);
-    return Object.freeze({ kind, section_id: token(r.section_id) });
-  }
-  if (kind === "segment") {
-    const r = object(value, ["kind", "segment_id"]);
-    return Object.freeze({ kind, segment_id: token(r.segment_id) });
-  }
-  if (kind === "resource-context") {
-    const r = object(value, ["kind", "resource_id"]);
-    return Object.freeze({ kind, resource_id: token(r.resource_id) });
-  }
-  if (kind === "range") {
-    const r = object(value, ["kind", "start_utf8", "end_utf8"]);
-    const start = nonnegative(r.start_utf8);
-    const end = nonnegative(r.end_utf8);
-    if (end <= start) fail();
-    return Object.freeze({ kind, start_utf8: start, end_utf8: end });
-  }
-  return fail();
+  return parseSchema(DOCUMENT_SELECTOR_SCHEMA, value);
 }
 export interface DocumentReadRequestMap {
   default: {
@@ -244,11 +236,6 @@ export interface DocumentReadRequestMap {
   };
 }
 export type DocumentReadOperation = keyof DocumentReadRequestMap;
-export const DOCUMENT_SLICE_TEXTS = [
-  "original",
-  "translation",
-  "bilingual",
-] as const;
 export type DocumentSliceText = (typeof DOCUMENT_SLICE_TEXTS)[number];
 /** The optional `target_language` key of a read request (ADR 0072). */
 function optionalTranslationLanguage(value: unknown): string[] {
@@ -281,40 +268,18 @@ export function parseDocumentReadRequest<K extends DocumentReadOperation>(
       };
       break;
     }
-    case "describe": {
-      const r = object(value, [
-        "document_version_id",
-        ...optionalTranslationLanguage(value),
-      ]);
-      result = {
-        document_version_id: uuid(r.document_version_id, "document_version_id"),
-        ...translationLanguage(r),
-      };
+    case "describe":
+      result = parseSchema(DOCUMENT_DESCRIBE_SCHEMA, value);
       break;
-    }
     case "outline":
+      result = parseSchema(DOCUMENT_OUTLINE_SCHEMA, value);
+      break;
     case "resources": {
-      const annotated =
-        kind === "outline" &&
-        Boolean(value && typeof value === "object" && "annotation_id" in value);
-      const r = object(value, [
-        "document_version_id",
-        "limit",
-        "cursor",
-        ...(annotated ? ["annotation_id"] : []),
-      ]);
+      const r = object(value, ["document_version_id", "limit", "cursor"]);
       result = {
         document_version_id: uuid(r.document_version_id, "document_version_id"),
         limit: count(r.limit, DOCUMENT_READ_MAX_ITEMS, "limit"),
         cursor: cursor(r.cursor, "cursor"),
-        ...(annotated
-          ? {
-              annotation_id:
-                r.annotation_id === null
-                  ? null
-                  : hash(r.annotation_id, "annotation_id"),
-            }
-          : {}),
       };
       break;
     }
@@ -360,30 +325,9 @@ export function parseDocumentReadRequest<K extends DocumentReadOperation>(
       };
       break;
     }
-    case "slice": {
-      const texted = Boolean(
-        value && typeof value === "object" && Object.hasOwn(value, "text"),
-      );
-      const r = object(value, [
-        "document_version_id",
-        "selector",
-        "max_bytes",
-        "continuation",
-        ...(texted ? ["text"] : []),
-        ...optionalTranslationLanguage(value),
-      ]);
-      if (texted && !DOCUMENT_SLICE_TEXTS.includes(r.text as DocumentSliceText))
-        fail("text", `expected one of: ${DOCUMENT_SLICE_TEXTS.join(", ")}`);
-      result = {
-        document_version_id: uuid(r.document_version_id, "document_version_id"),
-        selector: parseDocumentSelector(r.selector),
-        max_bytes: count(r.max_bytes, DOCUMENT_READ_MAX_BYTES, "max_bytes"),
-        continuation: cursor(r.continuation, "continuation"),
-        ...(texted ? { text: r.text as DocumentSliceText } : {}),
-        ...translationLanguage(r),
-      };
+    case "slice":
+      result = parseSchema(DOCUMENT_SLICE_SCHEMA, value);
       break;
-    }
 
     case "resource": {
       const r = object(value, [

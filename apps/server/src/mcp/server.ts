@@ -20,7 +20,9 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import {
   ContractValidationError,
+  DOCUMENT_READ_TOOL_SCHEMA,
   parseLiteratureId,
+  SEARCH_CONTEXT_TOOL_SCHEMA,
   type ContractValidationField,
 } from "@sciretriever/contracts";
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -62,6 +64,7 @@ import {
 } from "../workbench/machine-client.js";
 import { PdfUploads } from "./pdf-upload.js";
 import { serverInfo } from "./server-info.js";
+import { isWholeArgumentError, parseWholeArguments } from "./envelope-parse.js";
 import { createIntakeWithdrawal } from "./intake-withdrawal.js";
 import {
   citationDiscoveryInput,
@@ -262,7 +265,8 @@ function formatContractFields(
   error: ContractValidationError,
   toolName: string,
 ): readonly McpValidationField[] {
-  const wrap = REQUEST_WRAPPED_TOOLS.has(toolName);
+  const wrap =
+    REQUEST_WRAPPED_TOOLS.has(toolName) && !isWholeArgumentError(error);
   const qualify = (fieldPath: string): string => {
     if (
       !wrap ||
@@ -443,10 +447,11 @@ export function createMcpServer(options: McpOptions = {}) {
           : entry,
       );
   const ajv = new Ajv2020({ strict: false, allErrors: true });
-  const validators = new Map(
+  const validators = new Map<string, ReturnType<typeof ajv.compile> | null>(
     tools.map((item) => [
       item.name,
-      ajv.compile(TOOL_STRICT_SCHEMAS.get(item.name) ?? item.inputSchema),
+      // DSL-backed tools validate directly in their contract parsers (single source, no noisy multi-branch Ajv errors).
+      TOOL_STRICT_SCHEMAS.has(item.name) ? null : ajv.compile(item.inputSchema),
     ]),
   );
   const discoveryValidators = options.httpAccess
@@ -835,32 +840,39 @@ export function createMcpServer(options: McpOptions = {}) {
     if (name === "proofread_page")
       return executeQuery(q, "proofread-page", args, signal);
     if (name === "document_read" || name === "document_inspect") {
+      const op = String(args.operation);
+      if (name === "document_read" && !DOCUMENT_READ_OP_SET.has(op))
+        parseWholeArguments(DOCUMENT_READ_TOOL_SCHEMA, args);
+      const raw = args.request as Record<string, unknown> | null;
       const req =
         name === "document_read" &&
-        args.operation === "layers" &&
-        args.request &&
-        typeof args.request === "object" &&
-        !Array.isArray(args.request) &&
-        (args.request as Record<string, unknown>).part === "overview" &&
-        !Object.hasOwn(args.request, "detail")
-          ? { ...(args.request as Record<string, unknown>), detail: "brief" }
+        op === "layers" &&
+        raw &&
+        typeof raw === "object" &&
+        !Array.isArray(raw) &&
+        raw.part === "overview" &&
+        !Object.hasOwn(raw, "detail")
+          ? { ...raw, detail: "brief" }
           : args.request;
       return executeQuery(
         q,
-        (name === "document_inspect" && args.operation === "reference-texts"
+        (name === "document_inspect" && op === "reference-texts"
           ? "document-reference-texts-page"
-          : `document-${args.operation}`) as QueryOperation,
+          : `document-${op}`) as QueryOperation,
         req,
         signal,
       );
     }
-    if (name === "search_context")
+    if (name === "search_context") {
+      if (args.kind !== "material" && args.kind !== "knowledge")
+        parseWholeArguments(SEARCH_CONTEXT_TOOL_SCHEMA, args);
       return executeQuery(
         q,
         args.kind === "knowledge" ? "knowledge-context" : "context",
         args.request,
         signal,
       );
+    }
     if (name === "search_unified")
       return executeQuery(q, "unified-search", args.request, signal);
     const routes: Readonly<Record<string, QueryOperation>> = {
@@ -1016,40 +1028,30 @@ export function createMcpServer(options: McpOptions = {}) {
           `Operation '${args.operation}' belongs to document_read; call document_read directly.`,
         );
       if (
-        ([
+        [
           "document_annotate",
           "proofread_build",
           "document_publish_proofread",
           "proofread_save",
         ].includes(name) &&
-          args.schema_version !== 2) ||
-        (name === "archive_manage" &&
-          args.operation === "build" &&
-          (!args.request ||
-            typeof args.request !== "object" ||
-            !("schema_version" in args.request) ||
-            args.request.schema_version !== 2))
+        args.schema_version !== 2
       )
         throw new ProductOperationError("archive-contract-obsolete");
+      if (!validators.has(name)) throw new McpValidationError("unknown-tool");
       const validator = validators.get(name);
-      if (!validator) throw new McpValidationError("unknown-tool");
-      if (name === "import_bibliography" && typeof args.content === "string") {
-        const contentBytes = Buffer.byteLength(args.content, "utf8");
-        if (contentBytes > MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES)
+      const sized =
+        name === "import_bibliography"
+          ? (["content", "split by complete records across calls"] as const)
+          : name === "add_literatures"
+            ? (["text", "split into smaller batches"] as const)
+            : undefined;
+      if (sized && typeof args[sized[0]] === "string") {
+        const n = Buffer.byteLength(args[sized[0]] as string, "utf8");
+        if (n > MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES)
           throw new McpValidationError("invalid-request", [
             {
-              path: "$.content",
-              reason: `exceeds UTF-8 byte limit (${contentBytes} bytes > ${MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES} bytes); split by complete records across calls`,
-            },
-          ]);
-      }
-      if (name === "add_literatures" && typeof args.text === "string") {
-        const textBytes = Buffer.byteLength(args.text, "utf8");
-        if (textBytes > MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES)
-          throw new McpValidationError("invalid-request", [
-            {
-              path: "$.text",
-              reason: `exceeds UTF-8 byte limit (${textBytes} bytes > ${MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES} bytes); split into smaller batches`,
+              path: `$.${sized[0]}`,
+              reason: `exceeds UTF-8 byte limit (${n} bytes > ${MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES} bytes); ${sized[1]}`,
             },
           ]);
       }
@@ -1065,7 +1067,7 @@ export function createMcpServer(options: McpOptions = {}) {
             reason: `payload exceeds size limit (${payloadBytes} bytes > ${payloadLimit} bytes); split large inputs across calls`,
           },
         ]);
-      if (!validator(args))
+      if (validator && !validator(args))
         throw new McpValidationError(
           "invalid-request",
           formatAjvErrors(validator.errors),
@@ -1190,7 +1192,7 @@ export function createMcpServer(options: McpOptions = {}) {
             reason: `payload exceeds size limit (${discoveryBytes} bytes > ${discoveryLimit} bytes)`,
           },
         ]);
-      if (!validator(args))
+      if (validator && !validator(args))
         throw new McpValidationError(
           "invalid-request",
           formatAjvErrors(validator.errors),

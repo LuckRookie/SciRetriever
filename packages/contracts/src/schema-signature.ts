@@ -22,8 +22,8 @@ interface SigNode {
   readonly _toSig: (c: SigCtx) => string;
 }
 
-const DEFAULT_SIG_LEN = 1200;
-const DEFAULT_SIG_DEPTH = 3;
+export const DEFAULT_SIG_LEN = 1400;
+export const DEFAULT_SIG_DEPTH = 3;
 const SIG_TRUNC_SUFFIX = "…; more_tools({tool})";
 const SIG_KEYWORDS = new Set([
   "str",

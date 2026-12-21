@@ -23,14 +23,17 @@ import {
 } from "./translation.js";
 import type { LayersOverviewDetail } from "./quote-locate.js";
 export { parseDocumentLayersRequest } from "./quote-locate.js";
+import type { LAYERS_FORMATS, LAYERS_PARTS } from "./document-read-schema.js";
+export {
+  LAYERS_FORMATS,
+  LAYERS_OUTLINE_DEFAULT_LIMIT,
+  LAYERS_OUTLINE_MAX_LIMIT,
+  LAYERS_PARTS,
+} from "./document-read-schema.js";
 
 /** The `layers` document read (spec 10.7): only stored layers, never a model call. */
-export const LAYERS_PARTS = ["overview", "outline"] as const;
 export type LayersPart = (typeof LAYERS_PARTS)[number];
-export const LAYERS_FORMATS = ["json", "markdown"] as const;
 export type LayersFormat = (typeof LAYERS_FORMATS)[number];
-export const LAYERS_OUTLINE_MAX_LIMIT = 50;
-export const LAYERS_OUTLINE_DEFAULT_LIMIT = 20;
 /** The first line of every Markdown export (spec 10.7). */
 export const LAYERS_MACHINE_NOTE =
   "批语与提要由机器写成，不是证据；依据是原文里的句子与图表。";

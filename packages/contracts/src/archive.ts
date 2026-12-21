@@ -10,6 +10,17 @@ import {
   tagRecord,
   type TaskProgress,
 } from "./index.js";
+import { LIBRARY_QUERY_STUB_SCHEMA } from "./library-query-schema.js";
+import {
+  arr,
+  discriminatedUnion,
+  enumOf,
+  lit,
+  nullable,
+  obj,
+  str,
+  uuid,
+} from "./schema.js";
 import {
   TRANSLATION_LANGUAGES,
   isTranslationLanguage,
@@ -378,6 +389,39 @@ export function parseArchiveBuildRequest(value: unknown): ArchiveBuildRequest {
       : {}),
   });
 }
+export const ARCHIVE_MANAGE_TOOL_SCHEMA = discriminatedUnion("operation", [
+  obj({
+    operation: lit("build"),
+    request: obj({
+      schema_version: lit(2),
+      selector: discriminatedUnion("kind", [
+        obj({ kind: lit("literatures"), literature_ids: arr(uuid()) }),
+        obj({ kind: lit("query"), query: LIBRARY_QUERY_STUB_SCHEMA }),
+      ]),
+      mode: enumOf(["full", "legacy-vlm-markdown"]),
+      from_step: nullable(
+        enumOf([...ARCHIVE_STEPS, "document", "structure"], {
+          description: "document|structure obsolete",
+        }),
+      ),
+      idempotency_key: str({ min: 1, max: 4096, noControl: "tag" }),
+    }),
+  }),
+  obj({
+    operation: lit("resume"),
+    request: obj({ literature_id: uuid() }),
+  }),
+  obj({
+    operation: lit("resolve"),
+    request: obj({
+      issue_ids: arr(str({ min: 1, max: 4096, noControl: "tag" }), {
+        min: 1,
+        max: 1000,
+      }),
+      resolution: enumOf(["redo", "acknowledge"]),
+    }),
+  }),
+]);
 export const archiveContentVersion = (
   document_version_id: string,
   structure_annotation_id: string,

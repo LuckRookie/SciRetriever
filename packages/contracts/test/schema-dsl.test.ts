@@ -791,9 +791,10 @@ describe("contract schema DSL", () => {
       ["notes_query", NOTES_QUERY_TOOL_SCHEMA],
     ] as const) {
       const sig = s.toWireSignature(schema, { stubs: LIBRARY_QUERY_STUBS });
-      expect(1200 - sig.length, `${label} headroom`).toBeGreaterThanOrEqual(
-        100,
-      );
+      expect(
+        s.DEFAULT_SIG_LEN - sig.length,
+        `${label} headroom`,
+      ).toBeGreaterThanOrEqual(100);
       const sigBranches = parseSigBranches(sig);
       const strict = s.toJsonSchema(schema, { mode: "strict" }) as {
         oneOf: {

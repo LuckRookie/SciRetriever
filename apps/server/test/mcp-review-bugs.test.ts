@@ -299,8 +299,8 @@ describe("MCP and task review bug regressions (Task 25)", () => {
       expect(outlineFailure.code).not.toBe("document-invalid");
       expect(outlineFailure.fields).toEqual(
         expect.arrayContaining([
-          { path: "request.limit", reason: "required" },
-          { path: "request.cursor", reason: "required" },
+          { path: "request.limit", reason: "missing required field" },
+          { path: "request.cursor", reason: "missing required field" },
         ]),
       );
       expect(outlineFailure.message).toContain("Request contract validation");
