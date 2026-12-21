@@ -169,3 +169,4 @@
 - 2026-12-21：部署 9b97751d（沙箱 34/34 passed）：整理类 6 个 MCP 工具的参数改由合同 DSL 生成（任务 194，`tools/list` 27,827 字符）；网页改读服务端 `material_level`；`publisher-names --all` 恢复扫描全部（任务 195），master 上 5 条过期测试更新。待 Owner 定：`all-pending` 批量补全是否包含候选。
 - 2026-12-21：部署 f205df43（沙箱 34/34 passed）：MCP wire 模式改用由合同 DSL 生成的紧凑签名（任务 196，`tools/list` 23,756 字符）；批量补全 `all-pending` 显式只补已收录（任务 197，Owner 当日定）。另知 `database-completion-scope` 6 条测试因 d6c30736 后夹具未收录而失败，待收尾 CI Full 一并找全。
 - 2026-12-21：部署 ae3c01e8（沙箱 34/34 passed）：`document_read`、`search_context`、`archive_manage` 的参数改由合同 DSL 生成（任务 198，`tools/list` 26,416 字符）；DSL 工具运行期不再先跑 Ajv，报错回到 `invalid-contract` 带精确字段路径。随后推送并触发收尾 CI Full（Owner 当日同意）。
+- 2026-12-21：部署 f7ce7d6b（沙箱 34/34 passed）：推送 CI 快测 11 条失败已修——CLI 缺库报错不再先加载 SQLite（9172286c 起的回归）、题名无实体时不碰 DOM（407c5dd9 起的回归）、`shared_view_query` 描述恢复 timestamp，其余 8 条为 `d6c30736`、`6407e980`、READY 改名后的过期测试；主检出 10 个文件 39/39。
