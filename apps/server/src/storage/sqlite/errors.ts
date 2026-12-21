@@ -87,3 +87,26 @@ export function sqliteStorageFull(error: unknown): boolean {
     (error.errcode & 255) === 13
   );
 }
+
+/** Map known selection/sort-limit error codes to worker reply fields. */
+export function selectionErrorReply(
+  commandKind: string,
+  error: unknown,
+  sortLimitCode: string,
+): { readonly code: string } | null {
+  if (!(error instanceof Error) || !("code" in error)) return null;
+  if (
+    error.code === sortLimitCode &&
+    (commandKind === "library_search_page" ||
+      commandKind === "acquire_pdf_selection" ||
+      commandKind === "parse_document_selection")
+  )
+    return { code: sortLimitCode };
+  if (
+    error.code === "execution-selector-too-large" &&
+    (commandKind === "acquire_pdf_selection" ||
+      commandKind === "parse_document_selection")
+  )
+    return { code: "execution-selector-too-large" };
+  return null;
+}

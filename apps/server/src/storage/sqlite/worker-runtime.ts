@@ -27,6 +27,7 @@ import {
   LIBRARY_SORT_SCOPE_LIMIT,
   projectTaskProgress,
 } from "@sciretriever/contracts";
+import process from "node:process";
 import { existsSync, statSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -78,15 +79,58 @@ const draftFactsModule = await import(
     import.meta.url,
   ).href
 );
-const targetsBatch: typeof import("./execution-targets-batch.js") =
-  await import(
-    new URL(
-      import.meta.url.endsWith(".ts")
-        ? "./execution-targets-batch.ts"
-        : "./execution-targets-batch.js",
-      import.meta.url,
-    ).href
-  );
+const workerSuffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+const coldCommands = process.env.SCIRETRIEVER_WORKER_COLD_COMMANDS === "1";
+const lazyModules: LazyModule<unknown>[] = [];
+interface LazyModule<T> {
+  readonly isLoaded: boolean;
+  get(): T;
+  load(): Promise<T>;
+  reset(): void;
+}
+function lazyModule<T>(specifier: string): LazyModule<T> {
+  let value: T | undefined;
+  let pending: Promise<T> | undefined;
+  const entry: LazyModule<T> = {
+    get isLoaded() {
+      return value !== undefined;
+    },
+    get(): T {
+      if (value === undefined)
+        throw new Error(`sqlite worker module not loaded: ${specifier}`);
+      return value;
+    },
+    load(): Promise<T> {
+      if (value !== undefined) return Promise.resolve(value);
+      if (pending) return pending;
+      const url = new URL(specifier + workerSuffix, import.meta.url).href;
+      pending = import(url).then(
+        (mod) => {
+          value = mod as T;
+          pending = undefined;
+          return value;
+        },
+        (error: unknown) => {
+          pending = undefined;
+          throw error;
+        },
+      );
+      return pending;
+    },
+    reset(): void {
+      value = undefined;
+    },
+  };
+  if (coldCommands) lazyModules.push(entry);
+  return entry;
+}
+function resetLazyModules(): void {
+  if (!coldCommands) return;
+  for (const mod of lazyModules) mod.reset();
+}
+const targetsBatch = lazyModule<typeof import("./execution-targets-batch.js")>(
+  "./execution-targets-batch",
+);
 let cancellation: Int32Array | undefined;
 function queryCheckpoint() {
   if (cancellation && Atomics.load(cancellation, 0))
@@ -110,26 +154,24 @@ const loadSibling = (rel: string) =>
   );
 const softwareModule: typeof import("../../literature/software-item.js") =
   await loadSibling("../../literature/software-item");
-const withdrawalModule: typeof import("./intake-withdrawal-engine.js") =
-  await loadSibling("./intake-withdrawal-engine");
+const withdrawalModule = lazyModule<
+  typeof import("./intake-withdrawal-engine.js")
+>("./intake-withdrawal-engine");
 const visibilityModule: typeof import("./intake-visibility.js") =
   await loadSibling("./intake-visibility");
-const referenceQueryModule: typeof import("./reference-query.js") =
-  await loadSibling("./reference-query");
+const referenceQueryModule =
+  lazyModule<typeof import("./reference-query.js")>("./reference-query");
 const discoveryPublicationModule: typeof import("./discovery-publication.js") =
   await loadSibling("./discovery-publication");
 const intakeObjectsModule: typeof import("./intake-objects.js") =
   await loadSibling("./intake-objects");
-const importModule = await loadSibling("./import-engine");
-const captureModule = await loadSibling("./capture-engine");
-const bibliographyModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./literature-bibliographies.ts"
-      : "./literature-bibliographies.js",
-    import.meta.url,
-  ).href
-);
+const importModule =
+  lazyModule<typeof import("./import-engine.js")>("./import-engine");
+const captureModule =
+  lazyModule<typeof import("./capture-engine.js")>("./capture-engine");
+const bibliographyModule = lazyModule<
+  typeof import("./literature-bibliographies.js")
+>("./literature-bibliographies");
 const folderModule = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -138,62 +180,24 @@ const folderModule = await import(
     import.meta.url,
   ).href
 );
-const libraryTrashModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./library-trash-engine.ts"
-      : "./library-trash-engine.js",
-    import.meta.url,
-  ).href
+const libraryTrashModule = lazyModule<
+  typeof import("./library-trash-engine.js")
+>("./library-trash-engine");
+const duplicatesModule = lazyModule<typeof import("./duplicates-engine.js")>(
+  "./duplicates-engine",
 );
-const duplicatesModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./duplicates-engine.ts"
-      : "./duplicates-engine.js",
-    import.meta.url,
-  ).href
+const intakeDuplicatesModule = lazyModule<
+  typeof import("./intake-duplicate-pairs.js")
+>("./intake-duplicate-pairs");
+const attachmentsModule = lazyModule<typeof import("./attachments-engine.js")>(
+  "./attachments-engine",
 );
-const intakeDuplicatesModule: typeof import("./intake-duplicate-pairs.js") =
-  await import(
-    new URL(
-      import.meta.url.endsWith(".ts")
-        ? "./intake-duplicate-pairs.ts"
-        : "./intake-duplicate-pairs.js",
-      import.meta.url,
-    ).href
-  );
-const attachmentsModule: typeof import("./attachments-engine.js") =
-  await import(
-    new URL(
-      import.meta.url.endsWith(".ts")
-        ? "./attachments-engine.ts"
-        : "./attachments-engine.js",
-      import.meta.url,
-    ).href
-  );
-const filterModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./filter-engine.ts"
-      : "./filter-engine.js",
-    import.meta.url,
-  ).href
-);
-const marksModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts") ? "./marks-engine.ts" : "./marks-engine.js",
-    import.meta.url,
-  ).href
-);
-const snapshotModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./snapshot-engine.ts"
-      : "./snapshot-engine.js",
-    import.meta.url,
-  ).href
-);
+const filterModule =
+  lazyModule<typeof import("./filter-engine.js")>("./filter-engine");
+const marksModule =
+  lazyModule<typeof import("./marks-engine.js")>("./marks-engine");
+const snapshotModule =
+  lazyModule<typeof import("./snapshot-engine.js")>("./snapshot-engine");
 const archiveModule = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -208,38 +212,17 @@ const tagModule = await import(
     import.meta.url,
   ).href
 );
-const archiveReferenceModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./archive-reference-engine.ts"
-      : "./archive-reference-engine.js",
-    import.meta.url,
-  ).href
-);
-const metadataFieldsModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./metadata-field-storage.ts"
-      : "./metadata-field-storage.js",
-    import.meta.url,
-  ).href
-);
-const annotationModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./structure-annotation-engine.ts"
-      : "./structure-annotation-engine.js",
-    import.meta.url,
-  ).href
-);
-const reviewModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./review-engine.ts"
-      : "./review-engine.js",
-    import.meta.url,
-  ).href
-);
+const archiveReferenceModule = lazyModule<
+  typeof import("./archive-reference-engine.js")
+>("./archive-reference-engine");
+const metadataFieldsModule = lazyModule<
+  typeof import("./metadata-field-storage.js")
+>("./metadata-field-storage");
+const annotationModule = lazyModule<
+  typeof import("./structure-annotation-engine.js")
+>("./structure-annotation-engine");
+const reviewModule =
+  lazyModule<typeof import("./review-engine.js")>("./review-engine");
 const {
   TaskDetailCache,
   replayTaskDetail,
@@ -257,26 +240,22 @@ const taskDetails = new TaskDetailCache(
     ? { directory: data.task_detail_cache_directory, catalog: data.path }
     : undefined,
 );
-const workerSuffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
-const proofreadModule = await import(
-  new URL("./proofread-engine" + workerSuffix, import.meta.url).href
+const proofreadModule =
+  lazyModule<typeof import("./proofread-engine.js")>("./proofread-engine");
+const rawParseModule = lazyModule<typeof import("./raw-parsing-engine.js")>(
+  "./raw-parsing-engine",
 );
-const rawParseModule = await import(
-  new URL("./raw-parsing-engine" + workerSuffix, import.meta.url).href
-);
-const draftTextModule = await import(
-  new URL("./draft-text-engine" + workerSuffix, import.meta.url).href
+const draftTextModule = lazyModule<typeof import("./draft-text-engine.js")>(
+  "./draft-text-engine",
 );
 const documentDefaultsModule = await import(
   new URL("./document-defaults" + workerSuffix, import.meta.url).href
 );
-const processorModule = await import(
-  new URL("./processor-engine" + workerSuffix, import.meta.url).href
-);
-const unifiedSearchModule: typeof import("./unified-search-engine.js") =
-  await import(
-    new URL("./unified-search-engine" + workerSuffix, import.meta.url).href
-  );
+const processorModule =
+  lazyModule<typeof import("./processor-engine.js")>("./processor-engine");
+const unifiedSearchModule = lazyModule<
+  typeof import("./unified-search-engine.js")
+>("./unified-search-engine");
 function runWorkerAction(fn: () => unknown, fallbackCode: string) {
   try {
     return { ok: true, value: fn() };
@@ -302,12 +281,7 @@ const libraryTableFieldsModule: typeof import("./library-table-fields.js") =
     new URL("./library-table-fields" + workerSuffix, import.meta.url).href
   );
 const librarySortKeysModule: typeof import("../../literature/library-sort-keys.js") =
-  await import(
-    new URL(
-      "../../literature/library-sort-keys" + workerSuffix,
-      import.meta.url,
-    ).href
-  );
+  await loadSibling("../../literature/library-sort-keys");
 const libraryRankings = new libraryPageModule.LibraryRelevanceCache();
 interface OpenSelectionCursor {
   readonly mode: "search" | "selection" | "export";
@@ -340,14 +314,8 @@ const {
 }: typeof import("./library-paging-schema.js") = await import(
   new URL("./library-paging-schema" + pagingSuffix, import.meta.url).href
 );
-const intakeModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./intake-engine.ts"
-      : "./intake-engine.js",
-    import.meta.url,
-  ).href
-);
+const intakeModule =
+  lazyModule<typeof import("./intake-engine.js")>("./intake-engine");
 const queryTextModule = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -358,6 +326,7 @@ const queryTextModule = await import(
 );
 const port = parentPort;
 if (!port) throw new Error("sqlite worker parent port is unavailable");
+const workerPort = port;
 const SCHEMA_MANIFEST = data.schema_manifest;
 const SCHEMA_VERSION = data.schema_version;
 const SCHEMA_FINGERPRINT = data.schema_fingerprint;
@@ -366,21 +335,10 @@ const EXECUTION_SCHEMA_FINGERPRINT = data.execution_schema_fingerprint;
 const EXECUTION_RUNTIME_SCHEMA_VERSION = data.execution_runtime_schema_version;
 const EXECUTION_RUNTIME_SCHEMA_FINGERPRINT =
   data.execution_runtime_schema_fingerprint;
-const retrievalModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./retrieval-engine.ts"
-      : "./retrieval-engine.js",
-    import.meta.url,
-  ).href
-);
-const extractionModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./extraction-engine.ts"
-      : "./extraction-engine.js",
-    import.meta.url,
-  ).href
+const retrievalModule =
+  lazyModule<typeof import("./retrieval-engine.js")>("./retrieval-engine");
+const extractionModule = lazyModule<typeof import("./extraction-engine.js")>(
+  "./extraction-engine",
 );
 const {
   readCatalogIdentity,
@@ -406,6 +364,7 @@ const {
   catalogCorruption,
   sqliteStorageFull,
   throwCatalogCorruption,
+  selectionErrorReply,
   DocumentCommitError,
   isDocumentCommitFailureCode,
 } = await import(
@@ -416,11 +375,12 @@ const {
 );
 let retrievalEngine: RetrievalStorageEngine | undefined;
 function getRetrievalEngine(): RetrievalStorageEngine {
-  return (retrievalEngine ??= new retrievalModule.RetrievalStorageEngine(
-    data.path,
-    data.read_only,
-    layoutModule.CURRENT_CATALOG_CONFIG,
-  ));
+  return (retrievalEngine ??=
+    new (retrievalModule.get().RetrievalStorageEngine)(
+      data.path,
+      data.read_only,
+      layoutModule.CURRENT_CATALOG_CONFIG,
+    ));
 }
 let db: Dynamic;
 const metadataStatements = new Map<string, StatementSync>();
@@ -2708,10 +2668,9 @@ function identityReadBody(r: Dynamic): Dynamic {
         db,
         literature.literature_id,
       ),
-      field_states: metadataFieldsModule.readMetadataFields(
-        db,
-        literature.literature_id,
-      ),
+      field_states: metadataFieldsModule
+        .get()
+        .readMetadataFields(db, literature.literature_id),
     };
   });
   return { literatures, meta_literatures, observations, facts };
@@ -2823,6 +2782,21 @@ function normalizeDiscoveryMemberships(
         .get(metaId)
     )
       fail();
+}
+function writePublishedMetadataFields(
+  literatures: Dynamic,
+  newIds: ReadonlySet<string>,
+): void {
+  const { writeMetadataFields } = metadataFieldsModule.get();
+  for (const item of literatures)
+    writeMetadataFields(
+      db,
+      item.literature.literature_id,
+      item.metadata_revision,
+      item.literature.metadata,
+      item.field_states,
+      newIds.has(item.literature.literature_id),
+    );
 }
 function publishIdentityObservation(p: Dynamic): Dynamic {
   return transaction(() => publishIdentityObservationBody(p));
@@ -2954,15 +2928,7 @@ function publishIdentityObservationBody(p: Dynamic): Dynamic {
         ).run(link.observation.observation_id, link.user_semantic_sha256);
     }
   }
-  for (const item of p.literatures)
-    metadataFieldsModule.writeMetadataFields(
-      db,
-      item.literature.literature_id,
-      item.metadata_revision,
-      item.literature.metadata,
-      item.field_states,
-      newIds.has(item.literature.literature_id),
-    );
+  writePublishedMetadataFields(p.literatures, newIds);
   for (const meta of p.meta_literatures)
     if (
       !prepared(
@@ -2996,7 +2962,8 @@ function publishIdentityObservationBody(p: Dynamic): Dynamic {
       "DELETE FROM automatic_pdf_acquisition_exhaustions WHERE literature_id=?",
     ).run(literatureId);
   }
-  if (p.intake_member) intakeModule.recordIntakeMember(db, p.intake_member);
+  if (p.intake_member)
+    intakeModule.get().recordIntakeMember(db, p.intake_member);
   if (p.observation && !newIds.has(p.observation.literature_id)) {
     const observation = p.observation.observation;
     const manualTitle =
@@ -3090,12 +3057,14 @@ function importAdmitPrepare(command: Dynamic): Dynamic {
       }
       const mapping =
         item.external_id !== null
-          ? importModule.readImportMappingRow(
-              db,
-              command.library_key,
-              "record",
-              item.external_id,
-            )
+          ? importModule
+              .get()
+              .readImportMappingRow(
+                db,
+                command.library_key,
+                "record",
+                item.external_id,
+              )
           : null;
       const req = mapping
         ? {
@@ -3133,12 +3102,9 @@ function importAdmitPrepare(command: Dynamic): Dynamic {
       { folder_id: string | null; exists: boolean; state: string | null }
     > = {};
     for (const key of command.folder_keys) {
-      const m = importModule.readImportMappingRow(
-        db,
-        command.library_key,
-        "group",
-        key,
-      );
+      const m = importModule
+        .get()
+        .readImportMappingRow(db, command.library_key, "group", key);
       const exists = m ? Boolean(stmtFolderExists.get(m.internal_id)) : false;
       folders[key] = {
         folder_id: m ? m.internal_id : null,
@@ -3165,14 +3131,16 @@ function importAdmitPrepare(command: Dynamic): Dynamic {
 function importAdmitBatch(command: Dynamic): Dynamic {
   beginCatalogWrite(db);
   try {
-    importModule.assertImportSessionLive(db, command.batch_id, ["running"]);
+    importModule
+      .get()
+      .assertImportSessionLive(db, command.batch_id, ["running"]);
     const tCatalog0 = performance.now();
     let missingTargetFolders = 0;
     for (const entry of command.items) {
       if (entry.publication) {
         publishIdentityObservationBody(entry.publication);
       } else if (entry.intake_member) {
-        intakeModule.recordIntakeMember(db, entry.intake_member);
+        intakeModule.get().recordIntakeMember(db, entry.intake_member);
       }
       if (entry.literature_id) {
         for (const folderId of entry.target_folder_ids) {
@@ -3201,12 +3169,14 @@ function importAdmitBatch(command: Dynamic): Dynamic {
     }
     const tResult0 = performance.now();
     for (const entry of command.items)
-      importModule.writeImportRecordResultBody(
-        db,
-        command.batch_id,
-        entry.result,
-        command.now,
-      );
+      importModule
+        .get()
+        .writeImportRecordResultBody(
+          db,
+          command.batch_id,
+          entry.result,
+          command.now,
+        );
     let summary = command.summary;
     if (missingTargetFolders > 0 && command.summary_on_missing) {
       const excluded = [...command.summary_on_missing.excluded];
@@ -3221,12 +3191,14 @@ function importAdmitBatch(command: Dynamic): Dynamic {
         });
       summary = { ...command.summary_on_missing, excluded };
     }
-    importModule.touchImportSessionAfterResults(
-      db,
-      command.batch_id,
-      command.now,
-      summary,
-    );
+    importModule
+      .get()
+      .touchImportSessionAfterResults(
+        db,
+        command.batch_id,
+        command.now,
+        summary,
+      );
     const tCommit0 = performance.now();
     commitCatalogWrite(db);
     const tEnd = performance.now();
@@ -3762,7 +3734,7 @@ function createExecutionJob(
         fail();
     }
     if (origin)
-      reviewModule.runReviewStorage(db, "job-origin-put", {
+      reviewModule.get().runReviewStorage(db, "job-origin-put", {
         job_id: row.job_id,
         actor: origin.actor,
         operation: origin.operation,
@@ -4263,7 +4235,9 @@ function recoverExecution(cmd: Dynamic): Dynamic {
         "UPDATE execution_interventions SET status='expired',resolved_at=?,resolution_json=? WHERE status='open' AND expires_at<=?",
       )
       .run(now, JSON.stringify({ kind: "timeout" }), now).changes;
-    targetsBatch.cleanupFreezingExecutionJobs(db, now, activeFreezingJobIds);
+    targetsBatch
+      .get()
+      .cleanupFreezingExecutionJobs(db, now, activeFreezingJobIds);
     return {
       boot_id: bootId,
       recovered_attempts: running.length,
@@ -5606,7 +5580,7 @@ function referenceSnapshot(): Dynamic {
   try {
     const rows = db
       .prepare(
-        `SELECT reference_id,source_literature_id,target_literature_id FROM literature_references WHERE ${visibilityModule.visibleLiteratureSql("source_literature_id")} AND ${visibilityModule.visibleLiteratureSql("target_literature_id")} AND (${referenceQueryModule.hasReferenceSupportSql("literature_references")}) ORDER BY source_literature_id,target_literature_id,reference_id`,
+        `SELECT reference_id,source_literature_id,target_literature_id FROM literature_references WHERE ${visibilityModule.visibleLiteratureSql("source_literature_id")} AND ${visibilityModule.visibleLiteratureSql("target_literature_id")} AND (${referenceQueryModule.get().hasReferenceSupportSql("literature_references")}) ORDER BY source_literature_id,target_literature_id,reference_id`,
       )
       .all();
     const result = rows.map((row: Dynamic) => {
@@ -5631,10 +5605,9 @@ function referenceSnapshot(): Dynamic {
           reference_index: s.reference_index,
         });
       supports.push(
-        ...archiveReferenceModule.archiveReferenceSupports(
-          db,
-          row.reference_id,
-        ),
+        ...archiveReferenceModule
+          .get()
+          .archiveReferenceSupports(db, row.reference_id),
       );
       return {
         reference: {
@@ -5660,22 +5633,23 @@ function referenceQueryHost() {
     searchItem: (id: string, defaultTexts: Dynamic) =>
       searchItem(id, undefined, defaultTexts),
     getProviderRelation,
-    archiveReferenceSupports: archiveReferenceModule.archiveReferenceSupports,
+    archiveReferenceSupports:
+      archiveReferenceModule.get().archiveReferenceSupports,
     fail,
   };
 }
 function referenceQuerySnapshot(selection: Dynamic): Dynamic {
   return readTransaction(() =>
-    referenceQueryModule.readReferenceDetail(
-      db,
-      selection.reference_id,
-      referenceQueryHost(),
-    ),
+    referenceQueryModule
+      .get()
+      .readReferenceDetail(db, selection.reference_id, referenceQueryHost()),
   );
 }
 function referencePageSnapshot(request: Dynamic): Dynamic {
   return readTransaction(() =>
-    referenceQueryModule.readReferencePage(db, request, referenceQueryHost()),
+    referenceQueryModule
+      .get()
+      .readReferencePage(db, request, referenceQueryHost()),
   );
 }
 /**
@@ -5830,9 +5804,9 @@ function literatureDetailSnapshot(
     );
     const live = deletedAt === null;
     const visSql = visibilityModule.visibleLiteratureSql;
-    const countRef = referenceQueryModule.countVisibleSupportedReferences;
+    const countRef = referenceQueryModule.get().countVisibleSupportedReferences;
     const readDups =
-      intakeDuplicatesModule.readLiteraturePossibleDuplicatesFields;
+      intakeDuplicatesModule.get().readLiteraturePossibleDuplicatesFields;
     const lid = String(id);
     const detail = {
       ...searchItem(id, literature, primaryTexts, true),
@@ -5845,7 +5819,7 @@ function literatureDetailSnapshot(
               lid,
             ),
           }),
-      intake_batches: intakeModule.intakeMemberships(db, id),
+      intake_batches: intakeModule.get().intakeMemberships(db, id),
       meta_literature,
       metadata_observations,
       primary_pdf: primary[0] || null,
@@ -6092,7 +6066,136 @@ function idleWalCheckpoint(): IdleWalCheckpointResult {
     maintenance.close();
   }
 }
+const COMMAND_MODULES: Partial<
+  Record<SqliteCommand["kind"], readonly LazyModule<unknown>[]>
+> = {
+  capture_read: [captureModule],
+  capture_write: [captureModule, intakeModule],
+  import_read: [importModule],
+  import_write: [importModule, intakeModule],
+  import_admit_prepare: [importModule, metadataFieldsModule],
+  import_admit_batch: [importModule, intakeModule, metadataFieldsModule],
+  intake_read: [intakeModule],
+  intake_summary_read: [intakeModule],
+  intake_write: [intakeModule],
+  intake_withdrawal_read: [withdrawalModule],
+  intake_withdrawal_write: [withdrawalModule],
+  library_trash: [libraryTrashModule],
+  attachments: [attachmentsModule],
+  notes: [attachmentsModule],
+  duplicates: [duplicatesModule, metadataFieldsModule],
+  filters: [filterModule],
+  marks: [marksModule],
+  snapshot: [snapshotModule],
+  annotation: [annotationModule],
+  review: [reviewModule],
+  proofread: [proofreadModule],
+  draft_text_read: [draftTextModule],
+  draft_text_write: [draftTextModule],
+  raw_parse: [rawParseModule],
+  processor: [processorModule],
+  unified_search_plan: [unifiedSearchModule],
+  unified_search_hydrate: [unifiedSearchModule],
+  extraction: [extractionModule],
+  retrieval: [retrievalModule],
+  literature_bibliographies: [bibliographyModule],
+  literature_detail_snapshot: [
+    intakeModule,
+    referenceQueryModule,
+    intakeDuplicatesModule,
+  ],
+  reference_snapshot: [referenceQueryModule, archiveReferenceModule],
+  reference_query_snapshot: [referenceQueryModule, archiveReferenceModule],
+  reference_page: [referenceQueryModule, archiveReferenceModule],
+  archive_reference_publish: [archiveReferenceModule],
+  identity_read: [metadataFieldsModule],
+  metadata_fields_read: [metadataFieldsModule],
+  publish_identity_observation: [metadataFieldsModule, intakeModule],
+  execution_recover: [targetsBatch],
+  execution_put_target: [targetsBatch],
+  execution_targets_batch: [targetsBatch],
+  execution_get_target: [targetsBatch],
+  execution_claim_target: [targetsBatch],
+  execution_update_target: [targetsBatch],
+};
+function modulesForCommand(
+  command: SqliteCommand,
+): readonly LazyModule<unknown>[] {
+  if (command.kind === "execution_create_job")
+    return command.origin ? [reviewModule] : [];
+  return COMMAND_MODULES[command.kind] ?? [];
+}
+function sendWorkerError(message: WorkerMessage, error: unknown): void {
+  const corruption = catalogCorruption(error);
+  const publicationCode =
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    isDocumentCommitFailureCode(error.code)
+      ? error.code
+      : "document-publication-failed";
+  const selectionError = selectionErrorReply(
+    message.command.kind,
+    error,
+    LIBRARY_SORT_SCOPE_LIMIT,
+  );
+  workerPort.postMessage({
+    id: message.id,
+    ok: false,
+    value: null,
+    ...(corruption
+      ? { code: corruption.code, sqlite_code: corruption.sqlite_code }
+      : error instanceof CatalogLayoutError &&
+          error.reason === "catalog-addition-required"
+        ? { code: error.reason, addition: error.addition }
+        : message.command.kind === "document_commit"
+          ? { code: publicationCode }
+          : (selectionError ?? {})),
+    cancelled: !!cancellation && Atomics.load(cancellation, 0) !== 0,
+  });
+}
+let dispatchTail: Promise<void> | null = null;
+let activeDispatch: WorkerMessage | null = null;
+function enqueueWorkerMessage(
+  message: WorkerMessage,
+  execute: () => void,
+): void {
+  const prev = dispatchTail ?? Promise.resolve();
+  const next = prev.then(async () => {
+    const pending = modulesForCommand(message.command).filter(
+      (m) => !m.isLoaded,
+    );
+    if (pending.length) {
+      try {
+        await Promise.all(pending.map((m) => m.load()));
+      } catch (error) {
+        sendWorkerError(message, error);
+        return;
+      }
+    }
+    execute();
+  });
+  dispatchTail = next;
+  void next.finally(() => {
+    if (dispatchTail === next) dispatchTail = null;
+  });
+}
 port.on("message", (message: WorkerMessage) => {
+  if (
+    activeDispatch !== message &&
+    (dispatchTail ||
+      modulesForCommand(message.command).some((m) => !m.isLoaded))
+  ) {
+    enqueueWorkerMessage(message, () => {
+      activeDispatch = message;
+      try {
+        workerPort.emit("message", message);
+      } finally {
+        activeDispatch = null;
+      }
+    });
+    return;
+  }
   cancellation = message.cancellation
     ? new Int32Array(message.cancellation)
     : undefined;
@@ -6102,12 +6205,12 @@ port.on("message", (message: WorkerMessage) => {
       taskDetails.clear();
       retrievalEngine?.close();
       db?.close();
-      port.postMessage({ id: message.id, ok: true, value: true });
+      workerPort.postMessage({ id: message.id, ok: true, value: true });
       return;
     }
     if (message.command.kind === "idle_wal_checkpoint") {
       const value = idleWalCheckpoint();
-      port.postMessage({ id: message.id, ok: true, value });
+      workerPort.postMessage({ id: message.id, ok: true, value });
       return;
     }
     if (message.command.kind === "retrieval") {
@@ -6192,7 +6295,7 @@ port.on("message", (message: WorkerMessage) => {
               : "index-corrupt",
         };
       }
-      port.postMessage({ id: message.id, ok: true, value });
+      workerPort.postMessage({ id: message.id, ok: true, value });
       return;
     }
     if (!db) initialize();
@@ -6328,8 +6431,12 @@ port.on("message", (message: WorkerMessage) => {
             ok: true,
             value:
               c.kind === "capture_read"
-                ? readTransaction(() => captureModule.readCapture(db, c.action))
-                : captureModule.writeCapture(db, c.action, intakeModule),
+                ? readTransaction(() =>
+                    captureModule.get().readCapture(db, c.action),
+                  )
+                : captureModule
+                    .get()
+                    .writeCapture(db, c.action, intakeModule.get()),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6353,17 +6460,21 @@ port.on("message", (message: WorkerMessage) => {
             value:
               command.kind === "import_read"
                 ? readTransaction(() =>
-                    importModule.readImportStorage(
+                    importModule
+                      .get()
+                      .readImportStorage(
+                        db,
+                        command.action,
+                        data.archive_profile,
+                      ),
+                  )
+                : importModule
+                    .get()
+                    .writeImportStorage(
                       db,
                       command.action,
-                      data.archive_profile,
+                      intakeModule.get().writeIntakeBatch,
                     ),
-                  )
-                : importModule.writeImportStorage(
-                    db,
-                    command.action,
-                    intakeModule.writeIntakeBatch,
-                  ),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6421,10 +6532,9 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: withdrawalModule.runIntakeWithdrawal(
-              db,
-              message.command.command,
-            ),
+            value: withdrawalModule
+              .get()
+              .runIntakeWithdrawal(db, message.command.command),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6460,10 +6570,9 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: libraryTrashModule.runLibraryTrashStorage(
-              db,
-              message.command.command,
-            ),
+            value: libraryTrashModule
+              .get()
+              .runLibraryTrashStorage(db, message.command.command),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6481,10 +6590,9 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: attachmentsModule.runAttachmentStorage(
-              db,
-              message.command.command,
-            ),
+            value: attachmentsModule
+              .get()
+              .runAttachmentStorage(db, message.command.command),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6502,10 +6610,9 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: attachmentsModule.runNoteStorage(
-              db,
-              message.command.command,
-            ),
+            value: attachmentsModule
+              .get()
+              .runNoteStorage(db, message.command.command),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6529,10 +6636,9 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: duplicatesModule.runDuplicateStorage(
-              db,
-              message.command.command,
-              {
+            value: duplicatesModule
+              .get()
+              .runDuplicateStorage(db, message.command.command, {
                 writeMetadata: (
                   literatureId: string,
                   update: import("./duplicates-engine.js").DuplicateMergeMetadataUpdate,
@@ -6547,13 +6653,15 @@ port.on("message", (message: WorkerMessage) => {
                     literatureId,
                     update.fallback_identity_sha256,
                   );
-                  metadataFieldsModule.writeMetadataFields(
-                    db,
-                    literatureId,
-                    update.metadata_revision,
-                    update.metadata,
-                    update.field_states,
-                  );
+                  metadataFieldsModule
+                    .get()
+                    .writeMetadataFields(
+                      db,
+                      literatureId,
+                      update.metadata_revision,
+                      update.metadata,
+                      update.field_states,
+                    );
                 },
                 storeObservation: (
                   literatureId: string,
@@ -6575,8 +6683,7 @@ port.on("message", (message: WorkerMessage) => {
                       );
                   }
                 },
-              },
-            ),
+              }),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6595,7 +6702,9 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: filterModule.runFilterStorage(db, message.command.value),
+            value: filterModule
+              .get()
+              .runFilterStorage(db, message.command.value),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6612,7 +6721,7 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: marksModule.runMarkStorage(db, message.command.value),
+            value: marksModule.get().runMarkStorage(db, message.command.value),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6629,13 +6738,15 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: snapshotModule.runSnapshotStorage(
-              db,
-              message.command.action,
-              message.command.args,
-              libraryState.settings().max_tags,
-              libraryState.settings().archive_profile,
-            ),
+            value: snapshotModule
+              .get()
+              .runSnapshotStorage(
+                db,
+                message.command.action,
+                message.command.args,
+                libraryState.settings().max_tags,
+                libraryState.settings().archive_profile,
+              ),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6695,11 +6806,13 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: annotationModule.runAnnotationStorage(
-              db,
-              message.command.action,
-              message.command.args,
-            ),
+            value: annotationModule
+              .get()
+              .runAnnotationStorage(
+                db,
+                message.command.action,
+                message.command.args,
+              ),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6717,7 +6830,8 @@ port.on("message", (message: WorkerMessage) => {
         break;
       case "review": {
         const { action, args } = message.command;
-        const review = () => reviewModule.runReviewStorage(db, action, args);
+        const review = () =>
+          reviewModule.get().runReviewStorage(db, action, args);
         try {
           value = {
             ok: true,
@@ -6734,11 +6848,13 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: proofreadModule.runProofreadStorage(
-              db,
-              message.command.action,
-              message.command.args,
-            ),
+            value: proofreadModule
+              .get()
+              .runProofreadStorage(
+                db,
+                message.command.action,
+                message.command.args,
+              ),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6757,7 +6873,7 @@ port.on("message", (message: WorkerMessage) => {
       case "draft_text_read": {
         const request = message.command.request;
         value = readTransaction(() =>
-          draftTextModule.runDraftTextRead(db, request),
+          draftTextModule.get().runDraftTextRead(db, request),
         );
         break;
       }
@@ -6765,10 +6881,9 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: draftTextModule.runDraftTextWrite(
-              db,
-              message.command.request,
-            ),
+            value: draftTextModule
+              .get()
+              .runDraftTextWrite(db, message.command.request),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -6787,7 +6902,8 @@ port.on("message", (message: WorkerMessage) => {
       case "raw_parse": {
         const cmd = message.command;
         value = runWorkerAction(
-          () => rawParseModule.runRawParseStorage(db, cmd.action, cmd.args),
+          () =>
+            rawParseModule.get().runRawParseStorage(db, cmd.action, cmd.args),
           "raw-parse-storage-failed",
         );
         break;
@@ -6796,12 +6912,9 @@ port.on("message", (message: WorkerMessage) => {
         const cmd = message.command;
         value = runWorkerAction(
           () =>
-            processorModule.runProcessorStorage(
-              db,
-              cmd.action,
-              cmd.args,
-              SCHEMA_MANIFEST,
-            ),
+            processorModule
+              .get()
+              .runProcessorStorage(db, cmd.action, cmd.args, SCHEMA_MANIFEST),
           "processor-storage-failed",
         );
         break;
@@ -6809,7 +6922,8 @@ port.on("message", (message: WorkerMessage) => {
       case "unified_search_plan": {
         const cmd = message.command;
         value = runWorkerAction(
-          () => unifiedSearchModule.executeUnifiedSearchPlan(db, cmd.input),
+          () =>
+            unifiedSearchModule.get().executeUnifiedSearchPlan(db, cmd.input),
           "unified-search-failed",
         );
         break;
@@ -6818,12 +6932,14 @@ port.on("message", (message: WorkerMessage) => {
         const cmd = message.command;
         value = runWorkerAction(
           () =>
-            unifiedSearchModule.hydrateUnifiedSearchRefs(
-              db,
-              cmd.input.refs,
-              cmd.input.baseRank,
-              cmd.input.terms,
-            ),
+            unifiedSearchModule
+              .get()
+              .hydrateUnifiedSearchRefs(
+                db,
+                cmd.input.refs,
+                cmd.input.baseRank,
+                cmd.input.terms,
+              ),
           "unified-search-failed",
         );
         break;
@@ -6832,11 +6948,13 @@ port.on("message", (message: WorkerMessage) => {
         try {
           value = {
             ok: true,
-            value: extractionModule.runExtractionStorage(
-              db,
-              message.command.action,
-              message.command.args,
-            ),
+            value: extractionModule
+              .get()
+              .runExtractionStorage(
+                db,
+                message.command.action,
+                message.command.args,
+              ),
           };
         } catch (error) {
           throwCatalogCorruption(error);
@@ -7012,17 +7130,19 @@ port.on("message", (message: WorkerMessage) => {
       case "execution_get_target":
       case "execution_claim_target":
       case "execution_update_target":
-        value = targetsBatch.dispatchExecutionTargetCommand(
-          db,
-          message.command as unknown as Record<string, unknown>,
-          {
-            requireRuntime,
-            putExecutionTarget,
-            getExecutionTarget,
-            claimExecutionTarget,
-            updateExecutionTarget,
-          },
-        );
+        value = targetsBatch
+          .get()
+          .dispatchExecutionTargetCommand(
+            db,
+            message.command as unknown as Record<string, unknown>,
+            {
+              requireRuntime,
+              putExecutionTarget,
+              getExecutionTarget,
+              claimExecutionTarget,
+              updateExecutionTarget,
+            },
+          );
         break;
       case "execution_start_attempt":
         value = startExecutionAttempt(message.command.attempt);
@@ -7222,18 +7342,18 @@ port.on("message", (message: WorkerMessage) => {
         const c = message.command;
         const read = () =>
           c.kind === "intake_summary_read"
-            ? intakeModule.queryIntakeBatchSummaries(db, c.request)
-            : intakeModule.queryIntakeBatches(
-                db,
-                c.value,
-                data.archive_profile,
-              );
+            ? intakeModule.get().queryIntakeBatchSummaries(db, c.request)
+            : intakeModule
+                .get()
+                .queryIntakeBatches(db, c.value, data.archive_profile);
         value = db.isTransaction ? read() : readTransaction(read);
         break;
       }
       case "intake_write": {
         const c = message.command;
-        value = transaction(() => intakeModule.writeIntakeBatch(db, c.action));
+        value = transaction(() =>
+          intakeModule.get().writeIntakeBatch(db, c.action),
+        );
         break;
       }
       case "library_facets": {
@@ -7409,10 +7529,9 @@ port.on("message", (message: WorkerMessage) => {
         break;
       case "literature_bibliographies":
         if (message.command.ids.length > 1000) fail();
-        value = bibliographyModule.readLiteratureBibliographies(
-          db,
-          message.command.ids,
-        );
+        value = bibliographyModule
+          .get()
+          .readLiteratureBibliographies(db, message.command.ids);
         break;
       case "get_literature":
         value = getLiterature(message.command.literatureId);
@@ -7471,10 +7590,9 @@ port.on("message", (message: WorkerMessage) => {
         value = getObservation(message.command.observationId);
         break;
       case "archive_reference_publish":
-        value = archiveReferenceModule.publishArchiveReferences(
-          db,
-          message.command.publication,
-        );
+        value = archiveReferenceModule
+          .get()
+          .publishArchiveReferences(db, message.command.publication);
         break;
       case "metadata_fields_read":
         value = readTransaction(() => {
@@ -7504,7 +7622,7 @@ port.on("message", (message: WorkerMessage) => {
           return {
             literature,
             ...metadata,
-            field_states: metadataFieldsModule.readMetadataFields(db, id),
+            field_states: metadataFieldsModule.get().readMetadataFields(db, id),
             observations,
           };
         });
@@ -7534,35 +7652,11 @@ port.on("message", (message: WorkerMessage) => {
         fail();
     }
     queryCheckpoint();
-    port.postMessage({ id: message.id, ok: true, value });
+    workerPort.postMessage({ id: message.id, ok: true, value });
   } catch (error) {
-    const corruption = catalogCorruption(error);
-    const publicationCode =
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      isDocumentCommitFailureCode(error.code)
-        ? error.code
-        : "document-publication-failed";
-    port.postMessage({
-      id: message.id,
-      ok: false,
-      value: null,
-      ...(corruption
-        ? { code: corruption.code, sqlite_code: corruption.sqlite_code }
-        : error instanceof CatalogLayoutError &&
-            error.reason === "catalog-addition-required"
-          ? { code: error.reason, addition: error.addition }
-          : message.command.kind === "document_commit"
-            ? { code: publicationCode }
-            : (targetsBatch.selectionErrorReply(
-                message.command.kind,
-                error,
-                LIBRARY_SORT_SCOPE_LIMIT,
-              ) ?? {})),
-      cancelled: !!cancellation && Atomics.load(cancellation, 0) !== 0,
-    });
+    sendWorkerError(message, error);
   } finally {
     cancellation = undefined;
+    resetLazyModules();
   }
 });
