@@ -18,6 +18,7 @@ import {
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { DatabaseCompletionService } from "../src/entry/database-completion.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import {
   selectLiteratures,
   type LiteratureSelector,
@@ -187,9 +188,18 @@ async function fixture() {
       completion: null,
       acquisition: { acquire },
     });
+  const collect = async (...ns: number[]) => {
+    await executeMaintenance(app, "library-collect", {
+      selector: {
+        kind: "literatures",
+        literature_ids: ns.map(literatureId),
+      },
+    });
+  };
   return {
     app,
     put,
+    collect,
     publishPdf,
     discovery,
     service,
@@ -443,6 +453,7 @@ describe("database completion scope and cancellation", () => {
       try {
         await env.put(1);
         await env.put(2);
+        if (kind === "all-pending" || kind === "query") await env.collect(1, 2);
         if (kind === "discovery-run") await env.discovery(1);
         if (kind === "literatures")
           await env.app.database.setAutomaticPdfExhaustion(id(1));
@@ -545,6 +556,7 @@ describe("database completion scope and cancellation", () => {
       await env.put(2, 1, "accepted-manuscript");
       await env.put(3, 1, "preprint");
       await env.put(4, 4, "published");
+      await env.collect(1, 2, 3, 4);
       const calls: string[] = [];
       const report = await env
         .service(async (request) => {
@@ -677,6 +689,7 @@ describe("database completion scope and cancellation", () => {
       const competitor = new CatalogWriteAdmission(env.app.writes.catalogPath);
       try {
         await env.put(1);
+        await env.collect(1);
         const controller = new AbortController();
         const service = env.service(async () => {
           await expect(
@@ -828,6 +841,9 @@ describe("database completion scope and cancellation", () => {
         const insertState = db.prepare(
           "INSERT OR REPLACE INTO library_literature_states(literature_id,status,missing_step,generation,intake_at) VALUES(?,'UNREVIEWED','primary-pdf',?,?)",
         );
+        const insertCollected = db.prepare(
+          "INSERT OR REPLACE INTO library_collected(literature_id,intake_at) VALUES(?,?)",
+        );
         const sha = "b".repeat(64);
         for (let i = 1; i <= count; i++) {
           const litId = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
@@ -837,6 +853,7 @@ describe("database completion scope and cancellation", () => {
           insertMetaRow.run(litId, sha, `Freeze paper ${i}`, 1950 + (i % 77));
           insertIntake.run(litId, "2026-12-01T00:00:00.000Z");
           insertState.run(litId, generation, "2026-12-01T00:00:00.000Z");
+          insertCollected.run(litId, "2026-12-01T00:00:00.000Z");
         }
         db.exec("DELETE FROM library_state_dirty;");
         db.exec("COMMIT;");
