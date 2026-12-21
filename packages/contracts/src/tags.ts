@@ -5,6 +5,7 @@ import {
   canonicalJsonBytes,
   sha256,
 } from "./index.js";
+export * from "./tags-query-schema.js";
 
 export interface TagEvidence {
   readonly document_version_id: string;

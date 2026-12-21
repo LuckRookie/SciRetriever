@@ -2,6 +2,10 @@ import { DRAFT_FACT_SORTS } from "./draft-facts.js";
 import type { DiscoveryRunId, LibraryQuery } from "./index.js";
 import type { IntakeBatchId } from "./intake.js";
 import { LIBRARY_BASE_SORTS } from "./library-table.js";
+import {
+  markDocAnchorSchema,
+  markPdfAnchorSchema,
+} from "./marks-operation-schema.js";
 import { ARTICLE_KINDS, PUBLICATION_FORMS } from "./metadata-types.js";
 import {
   arr,
@@ -12,12 +16,10 @@ import {
   int,
   lit,
   nullable,
-  num,
   obj,
   optional,
   parseSchema,
   refine,
-  sha256,
   str,
   union,
   uuid,
@@ -309,20 +311,6 @@ export const ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA = obj({
   ]),
 });
 
-const rectSchema = arr(num({ min: -10, max: 20000 }), { min: 4, max: 4 });
-const rectsSchema = arr(rectSchema, { min: 1, max: 400 });
-const pdfAnchorSchema = obj({
-  sha256: sha256(),
-  page: int({ min: 1 }),
-  rects: rectsSchema,
-  continued: optional(obj({ page: int({ min: 1 }), rects: rectsSchema })),
-});
-const docAnchorSchema = obj({
-  document_version_id: uuid(),
-  start_utf8: int({ min: 0 }),
-  end_utf8: int({ min: 1 }),
-});
-
 export const SHARED_VIEW_SHOW_TOOL_SCHEMA = obj({
   target: union([
     obj({
@@ -331,8 +319,8 @@ export const SHARED_VIEW_SHOW_TOOL_SCHEMA = obj({
       location: optional(
         union([
           obj({ mark_id: uuid() }),
-          obj({ pdf: pdfAnchorSchema }),
-          obj({ document: docAnchorSchema }),
+          obj({ pdf: markPdfAnchorSchema }),
+          obj({ document: markDocAnchorSchema }),
         ]),
       ),
     }),

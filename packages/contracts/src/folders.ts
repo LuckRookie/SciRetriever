@@ -6,6 +6,20 @@ import {
   parseLiteratureBibliographySummary,
   type LiteratureBibliographySummary,
 } from "./index.js";
+import {
+  arr,
+  defaulted,
+  discriminatedUnion,
+  enumOf,
+  int,
+  lit,
+  nullable,
+  obj,
+  optional,
+  parseSchema,
+  str,
+  uuid,
+} from "./schema.js";
 import { tagRecord, tagInteger } from "./tags.js";
 
 export interface FolderNode {
@@ -68,83 +82,91 @@ function name(value: unknown): string {
     fail();
   return value.trim().normalize("NFC");
 }
+const folderNameSchema = str({ min: 1, max: 128, noControl: "folder" });
+const folderCursorSchema = nullable(str({ min: 1, max: 8192 }));
+const folderListBranch = obj({
+  operation: lit("list"),
+  request: obj({
+    name: optional(folderNameSchema),
+    limit: optional(int({ min: 1, max: 500 })),
+    cursor: optional(folderCursorSchema),
+  }),
+});
+const folderExportBranch = obj({
+  operation: lit("export"),
+  request: obj({
+    cursor: folderCursorSchema,
+    limit: int({ min: 1, max: 1000 }),
+  }),
+});
+const folderDeletePreviewBranch = obj({
+  operation: lit("delete-preview"),
+  request: obj({ folder_id: uuid() }),
+});
+const folderCreateBranch = obj({
+  operation: lit("create"),
+  request: obj({
+    name: folderNameSchema,
+    parent_id: defaulted(nullable(uuid()), null),
+    position: defaulted(nullable(int({ min: 0 })), null),
+  }),
+});
+const folderRenameBranch = obj({
+  operation: lit("rename"),
+  request: obj({ folder_id: uuid(), name: folderNameSchema }),
+});
+const folderMoveBranch = obj({
+  operation: lit("move"),
+  request: obj({
+    folder_id: uuid(),
+    parent_id: nullable(uuid()),
+    position: int({ min: 0 }),
+  }),
+});
+const folderDeleteBranch = obj({
+  operation: lit("delete"),
+  request: obj({ folder_id: uuid() }),
+});
+const folderMemberBranch = obj({
+  operation: enumOf(["add", "remove"]),
+  request: obj({
+    folder_id: uuid(),
+    literature_ids: arr(uuid(), { min: 1, max: 1000 }),
+  }),
+});
+export const FOLDERS_QUERY_TOOL_SCHEMA = discriminatedUnion("operation", [
+  folderListBranch,
+  folderDeletePreviewBranch,
+  folderExportBranch,
+]);
+export const FOLDERS_MANAGE_TOOL_SCHEMA = discriminatedUnion("operation", [
+  folderCreateBranch,
+  folderRenameBranch,
+  folderMoveBranch,
+  folderDeleteBranch,
+  folderMemberBranch,
+]);
+const FOLDER_OPERATION_SCHEMA = discriminatedUnion("operation", [
+  folderListBranch,
+  folderExportBranch,
+  folderDeletePreviewBranch,
+  folderCreateBranch,
+  folderRenameBranch,
+  folderMoveBranch,
+  folderDeleteBranch,
+  folderMemberBranch,
+]);
 export function parseFolderOperation(value: unknown): FolderOperation {
-  const e = tagRecord(value, ["operation", "request"]),
-    op = e.operation;
-  if (op === "list") {
-    if (!e.request || typeof e.request !== "object" || Array.isArray(e.request))
-      fail();
-    const raw = e.request as Record<string, unknown>;
-    const allowed = new Set(["name", "limit", "cursor"]);
-    for (const key of Object.keys(raw)) if (!allowed.has(key)) fail();
-    const out: { name?: string; limit?: number; cursor?: string | null } = {};
-    if (raw.name !== undefined) out.name = name(raw.name);
-    if (raw.limit !== undefined) {
-      const limit = tagInteger(raw.limit, 1);
-      if (limit > 500) fail();
-      out.limit = limit;
-    }
-    if (raw.cursor !== undefined) out.cursor = cursor(raw.cursor);
-    return { operation: op, request: out };
-  }
-  if (op === "export")
-    return { operation: op, request: parseFolderExportRequest(e.request) };
-  if (op === "delete" || op === "delete-preview") {
-    const r = tagRecord(e.request, ["folder_id"]);
-    return { operation: op, request: { folder_id: parseAssetId(r.folder_id) } };
-  }
-  if (op === "rename") {
-    const r = tagRecord(e.request, ["folder_id", "name"]);
+  const parsed = parseSchema(FOLDER_OPERATION_SCHEMA, value);
+  if (parsed.operation === "add" || parsed.operation === "remove")
     return {
-      operation: op,
-      request: { folder_id: parseAssetId(r.folder_id), name: name(r.name) },
-    };
-  }
-  if (op === "create") {
-    if (!e.request || typeof e.request !== "object" || Array.isArray(e.request))
-      fail();
-    const r = tagRecord({ parent_id: null, position: null, ...e.request }, [
-      "name",
-      "parent_id",
-      "position",
-    ]);
-    return {
-      operation: op,
+      operation: parsed.operation,
       request: {
-        name: name(r.name),
-        parent_id: r.parent_id == null ? null : parseAssetId(r.parent_id),
-        position: r.position == null ? null : tagInteger(r.position),
+        folder_id: parsed.request.folder_id,
+        literature_ids: [...new Set(parsed.request.literature_ids)],
       },
     };
-  }
-  if (op === "move") {
-    const r = tagRecord(e.request, ["folder_id", "parent_id", "position"]);
-    return {
-      operation: op,
-      request: {
-        folder_id: parseAssetId(r.folder_id),
-        parent_id: r.parent_id === null ? null : parseAssetId(r.parent_id),
-        position: tagInteger(r.position),
-      },
-    };
-  }
-  if (op === "add" || op === "remove") {
-    const r = tagRecord(e.request, ["folder_id", "literature_ids"]);
-    if (
-      !Array.isArray(r.literature_ids) ||
-      !r.literature_ids.length ||
-      r.literature_ids.length > 1000
-    )
-      fail();
-    return {
-      operation: op,
-      request: {
-        folder_id: parseAssetId(r.folder_id),
-        literature_ids: [...new Set(r.literature_ids.map(parseLiteratureId))],
-      },
-    };
-  }
-  return fail();
+  return parsed;
 }
 export function parseFolderNode(value: unknown): FolderNode {
   const r = tagRecord(value, [

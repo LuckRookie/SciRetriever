@@ -1188,10 +1188,16 @@ it("persists and exports cross-page PDF continued anchors and places across CLI,
     ).toHaveLength(3);
   } finally {
     await mcpClient.close();
+    await mcpServer.close();
     await web.close();
     await screen.close();
     await q.close();
     await app.close();
-    await rm(home, { recursive: true, force: true });
+    await rm(home, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 50,
+    });
   }
 }, 40_000);

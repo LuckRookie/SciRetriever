@@ -2,20 +2,25 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
   ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
   COLLECT_LITERATURES_TOOL_SCHEMA,
+  FOLDERS_MANAGE_TOOL_SCHEMA,
+  FOLDERS_QUERY_TOOL_SCHEMA,
   INTAKE_BIBLIOGRAPHY_FORMATS,
   LIBRARY_COUNTS_TOOL_SCHEMA,
   LIBRARY_QUERY_STUBS,
+  MARK_ANCHOR_STUBS,
+  MARKS_MANAGE_TOOL_SCHEMA,
+  MARKS_QUERY_TOOL_SCHEMA,
   METADATA_FIELDS,
+  NOTES_QUERY_TOOL_SCHEMA,
   SEARCH_LIBRARY_TOOL_SCHEMA,
   SHARED_VIEW_SHOW_TOOL_SCHEMA,
+  TAG_QUERY_OPERATIONS,
+  TAGS_QUERY_TOOL_SCHEMA,
   toJsonSchema,
   TRANSLATION_LANGUAGES,
   type Schema,
 } from "@sciretriever/contracts";
-import {
-  TAG_MANAGE_OPERATIONS,
-  TAG_QUERY_OPERATIONS,
-} from "../entry/tag-operations.js";
+import { TAG_MANAGE_OPERATIONS } from "../entry/tag-operations.js";
 import { withdrawalTools } from "./intake-withdrawal.js";
 import { TASK_READ_SCHEMA } from "./task-read-schema.js";
 import { DEFAULT_CITATION_RESULT_LIMIT } from "./discovery-args.js";
@@ -185,11 +190,16 @@ const asRootObject = (js: Record<string, unknown>) =>
   (Object.hasOwn(js, "type")
     ? js
     : { type: "object", ...js }) as Tool["inputSchema"];
+const WIRE_STUBS = Object.freeze({
+  ...LIBRARY_QUERY_STUBS,
+  ...MARK_ANCHOR_STUBS,
+});
 function contractTool(
   name: string,
   description: string,
   schema: Schema<unknown>,
   mode: true | ToolMode = true,
+  wireOverride?: Tool["inputSchema"],
 ): Tool {
   strictSchemas.set(
     name,
@@ -198,9 +208,8 @@ function contractTool(
   return tool(
     name,
     description,
-    asRootObject(
-      toJsonSchema(schema, { mode: "wire", stubs: LIBRARY_QUERY_STUBS }),
-    ),
+    wireOverride ??
+      asRootObject(toJsonSchema(schema, { mode: "wire", stubs: WIRE_STUBS })),
     mode,
   );
 }
@@ -519,12 +528,17 @@ export const QUERY_TOOLS: readonly Tool[] = [
       request: { type: "object" },
     }),
   ),
-  tool(
+  contractTool(
     "tags_query",
-    "Read library tags (list/search with optional controlled boolean filter, show/state/changes/undo-preview), literature tag assignments (assignment/assignment-detail), or backfill-preview. Returns paginated items/details with controlled flag and direct usage counts (uses). Read-only.",
+    "Read tags (controlled flag, direct uses), literature assignments, or backfill preview. Read-only.",
+    TAGS_QUERY_TOOL_SCHEMA,
+    true,
     object({
       operation: { enum: [...TAG_QUERY_OPERATIONS] },
-      request: { type: "object" },
+      request: {
+        type: "object",
+        description: "Per-op schema: more_tools({tool}).",
+      },
     }),
   ),
   tool(
@@ -662,13 +676,10 @@ export const QUERY_TOOLS: readonly Tool[] = [
       request: { type: "object" },
     }),
   ),
-  tool(
+  contractTool(
     "folders_query",
-    "Read folders with direct/descendant counts, preview deletion, or export. list: {name?, limit?, cursor?} (substring filter + pagination); delete-preview: {folder_id}; export: {cursor, limit: 1..1000}. Read-only.",
-    object({
-      operation: { enum: ["list", "delete-preview", "export"] },
-      request: { type: "object" },
-    }),
+    "Read folders with direct/descendant counts, preview deletion, or export the folder tree. Read-only.",
+    FOLDERS_QUERY_TOOL_SCHEMA,
   ),
   tool(
     "library_trash_query",
@@ -689,13 +700,10 @@ export const QUERY_TOOLS: readonly Tool[] = [
       [],
     ),
   ),
-  tool(
+  contractTool(
     "marks_query",
-    "Read one paper's reading marks (highlights, region captures and notes) in reading order, or export them. operation list request {literature_id}; export request {literature_id, format: markdown|json}. Does not write.",
-    object({
-      operation: { enum: ["list", "export"] },
-      request: { type: "object" },
-    }),
+    "Read or export one paper's reading marks (highlights, regions, notes) in reading order. Read-only.",
+    MARKS_QUERY_TOOL_SCHEMA,
   ),
   tool(
     "attachments_query",
@@ -705,13 +713,10 @@ export const QUERY_TOOLS: readonly Tool[] = [
       request: { type: "object" },
     }),
   ),
-  tool(
+  contractTool(
     "notes_query",
-    "List, read, or export Markdown notes attached to papers. list: {literature_id, include_removed?}; read: {note_id}; export: {literature_id, format: markdown|json}; export-all: {cursor, limit} (byte-budgeted; follow next_cursor to continue large papers). Does not write.",
-    object({
-      operation: { enum: ["list", "read", "export", "export-all"] },
-      request: { type: "object" },
-    }),
+    "List, read, or export Markdown notes attached to papers (export-all follows next_cursor). Read-only.",
+    NOTES_QUERY_TOOL_SCHEMA,
   ),
   contractTool(
     "library_counts",
@@ -926,24 +931,16 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     }),
     DESTRUCTIVE_LOCAL,
   ),
-  tool(
+  contractTool(
     "folders_manage",
-    "Explicit folder create, rename, move, delete, add or remove. Deleting a subtree only removes membership, never papers. Member batches allow at most 1000 IDs. See FolderOperation contract.",
-    object({
-      operation: {
-        enum: ["create", "rename", "move", "delete", "add", "remove"],
-      },
-      request: { type: "object" },
-    }),
+    "Create, rename, move, delete folders or edit membership. Deleting a subtree only removes membership, never papers.",
+    FOLDERS_MANAGE_TOOL_SCHEMA,
     DESTRUCTIVE_LOCAL,
   ),
-  tool(
+  contractTool(
     "marks_manage",
-    "Create, update, delete, restore, or place reading marks. create: {literature_id, kind: highlight|region, color, note?, quote?, prefix?/suffix?, pdf?, document?, document_version_id?}; highlights with quote only are positioned server-side (returns candidates if ambiguous, error + closest if not found). update/delete/restore/place unchanged.",
-    object({
-      operation: { enum: ["create", "update", "delete", "restore", "place"] },
-      request: { type: "object" },
-    }),
+    "Create, update, delete, restore, or place reading marks. Highlights with quote only are positioned server-side (returns candidates if ambiguous, error+closest if missing); rects are [x,y,w,h].",
+    MARKS_MANAGE_TOOL_SCHEMA,
     DESTRUCTIVE_LOCAL,
   ),
   tool(

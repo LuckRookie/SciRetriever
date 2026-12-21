@@ -7,6 +7,21 @@ import {
   type Identifier,
   type LiteratureId,
 } from "./index.js";
+import {
+  bool,
+  defaulted,
+  discriminatedUnion,
+  enumOf,
+  int,
+  lit,
+  nullable,
+  obj,
+  optional as optField,
+  parseSchema,
+  refine,
+  str,
+  uuid,
+} from "./schema.js";
 import { tagInteger, tagRecord } from "./tags.js";
 
 /**
@@ -246,115 +261,69 @@ export function normalizeNoteTitle(
   return { ok: true, value: trimmed };
 }
 
-function optional(r: Record<string, unknown>, keys: readonly string[]) {
-  for (const key of Object.keys(r)) if (!keys.includes(key)) fail();
-}
-
-export function parseNoteExportAllRequest(
-  value: unknown,
-): NoteExportAllRequest {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail();
-  const raw = value as Record<string, unknown>;
-  optional(raw, ["cursor", "limit"]);
-  const cursor =
-    raw.cursor === undefined || raw.cursor === null ? null : raw.cursor;
-  if (
-    cursor !== null &&
-    (typeof cursor !== "string" || !cursor.length || cursor.length > 1024)
-  )
-    fail();
-  const limit = raw.limit === undefined ? 100 : tagInteger(raw.limit, 1);
-  if (limit > NOTES_EXPORT_PAGE_LIMIT) fail();
-  return Object.freeze({ cursor, limit });
-}
-
+const noteListBranch = obj({
+  operation: lit("list"),
+  request: obj({
+    literature_id: uuid(),
+    include_removed: optField(bool()),
+  }),
+});
+const noteReadBranch = obj({
+  operation: lit("read"),
+  request: obj({ note_id: uuid() }),
+});
+const noteExportBranch = obj({
+  operation: lit("export"),
+  request: obj({ literature_id: uuid(), format: enumOf(["markdown", "json"]) }),
+});
+const noteExportAllBranch = obj({
+  operation: lit("export-all"),
+  request: obj({
+    cursor: defaulted(nullable(str({ min: 1, max: 1024 })), null),
+    limit: defaulted(int({ min: 1, max: NOTES_EXPORT_PAGE_LIMIT }), 100),
+  }),
+});
+export const NOTES_QUERY_TOOL_SCHEMA = discriminatedUnion("operation", [
+  noteListBranch,
+  noteReadBranch,
+  noteExportBranch,
+  noteExportAllBranch,
+]);
+const NOTE_OPERATION_SCHEMA = discriminatedUnion("operation", [
+  noteListBranch,
+  noteReadBranch,
+  noteExportBranch,
+  noteExportAllBranch,
+  obj({
+    operation: lit("create"),
+    request: obj({
+      literature_id: uuid(),
+      title: optField(nullable(str())),
+      body: str(),
+    }),
+  }),
+  obj({
+    operation: lit("update"),
+    request: refine(
+      obj({
+        note_id: uuid(),
+        expected_revision: int({ min: 1 }),
+        title: optField(nullable(str())),
+        body: optField(str()),
+      }),
+      (v) =>
+        v.title === undefined && v.body === undefined
+          ? [{ path: "$", reason: "title or body is required" }]
+          : [],
+    ),
+  }),
+  obj({
+    operation: enumOf(["remove", "restore"]),
+    request: obj({ note_id: uuid() }),
+  }),
+]);
 export function parseNoteOperation(value: unknown): NoteOperation {
-  const e = tagRecord(value, ["operation", "request"]),
-    op = e.operation;
-  if (!e.request || typeof e.request !== "object" || Array.isArray(e.request))
-    fail();
-  const r = e.request as Record<string, unknown>;
-  if (op === "list") {
-    optional(r, ["literature_id", "include_removed"]);
-    if (
-      r.include_removed !== undefined &&
-      typeof r.include_removed !== "boolean"
-    )
-      fail();
-    return Object.freeze({
-      operation: op,
-      request: Object.freeze({
-        literature_id: parseLiteratureId(r.literature_id),
-        ...(r.include_removed === undefined
-          ? {}
-          : { include_removed: r.include_removed }),
-      }),
-    });
-  }
-  if (op === "read" || op === "remove" || op === "restore") {
-    tagRecord(r, ["note_id"]);
-    return Object.freeze({
-      operation: op,
-      request: Object.freeze({ note_id: parseNoteId(r.note_id) }),
-    });
-  }
-  if (op === "export") {
-    tagRecord(r, ["literature_id", "format"]);
-    if (r.format !== "markdown" && r.format !== "json") fail();
-    return Object.freeze({
-      operation: op,
-      request: Object.freeze({
-        literature_id: parseLiteratureId(r.literature_id),
-        format: r.format,
-      }),
-    });
-  }
-  if (op === "export-all") {
-    return Object.freeze({
-      operation: op,
-      request: parseNoteExportAllRequest(r),
-    });
-  }
-  if (op === "create") {
-    optional(r, ["literature_id", "title", "body"]);
-    if (typeof r.body !== "string") fail();
-    if (
-      r.title !== undefined &&
-      r.title !== null &&
-      typeof r.title !== "string"
-    )
-      fail();
-    return Object.freeze({
-      operation: op,
-      request: Object.freeze({
-        literature_id: parseLiteratureId(r.literature_id),
-        ...(r.title === undefined ? {} : { title: r.title }),
-        body: r.body,
-      }),
-    });
-  }
-  if (op === "update") {
-    optional(r, ["note_id", "expected_revision", "title", "body"]);
-    if (!("note_id" in r) || !("expected_revision" in r)) fail();
-    if (r.title === undefined && r.body === undefined) fail();
-    if (
-      r.title !== undefined &&
-      r.title !== null &&
-      typeof r.title !== "string"
-    )
-      fail();
-    if (r.body !== undefined && typeof r.body !== "string") fail();
-    return Object.freeze({
-      operation: op,
-      request: Object.freeze({
-        note_id: parseNoteId(r.note_id),
-        expected_revision: tagInteger(r.expected_revision, 1),
-        ...(r.title === undefined ? {} : { title: r.title }),
-        ...(r.body === undefined ? {} : { body: r.body }),
-      }),
-    });
-  }
-  return fail();
+  return parseSchema(NOTE_OPERATION_SCHEMA, value) as NoteOperation;
 }
 
 export function parseLiteratureNoteSummary(

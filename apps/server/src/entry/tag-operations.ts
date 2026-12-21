@@ -1,24 +1,13 @@
 import {
+  TAG_QUERY_OPERATIONS,
   parseLiteratureId,
   parseTagAssignmentItem,
-  tagInteger,
+  parseTagQueryOperation,
   tagRecord,
   tagText,
 } from "@sciretriever/contracts";
 import type { TagService } from "../tags/service.js";
 import { TagError } from "../tags/rules.js";
-
-export const TAG_QUERY_OPERATIONS = Object.freeze([
-  "list",
-  "search",
-  "show",
-  "state",
-  "changes",
-  "assignment",
-  "assignment-detail",
-  "backfill-preview",
-  "undo-preview",
-] as const);
 export const TAG_MANAGE_OPERATIONS = Object.freeze([
   "change",
   "assign",
@@ -60,33 +49,6 @@ export async function queryTags(
       throw new TagError("tags-invalid");
     return tags.list(input, signal);
   }
-  if (r.operation === "undo-preview") {
-    const q = tagRecord(r.request, ["change_version"]);
-    return tags.undoPreview(tagInteger(q.change_version, 1), signal);
-  }
-  if (r.operation === "state") {
-    tagRecord(r.request, []);
-    return {
-      ...(await tags.state(signal)),
-      max_per_literature: tags.configuration.max_per_literature,
-    };
-  }
-  if (r.operation === "show") {
-    const q = tagRecord(r.request, ["tag_id"]);
-    return tags.get(tagText(q.tag_id), signal);
-  }
-  if (r.operation === "changes") {
-    const q = tagRecord(r.request, ["since", "limit"]);
-    return tags.changes(tagInteger(q.since), tagInteger(q.limit, 1), signal);
-  }
-  if (r.operation === "assignment") {
-    const q = tagRecord(r.request, ["literature_id"]);
-    return tags.assignment(tagText(q.literature_id), signal);
-  }
-  if (r.operation === "assignment-detail") {
-    const q = tagRecord(r.request, ["literature_id"]);
-    return tags.assignmentDetail(tagText(q.literature_id), signal);
-  }
   if (r.operation === "backfill-preview") {
     const q = tagRecord(r.request, ["tag_ids"]);
     if (!Array.isArray(q.tag_ids)) throw new TagError("tags-invalid");
@@ -96,7 +58,28 @@ export async function queryTags(
       signal,
     );
   }
-  throw new TagError("tags-invalid");
+  if (!(TAG_QUERY_OPERATIONS as readonly unknown[]).includes(r.operation))
+    throw new TagError("tags-invalid");
+  const cmd = parseTagQueryOperation(value);
+  switch (cmd.operation) {
+    case "undo-preview":
+      return tags.undoPreview(cmd.request.change_version, signal);
+    case "state":
+      return {
+        ...(await tags.state(signal)),
+        max_per_literature: tags.configuration.max_per_literature,
+      };
+    case "show":
+      return tags.get(cmd.request.tag_id, signal);
+    case "changes":
+      return tags.changes(cmd.request.since, cmd.request.limit, signal);
+    case "assignment":
+      return tags.assignment(cmd.request.literature_id, signal);
+    case "assignment-detail":
+      return tags.assignmentDetail(cmd.request.literature_id, signal);
+    default:
+      throw new TagError("tags-invalid");
+  }
 }
 export async function manageTags(
   tags: TagService,

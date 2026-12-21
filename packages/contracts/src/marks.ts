@@ -1,23 +1,33 @@
 import {
   ContractValidationError,
-  parseAssetId,
   parseLiteratureId,
   parseUtcTimestamp,
 } from "./index.js";
-import { tagInteger, tagRecord, tagText } from "./tags.js";
+import {
+  MARK_COLORS,
+  MARK_KINDS,
+  MARK_LIMITS,
+  MARK_OPERATION_SCHEMA,
+  markDocAnchorSchema,
+  markPdfAnchorSchema,
+  markTargetSchema,
+} from "./marks-operation-schema.js";
+export {
+  MARK_ANCHOR_STUBS,
+  MARK_COLORS,
+  MARK_KINDS,
+  MARK_LIMITS,
+  MARKS_MANAGE_TOOL_SCHEMA,
+  MARKS_QUERY_TOOL_SCHEMA,
+} from "./marks-operation-schema.js";
+import { parseSchema, type Infer } from "./schema.js";
+import { tagRecord, tagText } from "./tags.js";
 
 /**
  * Reading marks (ADR 0046): a person's highlights, region captures and notes
  * on one paper. They are user data, never literature facts, and each one keeps
  * the quote it was made on so it can be placed again on another material.
  */
-export const MARK_COLORS = [
-  "yellow",
-  "blue",
-  "green",
-  "red",
-  "purple",
-] as const;
 export type MarkColor = (typeof MARK_COLORS)[number];
 /** Default meanings; the colour itself is what is stored. */
 export const MARK_COLOR_LABELS: Readonly<Record<MarkColor, string>> = {
@@ -27,15 +37,7 @@ export const MARK_COLOR_LABELS: Readonly<Record<MarkColor, string>> = {
   red: "疑问",
   purple: "待查",
 };
-export const MARK_KINDS = ["highlight", "region"] as const;
 export type MarkKind = (typeof MARK_KINDS)[number];
-export const MARK_LIMITS = Object.freeze({
-  quote: 4000,
-  context: 200,
-  note: 20000,
-  rects: 400,
-  coordinate: 20000,
-});
 /** Page-relative rectangles in PDF units at scale 1, top-left origin: [x, y, width, height]. */
 export type MarkRect = readonly [number, number, number, number];
 /** Continuation on the immediately following PDF page (`page === anchor.page + 1`). */
@@ -154,10 +156,6 @@ function text(value: unknown, max: number): string {
     fail();
   return value.normalize("NFC");
 }
-function sha256(value: unknown): string {
-  if (typeof value !== "string" || !/^[0-9a-f]{64}$/u.test(value)) fail();
-  return value;
-}
 function coordinate(value: unknown, min: number): number {
   if (
     typeof value !== "number" ||
@@ -168,73 +166,15 @@ function coordinate(value: unknown, min: number): number {
     fail();
   return Math.round(value * 100) / 100;
 }
-function parseMarkRects(value: unknown): readonly MarkRect[] {
-  if (
-    !Array.isArray(value) ||
-    !value.length ||
-    value.length > MARK_LIMITS.rects
-  )
-    fail();
-  return Object.freeze(
-    value.map((rect: unknown) => {
-      if (!Array.isArray(rect) || rect.length !== 4) fail();
-      const [x, y, w, h] = rect as unknown[];
-      const width = coordinate(w, 0),
-        height = coordinate(h, 0);
-      if (width <= 0 || height <= 0) fail();
-      return Object.freeze([
-        coordinate(x, -10),
-        coordinate(y, -10),
-        width,
-        height,
-      ] as const);
-    }),
-  );
-}
 export function parseMarkPdfAnchor(value: unknown): MarkPdfAnchor {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail();
-  const r = value as Record<string, unknown>;
-  optional(r, ["sha256", "page", "rects", "continued"]);
-  if (!("sha256" in r) || !("page" in r) || !("rects" in r)) fail();
-  const page = tagInteger(r.page, 1);
-  const rects = parseMarkRects(r.rects);
-  if (r.continued === undefined)
-    return Object.freeze({
-      sha256: sha256(r.sha256),
-      page,
-      rects,
-    });
-  const next = tagRecord(r.continued, ["page", "rects"]);
-  const nextPage = tagInteger(next.page, 1);
-  if (nextPage !== page + 1) fail();
-  return Object.freeze({
-    sha256: sha256(r.sha256),
-    page,
-    rects,
-    continued: Object.freeze({
-      page: nextPage,
-      rects: parseMarkRects(next.rects),
-    }),
-  });
+  return roundPdf(parseSchema(markPdfAnchorSchema, value));
 }
 export function parseMarkDocumentAnchor(value: unknown): MarkDocumentAnchor {
-  const r = tagRecord(value, ["document_version_id", "start_utf8", "end_utf8"]);
-  const start = tagInteger(r.start_utf8),
-    end = tagInteger(r.end_utf8, 1);
-  if (end <= start) fail();
-  return Object.freeze({
-    document_version_id: parseAssetId(r.document_version_id),
-    start_utf8: start,
-    end_utf8: end,
-  });
+  return parseSchema(markDocAnchorSchema, value);
 }
 export function parseMarkTarget(value: unknown): MarkTarget {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail();
-  if ("pdf" in value)
-    return { pdf: parseMarkPdfAnchor(tagRecord(value, ["pdf"]).pdf) };
-  return {
-    document: parseMarkDocumentAnchor(tagRecord(value, ["document"]).document),
-  };
+  const parsed = parseSchema(markTargetSchema, value);
+  return "pdf" in parsed ? { pdf: roundPdf(parsed.pdf) } : parsed;
 }
 function similarity(value: unknown): number {
   if (
@@ -263,9 +203,6 @@ export function markTags(note: string): string[] {
     ),
   ];
 }
-const optional = (r: Record<string, unknown>, keys: readonly string[]) => {
-  for (const key of Object.keys(r)) if (!keys.includes(key)) fail();
-};
 function assertValidMarkAnchors(
   markKind: MarkKind,
   quote: string,
@@ -283,143 +220,142 @@ function assertValidMarkAnchors(
     fail();
 }
 
+const roundRects = (rects: readonly (readonly number[])[]) =>
+  Object.freeze(
+    rects.map(([x, y, w, h]) => {
+      const width = coordinate(w, 0);
+      const height = coordinate(h, 0);
+      if (width <= 0 || height <= 0) fail();
+      return Object.freeze([
+        coordinate(x, -10),
+        coordinate(y, -10),
+        width,
+        height,
+      ] as const);
+    }),
+  );
+const roundPdf = (anchor: {
+  readonly sha256: string;
+  readonly page: number;
+  readonly rects: readonly (readonly number[])[];
+  readonly continued?: {
+    readonly page: number;
+    readonly rects: readonly (readonly number[])[];
+  };
+}): MarkPdfAnchor =>
+  anchor.continued
+    ? Object.freeze({
+        sha256: anchor.sha256,
+        page: anchor.page,
+        rects: roundRects(anchor.rects),
+        continued: Object.freeze({
+          page: anchor.continued.page,
+          rects: roundRects(anchor.continued.rects),
+        }),
+      })
+    : Object.freeze({
+        sha256: anchor.sha256,
+        page: anchor.page,
+        rects: roundRects(anchor.rects),
+      });
+
+type ParsedMarkOperation = Infer<typeof MARK_OPERATION_SCHEMA>;
+type ParsedMarkCreate = Extract<ParsedMarkOperation, { operation: "create" }>;
+
 export function parseMarkOperation(
   value: unknown,
   options?: { readonly allowQuoteOnly?: boolean },
 ): MarkOperation {
-  const e = tagRecord(value, ["operation", "request"]),
-    op = e.operation;
-  if (!e.request || typeof e.request !== "object" || Array.isArray(e.request))
-    fail();
-  const r = e.request as Record<string, unknown>;
-  if (op === "list") {
-    tagRecord(r, ["literature_id"]);
-    return {
-      operation: op,
-      request: { literature_id: parseLiteratureId(r.literature_id) },
-    };
-  }
-  if (op === "export") {
-    tagRecord(r, ["literature_id", "format"]);
-    if (r.format !== "markdown" && r.format !== "json") fail();
-    return {
-      operation: op,
-      request: {
-        literature_id: parseLiteratureId(r.literature_id),
-        format: r.format,
-      },
-    };
-  }
-  if (op === "delete" || op === "restore") {
-    tagRecord(r, ["mark_id"]);
-    return { operation: op, request: { mark_id: parseMarkId(r.mark_id) } };
-  }
-  if (op === "place") {
-    tagRecord(r, ["mark_id", "target", "similarity", "method"]);
-    return {
-      operation: op,
-      request: {
-        mark_id: parseMarkId(r.mark_id),
-        target: parseMarkTarget(r.target),
-        similarity: similarity(r.similarity),
-        method: tagText(r.method),
-      },
-    };
-  }
-  if (op === "create") {
-    optional(r, [
-      "literature_id",
-      "kind",
-      "color",
-      "note",
-      "quote",
-      "quote_prefix",
-      "quote_suffix",
-      "prefix",
-      "suffix",
-      "pdf",
-      "document",
-      "document_version_id",
-      "mark_id",
-    ]);
-    const markKind = kind(r.kind),
-      pdf = r.pdf == null ? null : parseMarkPdfAnchor(r.pdf),
-      document =
-        r.document == null ? null : parseMarkDocumentAnchor(r.document),
-      quote = text(r.quote ?? "", MARK_LIMITS.quote);
-    assertValidMarkAnchors(
-      markKind,
-      quote,
-      pdf,
-      document,
-      options?.allowQuoteOnly === true,
-    );
-    const quotePrefix = text(r.quote_prefix ?? "", MARK_LIMITS.context),
-      prefixAlias = text(r.prefix ?? "", MARK_LIMITS.context),
-      quoteSuffix = text(r.quote_suffix ?? "", MARK_LIMITS.context),
-      suffixAlias = text(r.suffix ?? "", MARK_LIMITS.context);
-    if (
-      r.quote_prefix !== undefined &&
-      r.prefix !== undefined &&
-      quotePrefix !== prefixAlias
-    )
-      fail();
-    if (
-      r.quote_suffix !== undefined &&
-      r.suffix !== undefined &&
-      quoteSuffix !== suffixAlias
-    )
-      fail();
-    const documentVersionId =
-      r.document_version_id == null
-        ? null
-        : parseAssetId(r.document_version_id);
-    if (
-      documentVersionId !== null &&
-      (markKind === "region" ||
-        pdf !== null ||
-        (document !== null &&
-          document.document_version_id !== documentVersionId))
-    )
-      fail();
-    return {
-      operation: op,
-      request: {
-        literature_id: parseLiteratureId(r.literature_id),
-        kind: markKind,
-        color: color(r.color),
-        note: text(r.note ?? "", MARK_LIMITS.note),
+  const parsed: ParsedMarkOperation = parseSchema(MARK_OPERATION_SCHEMA, value);
+  switch (parsed.operation) {
+    case "list":
+    case "export":
+    case "delete":
+    case "restore":
+      return parsed;
+    case "place": {
+      const t = parsed.request.target;
+      return {
+        operation: "place",
+        request: {
+          ...parsed.request,
+          target: "pdf" in t ? { pdf: roundPdf(t.pdf) } : t,
+        },
+      };
+    }
+    case "update": {
+      const r = parsed.request;
+      return {
+        operation: "update",
+        request: {
+          mark_id: r.mark_id,
+          ...(r.color === undefined ? {} : { color: r.color }),
+          ...(r.note === undefined ? {} : { note: r.note }),
+          ...(r.pdf === undefined ? {} : { pdf: roundPdf(r.pdf) }),
+          ...(r.document === undefined ? {} : { document: r.document }),
+        },
+      };
+    }
+    case "create": {
+      const r: ParsedMarkCreate["request"] = parsed.request;
+      const note = r.note ?? "";
+      const quote = r.quote ?? "";
+      const pdf = r.pdf === null ? null : roundPdf(r.pdf);
+      assertValidMarkAnchors(
+        r.kind,
         quote,
-        quote_prefix: r.prefix !== undefined ? prefixAlias : quotePrefix,
-        quote_suffix: r.suffix !== undefined ? suffixAlias : quoteSuffix,
         pdf,
-        document,
-        ...(documentVersionId !== null
-          ? { document_version_id: documentVersionId }
-          : {}),
-        mark_id: r.mark_id == null ? null : parseMarkId(r.mark_id),
-      },
-    };
+        r.document,
+        options?.allowQuoteOnly === true,
+      );
+      // Presence follows `!== undefined` so explicit null conflicts with non-empty alias.
+      const quotePrefix =
+        r.quote_prefix === undefined ? undefined : (r.quote_prefix ?? "");
+      const prefix = r.prefix === undefined ? undefined : (r.prefix ?? "");
+      const quoteSuffix =
+        r.quote_suffix === undefined ? undefined : (r.quote_suffix ?? "");
+      const suffix = r.suffix === undefined ? undefined : (r.suffix ?? "");
+      if (
+        quotePrefix !== undefined &&
+        prefix !== undefined &&
+        quotePrefix !== prefix
+      )
+        fail();
+      if (
+        quoteSuffix !== undefined &&
+        suffix !== undefined &&
+        quoteSuffix !== suffix
+      )
+        fail();
+      const docVersionId = r.document_version_id ?? null;
+      if (
+        docVersionId !== null &&
+        (r.kind === "region" ||
+          pdf !== null ||
+          (r.document !== null &&
+            r.document.document_version_id !== docVersionId))
+      )
+        fail();
+      return {
+        operation: "create",
+        request: {
+          literature_id: r.literature_id,
+          kind: r.kind,
+          color: r.color,
+          note,
+          quote,
+          quote_prefix: prefix ?? quotePrefix ?? "",
+          quote_suffix: suffix ?? quoteSuffix ?? "",
+          pdf,
+          document: r.document,
+          ...(docVersionId !== null
+            ? { document_version_id: docVersionId }
+            : {}),
+          mark_id: r.mark_id,
+        },
+      };
+    }
   }
-  if (op === "update") {
-    optional(r, ["mark_id", "color", "note", "pdf", "document"]);
-    if (Object.keys(r).length < 2) fail();
-    return {
-      operation: op,
-      request: {
-        mark_id: parseMarkId(r.mark_id),
-        ...(r.color === undefined ? {} : { color: color(r.color) }),
-        ...(r.note === undefined
-          ? {}
-          : { note: text(r.note, MARK_LIMITS.note) }),
-        ...(r.pdf === undefined ? {} : { pdf: parseMarkPdfAnchor(r.pdf) }),
-        ...(r.document === undefined
-          ? {}
-          : { document: parseMarkDocumentAnchor(r.document) }),
-      },
-    };
-  }
-  return fail();
 }
 export function parseReadingMark(value: unknown): ReadingMark {
   const r = tagRecord(value, [

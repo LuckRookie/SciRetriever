@@ -14,9 +14,15 @@ import { createMcpServer } from "../src/mcp/server.js";
 import {
   ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
   COLLECT_LITERATURES_TOOL_SCHEMA,
+  FOLDERS_MANAGE_TOOL_SCHEMA,
+  FOLDERS_QUERY_TOOL_SCHEMA,
   LIBRARY_COUNTS_TOOL_SCHEMA,
+  MARKS_MANAGE_TOOL_SCHEMA,
+  MARKS_QUERY_TOOL_SCHEMA,
+  NOTES_QUERY_TOOL_SCHEMA,
   SEARCH_LIBRARY_TOOL_SCHEMA,
   SHARED_VIEW_SHOW_TOOL_SCHEMA,
+  TAGS_QUERY_TOOL_SCHEMA,
   toJsonSchema,
   type Schema,
 } from "@sciretriever/contracts";
@@ -429,6 +435,12 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         uncollect_literatures: COLLECT_LITERATURES_TOOL_SCHEMA,
         acquire_pdf_preview: ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
         shared_view_show: SHARED_VIEW_SHOW_TOOL_SCHEMA,
+        tags_query: TAGS_QUERY_TOOL_SCHEMA,
+        folders_query: FOLDERS_QUERY_TOOL_SCHEMA,
+        folders_manage: FOLDERS_MANAGE_TOOL_SCHEMA,
+        marks_query: MARKS_QUERY_TOOL_SCHEMA,
+        marks_manage: MARKS_MANAGE_TOOL_SCHEMA,
+        notes_query: NOTES_QUERY_TOOL_SCHEMA,
       };
       const MIGRATED_TOOLS = Object.keys(MIGRATED_DSL);
       expect([...TOOL_STRICT_SCHEMAS.keys()].sort()).toEqual(
