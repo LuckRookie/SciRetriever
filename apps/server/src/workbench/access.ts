@@ -219,6 +219,13 @@ export function authCookieName(home: string | undefined): string {
   return `sr_auth_${suffix}`;
 }
 
+/**
+ * Header budget for browser-facing servers. Browsers send every cookie set
+ * for `localhost` to every port, so other local tools can push the Cookie
+ * header past Node's old 8 KiB default and every page fails with 431.
+ */
+export const BROWSER_MAX_HEADER_BYTES = 65_536;
+
 export function formatAuthCookie(
   cookieName: string,
   token: string,

@@ -154,6 +154,7 @@ import {
   summarizeUserAgent,
   type WorkbenchAccessGrant,
   type WorkbenchAccessOptions,
+  BROWSER_MAX_HEADER_BYTES,
 } from "./access.js";
 import { ProductionWorkbenchSession } from "./production-session.js";
 import { WorkbenchSession, WorkbenchSessionError } from "./session.js";
@@ -1267,7 +1268,11 @@ export async function startWorkbenchHttp(
       )
     : undefined;
   const server = createServer(
-    { requestTimeout: 0, headersTimeout: 5000, maxHeaderSize: 8192 },
+    {
+      requestTimeout: 0,
+      headersTimeout: 5000,
+      maxHeaderSize: BROWSER_MAX_HEADER_BYTES,
+    },
     (request, response) => {
       guardRequestBody(request, response, options.uploadIdleTimeoutMs);
       const isWriteRequest =
@@ -4449,7 +4454,11 @@ export async function startQueryOnlyHttp(
   const pending = new Set<Promise<void>>();
   const handler = createQueryHttpHandler(options, () => ({ origin, host }));
   const server = createServer(
-    { requestTimeout: 0, headersTimeout: 5000, maxHeaderSize: 8192 },
+    {
+      requestTimeout: 0,
+      headersTimeout: 5000,
+      maxHeaderSize: BROWSER_MAX_HEADER_BYTES,
+    },
     (request, response) => {
       guardRequestBody(request, response);
       const operation = withoutRestartAdmission(() =>

@@ -39,6 +39,7 @@ import {
   summarizeUserAgent,
   type PortalIdentity,
   type WorkbenchSecretCheck,
+  BROWSER_MAX_HEADER_BYTES,
 } from "./access.js";
 import {
   ADMIN_LEGACY_KEY_NAME,
@@ -1959,7 +1960,11 @@ export async function startPortalHttp(
   }
 
   const server = createServer(
-    { requestTimeout: 0, headersTimeout: 5000, maxHeaderSize: 8192 },
+    {
+      requestTimeout: 0,
+      headersTimeout: 5000,
+      maxHeaderSize: BROWSER_MAX_HEADER_BYTES,
+    },
     (request, response) => {
       const task = handle(request, response).catch((error: unknown) => {
         if (!response.headersSent && !response.destroyed) {
