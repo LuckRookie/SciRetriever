@@ -23,7 +23,11 @@ KEEP_BUILDS='candidate-(9dfee6b5|97c84ac0)$'
 BUILDS="$repo/sandbox/runs/2026-11-24-web-redesign"
 RECENT_BUILDS=3
 
-branch_of() { git -C "$1" symbolic-ref -q --short HEAD || echo "(detached)"; }
+# Each worktree works on its own branch. A detached worktree gets
+# worker/<directory>, never a shared name: on 2026-12-21 both backend
+# worktrees ended up on one branch literally called "(detached)", so one
+# worker's prepare moved the other's base under its uncommitted round.
+branch_of() { git -C "$1" symbolic-ref -q --short HEAD || echo "worker/$(basename "$1")"; }
 dirty() { git -C "$1" status --porcelain --untracked-files=normal | wc -l; }
 # Commits on the worktree's branch that master does not have.
 ahead() { git -C "$repo" rev-list --count "master..$(git -C "$1" rev-parse HEAD)"; }
@@ -96,7 +100,7 @@ cleanup)
         echo "remove $wt [$(branch_of "$wt")]"
         if [[ $apply == --apply ]]; then
           b=$(branch_of "$wt"); git -C "$repo" worktree remove "$wt"
-          [[ $b == "(detached)" ]] || { git -C "$repo" branch -D -q "$b"; git -C "$repo" update-ref -d "refs/worker-landed/$b" 2>/dev/null || true; }
+          [[ $b == worker/* && -z $(git -C "$repo" rev-parse -q --verify "refs/heads/$b") ]] || { git -C "$repo" branch -D -q "$b"; git -C "$repo" update-ref -d "refs/worker-landed/$b" 2>/dev/null || true; }
         fi
       else
         echo "keep   $wt [$(branch_of "$wt")] ahead=$(ahead "$wt") dirty=$(dirty "$wt")"
