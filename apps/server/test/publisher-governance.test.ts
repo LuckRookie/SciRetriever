@@ -81,6 +81,7 @@ async function detail(
     metadata_revision: 1,
     metadata_sha256: await sha256(canonicalJsonBytes(literature.metadata)),
     missing_step: "primary-pdf",
+    material_level: "none",
     needs_manual_pdf: false,
     metadata_observations: [observation],
     primary_pdf: null,

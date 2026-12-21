@@ -139,6 +139,7 @@ function paper(value: number, collected?: boolean): LiteratureSearchItem {
     },
     metadata_revision: 1,
     metadata_sha256: "a".repeat(64),
+    material_level: "none",
     missing_step: "primary-pdf",
     needs_manual_pdf: false,
     ...(collected === undefined ? {} : { collected }),

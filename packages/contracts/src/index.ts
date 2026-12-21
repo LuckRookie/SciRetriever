@@ -50,7 +50,11 @@ import {
   type LiteratureChildCounts,
 } from "./library-table.js";
 export type { IntakeOrigin, LiteratureChildCounts } from "./library-table.js";
-import { type LibrarySearchTotal } from "./library-counts.js";
+import {
+  MATERIAL_LEVELS,
+  type LibrarySearchTotal,
+  type MaterialLevel,
+} from "./library-counts.js";
 import {
   parseDraftFacts,
   parseLiteratureDefaultText,
@@ -432,6 +436,7 @@ export interface LiteratureSearchItem {
   readonly metadata_revision: number;
   readonly metadata_sha256: Sha256;
   readonly missing_step: MissingStep | null;
+  readonly material_level: MaterialLevel;
   readonly needs_manual_pdf: boolean;
 }
 export interface LibrarySearchPage extends LibrarySearchTotal {
@@ -726,6 +731,39 @@ function parseDiscoveryOrigin(value: unknown): DiscoveryOrigin {
   });
 }
 
+function parseSearchItemTag(
+  v: unknown,
+): NonNullable<LiteratureSearchItem["tags"]>[number] {
+  const optional = ["origin", "locked", "evidence_count"].filter(
+    (key) => v && typeof v === "object" && Object.hasOwn(v, key),
+  );
+  const t = exact(v, ["tag_id", "name", "rank", ...optional], []);
+  if (
+    Object.hasOwn(t, "origin") &&
+    !["auto", "manual", "backfill"].includes(t.origin as string)
+  )
+    fail(["tags", "origin"]);
+  return {
+    tag_id: parseAssetId(t.tag_id),
+    name: text(t.name, []),
+    rank: integer(t.rank, [], 1, 1000),
+    ...(Object.hasOwn(t, "origin")
+      ? { origin: t.origin as "auto" | "manual" | "backfill" }
+      : {}),
+    ...(Object.hasOwn(t, "locked") ? { locked: wireBoolean(t.locked) } : {}),
+    ...(Object.hasOwn(t, "evidence_count")
+      ? {
+          evidence_count: integer(
+            t.evidence_count,
+            ["tags", "evidence_count"],
+            0,
+            Number.MAX_SAFE_INTEGER,
+          ),
+        }
+      : {}),
+  };
+}
+
 export function parseLiteratureSearchItem(
   value: unknown,
 ): LiteratureSearchItem {
@@ -773,6 +811,7 @@ export function parseLiteratureSearchItem(
       "metadata_revision",
       "metadata_sha256",
       "missing_step",
+      "material_level",
       "needs_manual_pdf",
     ],
     [],
@@ -847,40 +886,7 @@ export function parseLiteratureSearchItem(
     folder_ids: list(r.folder_ids, [], (v) => parseAssetId(v)),
     ...(r.tags === undefined
       ? {}
-      : {
-          tags: list(r.tags, [], (v) => {
-            const optional = ["origin", "locked", "evidence_count"].filter(
-              (key) => v && typeof v === "object" && Object.hasOwn(v, key),
-            );
-            const t = exact(v, ["tag_id", "name", "rank", ...optional], []);
-            if (
-              Object.hasOwn(t, "origin") &&
-              !["auto", "manual", "backfill"].includes(t.origin as string)
-            )
-              fail(["tags", "origin"]);
-            return {
-              tag_id: parseAssetId(t.tag_id),
-              name: text(t.name, []),
-              rank: integer(t.rank, [], 1, 1000),
-              ...(Object.hasOwn(t, "origin")
-                ? { origin: t.origin as "auto" | "manual" | "backfill" }
-                : {}),
-              ...(Object.hasOwn(t, "locked")
-                ? { locked: wireBoolean(t.locked) }
-                : {}),
-              ...(Object.hasOwn(t, "evidence_count")
-                ? {
-                    evidence_count: integer(
-                      t.evidence_count,
-                      ["tags", "evidence_count"],
-                      0,
-                      Number.MAX_SAFE_INTEGER,
-                    ),
-                  }
-                : {}),
-            };
-          }),
-        }),
+      : { tags: list(r.tags, [], parseSearchItemTag) }),
     literature: parseLiterature(r.literature),
     metadata_revision: integer(
       r.metadata_revision,
@@ -893,6 +899,11 @@ export function parseLiteratureSearchItem(
       r.missing_step === null
         ? null
         : enumeration<MissingStep>(r.missing_step, MISSING_STEPS, []),
+    material_level: enumeration<MaterialLevel>(
+      r.material_level,
+      MATERIAL_LEVELS,
+      ["material_level"],
+    ),
     needs_manual_pdf: wireBoolean(r.needs_manual_pdf),
   });
 }
@@ -3834,6 +3845,7 @@ export async function parseLiteratureDetail(
       "metadata_revision",
       "metadata_sha256",
       "missing_step",
+      "material_level",
       "needs_manual_pdf",
       "meta_literature",
       "metadata_observations",
@@ -3872,6 +3884,7 @@ export async function parseLiteratureDetail(
     metadata_sha256: r.metadata_sha256,
     long_document: r.long_document,
     missing_step: r.missing_step,
+    material_level: r.material_level,
     needs_manual_pdf: r.needs_manual_pdf,
   });
   if (

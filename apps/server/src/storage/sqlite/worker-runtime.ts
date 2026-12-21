@@ -1154,6 +1154,7 @@ function searchItem(
     collected: libraryState.collected(id),
     long_document: archiveModule.archiveLongDocuments(db, [id]).get(id) ?? null,
     missing_step: state.missing_step,
+    material_level: state.material_level,
     needs_manual_pdf: state.status === "UNREVIEWED" && exhausted,
     needs_metadata: !!db
       .prepare("SELECT 1 FROM literature_needs_metadata WHERE literature_id=?")
@@ -1463,6 +1464,7 @@ function librarySnapshot(
             draft_facts: txt?.draft_facts ?? null,
             document_version_id: txt?.document_version_id ?? null,
             missing_step: __state.missing_step,
+            material_level: __state.material_level,
             needs_manual_pdf: __state.status === "UNREVIEWED" && hasExhaustion,
             needs_metadata: !!db
               .prepare(

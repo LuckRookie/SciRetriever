@@ -37,6 +37,7 @@ it("accepts listed tags with or without origin, lock and evidence count", () => 
     metadata_revision: 1,
     metadata_sha256: "a".repeat(64),
     missing_step: "primary-pdf",
+    material_level: "none",
     needs_manual_pdf: false,
   };
   const old = { tag_id: tag, name: "Topic", rank: 1 },

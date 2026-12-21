@@ -105,6 +105,7 @@ async function worksetService(db: DatabaseSync, cache: LibraryRelevanceCache) {
             metadata_revision: 1,
             metadata_sha256,
             missing_step: null,
+            material_level: "proofread",
             needs_manual_pdf: false,
             collected_at:
               (db
@@ -711,6 +712,7 @@ it("uses actual frequencies for clamped IDF and ranks only the workset prefix th
             metadata_revision: 1,
             metadata_sha256: hash,
             missing_step: null,
+            material_level: "proofread",
             needs_manual_pdf: false,
           },
           relevance: relevance as number | null,
@@ -857,6 +859,7 @@ it("reuses one raw window for changed filters, quick counts, facets and sort", a
             metadata_revision: 1,
             metadata_sha256: metadataHash,
             missing_step: null,
+            material_level: "proofread",
             needs_manual_pdf: false,
           },
           relevance: typeof relevance === "number" ? relevance : null,

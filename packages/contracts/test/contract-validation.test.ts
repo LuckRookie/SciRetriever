@@ -76,6 +76,7 @@ describe("closed provider-neutral contracts", () => {
       metadata_revision: 1,
       metadata_sha256: "a".repeat(64),
       missing_step: "primary-pdf",
+      material_level: "none",
       needs_manual_pdf: false,
     };
     const detail = {
@@ -88,6 +89,31 @@ describe("closed provider-neutral contracts", () => {
       reference_count: 0,
       cited_by_count: 0,
     };
+    expect(parseLiteratureSearchItem(item).material_level).toBe("none");
+    expect((await parseLiteratureDetail(detail)).material_level).toBe("none");
+    for (const material_level of ["none", "original", "text", "proofread"]) {
+      expect(
+        parseLiteratureSearchItem({ ...item, material_level }).material_level,
+      ).toBe(material_level);
+      expect(
+        (await parseLiteratureDetail({ ...detail, material_level }))
+          .material_level,
+      ).toBe(material_level);
+    }
+    const { material_level: _omitted, ...missingLevelItem } = item;
+    const { material_level: _omittedDetail, ...missingLevelDetail } = detail;
+    void _omitted;
+    void _omittedDetail;
+    expect(() => parseLiteratureSearchItem(missingLevelItem)).toThrow();
+    await expect(parseLiteratureDetail(missingLevelDetail)).rejects.toThrow();
+    for (const material_level of ["draft", "full", null, undefined, 1]) {
+      expect(() =>
+        parseLiteratureSearchItem({ ...item, material_level }),
+      ).toThrow();
+      await expect(
+        parseLiteratureDetail({ ...detail, material_level }),
+      ).rejects.toThrow();
+    }
     expect(parseLiteratureSearchItem(item)).not.toHaveProperty("text_level");
     expect(await parseLiteratureDetail(detail)).not.toHaveProperty(
       "text_level",
@@ -1026,6 +1052,7 @@ describe("exact-key object checks across contract modules (comma-joined group)",
       metadata_revision: 1,
       metadata_sha256: "a".repeat(64),
       missing_step: "primary-pdf",
+      material_level: "none",
       needs_manual_pdf: false,
       software: true,
     };

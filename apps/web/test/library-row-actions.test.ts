@@ -29,6 +29,7 @@ function paper(
     },
     metadata_revision: 1,
     metadata_sha256: "a".repeat(64),
+    material_level: "none",
     missing_step: status === "UNREVIEWED" ? "primary-pdf" : null,
     needs_manual_pdf: false,
     ...extra,

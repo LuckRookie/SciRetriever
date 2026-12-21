@@ -922,14 +922,7 @@ function matches(row: SearchSnapshotRow, q: LibraryQuery): boolean {
   const any = (wanted: readonly unknown[], actual: readonly unknown[]) =>
     !wanted.length || wanted.some((value) => actual.includes(value));
   const allowedLevels = resolveQueryMaterialLevels(q);
-  const rowLevel: MaterialLevel =
-    row.item.text_level === "proofread"
-      ? "proofread"
-      : row.item.text_level === "draft"
-        ? "text"
-        : row.item.missing_step !== "primary-pdf"
-          ? "original"
-          : "none";
+  const rowLevel: MaterialLevel = row.item.material_level;
   return (
     (q.needs_metadata === undefined ||
       row.item.needs_metadata === q.needs_metadata) &&

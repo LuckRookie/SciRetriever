@@ -186,6 +186,7 @@ it("keeps list facts optional while rejecting contradictory grades and counts", 
     metadata_revision: 1,
     metadata_sha256: "a".repeat(64),
     missing_step: "primary-pdf",
+    material_level: "none",
     needs_manual_pdf: false,
   };
   expect(parseLiteratureSearchItem(item)).not.toHaveProperty("draft_facts");

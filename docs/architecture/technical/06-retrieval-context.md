@@ -174,6 +174,7 @@ LiteratureSearchItem
   metadata_revision: int
   metadata_sha256: Sha256
   missing_step: LiteratureMissingStep | None
+  material_level: MaterialLevel
   needs_manual_pdf: bool
   needs_metadata?: bool
   bibliography_from_original_text?: bool      # 书目只来自原文（有 analysis/original-text 且无 metadata-provider 来源记录）
@@ -256,6 +257,7 @@ LiteratureDetail
   metadata_sha256: Sha256
 
   missing_step: LiteratureMissingStep | None
+  material_level: MaterialLevel
   needs_manual_pdf: bool
   needs_metadata?: bool
   bibliography_from_original_text?: bool
@@ -601,7 +603,7 @@ SQLite read-only transaction 形成，FTS 和其它过滤条件只决定 `matche
 
 #### 2.2.2 搜索列表投影
 
-`LiteratureSearchItem` 复用完整当前 `Literature`，并补充 metadata revision/hash、第一缺失步骤和 `needs_manual_pdf`。`Literature` 已经拥有当前完整 metadata 和派生 status，列表项不得再维护一套摘要 metadata 或独立 status。`LibrarySearchPage` 返回具体 Literature 列表、完整命中总数和可选不透明 next cursor；纯查询结果本身就是输出，不包装 Entry Report。
+`LiteratureSearchItem` 复用完整当前 `Literature`，并补充 metadata revision/hash、第一缺失步骤、存储的材料档 `material_level`（`none` / `original` / `text` / `proofread`）和 `needs_manual_pdf`。`Literature` 已经拥有当前完整 metadata 和派生 status，列表项不得再维护一套摘要 metadata 或独立 status。`LibrarySearchPage` 返回具体 Literature 列表、完整命中总数和可选不透明 next cursor；纯查询结果本身就是输出，不包装 Entry Report。
 
 第一缺失步骤只允许当前最早的一项：没有主 PDF 为 `primary-pdf`，已有主 PDF 但没有对齐 ParserResult 为 `parser-result`，已有两者但没有对齐 LiteratureContent 为 `literature-content`，CONTENT_READY 则为空。`needs_manual_pdf` 只来自最小自动获取耗尽事实；false 只表示没有该事实，不能承诺自动来源一定可用。
 
@@ -609,7 +611,7 @@ SQLite read-only transaction 形成，FTS 和其它过滤条件只决定 `matche
 
 `LiteratureDetail` 服务“打开一篇具体 Literature”的读取操作。它在同一个一致 snapshot 中临时聚合：
 
-- 当前 Literature、所属 MetaLiterature、当前 metadata revision/hash、第一缺失步骤和人工 PDF 标记；
+- 当前 Literature、所属 MetaLiterature、当前 metadata revision/hash、第一缺失步骤、材料档 `material_level` 和人工 PDF 标记；
 - 已归属该 Literature 的全部不可变 MetadataObservations；
 - 唯一当前主 PDF、补充资产以及各自 Asset/LiteratureAsset 文件与来源事实；
 - 与当前主 PDF 对齐的当前 ParserResult；

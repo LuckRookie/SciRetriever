@@ -124,6 +124,7 @@ it("reads a paper's level from its primary PDF only, as the service filters (lit
       },
       metadata_revision: 1,
       metadata_sha256: "a".repeat(64),
+      material_level: "none",
       missing_step: null,
       needs_manual_pdf: false,
       ...extra,
