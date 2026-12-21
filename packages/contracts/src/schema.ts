@@ -291,10 +291,10 @@ export function optional<T>(s: Schema<T>) {
 export function defaulted<T>(s: Schema<T>, val: T) {
   const frozen = freezeDeep(parseSchema(s, val));
   // The inner schema keeps the stub key: the default must wrap its projection.
-  const { stubKey: _stub, ...meta } = s._meta ?? {};
+  const description = s._meta?.description;
   return {
     ...s,
-    _meta: meta,
+    _meta: description === undefined ? undefined : { description },
     _presence: "defaulted",
     _parse: (v: unknown, p: string, i: Issues) =>
       v === undefined ? frozen : s._parse(v, p, i),
