@@ -167,3 +167,4 @@
 - 2026-12-21：部署 5b62d814（沙箱 34/34 passed）：移除一次性 Suzuki 恢复代码（任务 191，B28）；检索 6 个 MCP 工具的参数改由合同 DSL 生成（任务 192，`parseLibraryQuery` 键序与旧实现逐字节一致），`tools/list` 22,897 字符。待办：`library-sort-columns` 两条测试在 master 上因夹具缺 `processor-projection-dirty` 增补集失败。
 - 2026-12-21：部署 88993938（沙箱 34/34 passed）：文献列表项与详情带上存储的 `material_level`（任务 193，脏行按计数同一口径回退推导）；网页仍自行推导，改读该字段另做。
 - 2026-12-21：部署 9b97751d（沙箱 34/34 passed）：整理类 6 个 MCP 工具的参数改由合同 DSL 生成（任务 194，`tools/list` 27,827 字符）；网页改读服务端 `material_level`；`publisher-names --all` 恢复扫描全部（任务 195），master 上 5 条过期测试更新。待 Owner 定：`all-pending` 批量补全是否包含候选。
+- 2026-12-21：部署 f205df43（沙箱 34/34 passed）：MCP wire 模式改用由合同 DSL 生成的紧凑签名（任务 196，`tools/list` 23,756 字符）；批量补全 `all-pending` 显式只补已收录（任务 197，Owner 当日定）。另知 `database-completion-scope` 6 条测试因 d6c30736 后夹具未收录而失败，待收尾 CI Full 一并找全。
