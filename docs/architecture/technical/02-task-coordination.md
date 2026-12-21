@@ -386,7 +386,7 @@ BatchSelector =
 BatchGoal = "ASSET_READY" | "CONTENT_READY"
 ```
 
-每个 selector 只接受自己需要的字段；ID 列表非空、去重并保持用户顺序，`QuerySelector.query` 使用 Literature 查询模块的封闭 `LibraryQuery`，不接受裸 SQL 或自由字典。`AllPendingSelector` 选择当前仍可自动推进的对象，不选择需要 PDF 且已有自动获取耗尽事实的对象。`MetaLiteratureSelector` 允许版本选择，`LiteratureSelector` 严格处理明确版本；后者在目标需要 PDF 时也构成用户对该具体 Literature 的明确重试。不得恢复 `ids: tuple[str, ...] + details JSON + include_all_versions`，也不得向 selector 混入 goal、Provider、并发、Parser、LLM、`force`、retry、cursor 或 `details`。
+每个 selector 只接受自己需要的字段；ID 列表非空、去重并保持用户顺序，`QuerySelector.query` 使用 Literature 查询模块的封闭 `LibraryQuery`，不接受裸 SQL 或自由字典。`AllPendingSelector` 只补已收录，不含候选（显式 `collection_scope: "collected"`），选择当前仍可自动推进的对象，不选择需要 PDF 且已有自动获取耗尽事实的对象。`MetaLiteratureSelector` 允许版本选择，`LiteratureSelector` 严格处理明确版本；后者在目标需要 PDF 时也构成用户对该具体 Literature 的明确重试。不得恢复 `ids: tuple[str, ...] + details JSON + include_all_versions`，也不得向 selector 混入 goal、Provider、并发、Parser、LLM、`force`、retry、cursor 或 `details`。
 
 `ImportReportSelector.meta_literature_ids` 直接使用一次 `ImportReport` 返回的有序去重 `accepted_meta_literature_ids`。它不引用不存在的 ImportRun，也不要求 SciRetriever 保存 Report；同一进程可以直接传递该 tuple，跨进程时用户也可以从自己保留的 JSON Report 中明确提交这些 ID。Entry 每次仍重新验证 ID 并读取 current facts，不能把旧 Report 当成目标状态。该 selector 与手工构造 `MetaLiteratureSelector` 的执行语义相同，只保留“来自本次导入结果”的输入意图。
 

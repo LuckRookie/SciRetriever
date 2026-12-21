@@ -10,6 +10,7 @@ import {
   parseMetadataObservation,
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import {
   explicitRetryLiteratureIds,
@@ -52,6 +53,14 @@ describe("six Literature selectors", () => {
         );
       }
 
+      await executeMaintenance(app, "library-collect", {
+        selector: {
+          kind: "literatures",
+          literature_ids: Array.from({ length: 102 }, (_, i) =>
+            parseLiteratureId(id(i + 1)),
+          ),
+        },
+      });
       const query = parseLibraryQuery({
         text: "Selector paper",
         title: null,
@@ -217,6 +226,14 @@ describe("six Literature selectors", () => {
           }),
         );
       }
+      await executeMaintenance(app, "library-collect", {
+        selector: {
+          kind: "literatures",
+          literature_ids: [1, 2, 3, 4].map((value) =>
+            parseLiteratureId(id(value)),
+          ),
+        },
+      });
       await app.database.setAutomaticPdfExhaustion(id(1));
       await app.database.setAutomaticPdfExhaustion(id(2));
 
@@ -461,6 +478,47 @@ describe("six Literature selectors", () => {
         ),
       ).rejects.toThrow("targeted literature lookup is unavailable");
       expect(searchCalls).toBe(0);
+    } finally {
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("limits all-pending to collected papers and excludes uncollected candidates", async () => {
+    const home = await mkdtemp(join(tmpdir(), "sciretriever-all-pending-"));
+    const app = await createApplication(home);
+    try {
+      for (const value of [1, 2]) {
+        await app.database.putLiterature(
+          parseLiterature({
+            ...FIXTURE_LITERATURE,
+            literature_id: id(value),
+            meta_literature_id: id(1_000 + value),
+            metadata: {
+              ...FIXTURE_LITERATURE.metadata,
+              title: `Pending scope paper ${value}`,
+              identifiers: [
+                { namespace: "doi", value: `10.1000/pending-scope.${value}` },
+              ],
+            },
+          }),
+        );
+      }
+      await executeMaintenance(app, "library-collect", {
+        selector: {
+          kind: "literatures",
+          literature_ids: [parseLiteratureId(id(1))],
+        },
+      });
+      while ((await app.database.refreshLibraryState()).more) {
+        /* drain collection backfill */
+      }
+      const selected = await selectLiteratures(app.library, {
+        kind: "all-pending",
+      });
+      expect(
+        selected.items.map((item) => item.literature.literature_id),
+      ).toEqual([id(1)]);
     } finally {
       await app.close();
       await rm(home, { recursive: true, force: true });

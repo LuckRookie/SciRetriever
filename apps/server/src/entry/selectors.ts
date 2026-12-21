@@ -138,6 +138,7 @@ export function selectorQuery(
   if (selector.kind === "all-pending") {
     return {
       ...emptyQuery(),
+      collection_scope: "collected",
       statuses: ["UNREVIEWED", "ASSET_READY"],
       // The default database-completion scope skips a Literature that already carries the
       // automatic acquisition exhaustion fact; false matches "no such fact" and never promises
