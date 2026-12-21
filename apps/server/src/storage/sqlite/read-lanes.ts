@@ -167,6 +167,7 @@ export const SQLITE_READ_LANES = {
       "draft_text_read.facts",
       "draft_text_read.current",
       "draft_text_read.primary-defaults",
+      "unified_search_hydrate",
     ],
   },
   long: {
@@ -246,6 +247,7 @@ export const SQLITE_READ_LANES = {
       "execution_task_detail_events.replay",
       "draft_text_read.backfill-candidates",
       "duplicates.scan-page",
+      "unified_search_plan",
     ],
   },
 } as const;

@@ -9,6 +9,15 @@ const {
 }: typeof import("./library-material-levels.js") = await import(
   new URL("./library-material-levels" + ext, import.meta.url).href
 );
+const {
+  assertRetrievalFtsClean,
+  checkRetrievalDocumentFtsIntegrity,
+  drainRetrievalDocumentFtsPending,
+  finalizeRetrievalDocumentFts,
+  queryRetrievalEntriesForContext,
+}: typeof import("./retrieval-document-fts-schema.js") = await import(
+  new URL("./retrieval-document-fts-schema" + ext, import.meta.url).href
+);
 import { createHash, randomUUID } from "node:crypto";
 import { RELEVANCE_RESULT_LIMIT } from "@sciretriever/contracts";
 import { DatabaseSync } from "node:sqlite";
@@ -196,6 +205,12 @@ export function inspectCatalogWithRetrieval(
     throw error;
   }
 }
+const RETRIEVAL_FTS_TABLES = [
+  "literature_search_fts",
+  "retrieval_fts",
+  "retrieval_document_fts",
+  "tag_search",
+] as const;
 function inspectCatalogSnapshot(
   db: DatabaseSync,
   config: RetrievalSchemaConfig,
@@ -253,7 +268,7 @@ function inspectCatalogSnapshot(
     )
       fail();
   }
-  for (const table of ["literature_search_fts", "retrieval_fts", "tag_search"])
+  for (const table of RETRIEVAL_FTS_TABLES)
     for (const suffix of ["data", "idx", "content", "docsize", "config"])
       names.add(`${table}_${suffix}`);
   if (config.schema_version === SCHEMA_VERSION)
@@ -398,12 +413,7 @@ function inspectCatalogSnapshot(
     )
       fail();
   }
-  const orphanFts = db
-    .prepare(
-      "SELECT f.rowid FROM retrieval_fts f LEFT JOIN retrieval_entries e ON e.entry_id=f.rowid WHERE e.entry_id IS NULL LIMIT 1",
-    )
-    .get();
-  if (orphanFts) fail();
+  assertRetrievalFtsClean(db, counts, fail);
   checkpoint?.();
   const active = db
     .prepare(
@@ -1201,6 +1211,7 @@ export class RetrievalStorageEngine {
       this.db
         .prepare("DELETE FROM retrieval_generations WHERE generation_id=?")
         .run(staged);
+      drainRetrievalDocumentFtsPending(this.db, active);
       this.advanceChanges(generation, checkpoint);
       this.db.exec("COMMIT");
       return true;
@@ -1378,6 +1389,7 @@ export class RetrievalStorageEngine {
         "INSERT INTO retrieval_fts(retrieval_fts) VALUES('integrity-check')",
       )
       .run();
+    checkRetrievalDocumentFtsIntegrity(this.db);
     const observed = this.dataVersion(),
       hashes = new Map<string, ReturnType<typeof retrievalHashes>>();
     const inspection = inspectCatalogWithRetrieval(
@@ -1669,6 +1681,7 @@ export class RetrievalStorageEngine {
           "INSERT INTO retrieval_fts(retrieval_fts) VALUES('integrity-check')",
         )
         .run();
+      finalizeRetrievalDocumentFts(this.db, generationId, repairing);
       const hashes = retrievalHashes(this.db, generationId);
       this.db
         .prepare(
@@ -1841,31 +1854,20 @@ export class RetrievalStorageEngine {
     try {
       if (this.active()?.generation_id !== generationId)
         throw new RetrievalStorageError("index-stale");
-      const scopeJson = JSON.stringify(scope);
-      const kindsJson = JSON.stringify(kinds);
-      const versionsJson = JSON.stringify(explicitVersions ?? []);
-      // entry_id is exactly FTS rowid. For library-wide searches, stream that
-      // order from MATCH and stop at the existing candidate boundary.
-      const join = scope.length === 0 ? "CROSS JOIN" : "JOIN";
-      const rows = this.db
-        .prepare(
-          `SELECT e.entry_id,e.generation_id,e.kind,e.literature_id,e.meta_literature_id,e.metadata_revision,e.metadata_sha256,e.document_version_id,e.representation_sha256,e.source_asset_id,e.source_asset_sha256,e.unit_start_utf8,e.unit_end_utf8,e.unit_sha256,e.section_id,e.unit_ordinal,e.is_default,e.translation_language,e.translation_sha256,retrieval_fts.title,retrieval_fts.body,(SELECT asset_id FROM literature_assets p WHERE p.literature_id=e.literature_id AND p.role='primary-pdf') AS primary_asset_id FROM retrieval_fts ${join} retrieval_entries e ON e.entry_id=retrieval_fts.rowid WHERE retrieval_fts MATCH ? AND ${visibleScopeSql(this.db, "e.literature_id", collectedOnly && scope.length === 0)} AND e.generation_id=? AND e.kind IN (SELECT value FROM json_each(?)) AND (json_array_length(?)=0 OR e.literature_id IN (SELECT value FROM json_each(?))) AND (e.kind='metadata' OR (?=0 AND e.is_default=1) OR (?=1 AND e.document_version_id IN (SELECT value FROM json_each(?)))) ORDER BY retrieval_fts.rowid LIMIT 4098`,
-        )
-        .all(
-          ftsQuery,
-          generationId,
-          kindsJson,
-          scopeJson,
-          scopeJson,
-          explicitVersions === null ? 0 : 1,
-          explicitVersions === null ? 0 : 1,
-          versionsJson,
-        ) as unknown as (Omit<RetrievalHit, "score"> & {
-        title: string;
-        body: string;
-      })[];
+      const { rows, candidateLimit } = queryRetrievalEntriesForContext<
+        Omit<RetrievalHit, "score"> & { title: string; body: string }
+      >(
+        this.db,
+        (col, collected) => visibleScopeSql(this.db, col, collected),
+        ftsQuery,
+        generationId,
+        scope,
+        kinds,
+        explicitVersions,
+        collectedOnly,
+      );
       const groups = new Map<string, RetrievalHit>();
-      for (const row of rows.slice(0, 4097)) {
+      for (const row of rows) {
         const { title, body, ...reference } = row;
         const hit: RetrievalHit = {
           ...reference,
@@ -1939,7 +1941,7 @@ export class RetrievalStorageEngine {
           .slice(0, RELEVANCE_RESULT_LIMIT)
           .filter(follows)
           .slice(0, limit),
-        candidateLimit: rows.length > 4097,
+        candidateLimit,
         relevanceLimited: ordered.length > RELEVANCE_RESULT_LIMIT,
       };
       this.db.exec("RELEASE retrieval_search");

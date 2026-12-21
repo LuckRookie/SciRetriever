@@ -28,6 +28,7 @@ const {
   LIBRARY_ADDED_AT_ORDER_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LITERATURE_VERSION_LINKS_ADDITION,
+  RETRIEVAL_DOCUMENT_FTS_ADDITION,
 }: typeof import("./schema.js") = await import(
   new URL("./schema" + suffix, import.meta.url).href
 );
@@ -40,6 +41,12 @@ const {
   runVersionLinksBackfillStep,
 }: typeof import("./literature-version-links-schema.js") = await import(
   new URL("./literature-version-links-schema" + suffix, import.meta.url).href
+);
+const {
+  hasRetrievalDocumentFtsPending,
+  runRetrievalDocumentFtsMaintenance,
+}: typeof import("./retrieval-document-fts-schema.js") = await import(
+  new URL("./retrieval-document-fts-schema" + suffix, import.meta.url).href
 );
 const {
   visibleLiteratureSql,
@@ -292,13 +299,29 @@ export class StoredLibraryState {
     );
   }
 
+  private pendingExtraBackfills(
+    includeScale = false,
+    includeAddedAt = true,
+    includeVersionLinks = true,
+    includeDocFtsPending = true,
+  ) {
+    return (
+      (includeScale &&
+        catalogBackfillPending(this.db, LIBRARY_SCALE_ADDITION)) ||
+      (includeAddedAt &&
+        catalogBackfillPending(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION)) ||
+      (includeVersionLinks &&
+        catalogBackfillPending(this.db, LITERATURE_VERSION_LINKS_ADDITION)) ||
+      catalogBackfillPending(this.db, RETRIEVAL_DOCUMENT_FTS_ADDITION) ||
+      (includeDocFtsPending && hasRetrievalDocumentFtsPending(this.db))
+    );
+  }
+
   maintenancePending() {
     return (
       !this.countsReady() ||
       !libraryPagingReady(this.db) ||
-      catalogBackfillPending(this.db, LIBRARY_SCALE_ADDITION) ||
-      catalogBackfillPending(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION) ||
-      catalogBackfillPending(this.db, LITERATURE_VERSION_LINKS_ADDITION)
+      this.pendingExtraBackfills(true)
     );
   }
 
@@ -443,16 +466,7 @@ export class StoredLibraryState {
           return {
             value: {
               ...value,
-              more:
-                value.more ||
-                catalogBackfillPending(
-                  this.db,
-                  LIBRARY_ADDED_AT_ORDER_ADDITION,
-                ) ||
-                catalogBackfillPending(
-                  this.db,
-                  LITERATURE_VERSION_LINKS_ADDITION,
-                ),
+              more: value.more || this.pendingExtraBackfills(),
             },
             done:
               state.ready === 1 &&
@@ -476,10 +490,7 @@ export class StoredLibraryState {
                 : void step(LIBRARY_STATE_BATCH_SIZE),
             !this.countsReady() ||
               !libraryPagingReady(this.db) ||
-              catalogBackfillPending(
-                this.db,
-                LITERATURE_VERSION_LINKS_ADDITION,
-              ),
+              this.pendingExtraBackfills(false, false, true),
           ),
       }) ??
       runCatalogBackfillBatch(this.db, LITERATURE_VERSION_LINKS_ADDITION, {
@@ -491,9 +502,19 @@ export class StoredLibraryState {
               shouldYield
                 ? visitCatalogBackfillSlices(shouldYield, step)
                 : void step(LIBRARY_STATE_BATCH_SIZE),
-            !this.countsReady() || !libraryPagingReady(this.db),
+            !this.countsReady() ||
+              !libraryPagingReady(this.db) ||
+              this.pendingExtraBackfills(false, false, false),
           ),
       }) ??
+      runRetrievalDocumentFtsMaintenance(
+        this.db,
+        (step) =>
+          shouldYield
+            ? visitCatalogBackfillSlices(shouldYield, step)
+            : void step(LIBRARY_STATE_BATCH_SIZE),
+        !this.countsReady() || !libraryPagingReady(this.db),
+      ) ??
       this.refreshProjectionsBatch(shouldYield)
     );
   }
@@ -569,8 +590,7 @@ export class StoredLibraryState {
       more:
         !this.countsReady() ||
         !libraryPagingReady(this.db) ||
-        catalogBackfillPending(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION) ||
-        catalogBackfillPending(this.db, LITERATURE_VERSION_LINKS_ADDITION),
+        this.pendingExtraBackfills(),
     };
   }
 }

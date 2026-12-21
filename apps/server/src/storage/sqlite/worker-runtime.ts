@@ -273,6 +273,27 @@ const documentDefaultsModule = await import(
 const processorModule = await import(
   new URL("./processor-engine" + workerSuffix, import.meta.url).href
 );
+const unifiedSearchModule: typeof import("./unified-search-engine.js") =
+  await import(
+    new URL("./unified-search-engine" + workerSuffix, import.meta.url).href
+  );
+function runWorkerAction(fn: () => unknown, fallbackCode: string) {
+  try {
+    return { ok: true, value: fn() };
+  } catch (error) {
+    throwCatalogCorruption(error);
+    return {
+      ok: false,
+      code:
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        typeof error.code === "string"
+          ? error.code
+          : fallbackCode,
+    };
+  }
+}
 const libraryPageModule = await import(
   new URL("./library-page" + workerSuffix, import.meta.url).href
 );
@@ -6761,55 +6782,50 @@ port.on("message", (message: WorkerMessage) => {
           };
         }
         break;
-      case "raw_parse":
-        try {
-          value = {
-            ok: true,
-            value: rawParseModule.runRawParseStorage(
-              db,
-              message.command.action,
-              message.command.args,
-            ),
-          };
-        } catch (error) {
-          throwCatalogCorruption(error);
-          value = {
-            ok: false,
-            code:
-              error &&
-              typeof error === "object" &&
-              "code" in error &&
-              typeof error.code === "string"
-                ? error.code
-                : "raw-parse-storage-failed",
-          };
-        }
+      case "raw_parse": {
+        const cmd = message.command;
+        value = runWorkerAction(
+          () => rawParseModule.runRawParseStorage(db, cmd.action, cmd.args),
+          "raw-parse-storage-failed",
+        );
         break;
-      case "processor":
-        try {
-          value = {
-            ok: true,
-            value: processorModule.runProcessorStorage(
+      }
+      case "processor": {
+        const cmd = message.command;
+        value = runWorkerAction(
+          () =>
+            processorModule.runProcessorStorage(
               db,
-              message.command.action,
-              message.command.args,
+              cmd.action,
+              cmd.args,
               SCHEMA_MANIFEST,
             ),
-          };
-        } catch (error) {
-          throwCatalogCorruption(error);
-          value = {
-            ok: false,
-            code:
-              error &&
-              typeof error === "object" &&
-              "code" in error &&
-              typeof error.code === "string"
-                ? error.code
-                : "processor-storage-failed",
-          };
-        }
+          "processor-storage-failed",
+        );
         break;
+      }
+      case "unified_search_plan": {
+        const cmd = message.command;
+        value = runWorkerAction(
+          () => unifiedSearchModule.executeUnifiedSearchPlan(db, cmd.input),
+          "unified-search-failed",
+        );
+        break;
+      }
+      case "unified_search_hydrate": {
+        const cmd = message.command;
+        value = runWorkerAction(
+          () =>
+            unifiedSearchModule.hydrateUnifiedSearchRefs(
+              db,
+              cmd.input.refs,
+              cmd.input.baseRank,
+              cmd.input.terms,
+            ),
+          "unified-search-failed",
+        );
+        break;
+      }
       case "extraction":
         try {
           value = {

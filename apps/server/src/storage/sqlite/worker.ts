@@ -487,6 +487,18 @@ export type SqliteCommand =
       readonly args: unknown;
     }
   | {
+      readonly kind: "unified_search_plan";
+      readonly input: import("./unified-search-engine.js").UnifiedSearchQueryInput;
+    }
+  | {
+      readonly kind: "unified_search_hydrate";
+      readonly input: {
+        readonly refs: readonly import("./unified-search-engine.js").RankedUnifiedRef[];
+        readonly baseRank: number;
+        readonly terms: readonly string[];
+      };
+    }
+  | {
       readonly kind: "article_identity_put";
       readonly assessment: ArticleIdentityAssessment;
     }
@@ -2598,6 +2610,40 @@ export class SqliteWorker {
       return reply.value as T;
     };
     return read ? send() : this.admission!.run(send, signal);
+  }
+  async unifiedSearchPlan(
+    input: import("./unified-search-engine.js").UnifiedSearchQueryInput,
+    signal?: AbortSignal,
+  ): Promise<import("./unified-search-engine.js").UnifiedSearchPlanResult> {
+    if (signal?.aborted)
+      throw new WriteAdmissionError("write-admission-cancelled");
+    const reply = await this.send<{
+      ok: boolean;
+      value?: import("./unified-search-engine.js").UnifiedSearchPlanResult;
+      code?: string;
+    }>({ kind: "unified_search_plan", input: structuredClone(input) });
+    if (!reply.ok)
+      throw new KnowledgeStorageError(reply.code ?? "unified-search-failed");
+    return reply.value!;
+  }
+  async unifiedSearchHydrate(
+    input: {
+      readonly refs: readonly import("./unified-search-engine.js").RankedUnifiedRef[];
+      readonly baseRank: number;
+      readonly terms: readonly string[];
+    },
+    signal?: AbortSignal,
+  ): Promise<readonly import("@sciretriever/contracts").UnifiedSearchHit[]> {
+    if (signal?.aborted)
+      throw new WriteAdmissionError("write-admission-cancelled");
+    const reply = await this.send<{
+      ok: boolean;
+      value?: readonly import("@sciretriever/contracts").UnifiedSearchHit[];
+      code?: string;
+    }>({ kind: "unified_search_hydrate", input: structuredClone(input) });
+    if (!reply.ok)
+      throw new KnowledgeStorageError(reply.code ?? "unified-search-failed");
+    return reply.value!;
   }
   async inspectExecutionRuntime(): Promise<ExecutionRuntimeInspection> {
     const value = await this.run<unknown>({

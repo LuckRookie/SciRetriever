@@ -1,0 +1,398 @@
+import {
+  parseUnifiedSearchRequest,
+  parseUnifiedSearchResponse,
+  UNIFIED_SEARCH_FUSION_CAP,
+  UNIFIED_SEARCH_SCORE_RULE,
+  type UnifiedSearchBranchSummary,
+  type UnifiedSearchGap,
+  type UnifiedSearchHit,
+  type UnifiedSearchKind,
+  type UnifiedSearchRequest,
+  type UnifiedSearchResponse,
+} from "@sciretriever/contracts";
+import { createHash, randomUUID } from "node:crypto";
+import { ftsMatchQuery, queryTerms } from "../literature/query.js";
+import type {
+  RankedUnifiedRef,
+  UnifiedSearchLimits,
+  UnifiedSearchPlanResult,
+  UnifiedSearchQueryInput,
+} from "../storage/sqlite/unified-search-engine.js";
+
+export class UnifiedSearchError extends Error {
+  constructor(
+    readonly code: "unified-search-cursor-invalid" | "unified-search-cancelled",
+  ) {
+    super(code);
+  }
+}
+
+interface UnifiedSearchRepository {
+  unifiedSearchPlan(
+    input: UnifiedSearchQueryInput,
+    signal?: AbortSignal,
+  ): Promise<UnifiedSearchPlanResult>;
+  unifiedSearchHydrate(
+    input: {
+      readonly refs: readonly RankedUnifiedRef[];
+      readonly baseRank: number;
+      readonly terms: readonly string[];
+    },
+    signal?: AbortSignal,
+  ): Promise<readonly UnifiedSearchHit[]>;
+}
+
+interface UnifiedCursorPayload {
+  readonly v: 1;
+  readonly mode: "fused" | "single-branch";
+  readonly fingerprint: string;
+  readonly cache_id: string;
+  readonly offset: number;
+  readonly base_rank: number;
+  readonly window_before_rowid: string | null;
+  readonly window_offset: number;
+  readonly snapshot_tokens: {
+    readonly retrieval_generation: string | null;
+    readonly processor_watermark: number;
+  };
+}
+
+interface CachedRanking {
+  readonly fingerprint: string;
+  readonly windowBeforeRowid: string | null;
+  readonly windowOffset: number;
+  readonly plan: UnifiedSearchPlanResult;
+  readonly expiresAt: number;
+}
+
+const CACHE_MAX_ENTRIES = 64;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+function digest(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function requestFingerprint(request: UnifiedSearchRequest): string {
+  return digest(
+    JSON.stringify({
+      query: request.query,
+      kinds: request.kinds,
+      scope: request.scope,
+    }),
+  );
+}
+
+function buildResultFtsQuery(query: string): string {
+  const tokens = query
+    .trim()
+    .split(/\s+/u)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (!tokens.length) return "";
+  return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(" AND ");
+}
+
+function encodeCursor(payload: UnifiedCursorPayload): string {
+  const serialized = JSON.stringify(payload);
+  return Buffer.from(
+    JSON.stringify({ payload: serialized, checksum: digest(serialized) }),
+  ).toString("base64url");
+}
+
+function decodeCursor(
+  raw: string,
+  expectedFingerprint: string,
+  singleBranch: boolean,
+): UnifiedCursorPayload {
+  try {
+    const envelope = JSON.parse(
+      Buffer.from(raw, "base64url").toString("utf8"),
+    ) as { payload?: unknown; checksum?: unknown };
+    if (
+      !envelope ||
+      typeof envelope !== "object" ||
+      typeof envelope.payload !== "string" ||
+      typeof envelope.checksum !== "string" ||
+      digest(envelope.payload) !== envelope.checksum
+    ) {
+      throw new Error();
+    }
+    const parsed = JSON.parse(
+      envelope.payload,
+    ) as Partial<UnifiedCursorPayload>;
+    if (
+      parsed.v !== 1 ||
+      (parsed.mode !== "fused" && parsed.mode !== "single-branch") ||
+      (parsed.mode === "single-branch" && !singleBranch) ||
+      parsed.fingerprint !== expectedFingerprint ||
+      typeof parsed.cache_id !== "string" ||
+      (parsed.window_before_rowid === null &&
+        parsed.window_offset === 0 &&
+        !parsed.cache_id.length) ||
+      typeof parsed.offset !== "number" ||
+      !Number.isSafeInteger(parsed.offset) ||
+      parsed.offset < 0 ||
+      typeof parsed.base_rank !== "number" ||
+      !Number.isSafeInteger(parsed.base_rank) ||
+      parsed.base_rank < 0 ||
+      (parsed.window_before_rowid !== null &&
+        (typeof parsed.window_before_rowid !== "string" ||
+          !/^-?\d+$/u.test(parsed.window_before_rowid))) ||
+      typeof parsed.window_offset !== "number" ||
+      !Number.isSafeInteger(parsed.window_offset) ||
+      parsed.window_offset < 0 ||
+      (parsed.window_offset > 0 && !singleBranch) ||
+      !parsed.snapshot_tokens ||
+      typeof parsed.snapshot_tokens !== "object" ||
+      (parsed.snapshot_tokens.retrieval_generation !== null &&
+        typeof parsed.snapshot_tokens.retrieval_generation !== "string") ||
+      typeof parsed.snapshot_tokens.processor_watermark !== "number" ||
+      !Number.isSafeInteger(parsed.snapshot_tokens.processor_watermark)
+    ) {
+      throw new Error();
+    }
+    return parsed as UnifiedCursorPayload;
+  } catch {
+    throw new UnifiedSearchError("unified-search-cursor-invalid");
+  }
+}
+
+function deriveCoverage(
+  gaps: readonly UnifiedSearchGap[],
+  branchSummary: Readonly<
+    Partial<Record<UnifiedSearchKind, UnifiedSearchBranchSummary>>
+  >,
+  fusionCapped: boolean,
+): UnifiedSearchResponse["coverage"] {
+  if (
+    gaps.some(
+      (g) =>
+        g.code === "passage-index-stale" || g.code === "result-index-stale",
+    )
+  ) {
+    return "index-stale";
+  }
+  if (
+    gaps.length > 0 ||
+    fusionCapped ||
+    Object.values(branchSummary).some((s) => s?.window_truncated || s?.capped)
+  ) {
+    return "partial";
+  }
+  return "complete";
+}
+
+export class UnifiedSearchService {
+  private readonly cache = new Map<string, CachedRanking>();
+  private stopped = false;
+  private readonly active = new Set<Promise<UnifiedSearchResponse>>();
+
+  constructor(
+    private readonly repository: UnifiedSearchRepository,
+    private readonly options?: { readonly limits?: UnifiedSearchLimits },
+  ) {}
+
+  async close(): Promise<void> {
+    this.stopped = true;
+    await Promise.allSettled([...this.active]);
+    this.cache.clear();
+  }
+
+  /** Test hook to deterministically simulate cache eviction or server restart. */
+  clearCache(): void {
+    this.cache.clear();
+  }
+
+  private getCached(
+    cacheId: string,
+    fingerprint: string,
+    windowBeforeRowid: string | null,
+    windowOffset: number,
+  ): UnifiedSearchPlanResult | null {
+    if (!cacheId) return null;
+    const entry = this.cache.get(cacheId);
+    if (!entry) return null;
+    if (
+      entry.expiresAt <= Date.now() ||
+      entry.fingerprint !== fingerprint ||
+      entry.windowBeforeRowid !== windowBeforeRowid ||
+      entry.windowOffset !== windowOffset
+    ) {
+      this.cache.delete(cacheId);
+      return null;
+    }
+    // Refresh LRU recency.
+    this.cache.delete(cacheId);
+    this.cache.set(cacheId, entry);
+    return entry.plan;
+  }
+
+  private putCached(
+    fingerprint: string,
+    windowBeforeRowid: string | null,
+    windowOffset: number,
+    plan: UnifiedSearchPlanResult,
+  ): string {
+    const now = Date.now();
+    for (const [k, v] of this.cache) {
+      if (v.expiresAt <= now) this.cache.delete(k);
+    }
+    while (this.cache.size >= CACHE_MAX_ENTRIES) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+    }
+    const cacheId = randomUUID();
+    this.cache.set(cacheId, {
+      fingerprint,
+      windowBeforeRowid,
+      windowOffset,
+      plan,
+      expiresAt: now + CACHE_TTL_MS,
+    });
+    return cacheId;
+  }
+
+  search(value: unknown, signal?: AbortSignal): Promise<UnifiedSearchResponse> {
+    const request = parseUnifiedSearchRequest(value);
+    if (this.stopped || signal?.aborted) {
+      return Promise.reject(new UnifiedSearchError("unified-search-cancelled"));
+    }
+    const task = this.run(request, signal);
+    this.active.add(task);
+    return task.finally(() => this.active.delete(task));
+  }
+
+  private async run(
+    request: UnifiedSearchRequest,
+    signal?: AbortSignal,
+  ): Promise<UnifiedSearchResponse> {
+    const singleBranch = request.kinds.length === 1;
+    const fingerprint = requestFingerprint(request);
+    const cursor = request.cursor
+      ? decodeCursor(request.cursor, fingerprint, singleBranch)
+      : null;
+    const offset = cursor?.offset ?? 0;
+    const baseRank = cursor?.base_rank ?? 0;
+    const windowBeforeRowid = cursor?.window_before_rowid ?? null;
+    const windowOffset = cursor?.window_offset ?? 0;
+    const terms = queryTerms(request.query);
+    const ftsQuery = ftsMatchQuery(request.query);
+    const resultFtsQuery = buildResultFtsQuery(request.query);
+
+    let cacheId = cursor?.cache_id ?? "";
+    let plan = cursor
+      ? this.getCached(
+          cursor.cache_id,
+          fingerprint,
+          windowBeforeRowid,
+          windowOffset,
+        )
+      : null;
+
+    if (!plan) {
+      plan = await this.repository.unifiedSearchPlan(
+        {
+          request,
+          ftsQuery,
+          resultFtsQuery,
+          terms,
+          windowBeforeRowid,
+          windowOffset,
+          ...(this.options?.limits ? { limits: this.options.limits } : {}),
+        },
+        signal,
+      );
+      if (
+        cursor &&
+        (plan.snapshot_tokens.retrieval_generation !==
+          cursor.snapshot_tokens.retrieval_generation ||
+          plan.snapshot_tokens.processor_watermark !==
+            cursor.snapshot_tokens.processor_watermark)
+      ) {
+        throw new UnifiedSearchError("unified-search-cursor-invalid");
+      }
+      cacheId = this.putCached(
+        fingerprint,
+        windowBeforeRowid,
+        windowOffset,
+        plan,
+      );
+    }
+
+    if (signal?.aborted) {
+      throw new UnifiedSearchError("unified-search-cancelled");
+    }
+
+    const slice = plan.ranked.slice(offset, offset + request.limit);
+    const items = await this.repository.unifiedSearchHydrate(
+      {
+        refs: slice,
+        baseRank: baseRank + offset,
+        terms,
+      },
+      signal,
+    );
+
+    const nextOffset = offset + slice.length;
+    let nextCursor: string | null = null;
+    if (nextOffset < plan.ranked.length) {
+      const nextMode: "fused" | "single-branch" =
+        singleBranch && baseRank + nextOffset >= UNIFIED_SEARCH_FUSION_CAP
+          ? "single-branch"
+          : "fused";
+      nextCursor = encodeCursor({
+        v: 1,
+        mode: nextMode,
+        fingerprint,
+        cache_id: cacheId,
+        offset: nextOffset,
+        base_rank: baseRank,
+        window_before_rowid: windowBeforeRowid,
+        window_offset: windowOffset,
+        snapshot_tokens: plan.snapshot_tokens,
+      });
+    } else if (singleBranch && request.kinds[0] === "bibliography") {
+      if (plan.bibliography_has_more_in_window && plan.ranked.length > 0) {
+        nextCursor = encodeCursor({
+          v: 1,
+          mode: "single-branch",
+          fingerprint,
+          cache_id: "",
+          offset: 0,
+          base_rank: baseRank + plan.ranked.length,
+          window_before_rowid: windowBeforeRowid,
+          window_offset: windowOffset + plan.ranked.length,
+          snapshot_tokens: plan.snapshot_tokens,
+        });
+      } else if (plan.bibliography_oldest_rowid !== null) {
+        nextCursor = encodeCursor({
+          v: 1,
+          mode: "single-branch",
+          fingerprint,
+          cache_id: "",
+          offset: 0,
+          base_rank: baseRank + plan.ranked.length,
+          window_before_rowid: plan.bibliography_oldest_rowid,
+          window_offset: 0,
+          snapshot_tokens: plan.snapshot_tokens,
+        });
+      }
+    }
+
+    const response: UnifiedSearchResponse = {
+      score_rule: UNIFIED_SEARCH_SCORE_RULE,
+      items,
+      branch_summary: plan.branch_summary,
+      fusion_capped: plan.fusion_capped,
+      coverage: deriveCoverage(
+        plan.gaps,
+        plan.branch_summary,
+        plan.fusion_capped,
+      ),
+      gaps: plan.gaps,
+      next_cursor: nextCursor,
+    };
+    return parseUnifiedSearchResponse(response);
+  }
+}

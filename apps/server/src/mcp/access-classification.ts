@@ -93,6 +93,7 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<Record<string, McpToolAccessRule>> =
     read_article_identity: readOnly,
     read_artifact_chunk: readOnly,
     search_context: readOnly,
+    search_unified: readOnly,
     prepare_analysis_inputs: readOnly,
     export_bibliography: readOnly,
     library_counts: readOnly,

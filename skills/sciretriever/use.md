@@ -9,7 +9,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp tools/list
 python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR/search.json"
 ```
 
-本篇用到的按需取用工具在 `reading`（`document_inspect`、`document_annotation`、`archive_query`）、`organize`（`library_facets`、`library_exact_count`、`library_trash_query`、`recognize_literatures`）、`intake`（`intake_batch_report`）与 `tasks`（`usage_estimate`；`search_context`、`library_counts`、`notes_query`、`task_run` 与 `inspect_task` 已在核心工具中，`read_task` 是 `inspect_task` 的按需别名）几类；只读按需工具用 `call_readonly_tool` 调用，写入/联网工具用 `call_write_tool`（旧名 `call_tool` 为别名）。
+本篇用到的按需取用工具在 `reading`（`search_unified`、`document_inspect`、`document_annotation`、`archive_query`）、`organize`（`library_facets`、`library_exact_count`、`library_trash_query`、`recognize_literatures`）、`intake`（`intake_batch_report`）与 `tasks`（`usage_estimate`；`search_context`、`library_counts`、`notes_query`、`task_run` 与 `inspect_task` 已在核心工具中，`read_task` 是 `inspect_task` 的按需别名）几类；只读按需工具用 `call_readonly_tool` 调用，写入/联网工具用 `call_write_tool`（旧名 `call_tool` 为别名）。
 
 其中 `search.json` 例如 `{"query":{"text":"<检索词>","collection_scope":"collected"},"sort":"relevance","limit":20}`。脚本每次调用都打开会话、执行、再关闭；输出是一个 JSON-RPC 对象，工具的结果在 `result.structuredContent` 里。
 
@@ -54,6 +54,8 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 ```
 
 限定在几篇文献内时，加 `"scope": { "kind": "literatures", "literature_ids": ["<UUID>"] }`；只看正文段落时加 `"kinds": ["document"]`。
+
+需要一次按综合相关性（纯 RRF）跨**书目、正文片段与加工结果**三路快速定位、并叠加文件夹/标签/材料档筛选时，可通过 `call_readonly_tool` 调用 `reading` 类的按需工具 `search_unified`（`request: { query, kinds?, scope?, limit?, cursor? }`，默认 `scope.collection_scope: "collected"`，列表轻量返回摘要与定位锚点，确认目标后再用 `document_read` 或 `search_context` 做完整验签读取）。
 
 ## 共同视野
 

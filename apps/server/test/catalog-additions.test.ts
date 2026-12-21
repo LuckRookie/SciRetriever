@@ -53,6 +53,7 @@ import {
   LITERATURE_ATTACHMENTS_ADDITION,
   LITERATURE_VERSION_LINKS_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
+  RETRIEVAL_DOCUMENT_FTS_ADDITION,
   SCHEMA_FINGERPRINT,
   SCHEMA_MANIFEST,
   WEB_KEY_INTAKE_ADDITION,
@@ -374,6 +375,7 @@ it("installs the unresolved-issue index on the existing layout while old readers
           { name: MATERIAL_LEVEL_GATING_ADDITION.name },
           { name: PROCESSOR_PROJECTION_DIRTY_ADDITION.name },
           { name: READING_MARKS_CONTINUED_ADDITION.name },
+          { name: RETRIEVAL_DOCUMENT_FTS_ADDITION.name },
           { name: WEB_KEY_INTAKE_ADDITION.name },
         ],
       });
@@ -482,6 +484,7 @@ it("keeps known DDL exact and refuses an incompatible or non-additive applicatio
         { name: MATERIAL_LEVEL_GATING_ADDITION.name },
         { name: PROCESSOR_PROJECTION_DIRTY_ADDITION.name },
         { name: READING_MARKS_CONTINUED_ADDITION.name },
+        { name: RETRIEVAL_DOCUMENT_FTS_ADDITION.name },
         { name: WEB_KEY_INTAKE_ADDITION.name },
       ]);
 

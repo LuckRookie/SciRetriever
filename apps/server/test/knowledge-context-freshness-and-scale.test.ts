@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -872,6 +873,103 @@ describe("knowledge context freshness, structured fields, and short-read project
         code: "processor-index-stale",
       });
     } finally {
+      await store.close();
+      await e.close();
+    }
+  }, 30000);
+
+  it("keeps deterministic keyset pagination without BM25 drift or 2-record cap across interleaved writes", async () => {
+    const e = await archiveFixture();
+    const store = new SqliteProcessorStorage(
+      e.app.database,
+      e.app.files,
+      e.app.documentRead,
+    );
+    const service = new KnowledgeContextService(null, store);
+    try {
+      await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
+      await e.submit("ready");
+      e.setModel((input) => ({
+        records: [0, 1, 2, 3].map((i) => ({
+          values: { method: `keysetterm variant ${i}` },
+          evidence: { method: [input.segments![0]!.segment_id] },
+          missing: { method: null },
+        })),
+      }));
+      const runExtract = async (key: string) => {
+        const job = await e.app.processors!.submit({
+          schema_version: 1,
+          idempotency_key: key,
+          name: key,
+          processor: { id: "records", version: "2" },
+          spec: {
+            record_meaning: `Extract ${key}`,
+            fields: [{ name: "method", description: "Method" }],
+          },
+          inputs: [{ kind: "literature", literature_id: e.id }],
+        });
+        await e.app.processingTasks!.run(job.job_id);
+        expect(
+          (await e.app.processingTasks!.read(job.job_id)).failures,
+        ).toEqual([]);
+      };
+      await runExtract("ks-1");
+      await runExtract("ks-2");
+
+      const firstFull = await service.search(req("keysetterm", e.id, 20));
+      expect(firstFull.items).toHaveLength(8);
+      const expectedKeys = firstFull.items.map((item) =>
+        item.kind === "generated-result"
+          ? `${item.reference.result_id}\0${item.reference.record_id}`
+          : "",
+      );
+      expect(expectedKeys).toEqual([...expectedKeys].sort());
+
+      const seen: string[] = [];
+      let continuation: string | null = null;
+      let pageIndex = 0;
+      do {
+        const page = await service.search(
+          req("keysetterm", e.id, 1, continuation),
+        );
+        for (const item of page.items) {
+          if (item.kind !== "generated-result")
+            throw new Error("expected generated-result");
+          seen.push(`${item.reference.result_id}\0${item.reference.record_id}`);
+        }
+        continuation = page.continuation;
+        if (pageIndex === 0) {
+          // Insert a matching result between page 1 and page 2 so global BM25
+          // statistics change while the watermark stays pinned to page 1.
+          await runExtract("ks-interleaved");
+        }
+        pageIndex++;
+      } while (continuation !== null);
+
+      expect(seen).toEqual(expectedKeys);
+      expect(new Set(seen).size).toBe(8);
+
+      // Legacy cursor must reject injected bm25_score field even with a valid checksum.
+      const p1 = await service.search(req("keysetterm", e.id, 1));
+      const envelope = JSON.parse(
+        Buffer.from(p1.continuation!, "base64url").toString("utf8"),
+      ) as { payload: string; checksum: string };
+      const inner = JSON.parse(envelope.payload) as {
+        after: Record<string, unknown>;
+      };
+      inner.after.bm25_score = -1.25;
+      const payload = JSON.stringify(inner);
+      const checksum = createHash("sha256")
+        .update(JSON.stringify(payload))
+        .digest("hex");
+      const badCursor = Buffer.from(
+        JSON.stringify({ payload, checksum }),
+      ).toString("base64url");
+      await expect(
+        service.search(req("keysetterm", e.id, 1, badCursor)),
+      ).rejects.toMatchObject({ code: "context-cursor-invalid" });
+    } finally {
+      await service.close();
       await store.close();
       await e.close();
     }

@@ -5,7 +5,8 @@
 - [index.ts](index.ts) 实现可重建的材料索引。`build()` 强制读源。`refresh()` 按 SQLite 变更日志读取未处理的文献，按来源指纹校验后替换 active 中有变化的条目。`verify()` 显式核验全部来源文字、FTS 及哈希。
 - [refresh.ts](refresh.ts)：发布后的后台合并刷新；显式增量刷新与后台重建使用同一持久队列和工作者锁，运行期间的新请求合并到最新源 revision。重建来源进度由 index 的 build 回调提供，活跃索引状态由只读探针派生，队列私有序列不暴露到公开状态。请求先持久化再返回，页面断开不取消已接纳任务；失败可读、可显式重试。进程关闭中断构建，未完成意图保留给下次启动。
 - [query.ts](query.ts) 返回书目与固定文档上下文、来源证据和分页。相关度分页抵达前 1,000 条的末尾时结束。实际截断时返回 `relevance_limit: 1000`。正文命中的 `text_level` 来自已核验的固定版本。
-- [knowledge-query.ts](knowledge-query.ts)：当前混合上下文（schema 3）。先保留材料检索排序，再读取算子结果；材料落后时仍交付可核实的命中、缺口与续页，混合游标贯穿两分支核对 active 状态。结果按固定 ID 顺序续读，使用结果 ID、内容哈希和记录 ID，不读取旧知识 artifact。
+- [knowledge-query.ts](knowledge-query.ts)：当前混合上下文（schema 3/4）。先保留材料检索排序，再读取算子结果（底层复用单次有界 BM25 批查与每结果最多 2 条）；材料落后时仍交付可核实的命中、缺口与续页，混合游标贯穿两分支核对 active 状态。
+- [unified-search.ts](unified-search.ts)：统一检索服务（`UnifiedSearchService`），负责请求与响应合同校验、纯 RRF（`rrf-v1`，`k=60`、过时加工结果 `×0.7`）排序结果的进程内有界 LRU 游标缓存（最多 64 份，TTL 5 分钟；失效后凭 `fingerprint` 确定性重算）、`FUSION_CAP = 300` 截断与单路查询超出 300 名的续翻衔接。
 - [storage.ts](storage.ts)：离线检索存储适配。结果检索复用 [storage/processor-results.ts](../storage/processor-results.ts) 的投影、固定字节校验与证据解析，不维护第二份知识索引。
 - [model.ts](model.ts)：共享的检索错误与评分标识；索引服务直接引用此模块，避免仅为错误类型加载离线 SQLite 适配器，使无库 CLI 查询的 JSON 错误输出保持干净。
 

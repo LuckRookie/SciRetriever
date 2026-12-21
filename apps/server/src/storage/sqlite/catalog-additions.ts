@@ -23,6 +23,10 @@ import {
   backfillLiteratureVersionLinksInlineIfSmall,
   LITERATURE_VERSION_LINKS_ADDITION,
 } from "./literature-version-links-schema.js";
+import {
+  backfillRetrievalDocumentFtsInlineIfSmall,
+  RETRIEVAL_DOCUMENT_FTS_ADDITION,
+} from "./retrieval-document-fts-schema.js";
 import { CATALOG_ADDITIONS } from "./schema.js";
 import {
   CatalogSchemaError,
@@ -151,6 +155,8 @@ function runPostApplyHook(db: DatabaseSync, additionName: string): void {
     scheduleMaterialLevelsBackfillIfNeeded(db);
   if (additionName === LITERATURE_VERSION_LINKS_ADDITION.name)
     backfillLiteratureVersionLinksInlineIfSmall(db);
+  if (additionName === RETRIEVAL_DOCUMENT_FTS_ADDITION.name)
+    backfillRetrievalDocumentFtsInlineIfSmall(db);
 }
 
 /** Applies a built-in addition from the applying release under business admission. */

@@ -1,0 +1,273 @@
+import {
+  resolveQueryMaterialLevels,
+  type MaterialLevel,
+  type UnifiedSearchScope,
+} from "@sciretriever/contracts";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+
+const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+const {
+  visibleLiteratureSql,
+  visibleObjectSql,
+}: typeof import("./intake-visibility.js") = await import(
+  new URL("./intake-visibility" + suffix, import.meta.url).href
+);
+const {
+  historicalCollectionSql,
+  storedLibraryState,
+}: typeof import("./library-state.js") = await import(
+  new URL("./library-state" + suffix, import.meta.url).href
+);
+const { orderedMembersReady }: typeof import("./library-paging-state.js") =
+  await import(
+    new URL("./library-paging-state" + suffix, import.meta.url).href
+  );
+const { resolveLibraryTagIds }: typeof import("./tag-engine.js") = await import(
+  new URL("./tag-engine" + suffix, import.meta.url).href
+);
+
+export const UNIFIED_SMALL_WORKSET_LIMIT = 8_000;
+
+export interface UnifiedScopePredicate {
+  readonly sql: string;
+  readonly args: readonly SQLInputValue[];
+  readonly collectionReady: boolean;
+}
+
+export interface UnifiedSmallWorkset {
+  readonly ids: readonly string[];
+  readonly truncated: boolean;
+}
+
+const VALID_LEVELS: ReadonlySet<MaterialLevel> = new Set([
+  "none",
+  "original",
+  "text",
+  "proofread",
+]);
+
+function levelLiteral(level: MaterialLevel): string {
+  if (!VALID_LEVELS.has(level))
+    throw new Error(`invalid material level: ${String(level)}`);
+  return `'${level}'`;
+}
+
+function appendStateAndMetaPredicates(
+  scope: UnifiedSearchScope,
+  state: { readonly indexed: boolean; readonly generation: number },
+  idExpr: string,
+  add: (sql: string, ...values: SQLInputValue[]) => void,
+) {
+  const allowedLevels = resolveQueryMaterialLevels({
+    min_material_level: scope.min_material_level,
+    has_primary_pdf: scope.has_primary_pdf,
+    text_levels: scope.text_levels,
+  });
+  if (allowedLevels !== null && !allowedLevels.length) {
+    add("0");
+  } else if (allowedLevels !== null || scope.statuses.length > 0) {
+    const stateTerms: string[] = [];
+    const stateArgs: SQLInputValue[] = [];
+    if (allowedLevels !== null) {
+      const levelList = allowedLevels.map(levelLiteral).join(",");
+      if (state.indexed) stateTerms.push(`ls.material_level IN (${levelList})`);
+      else
+        add(
+          `COALESCE((SELECT CASE WHEN ls.generation=${state.generation} AND NOT EXISTS(SELECT 1 FROM library_state_dirty sd WHERE sd.literature_id=${idExpr}) THEN ls.material_level ELSE sr_derive_material_level(${idExpr}) END FROM library_literature_states ls WHERE ls.literature_id=${idExpr}), sr_derive_material_level(${idExpr})) IN (${levelList})`,
+        );
+    }
+    if (scope.statuses.length > 0) {
+      if (state.indexed) {
+        if (scope.statuses.length === 1) {
+          stateTerms.push("ls.status=?");
+          stateArgs.push(scope.statuses[0]!);
+        } else {
+          stateTerms.push("ls.status IN (SELECT value FROM json_each(?))");
+          stateArgs.push(JSON.stringify(scope.statuses));
+        }
+      } else {
+        add(
+          `COALESCE((SELECT CASE WHEN ls.generation=${state.generation} AND NOT EXISTS(SELECT 1 FROM library_state_dirty sd WHERE sd.literature_id=${idExpr}) THEN ls.status ELSE sr_derive_status(${idExpr}) END FROM library_literature_states ls WHERE ls.literature_id=${idExpr}), sr_derive_status(${idExpr})) IN (SELECT value FROM json_each(?))`,
+          JSON.stringify(scope.statuses),
+        );
+      }
+    }
+    if (state.indexed && stateTerms.length)
+      add(
+        `EXISTS(SELECT 1 FROM library_literature_states ls WHERE ls.literature_id=${idExpr} AND ${stateTerms.join(" AND ")})`,
+        ...stateArgs,
+      );
+  }
+
+  const metaTerms: string[] = [];
+  const metaArgs: SQLInputValue[] = [];
+  if (scope.publication_year_from !== null) {
+    metaTerms.push("m.publication_year>=?");
+    metaArgs.push(scope.publication_year_from);
+  }
+  if (scope.publication_year_to !== null) {
+    metaTerms.push("m.publication_year<=?");
+    metaArgs.push(scope.publication_year_to);
+  }
+  const addMetaAny = (column: string, values: readonly string[]) => {
+    if (values.length === 1) {
+      metaTerms.push(`${column}=?`);
+      metaArgs.push(values[0]!);
+    } else if (values.length > 1) {
+      metaTerms.push(`${column} IN (SELECT value FROM json_each(?))`);
+      metaArgs.push(JSON.stringify(values));
+    }
+  };
+  addMetaAny("m.language", scope.languages);
+  addMetaAny("m.publication_form", scope.publication_forms);
+  addMetaAny("m.article_kind", scope.article_kinds);
+  if (metaTerms.length)
+    add(
+      `EXISTS(SELECT 1 FROM literature_metadata m WHERE m.literature_id=${idExpr} AND ${metaTerms.join(" AND ")})`,
+      ...metaArgs,
+    );
+}
+
+/**
+ * Shared literature scope predicate builder used identically by all three
+ * unified-search branches (`bibliography`, `passage`, and `result` via
+ * `processor_result_literatures`). Every predicate hits a primary key or
+ * covering index and never scans full tables.
+ */
+export function buildUnifiedScopePredicate(
+  db: DatabaseSync,
+  scope: UnifiedSearchScope,
+  idExpr: string,
+): UnifiedScopePredicate {
+  const state = storedLibraryState(db).readPlan();
+  const membersReady = orderedMembersReady(db);
+  const terms: string[] = [visibleLiteratureSql(idExpr)];
+  const args: SQLInputValue[] = [];
+  const add = (sql: string, ...values: SQLInputValue[]) => {
+    terms.push(sql);
+    args.push(...values);
+  };
+
+  if (scope.collection_scope === "collected") {
+    add(
+      state.collectionReady
+        ? `EXISTS(SELECT 1 FROM library_collected lc WHERE lc.literature_id=${idExpr})`
+        : `(EXISTS(SELECT 1 FROM library_collected lc WHERE lc.literature_id=${idExpr}) OR ${historicalCollectionSql(idExpr)})`,
+    );
+  } else if (scope.collection_scope === "candidates") {
+    add(
+      `NOT EXISTS(SELECT 1 FROM library_collected lc WHERE lc.literature_id=${idExpr})${
+        state.collectionReady
+          ? ""
+          : ` AND NOT ${historicalCollectionSql(idExpr)}`
+      }`,
+    );
+  }
+
+  if (scope.literature_ids.length === 1) {
+    add(`${idExpr}=?`, scope.literature_ids[0]!);
+  } else if (scope.literature_ids.length > 1) {
+    add(
+      `${idExpr} IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(scope.literature_ids),
+    );
+  }
+
+  if (scope.folder) {
+    if (membersReady) {
+      add(
+        `EXISTS(SELECT 1 FROM library_ordered_members om WHERE om.kind=? AND om.scope_id=? AND om.literature_id=${idExpr})`,
+        scope.folder.include_descendants ? "folder-tree" : "folder",
+        scope.folder.id,
+      );
+    } else {
+      const folderIds = scope.folder.include_descendants
+        ? "WITH RECURSIVE descendants(id) AS (SELECT folder_id FROM folders WHERE folder_id=? UNION SELECT f.folder_id FROM folders f JOIN descendants d ON f.parent_id=d.id) SELECT id FROM descendants"
+        : "SELECT folder_id FROM folders WHERE folder_id=?";
+      add(
+        `EXISTS(SELECT 1 FROM folder_members fm WHERE fm.literature_id=${idExpr} AND ${visibleObjectSql("folder-member", "json_array(fm.folder_id,fm.literature_id)")} AND ${visibleObjectSql("folder", "fm.folder_id")} AND fm.folder_id IN (${folderIds}))`,
+        scope.folder.id,
+      );
+    }
+  }
+
+  if (scope.tags?.ids.length) {
+    const tagIds = resolveLibraryTagIds(db, scope.tags.ids);
+    if (!tagIds.length) {
+      add("0");
+    } else {
+      add(
+        `EXISTS(SELECT 1 FROM literature_tag_items ti WHERE ti.literature_id=${idExpr} AND ti.tag_id IN (SELECT value FROM json_each(?))${
+          scope.tags.mode === "primary" ? " AND ti.rank=1" : ""
+        })`,
+        JSON.stringify(tagIds),
+      );
+    }
+  }
+
+  appendStateAndMetaPredicates(scope, state, idExpr, add);
+
+  return {
+    sql: terms.join(" AND "),
+    args,
+    collectionReady: state.collectionReady,
+  };
+}
+
+/**
+ * Detect bounded small worksets (explicit `literature_ids`, small folders, or
+ * small collected sets <= 8,000) so member-driven lookup avoids scanning a
+ * million-row FTS posting list and never misses older-rowid members.
+ */
+export function resolveSmallWorkset(
+  db: DatabaseSync,
+  scope: UnifiedSearchScope,
+): UnifiedSmallWorkset | null {
+  const limit = UNIFIED_SMALL_WORKSET_LIMIT;
+  if (scope.literature_ids.length > 0) {
+    return { ids: scope.literature_ids, truncated: false };
+  }
+  if (scope.folder) {
+    const membersReady = orderedMembersReady(db);
+    const rows = membersReady
+      ? (db
+          .prepare(
+            "SELECT literature_id FROM library_ordered_members WHERE kind=? AND scope_id=? LIMIT ?",
+          )
+          .all(
+            scope.folder.include_descendants ? "folder-tree" : "folder",
+            scope.folder.id,
+            limit + 1,
+          ) as { literature_id: string }[])
+      : (db
+          .prepare(
+            `SELECT DISTINCT fm.literature_id
+             FROM folder_members fm
+             WHERE fm.folder_id IN (${
+               scope.folder.include_descendants
+                 ? "WITH RECURSIVE descendants(id) AS (SELECT folder_id FROM folders WHERE folder_id=? UNION SELECT f.folder_id FROM folders f JOIN descendants d ON f.parent_id=d.id) SELECT id FROM descendants"
+                 : "SELECT folder_id FROM folders WHERE folder_id=?"
+             })
+               AND ${visibleObjectSql("folder-member", "json_array(fm.folder_id,fm.literature_id)")}
+               AND ${visibleObjectSql("folder", "fm.folder_id")}
+             LIMIT ?`,
+          )
+          .all(scope.folder.id, limit + 1) as { literature_id: string }[]);
+    if (rows.length <= limit) {
+      return { ids: rows.map((r) => r.literature_id), truncated: false };
+    }
+    return null;
+  }
+  if (
+    scope.collection_scope === "collected" &&
+    storedLibraryState(db).readPlan().collectionReady
+  ) {
+    const rows = db
+      .prepare("SELECT literature_id FROM library_collected LIMIT ?")
+      .all(limit + 1) as { literature_id: string }[];
+    if (rows.length <= limit) {
+      return { ids: rows.map((r) => r.literature_id), truncated: false };
+    }
+  }
+  return null;
+}

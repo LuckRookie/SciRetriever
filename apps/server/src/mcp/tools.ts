@@ -796,6 +796,13 @@ export const QUERY_TOOLS: readonly Tool[] = [
     }),
   ),
   tool(
+    "search_unified",
+    "Unified RRF search across bibliography, full-text passages, and processor results. request: {query, kinds?: ['bibliography','passage','result'], scope? (default collection_scope:'collected'; filters: literature_ids, folder, tags, min_material_level, text_levels, has_primary_pdf, statuses, year/language/form/kind), limit?: 1-50, cursor?}. Read-only.",
+    object({
+      request: { type: "object" },
+    }),
+  ),
+  tool(
     "read_task",
     "Alias of inspect_task (same arguments and response). Read durable task state, progress {total,done,published?}, paginated targets (default limit 100 via target_cursor/target_limit), result references, failures, bounded acquisition_traces, and paginated events (default event_limit 0; pass event_limit/event_cursor to page events). accepted/queued/running is not a completed scientific result.",
     TASK_READ_SCHEMA,
@@ -1563,6 +1570,7 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     summary:
       "Inspect document segments, translations, figures, reference texts, evidence, artifacts, reading history, and archive state.",
     tools: [
+      "search_unified",
       "document_inspect",
       "document_annotation",
       "read_artifact_chunk",

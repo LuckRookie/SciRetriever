@@ -63,6 +63,7 @@ const SPEC_CORE_TOOLS = [
 
 const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
   reading: [
+    "search_unified",
     "document_inspect",
     "document_annotation",
     "read_artifact_chunk",
@@ -196,7 +197,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(113);
+    expect(catalogNames.length).toBe(114);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
     for (const promoted of [
       "search_context",

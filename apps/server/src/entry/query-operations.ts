@@ -48,6 +48,7 @@ import {
 import { ProofreadError } from "../proofread/service.js";
 import { KnowledgeContextError } from "../retrieval/knowledge-query.js";
 import { MaterialContextError } from "../retrieval/query.js";
+import { UnifiedSearchError } from "../retrieval/unified-search.js";
 import { TagError } from "../tags/rules.js";
 import {
   exportBibliographyRequest,
@@ -187,6 +188,7 @@ export const QUERY_OPERATIONS = [
   "analysis-inputs",
   "context",
   "knowledge-context",
+  "unified-search",
   "extraction-prepare",
   "extraction-operation-read",
   "extraction-receipt",
@@ -292,18 +294,13 @@ async function readQuery(
       throw cause;
     }
   }
-  if (operation === "archive-arrangement") {
-    if (!q.archiveArrangement) unavailable();
-    return q.archiveArrangement.read(value, signal);
-  }
-  if (operation === "tags") {
-    if (!q.tags) unavailable();
-    return queryTags(q.tags, value, signal);
-  }
+  if (operation === "archive-arrangement")
+    return (q.archiveArrangement ?? unavailable()).read(value, signal);
+  if (operation === "tags")
+    return queryTags(q.tags ?? unavailable(), value, signal);
   if (operation === "metadata-fields") {
-    if (!q.metadataFields) unavailable();
     const r = operationRecord(value, ["literature_id"]);
-    const result = await q.metadataFields.read(
+    const result = await (q.metadataFields ?? unavailable()).read(
       parseLiteratureId(r.literature_id),
       signal,
     );
@@ -315,10 +312,8 @@ async function readQuery(
       fields: result.field_states,
     };
   }
-  if (operation === "document-annotation") {
-    if (!q.annotationRead) unavailable();
-    return q.annotationRead.read(value, signal);
-  }
+  if (operation === "document-annotation")
+    return (q.annotationRead ?? unavailable()).read(value, signal);
   if (operation === "processor-runs" || operation === "literature-results") {
     if (!q.reviewRead) unavailable();
     if (operation === "processor-runs")
@@ -660,11 +655,15 @@ async function readQuery(
       );
     }
     case "context":
-      if (!q.context) unavailable();
-      return q.context.search(value, signal);
     case "knowledge-context":
-      if (!q.knowledgeContext) unavailable();
-      return q.knowledgeContext.search(value, signal);
+    case "unified-search":
+      return (
+        {
+          context: q.context,
+          "knowledge-context": q.knowledgeContext,
+          "unified-search": q.unifiedSearch,
+        }[operation] ?? unavailable()
+      ).search(value, signal);
     case "extraction-prepare":
       if (!q.extractionPreparation) unavailable();
       return q.extractionPreparation.prepare(value, signal);
@@ -774,6 +773,7 @@ export function isQueryFailure(
     error instanceof DocumentReadError ||
     error instanceof MaterialContextError ||
     error instanceof KnowledgeContextError ||
+    error instanceof UnifiedSearchError ||
     error instanceof ExtractionDeliveryError ||
     error instanceof ExtractionPreparationError ||
     error instanceof ExtractionSpecError ||

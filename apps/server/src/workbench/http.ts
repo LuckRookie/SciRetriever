@@ -139,6 +139,22 @@ import {
 } from "../translation/translated-page.js";
 import { RetrievalIndexError } from "../retrieval/index.js";
 import { KnowledgeContextError } from "../retrieval/knowledge-query.js";
+import { UnifiedSearchError } from "../retrieval/unified-search.js";
+function isContextLikeError(
+  error: unknown,
+): error is MaterialContextError | KnowledgeContextError | UnifiedSearchError {
+  return (
+    error instanceof MaterialContextError ||
+    error instanceof KnowledgeContextError ||
+    error instanceof UnifiedSearchError
+  );
+}
+const CONTEXT_BAD_REQUEST_CODES = new Set([
+  "context-cursor-invalid",
+  "context-budget-invalid",
+  "context-tokenizer-unsupported",
+  "unified-search-cursor-invalid",
+]);
 import { MaterialContextError } from "../retrieval/query.js";
 import { ProcessorQueryError } from "../storage/processor-results.js";
 import { ExtractionStorageError } from "../storage/sqlite/worker.js";
@@ -3938,15 +3954,20 @@ function createQueryHttpHandler(
         return;
       }
       case "/api/v1/query/extraction-prepare":
-      case "/api/v1/query/context": {
+      case "/api/v1/query/context":
+      case "/api/v1/query/unified-search": {
         const operation =
           url.pathname === "/api/v1/query/extraction-prepare"
             ? "extraction-prepare"
-            : "context";
+            : url.pathname === "/api/v1/query/unified-search"
+              ? "unified-search"
+              : "context";
         if (
           operation === "context"
             ? !application.context
-            : !application.extractionPreparation
+            : operation === "unified-search"
+              ? !application.unifiedSearch
+              : !application.extractionPreparation
         ) {
           json(response, 503, {
             protocol_version: 1,
@@ -4369,65 +4390,59 @@ function createQueryHttpHandler(
           json(response, 400, { protocol_version: 1, code: error.code });
           return;
         }
-        const code =
-          error instanceof MaterialContextError ||
-          error instanceof KnowledgeContextError
+        const code = isContextLikeError(error)
+          ? error.code
+          : error instanceof DocumentReadError
             ? error.code
-            : error instanceof DocumentReadError
-              ? error.code
-              : error instanceof ContractValidationError ||
-                  error instanceof WorkbenchInputError
-                ? "invalid-command"
-                : error instanceof ManualPdfInputError ||
-                    error instanceof LiteraturePublicationError ||
-                    error instanceof CandidateAcceptanceError
-                  ? error.code
-                  : error instanceof PdfAcceptanceError
-                    ? "manual-pdf-invalid"
-                    : error instanceof LiteratureNotFoundError
-                      ? "literature-not-found"
-                      : error instanceof LiteratureQueryError
-                        ? "query-reference-invalid"
-                        : "query-unavailable";
-        const status =
-          error instanceof MaterialContextError ||
-          error instanceof KnowledgeContextError
-            ? error.code === "context-cursor-invalid" ||
-              error.code === "context-budget-invalid" ||
-              error.code === "context-tokenizer-unsupported"
+            : error instanceof ContractValidationError ||
+                error instanceof WorkbenchInputError
+              ? "invalid-command"
+              : error instanceof ManualPdfInputError ||
+                  error instanceof LiteraturePublicationError ||
+                  error instanceof CandidateAcceptanceError
+                ? error.code
+                : error instanceof PdfAcceptanceError
+                  ? "manual-pdf-invalid"
+                  : error instanceof LiteratureNotFoundError
+                    ? "literature-not-found"
+                    : error instanceof LiteratureQueryError
+                      ? "query-reference-invalid"
+                      : "query-unavailable";
+        const status = isContextLikeError(error)
+          ? CONTEXT_BAD_REQUEST_CODES.has(error.code)
+            ? 400
+            : 503
+          : error instanceof DocumentReadError
+            ? error.code === "document-invalid"
               ? 400
-              : 503
-            : error instanceof DocumentReadError
-              ? error.code === "document-invalid"
+              : error.code === "material-stale"
+                ? 409
+                : error.code === "document-missing" ||
+                    error.code === "material-missing"
+                  ? 404
+                  : error.code === "document-v3-required" ||
+                      error.code === "document-unsupported"
+                    ? 422
+                    : error.code === "translation-unavailable" ||
+                        error.code === "layers-unavailable"
+                      ? 409
+                      : 503
+            : error instanceof ContractValidationError ||
+                error instanceof WorkbenchInputError
+              ? 400
+              : error instanceof ManualPdfInputError ||
+                  error instanceof PdfAcceptanceError ||
+                  (error instanceof LiteraturePublicationError &&
+                    error.code !== "primary-asset-conflict")
                 ? 400
-                : error.code === "material-stale"
-                  ? 409
-                  : error.code === "document-missing" ||
-                      error.code === "material-missing"
+                : error instanceof CandidateAcceptanceError &&
+                    error.code === "literature-not-found"
+                  ? 404
+                  : error instanceof LiteratureNotFoundError
                     ? 404
-                    : error.code === "document-v3-required" ||
-                        error.code === "document-unsupported"
-                      ? 422
-                      : error.code === "translation-unavailable" ||
-                          error.code === "layers-unavailable"
-                        ? 409
-                        : 503
-              : error instanceof ContractValidationError ||
-                  error instanceof WorkbenchInputError
-                ? 400
-                : error instanceof ManualPdfInputError ||
-                    error instanceof PdfAcceptanceError ||
-                    (error instanceof LiteraturePublicationError &&
-                      error.code !== "primary-asset-conflict")
-                  ? 400
-                  : error instanceof CandidateAcceptanceError &&
-                      error.code === "literature-not-found"
-                    ? 404
-                    : error instanceof LiteratureNotFoundError
-                      ? 404
-                      : error instanceof LiteratureQueryError
-                        ? 409
-                        : 503;
+                    : error instanceof LiteratureQueryError
+                      ? 409
+                      : 503;
         json(response, status, {
           protocol_version: 1,
           code,

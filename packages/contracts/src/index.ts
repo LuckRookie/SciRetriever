@@ -67,6 +67,7 @@ export * from "./literature-recognition.js";
 import { parseIntakeBatchId, type IntakeBatchId } from "./intake.js";
 export * from "./capture.js";
 export * from "./long-document.js";
+export * from "./unified-search.js";
 import {
   parseLongDocumentInfo,
   type LongDocumentInfo,

@@ -47,6 +47,7 @@ const EXPECTED_CATALOG_ADDITION_ORDER = [
   "library-material-levels",
   "material-level-gating",
   "literature-version-links",
+  "retrieval-document-fts",
 ] as const;
 
 type ExpectedCatalogAdditionName =

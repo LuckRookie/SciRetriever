@@ -90,6 +90,7 @@ const ftsShadows = [
   "literature_search_fts",
   "tag_search",
   "retrieval_fts",
+  "retrieval_document_fts",
   "processor_result_fts",
   "processor_collection_fts",
 ].flatMap((prefix) =>

@@ -278,6 +278,7 @@ import {
 } from "../retrieval/refresh.js";
 import { RetrievalIndexService } from "../retrieval/index.js";
 import { KnowledgeContextService } from "../retrieval/knowledge-query.js";
+import { UnifiedSearchService } from "../retrieval/unified-search.js";
 import { MaterialContextService } from "../retrieval/query.js";
 import { ExecutionRepository } from "../storage/execution/repository.js";
 import { ArtifactReclaimer } from "../storage/files/reclamation.js";
@@ -557,6 +558,7 @@ export interface QueryApplication {
   > | null;
   readonly context: MaterialContextService | null;
   readonly knowledgeContext: KnowledgeContextService | null;
+  readonly unifiedSearch?: UnifiedSearchService | null;
   close(): Promise<void>;
 }
 export interface QueryApplicationOptions {
@@ -3060,6 +3062,7 @@ export async function createQueryApplication(
   let extractionRead: ExtractionDeliveryService | null = null;
   let context: MaterialContextService | null = null;
   let knowledgeContext: KnowledgeContextService | null = null;
+  let unifiedSearch: UnifiedSearchService | null = null;
   let processorRead: SqliteProcessorStorage | null = null;
   let queryAttachments: AttachmentService | undefined;
   const importSessions = new ImportSessionReadService(database);
@@ -3076,6 +3079,7 @@ export async function createQueryApplication(
         () => queryAttachments?.close(),
         async () => processorRead?.close(),
         async () => knowledgeContext?.close(),
+        async () => unifiedSearch?.close(),
         async () => context?.close(),
         async () => retrievalDatabase?.close(),
         async () => documentRead?.close(),
@@ -3220,21 +3224,22 @@ export async function createQueryApplication(
       new LiteratureMetadataService(database),
       null,
     );
+    const arrangeMethodHash = await sha256(
+      canonicalJsonBytes({
+        method: "archive-arrange-v2",
+        proofread: { model: configuration.proofread.model },
+        models: configuration.models,
+        analyze: configuration.analyze,
+        tags: configuration.tags,
+      }),
+    );
     const archiveReuse = new ArchiveReusePreview(
       database,
       files,
       rawParseRead,
       previewTags,
       identities,
-      await sha256(
-        canonicalJsonBytes({
-          method: "archive-arrange-v2",
-          proofread: { model: configuration.proofread.model },
-          models: configuration.models,
-          analyze: configuration.analyze,
-          tags: configuration.tags,
-        }),
-      ),
+      arrangeMethodHash,
       configuration.parsing.archive_profile,
       undefined,
       configuration.translation.target_language,
@@ -3288,15 +3293,7 @@ export async function createQueryApplication(
       previewTags,
       configuration.parsing.archive_profile,
       (state, signal) => archiveReuse.reusable(state, signal),
-      await sha256(
-        canonicalJsonBytes({
-          method: "archive-arrange-v2",
-          proofread: { model: configuration.proofread.model },
-          models: configuration.models,
-          analyze: configuration.analyze,
-          tags: configuration.tags,
-        }),
-      ),
+      arrangeMethodHash,
       (part, signal) => archiveReuse.textWork(part, signal),
       (literatureId, part, signal) =>
         archiveReuse.translationPending(literatureId, part, signal),
@@ -3387,6 +3384,7 @@ export async function createQueryApplication(
       )),
       context,
       knowledgeContext,
+      unifiedSearch: (unifiedSearch = new UnifiedSearchService(database)),
       indexRefreshStatus: () =>
         readIndexRefreshStatus(
           `${catalogPath}.index-refresh.json`,

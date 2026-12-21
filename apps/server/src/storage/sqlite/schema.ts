@@ -18,9 +18,7 @@ const {
 }: typeof import("./library-paging-schema.js") = await import(
   new URL("./library-paging-schema" + suffix, import.meta.url).href
 );
-export const {
-  LIBRARY_ADDED_AT_ORDER_ADDITION,
-}: typeof import("./library-added-at-schema.js") = await import(
+export const { LIBRARY_ADDED_AT_ORDER_ADDITION } = await import(
   new URL("./library-added-at-schema" + suffix, import.meta.url).href
 );
 export const {
@@ -34,10 +32,11 @@ const {
 }: typeof import("./library-material-levels-schema.js") = await import(
   new URL("./library-material-levels-schema" + suffix, import.meta.url).href
 );
-export const {
-  LITERATURE_VERSION_LINKS_ADDITION,
-}: typeof import("./literature-version-links-schema.js") = await import(
+export const { LITERATURE_VERSION_LINKS_ADDITION } = await import(
   new URL("./literature-version-links-schema" + suffix, import.meta.url).href
+);
+export const { RETRIEVAL_DOCUMENT_FTS_ADDITION } = await import(
+  new URL("./retrieval-document-fts-schema" + suffix, import.meta.url).href
 );
 const { DEFAULT_DOCUMENT_LEFT_JOIN }: typeof import("./document-defaults.js") =
   await import(new URL("./document-defaults" + suffix, import.meta.url).href);
@@ -1553,6 +1552,7 @@ export const CATALOG_ADDITIONS = [
   LIBRARY_MATERIAL_LEVELS_ADDITION,
   MATERIAL_LEVEL_GATING_ADDITION,
   LITERATURE_VERSION_LINKS_ADDITION,
+  RETRIEVAL_DOCUMENT_FTS_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

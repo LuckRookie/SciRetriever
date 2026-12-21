@@ -149,6 +149,7 @@ const REQUEST_WRAPPED_TOOLS = new Set([
   "document_read",
   "document_inspect",
   "search_context",
+  "search_unified",
   "read_references",
   "prepare_extraction",
   "processor_query",
@@ -808,6 +809,8 @@ export function createMcpServer(options: McpOptions = {}) {
         args.request,
         signal,
       );
+    if (name === "search_unified")
+      return executeQuery(q, "unified-search", args.request, signal);
     const routes: Readonly<Record<string, QueryOperation>> = {
       list_tasks: "task-list",
       read_artifact_chunk: "artifact-chunk",

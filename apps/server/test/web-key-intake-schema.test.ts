@@ -19,6 +19,7 @@ import {
   PROCESSOR_PROJECTION_DIRTY_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
   LITERATURE_VERSION_LINKS_ADDITION,
+  RETRIEVAL_DOCUMENT_FTS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 import { withoutWebKeyIntake } from "./web-key-intake-fixture.js";
@@ -362,6 +363,29 @@ it("rebuilds the three intake tables via web-key-intake keeping all rows, foreig
       value: {
         name: LITERATURE_VERSION_LINKS_ADDITION.name,
         ddl_fingerprint: LITERATURE_VERSION_LINKS_ADDITION.ddl_fingerprint,
+      },
+    });
+    await expect(inspectCatalogSchema(catalogPath)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: RETRIEVAL_DOCUMENT_FTS_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          catalogPath,
+          "--addition",
+          RETRIEVAL_DOCUMENT_FTS_ADDITION.name,
+        ],
+        { home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({
+      code: 0,
+      value: {
+        name: RETRIEVAL_DOCUMENT_FTS_ADDITION.name,
+        ddl_fingerprint: RETRIEVAL_DOCUMENT_FTS_ADDITION.ddl_fingerprint,
       },
     });
     await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({
