@@ -382,6 +382,7 @@ it("skips software items before PDF acquisition channels while acquiring normal 
       }),
     ).toEqual({ counts: queryPreview.counts, items: [] });
     expect(queryPreview.counts).toEqual({
+      collection_scope: "collected",
       matched: 2,
       process: 1,
       skipped_has_pdf: 0,

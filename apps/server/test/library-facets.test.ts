@@ -29,7 +29,7 @@ it("counts direct active tags and complete layer coverage over whole and filtere
     };
     expect(
       parseLibraryFacets(await app.library.facets({ query: {}, limit: 30 })),
-    ).toEqual(empty);
+    ).toEqual({ ...empty, collection_scope: "collected" });
     const papers = [
       ["Scope A", ["Energy", "energy", "ＡＩ"], ["Physics", "Materials"]],
       ["Scope B", ["AI", "Unmapped"], ["physics"]],
@@ -67,7 +67,7 @@ it("counts direct active tags and complete layer coverage over whole and filtere
     );
     const read = async (query: unknown, limit = 30) =>
       parseLibraryFacets(await app.library.facets({ query, limit }));
-    const all = await read({});
+    const all = await read({ collection_scope: "all" });
     expect(all.total).toBe(6);
     expect(all.coverage).toEqual({ tags: 5, keywords: 4, subject_terms: 4 });
     expect(all.tags).toEqual([
@@ -106,19 +106,27 @@ it("counts direct active tags and complete layer coverage over whole and filtere
       count: 1,
       tag: null,
     });
-    const short = await read({}, 1);
+    const short = await read({ collection_scope: "all" }, 1);
     expect(short.coverage).toEqual(all.coverage);
     expect(short.tags).toEqual(all.tags.slice(0, 1));
     expect(short.keywords).toEqual(all.keywords.slice(0, 1));
     expect(short.subject_terms).toEqual(all.subject_terms.slice(0, 1));
     // Leaves are directly usable filters. Parent/child filtering is deliberately unchanged.
     for (const tag of all.tags.filter((t) => t.tag_id !== parent)) {
-      const filtered = await read({ tags: { ids: [tag.tag_id], mode: "any" } });
+      const filtered = await read({
+        collection_scope: "all",
+        tags: { ids: [tag.tag_id], mode: "any" },
+      });
       expect(filtered.total).toBe(tag.count);
     }
-    expect((await read({ tags: { ids: [parent], mode: "any" } })).total).toBe(
-      2,
-    );
+    expect(
+      (
+        await read({
+          collection_scope: "all",
+          tags: { ids: [parent], mode: "any" },
+        })
+      ).total,
+    ).toBe(2);
     const partial = await read({ title: "Scope" });
     expect(partial.total).toBe(3);
     expect(partial.coverage).toEqual({
@@ -139,13 +147,22 @@ it("counts direct active tags and complete layer coverage over whole and filtere
       tag_id: ai,
       name: "AI",
     });
-    expect((await read({ subject_terms: ["biology"] })).coverage).toEqual({
+    expect(
+      (await read({ collection_scope: "all", subject_terms: ["biology"] }))
+        .coverage,
+    ).toEqual({
       tags: 2,
       keywords: 1,
       subject_terms: 2,
     });
-    expect(await read({ title: "does not exist" })).toEqual(empty);
-    expect(await read({ text: "!!!" })).toEqual(empty);
+    expect(await read({ title: "does not exist" })).toEqual({
+      ...empty,
+      collection_scope: "all",
+    });
+    expect(await read({ text: "!!!" })).toEqual({
+      ...empty,
+      collection_scope: "all",
+    });
     const batch = await startIntake(
       app.database,
       "topic",

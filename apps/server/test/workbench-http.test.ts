@@ -59,7 +59,7 @@ it("returns paper full-text counts and version PDF counts from the shared librar
     expect(response.status).toBe(200);
     expect(JSON.parse(response.text)).toEqual({
       protocol_version: 1,
-      result: FULL_TEXT_GLOBAL_EXPECTED,
+      result: { ...FULL_TEXT_GLOBAL_EXPECTED, collection_scope: "all" },
     });
     const selected = await request(
       server.origin,
@@ -80,6 +80,7 @@ it("returns paper full-text counts and version PDF counts from the shared librar
     expect(selected.status).toBe(200);
     expect(JSON.parse(selected.text).result).toEqual({
       ...FULL_TEXT_EXPECTED,
+      collection_scope: "all",
       total: 2,
       unavailable_pdf: 0,
       with_primary_pdf: 2,

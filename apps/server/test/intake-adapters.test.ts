@@ -153,6 +153,7 @@ it("shares batch, facets, preview and rename shapes over HTTP and MCP without st
       const expected = await web(operation, request);
       if (operation === "library-facets")
         expect(parseLibraryFacets(expected)).toEqual({
+          collection_scope: "all",
           total: 1,
           coverage: { tags: 1, keywords: 1, subject_terms: 1 },
           tags: [{ tag_id: tagId, value: "能量", count: 1 }],

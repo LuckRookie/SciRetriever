@@ -115,6 +115,7 @@ policy_overrides = [{ rate_limit_group = "browser-generic", minimum_start_interv
 `);
     expect(configuration.models["openai/vision-model"]).toEqual({
       reasoning: "default",
+      adaptive_thinking: false,
       image: true,
       stream: false,
       shared: false,
@@ -148,6 +149,7 @@ base_url = "https://example.invalid/v1"
     ]);
     expect(configuration.models["test/name[with]brackets"]).toEqual({
       reasoning: "default",
+      adaptive_thinking: false,
       image: false,
       stream: true,
       shared: false,
