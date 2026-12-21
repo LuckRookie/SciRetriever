@@ -134,8 +134,9 @@ it("shows tag names, the paper's folders and no technical details, and copies th
 }, 60000);
 
 /**
- * At 1440 wide, with one Agent's “给你看” keeping “进行中” open at the
- * bottom right.
+ * At 1440 wide, with one Agent's “给你看” waiting in “进行中”. On the
+ * library it is folded to its chip, 12 px above the 找 ball at the main
+ * area's lower right (page specs “找”球, changelog 2026-12-15).
  */
 async function withShow(w: Awaited<ReturnType<typeof nextWorkspace>>) {
   const page = w.page;
@@ -152,22 +153,26 @@ async function withShow(w: Awaited<ReturnType<typeof nextWorkspace>>) {
   );
   await page.reload();
   const area = page.getByRole("region", { name: "进行中" });
-  await area.waitFor({ timeout: 20_000 });
-  return { page, area };
+  const chip = page.locator(".progress-chip");
+  await chip.waitFor({ timeout: 20_000 });
+  return { page, area, chip };
 }
+/** The right edge of what shows of “进行中”. */
+const rightOf = async (shown: Locator) => {
+  const box = (await shown.boundingBox())!;
+  return box.x + box.width;
+};
 
 it("keeps “进行中” clear of the library's right column and the reader's right panel (page specs “进行中 → 位置与开合”)", async () => {
   const w = await nextWorkspace();
   try {
-    const { page, area } = await withShow(w);
+    const { page, area, chip } = await withShow(w);
     const preview = page.getByRole("region", { name: "文献预览", exact: true });
     await preview.waitFor();
     const viewport = page.viewportSize()!.width;
-    const right = async () => {
-      const box = (await area.boundingBox())!;
-      return box.x + box.width;
-    };
+    const right = () => rightOf(chip);
     // Beside the right column: at the main area's bottom right.
+    expect(await area.count()).toBe(0);
     const column = (await preview.boundingBox())!;
     await expect.poll(right).toBeLessThanOrEqual(column.x);
     expect(await right()).toBeGreaterThan(column.x - 40);
@@ -192,7 +197,7 @@ it("keeps “进行中” clear of the library's right column and the reader's r
     await area.waitFor();
     const side = (await panel.boundingBox())!;
     expect(side.x + side.width).toBeGreaterThan(viewport - 2);
-    await expect.poll(right).toBeLessThanOrEqual(side.x);
+    await expect.poll(() => rightOf(area)).toBeLessThanOrEqual(side.x);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -215,7 +220,7 @@ const reachable = (scope: Locator) =>
 it("gives way to the selection bar, open only while pressed open, and folds on the task page (page specs “进行中 → 位置与开合”)", async () => {
   const w = await nextWorkspace();
   try {
-    const { page, area } = await withShow(w);
+    const { page, area, chip } = await withShow(w);
     // The right column open too, as at 1440 in the design review.
     await row(page, ready).locator(".paper-citation").click();
     for (const title of [ready, "Unparsed source"]) {
@@ -228,7 +233,6 @@ it("gives way to the selection bar, open only while pressed open, and folds on t
     // and the chip stands clear of the bar.
     await expect.poll(() => reachable(bar)).toBe(true);
     expect(await area.count()).toBe(0);
-    const chip = page.locator(".progress-chip");
     expect(await chip.textContent()).toContain("1 项待查看");
     // Pressed open, it stays open while the pointer is on it, and folds
     // again once the pointer has left.
@@ -239,9 +243,11 @@ it("gives way to the selection bar, open only while pressed open, and folds on t
     expect(await area.isVisible()).toBe(true);
     await page.mouse.move(400, 120);
     await area.waitFor({ state: "detached" });
-    // The bar gone, it opens again by itself.
+    // The bar gone, it stays the chip above the 找 ball.
     await bar.getByRole("button", { name: "取消选择", exact: true }).click();
-    await area.waitFor();
+    await bar.waitFor({ state: "detached" });
+    expect(await area.count()).toBe(0);
+    await chip.waitFor();
     // The task page lists the same work: folded there.
     await page.goto(`${w.origin}/?view=task`);
     await chip.waitFor({ timeout: 20_000 });

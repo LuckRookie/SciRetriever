@@ -116,7 +116,11 @@
     clip-path: circle(0% at var(--ink-x, 50%) var(--ink-y, 50%));
     transition: clip-path 380ms var(--ease-out);
   }
+  /* The word then stands on the ink: the ink is its ground colour too,
+     under the paper's gradient (unseen), for whatever reads colours and
+     not gradients. */
   .ball[data-inked] {
+    background-color: var(--ball-ink-mid);
     color: var(--ball-ink-fg);
   }
   .ball[data-inked] .ball-ink {

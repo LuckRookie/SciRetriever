@@ -30,6 +30,12 @@ import {
 import { syntheticReadingPdf } from "./reading-pdf-fixture.js";
 import { readerToLibrary, readerView } from "./reader-controls.js";
 
+/** List or table, from the toolbar's “显示” menu (page specs “工具条”). */
+async function display(page: Page, name: "列表" | "表格") {
+  await page.getByRole("button", { name: "显示", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
 it("paginates a 30,000-record library, bounds rendered rows, restores scroll and selection, and explains over-limit actions", async () => {
   const started = Date.now();
   const w = await nextWorkspace({
@@ -301,7 +307,7 @@ it("paginates a 30,000-record library, bounds rendered rows, restores scroll and
     await expect.poll(() => count.textContent()).toBe("共 30,002 篇");
 
     // The table pages and bounds the DOM the same way (page specs “文献库”).
-    await p.getByRole("tab", { name: "表格", exact: true }).click();
+    await display(p, "表格");
     const tableRows = p.locator('.paper-row[data-display="table"]');
     await tableRows.first().waitFor();
     expect(await tableRows.count()).toBeLessThan(60);
@@ -348,13 +354,15 @@ it("paginates a 30,000-record library, bounds rendered rows, restores scroll and
     // The display is this browser's choice: it is still the table after a reload.
     await p.reload();
     await tableRows.first().waitFor();
+    await p.getByRole("button", { name: "显示", exact: true }).click();
     expect(
       await p
-        .getByRole("tab", { name: "表格", exact: true })
-        .getAttribute("aria-selected"),
+        .getByRole("menuitem", { name: "表格", exact: true })
+        .getAttribute("data-checked"),
     ).toBe("true");
+    await p.keyboard.press("Escape");
     expect(await tableRows.count()).toBeLessThan(60);
-    await p.getByRole("tab", { name: "列表", exact: true }).click();
+    await display(p, "列表");
     await p.locator('.paper-row[data-display="list"]').first().waitFor();
     // Scrolled, only the title row stays; the search box and the material
     // classes go with the page, and “回到顶部” brings them back (page specs

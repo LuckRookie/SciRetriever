@@ -1793,8 +1793,14 @@ export async function renderDocument(
         ? { ...described.layers, target_language: null }
         : described.layers;
     const data = await readLayers(ctx, docId, layersSummary);
-    while (!finished && !ctx.signal.aborted) await load();
+    // A failed read waits for the reader's retry: no read from here, and no
+    // layers on a text read in part (its notice says why).
+    while (!finished && !autoFailed && !ctx.signal.aborted) await load();
     ctx.signal.throwIfAborted();
+    if (!finished) {
+      frame.onLayers?.(false);
+      return;
+    }
     if (data.text !== "original") await ensureUnits();
     const starts = new Map(segments.map((s) => [s.segment_id, s.start_utf8]));
     const segmentsById = new Map(segments.map((s) => [s.segment_id, s]));
@@ -1810,6 +1816,9 @@ export async function renderDocument(
         .join(" ")
         .trim();
       const lead = captionParts(captionText).lead;
+      // Without a numbered lead the figure is named by its kind.
+      const named =
+        group.kind === "table" ? "表" : group.kind === "scheme" ? "方案" : "图";
       const translated =
         group.captions
           .map((c) => units?.get(c.segment_id)?.translation ?? "")
@@ -1820,23 +1829,12 @@ export async function renderDocument(
           segment_id: object.segment_id,
           panels: group.objects.map((o) => o.segment_id),
           kind: group.kind,
-          label:
-            lead ??
-            (group.kind === "table"
-              ? "表"
-              : group.kind === "scheme"
-                ? "方案"
-                : "图"),
+          label: lead ?? named,
           caption: (mode) =>
             mode === "original" ? captionText || null : translated,
           // Its name as the caption itself writes it, in the reading shown.
           name: (mode) =>
-            figureNameIn(lead, captionParts(translated).lead, mode) ??
-            (group.kind === "table"
-              ? "表"
-              : group.kind === "scheme"
-                ? "方案"
-                : "图"),
+            figureNameIn(lead, captionParts(translated).lead, mode) ?? named,
           start: object.start_utf8,
           image: async () => {
             if (group.kind === "table") return null;

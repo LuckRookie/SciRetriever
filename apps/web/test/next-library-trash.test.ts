@@ -297,7 +297,17 @@ it("opens every selected paper from the selection's menu and lets the selection 
     await select();
     await rows.nth(1).locator(".paper-citation").click();
     expect(await bar.count()).toBe(1);
-    await p.locator(".library-quick").click({ position: { x: 2, y: 2 } });
+    // The empty end of the classes' line: with the right column open at
+    // 1440 the classes have that line to themselves (page specs 2-B14).
+    const classes = p.locator(".library-status-filters");
+    const line = (await classes.boundingBox())!;
+    const chips = await classes
+      .locator(":scope > *")
+      .evaluateAll((items) =>
+        Math.max(...items.map((item) => item.getBoundingClientRect().right)),
+      );
+    expect(line.x + line.width - chips).toBeGreaterThan(8);
+    await classes.click({ position: { x: line.width - 4, y: 4 } });
     await bar.waitFor({ state: "detached" });
 
     // On a selected row the menu is the selection's: it opens them all.

@@ -390,6 +390,9 @@ it("makes the first usable of 获取 PDF and 解析全文 the selection bar's pr
       "移出文献库…",
       "删除",
       "获取 PDF",
+      // A paper without a PDF can take one by hand too (page specs “文献库”
+      // 行菜单, 2-B8).
+      "上传 PDF…",
       "解析全文",
       "扩展引用…",
       "运行算子…",

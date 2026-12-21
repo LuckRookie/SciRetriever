@@ -122,13 +122,23 @@ it("tops the library with one search box and no band, counts the collected in th
       )
       // The candidates' own count follows it, as a way to list them.
       .toMatch(new RegExp(`^共 ${collected} 篇候选 \\d+ 篇$`, "u"));
-    // The tools sit on their own row under the title, so nothing moves when
-    // the count arrives; until it does, its place says so.
+    // At 1440 with the right column open the main area is under 900 px: the
+    // tools stand at the title row's right end and the classes have their
+    // own line (page specs “文献库” 2-B14). Nothing moves when the count
+    // arrives; until it does, its place says so.
+    expect(
+      (await page.locator(".library-controls").boundingBox())!.width,
+    ).toBeLessThan(900);
     const titleBox = (await page
       .getByRole("heading", { level: 1 })
       .boundingBox())!;
+    const toolsBox = (await page
+      .locator(".library-toolbar-actions")
+      .boundingBox())!;
+    expect(toolsBox.y).toBeLessThan(titleBox.y + titleBox.height);
+    expect(toolsBox.x).toBeGreaterThan(titleBox.x + titleBox.width);
     expect(
-      (await page.locator(".library-toolbar-actions").boundingBox())!.y,
+      (await page.locator(".library-status-filters").boundingBox())!.y,
     ).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
     let releaseCounts: () => void = () => {};
     const held = new Promise<void>((resolve) => {

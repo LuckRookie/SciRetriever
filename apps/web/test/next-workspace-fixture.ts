@@ -146,9 +146,13 @@ export async function libraryStatus(page: Page, name: string) {
   }
   await chip.click();
 }
+/**
+ * A quick filter's name with the count the library writes after it: “3”,
+ * “3+” while older hits are unread, “1 万+” past 10,000 (`libraryCount`).
+ */
 export function statusFilterName(name: string) {
   return new RegExp(
-    `^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: [\\d,]+)?$`,
+    `^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: (?:[\\d,]+\\+?|1 万\\+))?$`,
   );
 }
 /** Material operations of the reader live in its "更多" menu. */

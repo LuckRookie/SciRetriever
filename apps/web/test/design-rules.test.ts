@@ -59,7 +59,14 @@ function collectViolations(): Violation[] {
     // The loading skeleton's title is the paper's own title, set as its text will be.
     ".reading-pdf-page, .reader-view[data-view='doc'], .reader-preparing-title, .reading-markdown, .katex, .proofread-source, .agent-raw, pre, code, svg";
   const sizes = new Set([13, 14, 15, 16, 17, 18, 20, 22, 24, 26, 28]);
-  const families = ['"IBM Plex Sans"', '"Source Serif 4"', "SFMono-Regular"];
+  // The machine's words (`--kai`, design core “字体”, ADR 0070): the serif's
+  // italic, registered under its own name.
+  const families = [
+    '"IBM Plex Sans"',
+    '"Source Serif 4"',
+    '"Source Serif 4 Italic"',
+    "SFMono-Regular",
+  ];
   const out: Violation[] = [];
   const visible = (el: Element) => {
     const box = el.getBoundingClientRect();

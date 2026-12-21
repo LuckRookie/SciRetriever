@@ -2171,16 +2171,20 @@ export default function Reader() {
    * on the desk for this paper, else the one changed last, else a blank
    * sheet; alone, or beside the text. Read only, there is no blank sheet.
    */
-  const liveNotes = (attachmentList.data?.notes ?? []).filter(
-    (note) => !note.removed_at,
-  );
-  const openNote = (beside: boolean) => {
+  const live = (list: typeof attachmentList.data) =>
+    (list?.notes ?? []).filter((note) => !note.removed_at);
+  const liveNotes = live(attachmentList.data);
+  const openNote = async (beside: boolean) => {
+    // J at once after opening: the notes are read first, so a paper that
+    // has some never gets a blank sheet for want of the list.
+    const notes = attachmentList.data
+      ? liveNotes
+      : live((await attachmentList.refetch()).data);
+    if (new URL(location.href).searchParams.get("literature") !== id) return;
     const kept = recallReading(catalog, id).note?.id;
     const chosen =
-      liveNotes.find((note) => note.note_id === kept) ??
-      [...liveNotes].sort((a, b) =>
-        b.updated_at.localeCompare(a.updated_at),
-      )[0];
+      notes.find((note) => note.note_id === kept) ??
+      [...notes].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
     if (!chosen && readOnly) return;
     navigate({
       attachment: `note:${chosen?.note_id ?? "new"}`,
@@ -3024,7 +3028,7 @@ export default function Reader() {
       id: "note-swap",
       label: noteAlone ? "回到正文" : "打开笔记",
       checked: noteAlone,
-      run: () => (noteAlone ? closeLeaf() : openNote(false)),
+      run: () => (noteAlone ? closeLeaf() : void openNote(false)),
     },
     notesOffered && {
       id: "note-pair",
@@ -3036,7 +3040,7 @@ export default function Reader() {
           ? closeLeaf()
           : noteOnDesk
             ? navigate({ leaf: "beside" }, { replace: true })
-            : openNote(true),
+            : void openNote(true),
     },
     mapOffered && {
       id: "view-map",

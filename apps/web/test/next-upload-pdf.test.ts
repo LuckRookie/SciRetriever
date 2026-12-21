@@ -7,10 +7,12 @@ import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
 /**
  * On the reader page “进行中” stays folded to its chip (page specs “进行中”,
  * Owner 2026-12-07): the chip says “已完成 1” once the upload has ended,
- * and pressed it shows the result.
+ * and pressed it shows the result. A paper without a PDF opens its
+ * bibliography page, which has no balls (the 记 ball went, Owner
+ * 2026-12-15): the chip is at the window's corner.
  */
 async function readerResult(page: Page, timeout?: number) {
-  const chip = page.locator(".reader-progress-slot .progress-chip");
+  const chip = page.locator(".progress-chip");
   await chip.getByText("已完成 1").waitFor(timeout ? { timeout } : {});
   await chip.click();
 }

@@ -782,9 +782,21 @@
       .library-quick > .library-toolbar-actions {
         order: 1;
       }
+      /* A break after the tools: the classes start the next line, and
+         “全选已加载” joins them there once a selection has begun, so the
+         rows below never move (page specs “勾选框”). The break is a line
+         of no height; the classes take back the gap it adds. */
+      .library-controls > .ui-page-header::after {
+        content: "";
+        order: 1;
+        flex: 0 0 100%;
+      }
+      .library-quick > :is(.library-status-filters, .library-select-all) {
+        margin-top: calc(-1 * var(--space-2));
+      }
       .library-quick > .library-status-filters {
         order: 2;
-        flex: 1 0 100%;
+        flex: 1 1 0;
       }
       .library-quick > .library-select-all {
         order: 3;

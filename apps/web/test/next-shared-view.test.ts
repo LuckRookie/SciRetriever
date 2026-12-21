@@ -169,6 +169,14 @@ it("hands the service the page's view: the library's chosen papers, the paper re
   }
 }, 120_000);
 
+/** Opens “进行中” from its chip, once a “给你看” has come in. */
+async function openFromChip(page: Page) {
+  const chip = page.locator(".progress-chip", { hasText: "项待查看" });
+  await chip.waitFor({ timeout: 20_000 });
+  await chip.click();
+  await page.getByRole("region", { name: "进行中" }).waitFor();
+}
+
 it("shows an Agent's “给你看” as an item that waits for you, opens it only when asked, and folds it when answered anywhere", async () => {
   const w = await nextWorkspace();
   try {
@@ -182,8 +190,9 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
     const scopeShow = await show(
       {
         kind: "scope",
+        // “有全文” is a material level (ADR 0086 §2); READY is 整理完成.
         query: {
-          statuses: ["READY"],
+          min_material_level: "text",
           publication_year_from: 2020,
           publication_year_to: 2024,
         },
@@ -205,6 +214,10 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
     const paper = item(`Agent 展示 · 《${FIXTURE_LITERATURE.metadata.title}》`);
     const scopeTitle =
       "Agent 展示 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024";
+    // On the library “进行中” is folded to its chip above the 找 ball
+    // (page specs “找”球): pressed, it opens and stays while the pointer is
+    // on it.
+    await openFromChip(page);
     await paper.waitFor({ timeout: 20_000 });
     // Two lines, the time it was sent, and 打开 · 不用了.
     expect(await paper.getAttribute("data-kind")).toBe("waiting");
@@ -223,7 +236,6 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
     await item("Agent 展示 · 任务").waitFor();
     // The page went nowhere by itself.
     expect(new URL(page.url()).searchParams.get("literature")).toBeNull();
-    await page.mouse.move(10, 500);
     await shot(page, "progress-shared-show");
 
     // 打开: the paper opens as a reading tab; the show is answered.
@@ -332,6 +344,7 @@ async function openShownMark(
     await page.setViewportSize({ width: 1568, height: 900 });
     await page.reload();
     await page.locator(".paper-row").first().waitFor();
+    await openFromChip(page);
     const item = page
       .getByRole("region", { name: "进行中" })
       .getByRole("listitem", {
