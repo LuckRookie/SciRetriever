@@ -429,7 +429,6 @@
     "apps/server/test/sqlite-compatibility.test.ts": 1.7,
     "apps/server/test/structure-annotation.test.ts": 50.2,
     "apps/server/test/structure-rules.test.ts": 0,
-    "apps/server/test/suzuki-citation-recovery.test.ts": 14.3,
     "apps/server/test/tags-dsh.test.ts": 0,
     "apps/server/test/tags-input.test.ts": 0,
     "apps/server/test/tags-interface-counts.test.ts": 6.4,
