@@ -1453,7 +1453,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
 export const SHARED_VIEW_TOOLS: readonly Tool[] = [
   tool(
     "shared_view_query",
-    "Read the shared view of open Web pages ({enabled, views, shows}). Call first for 'this paper'/'this paragraph'/current selection; use current=true. Returns IDs/anchors only (PDF pages are 1-based; proofread_page = shared_view_page - 1). Records last-read time in memory; makes no library writes.",
+    "Read the shared view of open Web pages ({enabled, views, shows}). Call first for 'this paper'/'this paragraph'/current selection; use current=true. Returns IDs/anchors only (PDF pages are 1-based; proofread_page = shared_view_page - 1). Records last-read timestamp in memory; makes no library writes.",
     object({}),
     true,
   ),

@@ -18,6 +18,7 @@ import {
   QUERY_TOOLS,
   SHARED_VIEW_TOOLS,
 } from "../src/mcp/tools.js";
+import { validationFailureMessage } from "../src/mcp/task-read-schema.js";
 import { importHttpRoutes } from "../src/workbench/import-http.js";
 import {
   connectOfflineMcp,
@@ -155,38 +156,55 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
   }, 30000);
 
   it("B4: reports missing/unexpected fields on exactRecord contracts and avoids misleading empty-fields message", async () => {
-    let materialError: unknown;
+    // Since 4b6707a3 (01-product-interface.md), only `query` is required on
+    // search_context requests; scope/kinds/versions/budget/continuation default.
+    let materialExtraError: unknown;
     try {
       parseMaterialContextRequest({ query: "test", extra_bad: 1 });
     } catch (err) {
-      materialError = err;
+      materialExtraError = err;
     }
-    expect(materialError).toBeInstanceOf(ContractValidationError);
-    const matFields = (materialError as ContractValidationError).fields;
-    expect(matFields).toEqual(
+    expect(materialExtraError).toBeInstanceOf(ContractValidationError);
+    expect((materialExtraError as ContractValidationError).fields).toEqual([
+      { path: "extra_bad", reason: "unexpected field" },
+    ]);
+
+    let materialMissingError: unknown;
+    try {
+      parseMaterialContextRequest({ extra_bad: 1 });
+    } catch (err) {
+      materialMissingError = err;
+    }
+    expect(materialMissingError).toBeInstanceOf(ContractValidationError);
+    expect((materialMissingError as ContractValidationError).fields).toEqual(
       expect.arrayContaining([
-        { path: "scope", reason: "missing required field" },
-        { path: "kinds", reason: "missing required field" },
-        { path: "versions", reason: "missing required field" },
-        { path: "budget", reason: "missing required field" },
-        { path: "continuation", reason: "missing required field" },
+        { path: "query", reason: "missing required field" },
         { path: "extra_bad", reason: "unexpected field" },
       ]),
     );
 
-    let knowledgeError: unknown;
+    expect(
+      parseKnowledgeContextRequest({ schema_version: 3, query: "test" }),
+    ).toEqual({
+      schema_version: 3,
+      query: "test",
+      scope: { kind: "library", collection_scope: "collected" },
+      kinds: ["document", "metadata", "knowledge"],
+      versions: { kind: "default" },
+      budget: { max_items: 20, max_bytes: 32768, token_limit: null },
+      continuation: null,
+    });
+
+    let knowledgeMissingError: unknown;
     try {
-      parseKnowledgeContextRequest({ schema_version: 3, query: "test" });
+      parseKnowledgeContextRequest({ schema_version: 3 });
     } catch (err) {
-      knowledgeError = err;
+      knowledgeMissingError = err;
     }
-    expect(knowledgeError).toBeInstanceOf(ContractValidationError);
-    expect((knowledgeError as ContractValidationError).fields).toEqual(
-      expect.arrayContaining([
-        { path: "scope", reason: "missing required field" },
-        { path: "budget", reason: "missing required field" },
-      ]),
-    );
+    expect(knowledgeMissingError).toBeInstanceOf(ContractValidationError);
+    expect((knowledgeMissingError as ContractValidationError).fields).toEqual([
+      { path: "query", reason: "missing required field" },
+    ]);
 
     const home = await mkdtemp(join(tmpdir(), "sciretriever-b4-"));
     const app = await createOfflineApp(home);
@@ -214,8 +232,8 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
         expect(missingErr.fields?.length).toBeGreaterThan(0);
         expect(missingErr.message).toContain("Fix the reported fields");
 
-        // Value-level contract failure with empty fields does NOT falsely claim "Fix the reported fields".
-        const emptyFieldsRes = await mcp.call("search_context", {
+        // Since 4b6707a3 (and DSL migration ae3c01e8), blank query also reports its field path.
+        const blankQueryRes = await mcp.call("search_context", {
           kind: "material",
           request: {
             query: "   ",
@@ -226,9 +244,9 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
             continuation: null,
           },
         });
-        expect(emptyFieldsRes.isError).toBe(true);
-        const emptyErr = (
-          emptyFieldsRes.structuredContent as {
+        expect(blankQueryRes.isError).toBe(true);
+        const blankErr = (
+          blankQueryRes.structuredContent as {
             result: {
               failure: {
                 code: string;
@@ -238,9 +256,16 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
             };
           }
         ).result.failure;
-        expect(emptyErr.code).toBe("invalid-contract");
-        expect(emptyErr.fields).toBeUndefined();
-        expect(emptyErr.message).not.toContain("Fix the reported fields");
+        expect(blankErr.code).toBe("invalid-contract");
+        expect(blankErr.fields).toEqual([
+          { path: "request.query", reason: "min 1 chars" },
+        ]);
+        expect(blankErr.message).toContain("Fix the reported fields");
+
+        // Value-level contract failure with empty fields does NOT falsely claim "Fix the reported fields".
+        expect(validationFailureMessage(false, "")).not.toContain(
+          "Fix the reported fields",
+        );
       } finally {
         await mcp.close();
       }

@@ -1,19 +1,16 @@
 import { lstat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import {
   loadConfiguration,
   type OrdinaryConfiguration,
 } from "../configuration/index.js";
 import { acquireExecutionRuntime } from "../storage/execution/runtime-owner.js";
-import { rethrowCatalogLayoutAsSchemaError } from "../storage/sqlite/catalog-additions.js";
 import { CATALOG_ADDITION_REQUIRED } from "../storage/sqlite/catalog-ddl.js";
 import {
   CatalogLayoutError,
   readCatalogLayout,
 } from "../storage/sqlite/catalog-identity.js";
 import { CURRENT_CATALOG_CONFIG } from "../storage/sqlite/catalog-layout.js";
-import { applyDeclaredCatalogAddition } from "../storage/sqlite/catalog-schema.js";
 import {
   catalogCorruption,
   throwCatalogCorruption,
@@ -110,6 +107,13 @@ async function findNextMissingAddition(
     throw error;
   }
   if (!(await schemaTargetFile(catalogPath))) return "not-initialized";
+  // Defer SQLite imports so loading upgrade-libraries via web-supervisor does
+  // not emit ExperimentalWarning: SQLite on unrelated CLI invocations.
+  const [{ DatabaseSync }, { rethrowCatalogLayoutAsSchemaError }] =
+    await Promise.all([
+      import("node:sqlite"),
+      import("../storage/sqlite/catalog-additions.js"),
+    ]);
   const db = new DatabaseSync(catalogPath, { readOnly: true });
   try {
     const layout = readCatalogLayout(db, CURRENT_CATALOG_CONFIG);
@@ -157,6 +161,9 @@ export async function upgradeCatalogAdditions(
     };
   }
 
+  const { applyDeclaredCatalogAddition } = await import(
+    "../storage/sqlite/catalog-schema.js"
+  );
   const runtimeLease = await acquireExecutionRuntime(catalogPath);
   try {
     while (nextMissing !== null) {
