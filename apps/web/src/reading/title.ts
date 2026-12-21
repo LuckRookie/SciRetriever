@@ -14,14 +14,18 @@ export type TitlePart =
   | string
   | { readonly tag: TitleTag; readonly parts: readonly TitlePart[] };
 
+/** The page's decoder, made on the first entity: a title without one needs no DOM. */
+let entityDecoder: HTMLTextAreaElement | undefined;
+function decodedEntity(entity: string): string {
+  entityDecoder ??= document.createElement("textarea");
+  entityDecoder.innerHTML = entity;
+  return entityDecoder.value;
+}
+
 function decoded(raw: string): string {
-  const decoder = document.createElement("textarea");
   return (
     raw
-      .replace(/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);/giu, (entity) => {
-        decoder.innerHTML = entity;
-        return decoder.value;
-      })
+      .replace(/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);/giu, decodedEntity)
       // Crossref pads subscripts with a space ("Li <sub>6</sub>"); a subscript never follows one.
       .replace(/\s+(?=<sub\s*>)/giu, "")
   );

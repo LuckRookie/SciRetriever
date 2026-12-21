@@ -162,9 +162,18 @@ it("names a set of conditions as the library's condition bar does, and an empty 
   syncSharedShows(
     [
       show(31, "waiting", { kind: "scope", query: query({}) }),
+      // The quick filter “有全文” is a material level (ADR 0086 §2).
       show(32, "waiting", {
         kind: "scope",
-        query: query({ statuses: ["READY"], publication_year_from: 2020 }),
+        query: query({
+          min_material_level: "text",
+          publication_year_from: 2020,
+        }),
+      }),
+      // READY is organizing done, as the bar names it from an older address.
+      show(33, "waiting", {
+        kind: "scope",
+        query: query({ statuses: ["READY"] }),
       }),
     ] as Shows,
     ctx,
@@ -178,6 +187,7 @@ it("names a set of conditions as the library's condition bar does, and an empty 
     [
       "Agent 展示 · 文献库",
       "Agent 展示 · 文献库 · 有全文 · 起始年份：2020",
+      "Agent 展示 · 文献库 · 整理完成",
     ].sort(),
   );
 });
