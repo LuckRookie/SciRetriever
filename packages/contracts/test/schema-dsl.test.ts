@@ -1,0 +1,387 @@
+import { createRequire } from "node:module";
+import { describe, expect, it } from "vitest";
+import {
+  ContractValidationError,
+  parseFolderOperation,
+  parseLibrarySearchRequest,
+  parseLiteratureMetadata,
+  tagInteger,
+  tagText,
+} from "../src/index.js";
+import { EMPTY_METADATA } from "../src/metadata-fields.js";
+import * as s from "../src/schema.js";
+
+const serverReq = createRequire(
+  new URL("../../../apps/server/package.json", import.meta.url),
+);
+const { Ajv2020 } = serverReq("ajv/dist/2020.js") as {
+  Ajv2020: new (o: { strict: boolean; allErrors: boolean }) => {
+    compile(schema: Record<string, unknown>): (data: unknown) => boolean;
+  };
+};
+type AssertEqual<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+    ? true
+    : false;
+const ID = "00000000-0000-0000-0000-000000000001";
+const HASH = "a".repeat(64);
+const ok = (fn: () => unknown) => {
+  try {
+    fn();
+    return true;
+  } catch {
+    return false;
+  }
+};
+const fields = (fn: () => unknown) => {
+  try {
+    fn();
+  } catch (e) {
+    expect(e).toBeInstanceOf(ContractValidationError);
+    return (e as ContractValidationError).fields;
+  }
+  throw new Error("expected ContractValidationError");
+};
+
+describe("contract schema DSL", () => {
+  const years = s.refine(
+    s.obj({
+      from: s.nullable(s.int({ min: 1, max: 9999 })),
+      to: s.nullable(s.int({ min: 1, max: 9999 })),
+    }),
+    (v) =>
+      v.from !== null && v.to !== null && v.from > v.to
+        ? [{ path: "from", reason: "from > to" }]
+        : [],
+  );
+
+  it("validates primitives, exact types, defaults, optional, uKey, and freezes", () => {
+    const sc = s.obj({
+      id: s.uuid(),
+      sha: s.sha256(),
+      title: s.str({ min: 1, max: 64, noControl: "tag" }),
+      note: s.optional(s.str({ noControl: "multiline", max: 100 })),
+      count: s.defaulted(s.int({ min: 0, max: 10 }), 2),
+      ratio: s.nullable(s.num({ min: 0, max: 1 })),
+      active: s.bool(),
+      v: s.lit(2),
+      mode: s.enumOf(["fast", "full"]),
+      tags: s.arr(s.str({ min: 1 }), { min: 1, max: 3, unique: true }),
+      extra: s.jsonValue(),
+      pair: s.union([s.int({ min: 1 }), s.lit("auto")]),
+    });
+    const exactType: AssertEqual<
+      s.Infer<typeof sc>,
+      {
+        readonly id: string;
+        readonly sha: string;
+        readonly title: string;
+        readonly note?: string;
+        readonly count: number;
+        readonly ratio: number | null;
+        readonly active: boolean;
+        readonly v: 2;
+        readonly mode: "fast" | "full";
+        readonly tags: readonly string[];
+        readonly extra: unknown;
+        readonly pair: number | "auto";
+      }
+    > = true;
+    expect(exactType).toBe(true);
+
+    const out = s.parseSchema(sc, {
+      id: ID,
+      sha: HASH,
+      title: "  cafe\u0301  ",
+      ratio: null,
+      active: true,
+      v: 2,
+      mode: "fast",
+      tags: ["x", "y"],
+      extra: { k: 1 },
+      pair: "auto",
+    });
+    expect([
+      out.title,
+      out.count,
+      "note" in out,
+      Object.isFrozen(out),
+      Object.isFrozen(out.tags),
+    ]).toEqual(["caf\u00e9", 2, false, true, true]);
+
+    const bad = fields(() =>
+      s.parseSchema(sc, {
+        id: "x",
+        sha: "y",
+        title: " ",
+        ratio: Infinity,
+        active: "yes",
+        v: 1,
+        mode: "slow",
+        tags: ["a", "a"],
+        extra: null,
+        pair: 0,
+      }),
+    );
+    expect(bad.map((f) => f.path)).toEqual([
+      "id",
+      "sha",
+      "title",
+      "ratio",
+      "active",
+      "v",
+      "mode",
+      "tags[1]",
+      "pair",
+    ]);
+
+    const nestedArr = s.arr(s.arr(s.str()), { unique: true });
+    expect(s.parseSchema(nestedArr, [["a,string:b"], ["a", "b"]])).toEqual([
+      ["a,string:b"],
+      ["a", "b"],
+    ]);
+  });
+
+  it("enforces combinator invariants, early array stop, and issue cap", () => {
+    expect(() => s.str({ pattern: /abc/g })).toThrow();
+    expect(() => s.str({ pattern: new RegExp("^a\\-b$") })).toThrow();
+    expect(() => s.optional(s.defaulted(s.int(), 1))).toThrow();
+    expect(() => s.defaulted(s.int({ min: 1 }), 0)).toThrow(
+      ContractValidationError,
+    );
+    expect(() =>
+      s.discriminatedUnion("op", [
+        s.obj({ op: s.optional(s.lit("a")) }),
+      ] as never),
+    ).toThrow();
+    const defObj = s.defaulted(s.obj({ a: s.arr(s.int()) }, { stubKey: "S" }), {
+      a: [1],
+    });
+    expect(Object.isFrozen(s.parseSchema(defObj, undefined).a)).toBe(true);
+    expect(
+      s.toJsonSchema(s.obj({ x: defObj }), {
+        mode: "wire",
+        stubs: { S: "See S." },
+      }),
+    ).toMatchObject({
+      properties: {
+        x: { type: "object", description: "See S.", default: { a: [1] } },
+      },
+      required: [],
+    });
+    const optRef = s.obj({
+      n: s.refine(s.optional(s.str({ min: 1 })), () => []),
+    });
+    expect(s.parseSchema(optRef, {})).toEqual({});
+    expect(s.toJsonSchema(optRef).required).toEqual([]);
+
+    let visited = 0;
+    const counter = s.refine(s.int(), () => {
+      visited++;
+      return [];
+    });
+    expect(
+      fields(() => s.parseSchema(s.arr(counter, { max: 2 }), [1, 2, 3])),
+    ).toEqual([{ path: "$", reason: "max 2 items" }]);
+    expect(visited).toBe(0);
+    expect(
+      fields(() =>
+        s.parseSchema(
+          s.arr(s.int()),
+          Array.from({ length: 150 }, () => "x"),
+        ),
+      ),
+    ).toHaveLength(100);
+  });
+
+  it("uses exact-keys wording, discriminatedUnion paths, and refine prefixing", () => {
+    const flat = s.obj({ a: s.str(), b: s.int({ min: 1 }) });
+    expect(fields(() => s.parseSchema(flat, null))).toEqual([
+      { path: "$", reason: "must be an object" },
+    ]);
+    expect(fields(() => s.parseSchema(flat, { b: 2, c: 3 }))).toEqual([
+      { path: "a", reason: "missing required field" },
+      { path: "c", reason: "unexpected field" },
+    ]);
+    const op = s.discriminatedUnion("operation", [
+      s.obj({
+        operation: s.lit("create"),
+        request: s.obj({ name: s.str({ min: 1 }) }),
+      }),
+      s.obj({
+        operation: s.enumOf(["add", "remove"]),
+        request: s.obj({
+          folder_id: s.uuid(),
+          ids: s.arr(s.uuid(), { min: 1 }),
+        }),
+      }),
+    ]);
+    expect(fields(() => s.parseSchema(op, "nope"))).toEqual([
+      { path: "$", reason: "must be an object" },
+    ]);
+    expect(
+      fields(() =>
+        s.parseSchema(op, {
+          operation: "add",
+          request: { folder_id: "bad", ids: [] },
+        }),
+      ).map((f) => f.path),
+    ).toEqual(["request.folder_id", "request.ids"]);
+    const wrapped = s.obj({ filter: years });
+    expect(
+      fields(() =>
+        s.parseSchema(wrapped, { filter: { from: 2030, to: 2020 } }),
+      ),
+    ).toEqual([{ path: "filter.from", reason: "from > to" }]);
+  });
+
+  it("matches contract text(), tagText, folder name, tagInteger, and year range", () => {
+    const samples = [
+      "  e\u0301  ",
+      "ok",
+      "",
+      "   ",
+      "X\n",
+      " X\t",
+      "\u0085X",
+      "a\nb",
+      "a\x00b",
+      "a\u200bb",
+      "a\ud800",
+    ];
+    const dslContract = s.str({ min: 1, noControl: "contract" });
+    const dslTag = s.str({ min: 1, max: 128, noControl: "tag" });
+    const dslFolder = s.str({ min: 1, max: 128, noControl: "folder" });
+    for (const v of samples) {
+      expect(
+        ok(() => s.parseSchema(dslContract, v)),
+        `contract:${JSON.stringify(v)}`,
+      ).toBe(
+        ok(() => parseLiteratureMetadata({ ...EMPTY_METADATA, title: v })),
+      );
+      expect(
+        ok(() => s.parseSchema(dslTag, v)),
+        `tag:${JSON.stringify(v)}`,
+      ).toBe(ok(() => tagText(v, false, 128)));
+      expect(
+        ok(() => s.parseSchema(dslFolder, v)),
+        `folder:${JSON.stringify(v)}`,
+      ).toBe(
+        ok(() =>
+          parseFolderOperation({ operation: "create", request: { name: v } }),
+        ),
+      );
+    }
+    expect(s.parseSchema(dslFolder, "a\ud800")).toBe("a\ud800");
+    expect(s.parseSchema(dslContract, "X\n")).toBe("X");
+    for (const v of [1, 42, 0, -1, 1.5, NaN, 2 ** 53, "1"])
+      expect(
+        ok(() => s.parseSchema(s.int({ min: 1 }), v)),
+        String(v),
+      ).toBe(ok(() => tagInteger(v, 1)));
+    for (const [from, to] of [
+      [2020, 2024],
+      [2025, 2020],
+      [0, 2020],
+    ] as const)
+      expect(ok(() => s.parseSchema(years, { from, to }))).toBe(
+        ok(() =>
+          parseLibrarySearchRequest({
+            query: { publication_year_from: from, publication_year_to: to },
+          }),
+        ),
+      );
+  });
+
+  it("satisfies parseSchema accepts => Ajv2020(strict) accepts across all constructs", () => {
+    const ajv = new Ajv2020({ strict: false, allErrors: true });
+    const normPat = s.str({ pattern: /^[a-z]+$/, trim: true, nfc: true });
+    expect(s.toJsonSchema(normPat)).not.toHaveProperty("pattern");
+    expect(s.toJsonSchema(s.str({ pattern: /^[a-z]+$/ }))).toHaveProperty(
+      "pattern",
+      "^[a-z]+$",
+    );
+    expect(s.toJsonSchema(s.int())).toEqual({
+      type: "integer",
+      minimum: Number.MIN_SAFE_INTEGER,
+      maximum: Number.MAX_SAFE_INTEGER,
+    });
+    expect(s.toJsonSchema(s.str({ min: 2 })).minLength).toBe(1);
+    expect(
+      s.toJsonSchema(s.str({ min: 1, max: 3, noControl: "contract" })),
+    ).not.toHaveProperty("maxLength");
+    const u = s.union([s.int({ min: 1 }), s.num()]);
+    expect(s.toJsonSchema(u)).toHaveProperty("anyOf");
+
+    const cases: readonly [s.Schema<unknown>, readonly unknown[]][] = [
+      [normPat, ["  abc  ", "cafe\u0301", "123"]],
+      [s.str({ min: 2 }), ["\ud83d\ude00", "ab", "a"]],
+      [s.str({ min: 1, max: 3, noControl: "contract" }), ["  X\n", "a\nb"]],
+      [s.str({ max: 5, noControl: "folder" }), ["a\ud800", "a\u200bb"]],
+      [s.str({ max: 5, noControl: "tag" }), ["ok", "a\nb", "a\ud800"]],
+      [s.str({ noControl: "multiline" }), ["a\nb\tc", "a\x00b"]],
+      [u, [5, 1.5, -2, Infinity, "x"]],
+      [s.int(), [0, Number.MAX_SAFE_INTEGER, 2 ** 53, 1.5]],
+      [s.num(), [0, -3.5, Infinity, NaN]],
+      [
+        s.arr(s.str(), { unique: true }),
+        [
+          ["a", "b"],
+          ["a", "a"],
+        ],
+      ],
+      [
+        s.obj({ a: s.int(), opt: s.optional(s.str()) }),
+        [
+          { a: 1 },
+          { a: 1, opt: "x" },
+          { a: 1, opt: null },
+          JSON.parse('{"a":1,"__proto__":{"x":1}}'),
+          null,
+          [],
+        ],
+      ],
+      [s.obj({ a: s.int() }, { exact: false }), [{ a: 1, extra: true }, "x"]],
+      [
+        s.obj({ d: s.defaulted(s.nullable(s.int()), null) }),
+        [{}, { d: null }, { d: 3 }, { d: "x" }],
+      ],
+      [
+        s.discriminatedUnion("k", [
+          s.obj({ k: s.lit("a"), x: s.int() }),
+          s.obj({ k: s.lit("b"), y: s.str() }),
+        ]),
+        [
+          { k: "a", x: 1 },
+          { k: "a" },
+          { k: "a", x: 1, extra: 1 },
+          { k: "z" },
+          1,
+        ],
+      ],
+    ];
+    for (const [schema, inputs] of cases) {
+      const validate = ajv.compile(s.toJsonSchema(schema, { mode: "strict" }));
+      for (const input of inputs)
+        if (ok(() => s.parseSchema(schema, input)))
+          expect(validate(input), JSON.stringify(input)).toBe(true);
+    }
+    const protoSchema = s.obj({ ["__proto__"]: s.obj({ x: s.int() }) });
+    const parsedProto = s.parseSchema(
+      protoSchema,
+      JSON.parse('{"__proto__":{"x":1}}'),
+    );
+    expect(
+      Object.getOwnPropertyDescriptor(parsedProto, "__proto__")?.value,
+    ).toEqual({ x: 1 });
+    expect(Object.getPrototypeOf(parsedProto)).toBe(Object.prototype);
+    expect(
+      fields(() =>
+        s.parseSchema(
+          s.obj({ a: s.int() }),
+          JSON.parse('{"a":1,"__proto__":{"x":1}}'),
+        ),
+      ),
+    ).toEqual([{ path: "__proto__", reason: "unexpected field" }]);
+  });
+});

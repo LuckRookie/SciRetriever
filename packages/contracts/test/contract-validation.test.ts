@@ -940,14 +940,39 @@ describe("exact-key object checks across contract modules (comma-joined group)",
     };
     const parsedReceipt = parseRetrievalGenerationReceipt(receipt);
     expect(Object.isFrozen(parsedReceipt)).toBe(true);
-    for (const bad of [
-      [],
-      { generation_id: id, source_revision: 1, entry_count: 2 },
-      { ...receipt, extra: 1 },
-      { ...receipt, "entry_count,source_count": 2 },
-      { ...receipt, "entry_count\u0000": 2 },
-    ])
-      assertInvalidContract(() => parseRetrievalGenerationReceipt(bad));
+    for (const [bad, expectedPath, expectedReason] of [
+      [[], "$", "must be an object"],
+      [
+        { generation_id: id, source_revision: 1, entry_count: 2 },
+        "source_count",
+        "missing required field",
+      ],
+      [{ ...receipt, extra: 1 }, "extra", "unexpected field"],
+      [
+        { ...receipt, "entry_count,source_count": 2 },
+        "entry_count,source_count",
+        "unexpected field",
+      ],
+      [
+        { ...receipt, "entry_count\u0000": 2 },
+        "entry_count\u0000",
+        "unexpected field",
+      ],
+    ] as const) {
+      try {
+        parseRetrievalGenerationReceipt(bad);
+        expect.unreachable("expected ContractValidationError");
+      } catch (error) {
+        expect(error).toBeInstanceOf(ContractValidationError);
+        expect(error).toMatchObject({
+          name: "ContractValidationError",
+          code: "invalid-contract",
+          message: "contract validation failed",
+          path: [expectedPath],
+          fields: [{ path: expectedPath, reason: expectedReason }],
+        });
+      }
+    }
   });
 
   it("preserves both exact-key separator strategies and caller-supplied error constructors directly", () => {
