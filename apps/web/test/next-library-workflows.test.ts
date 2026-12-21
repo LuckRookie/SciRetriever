@@ -458,14 +458,12 @@ it("marks draft rows, filters and sorts by the draft facts, and hands the result
       name: "Unparsed source",
       exact: true,
     });
-    // The primary PDF's default text is a draft: said under the status,
-    // where “长文档” is, not inside the status badge.
+    // The primary PDF's default text is a draft: the badge says the
+    // material level, “全文未校对” (ADR 0086 §2), with no note under it.
     await expect
-      .poll(() => draftRow.locator(".paper-status-note").allInnerTexts())
-      .toContain("未校对");
-    expect(await draftRow.locator(".paper-status").innerText()).not.toContain(
-      "未校对",
-    );
+      .poll(() => draftRow.locator(".paper-status").innerText())
+      .toBe("全文未校对");
+    expect(await draftRow.locator(".paper-status-note").count()).toBe(0);
     // Sorted by a draft fact (its column comes with its condition; an
     // address can ask too), the row's note carries the count.
     const sortBy = async (value: string) => {
@@ -478,11 +476,11 @@ it("marks draft rows, filters and sorts by the draft facts, and hands the result
     await sortBy("draft-differences-desc");
     await expect
       .poll(() => draftRow.locator(".paper-status-note").allInnerTexts())
-      .toContain("未校对 · 差异 0 段");
+      .toContain("差异 0 段");
     await sortBy("image-only-pages-desc");
     await expect
       .poll(() => draftRow.locator(".paper-status-note").allInnerTexts())
-      .toContain("未校对 · 扫描 0 页");
+      .toContain("扫描 0 页");
     // The filters: text level, and the two yes-or-no draft facts.
     // The draft facts are among “更多条件”.
     await openMoreConditions(page);

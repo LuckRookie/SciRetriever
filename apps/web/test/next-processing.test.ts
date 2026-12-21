@@ -301,7 +301,19 @@ it("submits enum labels on an explicit search scope and retains unparsed materia
     // The gap is said once, in the summary's “缺口” row.
     await expect
       .poll(() => runner(w.page).locator(".run-operator-summary").textContent())
-      .toContain("缺口1 篇无已校对全文，保留为缺口");
+      .toContain("缺口1 篇尚无全文，保留为缺口");
+    // Each paper left out says what the operator needs and what it holds
+    // (ADR 0086 §2): labels read any full text.
+    await runner(w.page)
+      .getByRole("button", { name: "查看缺少材料的文献" })
+      .click();
+    expect(
+      await runner(w.page).locator(".ui-disclosure li").allInnerTexts(),
+    ).toEqual([
+      expect.stringMatching(
+        / · 本算子需要全文；目前只有(书目| PDF，尚无全文)$/u,
+      ),
+    ]);
     expect(
       await runner(w.page).locator(".ui-dialog-footer").textContent(),
     ).not.toContain("缺口");
@@ -319,7 +331,7 @@ it("submits enum labels on an explicit search scope and retains unparsed materia
       (await w.env.app.processorRead!.byId(missing.result!.result_id))!.result
         .coverage[0]!.parts,
     ).toContainEqual(
-      expect.objectContaining({ outcome: "incomplete", gaps: ["not-ready"] }),
+      expect.objectContaining({ outcome: "incomplete", gaps: ["needs-text"] }),
     );
     const ref = collection.members.find(
         (item) => item.inputs[0]?.kind === "archive-document",

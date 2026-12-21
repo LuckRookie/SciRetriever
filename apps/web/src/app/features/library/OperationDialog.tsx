@@ -179,7 +179,7 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
           controller.current.signal,
         );
         setTasks([String(jobRecord(response.task).job_id)]);
-        return "总结任务已提交；未就绪文献将作为缺口显示。";
+        return "总结任务已提交；没有所需全文的文献将作为缺口显示。";
       }
       const operations: ProcessingOperation[] = [],
         missing: string[] = [];

@@ -145,7 +145,6 @@ import {
 import { OperationDialog, download } from "./OperationDialog.js";
 import {
   BibliographyContent,
-  MaterialBadge,
   Venue,
   bibliographyNote,
 } from "../bibliography/Bibliography.js";
@@ -175,21 +174,30 @@ import {
 import { useLibraryRemoval } from "./Uncollect.js";
 import { FindBall } from "./FindBall.js";
 import {
-  MAIN_MATERIAL_STATES,
+  MATERIAL_LEVEL_FILTERS,
+  MATERIAL_STATES,
   MORE_MATERIAL_STATES,
-  materialCount,
   materialCountScope,
-  materialCountTruncated,
-  materialQuery,
-  queryMaterialState,
+  queryQuickFilter,
+  quickFilterCount,
+  quickFilterTruncated,
+  quickQuery,
+  resultsInCategory,
+  resultsWithText,
   type MaterialState,
+  type QuickFilter,
 } from "../../data/material-states.js";
 import {
+  LEVEL_FILTER_LABELS,
+  MaterialLevelBadge,
+} from "../bibliography/material-level.js";
+import {
   SELECTION_GROUPS,
+  countReason,
   groupSelection,
   selectionPrimary,
   useRangeSelection,
-  type SelectionGroup,
+  type SelectionGroups,
 } from "./selection.js";
 import { useSelectionAcquire } from "./acquire-selection.js";
 import { MoveToFolderDialog } from "./FolderChoice.js";
@@ -366,16 +374,16 @@ function searchWholeLibrary(text: string) {
 const rowMeasurements = new WeakMap<ApiClient, Map<string, VirtualItem[]>>();
 export { TEXT_LEVEL_LABELS };
 /**
- * The draft mark on a row; sorted by a draft fact, followed by its count
- * (page specs “文献库”): “未校对 · 差异 12 段”, “未校对 · 扫描 3 页”.
+ * Under a draft's badge (“全文未校对”), sorted by a draft fact, its count
+ * (page specs “文献库”): “差异 12 段”, “扫描 3 页”; otherwise nothing.
  */
 function draftNote(item: LiteratureSearchItem, sort: LibrarySort) {
-  const facts = item.draft_facts;
+  const facts = item.text_level === "draft" ? item.draft_facts : null;
   if (facts && sort === "draft-differences-desc")
-    return `未校对 · 差异 ${facts.differs_segments} 段`;
+    return `差异 ${facts.differs_segments} 段`;
   if (facts && sort === "image-only-pages-desc")
-    return `未校对 · 扫描 ${facts.image_only_pages} 页`;
-  return "未校对";
+    return `扫描 ${facts.image_only_pages} 页`;
+  return null;
 }
 /**
  * The selection bar floats over the list's foot: its height is kept on the
@@ -903,22 +911,14 @@ export default function Library() {
     placeholderData: keepPreviousData,
     enabled: api.workspace.readiness === "ready",
   });
-  // The categories do not overlap, so their counts add up to the total
-  // (page specs “界面用词”).
-  const countFor = (filter: MaterialState | "") =>
-    counts.data
-      ? filter === ""
-        ? counts.data.total
-        : materialCount(counts.data, filter)
-      : null;
+  // The levels overlap (“at least this level”), so their counts need not
+  // add up to the total (page specs “快速筛选”).
+  const countFor = (filter: QuickFilter) =>
+    counts.data ? quickFilterCount(counts.data, filter) : null;
   /** Counted from the first 10,000 matches, “1 万+”; with older hits unread, “n+”. */
-  const quickCount = (filter: MaterialState | "") =>
+  const quickCount = (filter: QuickFilter) =>
     libraryCount(countFor(filter)!, {
-      truncated:
-        counts.data !== undefined &&
-        (filter === ""
-          ? counts.data.count_truncated === true
-          : materialCountTruncated(counts.data, filter)),
+      truncated: !!counts.data && quickFilterTruncated(counts.data, filter),
       incomplete: counts.data?.scan_incomplete === true,
       lowerBound: windowNumber === 1,
     });
@@ -945,28 +945,16 @@ export default function Library() {
     navigate({ query: JSON.stringify(query), sort: chosen }, { replace: true });
   };
   // An old address's “主 PDF” selects no quick filter, not even 全部.
-  const statusFilter =
-    typeof route.query.has_primary_pdf === "boolean"
-      ? null
-      : queryMaterialState(route.query);
-  /**
-   * How many of the current results are in one category: the quick filter
-   * selects a single category, so the others are empty.
-   */
-  const resultsIn = (state: MaterialState): number | null => {
-    if (!counts.data) return null;
-    if (statusFilter === "") return materialCount(counts.data, state);
-    if (statusFilter === null)
-      return (state === "metadata" || state === "unavailable") ===
-        !route.query.has_primary_pdf
-        ? materialCount(counts.data, state)
-        : 0;
-    return statusFilter === state ? total : 0;
-  };
+  const statusFilter = queryQuickFilter(route.query);
+  /** How many of the current results are in one category (null: not counted). */
+  const resultsIn = (state: MaterialState): number | null =>
+    counts.data
+      ? resultsInCategory(counts.data, statusFilter, route.query, state, total)
+      : null;
   // One quick filter at a time; the scope's other conditions stay.
-  const setStatusFilter = (value: MaterialState | "") =>
+  const setStatusFilter = (value: QuickFilter) =>
     updateQuery(
-      parseLibrarySearchRequest({ query: materialQuery(route.query, value) })
+      parseLibrarySearchRequest({ query: quickQuery(route.query, value) })
         .query,
     );
   /** Drops every filter; the search stays unless `all`, the scope always. */
@@ -1416,19 +1404,16 @@ export default function Library() {
         },
       ]
     : [];
+  const withFullText = groups.withText;
   /** Each batch button counts only the papers it would actually act on. */
-  const batchReason = (group: SelectionGroup, none: string) =>
-    groups[group].length === 0
-      ? none
-      : groups[group].length > 1000
-        ? "一次最多处理 1,000 篇，请减少选择。"
-        : undefined;
+  const batchReason = (group: keyof SelectionGroups, none: string) =>
+    countReason(groups[group].length, none);
   const acquiring = useSelectionAcquire({
     whole:
       wholeScope?.key === scopeKey && wholeScope.size === shell.selected.size,
     // A software item is never searched for a PDF (literature materials 4.5).
-    noPdf: groups["no-pdf"].filter((id) => !known.get(id)?.software),
-    withoutPdf: groups["no-pdf"].length,
+    noPdf: groups.none.filter((id) => !known.get(id)?.software),
+    withoutPdf: groups.none.length,
     size: shell.selected.size,
     query: effective,
     sort: route.sort,
@@ -1439,7 +1424,8 @@ export default function Library() {
       "unarchived",
       "所选文献中无可解析全文者；解析全文须已有 PDF",
     ),
-    runReason = batchReason("ready", "所选文献均尚无全文");
+    // Any full text; the dialog says when an operator needs it proofread.
+    runReason = countReason(withFullText.length, "所选文献均尚无全文");
   // Candidates join the library before they go into a folder.
   const moveReason = discovered.length
     ? `所选含 ${discovered.length.toLocaleString()} 篇候选，加入文献库后可移动。`
@@ -1577,12 +1563,12 @@ export default function Library() {
       },
       {
         id: "run",
-        label: `运行算子 ${groups.ready.length.toLocaleString()}`,
+        label: `运行算子 ${withFullText.length.toLocaleString()}`,
         ...unless(runReason),
         onAction: () =>
           setRunner({
-            scope: { kind: "literatures", ids: groups.ready },
-            label: `已选文献中有全文的 ${groups.ready.length} 篇`,
+            scope: { kind: "literatures", ids: withFullText },
+            label: `已选文献中有全文的 ${withFullText.length} 篇`,
           }),
       },
     ];
@@ -1605,7 +1591,9 @@ export default function Library() {
       resultsIn("ASSET_READY") === null
         ? null
         : resultsIn("ASSET_READY")! + resultsIn("ARCHIVE_FAILED")!,
-    withText = resultsIn("READY");
+    withText = counts.data
+      ? resultsWithText(counts.data, statusFilter, route.query)
+      : null;
   const withoutPdf =
     noPdf === null || exhausted === null ? null : noPdf + exhausted;
   const batchItems: MenuOption[] = [
@@ -2156,14 +2144,16 @@ export default function Library() {
     </>
   ) : (
     <>
-      <div className="library-status-filters" aria-label="按材料状态筛选">
+      <div className="library-status-filters" aria-label="按材料筛选">
         {[
           { id: "" as const, label: "全部" },
-          ...MAIN_MATERIAL_STATES,
-          // A category from “更多状态” shows as a chip while selected.
-          ...MORE_MATERIAL_STATES.filter(
-            (filter) => statusFilter === filter.id,
-          ),
+          ...MATERIAL_LEVEL_FILTERS.map((level) => ({
+            id: level,
+            label: LEVEL_FILTER_LABELS[level],
+          })),
+          // A category from “更多状态” (or an older address's) shows as a
+          // chip while selected.
+          ...MATERIAL_STATES.filter((filter) => statusFilter === filter.id),
         ]
           .filter(
             (filter) =>
@@ -2799,7 +2789,7 @@ export default function Library() {
                           processingHeading,
                           {
                             id: "run",
-                            label: `运行算子 ${groups.ready.length}`,
+                            label: `运行算子 ${withFullText.length}`,
                             ...(runReason
                               ? { disabled: true, description: runReason }
                               : {}),
@@ -2807,9 +2797,9 @@ export default function Library() {
                               setRunner({
                                 scope: {
                                   kind: "literatures",
-                                  ids: groups.ready,
+                                  ids: withFullText,
                                 },
-                                label: `已选中有全文的 ${groups.ready.length} 篇`,
+                                label: `已选中有全文的 ${withFullText.length} 篇`,
                               }),
                           },
                           {
@@ -3896,7 +3886,7 @@ const LibraryRow = memo(function LibraryRow({
           editable={mutable && !deleted}
           material={
             workingCell ??
-            (quietState(item) ? null : <MaterialBadge item={item} />)
+            (quietState(item) ? null : <MaterialLevelBadge item={item} />)
           }
         />
         {tools}
@@ -3963,13 +3953,9 @@ const LibraryRow = memo(function LibraryRow({
           <span className="paper-status-cell">{workingCell}</span>
         ) : quietState(item) ? null : (
           <span className="paper-status-cell">
-            <MaterialBadge item={item}>
-              {item.literature.status === "ARCHIVING" ? (
-                <small>
-                  {item.missing_step
-                    ? archiveReason(item.missing_step)
-                    : "正在解析全文"}
-                </small>
+            <MaterialLevelBadge item={item}>
+              {item.literature.status === "ARCHIVING" && item.missing_step ? (
+                <small>{archiveReason(item.missing_step)}</small>
               ) : null}
               {item.literature.status === "EXCLUDED" ? (
                 <small>
@@ -3989,7 +3975,7 @@ const LibraryRow = memo(function LibraryRow({
                   查看问题
                 </Button>
               ) : null}
-            </MaterialBadge>
+            </MaterialLevelBadge>
             {/* Page specs “文献库”: under the status, in small text — a long
             document, or a primary PDF whose default text is a draft. */}
             {item.literature.status === "READY" && item.long_document ? (
@@ -4000,7 +3986,7 @@ const LibraryRow = memo(function LibraryRow({
                 长文档
               </small>
             ) : null}
-            {item.text_level === "draft" ? (
+            {draftNote(item, sort) ? (
               <small
                 className="paper-status-note"
                 title="全文未校对，文字可能含解析错误；以 PDF 为准"

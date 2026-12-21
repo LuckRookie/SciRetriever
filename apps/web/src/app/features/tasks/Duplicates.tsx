@@ -27,7 +27,7 @@ import { navigate } from "../../data/url.js";
 import { trackTask } from "../../data/progress-tasks.js";
 import { record, type JsonRecord } from "../../data/wire.js";
 import { errorMessage } from "../../strings.js";
-import { MaterialBadge } from "../bibliography/Bibliography.js";
+import { MaterialLevelBadge } from "../bibliography/material-level.js";
 import { TaskPage } from "./TaskPage.js";
 import "./duplicates.css";
 
@@ -207,7 +207,7 @@ function SideCard({
       <p className="dup-ids">{side.doi ? `DOI ${side.doi}` : "无标识"}</p>
       <p className="dup-material">
         {side.has_pdf && paper.data ? (
-          <MaterialBadge item={paper.data} />
+          <MaterialLevelBadge item={paper.data} />
         ) : side.has_pdf ? (
           "有 PDF"
         ) : (

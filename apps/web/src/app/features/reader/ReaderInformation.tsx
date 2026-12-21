@@ -48,6 +48,7 @@ import { copyText } from "../../../browser-platform.js";
 import { EvidencePreview } from "./SummaryView.js";
 import { readReadingStatus } from "../../data/reading-status.js";
 import { useStructureAnnotation } from "./structure.js";
+import { MaterialLevel } from "../bibliography/material-level.js";
 
 function Relations({
   id,
@@ -696,9 +697,11 @@ export function ReaderInformation({
       ) : null}
       <section className="reader-info-archive">
         <h3>材料</h3>
-        {/* Reading-experience 1.4 item 5: is there a PDF, is it this paper,
-            was its text checked against it. Citations between papers are in
-            “关联” only. */}
+        {/* The level as in the right column, then reading-experience 1.4
+            item 5; citations between papers are in “关联” only. */}
+        <p className="reader-material-level">
+          <MaterialLevel item={detail} note="reader-quiet" />
+        </p>
         <ul className="reader-steps">
           <Step state={detail.primary_pdf ? "done" : "todo"}>
             {detail.primary_pdf
@@ -760,7 +763,7 @@ export function ReaderInformation({
           ) : null}
           <Step
             state={
-              status === "READY"
+              detail.text_level === "proofread"
                 ? "done"
                 : status === "ARCHIVE_FAILED"
                   ? "warning"
@@ -787,9 +790,6 @@ export function ReaderInformation({
                   (next && !unparsed ? "已解析 PDF，尚无全文" : "尚无全文")}
               </p>
             )}
-            {hasText && statusLine ? (
-              <p className="ui-description">{statusLine}</p>
-            ) : null}
             {supplements.map((part, index) => (
               <TextAccount
                 key={part.asset.asset_id}
@@ -856,7 +856,7 @@ export function ReaderInformation({
             <p>
               {/* Reading-experience 3.4: what archiving adds to a draft. */}
               {detail.text_level === "draft"
-                ? "已有未校对的全文，可阅读和翻译；解析全文后得到已校对的全文，可编辑文字和运行算子。"
+                ? "已有未校对的全文，可阅读，并可运行只需全文的算子；解析全文后得到已校对的全文，可编辑文字、翻译和运行全部算子。"
                 : "解析全文后可阅读全文、翻译和运行算子。"}
               {unparsed
                 ? "将使用 MinerU 解析版面，并调用模型校订全文、补全书目。"

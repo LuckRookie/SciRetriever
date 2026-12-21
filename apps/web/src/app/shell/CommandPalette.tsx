@@ -11,7 +11,7 @@ import {
 } from "react-aria-components";
 import type { LiteratureSearchItem } from "@sciretriever/contracts";
 import { AnimatedPanel } from "../motion/index.js";
-import { RichTitle, literatureTone } from "../components/index.js";
+import { RichTitle } from "../components/index.js";
 import { useApi } from "../data/query.js";
 import { navigate } from "../data/url.js";
 import {
@@ -21,7 +21,7 @@ import {
   paperTitleParts,
   searchLibrary,
 } from "../data/library.js";
-import { statusLabels } from "../strings.js";
+import { MaterialLevelBadge } from "../features/bibliography/material-level.js";
 import { useShell } from "./context.js";
 import { Icon } from "./icon.js";
 
@@ -187,21 +187,7 @@ function Palette({ onClose }: { onClose: () => void }) {
             </span>
             {item.literature.status === "UNREVIEWED" &&
             !item.needs_manual_pdf ? null : (
-              <span
-                className="paper-status"
-                data-state={
-                  item.needs_manual_pdf ? "UNAVAILABLE" : item.literature.status
-                }
-                data-tone={literatureTone(
-                  item.needs_manual_pdf
-                    ? "UNAVAILABLE"
-                    : item.literature.status,
-                )}
-              >
-                {item.needs_manual_pdf
-                  ? statusLabels.UNAVAILABLE
-                  : statusLabels[item.literature.status]}
-              </span>
+              <MaterialLevelBadge item={item} />
             )}
           </li>
         ))}

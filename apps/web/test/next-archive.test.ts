@@ -89,7 +89,9 @@ it("archives a paper straight from its PDF, then exposes ready state and metadat
   const w = await unparsedWorkspace();
   try {
     const p = w.page;
-    await libraryStatus(p, "有 PDF");
+    // “有 PDF” is at least a PDF (ADR 0086 §2) and takes the proofread paper
+    // too; the one still to archive is “整理未完成”.
+    await libraryStatus(p, "整理未完成");
     await selectAllLoaded(p);
     const initial = w.env.parseCalls;
     // There is no separate parsing button; archiving parses first.

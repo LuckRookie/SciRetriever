@@ -12,6 +12,7 @@ import { errorMessage } from "../../strings.js";
 import type { OperatorScope } from "../processing/RunOperator.js";
 import type { AcquireScope } from "./AcquireDialog.js";
 import { paperDiagnostics } from "./diagnostics.js";
+import { levelMeets, materialLevel } from "../bibliography/material-level.js";
 import type { DeletionRequest } from "./Trash.js";
 import type { LibraryRemovalRequest } from "./Uncollect.js";
 
@@ -246,20 +247,14 @@ export const needsPdf = (item: LiteratureSearchItem) =>
 export const acquireLabel = (item: LiteratureSearchItem) =>
   item.needs_manual_pdf ? "重新获取 PDF" : "获取 PDF";
 /**
- * Why “运行算子” waits: an operator reads the proofread full text, so a
- * paper with only the unproofread one says it has that much (2-B2).
+ * Why “运行算子” waits: every operator reads a full text (ADR 0086 §2); one
+ * that needs the proofread text says so in its dialog, by the paper's level.
  */
 export function runBlocked(item: LiteratureSearchItem): string | null {
-  if (status(item) === "READY") return null;
-  return item.text_level === "draft"
-    ? "已有未校对的全文；运行算子需要已校对的全文"
+  return levelMeets(materialLevel(item), "text")
+    ? null
     : "尚无全文，无法运行算子";
 }
-/** The same, as a gap of the chosen operator's scope (RunOperator). */
-export const fullTextGap = (item: LiteratureSearchItem) =>
-  item.text_level === "draft"
-    ? "已有未校对的全文；本算子需要已校对的全文"
-    : "尚无全文";
 
 /** Inside a folder the default takes papers out of it; at the root they are only put in (D11). */
 export const moveLabel = (folder: string | null | undefined) =>

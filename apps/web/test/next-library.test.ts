@@ -4,6 +4,7 @@ import {
   openSavedViews,
   searchLibrary,
   showAllLibraryStatuses,
+  themeShots,
 } from "./next-workspace-fixture.js";
 import { expect, it } from "vitest";
 import type { Page } from "playwright";
@@ -865,8 +866,9 @@ it("writes the scope's total once beside the title, “符合 n 篇 / 共 m 篇�
     expect(await page.getByLabel("全文取得情况").count()).toBe(0);
     expect(await page.getByText(/全文已取得/u).count()).toBe(0);
     expect(await page.getByText(/已显示/u).count()).toBe(0);
-    // The quick filters count versions, as the list does, in categories
-    // that do not overlap: they add up to 全部 (page specs “界面用词”).
+    // The quick filters are the material levels, each “at least this
+    // level”: they overlap, each number is the service's `material_levels`,
+    // and how organizing stands is kept in “更多状态” (page specs “快速筛选”).
     const chip = (name: string) =>
       page
         .locator(".library-status-filters")
@@ -879,25 +881,68 @@ it("writes the scope's total once beside the title, “符合 n 篇 / 共 m 篇�
     await page.keyboard.press("Escape");
     const number = (text: string) =>
       Number(text.replace(/^\D+/u, "").replace(/,/gu, ""));
-    const all = quick.find((text) => text.startsWith("全部"))!;
-    expect(
-      [...quick.filter((text) => !text.startsWith("全部")), ...more]
-        .map(number)
-        .reduce((a, b) => a + b, 0),
-    ).toBe(number(all));
-    expect(quick.map((text) => text.replace(/ [\d,]+$/u, ""))).toEqual(
-      expect.arrayContaining(["全部", "有全文", "有 PDF", "只有书目"]),
-    );
+    const counted = await w.env.app.library.counts({});
+    expect(counted.total).toBe(6);
+    const levels = counted.material_levels!;
+    expect(quick.map((text) => text.replace(/ [\d,]+$/u, ""))).toEqual([
+      "全部",
+      "有 PDF",
+      "有全文",
+      "已校对",
+    ]);
+    expect(quick.map(number)).toEqual([
+      6,
+      levels.original,
+      levels.text,
+      levels.proofread,
+    ]);
+    expect(levels.proofread).toBeGreaterThan(0);
     expect(more.map((text) => text.replace(/ [\d,]+$/u, ""))).toEqual(
-      expect.arrayContaining(["没找到 PDF"]),
+      expect.arrayContaining(["只有书目", "没找到 PDF"]),
     );
-    expect(number(all)).toBe(6);
-    // A quick filter narrows the results: so many of the whole.
-    await chip("有全文").click();
-    await expect.poll(() => page.locator(".paper-row").count()).toBe(1);
-    await expect.poll(() => count.textContent()).toBe("符合 1 篇 / 共 6 篇");
+    expect(more.some((text) => /^(有全文|有 PDF|已校对)/u.test(text))).toBe(
+      false,
+    );
     const query = () =>
       JSON.parse(new URL(page.url()).searchParams.get("query") ?? "{}");
+    // A level narrows the results by `min_material_level`: so many of the whole.
+    await chip("已校对").click();
+    await expect
+      .poll(() => page.locator(".paper-row").count())
+      .toBe(levels.proofread);
+    await expect
+      .poll(() => count.textContent())
+      .toBe(`符合 ${levels.proofread} 篇 / 共 6 篇`);
+    expect(query().min_material_level).toBe("proofread");
+    expect(query().statuses ?? []).toEqual([]);
+    // The right column says the material level in its status colour.
+    await page.locator(".paper-row .paper-citation").first().click();
+    const material = page
+      .getByRole("region", { name: "文献预览" })
+      .locator(".bibliography-material .paper-status");
+    await expect.poll(() => material.innerText()).toMatch(/^已校对/u);
+    expect(await material.getAttribute("data-tone")).toBe("done");
+    await themeShots(
+      page,
+      process.env.SCIRETRIEVER_FE_E_SHOTS,
+      "fe-e-library",
+      {
+        "fe-e-right-column": page.getByRole("region", { name: "文献预览" }),
+      },
+    );
+    // The other levels keep their numbers while one is selected.
+    expect(
+      (
+        await page
+          .locator(".library-status-filters .ui-filter")
+          .allTextContents()
+      ).map(number),
+    ).toEqual(quick.map(number));
+    await chip("有 PDF").click();
+    await expect
+      .poll(() => page.locator(".paper-row").count())
+      .toBe(levels.original);
+    expect(query().min_material_level).toBe("original");
     await chip("全部").click();
     await expect.poll(() => count.textContent()).toBe("共 6 篇");
     // An intake batch is a condition of the library.

@@ -90,10 +90,18 @@ it("gives one meaning one word on screen (page specs “界面用词”)", async
     UNAVAILABLE: "没找到 PDF",
     EXCLUDED: "已排除",
   });
-  // The quick filters take the same words as the status labels.
-  expect(
-    MATERIAL_STATES.map((state) => [state.label, statusLabels[state.tone]]),
-  ).toEqual(MATERIAL_STATES.map((state) => [state.label, state.label]));
+  // “更多状态” takes the status labels, except READY and ASSET_READY: the
+  // badges name the material level, so these two name how organizing
+  // stands (ADR 0086 §2).
+  const organizing: Record<string, string> = {
+    READY: "整理完成",
+    ASSET_READY: "整理未完成",
+  };
+  expect(MATERIAL_STATES.map((state) => state.label)).toEqual(
+    MATERIAL_STATES.map(
+      (state) => organizing[state.tone] ?? statusLabels[state.tone],
+    ),
+  );
   // A task's states; two codes of one meaning share its word.
   for (const [status, word] of [
     ["running", "进行中"],

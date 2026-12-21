@@ -1,6 +1,6 @@
 import type { Locator, Page } from "playwright";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -119,13 +119,32 @@ export async function openProcessingEntry(scope: Locator, name: string) {
 export async function showAllLibraryStatuses(page: Page) {
   await libraryStatus(page, "全部");
 }
-/** Quick status filters are toggle buttons in the library's sticky toolbar. */
+/** The categories kept in “更多状态”, beside the material levels' chips. */
+const MORE_STATUSES = [
+  "整理未完成",
+  "只有书目",
+  "正在解析全文",
+  "全文解析失败",
+  "没找到 PDF",
+  "已排除",
+];
+/**
+ * Quick filters are toggle buttons in the library's sticky toolbar: “全部”
+ * and the material levels; a category of “更多状态” is chosen from its menu,
+ * then shows as a selected chip.
+ */
 export async function libraryStatus(page: Page, name: string) {
+  const filters = page.locator(".library-status-filters");
   // Quick filters carry their count after the label, e.g. "有 PDF 3".
-  await page
-    .locator(".library-status-filters")
-    .getByRole("button", { name: statusFilterName(name) })
-    .click();
+  const chip = filters.getByRole("button", { name: statusFilterName(name) });
+  if (MORE_STATUSES.includes(name) && !(await chip.count())) {
+    await filters
+      .getByRole("button", { name: "更多状态", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: statusFilterName(name) }).click();
+    return;
+  }
+  await chip.click();
 }
 export function statusFilterName(name: string) {
   return new RegExp(
@@ -225,4 +244,41 @@ export async function searchLibrary(
     .first();
   await box.fill(words);
   await box.press("Enter");
+}
+
+/**
+ * Review screenshots at 1440 px, in the default day theme (纸墨) and the
+ * default night theme (夜读), into `dir` when set; the viewport and theme
+ * are put back.
+ */
+export async function themeShots(
+  page: Page,
+  dir: string | undefined,
+  name: string,
+  parts: Readonly<Record<string, Locator>> = {},
+) {
+  if (!dir) return;
+  await mkdir(dir, { recursive: true });
+  const size = page.viewportSize();
+  const theme = await page.evaluate(
+    () => document.documentElement.dataset.theme,
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const night of [false, true]) {
+    await page.evaluate(
+      (id) => {
+        document.documentElement.dataset.theme = id;
+      },
+      night ? "dark" : "light",
+    );
+    await page.waitForTimeout(600);
+    const tail = `-1440${night ? "-dark" : ""}.png`;
+    await page.screenshot({ path: join(dir, `${name}${tail}`) });
+    for (const [part, locator] of Object.entries(parts))
+      await locator.screenshot({ path: join(dir, `${part}${tail}`) });
+  }
+  await page.evaluate((id) => {
+    if (id) document.documentElement.dataset.theme = id;
+  }, theme);
+  if (size) await page.setViewportSize(size);
 }

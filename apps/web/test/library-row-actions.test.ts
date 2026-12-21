@@ -6,6 +6,11 @@ import {
 import { FIXTURE_LITERATURE } from "../../server/src/workbench/synthetic-fixture.js";
 import { rowMenuItems } from "../src/app/features/library/row-actions.js";
 import { runBlocked } from "../src/app/features/library/row-actions.js";
+import {
+  materialLevel,
+  materialShortfall,
+  organizingWords,
+} from "../src/app/features/bibliography/material-level.js";
 
 /**
  * A paper's own menu for the material it has (review 2026-12-18, 2-B2,
@@ -59,16 +64,53 @@ describe("a paper's menu (row-actions)", () => {
       material(paper("UNREVIEWED", { software: true })).map(([l]) => l),
     ).toEqual(["解析全文", "运行算子…"]);
   });
-  it("says an unproofread full text is there when an operator needs the proofread one (2-B2)", () => {
+  it("lets a paper with any full text run an operator, which then says what it needs (ADR 0086 §2)", () => {
     const draft = paper("ASSET_READY", { text_level: "draft" });
-    expect(runBlocked(draft)).toBe(
-      "已有未校对的全文；运行算子需要已校对的全文",
-    );
-    expect(material(draft).at(-1)).toEqual([
-      "运行算子…",
-      "已有未校对的全文；运行算子需要已校对的全文",
-    ]);
+    expect(runBlocked(draft)).toBe(null);
+    expect(material(draft).at(-1)).toEqual(["运行算子…", null]);
     expect(runBlocked(paper("ASSET_READY"))).toBe("尚无全文，无法运行算子");
+    // Proofread with its tags still missing: organizing does not block.
+    expect(
+      runBlocked(
+        paper("ASSET_READY", { text_level: "proofread", missing_step: "tags" }),
+      ),
+    ).toBe(null);
     expect(runBlocked(paper("READY", { text_level: "proofread" }))).toBe(null);
+  });
+  it("words an operator's shortfall by the level it needs and the paper's level", () => {
+    expect(materialShortfall("proofread", "text")).toBe(
+      "本算子需要已校对的全文；目前只有未校对的全文",
+    );
+    expect(materialShortfall("text", "original")).toBe(
+      "本算子需要全文；目前只有 PDF，尚无全文",
+    );
+    expect(materialShortfall("proofread", "none")).toBe(
+      "本算子需要已校对的全文；目前只有书目",
+    );
+  });
+  it("reads a paper's material level as the service filters it, and how organizing stands", () => {
+    expect(materialLevel(paper("UNREVIEWED"))).toBe("none");
+    expect(materialLevel(paper("ASSET_READY"))).toBe("original");
+    expect(materialLevel(paper("ASSET_READY", { text_level: "draft" }))).toBe(
+      "text",
+    );
+    expect(materialLevel(paper("READY", { text_level: "proofread" }))).toBe(
+      "proofread",
+    );
+    expect(
+      organizingWords(
+        paper("ASSET_READY", { text_level: "proofread", missing_step: "tags" }),
+      ),
+    ).toBe("标签待补");
+    expect(
+      organizingWords(paper("ARCHIVING", { text_level: "proofread" })),
+    ).toBe("正在解析全文");
+    // Waiting for 解析全文: the level says it already.
+    expect(organizingWords(paper("ASSET_READY", { text_level: "draft" }))).toBe(
+      null,
+    );
+    expect(organizingWords(paper("READY", { text_level: "proofread" }))).toBe(
+      null,
+    );
   });
 });

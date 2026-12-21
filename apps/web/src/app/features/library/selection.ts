@@ -7,49 +7,71 @@ import {
 } from "react";
 import type {
   LiteratureSearchItem,
-  LiteratureStatus,
+  MaterialLevel,
 } from "@sciretriever/contracts";
 
 import type { RowSlots } from "./held-pages.js";
-/** What a selection can be acted on for; each batch action takes only its own group. */
-export type SelectionGroup = "no-pdf" | "unarchived" | "ready" | "other";
+import {
+  LEVEL_LABELS,
+  levelMeets,
+  materialLevel,
+} from "../bibliography/material-level.js";
+/**
+ * The selection bar's groups (page specs “选择栏”): the chosen papers by
+ * material level, in the badge's words; a paper not known here is “其他”.
+ */
+type SelectionGroup = MaterialLevel | "other";
 export const SELECTION_GROUPS: readonly {
   group: SelectionGroup;
   label: string;
 }[] = [
-  { group: "no-pdf", label: "只有书目" },
-  { group: "unarchived", label: "有 PDF" },
-  { group: "ready", label: "有全文" },
+  ...(["none", "original", "text", "proofread"] as const).map((group) => ({
+    group,
+    label: LEVEL_LABELS[group],
+  })),
   { group: "other", label: "其他" },
 ];
-const GROUP_OF: Readonly<Record<LiteratureStatus, SelectionGroup>> = {
-  UNREVIEWED: "no-pdf",
-  ASSET_READY: "unarchived",
-  ARCHIVE_FAILED: "unarchived",
-  READY: "ready",
-  ARCHIVING: "other",
-  EXCLUDED: "other",
-};
-/** Ids whose status is not known locally count as “other” and join no action. */
+/** The groups, and the papers each batch action takes. */
+export interface SelectionGroups
+  extends Readonly<Record<SelectionGroup, string[]>> {
+  /** 解析全文: a PDF whose archiving is not done (or failed). */
+  readonly unarchived: string[];
+  /** 运行算子: any full text; the dialog says when it must be proofread. */
+  readonly withText: string[];
+}
 export function groupSelection(
   ids: ReadonlySet<string>,
   known: ReadonlyMap<string, LiteratureSearchItem>,
-): Readonly<Record<SelectionGroup, string[]>> {
-  const groups: Record<SelectionGroup, string[]> = {
-    "no-pdf": [],
-    unarchived: [],
-    ready: [],
-    other: [],
+): SelectionGroups {
+  const groups = {
+    none: [] as string[],
+    original: [] as string[],
+    text: [] as string[],
+    proofread: [] as string[],
+    other: [] as string[],
+    unarchived: [] as string[],
+    withText: [] as string[],
   };
   for (const id of ids) {
-    const item = known.get(id),
-      status = item?.literature.status;
+    const item = known.get(id);
+    if (!item) {
+      groups.other.push(id);
+      continue;
+    }
+    const level = materialLevel(item),
+      status = item.literature.status;
+    groups[level].push(id);
     // Archiving parses first when needed (Owner 2026-10-30), so a paper
     // without a parse is simply waiting for archiving.
-    groups[!status ? "other" : GROUP_OF[status]].push(id);
+    if (status === "ASSET_READY" || status === "ARCHIVE_FAILED")
+      groups.unarchived.push(id);
+    if (levelMeets(level, "text")) groups.withText.push(id);
   }
   return groups;
 }
+/** Why a batch button waits: none to act on, or more than 1,000. */
+export const countReason = (n: number, none: string) =>
+  n === 0 ? none : n > 1000 ? "一次最多处理 1,000 篇，请减少选择。" : undefined;
 
 /**
  * The selection bar's one primary action (page specs “连续选择与选择栏”): the

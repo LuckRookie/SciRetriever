@@ -6,9 +6,9 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import {
-  parseDocumentReadResult,
   parseProcessorBatchRequest,
   parseProcessorReads,
+  type ProcessorMaterialLevel,
 } from "@sciretriever/contracts";
 import {
   Button,
@@ -27,7 +27,13 @@ import { useApi } from "../../data/query.js";
 import { navigate, useUrlState } from "../../data/url.js";
 import { jobRecord, record } from "../../data/wire.js";
 import { paperTitle, readLiterature, scopeIds } from "../../data/library.js";
-import { fullTextGap } from "../library/row-actions.js";
+import {
+  LACKING,
+  materialLevel,
+  operatorNeeds,
+  scopeGaps,
+  type ScopePaper,
+} from "../bibliography/material-level.js";
 import { useShell } from "../../shell/context.js";
 import { processorName, sectionRoleNames, shortTime } from "../../strings.js";
 import { randomId } from "../../../browser-platform.js";
@@ -207,40 +213,27 @@ export function RunOperatorDialog({
         throw new Error("当前范围无文献，请在文献库中选择文献。");
       if (ids.length > 1000)
         throw new Error("当前范围超过 1,000 篇，请缩小范围。");
-      const gaps: string[] = [];
+      // Each paper's material level: an operator admits the papers that
+      // reach the level it declares (ADR 0086 §2).
+      const papers: ScopePaper[] = [];
       let index = 0;
       await Promise.all(
         Array.from({ length: Math.min(4, ids.length) }, async () => {
           while (index < ids.length) {
             signal.throwIfAborted();
-            const id = ids[index++]!,
-              paper = await readLiterature(api, id, signal),
-              asset = paper.primary_pdf?.asset;
-            if (paper.literature.status !== "READY") {
-              gaps.push(`${paperTitle(paper)} · ${fullTextGap(paper)}`);
-              continue;
-            }
-            if (!asset) {
-              gaps.push(`${paperTitle(paper)} · 尚无 PDF`);
-              continue;
-            }
-            const request = {
-              literature_id: id,
-              asset_id: asset.asset_id,
-              asset_sha256: asset.sha256,
-            };
-            const result = parseDocumentReadResult(
-              "default",
-              (await api.query("document-default", request, signal)).result,
-              request,
-            );
-            if (!result.default) gaps.push(`${paperTitle(paper)} · 未解析`);
+            const paper = await readLiterature(api, ids[index++]!, signal);
+            papers.push({
+              title: paperTitle(paper),
+              level: materialLevel(paper),
+            });
           }
         }),
       );
-      return { ids, gaps };
+      return { ids, papers };
     },
   });
+  const needed = operatorNeeds(operator, registry.data),
+    gaps = scopeGaps(resolved.data, needed);
   /** The request the final press submits; the same content keeps the same idempotency key. */
   const request = (key = receipt.key): unknown => {
     const ids = resolved.data?.ids ?? [];
@@ -418,7 +411,7 @@ export function RunOperatorDialog({
       const jobId = String(jobRecord(response.task).job_id);
       setOutcome({
         jobId,
-        note: "任务已保存并启动；进度见“进行中”，未就绪的文献将作为缺口显示。",
+        note: "任务已保存并启动；进度见“进行中”，未达到所需材料的文献将作为缺口显示。",
       });
       return { jobId, started: true };
     }
@@ -702,14 +695,14 @@ export function RunOperatorDialog({
                     : "未能读取"}
               </dd>
             </div>
-            {resolved.data?.gaps.length ? (
+            {gaps.length ? (
               <div>
                 <dt>缺口</dt>
-                <dd>{resolved.data.gaps.length} 篇无已校对全文，保留为缺口</dd>
+                <dd>{`${gaps.length} 篇${LACKING[needed]}，保留为缺口`}</dd>
               </div>
             ) : null}
           </dl>
-          <ScopeStatus resolved={resolved} listOnly />
+          <ScopeStatus resolved={resolved} needed={needed} listOnly />
           {!outcome ? (
             // The whole task's estimate before it starts (ADR 0072).
             <UsageEstimate request={confirmRequest(request)} />
@@ -741,11 +734,14 @@ function confirmRequest(build: () => unknown) {
     return null;
   }
 }
+/** Before an operator is chosen, the gaps are those without any full text. */
 function ScopeStatus({
   resolved,
+  needed = "text",
   listOnly = false,
 }: {
-  resolved: UseQueryResult<{ ids: string[]; gaps: string[] }>;
+  resolved: UseQueryResult<{ ids: string[]; papers: ScopePaper[] }>;
+  needed?: ProcessorMaterialLevel;
   /** The confirm step shows the counts in its summary table. */
   listOnly?: boolean;
 }) {
@@ -761,19 +757,22 @@ function ScopeStatus({
         onRetry={() => resolved.refetch().then(() => {})}
       />
     );
+  const gaps = scopeGaps(resolved.data, needed);
   return (
     <>
       {listOnly ? null : (
         <p role="status">{resolved.data.ids.length} 篇 · 提交时固定输入版本</p>
       )}
-      {resolved.data.gaps.length ? (
+      {gaps.length ? (
         <>
           {listOnly ? null : (
-            <p>{resolved.data.gaps.length} 篇无已校对全文，将保留为缺口。</p>
+            <p>
+              {gaps.length} 篇{LACKING[needed]}，将保留为缺口。
+            </p>
           )}
           <Disclosure title="查看缺少材料的文献">
             <ul>
-              {resolved.data.gaps.map((gap) => (
+              {gaps.map((gap) => (
                 <li key={gap}>{gap}</li>
               ))}
             </ul>

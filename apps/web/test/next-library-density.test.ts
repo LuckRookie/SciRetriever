@@ -371,12 +371,13 @@ it("shows a table display that selects, sorts by its heads and is remembered in 
       .toBe("publication-year-desc");
     expect(await head("年份").getAttribute("aria-sort")).toBe("descending");
     expect(await head("标题").getAttribute("aria-sort")).toBe("none");
-    // The materials column: a status only where it departs from 只有书目.
+    // The materials column: the material level (ADR 0086 §2), only where it
+    // departs from 只有书目.
     const material = (title: string) =>
       table
         .getByRole("row", { name: title, exact: true })
         .locator("[data-column='material']");
-    expect(await material(ready).innerText()).toBe("有全文");
+    expect(await material(ready).innerText()).toBe("已校对");
     expect(await material("Unparsed source").innerText()).toBe("");
     // The selection is the list's: keyboard, Shift+click, the bar.
     const box = (title: string) =>
@@ -493,7 +494,7 @@ it("shows the current row in the right column without a veil, steps with ↑ ↓
         await preview.getByRole("button", { name, exact: true }).count(),
         name,
       ).toBe(unparsed ? 1 : 0);
-    expect(text).toContain(unparsed ? "只有书目" : "有全文");
+    expect(text).toContain(unparsed ? "只有书目" : "已校对");
     // Esc leaves it. Its edge drags to any width between the limits, kept
     // in this browser; a double press returns the default.
     await page.keyboard.press("Escape");

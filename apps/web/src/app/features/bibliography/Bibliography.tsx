@@ -3,9 +3,9 @@ import {
   PUBLICATION_FORM_LABELS,
   type LiteratureSearchItem,
 } from "@sciretriever/contracts";
-import { RichTitle, literatureTone } from "../../components/index.js";
+import { RichTitle } from "../../components/index.js";
 import { paperAuthors, paperTitleParts } from "../../data/library.js";
-import { statusLabels } from "../../strings.js";
+import { MaterialLevel } from "./material-level.js";
 import "./bibliography.css";
 
 const CJK = /[㐀-鿿豈-﫿]/u;
@@ -13,43 +13,6 @@ const CJK = /[㐀-鿿豈-﫿]/u;
 export function Venue({ name }: { name: string | null | undefined }) {
   if (!name) return <span className="paper-venue-missing">期刊未提供</span>;
   return CJK.test(name) ? <span>{name}</span> : <i>{name}</i>;
-}
-
-/**
- * The paper's material state (page specs “界面用词”): its status, or
- * “没找到 PDF” for a paper whose automatic routes are exhausted, or “代码”
- * for a software item, which is never searched for a PDF.
- */
-export function materialState(item: LiteratureSearchItem): string {
-  return item.software
-    ? "SOFTWARE"
-    : item.needs_manual_pdf
-      ? "UNAVAILABLE"
-      : item.literature.status;
-}
-/**
- * The material state as a status label: dot, words, tinted ground (rule 5).
- * “代码” is no state and takes no status colour: secondary words on the
- * tag's grey.
- */
-export function MaterialBadge({
-  item,
-  children,
-}: {
-  item: LiteratureSearchItem;
-  children?: ReactNode;
-}) {
-  const state = materialState(item);
-  return (
-    <span
-      className="paper-status"
-      data-state={state}
-      data-tone={state === "SOFTWARE" ? undefined : literatureTone(state)}
-    >
-      {statusLabels[state]}
-      {children}
-    </span>
-  );
 }
 
 /**
@@ -93,7 +56,8 @@ export function BibliographyContent({
   place,
   folders,
 }: {
-  item: LiteratureSearchItem;
+  /** A paper's detail also says whether lane 2 still runs. */
+  item: LiteratureSearchItem & { readonly lane2_running?: boolean };
   /** Where the paper stands, before the actions: in 最近删除, when and from where. */
   place?: ReactNode;
   /** “打开阅读”, “获取 PDF”: what the place showing it lets one do. */
@@ -149,12 +113,9 @@ export function BibliographyContent({
       {holdings ? (
         <p className="bibliography-material">
           <span>材料</span>
-          <MaterialBadge item={item} />
-          {item.text_level ? (
-            <span className="bibliography-note">
-              {item.text_level === "draft" ? "全文 · 未校对" : "全文 · 已校对"}
-            </span>
-          ) : null}
+          {/* The material level, with organizing when unfinished in the
+              same badge (ADR 0086 §2, page specs “右栏”). */}
+          <MaterialLevel item={item} note="bibliography-note" />
           {note ? <span className="bibliography-note">{note}</span> : null}
         </p>
       ) : null}

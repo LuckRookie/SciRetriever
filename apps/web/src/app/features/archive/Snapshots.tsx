@@ -44,6 +44,7 @@ import { RunOperatorDialog } from "../processing/RunOperator.js";
 import { PaperName, SnapshotDefinition } from "./SnapshotInfo.js";
 import { snapshotSource } from "./snapshot-source.js";
 import { ProcessingHeader } from "../processing/ProcessingPage.js";
+import { snapshotCountWords } from "../bibliography/material-level.js";
 import "./archive.css";
 /** The stored display name; older servers without names fall back to time and size. */
 const name = (s: Record<string, unknown>) =>
@@ -368,9 +369,7 @@ export default function Snapshots() {
       ) : null}
       {action.data ? (
         <p role="status">
-          已固定 {Number(record(action.data, "snapshot").member_count)}{" "}
-          篇；未就绪而排除{" "}
-          {Number(record(action.data, "snapshot").excluded_count)} 篇。
+          {snapshotCountWords(record(action.data, "snapshot"), "created")}
         </p>
       ) : null}
       {selected ? (
@@ -384,9 +383,8 @@ export default function Snapshots() {
               <>
                 <SnapshotDefinition value={definition.definition} />
                 <p>
-                  {Number(definition.member_count)} 篇就绪文献；创建时排除{" "}
-                  {Number(definition.excluded_count)}{" "}
-                  篇。快照中的版本不会随文献库更新。
+                  {snapshotCountWords(definition, "detail")}
+                  快照中的版本不会随文献库更新。
                 </p>
               </>
             ) : null}

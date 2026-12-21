@@ -1,7 +1,11 @@
 import { expect, it } from "vitest";
 import type { Page, Route } from "playwright";
 import { parseFolderNode, parseLiterature } from "@sciretriever/contracts";
-import { nextWorkspace, openSavedViews } from "./next-workspace-fixture.js";
+import {
+  libraryStatus,
+  nextWorkspace,
+  openSavedViews,
+} from "./next-workspace-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
 import { FIXTURE_LITERATURE } from "../../server/src/workbench/synthetic-fixture.js";
 
@@ -564,10 +568,7 @@ it("says “1 万篇以上” beyond 10,000, works the exact number out on reque
       }),
     ]);
     // Another condition and the worked-out number is gone.
-    await page
-      .locator(".library-status-filters")
-      .getByRole("button", { name: /^只有书目/u })
-      .click();
+    await libraryStatus(page, "只有书目");
     await expect
       .poll(() => count.textContent())
       .toMatch(/^符合 1 万篇以上 \/ 共 \d+ 篇算出准确数(候选 \d+ 篇)?$/u);
@@ -1110,7 +1111,7 @@ it("counts the quick filters in an earlier window too, and goes back to the newe
     await expect.poll(() => count.textContent()).toBe("至少 2 篇符合");
     const quick = page.locator(".library-status-filters");
     const chip = (name: RegExp) => quick.getByRole("button", { name });
-    await chip(/^只有书目/u).click();
+    await libraryStatus(page, "只有书目");
     await expect.poll(() => query(page).statuses).toEqual(["UNREVIEWED"]);
     // A quick filter chosen, on to the earlier hits: its counts follow.
     asked.length = 0;

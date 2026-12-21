@@ -2,7 +2,7 @@ import type { Page } from "playwright";
 import { describe, expect, it } from "vitest";
 import { textAccount } from "../src/app/strings.js";
 import { readerPanel, readerTool } from "./reader-controls.js";
-import { nextWorkspace } from "./next-workspace-fixture.js";
+import { nextWorkspace, themeShots } from "./next-workspace-fixture.js";
 
 /**
  * The information tab says what a reader asks of the material
@@ -190,6 +190,17 @@ it("answers what a reader asks in 信息, lists figures in the outline and the o
         await route.fulfill({ response, json: value });
       },
     );
+    // Lane 2 (layers, translation, alignment) still running: a quiet note
+    // beside the material level, never “正在解析全文” (ADR 0086 §2).
+    await w.page.route(
+      (url) => url.pathname === "/api/v1/query/read",
+      async (route) => {
+        const response = await route.fetch();
+        const value = await response.json();
+        if (value.detail) value.detail.lane2_running = true;
+        await route.fulfill({ response, json: value });
+      },
+    );
     await w.page.addInitScript(() => {
       const copied: string[] = [];
       (window as unknown as { copied: string[] }).copied = copied;
@@ -211,6 +222,23 @@ it("answers what a reader asks in 信息, lists figures in the outline and the o
     await expect
       .poll(() => archive.innerText())
       .toContain("Agent 改了 7 处，人工改了 2 处，最近一次：本机用户 · ");
+    // The material level first, in the status colours (design core rule 5).
+    const level = archive.locator(".reader-material-level");
+    expect(await level.locator(".paper-status").innerText()).toMatch(
+      /^已校对/u,
+    );
+    expect(await level.locator(".paper-status").getAttribute("data-tone")).toBe(
+      "done",
+    );
+    expect(await level.innerText()).toContain("译文与配号仍在生成");
+    await themeShots(
+      w.page,
+      process.env.SCIRETRIEVER_FE_E_SHOTS,
+      "fe-e-reader",
+      {
+        "fe-e-reader-information": info,
+      },
+    );
     const text = await archive.innerText();
     expect(text).toMatch(/原始 PDF · \d+ 页/u);
     expect(text).toContain("已逐页对照 PDF 校对");

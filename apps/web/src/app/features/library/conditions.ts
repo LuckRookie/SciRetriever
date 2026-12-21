@@ -4,6 +4,7 @@ import {
   queryMaterialState,
 } from "../../data/material-states.js";
 import { statusLabels } from "../../strings.js";
+import { LEVEL_FILTER_LABELS } from "../bibliography/material-level.js";
 
 /**
  * The library page's condition bar in words (page specs “文献库”): one
@@ -43,6 +44,7 @@ export function queryConditions(
       tags: "标签",
       needs_manual_pdf: statusLabels.UNAVAILABLE!,
       has_primary_pdf: "主 PDF",
+      min_material_level: "材料",
       needs_metadata: "书目不全",
       text_levels: "文本等级",
       has_draft_differences: DIFFERS_LABEL,
@@ -75,22 +77,30 @@ export function queryConditions(
           : key === "identifiers"
             ? query.identifiers.map((id) => id.value).join("、")
             : key === "statuses"
-              ? query.statuses.map((status) => statusLabels[status]).join("、")
-              : key === "text_levels"
-                ? (query.text_levels ?? [])
-                    .map((level) => TEXT_LEVEL_LABELS[level])
-                    .join("、")
-                : key === "has_draft_differences" ||
-                    key === "has_image_only_pages" ||
-                    key === "has_primary_pdf"
-                  ? value
-                    ? "有"
-                    : "无"
-                  : key === "needs_metadata"
-                    ? "是"
-                    : Array.isArray(value)
-                      ? value.join("、")
-                      : String(value);
+              ? query.statuses
+                  .map(
+                    (status) =>
+                      MATERIAL_STATES.find((s) => s.tone === status)?.label ??
+                      statusLabels[status],
+                  )
+                  .join("、")
+              : key === "min_material_level" && query.min_material_level
+                ? LEVEL_FILTER_LABELS[query.min_material_level]
+                : key === "text_levels"
+                  ? (query.text_levels ?? [])
+                      .map((level) => TEXT_LEVEL_LABELS[level])
+                      .join("、")
+                  : key === "has_draft_differences" ||
+                      key === "has_image_only_pages" ||
+                      key === "has_primary_pdf"
+                    ? value
+                      ? "有"
+                      : "无"
+                    : key === "needs_metadata"
+                      ? "是"
+                      : Array.isArray(value)
+                        ? value.join("、")
+                        : String(value);
     return [{ key, label: `${names[key] ?? key}：${label}`, value }];
   });
 }
@@ -99,6 +109,7 @@ export function queryConditions(
  * no condition chip repeats it (plan 25 block 30).
  */
 export function quickFilterFields(query: LibraryQuery): ReadonlySet<string> {
+  if (query.min_material_level) return new Set(["min_material_level"]);
   return typeof query.has_primary_pdf !== "boolean" && queryMaterialState(query)
     ? new Set(["statuses", "needs_manual_pdf"])
     : new Set();
@@ -114,9 +125,11 @@ export function conditionWords(
   const state = queryMaterialState(query);
   const quick = quickFilterFields(query);
   return [
-    ...(quick.size
-      ? [MATERIAL_STATES.find((s) => s.id === state)?.label ?? ""]
-      : []),
+    ...(query.min_material_level
+      ? [LEVEL_FILTER_LABELS[query.min_material_level]]
+      : quick.size
+        ? [MATERIAL_STATES.find((s) => s.id === state)?.label ?? ""]
+        : []),
     ...queryConditions(query, batchLabel)
       .filter((c) => !quick.has(c.key))
       .map((c) => c.label),
