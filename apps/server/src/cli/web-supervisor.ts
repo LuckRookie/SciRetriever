@@ -44,6 +44,11 @@ import { installServerFileLog } from "../logging/file-sink.js";
 import type { BudgetClock, BudgetLimits } from "../network/budget.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { openLockedAccountStore } from "./accounts.js";
+import {
+  LIBRARY_READY_WAIT_MS,
+  waitForLibrarySocket,
+  type LibraryAdmissionStepResult,
+} from "./library-ready-wait.js";
 import { handleWorkerStartupFailure } from "./upgrade-libraries.js";
 import {
   validateWorkbenchAccess,
@@ -183,6 +188,8 @@ export interface WebSupervisorOptions {
   readonly pollMs?: number;
   readonly closeWarningMs?: number;
   readonly startupTimeoutMs?: number;
+  /** Maximum time requests wait for a starting/restarting library before 503 library-restarting (default 15s). */
+  readonly libraryReadyWaitMs?: number;
   /** Internal test seam: override graceful worker stop wait before SIGTERM/SIGKILL escalation. */
   readonly stopTimeoutMs?: number;
   /** Maximum time to wait for queued usage reports to settle before closing accounts.sqlite on shutdown. */
@@ -366,11 +373,15 @@ class ManagedLibraryProcess {
     );
   }
 
+  get isClosing(): boolean {
+    return this.gracefulStopping || this.closingRun !== undefined;
+  }
+
   get isStarting(): boolean {
     return (
       !this.portalStopping &&
       !this.gracefulStopping &&
-      this.startupWaiter !== undefined
+      (this.startupWaiter !== undefined || this.backingOff)
     );
   }
 
@@ -469,6 +480,14 @@ class ManagedLibraryProcess {
       ...(extra?.failure_code ? { failure_code: extra.failure_code } : {}),
       ...(extra?.reason ? { reason: extra.reason } : {}),
     });
+  }
+
+  private ensureStartupWaiter() {
+    if (!this.startupWaiter) {
+      this.startupWaiter = new Promise<string | null>((resolve) => {
+        this.resolveStartupWaiter = resolve;
+      });
+    }
   }
 
   private settleStartupWaiter(socketPath: string | null) {
@@ -720,25 +739,8 @@ class ManagedLibraryProcess {
     };
   }
 
-  /** Resolve a live Unix socket path if already running/starting, or null when unavailable/closed. */
-  async resolveRunningSocket(): Promise<string | null> {
-    if (
-      this.portalStopping ||
-      this.gracefulStopping ||
-      this.failed ||
-      this.backingOff
-    )
-      return null;
-    if (this.isOpen) {
-      this.touch();
-      return this.socketPath;
-    }
-    if (this.startupWaiter) {
-      const sock = await this.startupWaiter;
-      if (sock) this.touch();
-      return sock;
-    }
-    return null;
+  waitChildExit(): Promise<void> {
+    return this.childExited;
   }
 
   sendSessionRevoked(sessionId: string): void {
@@ -809,11 +811,7 @@ class ManagedLibraryProcess {
     const runtimeId = randomUUID();
     const startupPermit = randomUUID();
     let permitConsumed = false;
-    if ((!this.hasBeenReady || !this.alwaysOn) && !this.startupWaiter) {
-      this.startupWaiter = new Promise<string | null>((resolve) => {
-        this.resolveStartupWaiter = resolve;
-      });
-    }
+    this.ensureStartupWaiter();
     this.update({
       state: "starting",
       runtime_id: runtimeId,
@@ -1524,6 +1522,7 @@ class ManagedLibraryProcess {
       this.apply = undefined;
       this.ready = undefined;
       this.backingOff = true;
+      this.ensureStartupWaiter();
       void this.releaseLocks().then(async () => {
         const now = Date.now();
         while (this.failures[0] !== undefined && now - this.failures[0] > 60000)
@@ -1534,6 +1533,7 @@ class ManagedLibraryProcess {
           this.failureCode = "web-crash-limit";
           this.failureReason =
             "Library process exited repeatedly and was stopped.";
+          this.settleStartupWaiter(null);
           this.diagnostic("web-crash-limit");
           this.rejectFirst(new WebSupervisorError("web-crash-limit"));
           return;
@@ -1686,6 +1686,7 @@ class ManagedLibraryProcess {
   }
 
   reopen(): void {
+    const wasBackingOff = this.backingOff;
     this.reopenEpoch++;
     this.failed = false;
     this.failureCode = null;
@@ -1694,13 +1695,10 @@ class ManagedLibraryProcess {
     this.autoUpgradeAttempted = false;
     this.failures.length = 0;
     if (!this.isOpen && !this.startupWaiter) this.child = undefined;
-    if (
-      this.alwaysOn &&
-      !this.isOpen &&
-      !this.isStarting &&
-      !this.portalStopping
-    ) {
+    if (this.alwaysOn && !this.isOpen && !this.child && !this.portalStopping) {
       this.launch(false, null);
+    } else if (wasBackingOff && !this.child) {
+      this.settleStartupWaiter(null);
     }
   }
 
@@ -2308,130 +2306,85 @@ export async function startWebSupervisor(
 
   async function ensureLibrarySocket(
     accountId: string,
+    signal?: AbortSignal,
+    resolveOptions?: { readonly afterConnectError?: boolean },
   ): Promise<PortalLibraryResolution> {
-    if (stopping) return { ok: false, code: "library-unavailable" };
-    const account = store.findAccountById(accountId);
-    if (!account || account.status !== "active") {
-      return { ok: false, code: "library-unavailable" };
-    }
-    const unavailableFor = (
-      lib?: ManagedLibraryProcess,
-    ): PortalLibraryResolution => ({
-      ok: false,
-      code: "library-unavailable",
-      ...(lib?.failureCode
-        ? {
-            failure_code: lib.failureCode,
-            failure_reason: lib.failureReason,
+    const waitTimeoutMs = options.libraryReadyWaitMs ?? LIBRARY_READY_WAIT_MS;
+    const isActive = () => {
+      const account = store.findAccountById(accountId);
+      return Boolean(account && account.status === "active");
+    };
+    return waitForLibrarySocket({
+      waitTimeoutMs,
+      ...(signal ? { signal } : {}),
+      ...(resolveOptions?.afterConnectError ? { afterConnectError: true } : {}),
+      isStopping: () => stopping,
+      isAccountActive: isActive,
+      getLibrary: () => libraries.get(accountId),
+      admitAndStart: () =>
+        withAdmissionLock(async (): Promise<LibraryAdmissionStepResult> => {
+          if (stopping) return { kind: "error", code: "library-unavailable" };
+          const freshAccount = store.findAccountById(accountId);
+          if (!freshAccount || freshAccount.status !== "active") {
+            return { kind: "error", code: "library-unavailable" };
           }
-        : {}),
-    });
-    const existing = libraries.get(accountId);
-    if (existing) {
-      if (existing.failed) return unavailableFor(existing);
-      const running = await existing.resolveRunningSocket();
-      if (running) return { ok: true, socketPath: running };
-      // Always-on admin library crashing/restarting returns 503 until ready.
-      if (existing.alwaysOn) {
-        return unavailableFor(existing);
-      }
-    }
-
-    // On-demand start for non-admin libraries (spec §§3.2, 3.3).
-    const startResult = await withAdmissionLock(
-      async (): Promise<
-        | { readonly kind: "ready"; readonly socketPath: string }
-        | { readonly kind: "wait"; readonly promise: Promise<string | null> }
-        | {
-            readonly kind: "error";
-            readonly code: "library-unavailable" | "library-capacity";
+          let socketPath: string;
+          try {
+            socketPath = await resolveSocketPathForAccount(
+              freshAccount.account_id,
+            );
+          } catch (error: unknown) {
+            log.error("member-socket-dir-invalid", {
+              account_id: freshAccount.account_id,
+              code:
+                error instanceof WebSupervisorError
+                  ? error.code
+                  : "socket-dir-invalid",
+              reason:
+                error instanceof WebSupervisorError
+                  ? error.reason
+                  : error instanceof Error
+                    ? error.message
+                    : "socket directory invalid",
+            });
+            return { kind: "error", code: "library-unavailable" };
           }
-      > => {
-        if (stopping) return { kind: "error", code: "library-unavailable" };
-        const freshAccount = store.findAccountById(accountId);
-        if (!freshAccount || freshAccount.status !== "active") {
-          return { kind: "error", code: "library-unavailable" };
-        }
-        let socketPath: string;
-        try {
-          socketPath = await resolveSocketPathForAccount(
-            freshAccount.account_id,
+          const lib = getOrCreateLibrary(freshAccount, socketPath);
+          if (lib.isClosing) return { kind: "retry" };
+          if (lib.failed) return { kind: "error", code: "library-unavailable" };
+          if (lib.isOpen) {
+            lib.touch();
+            return { kind: "ready", socketPath: lib.socketPath };
+          }
+          if (lib.startupWaiter) {
+            return { kind: "wait", promise: lib.startupWaiter };
+          }
+          if (lib.alwaysOn) {
+            return { kind: "error", code: "library-unavailable" };
+          }
+          const activeNonAdmin = [...libraries.values()].filter(
+            (item) => !item.alwaysOn && item.isActiveSlot,
           );
-        } catch (error: unknown) {
-          log.error("member-socket-dir-invalid", {
-            account_id: freshAccount.account_id,
-            code:
-              error instanceof WebSupervisorError
-                ? error.code
-                : "socket-dir-invalid",
-            reason:
-              error instanceof WebSupervisorError
-                ? error.reason
-                : error instanceof Error
-                  ? error.message
-                  : "socket directory invalid",
-          });
-          return { kind: "error", code: "library-unavailable" };
-        }
-        const lib = getOrCreateLibrary(freshAccount, socketPath);
-        await lib.waitClosing();
-        const postCloseAccount = store.findAccountById(accountId);
-        if (!postCloseAccount || postCloseAccount.status !== "active") {
-          return { kind: "error", code: "library-unavailable" };
-        }
-        if (lib.failed) return { kind: "error", code: "library-unavailable" };
-        if (lib.isOpen) {
-          lib.touch();
-          return { kind: "ready", socketPath: lib.socketPath };
-        }
-        if (lib.startupWaiter) {
-          return { kind: "wait", promise: lib.startupWaiter };
-        }
-        if (lib.alwaysOn) {
-          return { kind: "error", code: "library-unavailable" };
-        }
-
-        // Enforce open member library cap (excluding primary admin library).
-        const activeNonAdmin = [...libraries.values()].filter(
-          (item) => !item.alwaysOn && item.isActiveSlot,
-        );
-        if (activeNonAdmin.length >= maxOpenLibraries) {
-          const candidates = activeNonAdmin
-            .filter((item) => item.isOpen)
-            .sort((a, b) => a.lastRequestedAt - b.lastRequestedAt);
-          let evicted = false;
-          for (const candidate of candidates) {
-            const busy = await candidate.queryBusy();
-            if (!busy) {
-              await candidate.stopGracefully("web-capacity-evict");
-              evicted = true;
-              break;
+          if (activeNonAdmin.length >= maxOpenLibraries) {
+            const candidates = activeNonAdmin
+              .filter((item) => item.isOpen)
+              .sort((a, b) => a.lastRequestedAt - b.lastRequestedAt);
+            let evicted = false;
+            for (const candidate of candidates) {
+              if (!(await candidate.queryBusy())) {
+                await candidate.stopGracefully("web-capacity-evict");
+                evicted = true;
+                break;
+              }
             }
+            if (!evicted) return { kind: "error", code: "library-capacity" };
           }
-          if (!evicted) {
-            return { kind: "error", code: "library-capacity" };
-          }
-        }
-
-        lib.launch(false, null);
-        return lib.startupWaiter
-          ? { kind: "wait", promise: lib.startupWaiter }
-          : { kind: "error", code: "library-unavailable" };
-      },
-    );
-
-    if (startResult.kind === "ready") {
-      return { ok: true, socketPath: startResult.socketPath };
-    }
-    if (startResult.kind === "error") {
-      return startResult.code === "library-capacity"
-        ? { ok: false, code: "library-capacity" }
-        : unavailableFor(libraries.get(accountId));
-    }
-    const socketPath = await startResult.promise;
-    if (!socketPath) return unavailableFor(libraries.get(accountId));
-    libraries.get(accountId)?.touch();
-    return { ok: true, socketPath };
+          lib.launch(false, null);
+          return lib.startupWaiter
+            ? { kind: "wait", promise: lib.startupWaiter }
+            : { kind: "error", code: "library-unavailable" };
+        }),
+    });
   }
 
   async function drainQuotaTail(timeoutMs: number): Promise<void> {
@@ -2515,9 +2468,29 @@ export async function startWebSupervisor(
       adminKeyFile: resolvedKey.keyFile,
       authAssets,
       resolveLibrarySocket: ensureLibrarySocket,
+      isLibraryRestarting: (accountId) => {
+        const lib = libraries.get(accountId);
+        return Boolean(
+          !stopping && lib && !lib.failed && (lib.isStarting || lib.isClosing),
+        );
+      },
       verifyClient: async (accountId, sessionId, clientId, csrf) => {
         const lib = libraries.get(accountId);
         if (!lib) return { ok: false, reason: "library-unavailable" };
+        if (!lib.isOpen && (lib.isStarting || lib.isClosing)) {
+          const waited = await ensureLibrarySocket(accountId);
+          if (!waited.ok) {
+            return waited.code === "library-restarting"
+              ? {
+                  ok: false,
+                  reason: "library-restarting",
+                  ...(waited.retry_after !== undefined
+                    ? { retry_after: waited.retry_after }
+                    : {}),
+                }
+              : { ok: false, reason: "library-unavailable" };
+          }
+        }
         return lib.verifyClient(sessionId, clientId, csrf);
       },
       onSessionRevoked: (accountId, sessionId) => {

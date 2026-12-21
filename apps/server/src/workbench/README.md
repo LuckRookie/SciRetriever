@@ -12,6 +12,7 @@
 - [library-stats.ts](library-stats.ts)：门户侧的各库篇数与磁盘占用缓存（`<home>/.sciretriever/accounts-library-stats.json`，0600 原子替换，丢失或损坏自动恢复）与后台磁盘统计器（按 `st_blocks * 512` 计、硬链接去重、不跟符号链接、分批 `setImmediate` 让出事件循环、单库 6 小时自动最小间隔、全局单库串行队列）。
 - [portal-http.ts](portal-http.ts)：门户 HTTP/WS 入口，处理用户名密码登录、必须改密码、账号与会话管理路由（含 `/api/accounts/*`、`/api/accounts/:id/usage-history`、`/api/accounts/:id/measure-disk`、`/api/accounts/data-root`、`/api/account/keys*`、`/api/account/audit`、不经库进程的 `/api/account/services/reset` 与管理员 `/api/accounts/:id/reset-services`）、管理员原 Web 密钥与 `sra_` Agent 钥匙 Bearer 核对、容量 503 提示与身份转发分发。
 - [portal-proxy.ts](portal-proxy.ts)：门户到库进程私有 Unix socket 的 HTTP/SSE 双向流式转发、WebSocket 升级直通、身份头清洗注入，以及会话撤销、钥匙吊销与账号停用时的活动连接断开联动。
+- [portal-library-forward.ts](portal-library-forward.ts)：门户 HTTP 与 WebSocket 转发到库进程的解析错误处理（含 `library-restarting` 与 `Retry-After`）及连接前失败的一次重解析重试。连上后、还没收到响应头就断开，只对 `GET`/`HEAD`/`OPTIONS` 自动重试；这几种方法下的接口不能有副作用。
 - [portal-resources.ts](portal-resources.ts)：门户资源总闸协调器，统一管理 `model`、`parsing`、`browser`、`lane1`、`lane2` 跨库名额池（同池内按账号轮转、同账号内先来先得）与唯一的 `NetworkBudgetCoordinator`（`network:<AccessScope>`），并在库进程断开或退出时自动收回其全部名额与等待项。
 - [socket-path.ts](socket-path.ts)：解析账号库进程私有 Unix socket 路径；默认使用 `<home>/.sciretriever/run/<account_id>.sock`，超过 100 字节时切换到 `$XDG_RUNTIME_DIR/sciretriever/` 或 `/tmp/sciretriever-<uid>/`，严格校验目录归属、非符号链接与 `0700` 权限，必要时采用短 hash 文件名。
 - [web-key.ts](web-key.ts)：管理 `<home>/.sciretriever/web-key`（0600 原子写入）；设了 `SCIRETRIEVER_WEB_PASSWORD` 时以它为准并覆盖，未设时沿用已有文件或首次生成 256 位 Base64url 随机密钥，拒绝符号链接、非普通单硬链接文件、空或非法内容，权限过宽时收紧并记日志。

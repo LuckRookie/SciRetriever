@@ -5,6 +5,61 @@ import {
 } from "@sciretriever/contracts";
 import { record, type JsonRecord } from "./wire.js";
 
+const RESTART_RETRY_DEFAULT_MS = 3000;
+const RESTART_RETRY_MAX_MS = 60_000;
+
+function parseRetryAfterMs(header: string | null): number {
+  const trimmed = header?.trim();
+  if (!trimmed) return RESTART_RETRY_DEFAULT_MS;
+  const raw = /^\d+(?:\.\d+)?$/u.test(trimmed)
+    ? Math.round(Number(trimmed) * 1000)
+    : Date.parse(trimmed) - Date.now();
+  return Number.isFinite(raw)
+    ? Math.min(RESTART_RETRY_MAX_MS, Math.max(0, raw))
+    : RESTART_RETRY_DEFAULT_MS;
+}
+
+function waitForRetry(ms: number, signal?: AbortSignal | null): Promise<void> {
+  const abortError = () =>
+    signal?.reason ?? new DOMException("Aborted", "AbortError");
+  if (signal?.aborted) return Promise.reject(abortError());
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => (clearTimeout(timer), reject(abortError()));
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function isLibraryRestarting(response: Response): Promise<boolean> {
+  if (response.status !== 503) return false;
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as { code?: unknown } | null;
+  return body?.code === "library-restarting";
+}
+
+async function requestClientWithRetry(signal: AbortSignal): Promise<Response> {
+  const send = () =>
+    fetch("/api/clients", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Workbench-Init": "1" },
+      body: "{}",
+      signal,
+    });
+  const first = await send();
+  if (!(await isLibraryRestarting(first))) return first;
+  await waitForRetry(
+    parseRetryAfterMs(first.headers.get("Retry-After")),
+    signal,
+  );
+  return send();
+}
+
 export type EntryKind = "workspace" | "query" | "maintenance";
 export interface Workspace {
   catalog: string | null;
@@ -102,12 +157,7 @@ export class ApiClient {
       this.actor = typeof identity.actor === "string" ? identity.actor : "";
       this.accounts = identity.accounts === true;
     }
-    const response = await fetch("/api/clients", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Workbench-Init": "1" },
-      body: "{}",
-      signal,
-    });
+    const response = await requestClientWithRetry(signal);
     if (
       response.status === 403 &&
       (await response
@@ -220,6 +270,7 @@ export class ApiClient {
     path: string,
     init: RequestInit = {},
     renewed = false,
+    retriedRestart = false,
   ): Promise<Response> => {
     if (this.released && !init.keepalive)
       throw new ApiError("工作台连接已关闭。", "client-closed", "business");
@@ -246,6 +297,19 @@ export class ApiClient {
       ...init,
       headers,
     });
+    if (
+      !retriedRestart &&
+      !init.keepalive &&
+      (await isLibraryRestarting(response))
+    ) {
+      await waitForRetry(
+        parseRetryAfterMs(response.headers.get("Retry-After")),
+        init.signal,
+      );
+      if (this.released)
+        throw new ApiError("工作台连接已关闭。", "client-closed", "business");
+      return this.fetch(path, init, renewed, true);
+    }
     // Accounts 4.2 (page specs “登录”): the account must set a new password
     // before anything else; the login page asks for it.
     if (response.status === 403 && this.kind === "workspace") {

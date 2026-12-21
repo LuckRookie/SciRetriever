@@ -626,6 +626,7 @@ export function knownServiceMessage(code: string): string | null {
         "invalid-request": "请求内容无效，请检查填写的内容。",
         "invalid-input": "输入内容无效，请检查后重试。",
         "not-found": "所需内容不存在或已被移除。",
+        "library-restarting": "文献库正在重启，稍后自动重试。",
         "library-unavailable": "文献库暂时不可用，请检查服务状态。",
         "catalog-schema-refused": "数据库结构尚未就绪，请先完成数据库转换。",
         "catalog-layout-not-current": "数据库结构与当前程序不一致。",

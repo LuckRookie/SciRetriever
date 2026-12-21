@@ -301,22 +301,13 @@ describe("Portal supervisor end-to-end with Unix socket library worker", () => {
       catalogDb.close();
     }
 
-    // 5. Crash the library worker with SIGKILL: requests during restart backoff return 503,
-    //    then recover once generation 2 is ready.
+    // 5. Crash the library worker with SIGKILL: requests during restart wait until
+    //    generation 2 is ready and succeed without returning 503.
     const oldPid = server.ready.pid;
     process.kill(oldPid, "SIGKILL");
-    await expect
-      .poll(
-        async () => {
-          const res = await fetch(
-            `${origin}/api/view?client_id=${clientA.grant.client_id}`,
-            { headers: { Cookie: clientA.cookie } },
-          );
-          return { status: res.status, body: await res.json() };
-        },
-        { timeout: 20_000, interval: 25 },
-      )
-      .toEqual({ status: 503, body: { code: "library-unavailable" } });
+    const waitedInstall = await fetch(`${origin}/agent/install.md`);
+    expect(waitedInstall.status).toBe(200);
+    expect(await waitedInstall.text()).toContain("SciRetriever");
 
     await expect
       .poll(() => server.ready.generation, { timeout: 20_000 })

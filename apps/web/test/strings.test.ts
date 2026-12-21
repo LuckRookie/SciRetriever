@@ -30,6 +30,12 @@ it("localizes service diagnostics without exposing arbitrary English reasons", (
   );
   expect(errorMessage(new Error("请填写字段说明。"))).toBe("请填写字段说明。");
   expect(serviceMessage("parser-unavailable")).toContain("解析服务");
+  expect(serviceMessage("library-restarting")).toBe(
+    "文献库正在重启，稍后自动重试。",
+  );
+  expect(serviceMessage("library-unavailable")).toBe(
+    "文献库暂时不可用，请检查服务状态。",
+  );
   expect(serviceMessage("command-rejected")).toContain("任务操作未被接受");
   expect(errorMessage(new Error("contract validation failed"))).toContain(
     "无法通过验证",

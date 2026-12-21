@@ -59,6 +59,10 @@ import {
 import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
 import type { WorkbenchStaticAsset } from "./http.js";
 import { credentialInUrl } from "./machine-http.js";
+import {
+  forwardLibraryHttpWithRetry,
+  forwardLibraryWebSocketWithRetry,
+} from "./portal-library-forward.js";
 import { PortalProxy } from "./portal-proxy.js";
 import {
   handleManagedAccountMutation,
@@ -85,14 +89,20 @@ export type PortalClientVerification =
       readonly reason:
         | "client-required"
         | "csrf-required"
-        | "library-unavailable";
+        | "library-unavailable"
+        | "library-restarting";
+      readonly retry_after?: number;
     };
 
 export type PortalLibraryResolution =
   | { readonly ok: true; readonly socketPath: string }
   | {
       readonly ok: false;
-      readonly code: "library-unavailable" | "library-capacity";
+      readonly code:
+        | "library-unavailable"
+        | "library-restarting"
+        | "library-capacity";
+      readonly retry_after?: number;
       readonly failure_code?: string | null;
       readonly failure_reason?: string | null;
     };
@@ -167,6 +177,12 @@ export interface PortalAccountUsagePayload extends AccountUsageSummary {
   readonly parsing?: ParsingAssignmentState;
 }
 
+export type PortalLibraryResolver = (
+  accountId: string,
+  signal?: AbortSignal,
+  options?: { readonly afterConnectError?: boolean },
+) => Promise<string | null | PortalLibraryResolution>;
+
 export interface PortalHttpOptions {
   readonly home: string;
   readonly host: string;
@@ -175,9 +191,8 @@ export interface PortalHttpOptions {
   readonly adminKey: string;
   readonly adminKeyFile?: string;
   readonly authAssets: ReadonlyMap<string, WorkbenchStaticAsset>;
-  readonly resolveLibrarySocket: (
-    accountId: string,
-  ) => Promise<string | null | PortalLibraryResolution>;
+  readonly resolveLibrarySocket: PortalLibraryResolver;
+  readonly isLibraryRestarting?: (accountId: string) => boolean;
   readonly verifyClient: (
     accountId: string,
     sessionId: string,
@@ -318,11 +333,32 @@ function json(response: ServerResponse, status: number, value: unknown): void {
   response.end(body);
 }
 
-function sendVerifyClientError(response: ServerResponse, reason: string): void {
+const DEFAULT_RESTART_RETRY_AFTER_SECONDS = 3;
+
+function sendVerifyClientError(
+  response: ServerResponse,
+  failure: Extract<PortalClientVerification, { readonly ok: false }>,
+): void {
+  if (failure.reason === "library-restarting") {
+    const retryAfter = Math.max(
+      1,
+      Math.ceil(failure.retry_after ?? DEFAULT_RESTART_RETRY_AFTER_SECONDS),
+    );
+    response.setHeader("Retry-After", String(retryAfter));
+    json(response, 503, {
+      code: "library-restarting",
+      message: "文献库正在重启，请稍后重试",
+    });
+    return;
+  }
   json(
     response,
-    reason === "client-required" ? 401 : reason === "csrf-required" ? 403 : 503,
-    { code: reason },
+    failure.reason === "client-required"
+      ? 401
+      : failure.reason === "csrf-required"
+        ? 403
+        : 503,
+    { code: failure.reason },
   );
 }
 
@@ -443,39 +479,6 @@ export async function startPortalHttp(
   }, 60_000);
   sweepTimer.unref();
 
-  function normalizeResolution(
-    raw: string | null | PortalLibraryResolution,
-  ): PortalLibraryResolution {
-    if (raw === null) return { ok: false, code: "library-unavailable" };
-    if (typeof raw === "string") return { ok: true, socketPath: raw };
-    return raw;
-  }
-
-  function sendLibraryResolutionError(
-    response: ServerResponse,
-    resolution: Extract<PortalLibraryResolution, { readonly ok: false }>,
-  ): void {
-    if (resolution.code === "library-capacity") {
-      response.setHeader("Retry-After", "60");
-      json(response, 503, {
-        code: "library-capacity",
-        message: "同时打开的文献库已满，请稍后再试",
-      });
-      return;
-    }
-    json(response, 503, {
-      code: "library-unavailable",
-      ...(resolution.failure_code
-        ? {
-            failure_code: resolution.failure_code,
-            ...(resolution.failure_reason
-              ? { failure_reason: resolution.failure_reason }
-              : {}),
-          }
-        : {}),
-    });
-  }
-
   function managedAccountPayload(
     account: AccountRecord,
     library: PortalLibraryStatus,
@@ -528,26 +531,19 @@ export async function startPortalHttp(
     accountId: string,
     identity: PortalIdentity | null,
   ): Promise<void> {
-    const resolved = normalizeResolution(
-      await options.resolveLibrarySocket(accountId),
-    );
-    if (!resolved.ok) {
-      // The workbench page itself goes to the sign-in page, which says why
-      // and, for a member's broken own services, offers the reset (spec 10).
-      const path = new URL(request.url ?? "/", "http://portal.invalid")
-        .pathname;
-      if (
-        (request.method === "GET" || request.method === "HEAD") &&
-        path === "/" &&
-        identity?.sessionId
-      ) {
-        redirect(response, `/auth?next=%2F&library=${resolved.code}`);
-        return;
-      }
-      sendLibraryResolutionError(response, resolved);
-      return;
-    }
-    await proxy.forwardHttp(request, response, resolved.socketPath, identity);
+    await forwardLibraryHttpWithRetry({
+      proxy,
+      request,
+      response,
+      accountId,
+      identity,
+      resolveLibrarySocket: options.resolveLibrarySocket,
+      ...(options.isLibraryRestarting
+        ? { isLibraryRestarting: options.isLibraryRestarting }
+        : {}),
+      redirectRoot: (code) =>
+        redirect(response, `/auth?next=%2F&library=${code}`),
+    });
   }
 
   async function requireSessionClient(
@@ -568,7 +564,7 @@ export async function startPortalHttp(
       clientId,
     );
     if (!verified.ok) {
-      sendVerifyClientError(response, verified.reason);
+      sendVerifyClientError(response, verified);
       return false;
     }
     return true;
@@ -603,7 +599,7 @@ export async function startPortalHttp(
       csrfHeader,
     );
     if (!verified.ok) {
-      sendVerifyClientError(response, verified.reason);
+      sendVerifyClientError(response, verified);
       return null;
     }
     const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
@@ -1028,7 +1024,7 @@ export async function startPortalHttp(
           csrfHeader,
         );
         if (!verified.ok) {
-          sendVerifyClientError(response, verified.reason);
+          sendVerifyClientError(response, verified);
           return;
         }
       }
@@ -1178,7 +1174,7 @@ export async function startPortalHttp(
         );
         if (!verified.ok) {
           if (verified.reason !== "library-unavailable" || !hasInitHeader) {
-            sendVerifyClientError(response, verified.reason);
+            sendVerifyClientError(response, verified);
             return;
           }
         }
@@ -2033,39 +2029,16 @@ export async function startPortalHttp(
         actor: sessionActor(auth.account.account_id, auth.session.session_id),
         sessionId: auth.session.session_id,
       };
-      void options.resolveLibrarySocket(auth.account.account_id).then(
-        (raw) => {
-          const resolved = normalizeResolution(raw);
-          if (!resolved.ok || closed || !accepting) {
-            const isCapacity =
-              !resolved.ok && resolved.code === "library-capacity";
-            const body = JSON.stringify(
-              isCapacity
-                ? {
-                    code: "library-capacity",
-                    message: "同时打开的文献库已满，请稍后再试",
-                  }
-                : { code: "library-unavailable" },
-            );
-            if (!socket.destroyed) {
-              socket.end(
-                `HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\n${isCapacity ? "Retry-After: 60\r\n" : ""}Connection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
-              );
-            }
-            return;
-          }
-          proxy.forwardWebSocket(
-            request,
-            socket,
-            head,
-            resolved.socketPath,
-            identity,
-          );
-        },
-        () => {
-          rejectSocket(socket, "503 Service Unavailable");
-        },
-      );
+      forwardLibraryWebSocketWithRetry({
+        proxy,
+        request,
+        socket,
+        head,
+        accountId: auth.account.account_id,
+        identity,
+        resolveLibrarySocket: options.resolveLibrarySocket,
+        isOpen: () => !closed && accepting,
+      });
     },
   );
 

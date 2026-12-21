@@ -8,6 +8,7 @@
 - [accounts.ts](accounts.ts)：账号库跨进程排他锁打开（供 `web-supervisor.ts` 与停服运维共用）以及 `accounts reset-password` 本机停服重设密码命令。
 - [upgrade-libraries.ts](upgrade-libraries.ts)：多库增补集升级与 `storage upgrade-libraries` / `schema-*` 命令实现，同时供 [web-supervisor.ts](web-supervisor.ts) 在库进程因 `catalog-addition-required` 退出时自动补库并重启一次。
 - [web-supervisor.ts](web-supervisor.ts)：门户前台父进程，持有对外 TCP 监听与带排他锁的账号库，按账号 ID 管理库进程 Map、处理配置换代与异常退避，并在关闭时并行收尾。
+- [library-ready-wait.ts](library-ready-wait.ts)：库进程启动或重启期间的有界就绪等待辅助（默认 15 秒上限、超时返回 `library-restarting` 与 `Retry-After`，且等待时不占准入锁也不阻塞其他账号）。
 - [web-worker.ts](web-worker.ts)、[web-worker-runtime.ts](web-worker-runtime.ts)：私有 IPC 库子进程入口与生产生命周期；只在私有 Unix socket 上监听并信任门户身份头，不是用户子命令。
 - [portal-resource-ipc.ts](portal-resource-ipc.ts)：库进程侧的资源总闸 IPC 客户端与经 IPC 转发的 `PortalNetworkBudgetCoordinator`（继承 `NetworkBudgetCoordinator`），用于把名额与网络预算请求转发至门户父进程。
 - [web-access.ts](web-access.ts)：统一 Web 启动参数与可选密码环境变量；默认对外监听，无密码时由 HTTP access owner 生成 API key，成功启动后显示。

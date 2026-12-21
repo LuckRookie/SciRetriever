@@ -83,6 +83,18 @@ export function buildUpstreamHeaders(
   return out;
 }
 
+type ForwardHttpOutcome = "ok" | "connect-failed" | "upstream-error";
+
+function isPreConnectSocketError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return (
+    code === "ENOENT" ||
+    code === "ECONNREFUSED" ||
+    code === "ECONNRESET" ||
+    code === "EPIPE"
+  );
+}
+
 function sendUnavailableHttp(response: ServerResponse): void {
   if (response.destroyed || response.writableEnded) return;
   if (response.headersSent) {
@@ -237,9 +249,11 @@ export class PortalProxy {
     response: ServerResponse,
     socketPath: string,
     identity: PortalIdentity | null,
-  ): Promise<void> {
-    return new Promise<void>((done) => {
+    options?: { readonly deferError?: boolean },
+  ): Promise<ForwardHttpOutcome> {
+    return new Promise<ForwardHttpOutcome>((done) => {
       let settled = false;
+      let connected = false;
       let upstreamRes: IncomingMessage | undefined;
       const headers = buildUpstreamHeaders(
         request,
@@ -259,18 +273,22 @@ export class PortalProxy {
         agent: false,
       });
 
-      const finish = () => {
+      const finish = (outcome: ForwardHttpOutcome = "ok") => {
         if (settled) return;
         settled = true;
+        request.off("aborted", onClientAbort);
+        request.off("error", teardown);
+        response.off("close", onResponseClose);
+        response.off("finish", onResponseFinish);
         untrack();
-        done();
+        done(outcome);
       };
 
       const teardown = () => {
         if (!upstreamReq.destroyed) upstreamReq.destroy();
         if (upstreamRes && !upstreamRes.destroyed) upstreamRes.destroy();
         if (!response.destroyed && !response.writableEnded) response.destroy();
-        finish();
+        finish("ok");
       };
 
       const untrack = this.track(identity, { destroy: teardown });
@@ -278,22 +296,52 @@ export class PortalProxy {
       const onClientAbort = () => {
         if (!response.writableEnded) teardown();
       };
-      request.once("aborted", onClientAbort);
-      response.once("close", () => {
+      const onResponseClose = () => {
         if (!response.writableEnded) teardown();
-        else finish();
+        else finish("ok");
+      };
+      const onResponseFinish = () => finish("ok");
+      request.once("aborted", onClientAbort);
+      response.once("close", onResponseClose);
+
+      const startPiping = () => {
+        if (connected || settled || response.destroyed) return;
+        connected = true;
+        if (request.readableEnded) upstreamReq.end();
+        else request.pipe(upstreamReq);
+      };
+      upstreamReq.once("socket", (socket) => {
+        if (socket.connecting) socket.once("connect", startPiping);
+        else startPiping();
       });
 
-      upstreamReq.once("error", () => {
+      upstreamReq.once("error", (error: unknown) => {
+        const method = (request.method ?? "GET").toUpperCase();
+        const safeRetryRead =
+          method === "GET" || method === "HEAD" || method === "OPTIONS";
+        const outcome: ForwardHttpOutcome =
+          isPreConnectSocketError(error) &&
+          (!connected || (safeRetryRead && !upstreamRes))
+            ? "connect-failed"
+            : "upstream-error";
+        if (
+          options?.deferError &&
+          !response.headersSent &&
+          !response.destroyed &&
+          !response.writableEnded
+        ) {
+          finish(outcome);
+          return;
+        }
         sendUnavailableHttp(response);
-        finish();
+        finish(outcome);
       });
 
       upstreamReq.once("response", (res) => {
         upstreamRes = res;
         if (response.destroyed) {
           res.destroy();
-          finish();
+          finish("ok");
           return;
         }
         const statusCode = res.statusCode ?? 502;
@@ -304,19 +352,18 @@ export class PortalProxy {
         }
         res.once("error", () => {
           if (!response.destroyed) response.destroy();
-          finish();
+          finish("ok");
         });
         res.once("aborted", () => {
           if (!response.writableEnded && !response.destroyed)
             response.destroy();
-          finish();
+          finish("ok");
         });
-        response.once("finish", finish);
+        response.once("finish", onResponseFinish);
         res.pipe(response);
       });
 
       request.once("error", teardown);
-      request.pipe(upstreamReq);
     });
   }
 
@@ -326,6 +373,10 @@ export class PortalProxy {
     head: Buffer,
     socketPath: string,
     identity: PortalIdentity,
+    options?: {
+      readonly onConnected?: () => void;
+      readonly onConnectError?: () => void;
+    },
   ): void {
     const rawUrl = request.url ?? "/";
     if (/[\r\n]/u.test(rawUrl)) {
@@ -349,9 +400,13 @@ export class PortalProxy {
     const handshake = Buffer.from(`${lines.join("\r\n")}\r\n\r\n`, "latin1");
 
     let connected = false;
+    let deferred = false;
     const upstreamSocket = netConnect({ path: socketPath });
 
     const teardown = () => {
+      if (deferred) return;
+      clientSocket.off("error", teardown);
+      clientSocket.off("close", teardown);
       untrack();
       if (!clientSocket.destroyed) clientSocket.destroy();
       if (!upstreamSocket.destroyed) upstreamSocket.destroy();
@@ -359,8 +414,21 @@ export class PortalProxy {
 
     const untrack = this.track(identity, { destroy: teardown });
 
-    upstreamSocket.once("error", () => {
+    upstreamSocket.once("error", (error: unknown) => {
+      clientSocket.off("error", teardown);
+      clientSocket.off("close", teardown);
       untrack();
+      if (
+        !connected &&
+        options?.onConnectError &&
+        isPreConnectSocketError(error) &&
+        !clientSocket.destroyed
+      ) {
+        deferred = true;
+        if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+        options.onConnectError();
+        return;
+      }
       if (!connected) sendUnavailableSocket(clientSocket);
       else if (!clientSocket.destroyed) clientSocket.destroy();
       if (!upstreamSocket.destroyed) upstreamSocket.destroy();
@@ -372,6 +440,7 @@ export class PortalProxy {
 
     upstreamSocket.once("connect", () => {
       connected = true;
+      options?.onConnected?.();
       if (clientSocket.destroyed) {
         upstreamSocket.destroy();
         return;
