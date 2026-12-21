@@ -165,3 +165,4 @@
 - 2026-12-21：部署 d0eceed1（沙箱 34/34 passed）：统一检索后端（任务 185，Owner 当日批准迁移）。换构建前用旧构建备份到 `~/.sciretriever/backups/pre-retrieval-document-fts-20261221T061220Z.sqlite`（2 分 7 秒）；换构建时三个库自动补上增补集 `retrieval-document-fts`（各约 50 ms），正式库 22,881 个正文段落随即回填完毕、待补 0，新索引 15.5 MiB。`search_context` 排序与翻页不变；网页入口另做。
 - 2026-12-21：部署 4f682f13（沙箱 34/34 passed）：MCP 核心集收缩到 21 个（任务 189，Owner 当日定守住 28,000 字符），`tools/list` 25,836 → 18,283 字符，`more_tools({tool})`；服务商 403 改报权限被拒、测试连接附服务商原话（任务 190）；合同 DSL 已导出。换构建时门户本身重启，约数秒连接被拒（Owner 撞上一次）。
 - 2026-12-21：部署 5b62d814（沙箱 34/34 passed）：移除一次性 Suzuki 恢复代码（任务 191，B28）；检索 6 个 MCP 工具的参数改由合同 DSL 生成（任务 192，`parseLibraryQuery` 键序与旧实现逐字节一致），`tools/list` 22,897 字符。待办：`library-sort-columns` 两条测试在 master 上因夹具缺 `processor-projection-dirty` 增补集失败。
+- 2026-12-21：部署 88993938（沙箱 34/34 passed）：文献列表项与详情带上存储的 `material_level`（任务 193，脏行按计数同一口径回退推导）；网页仍自行推导，改读该字段另做。
