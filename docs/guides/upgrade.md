@@ -100,6 +100,8 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 
 换上新版本之后，已有译文还没有对应；对每篇有译文的文献从 `align` 一步重新建档即可补上（会调用翻译的模型，不重翻）。
 
+`retrieval-document-fts` 为正文段落新建一份全文索引与待补表，并在 `retrieval_entries` 上加只用内建函数的触发器（统一检索用，见[检索与上下文](../architecture/technical/06-retrieval-context.md)），是普通追加，不停服：先执行追加，再换上新版本；之后服务在后台分批回填，回填完成前统一检索的正文一路沿用旧路径。旧版本照常读写该库，期间新增的正文由触发器记成待补，换回新版本后自动补上。
+
 `web-key-intake` 重建 `intake_batches`、`intake_open_batches` 与 `intake_page_requests` 三张入库小表（为 `initiated_by` 放行 `web-key`、为 `opener` 放行 `web-key` 与 `supplement:web-key`，并去掉 `intake_page_requests` 指向 `device_connections` 的外键，保留全部既有旧行，不触碰 `device_*` 与文献大表）。**这是存储 4.4 的例外：执行前必须先停服并保存一致性备份；执行完成后旧构建将无法打开这个库，回退须先恢复执行前的备份**：
 
 ```bash
