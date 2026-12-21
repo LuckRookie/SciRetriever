@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { canonicalJsonBytes, sha256 } from "@sciretriever/contracts";
+import type {
+  AgentCapabilityRunOptions,
+  AgentCapabilityToolResult,
+} from "../agents/capability.js";
 import type { DshAgentRuntime } from "../agents/dsh/runtime.js";
 import {
   AgentFailure,
@@ -81,6 +85,118 @@ function attachUsageOutput(
   return error;
 }
 
+interface MetadataRunState {
+  dispatched: number;
+  reportedCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  usageComplete: boolean;
+  rejected: number;
+  acceptedValue: Record<string, unknown> | undefined;
+  lastError: Error | undefined;
+}
+
+function buildMetadataRunOptions(
+  state: MetadataRunState,
+  validate: (value: unknown) => MetadataProposalCheckResult,
+  signal: AbortSignal | undefined,
+): AgentCapabilityRunOptions {
+  return {
+    ...(signal ? { signal } : {}),
+    admitRequest: () => {
+      if (state.dispatched >= MAX_CALLS)
+        throw new AgentFailure("agent-task-budget");
+      return {
+        onDispatched() {
+          state.dispatched++;
+        },
+        onUsage(u) {
+          if (
+            !Number.isSafeInteger(u.input_tokens) ||
+            u.input_tokens < 0 ||
+            !Number.isSafeInteger(u.output_tokens) ||
+            u.output_tokens < 0
+          ) {
+            state.usageComplete = false;
+            return;
+          }
+          state.reportedCalls++;
+          state.inputTokens += u.input_tokens;
+          state.outputTokens += u.output_tokens;
+        },
+      };
+    },
+    executeTool: async (call, context): Promise<AgentCapabilityToolResult> => {
+      context.signal.throwIfAborted();
+      if (call.name !== SUBMIT_METADATA_TOOL.name) {
+        state.rejected++;
+        state.lastError = new Error("metadata-proposal-invalid");
+        if (state.rejected > MAX_CORRECTIONS) context.concludeTurn();
+        return {
+          status: "rejected",
+          parts: jsonParts({
+            accepted: false,
+            issues: [
+              {
+                field: null,
+                path: "tool",
+                code: "invalid-tool",
+                reason: `call ${SUBMIT_METADATA_TOOL.name}`,
+              },
+            ],
+          }),
+        };
+      }
+      if (state.acceptedValue !== undefined) {
+        context.concludeTurn();
+        return {
+          status: "rejected",
+          parts: jsonParts({
+            accepted: false,
+            issues: [
+              {
+                field: null,
+                path: "proposals",
+                code: "already-submitted",
+                reason: "proposals already accepted",
+              },
+            ],
+          }),
+        };
+      }
+      const check = validate(call.arguments);
+      if (!check.ok) {
+        state.rejected++;
+        if (state.rejected > MAX_CORRECTIONS) {
+          if (check.acceptOnFinal) {
+            state.acceptedValue = structuredClone(call.arguments);
+            state.lastError = undefined;
+          } else {
+            state.lastError = check.error;
+          }
+          context.concludeTurn();
+        } else {
+          state.lastError = check.error;
+        }
+        return {
+          status: "rejected",
+          parts: jsonParts({
+            accepted: false,
+            issues: check.issues,
+          }),
+        };
+      }
+      state.acceptedValue = structuredClone(call.arguments);
+      state.lastError = undefined;
+      context.concludeTurn();
+      return {
+        status: "success",
+        parts: jsonParts({ accepted: true }),
+      };
+    },
+  };
+}
+
 /** The shared DSH foundation is the only production model executor for archive metadata. */
 export function dshMetadataProposer(runtime: DshAgentRuntime) {
   const readiness = runtime.readiness("analysis");
@@ -139,21 +255,24 @@ export function dshMetadataProposer(runtime: DshAgentRuntime) {
         provider: identity.provider,
         model: identity.model,
       };
-      let dispatched = 0;
-      let reportedCalls = 0;
-      let inputTokens = 0;
-      let outputTokens = 0;
-      let usageComplete = true;
-      let rejected = 0;
-      let acceptedValue: Record<string, unknown> | undefined;
-      let lastError: Error | undefined;
+      const state: MetadataRunState = {
+        dispatched: 0,
+        reportedCalls: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        usageComplete: true,
+        rejected: 0,
+        acceptedValue: undefined,
+        lastError: undefined,
+      };
 
       const buildUsage = () => {
-        const complete = usageComplete && reportedCalls === dispatched;
+        const complete =
+          state.usageComplete && state.reportedCalls === state.dispatched;
         return {
-          calls: dispatched,
-          input_tokens: complete ? inputTokens : null,
-          output_tokens: complete ? outputTokens : null,
+          calls: state.dispatched,
+          input_tokens: complete ? state.inputTokens : null,
+          output_tokens: complete ? state.outputTokens : null,
         };
       };
 
@@ -167,115 +286,41 @@ export function dshMetadataProposer(runtime: DshAgentRuntime) {
         trace: { kind: "archive-metadata" },
       });
 
+      const runOptions = buildMetadataRunOptions(state, validate, signal);
+
       try {
-        const result = await session.run(
-          { parts: jsonParts(input) },
-          {
-            ...(signal ? { signal } : {}),
-            admitRequest: () => {
-              if (dispatched >= MAX_CALLS)
-                throw new AgentFailure("agent-task-budget");
-              return {
-                onDispatched() {
-                  dispatched++;
-                },
-                onUsage(u) {
-                  if (
-                    !Number.isSafeInteger(u.input_tokens) ||
-                    u.input_tokens < 0 ||
-                    !Number.isSafeInteger(u.output_tokens) ||
-                    u.output_tokens < 0
-                  ) {
-                    usageComplete = false;
-                    return;
-                  }
-                  reportedCalls++;
-                  inputTokens += u.input_tokens;
-                  outputTokens += u.output_tokens;
-                },
-              };
-            },
-            executeTool: async (call, context) => {
-              context.signal.throwIfAborted();
-              if (call.name !== SUBMIT_METADATA_TOOL.name) {
-                rejected++;
-                lastError = new Error("metadata-proposal-invalid");
-                if (rejected > MAX_CORRECTIONS) context.concludeTurn();
-                return {
-                  status: "rejected",
-                  parts: jsonParts({
-                    accepted: false,
-                    issues: [
-                      {
-                        field: null,
-                        path: "tool",
-                        code: "invalid-tool",
-                        reason: `call ${SUBMIT_METADATA_TOOL.name}`,
-                      },
-                    ],
-                  }),
-                };
-              }
-              if (acceptedValue !== undefined) {
-                context.concludeTurn();
-                return {
-                  status: "rejected",
-                  parts: jsonParts({
-                    accepted: false,
-                    issues: [
-                      {
-                        field: null,
-                        path: "proposals",
-                        code: "already-submitted",
-                        reason: "proposals already accepted",
-                      },
-                    ],
-                  }),
-                };
-              }
-              const check = validate(call.arguments);
-              if (!check.ok) {
-                rejected++;
-                if (rejected > MAX_CORRECTIONS) {
-                  if (check.acceptOnFinal) {
-                    acceptedValue = structuredClone(call.arguments);
-                    lastError = undefined;
-                  } else {
-                    lastError = check.error;
-                  }
-                  context.concludeTurn();
-                } else {
-                  lastError = check.error;
-                }
-                return {
-                  status: "rejected",
-                  parts: jsonParts({
-                    accepted: false,
-                    issues: check.issues,
-                  }),
-                };
-              }
-              acceptedValue = structuredClone(call.arguments);
-              lastError = undefined;
-              context.concludeTurn();
-              return {
-                status: "success",
-                parts: jsonParts({ accepted: true }),
-              };
-            },
-          },
-        );
+        let result = await session.run({ parts: jsonParts(input) }, runOptions);
         signal?.throwIfAborted();
+        if (
+          result.status === "completed" &&
+          result.tool_choice_degraded === true &&
+          state.acceptedValue === undefined &&
+          !state.lastError &&
+          state.dispatched < MAX_CALLS
+        ) {
+          result = await session.run(
+            {
+              parts: [
+                {
+                  media_type: "text/plain",
+                  text: `You did not call ${SUBMIT_METADATA_TOOL.name}. You must submit your bibliographic metadata proposals by calling ${SUBMIT_METADATA_TOOL.name} now.`,
+                },
+              ],
+            },
+            runOptions,
+          );
+          signal?.throwIfAborted();
+        }
         const usage = buildUsage();
-        if (acceptedValue !== undefined) {
+        if (state.acceptedValue !== undefined) {
           return {
-            value: acceptedValue,
+            value: state.acceptedValue,
             usage,
             model,
           };
         }
-        if (lastError) {
-          throw attachUsageOutput(lastError, usage, model);
+        if (state.lastError) {
+          throw attachUsageOutput(state.lastError, usage, model);
         }
         if (result.status !== "completed") {
           throw attachUsageOutput(
@@ -293,7 +338,7 @@ export function dshMetadataProposer(runtime: DshAgentRuntime) {
           model,
         );
       } catch (error) {
-        if (dispatched > 0) attachUsageOutput(error, buildUsage(), model);
+        if (state.dispatched > 0) attachUsageOutput(error, buildUsage(), model);
         throw error;
       } finally {
         await session.close();

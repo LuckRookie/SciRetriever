@@ -166,6 +166,27 @@ export class DshAgentRuntime {
       subject: { kind: activityContext().operation ?? call.role },
     });
     let dispatchedAt: number | undefined;
+    const recordResponseUsage = (
+      u: import("../protocol.js").AgentUsage,
+      elapsedMs: number,
+    ) => {
+      const cacheDetails = {
+        ...(u.cached_input_tokens === undefined
+          ? {}
+          : { cached_input_tokens: u.cached_input_tokens }),
+        ...(u.cache_write_tokens === undefined
+          ? {}
+          : { cache_write_tokens: u.cache_write_tokens }),
+      };
+      lifecycle?.onUsage?.({ ...u, elapsed_ms: elapsedMs });
+      trace?.usage(0, u.input_tokens, u.output_tokens, cacheDetails);
+      trace?.event("model-response", {
+        elapsed_ms: elapsedMs,
+        input_tokens: u.input_tokens,
+        output_tokens: u.output_tokens,
+        ...cacheDetails,
+      });
+    };
     try {
       if (this.stop.signal.aborted || signal?.aborted)
         throw new AgentFailure("agent-cancelled");
@@ -200,28 +221,20 @@ export class DshAgentRuntime {
                     lifecycle?.onDispatched();
                     trace?.usage(1, 0, 0);
                   },
+                  onUsage: (u) =>
+                    recordResponseUsage(
+                      u,
+                      dispatchedAt === undefined
+                        ? 0
+                        : Math.max(0, Date.now() - dispatchedAt),
+                    ),
                 },
               ),
           }),
       );
       const elapsedMs =
         dispatchedAt === undefined ? 0 : Math.max(0, Date.now() - dispatchedAt);
-      const u = result.provenance.usage;
-      const cacheDetails = {
-        ...(u.cached_input_tokens === undefined
-          ? {}
-          : { cached_input_tokens: u.cached_input_tokens }),
-        ...(u.cache_write_tokens === undefined
-          ? {}
-          : { cache_write_tokens: u.cache_write_tokens }),
-      };
-      trace?.usage(0, u.input_tokens, u.output_tokens, cacheDetails);
-      trace?.event("model-response", {
-        elapsed_ms: elapsedMs,
-        input_tokens: u.input_tokens,
-        output_tokens: u.output_tokens,
-        ...cacheDetails,
-      });
+      recordResponseUsage(result.provenance.usage, elapsedMs);
       trace?.event(
         "submission",
         result.kind === "structured"
@@ -232,7 +245,12 @@ export class DshAgentRuntime {
       return result;
     } catch (error) {
       const cancelled = signal?.aborted || this.stop.signal.aborted;
-      if (error instanceof AgentFailure && error.usage)
+      if (error instanceof AgentFailure && error.usage) {
+        const elapsedMs =
+          dispatchedAt === undefined
+            ? 0
+            : Math.max(0, Date.now() - dispatchedAt);
+        lifecycle?.onUsage?.({ ...error.usage, elapsed_ms: elapsedMs });
         trace?.usage(0, error.usage.input_tokens, error.usage.output_tokens, {
           ...(error.usage.cached_input_tokens === undefined
             ? {}
@@ -241,6 +259,7 @@ export class DshAgentRuntime {
             ? {}
             : { cache_write_tokens: error.usage.cache_write_tokens }),
         });
+      }
       if (!cancelled) {
         const elapsedMs =
           dispatchedAt === undefined

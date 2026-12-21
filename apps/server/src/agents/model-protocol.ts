@@ -45,6 +45,8 @@ export interface ModelResponse {
   readonly message: ModelAssistantMessage;
   readonly stop_reason: "complete" | "tool_calls";
   readonly provenance: AgentProvenance;
+  /** True when `tool_choice: "required"` was degraded to `auto` on the wire. */
+  readonly tool_choice_degraded?: boolean;
 }
 
 export function modelRequestFromAgentCall(call: AgentCall): ModelRequest {

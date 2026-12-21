@@ -136,6 +136,9 @@ export interface AgentTransportResponse {
 /** In-process lifecycle; never serialized into a model request. */
 export interface AgentCallLifecycle {
   readonly onDispatched: () => void;
+  readonly onUsage?: (
+    usage: AgentUsage & { readonly elapsed_ms?: number },
+  ) => void;
 }
 export type AgentTransport = (request: {
   readonly onDispatched?: () => void;

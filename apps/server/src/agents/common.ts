@@ -929,28 +929,22 @@ export function validateModelContinuations(
 
 export function projectAgentResult(
   call: AgentCall,
-  result: ModelResponse,
+  res: ModelResponse,
 ): AgentResult {
-  const calls = result.message.tool_calls ?? [];
-  const text = result.message.parts
-    .map((part) => ("text" in part ? part.text : ""))
-    .join("");
+  const { provider, model, usage: u } = res.provenance;
+  const calls = res.message.tool_calls ?? [];
   if (calls.length) {
-    const selected =
-      calls.length === 1 && !result.message.parts.length ? calls[0] : undefined;
-    if (!selected) failWithUsage("agent-tool", result.provenance.usage);
+    if (calls.length !== 1 || res.message.parts.length)
+      failWithUsage("agent-tool", u);
     return {
       kind: "tool",
-      name: selected.name,
-      arguments: selected.arguments,
-      provenance: result.provenance,
+      name: calls[0]!.name,
+      arguments: calls[0]!.arguments,
+      provenance: res.provenance,
     };
   }
-  return resultText(
-    result.provenance.provider,
-    result.provenance.model,
-    text,
-    result.provenance.usage,
-    call.response_schema,
-  );
+  const text = res.message.parts
+    .map((p) => ("text" in p ? p.text : ""))
+    .join("");
+  return resultText(provider, model, text, u, call.response_schema);
 }

@@ -35,9 +35,7 @@ import {
   type AgentWireProtocol,
 } from "../agents/common.js";
 import {
-  createProbeAgentRuntime,
-  executeProbeImage,
-  executeProbeText,
+  executeModelProbe,
   ProbeModelError,
   resolveProbeModelTarget,
   type ProbeModelTarget,
@@ -2358,25 +2356,30 @@ export class ConfigurationProbeSession {
         "confirm-or-use-json",
         described,
       );
-    const runtime = createProbeAgentRuntime(target, {
-      coordinator: this.network,
-      egress: outboundEgress(
-        this.configuration.network,
-        { kind: "provider", id: target.provider_name },
-        this.credentials,
-        this.owner.authorizeCurrentCredential.bind(this.owner),
-      ),
-      role,
-      capabilities,
-      ...(this.seams.resolver ? { resolver: this.seams.resolver } : {}),
-      ...(this.seams.connection ? { connection: this.seams.connection } : {}),
-      ...(this.seams.agent_transport
-        ? { transport: this.seams.agent_transport(target) }
-        : {}),
-    });
     try {
-      if (image) await executeProbeImage(runtime, role, options.signal);
-      else await executeProbeText(runtime, role, options.signal);
+      await executeModelProbe(
+        target,
+        {
+          coordinator: this.network,
+          egress: outboundEgress(
+            this.configuration.network,
+            { kind: "provider", id: target.provider_name },
+            this.credentials,
+            this.owner.authorizeCurrentCredential.bind(this.owner),
+          ),
+          role,
+          capabilities,
+          ...(this.seams.resolver ? { resolver: this.seams.resolver } : {}),
+          ...(this.seams.connection
+            ? { connection: this.seams.connection }
+            : {}),
+          ...(this.seams.agent_transport
+            ? { transport: this.seams.agent_transport(target) }
+            : {}),
+        },
+        image,
+        options.signal,
+      );
       this.checkCancelled(options.signal);
       return passedDraft({
         ...described,
@@ -2390,8 +2393,6 @@ export class ConfigurationProbeSession {
     } catch (error) {
       this.checkCancelled(options.signal);
       return this.agentFailure(error, described);
-    } finally {
-      await runtime.close();
     }
   }
 

@@ -249,6 +249,7 @@ class CapabilitySession implements AgentCapabilitySession {
         tool_results: history.filter(
           (message): message is ModelToolMessage => message.role === "tool",
         ),
+        ...(binding.tool_choice_degraded ? { tool_choice_degraded: true } : {}),
         ...(status === "failed"
           ? {
               retryable:

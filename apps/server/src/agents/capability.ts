@@ -86,6 +86,8 @@ export interface AgentCapabilityResult {
   readonly status: "completed" | "cancelled" | "failed";
   readonly message: ModelAssistantMessage | null;
   readonly tool_results: readonly ModelToolMessage[];
+  /** True when the turn ran with `tool_choice: "required"` degraded to `auto`. */
+  readonly tool_choice_degraded?: boolean;
   readonly error_code?: string;
   readonly retryable?: boolean;
   readonly retry_after_ms?: number;

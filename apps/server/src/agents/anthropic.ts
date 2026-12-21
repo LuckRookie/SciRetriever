@@ -16,6 +16,15 @@ import {
   type ReasoningEffort,
 } from "./protocol.js";
 import {
+  applyAnthropicWireOptions,
+  classifyAnthropicRejection,
+  getAnthropicCapabilities,
+  recordAnthropicCapabilities,
+  type AnthropicRejectionKind,
+  type AnthropicWireCapabilities,
+  type AppliedAnthropicWire,
+} from "./anthropic-capabilities.js";
+import {
   extractRemoteError,
   isRetryableRemoteError,
   post,
@@ -65,6 +74,17 @@ function textValue(value: unknown): string {
   return value;
 }
 
+function acceptAnthropicThinking(block: Record<string, unknown>): void {
+  if (
+    block.type === "thinking"
+      ? typeof block.thinking !== "string" ||
+        typeof block.signature !== "string" ||
+        !block.signature
+      : block.type !== "redacted_thinking" || typeof block.data !== "string"
+  )
+    throw new AgentFailure("agent-protocol");
+}
+
 function assertAnthropicStop(
   stop: string | undefined,
   hasCalls: boolean,
@@ -77,7 +97,21 @@ function assertAnthropicStop(
     failWithUsage("agent-protocol", u);
 }
 
-const THINKING_MIN_MAX_TOKENS = 16_384;
+/**
+ * Before a truncation retry: report the first attempt's usage, and keep the
+ * caller from being told a second time that the call went out (browser
+ * decisions refuse a second dispatch).
+ */
+function reportAndRedispatch(
+  lifecycle: AgentCallLifecycle | undefined,
+  usage: AgentUsage,
+): AgentCallLifecycle | undefined {
+  const onUsage = lifecycle?.onUsage;
+  onUsage?.(usage);
+  return (
+    lifecycle && { onDispatched: () => {}, ...(onUsage ? { onUsage } : {}) }
+  );
+}
 
 export class AnthropicMessagesAdapter implements AgentAdapter {
   readonly provider: string;
@@ -94,16 +128,21 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
     signal?: AbortSignal,
     lifecycle?: AgentCallLifecycle,
   ): Promise<AgentResult> {
-    return projectAgentResult(
-      call,
-      await this.runModel(
-        modelRequestFromAgentCall(call),
-        options,
-        signal,
-        lifecycle,
-        true,
-      ),
+    const res = await this.runModel(
+      modelRequestFromAgentCall(call),
+      options,
+      signal,
+      lifecycle,
+      true,
     );
+    if (
+      res.tool_choice_degraded &&
+      call.tools?.length &&
+      !call.response_schema &&
+      !res.message.tool_calls?.length
+    )
+      failWithUsage("agent-tool", res.provenance.usage);
+    return projectAgentResult(call, res);
   }
   async executeModel(
     request: ModelRequest,
@@ -114,35 +153,141 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
     validateModelRequest(request);
     return this.runModel(request, options, signal, lifecycle, false);
   }
-  private buildModelBody(
-    request: Record<string, unknown>,
+  private async sendWithFallbacks(
+    baseRequest: Record<string, unknown>,
+    call: ModelRequest,
     options: { readonly reasoning: ReasoningEffort; readonly stream: boolean },
-  ): Record<string, unknown> {
-    if (options.reasoning === "none")
-      throw new AgentFailure("agent-configuration");
-    const useAdaptiveThinking =
-      options.reasoning !== "default" && this.config.adaptive_thinking === true;
-    const requestedMaxTokens =
-      typeof request.max_tokens === "number" ? request.max_tokens : 0;
-    return {
-      ...request,
-      model: this.model,
-      ...(options.stream ? { stream: true } : {}),
-      ...(useAdaptiveThinking
-        ? {
-            max_tokens: Math.max(requestedMaxTokens, THINKING_MIN_MAX_TOKENS),
-            thinking: { type: "adaptive" },
+    signal: AbortSignal | undefined,
+    lifecycle: AgentCallLifecycle | undefined,
+  ): Promise<{
+    readonly response: Awaited<ReturnType<typeof post>>;
+    readonly applied: AppliedAnthropicWire;
+    readonly effectiveCaps: AnthropicWireCapabilities;
+  }> {
+    let overrides: AnthropicWireCapabilities = {};
+    let pendingCache: AnthropicWireCapabilities = {};
+    let omitStrict = false;
+    let firstError: unknown;
+    for (let attempt = 0; ; attempt++) {
+      const effectiveCaps: AnthropicWireCapabilities = {
+        ...getAnthropicCapabilities(this.config.endpoint, this.model),
+        ...overrides,
+      };
+      const applied = applyAnthropicWireOptions(
+        baseRequest,
+        call,
+        this.model,
+        options,
+        this.config.adaptive_thinking === true,
+        effectiveCaps,
+        omitStrict,
+      );
+      let rejected: AnthropicRejectionKind | null = null;
+      const observingConfig: AdapterConfig = {
+        ...this.config,
+        transport: async (request) => {
+          const res = await this.config.transport(request);
+          if (res.status === 400)
+            rejected = classifyAnthropicRejection(res.status, res.body);
+          return res;
+        },
+      };
+      try {
+        const response = await post(
+          observingConfig,
+          call,
+          applied.body,
+          options.stream,
+          signal,
+          "anthropic",
+          attempt === 0 ? lifecycle : undefined,
+        );
+        if (Object.keys(pendingCache).length > 0)
+          recordAnthropicCapabilities(
+            this.config.endpoint,
+            this.model,
+            pendingCache,
+          );
+        return { response, applied, effectiveCaps };
+      } catch (error) {
+        if (error instanceof AgentFailure && error.code === "agent-request") {
+          if (
+            rejected === "forced_tool_choice" &&
+            effectiveCaps.forced_tool_choice === undefined &&
+            overrides.forced_tool_choice === undefined &&
+            call.tools?.length &&
+            call.tool_choice === "required"
+          ) {
+            firstError ??= error;
+            overrides = { ...overrides, forced_tool_choice: false };
+            pendingCache = { ...pendingCache, forced_tool_choice: false };
+            continue;
           }
-        : {}),
-      ...(options.reasoning !== "default"
-        ? {
-            output_config: {
-              ...(request.output_config as Record<string, unknown> | undefined),
-              effort: options.reasoning,
-            },
+          if (
+            (rejected === "thinking" || rejected === "thinking_disabled") &&
+            applied.usedBetweenTools &&
+            overrides.between_tools === undefined
+          ) {
+            firstError ??= error;
+            overrides = { ...overrides, between_tools: false };
+            pendingCache = { ...pendingCache, between_tools: false };
+            continue;
           }
-        : {}),
-    };
+          if (
+            rejected === "strict_tool" &&
+            applied.usedStrictTools &&
+            !omitStrict
+          ) {
+            firstError ??= error;
+            omitStrict = true;
+            continue;
+          }
+        }
+        // Report the first rejection only when the fallback was refused the
+        // same way; a rate limit, outage or cancellation on the retry is the
+        // real outcome and keeps its own code.
+        throw firstError !== undefined &&
+          error instanceof AgentFailure &&
+          error.code === "agent-request"
+          ? firstError
+          : error;
+      }
+    }
+  }
+  private shouldRetryThinkingTruncation(
+    baseRequest: Record<string, unknown>,
+    call: ModelRequest,
+    options: { readonly reasoning: ReasoningEffort; readonly stream: boolean },
+    applied: AppliedAnthropicWire,
+    effectiveCaps: AnthropicWireCapabilities,
+    orderedBlocks: readonly Record<string, unknown>[],
+    stopReason: string | undefined,
+    retriedThinking: boolean,
+  ): boolean {
+    if (
+      applied.body.thinking !== undefined ||
+      effectiveCaps.thinking_disabled !== undefined ||
+      !orderedBlocks.some(
+        (b) => b.type === "thinking" || b.type === "redacted_thinking",
+      )
+    )
+      return false;
+    recordAnthropicCapabilities(this.config.endpoint, this.model, {
+      thinking_disabled: false,
+    });
+    if (stopReason !== "max_tokens" || retriedThinking) return false;
+    const nextApplied = applyAnthropicWireOptions(
+      baseRequest,
+      call,
+      this.model,
+      options,
+      this.config.adaptive_thinking === true,
+      { ...effectiveCaps, thinking_disabled: false },
+    );
+    return (
+      nextApplied.body.thinking !== undefined ||
+      nextApplied.body.max_tokens !== applied.body.max_tokens
+    );
   }
   private async runModel(
     call: ModelRequest,
@@ -150,34 +295,20 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
     signal: AbortSignal | undefined,
     lifecycle: AgentCallLifecycle | undefined,
     legacy: boolean,
+    retriedThinking = false,
   ): Promise<ModelResponse> {
     validateModelContinuations(call, this.provider, this.model, "anthropic");
-    const body = this.buildModelBody(
-      modelRequestBody(call, "anthropic"),
-      options,
-    );
-    const response = await post(
-      this.config,
+    const baseRequest = modelRequestBody(call, "anthropic");
+    const { response, applied, effectiveCaps } = await this.sendWithFallbacks(
+      baseRequest,
       call,
-      body,
-      options.stream,
+      options,
       signal,
-      "anthropic",
       lifecycle,
     );
     let text = "";
     const calls: ModelToolCall[] = [];
     const orderedBlocks: Record<string, unknown>[] = [];
-    const acceptThinking = (block: Record<string, unknown>): void => {
-      if (
-        block.type === "thinking"
-          ? typeof block.thinking !== "string" ||
-            typeof block.signature !== "string" ||
-            !block.signature
-          : block.type !== "redacted_thinking" || typeof block.data !== "string"
-      )
-        throw new AgentFailure("agent-protocol");
-    };
     let tokenUsage: AgentUsage;
     let stopReason: string | undefined;
     if (!options.stream) {
@@ -216,7 +347,7 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
           item.type === "thinking" ||
           item.type === "redacted_thinking"
         )
-          acceptThinking(item);
+          acceptAnthropicThinking(item);
         else throw new AgentFailure("agent-protocol");
         orderedBlocks.push(item);
       }
@@ -338,7 +469,7 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
               ),
             );
           if (active.type === "thinking" || active.type === "redacted_thinking")
-            acceptThinking(active.wire);
+            acceptAnthropicThinking(active.wire);
           if (active.type === "tool_use")
             active.wire.input = calls.at(-1)?.arguments;
           orderedBlocks.push(active.wire);
@@ -389,8 +520,23 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
         output_tokens: outputTokens,
       });
     }
+    if (
+      this.shouldRetryThinkingTruncation(
+        baseRequest,
+        call,
+        options,
+        applied,
+        effectiveCaps,
+        orderedBlocks,
+        stopReason,
+        retriedThinking,
+      )
+    ) {
+      const next = reportAndRedispatch(lifecycle, tokenUsage);
+      return this.runModel(call, options, signal, next, legacy, true);
+    }
     assertAnthropicStop(stopReason, calls.length > 0, tokenUsage);
-    return modelResponse(
+    const res = modelResponse(
       this.provider,
       this.model,
       text,
@@ -405,5 +551,8 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
           }
         : undefined,
     );
+    return applied.toolChoiceDegraded
+      ? { ...res, tool_choice_degraded: true }
+      : res;
   }
 }

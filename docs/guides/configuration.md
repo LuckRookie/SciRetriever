@@ -343,14 +343,37 @@ Provider name 来自 `[providers.<name>]` 的子表名，只允许以字母或�
 query、fragment、不规范主机、远程 IP literal 和 HTTPS loopback 都会被拒绝。
 
 Model 的唯一身份就是 TOML 子表名中的完整 `provider/model` reference；第一个 `/` 之前必须对应
-已经存在的 Provider，之后是最多 512 bytes 的 NFC、单行 UTF-8 远端 model identity。Model 只接受四个字段：
+已经存在的 Provider，之后是最多 512 bytes 的 NFC、单行 UTF-8 远端 model identity。Model 只接受以下字段：
 
-| 字段        | 类型                                                                    | 默认值    | 用途                                                   |
-| ----------- | ----------------------------------------------------------------------- | --------- | ------------------------------------------------------ |
-| `reasoning` | `default`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max` | `default` | 该 Model 的思考程度。                                  |
-| `image`     | Boolean                                                                 | `false`   | 该 Model 是否能读取图片；Download 只允许选择 `true`。  |
-| `stream`    | Boolean                                                                 | `true`    | 是否使用该 API 的流式响应；三种当前协议统一遵守。      |
-| `shared`    | Boolean                                                                 | `false`   | 仅系统层有效；开启后成员可见并可选用此模型，默认关闭。 |
+| 字段                | 类型                                                                    | 默认值    | 用途                                                                                           |
+| ------------------- | ----------------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------- |
+| `reasoning`         | `default`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max` | `default` | 该 Model 的思考程度。                                                                          |
+| `adaptive_thinking` | Boolean                                                                 | `false`   | 仅 `anthropic-messages` 生效；开启时随非 `default` 档位发送 `thinking: { type: "adaptive" }`。 |
+| `image`             | Boolean                                                                 | `false`   | 该 Model 是否能读取图片；Download 只允许选择 `true`。                                          |
+| `stream`            | Boolean                                                                 | `true`    | 是否使用该 API 的流式响应；三种当前协议统一遵守。                                              |
+| `shared`            | Boolean                                                                 | `false`   | 仅系统层有效；开启后成员可见并可选用此模型，默认关闭。                                         |
+
+#### 配置 Anthropic 服务与 `claude-sonnet-5-5`
+
+使用 Anthropic 官方 Messages API 时，Provider 的 `api` 设为 `"anthropic-messages"`、`base_url` 设为 `"https://api.anthropic.com/v1"`，API key 通过网页“设置”或 `sciretriever config` 写入 `~/.sciretriever/credentials.toml`（不写入 `config.toml`）。配置 Claude Sonnet 5.5 时，模型 ID 直接写 `claude-sonnet-5-5`（**不要加日期后缀**）；项目惯例使用 `reasoning = "medium"`（Anthropic 默认档位为 `high`）：
+
+```toml
+[providers.anthropic]
+api = "anthropic-messages"
+base_url = "https://api.anthropic.com/v1"
+
+[models."anthropic/claude-sonnet-5-5"]
+reasoning = "medium"
+adaptive_thinking = false
+image = true
+stream = true
+```
+
+- **能力探测与线级适配（不按模型名硬编码）**：运行 `sciretriever config test model anthropic/claude-sonnet-5-5`（或在网页“设置”点击模型测试）时，Anthropic 适配层会用最小闭合探测请求判定该 `(endpoint, model)` 是否接受 `thinking: { type: "disabled" }` 与强制 `tool_choice: { type: "any" }`；未先手动测试时，首次调用遇到对应 400 拒绝或默认开启思考也会自动学习并缓存于当前进程：
+  - 不接受强制工具调用时，自动改为 `tool_choice: { type: "auto" }`、为工具开启 `strict: true` 并在系统提示末尾追加必须调用工具的要求；若模型仍未调工具，走现有修复/重试路径并在失败时返回明确错误码。
+  - 不能用 `disabled` 关闭思考时：`adaptive_thinking = false` 且 `reasoning` 不高于 `high` 时发送 `thinking: { type: "between_tools" }`（不附带其他字段）；`reasoning` 为 `xhigh`/`max` 或默认开启思考时省略 `thinking` 并将 `max_tokens` 下限抬升至 `16384`，避免思考 token 挤占输出预算。
+- **采样参数与结构化输出**：适配层不发送 `temperature`、`top_p`、`top_k`；结构化输出继续通过 `output_config.format.json_schema` 传递。
+- **拒答与服务端 fallbacks**：`stop_reason: "refusal"` 映射为 `agent-refusal` 明确失败。Anthropic 的服务端 fallbacks（beta）**有意不开启**，以保证每次请求与对照验证都固定落在用户配置的同一模型上。
 
 `default` 让 adapter 完全省略 wire reasoning 字段；其它值按适用 API 精确编码，不降级、近似映射
 或失败后重试 default。省略 `stream` 等价于 `stream = true`；开启时 adapter 请求有界 SSE 并在 Agents 内重建完整结果；

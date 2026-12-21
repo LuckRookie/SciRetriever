@@ -29,6 +29,7 @@ export interface ActiveAdmission {
   readonly options: AgentCapabilityAdmission;
   readonly signal: AbortSignal;
   error?: unknown;
+  tool_choice_degraded?: boolean;
 }
 
 function continuation(value: unknown): ModelContinuation | undefined {
@@ -126,6 +127,18 @@ export function projectMessages(
     if (message.role === "developer")
       throw new AgentFailure("agent-history-role");
     return { role: message.role, parts };
+  });
+}
+
+function reportUsage(
+  l: AgentCapabilityRequestLifecycle | undefined,
+  u: import("../protocol.js").AgentUsage,
+  startedAt: number | undefined,
+) {
+  l?.onUsage?.({
+    ...u,
+    elapsed_ms:
+      startedAt === undefined ? 0 : Math.max(0, Date.now() - startedAt),
   });
 }
 
@@ -252,10 +265,10 @@ export class ControlledModelAdapter extends LlmAdapter {
           result = await this.options.modelCall(request, signal, {
             onDispatched: () => {
               lifecycle?.onDispatched();
-              attemptDispatchedAt = Date.now();
-              dispatchedAt = attemptDispatchedAt;
+              attemptDispatchedAt = dispatchedAt = Date.now();
               logger.info("model_request_dispatched", identity);
             },
+            onUsage: (u) => reportUsage(lifecycle, u, attemptDispatchedAt),
           });
           break;
         } catch (error) {
@@ -278,13 +291,8 @@ export class ControlledModelAdapter extends LlmAdapter {
         await lifecycle.onRateLimited(limited.retry_after_ms, signal);
       }
       tokens = result.provenance.usage;
-      lifecycle?.onUsage?.({
-        ...tokens,
-        elapsed_ms:
-          dispatchedAt === undefined
-            ? 0
-            : Math.max(0, Date.now() - dispatchedAt),
-      });
+      if (result.tool_choice_degraded) active.tool_choice_degraded = true;
+      reportUsage(lifecycle, tokens, dispatchedAt);
       signal.throwIfAborted();
       const batchIds = new Set<string>();
       for (const call of result.message.tool_calls ?? []) {

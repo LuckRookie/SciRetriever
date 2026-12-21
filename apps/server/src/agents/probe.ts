@@ -25,6 +25,7 @@ import {
   type AgentTransport,
   type ReasoningEffort,
 } from "./protocol.js";
+import { probeAnthropicCapabilities } from "./anthropic-capabilities.js";
 import { DshAgentRuntime, type AgentBinding } from "./dsh/runtime.js";
 import { createModelAdapter } from "./model-adapter.js";
 
@@ -201,64 +202,68 @@ export interface ProbeAgentRuntimeOptions {
   readonly transport?: AgentTransport;
 }
 
+function buildProbeTransport(
+  target: ProbeModelTarget,
+  options: ProbeAgentRuntimeOptions,
+): AgentTransport {
+  if (options.transport) return options.transport;
+  const url = new URL(target.endpoint);
+  const local = url.protocol === "http:";
+  const raw = createAgentTransport({
+    ...(options.egress ? { egress: options.egress } : {}),
+    resolver: options.resolver ?? systemResolver(),
+    policy: {
+      allowed_schemes: [local ? "http" : "https"],
+      allowed_classes: [local ? "loopback" : "public"],
+      allowed_origins: [
+        {
+          scheme: local ? "http" : "https",
+          hostname: url.hostname,
+          port: Number(url.port || (local ? 80 : 443)),
+        },
+      ],
+      allowed_ports: [
+        {
+          scheme: local ? "http" : "https",
+          port: Number(url.port || (local ? 80 : 443)),
+        },
+      ],
+      ...(local
+        ? {
+            allowed_addresses:
+              url.hostname === "localhost"
+                ? ["127.0.0.1", "::1"]
+                : [url.hostname.replace(/^\[|\]$/gu, "")],
+          }
+        : {}),
+    },
+    coordinator: options.coordinator,
+    scope: "configuration-probe",
+    limits: {
+      maxConcurrency: 1,
+      maxHostConcurrency: 1,
+      maxResponseBytes: 4_194_304,
+      maxRedirects: 0,
+      maxRetries: 0,
+    },
+    ...(options.connection ? { connection: options.connection } : {}),
+    maxRedirects: 0,
+    maxRetries: 0,
+  });
+  const expected = target.endpoint;
+  return (request) => {
+    if (request.endpoint !== expected)
+      throw new AgentFailure("agent-configuration");
+    return raw(request);
+  };
+}
+
 /** Build the single-binding runtime an explicit Model probe uses. */
 export function createProbeAgentRuntime(
   target: ProbeModelTarget,
   options: ProbeAgentRuntimeOptions,
 ): DshAgentRuntime {
-  let transport: AgentTransport;
-  if (options.transport) transport = options.transport;
-  else {
-    const url = new URL(target.endpoint);
-    const local = url.protocol === "http:";
-    const raw = createAgentTransport({
-      ...(options.egress ? { egress: options.egress } : {}),
-      resolver: options.resolver ?? systemResolver(),
-      policy: {
-        allowed_schemes: [local ? "http" : "https"],
-        allowed_classes: [local ? "loopback" : "public"],
-        allowed_origins: [
-          {
-            scheme: local ? "http" : "https",
-            hostname: url.hostname,
-            port: Number(url.port || (local ? 80 : 443)),
-          },
-        ],
-        allowed_ports: [
-          {
-            scheme: local ? "http" : "https",
-            port: Number(url.port || (local ? 80 : 443)),
-          },
-        ],
-        ...(local
-          ? {
-              allowed_addresses:
-                url.hostname === "localhost"
-                  ? ["127.0.0.1", "::1"]
-                  : [url.hostname.replace(/^\[|\]$/gu, "")],
-            }
-          : {}),
-      },
-      coordinator: options.coordinator,
-      scope: "configuration-probe",
-      limits: {
-        maxConcurrency: 1,
-        maxHostConcurrency: 1,
-        maxResponseBytes: 4_194_304,
-        maxRedirects: 0,
-        maxRetries: 0,
-      },
-      ...(options.connection ? { connection: options.connection } : {}),
-      maxRedirects: 0,
-      maxRetries: 0,
-    });
-    const expected = target.endpoint;
-    transport = (request) => {
-      if (request.endpoint !== expected)
-        throw new AgentFailure("agent-configuration");
-      return raw(request);
-    };
-  }
+  const transport = buildProbeTransport(target, options);
   const binding: AgentBinding = {
     role: options.role,
     provider: target.provider_name,
@@ -271,6 +276,38 @@ export function createProbeAgentRuntime(
     adapter: adapterFor(target, transport),
   };
   return new DshAgentRuntime([binding]);
+}
+
+/**
+ * Execute a full explicit Model probe: for `anthropic-messages`, probe wire
+ * capabilities (`thinking: disabled` and forced `tool_choice`) first on the
+ * same transport before running the closed text or image probe.
+ */
+export async function executeModelProbe(
+  target: ProbeModelTarget,
+  options: ProbeAgentRuntimeOptions,
+  image: boolean,
+  signal?: AbortSignal,
+): Promise<AgentStructuredResult | AgentToolCall> {
+  const transport = buildProbeTransport(target, options);
+  if (target.api === "anthropic-messages") {
+    await probeAnthropicCapabilities(
+      target,
+      transport,
+      PROBE_STOP_TOOL,
+      PROBE_TEXT_PAYLOAD,
+      PROBE_MAX_OUTPUT_TOKENS,
+      signal,
+    );
+  }
+  const runtime = createProbeAgentRuntime(target, { ...options, transport });
+  try {
+    return image
+      ? await executeProbeImage(runtime, options.role, signal)
+      : await executeProbeText(runtime, options.role, signal);
+  } finally {
+    await runtime.close();
+  }
 }
 
 function adapterFor(
@@ -324,7 +361,7 @@ export async function executeProbeText(
 }
 
 /** Send the synthetic 1x1 image plus one closed stop tool. */
-export async function executeProbeImage(
+async function executeProbeImage(
   runtime: DshAgentRuntime,
   role: AgentRole,
   signal?: AbortSignal,
