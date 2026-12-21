@@ -1,7 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type {
-  LiteratureDetail,
-  LiteratureSearchItem,
+import {
+  materialLevelMeets,
+  type LiteratureDetail,
+  type LiteratureSearchItem,
 } from "@sciretriever/contracts";
 import { copyText } from "../../../browser-platform.js";
 import type { MenuOption } from "../../components/index.js";
@@ -12,7 +13,6 @@ import { errorMessage } from "../../strings.js";
 import type { OperatorScope } from "../processing/RunOperator.js";
 import type { AcquireScope } from "./AcquireDialog.js";
 import { paperDiagnostics } from "./diagnostics.js";
-import { levelMeets, materialLevel } from "../bibliography/material-level.js";
 import type { DeletionRequest } from "./Trash.js";
 import type { LibraryRemovalRequest } from "./Uncollect.js";
 
@@ -251,7 +251,7 @@ export const acquireLabel = (item: LiteratureSearchItem) =>
  * that needs the proofread text says so in its dialog, by the paper's level.
  */
 export function runBlocked(item: LiteratureSearchItem): string | null {
-  return levelMeets(materialLevel(item), "text")
+  return materialLevelMeets(item.material_level, "text")
     ? null
     : "尚无全文，无法运行算子";
 }

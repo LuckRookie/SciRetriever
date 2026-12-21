@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
-import type {
-  LiteratureSearchItem,
-  MaterialLevel,
-  MinMaterialLevel,
-  ProcessorMaterialLevel,
+import {
+  materialLevelMeets,
+  type LiteratureSearchItem,
+  type MaterialLevel,
+  type MinMaterialLevel,
+  type ProcessorMaterialLevel,
 } from "@sciretriever/contracts";
 import type { StatusTone } from "../../components/index.js";
 import { statusLabels } from "../../strings.js";
@@ -47,30 +48,6 @@ export const LACKING: Readonly<Record<ProcessorMaterialLevel, string>> = {
 /** Lane 2 (reading layers, translation, alignment) still running. */
 const LANE2_RUNNING = "译文与配号仍在生成";
 
-const RANK: Readonly<Record<MaterialLevel, number>> = {
-  none: 0,
-  original: 1,
-  text: 2,
-  proofread: 3,
-};
-export const levelMeets = (
-  actual: MaterialLevel,
-  needed: MinMaterialLevel,
-): boolean => RANK[actual] >= RANK[needed];
-
-/**
- * The paper's level, read the way the service reads it when it filters
- * (`literature/query.ts`): only the primary PDF counts, so without one (or
- * with it withdrawn) the paper has none, whatever a supplement's text is;
- * then the default text's level, else the PDF alone.
- */
-export function materialLevel(item: LiteratureSearchItem): MaterialLevel {
-  if (item.missing_step === "primary-pdf") return "none";
-  if (item.text_level === "proofread") return "proofread";
-  if (item.text_level === "draft") return "text";
-  return "original";
-}
-
 /**
  * Why an operator leaves a paper out (`needs-text` / `needs-proofread`), in
  * the operator's terms: “本算子需要已校对的全文；目前只有未校对的全文”.
@@ -105,7 +82,7 @@ export function scopeGaps(
   needed: ProcessorMaterialLevel,
 ): string[] {
   return (data?.papers ?? [])
-    .filter((paper) => !levelMeets(paper.level, needed))
+    .filter((paper) => !materialLevelMeets(paper.level, needed))
     .map(
       (paper) => `${paper.title} · ${materialShortfall(needed, paper.level)}`,
     );
@@ -143,7 +120,7 @@ export function organizingWords(item: LiteratureSearchItem): string | null {
   // “书目不全” is the bibliography's own note, beside the badge.
   if (status !== "ASSET_READY" || item.missing_step === "metadata") return null;
   if (item.missing_step === "tags") return "标签待补";
-  return materialLevel(item) === "proofread" ? "整理未完成" : null;
+  return item.material_level === "proofread" ? "整理未完成" : null;
 }
 
 /**
@@ -157,7 +134,7 @@ function materialLevelTone(item: LiteratureSearchItem): StatusTone {
   if (status === "ARCHIVING") return "archiving";
   if (status === "ARCHIVE_FAILED") return "problem";
   if (status === "EXCLUDED") return "other";
-  const level = materialLevel(item);
+  const level = item.material_level;
   if (level === "proofread") return "done";
   if (level !== "none") return "pdf";
   return item.needs_manual_pdf ? "unavailable" : "other";
@@ -183,7 +160,7 @@ export function MaterialLevelBadge({
         {statusLabels.SOFTWARE}
       </span>
     );
-  const level = materialLevel(item);
+  const level = item.material_level;
   const organizing = level === "none" ? null : organizingWords(item);
   return (
     <span

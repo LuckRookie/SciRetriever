@@ -5,17 +5,15 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import type {
-  LiteratureSearchItem,
-  MaterialLevel,
+import {
+  MATERIAL_LEVELS,
+  materialLevelMeets,
+  type LiteratureSearchItem,
+  type MaterialLevel,
 } from "@sciretriever/contracts";
 
 import type { RowSlots } from "./held-pages.js";
-import {
-  LEVEL_LABELS,
-  levelMeets,
-  materialLevel,
-} from "../bibliography/material-level.js";
+import { LEVEL_LABELS } from "../bibliography/material-level.js";
 /**
  * The selection bar's groups (page specs “选择栏”): the chosen papers by
  * material level, in the badge's words; a paper not known here is “其他”.
@@ -25,7 +23,7 @@ export const SELECTION_GROUPS: readonly {
   group: SelectionGroup;
   label: string;
 }[] = [
-  ...(["none", "original", "text", "proofread"] as const).map((group) => ({
+  ...MATERIAL_LEVELS.map((group) => ({
     group,
     label: LEVEL_LABELS[group],
   })),
@@ -58,14 +56,14 @@ export function groupSelection(
       groups.other.push(id);
       continue;
     }
-    const level = materialLevel(item),
+    const level = item.material_level,
       status = item.literature.status;
     groups[level].push(id);
     // Archiving parses first when needed (Owner 2026-10-30), so a paper
     // without a parse is simply waiting for archiving.
     if (status === "ASSET_READY" || status === "ARCHIVE_FAILED")
       groups.unarchived.push(id);
-    if (levelMeets(level, "text")) groups.withText.push(id);
+    if (materialLevelMeets(level, "text")) groups.withText.push(id);
   }
   return groups;
 }

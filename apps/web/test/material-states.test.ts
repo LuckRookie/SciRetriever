@@ -18,10 +18,9 @@ import {
   queryLevel,
   queryMaterialState,
 } from "../src/app/data/material-states.js";
-import {
-  LEVEL_FILTER_LABELS,
-  materialLevel,
-} from "../src/app/features/bibliography/material-level.js";
+import { LEVEL_FILTER_LABELS } from "../src/app/features/bibliography/material-level.js";
+import { groupSelection } from "../src/app/features/library/selection.js";
+import { runBlocked } from "../src/app/features/library/row-actions.js";
 import {
   conditionWords,
   quickFilterFields,
@@ -113,14 +112,14 @@ it("selects one category with the existing query fields and reads it back", () =
   );
 });
 
-it("reads a paper's level from its primary PDF only, as the service filters (literature/query.ts)", () => {
-  const paper = (status: string, extra: Record<string, unknown>) =>
+it("takes a paper's level from the service's material_level, not from its status or steps (ADR 0086)", () => {
+  const paper = (n: number, extra: Record<string, unknown>) =>
     parseLiteratureSearchItem({
       literature: {
         ...FIXTURE_LITERATURE,
-        literature_id: "00000000-0000-4000-8000-000000000001",
-        meta_literature_id: "00000000-0000-4000-8000-000000000101",
-        status,
+        literature_id: `00000000-0000-4000-8000-00000000000${n}`,
+        meta_literature_id: `00000000-0000-4000-8000-00000000010${n}`,
+        status: "READY",
       },
       metadata_revision: 1,
       metadata_sha256: "a".repeat(64),
@@ -129,21 +128,29 @@ it("reads a paper's level from its primary PDF only, as the service filters (lit
       needs_manual_pdf: false,
       ...extra,
     });
-  // A supplement's proofread text does not lift a paper without a primary PDF.
-  expect(
-    materialLevel(
-      paper("UNREVIEWED", {
-        missing_step: "primary-pdf",
-        text_level: "proofread",
-      }),
-    ),
-  ).toBe("none");
-  expect(materialLevel(paper("ASSET_READY", { text_level: "draft" }))).toBe(
-    "text",
+  // Each would read otherwise from its status, steps or text level.
+  const stored = {
+    none: paper(1, { text_level: "proofread" }),
+    original: paper(2, {
+      missing_step: "primary-pdf",
+      material_level: "original",
+    }),
+    text: paper(3, { text_level: "proofread", material_level: "text" }),
+    proofread: paper(4, { text_level: null, material_level: "proofread" }),
+  };
+  const known = new Map(
+    Object.values(stored).map((item) => [item.literature.literature_id, item]),
   );
-  expect(materialLevel(paper("READY", { text_level: "proofread" }))).toBe(
-    "proofread",
-  );
-  // No text level: the PDF alone, whatever organizing says.
-  expect(materialLevel(paper("READY", { text_level: null }))).toBe("original");
+  const groups = groupSelection(new Set(known.keys()), known);
+  for (const [level, item] of Object.entries(stored))
+    expect(groups[level as keyof typeof stored]).toEqual([
+      item.literature.literature_id,
+    ]);
+  expect(groups.withText).toEqual([
+    stored.text.literature.literature_id,
+    stored.proofread.literature.literature_id,
+  ]);
+  expect(runBlocked(stored.none)).toBe("尚无全文，无法运行算子");
+  expect(runBlocked(stored.original)).toBe("尚无全文，无法运行算子");
+  expect(runBlocked(stored.text)).toBe(null);
 });

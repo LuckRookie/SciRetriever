@@ -29,7 +29,6 @@ import { jobRecord, record } from "../../data/wire.js";
 import { paperTitle, readLiterature, scopeIds } from "../../data/library.js";
 import {
   LACKING,
-  materialLevel,
   operatorNeeds,
   scopeGaps,
   type ScopePaper,
@@ -224,7 +223,7 @@ export function RunOperatorDialog({
             const paper = await readLiterature(api, ids[index++]!, signal);
             papers.push({
               title: paperTitle(paper),
-              level: materialLevel(paper),
+              level: paper.material_level,
             });
           }
         }),
