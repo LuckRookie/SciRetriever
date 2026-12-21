@@ -34,6 +34,11 @@ import {
   credentialHeader,
   type AgentWireProtocol,
 } from "../agents/common.js";
+import { pickRemoteErrorDetails } from "../agents/remote-error.js";
+import {
+  agentPermissionFailure,
+  providerDirectoryFailure,
+} from "./probe-failure.js";
 import {
   executeModelProbe,
   ProbeModelError,
@@ -1528,6 +1533,10 @@ export interface ConfigurationProbeResult {
   readonly checks: readonly string[];
   readonly reason: string | null;
   readonly action: string | null;
+  readonly http_status?: number;
+  readonly remote_error_type?: string;
+  readonly remote_error_code?: string;
+  readonly remote_error_message?: string;
   readonly network_performed: boolean;
   readonly browser_launched: boolean;
   readonly authentication: ConfigurationProbeAuthentication;
@@ -1584,6 +1593,10 @@ interface ProbeDraft {
   readonly outcome: ConfigurationProbeOutcome;
   readonly reason: string | null;
   readonly action: string | null;
+  readonly http_status?: number;
+  readonly remote_error_type?: string;
+  readonly remote_error_code?: string;
+  readonly remote_error_message?: string;
   readonly method?: string | null;
   readonly endpoint?: string | null;
   readonly provider?: string | null;
@@ -2029,6 +2042,7 @@ export class ConfigurationProbeSession {
       checks: Object.freeze([...(value.checks ?? [])]),
       reason: value.reason,
       action: value.action,
+      ...pickRemoteErrorDetails(value),
       network_performed: networkPerformed,
       browser_launched: browserLaunched,
       authentication:
@@ -2224,51 +2238,12 @@ export class ConfigurationProbeSession {
       throw error;
     }
     this.checkCancelled(options.signal);
-    if ([301, 302, 303, 307, 308].includes(response.status))
-      return draft(
-        "failed",
-        "provider-redirect-refused",
-        "fix-provider-base-url",
-        {
-          ...described,
-          network_performed: true,
-        },
-      );
-    if (response.status === 401 || response.status === 403)
-      return draft("failed", "provider-credential-rejected", "set-credential", {
-        ...described,
-        network_performed: true,
-        authentication: "rejected",
-      });
-    if (response.status === 404)
-      return draft(
-        "failed",
-        "provider-endpoint-unknown",
-        "fix-provider-base-url",
-        {
-          ...described,
-          network_performed: true,
-        },
-      );
-    if (response.status === 429)
-      return draft("failed", "provider-rate-limited", "retry-later", {
-        ...described,
-        network_performed: true,
-      });
-    if (response.status >= 500)
-      return draft("failed", "provider-unavailable", "retry-later", {
-        ...described,
-        network_performed: true,
-      });
     if (response.status !== 200)
-      return draft(
-        "failed",
-        "provider-request-rejected",
-        "check-provider-declaration",
-        {
-          ...described,
-          network_performed: true,
-        },
+      return providerDirectoryFailure(
+        response.status,
+        response.body,
+        credential,
+        described,
       );
     const count = modelDirectoryCount(response.body);
     return passedDraft({
@@ -2422,6 +2397,8 @@ export class ConfigurationProbeSession {
           authentication: "rejected",
         },
       );
+    if (code === "agent-permission")
+      return agentPermissionFailure(error, described);
     if (code === "agent-quota")
       return draft("failed", "model-quota-limited", "retry-later", {
         ...described,

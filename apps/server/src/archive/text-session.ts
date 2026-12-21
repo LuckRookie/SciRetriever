@@ -17,7 +17,11 @@ import type {
   AgentCapabilityToolResult,
   AgentCapabilityRunOptions,
 } from "../agents/capability.js";
-import { ArchiveTextError, textHash } from "./text-source.js";
+import {
+  ArchiveTextError,
+  NON_RETRYABLE_STOP_CAUSES,
+  textHash,
+} from "./text-source.js";
 export const ARCHIVE_TEXT_STOP_POLICY = "validation3-progress8-v1";
 /**
  * Jittered wait before the single retry of a retryable remote failure (ADR 0047 §4).
@@ -298,13 +302,7 @@ export function stopFor(
     step,
     scope: page === null ? "part" : "page",
     page_index: page,
-    retryable: ![
-      "source-integrity",
-      "agent-auth",
-      "agent-capability",
-      "input-stale",
-      "manual-conflict",
-    ].includes(cause),
+    retryable: !NON_RETRYABLE_STOP_CAUSES.has(cause),
     cause_code: cause,
     validation: null,
     progress: null,

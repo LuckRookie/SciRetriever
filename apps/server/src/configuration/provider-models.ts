@@ -3,6 +3,7 @@ import {
   type ProviderModelEntry,
   type ProviderModelListResult,
 } from "@sciretriever/contracts";
+import { extractRemoteErrorFromBytes } from "../agents/common.js";
 import { NetworkBudgetCoordinator } from "../network/budget.js";
 import { isProxyUnavailable } from "../network/egress.js";
 import { NetworkHttpError } from "../network/http.js";
@@ -47,6 +48,7 @@ type ProviderModelListErrorCode =
   | "provider-address-refused"
   | "provider-redirect-refused"
   | "provider-credential-rejected"
+  | "provider-permission-denied"
   | "provider-endpoint-unknown"
   | "provider-rate-limited"
   | "provider-unavailable"
@@ -56,8 +58,18 @@ type ProviderModelListErrorCode =
   | "provider-unreachable"
   | "provider-protocol-invalid";
 
+interface ProviderModelListErrorDetails {
+  readonly http_status?: number;
+  readonly remote_error_type?: string;
+  readonly remote_error_code?: string;
+  readonly remote_error_message?: string;
+}
+
 export class ProviderModelListError extends Error {
-  constructor(readonly code: ProviderModelListErrorCode) {
+  constructor(
+    readonly code: ProviderModelListErrorCode,
+    readonly details?: ProviderModelListErrorDetails,
+  ) {
     super(`provider model list failed: ${code}`);
     this.name = "ProviderModelListError";
   }
@@ -69,6 +81,7 @@ export function providerModelListHttpStatus(
   if (code.startsWith("model-") || code === "provider-request-invalid")
     return 400;
   if (code === "provider-credential-rejected") return 401;
+  if (code === "provider-permission-denied") return 403;
   if (code === "provider-rate-limited") return 429;
   if (code === "provider-timeout") return 504;
   if (code === "provider-unavailable" || code === "proxy-unavailable")
@@ -248,11 +261,23 @@ function parsePageJson(body: Uint8Array): Record<string, unknown> {
   }
 }
 
-function mapHttpStatusError(status: number): never {
+function mapHttpStatusError(
+  status: number,
+  body: Uint8Array,
+  credential: string | null,
+): never {
   if ([301, 302, 303, 307, 308].includes(status))
     throw new ProviderModelListError("provider-redirect-refused");
-  if (status === 401 || status === 403)
+  if (status === 401)
     throw new ProviderModelListError("provider-credential-rejected");
+  if (status === 403)
+    throw new ProviderModelListError("provider-permission-denied", {
+      http_status: 403,
+      ...extractRemoteErrorFromBytes(
+        body,
+        credential ? [credential] : undefined,
+      ),
+    });
   if (status === 404)
     throw new ProviderModelListError("provider-endpoint-unknown");
   if (status === 429) throw new ProviderModelListError("provider-rate-limited");
@@ -265,6 +290,7 @@ async function fetchModelPage(
   query: readonly (readonly [string, string])[] | undefined,
   egress: ReturnType<typeof outboundEgress>,
   requestHeaders: NonNullable<ReturnType<typeof providerProbeRequestHeaders>>,
+  credential: string | null,
   coordinator: NetworkBudgetCoordinator,
   timeoutMs: number,
   options: ListProviderModelsOptions,
@@ -305,7 +331,8 @@ async function fetchModelPage(
     }
     throw new ProviderModelListError("provider-unreachable");
   }
-  if (response.status !== 200) mapHttpStatusError(response.status);
+  if (response.status !== 200)
+    mapHttpStatusError(response.status, response.body, credential);
   return parsePageJson(response.body);
 }
 
@@ -413,6 +440,7 @@ async function listProviderModelsOwned(
         query,
         egress,
         requestHeaders,
+        credential,
         coordinator,
         pageTimeoutMs,
         options,

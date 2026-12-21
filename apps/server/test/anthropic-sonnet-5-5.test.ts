@@ -1434,5 +1434,54 @@ describe("Anthropic capability probing & Sonnet 5.5 compatibility", () => {
         64,
       ),
     ).rejects.toMatchObject({ code: "agent-timeout", retryable: true });
+
+    // 4. HTTP 403 maps to non-retryable agent-permission with provider error details; 401 stays agent-auth.
+    await expect(
+      probeAnthropicCapabilities(
+        {
+          endpoint: ENDPOINT,
+          model_name: MODEL,
+          credential: "sk-probe-secret-123456",
+        },
+        async () =>
+          jsonResponse(403, {
+            type: "error",
+            error: {
+              type: "permission_error",
+              message: "Request not allowed",
+            },
+          }),
+        PROBE_STOP_TOOL,
+        PROBE_TEXT_PAYLOAD,
+        64,
+      ),
+    ).rejects.toMatchObject({
+      code: "agent-permission",
+      retryable: false,
+      http_status: 403,
+      remote_error_type: "permission_error",
+      remote_error_message: "Request not allowed",
+    });
+
+    await expect(
+      probeAnthropicCapabilities(
+        { endpoint: ENDPOINT, model_name: MODEL, credential: "k" },
+        async () =>
+          jsonResponse(401, {
+            type: "error",
+            error: {
+              type: "authentication_error",
+              message: "invalid x-api-key",
+            },
+          }),
+        PROBE_STOP_TOOL,
+        PROBE_TEXT_PAYLOAD,
+        64,
+      ),
+    ).rejects.toMatchObject({
+      code: "agent-auth",
+      retryable: false,
+      http_status: 401,
+    });
   });
 });

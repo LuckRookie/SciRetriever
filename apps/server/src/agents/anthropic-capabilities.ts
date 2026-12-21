@@ -4,9 +4,8 @@ import { NetworkHttpError } from "../network/http.js";
 import {
   ANTHROPIC_API_VERSION_HEADER,
   credentialHeader,
-  extractRemoteError,
+  extractRemoteErrorFromBytes,
   isRetryableRemoteError,
-  parseJson,
 } from "./common.js";
 import type { ModelRequest } from "./model-protocol.js";
 import {
@@ -273,16 +272,19 @@ export function applyAnthropicWireOptions(
   };
 }
 
-function throwProbeHttpError(status: number, body: Uint8Array): never {
-  let remote: { remote_error_type?: string; remote_error_code?: string } = {};
-  try {
-    remote = extractRemoteError(parseJson({ status, headers: [], body }));
-  } catch {
-    // Non-JSON error body: keep only status code.
-  }
+function throwProbeHttpError(
+  status: number,
+  body: Uint8Array,
+  credential: string | null,
+): never {
+  const remote = extractRemoteErrorFromBytes(
+    body,
+    credential ? [credential] : undefined,
+  );
   const details = { http_status: status, ...remote };
-  if (status === 401 || status === 403)
-    throw new AgentFailure("agent-auth", false, details);
+  if (status === 401) throw new AgentFailure("agent-auth", false, details);
+  if (status === 403)
+    throw new AgentFailure("agent-permission", false, details);
   if (status === 429) throw new AgentFailure("agent-quota", true, details);
   throw new AgentFailure(
     status >= 500 ? "agent-remote" : "agent-request",
@@ -386,7 +388,12 @@ export async function probeAnthropicCapabilities(
     );
     if (kind === "thinking_disabled") thinkingDisabled = false;
     else if (kind === "thinking") thinkingDisabled = true;
-    else throwProbeHttpError(thinkingRes.status, thinkingRes.body);
+    else
+      throwProbeHttpError(
+        thinkingRes.status,
+        thinkingRes.body,
+        target.credential,
+      );
   }
 
   // 2. Check whether forced `tool_choice: { type: "any" }` is accepted.
@@ -424,7 +431,7 @@ export async function probeAnthropicCapabilities(
   ) {
     forcedToolChoice = false;
   } else {
-    throwProbeHttpError(toolRes.status, toolRes.body);
+    throwProbeHttpError(toolRes.status, toolRes.body, target.credential);
   }
 
   return recordAnthropicCapabilities(target.endpoint, target.model_name, {

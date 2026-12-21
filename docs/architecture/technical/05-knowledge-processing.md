@@ -503,7 +503,7 @@ capability probe。
 
 ### 5.11 失败、日志与数据边界
 
-稳定失败至少区分 configuration、credentials、capability、input/context/output/request/response/result limit、timeout、authentication/authorization、quota/access、request rejected、endpoint/not found、remote service、refusal、truncated、protocol/model mismatch、tool、structured response、cancelled 和 internal failure。Provider HTTP 失败可以在当次配置 Probe 中附带三位 status，并只从有界 JSON 的已知 `error.code/type/param` 映射 `model-not-found`、reasoning/structured-output/image/tool unsupported 等闭合类别；不得保存任意 message 或未知字段。Network 失败只投影闭合 access code。
+稳定失败至少区分 configuration、credentials、capability、input/context/output/request/response/result limit、timeout、authentication/authorization（运行时 401 为不可重试 `agent-auth`、403 为不可重试 `agent-permission`；配置侧与模型列表拉取 401 为 `provider-credential-rejected`、403 为 `provider-permission-denied` 且不将认证标为 `rejected` 或指向重填密钥）、quota/access、request rejected、endpoint/not found、remote service、refusal、truncated、protocol/model mismatch、tool、structured response、cancelled 和 internal failure。Provider HTTP 失败可以在当次配置 Probe 中附带三位 status，并只从有界 JSON 的已知 `error.code/type/param` 映射 `model-not-found`、reasoning/structured-output/image/tool unsupported 等闭合类别；`agent_session_events` 的失败记录仍不保存任意 message 或未知字段，但运行时 `AgentFailure`、模型列表错误与 403 配置测试结果可透传经长度截断与凭据脱敏的 `remote_error_message` 供界面展示服务商原话。Network 失败只投影闭合 access code。
 
 INFO 由 Runtime 记录一次 role-level call start/finish，包含实际 role、provider/wire model、stream、
 reasoning、结果类别、usage、延迟或稳定失败；同一事实不由 adapter 重复汇总。Debug 可以增加

@@ -108,6 +108,8 @@ export function modelOption(m: ProviderModelEntry): SelectOption {
 
 const FAILURES: Readonly<Record<string, string>> = {
   "provider-credential-rejected": "密钥被服务商拒绝",
+  "provider-permission-denied":
+    "服务商拒绝了这次请求，账户可能没有这项权限（部分中转也用它表示密钥不对）",
   "model-credential-unavailable": "还没填写密钥",
   "provider-timeout": "服务商响应超时",
   "provider-unreachable": "连不上服务商",

@@ -544,6 +544,65 @@ it("classifies HTTP errors, connection drops, response.failed, and SSE errors wi
     remote_error_code: "invalid_param",
   });
 
+  // HTTP 403 is non-retryable agent-permission with redacted provider message; 401 remains agent-auth.
+  const secretKey = "sk-test-secret-value-987654";
+  const http403 = make("chat", {
+    provider: "chat",
+    model: "fixture",
+    endpoint: "https://api.example/v1",
+    credential: secretKey,
+    transport: async () => ({
+      status: 403,
+      headers: [],
+      body: Buffer.from(
+        JSON.stringify({
+          type: "error",
+          error: {
+            type: "permission_error",
+            message: `Request not allowed for ${secretKey}`,
+          },
+        }),
+      ),
+    }),
+  });
+  const err403 = await http403
+    .execute(call, { reasoning: "default", stream: false })
+    .catch((e: unknown) => e);
+  expect(err403).toMatchObject({
+    code: "agent-permission",
+    retryable: false,
+    http_status: 403,
+    remote_error_type: "permission_error",
+    remote_error_message: "Request not allowed for [redacted]",
+  });
+  expect(JSON.stringify(modelFailureRecord(err403, 12))).not.toContain(
+    "Request not allowed",
+  );
+
+  const http401 = make("chat", {
+    provider: "chat",
+    model: "fixture",
+    endpoint: "https://api.example/v1",
+    credential: secretKey,
+    transport: async () => ({
+      status: 401,
+      headers: [],
+      body: Buffer.from(
+        JSON.stringify({
+          type: "error",
+          error: { type: "authentication_error", message: "invalid api key" },
+        }),
+      ),
+    }),
+  });
+  await expect(
+    http401.execute(call, { reasoning: "default", stream: false }),
+  ).rejects.toMatchObject({
+    code: "agent-auth",
+    retryable: false,
+    http_status: 401,
+  });
+
   // TCP connection failure becomes retryable agent-network without http_status.
   const connDrop = make("responses", {
     provider: "responses",

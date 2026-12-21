@@ -331,51 +331,11 @@ export function modelRequestBody(
   };
 }
 
-/** Bounded identifier-like error token; never retains free-form response bodies. */
-function remoteErrorToken(value: unknown): string | undefined {
-  if (typeof value === "number" && Number.isSafeInteger(value))
-    return String(value);
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return /^[A-Za-z0-9._:/-]{1,128}$/u.test(trimmed) ? trimmed : undefined;
-}
-
-/** Extract only bounded type/code identifiers from a remote error payload or SSE event. */
-export function extractRemoteError(payload: unknown): {
-  readonly remote_error_type?: string;
-  readonly remote_error_code?: string;
-} {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload))
-    return {};
-  const record = payload as Record<string, unknown>;
-  const nestedResponse =
-    record.response &&
-    typeof record.response === "object" &&
-    !Array.isArray(record.response)
-      ? (record.response as Record<string, unknown>)
-      : undefined;
-  const nestedError =
-    record.error &&
-    typeof record.error === "object" &&
-    !Array.isArray(record.error)
-      ? (record.error as Record<string, unknown>)
-      : nestedResponse?.error &&
-          typeof nestedResponse.error === "object" &&
-          !Array.isArray(nestedResponse.error)
-        ? (nestedResponse.error as Record<string, unknown>)
-        : undefined;
-  const topType =
-    record.type === "error" || record.type === "response.failed"
-      ? undefined
-      : remoteErrorToken(record.type);
-  const remoteType = remoteErrorToken(nestedError?.type) ?? topType;
-  const remoteCode =
-    remoteErrorToken(nestedError?.code) ?? remoteErrorToken(record.code);
-  return {
-    ...(remoteType === undefined ? {} : { remote_error_type: remoteType }),
-    ...(remoteCode === undefined ? {} : { remote_error_code: remoteCode }),
-  };
-}
+export {
+  extractRemoteError,
+  extractRemoteErrorFromBytes,
+} from "./remote-error.js";
+import { extractRemoteErrorFromBytes } from "./remote-error.js";
 
 const NON_RETRYABLE_REMOTE_TOKENS = new Set([
   "insufficient_quota",
@@ -423,21 +383,6 @@ export function modelFailureRecord(
     retry_after_ms: failure?.retry_after_ms ?? null,
     elapsed_ms: Math.max(0, Math.round(elapsedMs)),
   };
-}
-
-function responseRemoteError(response: AgentTransportResponse): {
-  readonly remote_error_type?: string;
-  readonly remote_error_code?: string;
-} {
-  if (!response.body.byteLength) return {};
-  try {
-    const parsed = parseStrictJsonObject(
-      new TextDecoder("utf-8", { fatal: true }).decode(response.body),
-    );
-    return extractRemoteError(parsed);
-  } catch {
-    return {};
-  }
 }
 
 export async function post(
@@ -514,7 +459,10 @@ export async function post(
   if (response.body.byteLength > (config.maxResponseBytes ?? 4_194_304))
     throw new AgentFailure("agent-response-limit");
   if (response.status < 200 || response.status > 299) {
-    const remote = responseRemoteError(response);
+    const remote = extractRemoteErrorFromBytes(
+      response.body,
+      credential ? [credential] : undefined,
+    );
     const details = {
       http_status: response.status,
       ...(response.retry_after_ms === undefined
@@ -522,8 +470,10 @@ export async function post(
         : { retry_after_ms: response.retry_after_ms }),
       ...remote,
     };
-    if (response.status === 401 || response.status === 403)
+    if (response.status === 401)
       throw new AgentFailure("agent-auth", false, details);
+    if (response.status === 403)
+      throw new AgentFailure("agent-permission", false, details);
     if (response.status === 429)
       throw new AgentFailure("agent-quota", true, details);
     throw new AgentFailure(

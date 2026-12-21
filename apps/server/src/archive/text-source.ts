@@ -15,6 +15,14 @@ import { pdfPageText, type PdfPageInspection } from "../browser/pdf-region.js";
 import { textTokens } from "../proofread/suspects.js";
 export const textHash = (value: unknown) =>
   createHash("sha256").update(canonicalJsonBytes(value)).digest("hex");
+export const NON_RETRYABLE_STOP_CAUSES = new Set([
+  "source-integrity",
+  "agent-auth",
+  "agent-permission",
+  "agent-capability",
+  "input-stale",
+  "manual-conflict",
+]);
 export const byteHash = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 export function textId(value: unknown) {

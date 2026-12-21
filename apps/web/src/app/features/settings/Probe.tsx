@@ -14,14 +14,18 @@ const outcomes: Readonly<Record<string, string>> = {
 function ProbeResult({ value }: { value: unknown }) {
   const result = record(value, "probe"),
     outcome = typeof result.outcome === "string" ? result.outcome : "",
-    reason = typeof result.reason === "string" ? result.reason : "";
+    reason = typeof result.reason === "string" ? result.reason : "",
+    remote =
+      typeof result.remote_error_message === "string"
+        ? result.remote_error_message
+        : "";
   return (
     <span role="status" className="settings-test-result" data-outcome={outcome}>
       {outcome === "passed"
         ? result.egress === "proxy"
           ? "测试通过 · 经代理"
           : "测试通过"
-        : `${outcomes[outcome] ?? outcome}${reason ? `：${probeReason(reason)}` : ""}`}
+        : `${outcomes[outcome] ?? outcome}${reason ? `：${probeReason(reason)}` : ""}${remote ? `服务商原话：${remote}` : ""}`}
     </span>
   );
 }

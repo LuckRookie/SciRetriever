@@ -58,6 +58,8 @@ function readSettings(): TranslationSettings {
 /** What went wrong in the model call behind a failed translation. */
 const FAILURES: Readonly<Record<string, string>> = {
   "agent-auth": "模型服务拒绝了 API key，请在设置中检查该模型的密钥。",
+  "agent-permission":
+    "模型服务拒绝了这次请求，账户可能没有该模型的权限，请检查服务商账户或更换模型。",
   "agent-credentials": "未读取到该模型的 API key，请在设置中填写后重试。",
   "agent-quota": "模型服务限流或额度已用完，请稍后重试，或检查账户余额。",
   "agent-request":

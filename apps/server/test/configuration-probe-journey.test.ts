@@ -1136,6 +1136,79 @@ max_total_output_tokens = 20000
       reason: "model-request-rejected",
     });
 
+    // HTTP 403 on model probe and provider directory probe reports provider-permission-denied
+    // without marking authentication rejected or asking to re-enter the credential, and redacts leaked secrets.
+    const modelDeniedBody = new TextEncoder().encode(
+      JSON.stringify({
+        type: "error",
+        error: {
+          type: "permission_error",
+          message: `Request not allowed for ${SECRET}`,
+        },
+      }),
+    );
+    const model403 = await runCli(
+      ["config", "test", "model", "anthropic-fixture/model", "--json"],
+      {
+        home: directory,
+        json: true,
+        probeSeams: await seams(directory, {
+          agent: async () => ({
+            status: 403,
+            headers: [["content-type", "application/json"]],
+            body: modelDeniedBody,
+          }),
+        }),
+      },
+    );
+    expect(model403.value).toMatchObject({
+      outcome: "failed",
+      reason: "provider-permission-denied",
+      action: "check-model-declaration",
+      authentication: "not-attempted",
+      http_status: 403,
+      remote_error_type: "permission_error",
+      remote_error_message: "Request not allowed for [redacted]",
+    });
+    expect(JSON.stringify(model403.value)).not.toContain(SECRET);
+
+    const leakedPrefixSecret = "sk-provider-secret-12345678";
+    const providerDeniedBody = new TextEncoder().encode(
+      JSON.stringify({
+        type: "error",
+        error: {
+          type: "permission_error",
+          message: `Request not allowed for ${leakedPrefixSecret}`,
+        },
+      }),
+    );
+    const provider403Server = await loopback((_request, response) => {
+      response.writeHead(403, { "content-type": "application/json" });
+      response.end(providerDeniedBody);
+    });
+    servers.push(provider403Server);
+    const { home: providerDir } = await home(
+      `[providers.forbidden-provider]\napi = "anthropic-messages"\nbase_url = "${provider403Server.url}/v1"\n`,
+    );
+    const provider403 = await runCli(
+      ["config", "test", "provider", "forbidden-provider", "--json"],
+      {
+        home: providerDir,
+        json: true,
+        probeSeams: await seams(providerDir),
+      },
+    );
+    expect(provider403.value).toMatchObject({
+      outcome: "failed",
+      reason: "provider-permission-denied",
+      action: "check-provider-declaration",
+      authentication: "not-attempted",
+      http_status: 403,
+      remote_error_type: "permission_error",
+      remote_error_message: "Request not allowed for [redacted]",
+    });
+    expect(JSON.stringify(provider403.value)).not.toContain(leakedPrefixSecret);
+
     // The directory probe derives its header from the same shared mapping the
     // production adapter uses, so the two can never disagree.
     expect(providerProbeRequestHeaders("anthropic-messages", SECRET)).toEqual({

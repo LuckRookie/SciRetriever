@@ -505,6 +505,8 @@ export const valueCheckBasisLabels: Readonly<Record<ProofreadBasis, string>> = {
 const probeReasons: Readonly<Record<string, string>> = {
   "model-authentication-rejected":
     "模型服务拒绝了 API key，请在“模型服务”中检查该服务的密钥。",
+  "provider-permission-denied":
+    "服务商拒绝了这次请求：账户可能没有该模型或地区的权限（部分中转也用它表示密钥不对）。",
   "model-quota-limited": "模型服务限流或额度已用尽，请稍后重试或检查账户余额。",
   "model-provider-unavailable": "模型服务返回错误（5xx），请稍后重试。",
   "model-request-rejected":

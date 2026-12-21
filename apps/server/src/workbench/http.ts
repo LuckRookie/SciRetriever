@@ -1180,6 +1180,7 @@ function writeConfigurationRequestError(
     if (!response.destroyed && !response.headersSent)
       json(response, providerModelListHttpStatus(error.code), {
         code: error.code,
+        ...(error.details ?? {}),
       });
     return true;
   }

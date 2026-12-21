@@ -229,11 +229,24 @@ stream = true
   });
 
   it("fetches paginated Anthropic and single-page OpenAI model lists, handles errors/truncation, and enforces member admin-only", async () => {
-    let mode: "ok" | "auth-fail" | "timeout" | "many" = "ok";
+    let mode: "ok" | "auth-fail" | "forbidden" | "timeout" | "many" = "ok";
     const srv = await startFakeProviderServer((req, res) => {
       if (mode === "auth-fail") {
         res.writeHead(401, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: { message: "unauthorized" } }));
+        return;
+      }
+      if (mode === "forbidden") {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            type: "error",
+            error: {
+              type: "permission_error",
+              message: "Request not allowed",
+            },
+          }),
+        );
         return;
       }
       if (mode === "timeout") {
@@ -407,6 +420,19 @@ origin = "https://provider.example"
       await expect(
         listProviderModels(adminOwner, "oa", { seams }),
       ).rejects.toMatchObject({ code: "provider-credential-rejected" });
+
+      // 4b. Permission denied (403) stays distinct from 401 and exposes provider message
+      mode = "forbidden";
+      await expect(
+        listProviderModels(adminOwner, "oa", { seams }),
+      ).rejects.toMatchObject({
+        code: "provider-permission-denied",
+        details: {
+          http_status: 403,
+          remote_error_type: "permission_error",
+          remote_error_message: "Request not allowed",
+        },
+      });
 
       // 5. Timeout
       mode = "timeout";
@@ -629,6 +655,12 @@ origin = "https://provider.example"
             throw new ConfigurationAdminOnlyError();
           if (provider === "bad-key")
             throw new ProviderModelListError("provider-credential-rejected");
+          if (provider === "no-perm")
+            throw new ProviderModelListError("provider-permission-denied", {
+              http_status: 403,
+              remote_error_type: "permission_error",
+              remote_error_message: "Request not allowed",
+            });
           return {
             provider,
             api: "anthropic-messages",
@@ -699,6 +731,15 @@ origin = "https://provider.example"
       expect(unauthRes.status).toBe(401);
       expect(await unauthRes.json()).toEqual({
         code: "provider-credential-rejected",
+      });
+
+      const deniedRes = await post({ provider: "no-perm" });
+      expect(deniedRes.status).toBe(403);
+      expect(await deniedRes.json()).toEqual({
+        code: "provider-permission-denied",
+        http_status: 403,
+        remote_error_type: "permission_error",
+        remote_error_message: "Request not allowed",
       });
 
       const badRes = await post({ provider: "  " });
