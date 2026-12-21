@@ -12,6 +12,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { describe, expect, it, vi } from "vitest";
 import { createMcpServer } from "../src/mcp/server.js";
+import { DEFAULT_CITATION_RESULT_LIMIT } from "../src/mcp/discovery-args.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import {
@@ -213,7 +214,7 @@ it("expands citations to source exhaustion with nullable run budgets and optiona
     expect(
       await env.app.database.getDiscovery(report.discovery_run_id),
     ).toMatchObject({
-      run: { max_depth: 1, result_limit: null },
+      run: { max_depth: 1, result_limit: DEFAULT_CITATION_RESULT_LIMIT },
       providers: [{ provider_name: "crossref", scan_limit: null }],
       source_results: [{ outcome: "EXHAUSTED" }],
     });
@@ -231,7 +232,7 @@ it("expands citations to source exhaustion with nullable run budgets and optiona
                 {
                   request: {
                     max_depth: 1,
-                    result_limit: null,
+                    result_limit: DEFAULT_CITATION_RESULT_LIMIT,
                     providers: [{ scan_limit: null }],
                   },
                 },
@@ -240,6 +241,33 @@ it("expands citations to source exhaustion with nullable run budgets and optiona
           },
         },
       },
+    });
+    const unlimited = await client.callTool({
+      name: "discover_citations",
+      arguments: {
+        seed_literature_ids: [env.parseRequest.literature_id],
+        direction: "references",
+        result_limit: null,
+      },
+    });
+    expect(unlimited.isError, JSON.stringify(unlimited)).not.toBe(true);
+    const { job_id: unlimitedJobId } = (
+      unlimited.structuredContent as { result: { job_id: string } }
+    ).result;
+    await vi.waitFor(async () => {
+      const d = await env.app.processingTasks!.read(unlimitedJobId);
+      expect(d.job.status).toBe("completed");
+    });
+    const unlimitedReport = (
+      (await env.app.processingTasks!.read(unlimitedJobId)).results[0] as {
+        result: { discovery_run_id: string };
+      }
+    ).result;
+    expect(
+      await env.app.database.getDiscovery(unlimitedReport.discovery_run_id),
+    ).toMatchObject({
+      run: { max_depth: 1, result_limit: null },
+      providers: [{ provider_name: "crossref", scan_limit: null }],
     });
   } finally {
     await client.close();
@@ -514,16 +542,18 @@ it("exposes paper full_text and version with_primary_pdf in the read-only librar
     const tool = (await client.listTools()).tools.find(
       (t) => t.name === "library_counts",
     )!;
-    expect(tool.description).toContain("counts papers (MetaLiterature)");
-    expect(tool.description).toContain("with_primary_pdf count versions");
+    expect(tool.description).toContain("full_text counts papers");
+    expect(tool.description).toContain("with_primary_pdf");
+    expect(tool.description).toContain("count versions");
     const result = await client.callTool({
       name: "library_counts",
-      arguments: { query: {} },
+      arguments: { query: { collection_scope: "all" } },
     });
     expect(result.isError).not.toBe(true);
-    expect((result.structuredContent as { result: unknown }).result).toEqual(
-      FULL_TEXT_GLOBAL_EXPECTED,
-    );
+    expect((result.structuredContent as { result: unknown }).result).toEqual({
+      ...FULL_TEXT_GLOBAL_EXPECTED,
+      collection_scope: "all",
+    });
     expect(f.modelCalls).toBe(0);
     expect(fullTextCatalogRows(f.home)).toEqual(before);
   } finally {

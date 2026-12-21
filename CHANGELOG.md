@@ -10,6 +10,7 @@
 
 **能做什么**
 
+- HTTP 版 MCP 核心工具列表从 31 个收缩为 21 个（守住 28,000 字符上限，为后续合同生成完整参数结构腾出空间），10 个工具移入按需取用（名称、参数、返回与直接按名调用均不变）：`archive_manage` 归 `reading`（经 `call_write_tool`）；`uncollect_literatures`、`library_trash_manage`（经 `call_write_tool`）与 `export_bibliography`（经 `call_readonly_tool`）归 `organize`；`import_bibliography`、`discover_metadata`、`discover_citations`（经 `call_write_tool`）与 `intake_batches`、`intake_batch_status`、`acquire_pdf_preview`（经 `call_readonly_tool`）归 `intake`。代价：移出核心的写入类工具改经 `call_write_tool` 调用，客户端会按最严标注对待，可能每次都要确认。`more_tools` 新增可选 `{tool}` 参数，可单独取回任一核心或按需工具的完整定义（`{}` 与 `{topic}` 返回不变）；stdio 版仍列出全套工具。同时修正 7 个 `*_manage` 与 `intake_batches` 校验失败时 `fields[].path` 的 `request.` 前缀漂移。
 - 统一检索（后端）：书目、正文段落与加工结果三路命中按名次融合（RRF）排成一列，每条标明类型与出处，结果有界分页（`POST /api/v1/query/unified-search`，MCP 按需工具 `search_unified`）。配套新增库增补集 `retrieval-document-fts`，为正文段落另建全文索引，普通追加、不停服，换构建时自动补上，之后在后台回填；`search_context` 的排序与翻页不变。网页入口另行上线。
 - 模型服务：每个模型可声明可选的推理档位（`reasoning_levels`，缺省按协议取默认集合）与是否支持自适应思考（`adaptive_thinking`）；Anthropic 模型在支持时随档位一并打开自适应思考，并把输出上限至少提到 16384；新增按已保存服务拉取服务商模型列表（`POST /api/configuration/provider-models`，Anthropic 附带能力、档位、上下文与输出上限）。流式请求改为 120 秒无数据才超时，非流式请求总时长 600 秒；服务日志写入 `~/.sciretriever/logs/`（总控 `server.log`、库进程 `library.log`，10 MB 轮转保留 5 份）。
 - 账号支持改名、改身份与删除：管理员可修改任意账号的用户名与显示名、切换成员与管理员身份（变更后关闭其库进程、下次请求按新身份重启），并删除已停用的账号（清除会话、Agent 钥匙与额度覆盖，保留磁盘文献库目录与用量/审计记录，用户名可再建）；登录用户可修改自己的显示名。

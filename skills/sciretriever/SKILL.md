@@ -11,7 +11,7 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 
 - `SKILL_DIR`：本文件所在的目录。`CONFIG_DIR`：连接设置的目录。安装时指定过别的目录，就记在本 skill 的 `connection-dir` 文件里；没记时是 `~/.config/sciretriever`。脚本省略 `--config-dir` 时就用它。`WORK_DIR`：你自己选的一个私有临时目录。
 - Python 命令：Linux、macOS 用 `python3`，Windows 用 `py -3` 或 `python`。
-- **按需取用的工具**：HTTP 版 MCP 只列出常用的核心工具。文中提到的工具不在你的工具列表里时，它是按需取用的：`more_tools({})` 列出类别（阅读与全文 `reading`、整理 `organize`、入库 `intake`、任务 `tasks`、加工与翻译 `processing`、提取 `extraction`、校订 `proofread`、配置只读 `configuration`、维护 `maintenance`），`more_tools({topic})` 取那一类工具的定义；随后只读工具用 `call_readonly_tool({name, arguments})` 调用（服务端校验工具与具体操作，拒绝非只读），写入/联网/加工工具用 `call_write_tool({name, arguments})` 调用（旧名 `call_tool` 保留为 `call_write_tool` 别名）。修改配置、凭据或探测来源不在 MCP 提供，请使用者在网页或本机命令行操作。
+- **按需取用的工具**：HTTP 版 MCP 只列出常用的核心工具。文中提到的工具不在你的工具列表里时，它是按需取用的：`more_tools({})` 列出类别（阅读与全文 `reading`、整理 `organize`、入库 `intake`、任务 `tasks`、加工与翻译 `processing`、提取 `extraction`、校订 `proofread`、配置只读 `configuration`、维护 `maintenance`），`more_tools({topic})` 取那一类工具的定义，`more_tools({tool})` 单取任一核心或按需工具的完整定义；随后只读工具用 `call_readonly_tool({name, arguments})` 调用（服务端校验工具与具体操作，拒绝非只读），写入/联网/加工工具用 `call_write_tool({name, arguments})` 调用（旧名 `call_tool` 保留为 `call_write_tool` 别名）。修改配置、凭据或探测来源不在 MCP 提供，请使用者在网页或本机命令行操作。
 - 调 MCP 工具时，客户端里已接上 MCP 就直接调；没接上时用 `python3 "$SKILL_DIR/scripts/connection.py" mcp <工具名> --args @<JSON 文件>`。参数写进文件再传，Windows 的 PowerShell 也不会弄坏引号；工具返回业务失败（`isError: true`）或 JSON-RPC 错误时命令以非 0 退出并把错误写到 stderr（stdout 保留原响应）。
 - 入库接口的请求文件外层都是 `{"protocol_version":1,"request":…}`；`empty.json` 指 `{"protocol_version":1,"request":{}}`。
 

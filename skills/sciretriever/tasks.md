@@ -16,7 +16,7 @@
 - `control_task {job_id, action}`，`action` 取 `run`、`pause`、`cancel`、`resume`、`retry`。
 - `resume` 接着做中断的部分；`retry` 重做失败的篇目，已完成的保留。两者都会再次联网或调用模型，先问使用者。已经试完所有自动来源、仍没有 PDF 的篇目，`retry` 不会再试。
 - `cancel` 之后不能再继续或重试。取消前先问，并说明这一点。
-- 任务运行中不会停下等人：取不到的篇目记为没取到，解析全文出问题的步骤跳过并记进“需处理”，任务接着做下一篇。“需处理”的条目按 [use.md](use.md#获取-pdf-与解析全文) 用 `archive_manage` 的 `resolve` 重做或忽略。
+- 任务运行中不会停下等人：取不到的篇目记为没取到，解析全文出问题的步骤跳过并记进“需处理”，任务接着做下一篇。“需处理”的条目按 [use.md](use.md#获取-pdf-与解析全文) 用 `archive_manage`（`reading` 一类，经 `call_write_tool` 调用）的 `resolve` 重做或忽略。
 
 ## 取不到 PDF 之后
 

@@ -1,4 +1,10 @@
 import { parseTextLevel, type TextLevel } from "./draft-document.js";
+import {
+  assertRawContractText,
+  ContractTextValidation,
+  normalizeContractText,
+} from "./text-rules.js";
+export { ContractTextValidation };
 import type { RELEVANCE_RESULT_LIMIT } from "./retrieval-context.js";
 import {
   LIBRARY_BASE_SORTS,
@@ -1036,56 +1042,15 @@ function exact(
     fail(path);
   return result;
 }
-// The Unicode flag treats a surrogate pair as one code point, so any
-// surrogate left in the range is unpaired. C0 controls and DEL stay invalid.
-const INVALID_CONTRACT_TEXT = /[^\x20-\x7e\x80-\ud7ff\ue000-\u{10ffff}]/u;
-let textValidationCache: Map<string, string> | undefined;
-
-/** Reuse successful checks of immutable strings in synchronous batch work. */
-export class ContractTextValidation {
-  private readonly strings = new Map<string, string>();
-
-  run<T>(validate: () => T): T {
-    const previous = textValidationCache;
-    textValidationCache = this.strings;
-    try {
-      return validate();
-    } finally {
-      textValidationCache = previous;
-    }
-  }
-}
-
 function text(
   value: unknown,
   path: readonly string[],
   nonblank = false,
 ): string {
-  if (typeof value !== "string") fail(path);
-  const cached = textValidationCache?.get(value);
-  if (cached !== undefined) {
-    if (nonblank && cached.length === 0) fail(path);
-    return cached;
-  }
-  const normalized = value.normalize("NFC").trim();
-  if (nonblank && normalized.length === 0) fail(path);
-  if (INVALID_CONTRACT_TEXT.test(normalized)) fail(path);
-  if (
-    textValidationCache &&
-    textValidationCache.size < 512 &&
-    value.length <= 4096
-  )
-    textValidationCache.set(value, normalized);
-  return normalized;
+  return normalizeContractText(value, nonblank, fail, path);
 }
 function rawText(value: unknown, path: readonly string[]): string {
-  if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    INVALID_CONTRACT_TEXT.test(value)
-  )
-    fail(path);
-  return value;
+  return assertRawContractText(value, fail, path);
 }
 function hasLoneSurrogate(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
@@ -4224,6 +4189,35 @@ export * from "./attachments.js";
 export * from "./notes.js";
 export * from "./accounts.js";
 export * from "./quote-locate.js";
+export {
+  arr,
+  bool,
+  defaulted,
+  discriminatedUnion,
+  enumOf,
+  int,
+  jsonValue,
+  lit,
+  nullable,
+  num,
+  obj,
+  optional,
+  parseSchema,
+  refine,
+  sha256 as sha256Schema,
+  str,
+  toJsonSchema,
+  union,
+  uuid,
+  type Infer,
+  type JsonSchema,
+  type JsonSchemaMode,
+  type JsonSchemaOptions,
+  type ObjSchema,
+  type Schema,
+  type SchemaMeta,
+  type TextMode,
+} from "./schema.js";
 
 /** The bibliographic sources in use, by name, in the order they are asked. */
 export interface MetadataSourcesInUse {

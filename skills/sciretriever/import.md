@@ -34,7 +34,7 @@ python3 "$SKILL_DIR/scripts/import_files.py" <文件或文件夹>
 
 ## 书目导出文件，不带 PDF
 
-文件不大（`content` 最多 786,432 个字符）、不带 PDF 时，也可以用 MCP 的 `import_bibliography`：可以不给 `format`，由文献库按文件名与内容认，同步导入。文件更大或要连同 PDF 时用上面的程序。
+文件不大（`content` 最多 786,432 个字符）、不带 PDF 时，也可以用 MCP 的 `import_bibliography`（`intake` 一类，经 `call_write_tool` 调用）：可以不给 `format`，由文献库按文件名与内容认，同步导入。文件更大或要连同 PDF 时用上面的程序。
 
 支持的格式：`bibtex`、`biblatex`、`ris`、`csl-json`、`endnote-tagged`（EndNote 的 `.enw`，知网、万方、维普的“EndNote”导出 `.txt`）、`endnote-xml`（EndNote 的 `.xml`）、`noteexpress`（`.net`，知网的“NoteExpress”导出 `.txt`）。对不上的告诉使用者不支持，不要改写成别的格式。文件里的附件路径只用来配对同时交来的 PDF，不要去读或上传路径所指的文件。
 

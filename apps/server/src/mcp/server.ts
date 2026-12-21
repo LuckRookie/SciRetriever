@@ -16,6 +16,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
   type CallToolResult,
+  type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
   ContractValidationError,
@@ -151,15 +152,9 @@ const REQUEST_WRAPPED_TOOLS = new Set([
   "search_context",
   "search_unified",
   "read_references",
+  "intake_batches",
   "prepare_extraction",
   "processor_query",
-  "filters_manage",
-  "folders_manage",
-  "marks_manage",
-  "attachments_manage",
-  "notes_manage",
-  "archive_manage",
-  "tags_manage",
   "submit_processor",
   "retain_extraction",
   "create_task",
@@ -355,6 +350,61 @@ function formatFailureMessage(
 export const MCP_TOOL_PAYLOAD_MAX_BYTES = 1024 * 1024 + 4096;
 export const MCP_PROOFREAD_SAVE_MAX_BYTES = 9 * 1024 * 1024;
 export const MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES = 768 * 1024;
+
+function resolveMoreTools(
+  args: Record<string, unknown>,
+  toolsByName: ReadonlyMap<string, Tool>,
+): CallToolResult {
+  const topic = args.topic;
+  const toolName = args.tool;
+  if (topic !== undefined && toolName !== undefined)
+    throw new McpInputInvalidError(
+      "Pass either 'topic' or 'tool' to more_tools, not both.",
+    );
+  if (toolName !== undefined) {
+    const def = toolsByName.get(String(toolName));
+    if (!def)
+      throw new McpInputInvalidError(
+        `Unknown tool '${String(toolName)}'. Call more_tools({}) to list available topics and tool names.`,
+      );
+    return result({
+      name: def.name,
+      description: def.description,
+      inputSchema: def.inputSchema,
+      annotations: def.annotations,
+    });
+  }
+  if (topic === undefined)
+    return result({
+      topics: HTTP_ON_DEMAND_TOPICS.map((entry) => ({
+        topic: entry.topic,
+        title: entry.title,
+        summary: entry.summary,
+        tools: entry.tools.filter((name) => toolsByName.has(name)),
+      })),
+    });
+  const entry = HTTP_ON_DEMAND_TOPIC_MAP.get(String(topic));
+  if (!entry)
+    throw new McpInputInvalidError(
+      `Unknown topic '${String(topic)}'. Available topics: ${ALL_TOPIC_LIST}.`,
+    );
+  return result({
+    topic: entry.topic,
+    tools: entry.tools.flatMap((name) => {
+      const def = toolsByName.get(name);
+      return def
+        ? [
+            {
+              name: def.name,
+              description: def.description,
+              inputSchema: def.inputSchema,
+              annotations: def.annotations,
+            },
+          ]
+        : [];
+    }),
+  });
+}
 
 function result(value: unknown): CallToolResult {
   const structuredContent = { protocol_version: 1, result: value };
@@ -1143,41 +1193,7 @@ export function createMcpServer(options: McpOptions = {}) {
           "invalid-request",
           formatAjvErrors(validator.errors),
         );
-      if (name === "more_tools") {
-        const topic = args.topic;
-        if (topic === undefined)
-          return result({
-            topics: HTTP_ON_DEMAND_TOPICS.map((entry) => ({
-              topic: entry.topic,
-              title: entry.title,
-              summary: entry.summary,
-              tools: entry.tools.filter((toolName) =>
-                toolsByName.has(toolName),
-              ),
-            })),
-          });
-        const entry = HTTP_ON_DEMAND_TOPIC_MAP.get(String(topic));
-        if (!entry)
-          throw new McpInputInvalidError(
-            `Unknown topic '${String(topic)}'. Available topics: ${ALL_TOPIC_LIST}.`,
-          );
-        return result({
-          topic: entry.topic,
-          tools: entry.tools.flatMap((toolName) => {
-            const def = toolsByName.get(toolName);
-            return def
-              ? [
-                  {
-                    name: def.name,
-                    description: def.description,
-                    inputSchema: def.inputSchema,
-                    annotations: def.annotations,
-                  },
-                ]
-              : [];
-          }),
-        });
-      }
+      if (name === "more_tools") return resolveMoreTools(args, toolsByName);
       // call_readonly_tool / call_write_tool / call_tool (alias of call_write_tool):
       // enforce server-side tool+operation classification, then delegate to the normal tool path.
       const targetName = String(args.name);

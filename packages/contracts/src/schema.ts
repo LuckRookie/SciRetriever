@@ -15,6 +15,7 @@ import {
   ContractValidationError,
   type ContractValidationField,
 } from "./index.js";
+import { INVALID_CONTRACT_TEXT } from "./text-rules.js";
 
 export type JsonSchema = Record<string, unknown>;
 export type JsonSchemaMode = "strict" | "wire";
@@ -71,8 +72,6 @@ type StrOpts = Bounds & {
 const MAX_ISSUES = 100;
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const SHA256_RE = /^[0-9a-f]{64}$/u;
-// Same rule as index.ts INVALID_CONTRACT_TEXT (not exported; replace with import once index.ts is open).
-const CONTRACT_TEXT_RE = /[^\x20-\x7e\x80-\ud7ff\ue000-\u{10ffff}]/u;
 const CTRL = {
   true: /[\p{Cc}\uD800-\uDFFF]/u,
   tag: /[\p{Cc}\uD800-\uDFFF]/u,
@@ -154,7 +153,7 @@ export const str = (o: StrOpts = {}): Schema<string> => {
       let out: string;
       if (isContract) {
         out = v.normalize("NFC").trim();
-        if (CONTRACT_TEXT_RE.test(out))
+        if (INVALID_CONTRACT_TEXT.test(out))
           return (push(i, p, "invalid characters"), "");
         if (o.max !== undefined && out.length > o.max)
           return (push(i, p, `max ${o.max} chars`), "");

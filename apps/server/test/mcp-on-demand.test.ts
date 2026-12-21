@@ -44,21 +44,24 @@ const SPEC_CORE_TOOLS = [
   "folders_manage",
   "tags_query",
   "collect_literatures",
-  "uncollect_literatures",
-  "library_trash_manage",
   "add_literatures",
-  "import_bibliography",
-  "intake_batches",
-  "intake_batch_status",
-  "discover_metadata",
-  "discover_citations",
-  "acquire_pdf_preview",
   "acquire_pdf",
-  "archive_manage",
   "list_tasks",
   "inspect_task",
   "task_run",
+] as const;
+
+const MOVED_TO_ON_DEMAND = [
+  "import_bibliography",
   "export_bibliography",
+  "intake_batches",
+  "intake_batch_status",
+  "library_trash_manage",
+  "archive_manage",
+  "uncollect_literatures",
+  "acquire_pdf_preview",
+  "discover_metadata",
+  "discover_citations",
 ] as const;
 
 const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
@@ -71,6 +74,7 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "reading_open",
     "reading_status",
     "archive_query",
+    "archive_manage",
     "archive_references",
     "archive_arrangement",
     "read_article_identity",
@@ -81,9 +85,12 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "filters_manage",
     "metadata_edit",
     "metadata_fields",
+    "uncollect_literatures",
     "library_trash_query",
+    "library_trash_manage",
     "library_facets",
     "library_exact_count",
+    "export_bibliography",
     "recognize_literatures",
     "operation_history",
     "document_annotate",
@@ -96,12 +103,18 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "notes_manage",
   ],
   intake: [
+    "import_bibliography",
+    "intake_batches",
+    "intake_batch_status",
     "intake_batch_report",
     "intake_batch_rename",
     "intake_batch_withdrawal_preview",
     "intake_batch_withdraw",
     "intake_batch_restore",
+    "discover_metadata",
+    "discover_citations",
     "lookup_metadata",
+    "acquire_pdf_preview",
     "begin_pdf_upload",
     "append_pdf_upload",
     "supplement_pdf_upload",
@@ -251,7 +264,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_CORE_TOOL_NAMES.map((name) => declared.get(name)!),
       ...HTTP_DISCOVERY_TOOLS,
     ];
-    expect(listed).toHaveLength(35);
+    expect(listed).toHaveLength(25);
     for (const item of listed) {
       expect(
         (item.description ?? "").length,
@@ -295,9 +308,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         stdioClient.connect(sClientTr),
       ]);
 
-      // HTTP tools/list: exactly 35 tools (31 core + 4 discovery) and <= 28,000 chars serialized.
+      // HTTP tools/list: exactly 25 tools (21 core + 4 discovery) and <= 28,000 chars serialized.
       const httpList = await httpClient.listTools();
-      expect(httpList.tools).toHaveLength(35);
+      expect(httpList.tools).toHaveLength(25);
       expect(httpList.tools.map((t) => t.name)).toEqual([
         ...SPEC_CORE_TOOLS,
         "more_tools",
@@ -305,6 +318,8 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         "call_write_tool",
         "call_tool",
       ]);
+      for (const moved of MOVED_TO_ON_DEMAND)
+        expect(httpList.tools.map((t) => t.name)).not.toContain(moved);
       expect(JSON.stringify(httpList).length).toBeLessThanOrEqual(28_000);
       for (const t of httpList.tools) {
         expect((t.description ?? "").length, t.name).toBeLessThanOrEqual(400);
@@ -395,6 +410,96 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       expect(badTopicFailure.code).toBe("mcp-input-invalid");
       for (const topic of Object.keys(SPEC_TOPICS))
         expect(badTopicFailure.data?.hint).toContain(topic);
+
+      // All 10 moved tools are discoverable via more_tools({ tool }) and match stdio definitions.
+      for (const target of ["search_library", ...MOVED_TO_ON_DEMAND]) {
+        const single = await httpClient.callTool({
+          name: "more_tools",
+          arguments: { tool: target },
+        });
+        expect(single.isError, target).not.toBe(true);
+        expect(
+          (single.structuredContent as { result: unknown }).result,
+          target,
+        ).toEqual(stdioByName.get(target));
+      }
+      for (const badArgs of [
+        { topic: "intake", tool: "intake_batches" },
+        { tool: "totally_nonexistent_tool" },
+        { tool: REMOVED_CONFIG_TOOLS[0] },
+      ]) {
+        const bad = await httpClient.callTool({
+          name: "more_tools",
+          arguments: badArgs,
+        });
+        expect(bad.isError, JSON.stringify(badArgs)).toBe(true);
+        expect(bad.structuredContent).toMatchObject({
+          result: { failure: { code: "mcp-input-invalid" } },
+        });
+      }
+
+      // Structural tier guard: every HTTP on-demand tool matches call_readonly_tool gating.
+      for (const toolName of HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools)) {
+        const tier = classifyMcpToolCall(toolName, {})?.tier;
+        expect(tier, toolName).toBeDefined();
+        const res = await httpClient.callTool({
+          name: "call_readonly_tool",
+          arguments: { name: toolName, arguments: {} },
+        });
+        const failure = res.isError
+          ? (
+              res.structuredContent as {
+                result?: {
+                  failure?: {
+                    code?: string;
+                    message?: string;
+                    data?: { hint?: string };
+                  };
+                };
+              }
+            )?.result?.failure
+          : undefined;
+        if (tier === "read") {
+          expect(failure?.data?.hint ?? "", toolName).not.toContain(
+            "is not read-only",
+          );
+          expect(failure?.message ?? "", toolName).not.toContain(
+            "call_write_tool",
+          );
+        } else {
+          expect(res.isError, toolName).toBe(true);
+          expect(failure?.code, toolName).toBe("mcp-input-invalid");
+          expect(failure?.data?.hint ?? "", toolName).toContain(
+            "is not read-only",
+          );
+          expect(failure?.data?.hint ?? "", toolName).toContain(
+            "call_write_tool",
+          );
+        }
+      }
+
+      // REQUEST_WRAPPED_TOOLS path qualification matches actual server unwrapping.
+      for (const [toolName, badArgs, expectedPath] of [
+        [
+          "intake_batches",
+          { request: { operation: "bogus", request: {} } },
+          "request.intake",
+        ],
+        ["tags_manage", { operation: "assign", request: {} }, "tag"],
+        ["filters_manage", { operation: "create", request: {} }, "tag"],
+      ] as const) {
+        const res = await httpClient.callTool({
+          name: toolName,
+          arguments: badArgs,
+        });
+        expect(res.isError, toolName).toBe(true);
+        const fields = (
+          res.structuredContent as {
+            result: { failure: { fields?: { path: string }[] } };
+          }
+        ).result.failure.fields;
+        expect(fields?.[0]?.path, toolName).toBe(expectedPath);
+      }
 
       // call_readonly_tool: read-only on-demand tool matches direct stdio call.
       const directFilters = await stdioClient.callTool({

@@ -813,7 +813,7 @@ it.each(["password", "api-key"] as const)(
       for (const expected of [
         "status",
         "folders_manage",
-        "import_bibliography",
+        "collect_literatures",
         "add_literatures",
         "more_tools",
         "call_readonly_tool",
@@ -824,11 +824,16 @@ it.each(["password", "api-key"] as const)(
           tools.some((t) => t.name === expected),
           expected,
         ).toBe(true);
-      const topics = (
+      expect(tools.some((t) => t.name === "import_bibliography")).toBe(false);
+      const topicList = (
         structured(
           await remote.client.callTool({ name: "more_tools", arguments: {} }),
-        ) as { result: { topics: { tools: string[] }[] } }
-      ).result.topics.flatMap((t) => t.tools);
+        ) as { result: { topics: { topic: string; tools: string[] }[] } }
+      ).result.topics;
+      expect(topicList.find((t) => t.topic === "intake")?.tools).toContain(
+        "import_bibliography",
+      );
+      const topics = topicList.flatMap((t) => t.tools);
       for (const onDemand of [
         "verify_catalog",
         "configuration_status",

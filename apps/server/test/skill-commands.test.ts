@@ -529,9 +529,23 @@ it("executes every import.md skill command against a synthetic production HTTP l
     client.onerror = () => {};
     await client.connect(new SdkTransportAdapter(transport));
     const listed = await client.listTools();
+    expect(listed.tools.some((tool) => tool.name === "search_library")).toBe(
+      true,
+    );
     expect(
       listed.tools.some((tool) => tool.name === "intake_batch_status"),
-    ).toBe(true);
+    ).toBe(false);
+    const intakeTopic = await client.callTool({
+      name: "more_tools",
+      arguments: { topic: "intake" },
+    });
+    expect(
+      (
+        intakeTopic.structuredContent as {
+          result: { tools: { name: string }[] };
+        }
+      ).result.tools.map((tool) => tool.name),
+    ).toContain("intake_batch_status");
     expect(listed.tools.some((tool) => tool.name === "more_tools")).toBe(true);
     expect(listed.tools.some((tool) => tool.name === "call_tool")).toBe(true);
     const report = await client.callTool({

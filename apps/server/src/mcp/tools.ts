@@ -1527,7 +1527,7 @@ export interface HttpOnDemandTopic {
   readonly tools: readonly string[];
 }
 
-/** Single source of truth for HTTP MCP core tools (ADR 0078, revised 2026-12-20). */
+/** Single source of truth for HTTP MCP core tools (ADR 0078, revised 2026-12-21). */
 export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "status",
   "search_library",
@@ -1545,30 +1545,20 @@ export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "folders_manage",
   "tags_query",
   "collect_literatures",
-  "uncollect_literatures",
-  "library_trash_manage",
   "add_literatures",
-  "import_bibliography",
-  "intake_batches",
-  "intake_batch_status",
-  "discover_metadata",
-  "discover_citations",
-  "acquire_pdf_preview",
   "acquire_pdf",
-  "archive_manage",
   "list_tasks",
   "inspect_task",
   "task_run",
-  "export_bibliography",
 ] as const;
 
-/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, revised 2026-12-20). */
+/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, revised 2026-12-21). */
 export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
   {
     topic: "reading",
     title: "阅读与全文",
     summary:
-      "Inspect document segments, translations, figures, reference texts, evidence, artifacts, reading history, and archive state.",
+      "Inspect document segments, translations, figures, reference texts, evidence, artifacts, reading history, and archive state or builds.",
     tools: [
       "search_unified",
       "document_inspect",
@@ -1578,6 +1568,7 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
       "reading_open",
       "reading_status",
       "archive_query",
+      "archive_manage",
       "archive_references",
       "archive_arrangement",
       "read_article_identity",
@@ -1587,16 +1578,19 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "organize",
     title: "整理",
     summary:
-      "Manage tags, saved filters, metadata edits, trash listing, faceted/exact library counts, recognition, duplicates, attachments, and note writes.",
+      "Manage tags, saved filters, metadata edits, uncollecting, trash, bibliography export, faceted/exact counts, recognition, duplicates, attachments, and note writes.",
     tools: [
       "tags_manage",
       "filters_query",
       "filters_manage",
       "metadata_edit",
       "metadata_fields",
+      "uncollect_literatures",
       "library_trash_query",
+      "library_trash_manage",
       "library_facets",
       "library_exact_count",
+      "export_bibliography",
       "recognize_literatures",
       "operation_history",
       "document_annotate",
@@ -1613,14 +1607,20 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "intake",
     title: "入库",
     summary:
-      "Read intake batch reports, rename, withdraw or restore batches, look up missing bibliography, and upload or supplement PDFs over MCP.",
+      "Import bibliography, list/inspect/rename/withdraw/restore intake batches, discover metadata or citations, look up missing bibliography, preview PDF acquisition, and upload PDFs over MCP.",
     tools: [
+      "import_bibliography",
+      "intake_batches",
+      "intake_batch_status",
       "intake_batch_report",
       "intake_batch_rename",
       WP.name,
       WW.name,
       WR.name,
+      "discover_metadata",
+      "discover_citations",
       "lookup_metadata",
+      "acquire_pdf_preview",
       "begin_pdf_upload",
       "append_pdf_upload",
       "supplement_pdf_upload",
@@ -1725,12 +1725,12 @@ export const HTTP_ON_DEMAND_TOOL_SET: ReadonlySet<string> = new Set(
   HTTP_ON_DEMAND_TOPICS.flatMap((entry) => entry.tools),
 );
 
-/** HTTP MCP discovery tools (ADR 0078, revised 2026-12-20); never listed or offered over stdio. */
+/** HTTP MCP discovery tools (ADR 0078, revised 2026-12-21); never listed or offered over stdio. */
 export const HTTP_DISCOVERY_TOOLS: readonly Tool[] = [
   tool(
     "more_tools",
-    "List on-demand MCP tool topics or fetch full definitions for one topic. Call {} to list all 9 topics and tool names; pass {topic} for full schemas and annotations, then call read-only tools via call_readonly_tool and write/network tools via call_write_tool (alias call_tool).",
-    object({ topic: text }, []),
+    "List on-demand tool topics, fetch a topic's definitions, or fetch one tool's full schema. Call {} to list the 9 topics, {topic} for one topic's definitions, or {tool} for a single tool's full schema and annotations. Call read-only on-demand tools via call_readonly_tool and write/network ones via call_write_tool (alias call_tool).",
+    object({ topic: text, tool: text }, []),
     true,
   ),
   tool(

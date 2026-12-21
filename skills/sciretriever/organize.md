@@ -1,6 +1,6 @@
 # 整理与导出
 
-文件夹、标签、保存的筛选、附件与笔记、疑似重复和导出书目。每项操作只对使用者指定的文献或对象做。使用者明确说了“放进哪个文件夹”“改成什么名字”就照做；范围要你自己按检索结果定的，先报篇数再做。删除前先问，并说清能否恢复。请求与返回的完整字段以工具定义为准。`notes_query` 是核心工具；`tags_manage`、`filters_query`、`filters_manage`、`attachments_*`、`notes_manage` 与 `duplicates_*` 是按需取用的工具（`organize` 一类；只读用 `call_readonly_tool`，写入用 `call_write_tool`），见 [SKILL.md](SKILL.md) 的约定。
+文件夹、标签、保存的筛选、附件与笔记、疑似重复和导出书目。每项操作只对使用者指定的文献或对象做。使用者明确说了“放进哪个文件夹”“改成什么名字”就照做；范围要你自己按检索结果定的，先报篇数再做。删除前先问，并说清能否恢复。请求与返回的完整字段以工具定义为准。`notes_query` 是核心工具；`tags_manage`、`filters_query`、`filters_manage`、`uncollect_literatures`、`library_trash_manage`、`export_bibliography`、`attachments_*`、`notes_manage` 与 `duplicates_*` 是按需取用的工具（`organize` 一类；只读用 `call_readonly_tool`，写入用 `call_write_tool`），见 [SKILL.md](SKILL.md) 的约定。
 
 ## 文件夹
 
@@ -59,7 +59,7 @@
 
 ## 导出书目
 
-- `export_bibliography {literature_ids, format}`，`format` 是 `bibtex`、`biblatex`、`ris` 或 `csl-json`。只读，不改库。
+- `export_bibliography {literature_ids, format}`（`organize` 一类，经 `call_readonly_tool` 调用），`format` 是 `bibtex`、`biblatex`、`ris` 或 `csl-json`。只读，不改库。
 - 一次最多 100 篇。先用 `search_library`（或文件夹、保存的筛选）取得文献编号，多的分几批；返回 `response-budget` 时把每批改小。
 - 返回 `{format, literature_ids, text, sha256, byte_size}`。把 `text` 写进使用者指定的文件；BibTeX、BibLaTeX、RIS 分批导出时按批次顺序首尾相接。
 - 告诉使用者导出了多少篇、写到了哪个文件。请求的篇数与返回的 `literature_ids` 对不上时照实说明。

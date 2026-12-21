@@ -1,6 +1,6 @@
 # 使用文献库：HTTP 版 MCP
 
-同一文献库地址的 `/mcp` 提供 Streamable HTTP，凭 Web 密钥连接，读取、整理、批注、任务与只读配置状态都有对应的工具（修改配置、凭据与来源探测只在网页或本机命令行进行）。批量入库要交 PDF 或大书目文件时用 [import.md](import.md) 的入库接口与程序（交完数据调一次 `/preview` 即开始认篇并自动入库，没有单独确认步骤）；小的书目文件、DOI 列表也可以直接用 MCP 的 `import_bibliography`、`add_literatures`（见 import.md）。
+同一文献库地址的 `/mcp` 提供 Streamable HTTP，凭 Web 密钥连接，读取、整理、批注、任务与只读配置状态都有对应的工具（修改配置、凭据与来源探测只在网页或本机命令行进行）。批量入库要交 PDF 或大书目文件时用 [import.md](import.md) 的入库接口与程序（交完数据调一次 `/preview` 即开始认篇并自动入库，没有单独确认步骤）；小的书目文件、DOI 列表也可以用 MCP 的 `import_bibliography`（`intake` 按需，经 `call_write_tool`）或核心工具 `add_literatures`（见 import.md）。
 
 接 MCP 见安装说明第 3 步；实际的工具与字段以服务端返回的定义为准。客户端在会话中途接不上 MCP 时，用 skill 自带的脚本直接调用（参数写进 JSON 文件再传；配置了 SSH 时，收到 401 会自动重拷一次密钥并重试）：
 
@@ -9,7 +9,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp tools/list
 python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR/search.json"
 ```
 
-本篇用到的按需取用工具在 `reading`（`search_unified`、`document_inspect`、`document_annotation`、`archive_query`）、`organize`（`library_facets`、`library_exact_count`、`library_trash_query`、`recognize_literatures`）、`intake`（`intake_batch_report`）与 `tasks`（`usage_estimate`；`search_context`、`library_counts`、`notes_query`、`task_run` 与 `inspect_task` 已在核心工具中，`read_task` 是 `inspect_task` 的按需别名）几类；只读按需工具用 `call_readonly_tool` 调用，写入/联网工具用 `call_write_tool`（旧名 `call_tool` 为别名）。
+本篇用到的按需取用工具在 `reading`（`search_unified`、`document_inspect`、`document_annotation`、`archive_query`、`archive_manage`）、`organize`（`uncollect_literatures`、`library_trash_manage`、`library_facets`、`library_exact_count`、`library_trash_query`、`recognize_literatures`）、`intake`（`import_bibliography`、`intake_batches`、`intake_batch_status`、`intake_batch_report`、`discover_metadata`、`discover_citations`、`acquire_pdf_preview`）与 `tasks`（`usage_estimate`；`search_context`、`library_counts`、`notes_query`、`task_run` 与 `inspect_task` 已在核心工具中，`read_task` 是 `inspect_task` 的按需别名）几类；只读按需工具用 `call_readonly_tool` 调用，写入/联网工具用 `call_write_tool`（旧名 `call_tool` 为别名）。
 
 其中 `search.json` 例如 `{"query":{"text":"<检索词>","collection_scope":"collected"},"sort":"relevance","limit":20}`。脚本每次调用都打开会话、执行、再关闭；输出是一个 JSON-RPC 对象，工具的结果在 `result.structuredContent` 里。
 
@@ -32,7 +32,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 - **读全文的顺序**：`document_read` 的 `describe`、`outline`、`layers`、`slice`、`locate` 都既可直接传 `literature_id`（服务端自动解析默认可读正文并在响应 `document.document_version_id` 中回显锁定版本），也支持原有传 `document_version_id` 的用法。建议先 `describe`（看阅读层与译文的状态），再 `layers` 取概览（`part: "overview"`），需要逐段脉络时再分页取 `part: "outline"`（每页最多 50 条），最后用 `outline` 找节、用 `slice` 读原文片段，或用 `locate` 按原文片段直接反查 UTF-8 位置、前后文、所在句与可直接交给 `marks_manage` 的 `document` 锚点。要译文或对照时，`slice` 带 `text: "translation"` 或 `"bilingual"`，可选 `target_language`（默认是文献库的语言）；没有译文时返回 `translation-unavailable`。其余读法（逐段 `segments`、译文单元 `translation`、图表 `figures`、按条分页返回完整 JSON 对象的参考文献原文 `reference-texts`、依据 `evidence` 等）在按需取用的 `document_inspect` 里，读法交错工具会提示该用哪个。
 - 解析过全文的文献可能带有译文（机器翻译，默认简体中文）。读全文时先看文档说明里的译文状态；使用者要中文或对照时，按接口定义用译文或对照的读法。**引用、摘录原话和给出处时一律用原文**，译文只用来帮助阅读，并向使用者说明它是机器翻译。没有译文时照实说，不要自己翻译后冒充库里的译文。
 - 解析过全文的文献通常还有**概览与脉络**：概览（`layers` `part: "overview"`）只返回全篇总览（提要、作者列的关键词、主干结论、作者给出的数据、局限、阅读建议）与各节一句话节旨（不含逐段批语）；脉络（`part: "outline"`）按页返回正文逐段批语及原文依据。它们只复述原文，不含模型自己的评判。要判断一篇文献值不值得读、或要快速掌握它的内容时，先读文档说明里的阅读层状态，有就先取概览，需要逐段要点时再分页取脉络，再读全文。批语与提要是机器写的，向使用者转述时说明这一点；**引用和摘录用依据里的原文**。没有阅读层时照实说（长文档与很短的文献没有），不要自己总结后冒充库里的概览。
-- 入库后核对：读取批次状态、进度与报告（`intake_batch_status`、`intake_batch_report`），再按使用者要求检索新入库的文献。
+- 入库后核对：读取批次状态、进度与报告（`intake` 类的 `intake_batch_status`、`intake_batch_report`，及列表 `intake_batches`，均经 `call_readonly_tool`），再按使用者要求检索新入库的文献。
 
 ## 跨篇找原文证据（`search_context`）
 
@@ -81,7 +81,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 使用者要“找某个主题的文献”或“把这几篇的参考文献、被引文献找出来”时：
 
 1. 问清范围：主题词或起点文献、要多少、引用扩展往外几层。范围越大带回的越多，一层引用扩展就可能是几千篇。
-2. 主题搜索用 `discover_metadata`，引用扩展用 `discover_citations`（一次 1–1,000 篇起点 `seed_literature_ids`，`direction` 取参考文献、被引或两个方向 `both`，`result_limit` 省略时默认 200，显式传 `null` 表示不限）。主题搜索要写明用哪些书目来源：先读 `status`，它的 `metadata_sources.topic_search` 列出当前可用的来源名；列表为空时告诉使用者先在设置里配置书目来源，不要自己猜一个名字。两者只存书目和引用关系，不下载 PDF。它们会访问外部的书目来源，使用者没有同意联网时先问。
+2. 主题搜索用 `discover_metadata`，引用扩展用 `discover_citations`（均在 `intake` 一类，经 `call_write_tool` 调用；一次 1–1,000 篇起点 `seed_literature_ids`，`direction` 取参考文献、被引或两个方向 `both`，`result_limit` 省略时默认 200，显式传 `null` 表示不限）。主题搜索要写明用哪些书目来源：先读 `status`，它的 `metadata_sources.topic_search` 列出当前可用的来源名；列表为空时告诉使用者先在设置里配置书目来源，不要自己猜一个名字。两者只存书目和引用关系，不下载 PDF。它们会访问外部的书目来源，使用者没有同意联网时先问。
 3. 提交后立即返回任务编号 `{job_id}` 与本次实际生效的上限（`discover_metadata` 带 `scan_limit` / `providers`，`discover_citations` 带 `result_limit` 与 `scan_limit`），按编号用核心工具 `inspect_task`（默认分页返回目标、不带全部事件，需要事件时传 `event_limit` / `event_cursor`；目标分页传 `target_limit` / `target_cursor`）或 `task_run` 查进度与结果，不因等待而重复提交。结果是一份操作报告，不保证相关。带回来的文献是**候选**，不在文献库里：告诉使用者带回了多少篇、怎样看（网页“文献库”页顶部的候选篇数，或用 `collection_scope: candidates` 检索）。
 4. 不要替使用者把候选整批加入文献库。他挑出要的，再按下一节加入。
 
@@ -90,8 +90,8 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 每项操作都只对使用者指定的文献做。
 
 - **加入文献库**：`collect_literatures`。此外，对一篇候选做下列事情也会让它进入文献库：手动加标签、放进文件夹、提供或获取 PDF、解析全文、发起加工。只是检索到或打开阅读不算。
-- **移出文献库**：`uncollect_literatures`。文献回到候选，同时离开所有文件夹；书目、PDF、全文、批注、标签和阅读记录都保留。以后再加入时，原来的文件夹归属不恢复。使用者说“这篇不算我的”“从库里拿掉”而不是“删掉”时，用移出。
-- **删除与恢复**：`library_trash_manage`，查看用 `library_trash_query`。删除的文献进入“最近删除”，不再出现在检索、列表和引用关系里；恢复后回到删除前所在的一边。搜索与扩展再次找到已删除的文献时不会恢复它，使用者再次点名导入时才恢复。
+- **移出文献库**：`uncollect_literatures`（`organize` 一类，经 `call_write_tool` 调用）。文献回到候选，同时离开所有文件夹；书目、PDF、全文、批注、标签和阅读记录都保留。以后再加入时，原来的文件夹归属不恢复。使用者说“这篇不算我的”“从库里拿掉”而不是“删掉”时，用移出。
+- **删除与恢复**：`library_trash_manage`（`organize` 一类，经 `call_write_tool` 调用），查看用 `library_trash_query`（`organize` 一类，经 `call_readonly_tool` 调用）。删除的文献进入“最近删除”，不再出现在检索、列表和引用关系里；恢复后回到删除前所在的一边。搜索与扩展再次找到已删除的文献时不会恢复它，使用者再次点名导入时才恢复。
 - **识别书目**：只导入 PDF 而没认出是哪一篇的文献标为“书目待补”。`recognize_literatures` 用保存的 PDF 经入库规则和已配置书目来源重新认一遍；仍未认出且配置了分析模型时会把 PDF 前几页文字交给模型；不下载 PDF。它返回一个任务，按任务编号查结果。
 
 整批操作前先用检索数一遍会影响多少篇，把数字告诉使用者；数字与他预期的不符时停下来问。
@@ -102,15 +102,15 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 
 **获取 PDF。**
 
-1. 先确定范围：按编号预览时，已经有 PDF 的文献也算在要处理的篇数里，所以先用检索或文献详情把还没有 PDF 的挑出来，再用 `acquire_pdf_preview` 看这一批有多少篇；软件条目（`software: true`，例如 Zotero 导入的无出版形式、无标识且无主 PDF 的代码仓库）进入任务后会在渠道之前直接跳过（`software-item`），不会找 PDF。提交只接受文献编号，一次最多 100 篇，多的分几次。
+1. 先确定范围：按编号预览时，已经有 PDF 的文献也算在要处理的篇数里，所以先用检索或文献详情把还没有 PDF 的挑出来，再用 `acquire_pdf_preview`（`intake` 一类，经 `call_readonly_tool` 调用）看这一批有多少篇；软件条目（`software: true`，例如 Zotero 导入的无出版形式、无标识且无主 PDF 的代码仓库）进入任务后会在渠道之前直接跳过（`software-item`），不会找 PDF。提交只接受文献编号，一次最多 100 篇，多的分几次。
 2. 把范围告诉使用者，得到同意后用 `acquire_pdf` 提交。
 3. 返回的是一个任务，不代表拿到了 PDF。按任务编号用核心工具 `inspect_task` 或 `task_run`（看逐篇明细）查进度；结束后报告拿到几篇、没拿到的原因分别是什么。没拿到的不要反复重试，按 [tasks.md](tasks.md) 里“取不到 PDF 之后”给使用者几条路，由他决定。
 
 **解析全文。** 解析全文把 PDF 变成可检索、可引用的全文，依次做解析、整理、逐页校订、分层、书目、标签、翻译和译文对齐等步骤。翻译和对齐失败不影响全文可用，会留一条“需处理”。
 
 1. 先用 `usage_estimate`（`kind: archive`）估算这一批的用量。没有历史数据时会返回未知，照实告诉使用者。
-2. 把篇数和估算交给使用者，得到同意后用 `archive_manage` 的 `build` 发起。只对有 PDF 的文献有效。
-3. 用 `archive_query` 或任务编号查进度，不因等待而重复提交。建档不会停下等人：某一步出问题时，跳过这一步和依赖它的步骤，其余照做，跳过的记进“需处理”。结束后读出“需处理”的条目，告诉使用者哪篇、哪一步、为什么；他改好条件（例如配置好模型）后用 `archive_manage` 的 `resolve {issue_ids, resolution: "redo"}` 重做这几步，已做完的不重做；他不打算处理的用 `resolution: "acknowledge"` 忽略。重做会再调用模型，先问。
+2. 把篇数和估算交给使用者，得到同意后用 `archive_manage`（`reading` 一类，经 `call_write_tool` 调用）的 `build` 发起。只对有 PDF 的文献有效。
+3. 用 `archive_query` 或任务编号查进度，不因等待而重复提交。建档不会停下等人：某一步出问题时，跳过这一步和依赖它的步骤，其余照做，跳过的记进“需处理”。结束后读出“需处理”的条目，告诉使用者哪篇、哪一步、为什么；他改好条件（例如配置好模型）后用 `archive_manage`（`reading` 一类，经 `call_write_tool` 调用）的 `resolve {issue_ids, resolution: "redo"}` 重做这几步，已做完的不重做；他不打算处理的用 `resolution: "acknowledge"` 忽略。重做会再调用模型，先问。
 4. 中断的用 `resume` 接着做，不重新 `build`。
 
 ## 提交其他任务
