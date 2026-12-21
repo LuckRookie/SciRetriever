@@ -728,7 +728,11 @@ it("serves deleted: true as a library view with full projection, deleted_at orde
       await executeMaintenance(f.app, "library-collect", {
         selector: { kind: "query", query: { deleted: true } },
       }),
-    ).toEqual({ target_count: 0, newly_collected: 0 });
+    ).toEqual({
+      target_count: 0,
+      newly_collected: 0,
+      collection_scope: "all",
+    });
     await expect(
       executeMaintenance(f.app, "library-collect", {
         selector: selector([delta]),

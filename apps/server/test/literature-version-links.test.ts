@@ -24,6 +24,7 @@ import {
   backfillLiteratureVersionLinksInlineIfSmall,
   LITERATURE_VERSION_LINKS_ADDITION,
 } from "../src/storage/sqlite/literature-version-links-schema.js";
+import { RETRIEVAL_DOCUMENT_FTS_ADDITION } from "../src/storage/sqlite/retrieval-document-fts-schema.js";
 import { CatalogWriteAdmission } from "../src/storage/write-admission.js";
 import { SqliteWorker } from "../src/storage/sqlite/worker.js";
 import { importInterface } from "../src/workbench/import-http.js";
@@ -352,6 +353,11 @@ describe("literature_version_links catalog addition and indexed reads", () => {
     });
 
     await applyCatalogAddition(path, LITERATURE_VERSION_LINKS_ADDITION);
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: RETRIEVAL_DOCUMENT_FTS_ADDITION.name,
+    });
+    await applyCatalogAddition(path, RETRIEVAL_DOCUMENT_FTS_ADDITION);
     await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
       status: "ready",
     });

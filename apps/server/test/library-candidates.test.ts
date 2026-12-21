@@ -293,7 +293,12 @@ it("takes a QuerySelector, skips deleted papers and refuses while membership is 
       await uncollect({
         selector: { kind: "query", query: { title: "Candidate paper" } },
       }),
-    ).toEqual({ target_count: 3, removed: 2, folder_members_removed: 0 });
+    ).toEqual({
+      target_count: 3,
+      removed: 2,
+      folder_members_removed: 0,
+      collection_scope: "all",
+    });
     expect((await f.app.library.counts({})).collection_counts).toEqual({
       collected: 0,
       discovered_only: 3,

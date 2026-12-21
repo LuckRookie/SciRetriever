@@ -67,9 +67,10 @@ export async function withProcessSqliteTempDir<
   const handle = acquireProcessSqliteTempDir(catalogPath);
   try {
     const resource = await open();
+    let closing: Promise<void> | undefined;
     return {
       ...resource,
-      close: () => resource.close().finally(handle.release),
+      close: () => (closing ??= resource.close().finally(handle.release)),
     };
   } catch (error) {
     handle.release();

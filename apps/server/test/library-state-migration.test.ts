@@ -119,7 +119,11 @@ it("migrates the exact 12 layout to 13 offline, preserves every old table count 
       const cache = new LibraryStateCache();
       expect(
         cache.read(db, "migrated", 6, "vlm-engine", () => {}).get("paper"),
-      ).toEqual({ status: "UNREVIEWED", missing_step: "primary-pdf" });
+      ).toEqual({
+        status: "UNREVIEWED",
+        missing_step: "primary-pdf",
+        material_level: "none",
+      });
       db.exec("UPDATE literature_metadata SET title='Changed'");
       expect(
         db.prepare("SELECT literature_id FROM library_state_changes").all(),

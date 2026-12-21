@@ -273,7 +273,9 @@ it("previews without writes or page tools, skips before applying the query limit
     );
     const inspect = vi.spyOn(f.app.archiveText!.pdf, "inspect"),
       rawRead = vi.spyOn(q.rawParseRead!, "current");
+    const allSelector = { ...selector, query: { collection_scope: "all" } };
     const expected = {
+      collection_scope: "all",
       matched: 5,
       process: 2,
       process_parts: 3,
@@ -281,10 +283,10 @@ it("previews without writes or page tools, skips before applying the query limit
       skipped_no_raw_parse: 2,
       over_limit: 0,
     };
-    expect(await executeQuery(q, "form-drafts-preview", { selector })).toEqual(
-      expected,
-    );
-    const limited = { ...selector, limit: 1 };
+    expect(
+      await executeQuery(q, "form-drafts-preview", { selector: allSelector }),
+    ).toEqual(expected);
+    const limited = { ...allSelector, limit: 1 };
     const counts = await executeQuery(q, "form-drafts-preview", {
       selector: limited,
     });

@@ -319,7 +319,7 @@ it(
       expect(
         db
           .prepare(
-            "SELECT status,missing_step FROM library_literature_states WHERE literature_id=?",
+            "SELECT status,missing_step,material_level FROM library_literature_states WHERE literature_id=?",
           )
           .get(e.id),
       ).toEqual(revised);

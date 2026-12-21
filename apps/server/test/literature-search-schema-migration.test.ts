@@ -34,6 +34,8 @@ import {
   CATALOG_ADDITIONS,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
+  LITERATURE_VERSION_LINKS_ADDITION,
+  RETRIEVAL_DOCUMENT_FTS_ADDITION,
   SCHEMA_FINGERPRINT,
   SCHEMA_FINGERPRINT_V19,
   SCHEMA_FINGERPRINT_V19_COUNTS,
@@ -261,7 +263,11 @@ it.each([
           .map((addition) => ({
             name: addition.name,
             ddl_fingerprint: addition.ddl_fingerprint,
-            backfill_step: 0,
+            backfill_step:
+              addition === LITERATURE_VERSION_LINKS_ADDITION ||
+              addition === RETRIEVAL_DOCUMENT_FTS_ADDITION
+                ? addition.backfill_steps.length
+                : 0,
             backfill_cursor: null,
           })),
       });
@@ -341,10 +347,12 @@ it("registers a completed legacy combined catalog through schema-apply without r
         additions: [...CATALOG_ADDITIONS]
           .sort((a, b) => a.name.localeCompare(b.name))
           .map((addition) =>
-            addition === LIBRARY_SCALE_ADDITION
+            addition === LIBRARY_SCALE_ADDITION ||
+            addition === LITERATURE_VERSION_LINKS_ADDITION ||
+            addition === RETRIEVAL_DOCUMENT_FTS_ADDITION
               ? {
-                  name: LIBRARY_SCALE_ADDITION.name,
-                  backfill_step: LIBRARY_SCALE_ADDITION.backfill_steps.length,
+                  name: addition.name,
+                  backfill_step: addition.backfill_steps.length,
                   backfill_cursor: null,
                 }
               : { name: addition.name, backfill_step: 0 },

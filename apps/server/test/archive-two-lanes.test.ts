@@ -239,7 +239,11 @@ function seedPapers(
 
         db.prepare(
           "INSERT INTO literature_tag_assignments(literature_id,revision,vocab_version,assignment_sha256,row_json) VALUES(?,1,1,?,?)",
-        ).run(litId, assignSha, JSON.stringify({ items: [{ tag_id: tagId }] }));
+        ).run(
+          litId,
+          assignSha,
+          JSON.stringify({ items: [{ tag_id: tagId, origin: "auto" }] }),
+        );
 
         db.prepare(
           "INSERT INTO literature_tag_items(literature_id,tag_id,rank,locked) VALUES(?,?,1,0)",
