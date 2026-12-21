@@ -200,6 +200,7 @@ function importManualTagsOne(
   store: VocabularyStore,
   literatureId: string,
   names: unknown,
+  batchId: string | null,
 ): number {
   const id = parseLiteratureId(literatureId);
   if (!Array.isArray(names) || !names.length) return 0;
@@ -229,6 +230,9 @@ function importManualTagsOne(
   }
   if (!added) return 0;
   const nextSuppressed = [...suppressed];
+  const reason = batchId
+    ? `Imported user tags (batch:${batchId})`
+    : "Imported user tags";
   store.saveAssignment(
     {
       literature_id: id,
@@ -240,7 +244,7 @@ function importManualTagsOne(
       ...(nextSuppressed.length ? { suppressed_tag_ids: nextSuppressed } : {}),
     },
     "manual",
-    "Imported user tags",
+    reason,
   );
   return added;
 }
@@ -251,6 +255,12 @@ export function runImportManualTags(
   store: VocabularyStore,
   r: Record<string, unknown>,
 ): { readonly added: number } {
+  const batchId =
+    typeof r.batch_id === "string" &&
+    r.batch_id.length > 0 &&
+    r.batch_id.length <= 200
+      ? r.batch_id
+      : null;
   if (Array.isArray(r.items)) {
     let added = 0;
     for (const entry of r.items) {
@@ -261,6 +271,7 @@ export function runImportManualTags(
         store,
         String(item.literature_id ?? ""),
         item.names,
+        batchId,
       );
     }
     return { added };
@@ -271,6 +282,7 @@ export function runImportManualTags(
       store,
       String(r.literature_id ?? ""),
       r.names,
+      batchId,
     ),
   };
 }

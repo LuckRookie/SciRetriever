@@ -3447,6 +3447,7 @@ export class ImportSessionService extends ImportSessionReadService {
           committed = written.committed;
           if (pendingUserTags.length > 0)
             await this.database.tags("import-manual-tags", {
+              batch_id: id,
               items: pendingUserTags,
             });
           this.failures.delete(id);
@@ -4438,6 +4439,7 @@ export class ImportSessionService extends ImportSessionReadService {
     }
     if (s.import_user_tags && record.user_tags.length > 0)
       await this.database.tags("import-manual-tags", {
+        batch_id: s.batch_id,
         literature_id: literatureId,
         names: record.user_tags,
       });

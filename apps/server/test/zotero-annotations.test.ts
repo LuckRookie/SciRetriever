@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ReadingMark } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
+import { manageTags } from "../src/entry/tag-operations.js";
 import { readPdfPageFrames } from "../src/literature/pdf-page-frames.js";
 import {
   annotationMarkRequest,
@@ -604,6 +605,77 @@ describe("importing Zotero annotations through an intake batch", () => {
           keep: { literatures: 1, by_reason: { annotated: 1 } },
         },
       });
+    } finally {
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  it("removes untouched imported manual tags on withdraw, restores them on restore, and keeps the paper when a tag is added later", async () => {
+    const home = await mkdtemp(join(tmpdir(), "sciretriever-zotero-tag-wd-"));
+    const app = await createApplication(home, {
+      indexRefreshIntervalMs: null,
+      metadata: { lookup_ports: [], topic_search_ports: [] },
+    });
+    const run = async (library: string, doi: string) => {
+      const title = `Synthetic tagged withdrawal ${doi}`;
+      const s = await app.importSessions.create(
+        { format: "zotero-api", source: source(library), scope: library },
+        actor,
+      );
+      await app.importSessions.putData(s.batch_id, 0, {
+        items: [
+          {
+            ...bareA,
+            csljson: { ...bareA.csljson, DOI: doi, title },
+            data: { ...bareA.data, DOI: doi, title },
+          },
+          file,
+        ],
+      });
+      await app.importSessions.confirm(s.batch_id);
+      const [pending] = (await app.importSessions.missingFiles(s.batch_id))
+        .items;
+      await app.importSessions.upload(
+        s.batch_id,
+        pending!.file_id,
+        chunks(pdf([...PAGES, `/Doi (${doi})`])),
+      );
+      const report = await app.importSessions.report(s.batch_id, null, 200);
+      return { id: s.batch_id, literature: report.items[0]!.literature_id! };
+    };
+    try {
+      const untouched = await run("groups/10", "10.5555/synth.t1");
+      expect(
+        (await app.tags.assignment(untouched.literature))?.items,
+      ).toHaveLength(1);
+      await app.importSessions.withdraw(untouched.id);
+      expect(await app.tags.assignment(untouched.literature)).toBeNull();
+      expect(
+        (await app.tags.list({})).items.find((t) => t.name_en === "tetrazole")
+          ?.uses,
+      ).toBe(0);
+      await app.importSessions.restore(untouched.id);
+      expect(
+        (await app.tags.assignment(untouched.literature))?.items,
+      ).toHaveLength(1);
+
+      const taggedLater = await run("groups/11", "10.5555/synth.t2");
+      await manageTags(app.tags, {
+        operation: "add",
+        request: { literature_id: taggedLater.literature, name: "user-added" },
+      });
+      expect(
+        await app.importSessions.withdrawalPreview(taggedLater.id),
+      ).toMatchObject({
+        withdrawal: {
+          remove: { literatures: 0, marks: 0 },
+          keep: { literatures: 1, by_reason: { processed: 1 } },
+        },
+      });
+      expect(
+        (await app.tags.assignment(taggedLater.literature))?.items,
+      ).toHaveLength(2);
     } finally {
       await app.close();
       await rm(home, { recursive: true, force: true });

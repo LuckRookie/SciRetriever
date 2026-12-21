@@ -97,6 +97,19 @@ function requireBatch(db: DatabaseSync, id: string, restore = false) {
     fail("intake-batch-busy");
   return batch;
 }
+const {
+  batchImportedTagSql,
+  removeBatchImportedTags,
+  restoreBatchImportedTags,
+}: typeof import("./intake-withdrawal-tags.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./intake-withdrawal-tags.ts"
+      : "./intake-withdrawal-tags.js",
+    import.meta.url,
+  ).href
+);
+
 function plan(
   db: DatabaseSync,
   batchId: string,
@@ -165,7 +178,7 @@ function plan(
       OR EXISTS(SELECT 1 FROM archive_runs a WHERE a.literature_id=m.literature_id)
       OR EXISTS(SELECT 1 FROM archive_steps a WHERE a.literature_id=m.literature_id)
       OR EXISTS(SELECT 1 FROM literature_assets a JOIN proofread_versions p ON p.part_asset_id=a.asset_id WHERE a.literature_id=m.literature_id)
-      OR EXISTS(SELECT 1 FROM literature_tag_assignments a WHERE a.literature_id=m.literature_id)
+      OR EXISTS(SELECT 1 FROM literature_tag_assignments a WHERE a.literature_id=m.literature_id AND NOT ${batchImportedTagSql("a", "(SELECT batch_id FROM batch)", "(SELECT finished_at FROM batch)")})
       OR EXISTS(SELECT 1 FROM processor_result_literatures p WHERE p.literature_id=m.literature_id)
     UNION SELECT m.literature_id,'metadata-edited' FROM members m JOIN literature_metadata_field_states s USING(literature_id)
       WHERE s.locked=1 OR (s.source='manual' AND json_extract(s.evidence_json,'$.provenance.source_name')='manual-metadata')
@@ -369,6 +382,7 @@ export function restoreWithdrawnLiterature(
   db.prepare(
     "DELETE FROM intake_withdrawn_objects WHERE batch_id=? AND object_kind='folder' AND object_id IN (WITH RECURSIVE parents(id) AS (SELECT folder_id FROM folder_members WHERE literature_id=? UNION SELECT f.parent_id FROM folders f JOIN parents p ON f.folder_id=p.id WHERE f.parent_id IS NOT NULL) SELECT id FROM parents)",
   ).run(owner.batch_id!, id);
+  restoreBatchImportedTags(db, String(owner.batch_id!), [id]);
   restoreFts(db, id);
   return true;
 }
@@ -493,6 +507,12 @@ export function runIntakeWithdrawal(
           db,
           literatureSearchRowIds(db, String(row.object_id)),
         );
+      removeBatchImportedTags(
+        db,
+        command.batch_id,
+        typeof batch.finished_at === "string" ? batch.finished_at : null,
+        objects.filter((o) => o.kind === "literature").map((o) => o.id),
+      );
       finishWithdrawalRevision(db, preview.remove.literatures);
       db.prepare(
         "INSERT INTO intake_withdrawals(batch_id,prior_state,withdrawn_at,withdrawn_by,restored_at,report_json,restoration_json) VALUES(?,?,?,?,NULL,?,NULL) ON CONFLICT(batch_id) DO UPDATE SET prior_state=excluded.prior_state,withdrawn_at=excluded.withdrawn_at,withdrawn_by=excluded.withdrawn_by,restored_at=NULL,report_json=excluded.report_json,restoration_json=NULL",
@@ -519,6 +539,11 @@ export function runIntakeWithdrawal(
       );
       for (const object of objects)
         if (object.kind === "literature") restoreFts(db, object.id);
+      restoreBatchImportedTags(
+        db,
+        command.batch_id,
+        objects.filter((o) => o.kind === "literature").map((o) => o.id),
+      );
       finishWithdrawalRevision(db, restore.literatures);
       result = parseIntakeWithdrawalReport({
         restore,

@@ -33,6 +33,7 @@
 - [user-organization-schema-migration.ts](user-organization-schema-migration.ts)：独立离线 17→18，精确匹配冻结 V17，一次增加筛选与批注定位缓存两表，以及设备连接的 nullable `kind` 列（旧连接为 null）；原地重建批次对象登记表以接受 literature，逐行保留原登记、索引和外键；失败回滚并保留原异常。
 - [library-state-schema-migration.ts](library-state-schema-migration.ts)：显式离线安装当前按篇失效结构；[library-state-previous-layout.ts](library-state-previous-layout.ts) 只描述工具的精确旧输入，不由 catalog opener 接受。
 - [intake-engine.ts](intake-engine.ts)：入库批次及按文献去重的成员写入、改名与当前 PDF 状态读取；成员与 identity 发布共用事务。
+- [intake-withdrawal-tags.ts](intake-withdrawal-tags.ts)：批次撤回/恢复共用的未改动导入手动标签 SQL 谓词与增删恢复逻辑（结合 `revision=1`、`tag_assignment_changes` 的导入原因与批次 `finished_at`）。
 - [capture-engine.ts](capture-engine.ts)、[capture-queries.ts](capture-queries.ts)：单篇网页的请求 UUID/规范输入 hash 与持久回执（含与 `accepted` 同事务落盘的暂定匹配方式/库内标题/补全复用决定与 `follow_up_state`、未结清扫描及按幂等键/文献与目标序号查询已请求启动且未结算的活跃任务状态）、按系统时区日期唯一的 `web-key` 共享开放批次（兼容历史 `device:<id>` 行）。条目存在 intake_items，文件存在 import_files，身份发布与批次成员复用相同事务边界；重放从已提交成员恢复分类，不再有独立收藏表。
 - [intake-schema-migration.ts](intake-schema-migration.ts)：显式离线 14 → 15，旧运行回填、早期批次、主题词映射及确定性元数据/索引投影；[intake-metadata-migration.ts](intake-metadata-migration.ts) 复用元数据裁决与读取。
 - [openalex-top-concepts-cleanup.ts](openalex-top-concepts-cleanup.ts)：显式离线删除旧 OpenAlex 观测中 19 个顶层大类，并复用关键词层重投影，仅更新受影响文献与 Library FTS；不改 schema，不由启动或查询调用。检索 source revision 正常推进，后续刷新追赶。
