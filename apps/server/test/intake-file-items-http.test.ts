@@ -1133,7 +1133,19 @@ it("finishes suspected duplicate batches immediately without pending decisions o
     await f.close();
   }
 }, 30000);
-it("treats suspected duplicate as existing for single-page HTTP capture with stable replay and rejects duplicate_decision", async () => {
+// ADR 0086 §4 (b4a55e66): similarity creates a new paper with possible_duplicates.
+const dupOf = (id: string, head: object) => ({
+  ...head,
+  matched_by: null,
+  library_title: null,
+  possible_duplicates: [
+    expect.objectContaining({ literature_id: id, title: duplicateTitle }),
+  ],
+});
+const dupPreview = (id: string) =>
+  dupOf(id, { found: false, literature_id: null });
+const dupCreated = (id: string) => dupOf(id, { disposition: "created" });
+it("creates a new paper linked via possible_duplicates for single-page HTTP capture with stable replay and rejects duplicate_decision", async () => {
   const f = await fixture();
   try {
     const batch = await duplicateBatch(f);
@@ -1153,13 +1165,7 @@ it("treats suspected duplicate as existing for single-page HTTP capture with sta
       ],
     });
     const preview = await f.post("pages/preview", { page });
-    expect(preview.result).toMatchObject({
-      found: true,
-      matched_by: "similarity",
-      literature_id: original,
-      library_title: duplicateTitle,
-    });
-    expect(preview.result).not.toHaveProperty("possible_duplicates");
+    expect(preview.result).toMatchObject(dupPreview(original));
     const request = {
       request_id: randomUUID(),
       page,
@@ -1174,11 +1180,8 @@ it("treats suspected duplicate as existing for single-page HTTP capture with sta
     ).toMatchObject({ status: 400, code: "intake-input-invalid" });
     const saved = await f.post("pages/save", request);
     expect(saved.status).toBe(200);
-    expect(saved.result).toMatchObject({
-      literature_id: original,
-      matched_by: "similarity",
-      library_title: duplicateTitle,
-    });
+    expect(saved.result.literature_id).not.toBe(original);
+    expect(saved.result).toMatchObject(dupCreated(original));
     await vi.waitFor(
       async () =>
         expect(
@@ -1188,8 +1191,8 @@ it("treats suspected duplicate as existing for single-page HTTP capture with sta
     );
     const settled = (await f.post("pages/save", request)).result;
     expect((await f.post("pages/save", request)).result).toEqual(settled);
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
-    const detail = await f.app.library.detail(original);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
+    const detail = await f.app.library.detail(saved.result.literature_id);
     expect(
       detail.metadata_observations.some(
         (o) => o.provenance.source_name === "web-capture",
@@ -1312,19 +1315,16 @@ it("preserves different same-title papers and source-library matching without fu
     await f.close();
   }
 }, 30000);
-it("matches a suspected duplicate automatically across PDF-page preview, save and byte admission", async () => {
+it("links a suspected duplicate via possible_duplicates across PDF-page preview, save and byte admission", async () => {
   const f = await fixture();
   try {
     const original = (await f.finish(await duplicateBatch(f))).result.items[0]
       .literature_id;
     const title = duplicateTitle + "s";
     const page = { ...syntheticPage({ title }), is_pdf: true };
-    expect((await f.post("pages/preview", { page })).result).toMatchObject({
-      found: true,
-      matched_by: "similarity",
-      literature_id: original,
-      library_title: duplicateTitle,
-    });
+    expect((await f.post("pages/preview", { page })).result).toMatchObject(
+      dupPreview(original),
+    );
     const data = recognitionPdf({ info: { title } });
     const request = {
       request_id: randomUUID(),
@@ -1348,20 +1348,19 @@ it("matches a suspected duplicate automatically across PDF-page preview, save an
       ).status,
     ).toBe(200);
     const replay = await f.post("pages/save", request);
-    expect(replay.result).toMatchObject({
-      literature_id: original,
-      matched_by: "similarity",
-      library_title: duplicateTitle,
-    });
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
+    expect(replay.result.literature_id).not.toBe(original);
+    expect(replay.result).toMatchObject(dupCreated(original));
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
     expect(
-      f.sql("SELECT * FROM literature_assets WHERE role='primary-pdf'"),
-    ).toHaveLength(1);
+      f.sql(
+        "SELECT literature_id FROM literature_assets WHERE role='primary-pdf'",
+      ),
+    ).toEqual([{ literature_id: replay.result.literature_id }]);
   } finally {
     await f.close();
   }
 }, 30000);
-it("merges a newly discovered PDF-page suspected duplicate into the existing paper without creating a second paper", async () => {
+it("creates a second paper linked via possible_duplicates for a newly discovered PDF-page suspected duplicate", async () => {
   const f = await fixture();
   try {
     const original = (await f.finish(await duplicateBatch(f))).result.items[0]
@@ -1386,25 +1385,26 @@ it("merges a newly discovered PDF-page suspected duplicate into the existing pap
       data,
     );
     expect(uploaded.status).toBe(200);
+    expect(uploaded.result.file.literature_id).not.toBe(original);
     expect(uploaded.result.file).toMatchObject({
-      literature_id: original,
       status: "uploaded",
     });
     const replay = await f.post("pages/save", request);
     expect(replay.result).toMatchObject({
-      literature_id: original,
-      matched_by: "similarity",
-      library_title: duplicateTitle,
+      literature_id: uploaded.result.file.literature_id,
+      ...dupCreated(original),
     });
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
     expect(
       f.sql(
         "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
       ),
     ).toHaveLength(0);
     expect(
-      f.sql("SELECT * FROM literature_assets WHERE role='primary-pdf'"),
-    ).toHaveLength(1);
+      f.sql(
+        "SELECT literature_id FROM literature_assets WHERE role='primary-pdf'",
+      ),
+    ).toEqual([{ literature_id: replay.result.literature_id }]);
   } finally {
     await f.close();
   }
@@ -1627,7 +1627,7 @@ it("clears materialized work after a failed background admission without undoing
     await f.close();
   }
 }, 40000);
-it("serializes concurrent similar page saves into one existing paper matched by similarity", async () => {
+it("serializes concurrent similar page saves as distinct papers linked via possible_duplicates", async () => {
   const f = await fixture();
   try {
     const results = await Promise.all(
@@ -1643,16 +1643,13 @@ it("serializes concurrent similar page saves into one existing paper matched by 
       ),
     );
     expect(results.every((r) => r.status === 200)).toBe(true);
-    const created = results.filter((r) => r.result.disposition === "created");
-    const matched = results.filter((r) => r.result.disposition !== "created");
-    expect(created).toHaveLength(1);
-    expect(created[0]!.result.matched_by).toBeNull();
-    expect(matched).toHaveLength(7);
-    expect(matched.every((r) => r.result.matched_by === "similarity")).toBe(
-      true,
-    );
-    expect(new Set(results.map((r) => r.result.literature_id)).size).toBe(1);
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
+    expect(results.every((r) => r.result.disposition === "created")).toBe(true);
+    expect(results.every((r) => r.result.matched_by === null)).toBe(true);
+    expect(new Set(results.map((r) => r.result.literature_id)).size).toBe(8);
+    expect(
+      results.filter((r) => r.result.possible_duplicates.length > 0),
+    ).toHaveLength(7);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(8);
     expect(f.sql("SELECT * FROM intake_page_requests")).toHaveLength(8);
   } finally {
     await f.close();

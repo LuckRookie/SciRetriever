@@ -691,7 +691,11 @@ describe("production task workbench composition", () => {
       expect(run).not.toHaveBeenCalled();
       const response = await env.call("/api/discovery", request);
       expect(response.status).toBe(200);
-      expect(response.value).toEqual({ job_id: expect.any(String) });
+      expect(response.value).toEqual({
+        job_id: expect.any(String),
+        result_limit: null,
+        scan_limit: 50000,
+      });
       await vi.waitFor(async () => {
         expect(
           (
@@ -719,7 +723,11 @@ describe("production task workbench composition", () => {
         result_limit: 7,
       });
       expect(explicit.status).toBe(200);
-      expect(explicit.value).toEqual({ job_id: expect.any(String) });
+      expect(explicit.value).toEqual({
+        job_id: expect.any(String),
+        result_limit: 7,
+        scan_limit: 50000,
+      });
       await vi.waitFor(async () => {
         expect(
           (
@@ -999,7 +1007,11 @@ describe("production task workbench composition", () => {
       });
       expect(topicReply).toEqual({
         status: 200,
-        value: { job_id: expect.any(String) },
+        value: {
+          job_id: expect.any(String),
+          scan_limit: 50000,
+          providers: [{ provider_name: "crossref", scan_limit: 50000 }],
+        },
       });
       const topicJobId = String(topicReply.value.job_id);
       await vi.waitFor(async () => {
@@ -1287,7 +1299,7 @@ describe("production task workbench composition", () => {
     });
     const publications = vi.spyOn(
       env.server.application.database,
-      "putDiscovery",
+      "finishTopicDiscovery",
     );
     env.setDiscoveryHook(() => waiting);
     const request = env
@@ -1305,11 +1317,11 @@ describe("production task workbench composition", () => {
       await closing;
       await request;
       expect(publications).toHaveBeenCalledWith(
-        expect.objectContaining({
-          run: expect.objectContaining({ status: "INTERRUPTED" }),
-        }),
+        expect.any(String),
+        "INTERRUPTED",
+        [],
       );
-      const recorded = publications.mock.calls[0]![0];
+      const runId = publications.mock.calls[0]![0];
       const reopened = await startProductionWorkbench({
         access: workbenchTestAccess,
         home: env.home,
@@ -1320,11 +1332,7 @@ describe("production task workbench composition", () => {
       });
       try {
         expect(
-          (
-            await reopened.application.database.getDiscovery(
-              recorded.run.discovery_run_id,
-            )
-          )?.run.status,
+          (await reopened.application.database.getDiscovery(runId))?.run.status,
         ).toBe("INTERRUPTED");
       } finally {
         await reopened.close();

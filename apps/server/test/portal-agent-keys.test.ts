@@ -1,5 +1,12 @@
 import { createHash, randomBytes, randomUUID, scryptSync } from "node:crypto";
-import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -865,6 +872,15 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
         body: JSON.stringify({ protocol_version: 1, request }),
       });
 
+    const manifest = JSON.parse(
+      await readFile(
+        resolve(
+          import.meta.dirname,
+          "../../browser-extension/src/manifest.json",
+        ),
+        "utf8",
+      ),
+    ) as { version: string };
     // A member's own key: that member, display name and username only.
     const member = await whose(key.key);
     expect(member.status).toBe(200);
@@ -872,7 +888,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
       protocol_version: 1,
       result: {
         account: { display_name: "爱丽丝", username: "alice" },
-        extension: { current: "0.1.0", update: "none" },
+        extension: { current: manifest.version, update: "none" },
       },
     });
     // The operator's Web key belongs to the administrator.
@@ -885,7 +901,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
           display_name: adminSelf.display_name,
           username: "admin",
         },
-        extension: { current: "0.1.0", update: "none" },
+        extension: { current: manifest.version, update: "none" },
       },
     });
     expect((await whose(key.key, { username: "admin" })).status).toBe(400);

@@ -379,6 +379,7 @@ it("imports a Zotero library through the intake batch: folders, tags, files and 
     ).items.map(parseFolderNode);
     const name = (id: string | null) =>
       folders.find((f) => f.folder_id === id)?.name ?? null;
+    // Since eaa22bd3 (ADR 0086 §3), Zotero manual tags import as tags, not folders.
     expect(
       folders.map((f) => `${name(f.parent_id) ?? "-"}/${f.name}`).sort(),
     ).toEqual(
@@ -387,9 +388,15 @@ it("imports a Zotero library through the intake batch: folders, tags, files and 
         "synthetic-user/Energetic materials",
         "Energetic materials/Tetrazoles",
         "synthetic-user/Reviews",
-        "synthetic-user/标签",
-        "标签/tetrazole",
       ].sort(),
+    );
+    const tags = await app.tags.list({});
+    expect(tags.items).toContainEqual(
+      expect.objectContaining({
+        name_en: "tetrazole",
+        controlled: false,
+        uses: 1,
+      }),
     );
     const found = (await app.library.search({ query: {} })).items;
     expect(found).toHaveLength(5);
@@ -548,13 +555,15 @@ it("leaves out a membership in a collection the batch never received", async () 
       }
     ).items.map(parseFolderNode);
     expect(folders.map((f) => f.name).sort()).toEqual(
-      [
-        "Energetic materials",
-        "Tetrazoles",
-        "synthetic-user",
-        "标签",
-        "tetrazole",
-      ].sort(),
+      ["Energetic materials", "Tetrazoles", "synthetic-user"].sort(),
+    );
+    const tags = await app.tags.list({});
+    expect(tags.items).toContainEqual(
+      expect.objectContaining({
+        name_en: "tetrazole",
+        controlled: false,
+        uses: 1,
+      }),
     );
     expect(folders.find((f) => f.name === "Tetrazoles")!.own_count).toBe(1);
   } finally {

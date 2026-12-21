@@ -142,9 +142,34 @@ describe("machine interfaces over shared maintenance owners", () => {
       expect(all).toEqual([factId(2), factId(3)]);
       const input = { literature_id: b.lit },
         mcpRead = (await call("read_literature", input)) as {
-          result: unknown;
-        };
-      expect((await post("read", input)).detail).toEqual(mcpRead.result);
+          result: Record<string, unknown>;
+        },
+        httpRead = (await post("read", input)).detail as Record<
+          string,
+          unknown
+        >;
+      const observationCount = (httpRead.metadata_observations as unknown[])
+        .length;
+      const { metadata_observations: _rawObs, ...httpReadSlim } = httpRead;
+      void _rawObs;
+      // Since 4b6707a3 (01-product-interface.md), MCP read_literature omits raw
+      // observations by default and returns them when include: ["observations"].
+      expect(mcpRead.result).not.toHaveProperty("metadata_observations");
+      expect(mcpRead.result).toEqual({
+        ...httpReadSlim,
+        metadata_observations_count: observationCount,
+      });
+      expect(
+        (
+          (await call("read_literature", {
+            ...input,
+            include: ["observations"],
+          })) as { result: unknown }
+        ).result,
+      ).toEqual({
+        ...httpRead,
+        metadata_observations_count: observationCount,
+      });
       expect(mcpRead).toMatchObject({
         result: {
           draft_facts: { citing_results: 1, unfound_citations: 1 },
