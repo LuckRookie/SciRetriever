@@ -3395,6 +3395,7 @@ const LibraryList = memo(function LibraryList({
     virtual,
     shown: rows,
     onMove,
+    place,
   } = useHeldList({
     rows: slots,
     estimate: table ? TABLE_ROW_SIZE : ROW_SIZE,
@@ -3422,11 +3423,11 @@ const LibraryList = memo(function LibraryList({
         : saved.top > saved.margin
           ? saved.top - saved.margin + listOffset()
           : saved.top;
-      scroll.current?.scrollTo({ top });
       restored.current = true;
+      place(top);
     });
     return () => cancelAnimationFrame(frame);
-  }, [scrollKey, positions, listOffset]);
+  }, [scrollKey, positions, listOffset, place]);
   useEffect(() => {
     const container = scroll.current;
     if (!container) return;

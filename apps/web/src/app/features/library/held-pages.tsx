@@ -321,6 +321,8 @@ export type HeldPaging = Pick<
  * The virtual list over a scope's places: reads the pages coming into view,
  * keeps let-go places at their height, and moves the current row with ↑ ↓,
  * onto a let-go place too, where the row is read again and then focused.
+ * A scope reads nothing for the rows in view until `place` has put the list
+ * at that scope's place.
  */
 export function useHeldList({
   rows,
@@ -385,13 +387,14 @@ export function useHeldList({
         if (typeof key === "number") sizes.delete(key);
     previous.current = { rows, scrollKey };
   }
+  const { placed, place } = usePlace(getScrollElement, scrollKey);
   const shown = virtual.getVirtualItems(),
     top = shown[0]?.index ?? 0,
     bottom = shown.at(-1)?.index ?? -1;
   const { hasNextPage, hasPreviousPage, fetchNextPage, fetchPreviousPage } =
     paging;
   const waiting = paging.isFetching || paging.isError || jump.pending;
-  const quiet = !waiting && !paging.isPlaceholderData;
+  const quiet = !waiting && !paging.isPlaceholderData && placed;
   // The rows on screen, without those drawn around them.
   const { startIndex: first, endIndex: last } = virtual.range ?? {
     startIndex: top,
@@ -457,7 +460,36 @@ export function useHeldList({
   }, [rows, arrive]);
   usePeekKeys(peek, rows, go, keepsKeys);
   const onMove = useCallback((index: number) => go(index, true), [go]);
-  return { virtual, shown, onMove };
+  return { virtual, shown, onMove, place };
+}
+
+/**
+ * Whether the list has been put at its scope's place. Until then the scroll
+ * position is the last scope's: the new scope's first page laid out there
+ * stands at its own bottom and would read the next page, which nobody
+ * scrolled to.
+ */
+function usePlace(
+  getScrollElement: () => HTMLElement | null,
+  scrollKey: string,
+) {
+  const [placed, setPlaced] = useState<string | null>(null);
+  /** Puts the list at the scope's place, for the virtualizer too, at once. */
+  const place = useCallback(
+    (top: number) => {
+      const element = getScrollElement();
+      if (element) {
+        element.scrollTo({ top });
+        // The virtualizer otherwise learns of the move with the next frame's
+        // scroll event; rows measured before it would be kept in place
+        // against the old position and move the list back there.
+        element.dispatchEvent(new Event("scroll"));
+      }
+      setPlaced(scrollKey);
+    },
+    [getScrollElement, scrollKey],
+  );
+  return { placed: placed === scrollKey, place };
 }
 
 /** ↑ and ↓ outside the rows (the preview, a row's buttons) step the preview. */
