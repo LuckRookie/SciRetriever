@@ -32,14 +32,6 @@ export const MARK_LIMITS = Object.freeze({
   coordinate: 20000,
 });
 
-export const MARK_ANCHOR_STUBS: Readonly<Record<string, string>> =
-  Object.freeze({
-    MarkPdfAnchor: "{sha256,page,rects,continued?}; more_tools({tool}).",
-    MarkDocAnchor:
-      "{document_version_id,start_utf8,end_utf8}; more_tools({tool}).",
-    MarkPlaceTarget: "{pdf}|{document}; more_tools({tool}).",
-  });
-
 const markTextSchema = (max: number) =>
   str({ max, noControl: "multiline", nfc: true });
 const markRectsSchema = arr(
@@ -56,7 +48,7 @@ export const markPdfAnchorSchema = refine(
         obj({ page: int({ min: 1 }), rects: markRectsSchema }),
       ),
     },
-    { stubKey: "MarkPdfAnchor" },
+    { wireSignature: true },
   ),
   (v) =>
     v.continued && v.continued.page !== v.page + 1
@@ -70,7 +62,7 @@ export const markDocAnchorSchema = refine(
       start_utf8: int({ min: 0 }),
       end_utf8: int({ min: 1 }),
     },
-    { stubKey: "MarkDocAnchor" },
+    { wireSignature: true },
   ),
   (v) =>
     v.end_utf8 <= v.start_utf8
@@ -79,7 +71,7 @@ export const markDocAnchorSchema = refine(
 );
 export const markTargetSchema = union(
   [obj({ pdf: markPdfAnchorSchema }), obj({ document: markDocAnchorSchema })],
-  { stubKey: "MarkPlaceTarget" },
+  { wireSignature: true },
 );
 const markListBranch = obj({
   operation: lit("list"),
@@ -121,6 +113,7 @@ const markUpdateBranch = obj({
       Object.keys(v).length < 2
         ? [{ path: "$", reason: "at least one field to update is required" }]
         : [],
+    { description: "at least 1 field besides mark_id" },
   ),
 });
 const markIdBranch = obj({

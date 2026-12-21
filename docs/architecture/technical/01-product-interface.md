@@ -1581,6 +1581,7 @@ ImageDescription
 
 - 每个列出的工具，描述写用途、什么时候用、关键输入与返回，不超过 400 个字符；执行顺序与判断写在 skill 里。参数结构里的字段说明同样从简。
 - `tools/list` 的结果序列化为 JSON 后不超过 28,000 个字符（约 7,000 token），由测试守住；`more_tools` 每一类的结果不设这条上限。
+- 迁到合同 DSL 的工具在 `tools/list` 与 `more_tools({topic})` 中使用 `wire` 模式：除 `search_library` 展开 `LibraryQuery` 外，带 `{operation, request}` 判别联合的工具在 `request.description` 中输出由同一份 DSL 自动生成的紧凑字段签名（如 `list|search{query?:any,…}|show{tag_id:str 1..4096}`），标注 `wireSignature` 的嵌套结构同样输出紧凑签名；过深（默认超过 3 层）或过长时截断并以 `…; more_tools({tool})` 结尾。完整 `strict` JSON Schema 通过 `more_tools({tool})` 获取，并用于运行期校验与本机 stdio 传输。
 
 两种传输都提供 `intake_batch_status({batch_id}) → {batch}` 与 `intake_batch_report({batch_id,cursor?,limit?}) → {batch,estimated:false,summary,items,next_cursor}`；原名 `import_session_status`、`import_session_report` 直接删除，不保留别名。报告分页沿用 sequence:record_index 游标，默认 50，最多 200，可读到全部批次。QueryApplication 只组装批次的只读服务，不创建写入 Application、不恢复批次、不推进入库。批次的字段见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)，条目与报告见[文献与材料 6.4](03-literature-materials.md#64-入库)。工具成功仍采用既有 MCP `{content,structuredContent:{protocol_version:1,result}}`；业务失败为 isError=true 与 result.failure.code，不回显内部异常。
 

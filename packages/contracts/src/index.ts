@@ -4034,6 +4034,7 @@ export {
   sha256 as sha256Schema,
   str,
   toJsonSchema,
+  toWireSignature,
   union,
   uuid,
   type Infer,
@@ -4044,6 +4045,7 @@ export {
   type Schema,
   type SchemaMeta,
   type TextMode,
+  type WireSignatureOptions,
 } from "./schema.js";
 
 /** The bibliographic sources in use, by name, in the order they are asked. */

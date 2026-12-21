@@ -4,10 +4,16 @@ import {
   ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
   COLLECT_LITERATURES_TOOL_SCHEMA,
   ContractValidationError,
+  FOLDERS_MANAGE_TOOL_SCHEMA,
+  FOLDERS_QUERY_TOOL_SCHEMA,
   LIBRARY_COUNTS_TOOL_SCHEMA,
   LIBRARY_QUERY_STUBS,
+  MARKS_MANAGE_TOOL_SCHEMA,
+  MARKS_QUERY_TOOL_SCHEMA,
+  NOTES_QUERY_TOOL_SCHEMA,
   SEARCH_LIBRARY_TOOL_SCHEMA,
   SHARED_VIEW_SHOW_TOOL_SCHEMA,
+  TAGS_QUERY_TOOL_SCHEMA,
   parseFolderOperation,
   parseLibraryQuery,
   parseLibrarySearchRequest,
@@ -639,5 +645,188 @@ describe("contract schema DSL", () => {
     expect(String(wireStub.properties.query.description)).toContain(
       "search_library.query",
     );
+  });
+
+  it("projects compact wire signatures across primitives, unions, truncation, and matches strict branches", () => {
+    const sample = s.obj({
+      id: s.uuid(),
+      h: s.sha256(),
+      name: s.str({ min: 1, max: 64, description: "label" }),
+      minS: s.str({ min: 2 }),
+      maxS: s.str({ max: 9 }),
+      anyS: s.str(),
+      lim: s.optional(s.int({ min: 1, max: 200 })),
+      score: s.defaulted(s.num({ min: 0, max: 1 }), 0.5),
+      flag: s.bool(),
+      ext: s.jsonValue(),
+      ver: s.lit(1),
+      mode: s.nullable(s.enumOf(["primary", "any"])),
+      vec: s.arr(s.num(), { min: 4, max: 4 }),
+      tags: s.arr(s.str(), { min: 1, unique: true }),
+    });
+    expect(s.toWireSignature(sample)).toBe(
+      '{id:uuid,h:sha256,name:str 1..64 "label",minS:str 2..,maxS:str ..9,anyS:str,lim?:int 1..200,score?:num 0..1=0.5,flag:bool,ext:any,ver:1,mode:primary|"any"|null,vec:[num]4,tags:[str]1.. unique}',
+    );
+    const kindDu = s.discriminatedUnion("kind", [
+      s.obj({ kind: s.lit("ids"), ids: s.arr(s.uuid(), { min: 1 }) }),
+      s.obj({ kind: s.lit("empty") }),
+    ]);
+    expect(s.toWireSignature(kindDu)).toBe(
+      "{kind:ids,ids:[uuid]1..}|{kind:empty}",
+    );
+    const optReqEnv = s.discriminatedUnion("operation", [
+      s.obj({
+        operation: s.lit("a"),
+        request: s.optional(s.obj({ x: s.int() })),
+      }),
+      s.obj({
+        operation: s.enumOf(["b", "c"]),
+        request: s.obj({ y: s.uuid() }),
+      }),
+    ]);
+    expect(s.toJsonSchema(optReqEnv, { mode: "wire" })).toEqual({
+      type: "object",
+      properties: {
+        operation: { enum: ["a", "b", "c"] },
+        request: { type: "object", description: "a{x:int}?|(b|c){y:uuid}" },
+      },
+      required: ["operation"],
+      additionalProperties: false,
+    });
+    const stubEnv = s.discriminatedUnion("operation", [
+      s.obj({
+        operation: s.lit("find"),
+        request: s.obj({
+          query: s.obj({ a: s.str({ max: 2000 }) }, { stubKey: "Big" }),
+        }),
+      }),
+      s.obj({ operation: s.lit("ping"), request: s.obj({}) }),
+    ]);
+    expect(s.toWireSignature(stubEnv, { stubs: { Big: "See Big." } })).toBe(
+      "find{query:See Big.}|ping{}",
+    );
+    expect(
+      s.toJsonSchema(
+        s.obj({ items: s.arr(s.int(), { wireSignature: true }) }),
+        { mode: "wire" },
+      ),
+    ).toEqual({
+      type: "object",
+      properties: { items: { type: "array", description: "[int]" } },
+      required: ["items"],
+      additionalProperties: false,
+    });
+    expect(() =>
+      s.toJsonSchema(s.obj({ x: s.str({ wireSignature: true }) }), {
+        mode: "wire",
+      }),
+    ).toThrow("object or array");
+    const deep = s.obj({
+      a: s.obj({ b: s.obj({ c: s.obj({ d: s.int() }) }) }),
+    });
+    const depthCut = s.toWireSignature(deep, { maxDepth: 3 });
+    expect(depthCut).toContain("{…}");
+    expect(depthCut.endsWith("…; more_tools({tool})")).toBe(true);
+    const threeWay = s.discriminatedUnion("operation", [
+      s.obj({
+        operation: s.lit("a"),
+        request: s.optional(s.obj({ x: s.int() })),
+      }),
+      s.obj({
+        operation: s.enumOf(["b", "c"]),
+        request: s.obj({ y: s.uuid() }),
+      }),
+      s.obj({ operation: s.lit("d"), request: s.obj({ z: s.str() }) }),
+    ]);
+    const branchCut = s.toWireSignature(threeWay, { maxLen: 31 });
+    expect(branchCut).toBe("a{x:int}?…; more_tools({tool})");
+
+    const splitTop = (src: string, sep: string) => {
+      const out: string[] = [];
+      let d = 0,
+        inStr = false,
+        start = 0;
+      for (let i = 0; i < src.length; i++) {
+        const ch = src[i]!;
+        if (inStr) {
+          if (ch === "\\") i++;
+          else if (ch === '"') inStr = false;
+        } else if (ch === '"') inStr = true;
+        else if (ch === "{" || ch === "[" || ch === "(") d++;
+        else if (ch === "}" || ch === "]" || ch === ")") d--;
+        else if (ch === sep && d === 0) {
+          out.push(src.slice(start, i));
+          start = i + 1;
+        }
+      }
+      if (src) out.push(src.slice(start));
+      return out;
+    };
+    const parseSigBranches = (sig: string) => {
+      const clean = sig.replace(/…; more_tools\(\{tool\}\)$/u, "");
+      const out = new Map<string, { keys: string[]; required: string[] }>();
+      for (const part of splitTop(clean, "|")) {
+        const open = part.indexOf("{");
+        const close = part.lastIndexOf("}");
+        const rawTag = part.slice(0, open).replace(/^\(|\)$/gu, "");
+        const body = part.slice(open + 1, close);
+        const entries = body ? splitTop(body, ",") : [];
+        const keys: string[] = [];
+        const required: string[] = [];
+        for (const e of entries) {
+          const m = /^([a-z_][a-z0-9_]*)(\?)?:/u.exec(e)!;
+          keys.push(m[1]!);
+          if (!m[2]) required.push(m[1]!);
+        }
+        for (const op of rawTag.split("|")) out.set(op, { keys, required });
+      }
+      return out;
+    };
+    for (const [label, schema] of [
+      ["tags_query", TAGS_QUERY_TOOL_SCHEMA],
+      ["folders_query", FOLDERS_QUERY_TOOL_SCHEMA],
+      ["folders_manage", FOLDERS_MANAGE_TOOL_SCHEMA],
+      ["marks_query", MARKS_QUERY_TOOL_SCHEMA],
+      ["marks_manage", MARKS_MANAGE_TOOL_SCHEMA],
+      ["notes_query", NOTES_QUERY_TOOL_SCHEMA],
+    ] as const) {
+      const sig = s.toWireSignature(schema, { stubs: LIBRARY_QUERY_STUBS });
+      expect(1200 - sig.length, `${label} headroom`).toBeGreaterThanOrEqual(
+        100,
+      );
+      const sigBranches = parseSigBranches(sig);
+      const strict = s.toJsonSchema(schema, { mode: "strict" }) as {
+        oneOf: {
+          properties: {
+            operation: { const?: string; enum?: string[] };
+            request: {
+              properties: Record<string, unknown>;
+              required: string[];
+            };
+          };
+        }[];
+      };
+      const strictOps = new Map<
+        string,
+        { keys: string[]; required: string[] }
+      >();
+      for (const b of strict.oneOf) {
+        const ops =
+          b.properties.operation.const !== undefined
+            ? [b.properties.operation.const]
+            : b.properties.operation.enum!;
+        for (const op of ops)
+          strictOps.set(op, {
+            keys: Object.keys(b.properties.request.properties),
+            required: b.properties.request.required,
+          });
+      }
+      expect(sigBranches, label).toEqual(strictOps);
+    }
+    expect(
+      s.toWireSignature(MARKS_MANAGE_TOOL_SCHEMA, {
+        stubs: LIBRARY_QUERY_STUBS,
+      }),
+    ).toContain('"at least 1 field besides mark_id"');
   });
 });

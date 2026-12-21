@@ -13,7 +13,6 @@ import {
   markTargetSchema,
 } from "./marks-operation-schema.js";
 export {
-  MARK_ANCHOR_STUBS,
   MARK_COLORS,
   MARK_KINDS,
   MARK_LIMITS,

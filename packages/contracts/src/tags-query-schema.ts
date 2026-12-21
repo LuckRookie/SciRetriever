@@ -31,7 +31,7 @@ const tagQueryText = () => str({ min: 1, max: 4096, noControl: "tag" });
 const ignoredUnlessString = () =>
   optional(
     refine(jsonValue(), () => [], {
-      description: "String; non-strings ignored.",
+      description: "string; else ignored",
     }),
   );
 // Note: list/search runtime validation still runs in apps/server/src/entry/tag-operations.ts

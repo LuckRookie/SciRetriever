@@ -7,14 +7,12 @@ import {
   INTAKE_BIBLIOGRAPHY_FORMATS,
   LIBRARY_COUNTS_TOOL_SCHEMA,
   LIBRARY_QUERY_STUBS,
-  MARK_ANCHOR_STUBS,
   MARKS_MANAGE_TOOL_SCHEMA,
   MARKS_QUERY_TOOL_SCHEMA,
   METADATA_FIELDS,
   NOTES_QUERY_TOOL_SCHEMA,
   SEARCH_LIBRARY_TOOL_SCHEMA,
   SHARED_VIEW_SHOW_TOOL_SCHEMA,
-  TAG_QUERY_OPERATIONS,
   TAGS_QUERY_TOOL_SCHEMA,
   toJsonSchema,
   TRANSLATION_LANGUAGES,
@@ -190,16 +188,11 @@ const asRootObject = (js: Record<string, unknown>) =>
   (Object.hasOwn(js, "type")
     ? js
     : { type: "object", ...js }) as Tool["inputSchema"];
-const WIRE_STUBS = Object.freeze({
-  ...LIBRARY_QUERY_STUBS,
-  ...MARK_ANCHOR_STUBS,
-});
 function contractTool(
   name: string,
   description: string,
   schema: Schema<unknown>,
   mode: true | ToolMode = true,
-  wireOverride?: Tool["inputSchema"],
 ): Tool {
   strictSchemas.set(
     name,
@@ -208,8 +201,9 @@ function contractTool(
   return tool(
     name,
     description,
-    wireOverride ??
-      asRootObject(toJsonSchema(schema, { mode: "wire", stubs: WIRE_STUBS })),
+    asRootObject(
+      toJsonSchema(schema, { mode: "wire", stubs: LIBRARY_QUERY_STUBS }),
+    ),
     mode,
   );
 }
@@ -532,14 +526,6 @@ export const QUERY_TOOLS: readonly Tool[] = [
     "tags_query",
     "Read tags (controlled flag, direct uses), literature assignments, or backfill preview. Read-only.",
     TAGS_QUERY_TOOL_SCHEMA,
-    true,
-    object({
-      operation: { enum: [...TAG_QUERY_OPERATIONS] },
-      request: {
-        type: "object",
-        description: "Per-op schema: more_tools({tool}).",
-      },
-    }),
   ),
   tool(
     "metadata_fields",

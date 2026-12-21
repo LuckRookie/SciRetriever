@@ -447,6 +447,27 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         [...MIGRATED_TOOLS].sort(),
       );
       expect(JSON.stringify(stdioList.tools)).not.toContain("more_tools");
+      const tagsWire = httpList.tools.find((t) => t.name === "tags_query")!
+        .inputSchema as unknown as {
+        properties: { request: { description?: string } };
+      };
+      expect(tagsWire.properties.request.description).toContain(
+        "(list|search){",
+      );
+      expect(tagsWire.properties.request.description).not.toContain(
+        "Per-op schema:",
+      );
+      const marksWire = httpList.tools.find((t) => t.name === "marks_manage")!
+        .inputSchema as unknown as {
+        properties: { request: { description?: string } };
+      };
+      expect(marksWire.properties.request.description).toContain("create{");
+      expect(marksWire.properties.request.description).toContain(
+        "sha256:sha256",
+      );
+      expect(marksWire.properties.request.description).toContain(
+        "end_utf8:int 1..",
+      );
       const searchWire = httpList.tools.find(
         (t) => t.name === "search_library",
       )!.inputSchema as unknown as {
