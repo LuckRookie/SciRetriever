@@ -49,6 +49,7 @@ export interface DuplicatesQueryResult {
   readonly scan: DuplicateScanSummary | null;
   readonly items: readonly DuplicatePair[];
   readonly next_cursor: string | null;
+  readonly possible_duplicates_updating?: true;
 }
 
 export interface DuplicatesMergeRequest {
@@ -90,6 +91,85 @@ function parsePairId(value: unknown): string {
   )
     throw new ContractValidationError();
   return value;
+}
+
+export interface PossibleDuplicateCandidate {
+  readonly literature_id: LiteratureId;
+  readonly title: string | null;
+  readonly first_author: string | null;
+  readonly publication_year: number | null;
+  readonly similarity: number;
+}
+
+export function parsePossibleDuplicatesFields(r: Record<string, unknown>): {
+  readonly possible_duplicates?: readonly PossibleDuplicateCandidate[];
+  readonly possible_duplicates_updating?: true;
+} {
+  if (
+    Object.hasOwn(r, "possible_duplicates_updating") &&
+    r.possible_duplicates_updating !== true
+  )
+    throw new ContractValidationError();
+  return {
+    ...(Object.hasOwn(r, "possible_duplicates")
+      ? {
+          possible_duplicates: parsePossibleDuplicateCandidates(
+            r.possible_duplicates,
+          ),
+        }
+      : {}),
+    ...(Object.hasOwn(r, "possible_duplicates_updating")
+      ? { possible_duplicates_updating: true as const }
+      : {}),
+  };
+}
+
+export function parsePossibleDuplicateCandidates(
+  value: unknown,
+): readonly PossibleDuplicateCandidate[] {
+  if (!Array.isArray(value)) throw new ContractValidationError();
+  return Object.freeze(
+    value.map((entry) => {
+      const r = objectRecord(
+        entry,
+        [
+          "literature_id",
+          "title",
+          "first_author",
+          "publication_year",
+          "similarity",
+        ],
+        [
+          "literature_id",
+          "title",
+          "first_author",
+          "publication_year",
+          "similarity",
+        ],
+      );
+      if (
+        (r.title !== null && typeof r.title !== "string") ||
+        (r.first_author !== null && typeof r.first_author !== "string") ||
+        (r.publication_year !== null &&
+          (typeof r.publication_year !== "number" ||
+            !Number.isSafeInteger(r.publication_year) ||
+            r.publication_year < 0 ||
+            r.publication_year > 9999)) ||
+        typeof r.similarity !== "number" ||
+        !Number.isFinite(r.similarity) ||
+        r.similarity <= 0 ||
+        r.similarity > 1
+      )
+        throw new ContractValidationError();
+      return Object.freeze({
+        literature_id: parseLiteratureId(r.literature_id),
+        title: r.title,
+        first_author: r.first_author,
+        publication_year: r.publication_year,
+        similarity: r.similarity,
+      });
+    }),
+  );
 }
 
 export function parseDuplicateScanOperationRequest(

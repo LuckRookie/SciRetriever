@@ -286,50 +286,45 @@ export class CaptureService {
       );
       const held = async (
         literatureId: string,
-        matchedBy: IntakePageMatchedBy,
       ): Promise<IntakePagePreview | null> => {
         const facts = await this.database.currentFacts(literatureId);
         if (facts === null) return null;
         return {
           found: true,
           ...(await this.standing(facts.literature.literature_id)),
-          matched_by: matchedBy,
+          matched_by: "identity",
           literature_id: facts.literature.literature_id,
           library_title: facts.literature.metadata.title,
+          possible_duplicates: [],
           metadata,
           has_pdf: !!facts.primary_asset,
           pdf_url,
         };
       };
-      const absent: IntakePagePreview = {
+      const absent = (
+        possible_duplicates: IntakePagePreview["possible_duplicates"] = [],
+      ): IntakePagePreview => ({
         found: false,
         collected: false,
         folder_ids: [],
         matched_by: null,
         literature_id: null,
         library_title: null,
+        possible_duplicates,
         metadata,
         has_pdf: false,
         pdf_url,
-      };
+      });
       const similar = async (
         options?: Parameters<PossibleDuplicateService["find"]>[2],
-      ) => {
-        const candidates = await this.duplicates.find(obs, false, options);
-        return (
-          (candidates.length
-            ? await held(candidates[0]!.literature_id, "similarity")
-            : null) ?? absent
-        );
-      };
+      ) => absent(await this.duplicates.find(obs, false, options));
       if (page.is_pdf) return similar();
       const decision = await this.identity.preview(obs);
       if (decision.disposition === "conflict")
         throw new CaptureError("intake-identity-conflict");
       return (
-        (decision.literature_id
-          ? await held(decision.literature_id, "identity")
-          : null) ?? (await similar({ assessment: decision }))
+        (decision.literature_id ? await held(decision.literature_id) : null) ??
+        (await similar({ assessment: decision }))
       );
     });
   }
@@ -471,7 +466,6 @@ export class CaptureService {
           const preview = await this.identity.preview(obs);
           if (preview.disposition === "conflict")
             throw new CaptureError("intake-identity-conflict");
-          let targetId: string | undefined;
           let priorIdentifiers: readonly Identifier[] | null = null;
           if (preview.literature_id) {
             matchedBy = "identity";
@@ -486,14 +480,6 @@ export class CaptureService {
               prefetched: prefetchedDuplicates,
             });
             if (candidates.length) {
-              targetId = candidates[0]!.literature_id;
-              matchedBy = "similarity";
-              const prior = await this.database.currentFacts(targetId);
-              existingTitle =
-                candidates[0]!.title ??
-                prior?.literature.metadata.title ??
-                null;
-              priorIdentifiers = prior?.literature.metadata.identifiers ?? null;
               await this.write({
                 op: "decision",
                 item_id: captureId,
@@ -506,7 +492,6 @@ export class CaptureService {
           }
           const decision = await this.identity.observe(obs, {
             intake_batch_id: parseIntakeBatchId(stored.batch_id),
-            ...(targetId ? { target_literature_id: targetId } : {}),
           });
           if (decision.disposition !== "accepted")
             throw new CaptureError("intake-identity-conflict");
@@ -762,28 +747,25 @@ export class CaptureService {
           item.item_id,
           original.value.created_at,
         );
-        const duplicates = owner
-          ? []
-          : await this.duplicates.find(observation, false, {
-              prefetched: prefetchedDuplicates,
-            });
-        const bestDuplicate = duplicates[0] ?? null;
-        const previewBefore =
-          !owner && !bestDuplicate
-            ? await this.identity.preview(observation)
-            : null;
+        const previewBefore = owner
+          ? null
+          : await this.identity.preview(observation);
+        const duplicates =
+          owner || !previewBefore || previewBefore.disposition !== "created"
+            ? []
+            : await this.duplicates.find(observation, false, {
+                assessment: previewBefore,
+                prefetched: prefetchedDuplicates,
+              });
         const existingId =
           owner?.literature_id ??
-          bestDuplicate?.literature_id ??
           (previewBefore?.disposition !== "conflict"
             ? (previewBefore?.literature_id ?? null)
             : null);
-        const preExistingTitle =
-          bestDuplicate?.title ??
-          (existingId
-            ? ((await this.database.currentFacts(existingId))?.literature
-                .metadata.title ?? null)
-            : null);
+        const preExistingTitle = existingId
+          ? ((await this.database.currentFacts(existingId))?.literature.metadata
+              .title ?? null)
+          : null;
         if (duplicates.length)
           await this.write({
             op: "decision",
@@ -801,11 +783,7 @@ export class CaptureService {
           : await this.identity.observe(observation, {
               signal,
               intake_batch_id: parseIntakeBatchId(s.batch_id),
-              ...(owner
-                ? { target_literature_id: owner.literature_id }
-                : bestDuplicate
-                  ? { target_literature_id: bestDuplicate.literature_id }
-                  : {}),
+              ...(owner ? { target_literature_id: owner.literature_id } : {}),
             });
         if (accepted.disposition !== "accepted") {
           await this.write({
@@ -855,11 +833,7 @@ export class CaptureService {
               ? ("matched" as const)
               : accepted.outcome,
           matchedBy: IntakePageMatchedBy | null =
-            disposition === "created"
-              ? null
-              : bestDuplicate
-                ? "similarity"
-                : "identity",
+            disposition === "created" ? null : "identity",
           libraryTitle =
             disposition === "created"
               ? null

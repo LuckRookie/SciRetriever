@@ -281,6 +281,7 @@ function collected(
   );
   const added =
     file && (file.status === "uploaded" || file.status === "attached");
+  const duplicate = !existing ? result.possible_duplicates?.[0] : undefined;
   const summary = known
     ? filed
       ? there
@@ -289,9 +290,11 @@ function collected(
       : added && !pdfFailure
         ? `已为${named}添加 PDF。`
         : `文献库已有${named}。`
-    : // The library forms one batch of collected pages per day, named by
-      // its own date.
-      `已收藏到当天的「网页收藏」${filed ? `，并放入文件夹「${folderName}」` : ""}。`;
+    : duplicate
+      ? `已新建；与库里《${duplicate.title ?? "无标题"}》可能是同一篇的不同版本，可在疑似重复中处理${filed ? `，并放入文件夹「${folderName}」` : ""}。`
+      : // The library forms one batch of collected pages per day, named by
+        // its own date.
+        `已收藏到当天的「网页收藏」${filed ? `，并放入文件夹「${folderName}」` : ""}。`;
   const pdfLine = pdfFailure
     ? `PDF 未收藏：${sentence(pdfFailure)}`
     : file

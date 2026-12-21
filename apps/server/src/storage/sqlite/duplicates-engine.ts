@@ -15,39 +15,32 @@ import {
   type TagAssignmentItem,
 } from "@sciretriever/contracts";
 
+const sibling = (name: string) =>
+  import(
+    new URL(
+      `./${name}.${import.meta.url.endsWith(".ts") ? "ts" : "js"}`,
+      import.meta.url,
+    ).href
+  );
 const {
   beginCatalogWrite,
   commitCatalogWrite,
-}: typeof import("./catalog-write.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./catalog-write.ts"
-      : "./catalog-write.js",
-    import.meta.url,
-  ).href
-);
+}: typeof import("./catalog-write.js") = await sibling("catalog-write");
 const {
   visibleLiteratureSql,
   visibleObjectSql,
-}: typeof import("./intake-visibility.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./intake-visibility.ts"
-      : "./intake-visibility.js",
-    import.meta.url,
-  ).href
-);
+}: typeof import("./intake-visibility.js") = await sibling("intake-visibility");
 const {
   historicalCollectionSql,
   recordCollectedLiteratures,
   storedLibraryState,
-}: typeof import("./library-state.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./library-state.ts"
-      : "./library-state.js",
-    import.meta.url,
-  ).href
+}: typeof import("./library-state.js") = await sibling("library-state");
+const {
+  findVersionLinkPair,
+  selectVisibleDuplicatePairsPage,
+  versionLinksBackfillPending,
+}: typeof import("./intake-duplicate-pairs.js") = await sibling(
+  "intake-duplicate-pairs",
 );
 
 export interface DuplicateScanPaperRow {
@@ -379,37 +372,18 @@ function queryDuplicates(
   limit: number,
 ): DuplicatesQueryResult {
   const latest = latestCompletedScan(db);
-  if (!latest) return { scan: null, items: [], next_cursor: null };
-  const { scan } = latest;
-  let start = 0;
-  if (cursor !== null) {
-    const index = latest.pairs.findIndex((p) => p.pair_id === cursor);
-    if (index < 0) return { scan, items: [], next_cursor: null };
-    start = index + 1;
-  }
-  const visiblePairs: StoredDuplicatePair[] = [];
-  // Check visibility in bounded chunks so paging over many merged/deleted pairs stays fast.
-  const chunkSize = Math.max(limit * 2, 100);
-  for (
-    let pos = start;
-    pos < latest.pairs.length && visiblePairs.length <= limit;
-    pos += chunkSize
-  ) {
-    const slice = latest.pairs.slice(pos, pos + chunkSize);
-    const ids = slice.flatMap((p) => p.literature_ids);
-    const visible = visibleLiteratureSet(db, ids);
-    for (const pair of slice) {
-      if (
-        visible.has(pair.literature_ids[0]) &&
-        visible.has(pair.literature_ids[1])
-      ) {
-        visiblePairs.push(pair);
-        if (visiblePairs.length > limit) break;
-      }
-    }
-  }
-  const hasMore = visiblePairs.length > limit;
-  const page = visiblePairs.slice(0, limit);
+  const scan = latest?.scan ?? null;
+  const updating = versionLinksBackfillPending(db)
+    ? { possible_duplicates_updating: true as const }
+    : {};
+  const { pairs: page, hasMore } = selectVisibleDuplicatePairsPage(
+    db,
+    latest?.pairs ?? [],
+    cursor,
+    limit,
+    visibleLiteratureSql,
+  );
+  if (!page.length) return { scan, items: [], next_cursor: null, ...updating };
   const sides = hydrateSides(
     db,
     page.flatMap((p) => p.literature_ids),
@@ -432,6 +406,7 @@ function queryDuplicates(
     scan,
     items,
     next_cursor: hasMore && items.length ? items.at(-1)!.pair_id : null,
+    ...updating,
   };
 }
 
@@ -440,8 +415,9 @@ function validatePairForMerge(
   pairId: string,
   keep: LiteratureId,
 ): { readonly kept: LiteratureId; readonly removed: LiteratureId } {
-  const latest = latestCompletedScan(db);
-  const pair = latest?.pairs.find((p) => p.pair_id === pairId);
+  const pair = pairId.startsWith("intake:")
+    ? findVersionLinkPair(db, pairId)
+    : latestCompletedScan(db)?.pairs.find((p) => p.pair_id === pairId);
   if (!pair) fail("duplicate-pair-missing");
   const [a, b] = pair.literature_ids;
   if (keep !== a && keep !== b) fail("duplicate-keep-invalid");

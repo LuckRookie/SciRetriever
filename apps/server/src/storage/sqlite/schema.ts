@@ -34,6 +34,11 @@ const {
 }: typeof import("./library-material-levels-schema.js") = await import(
   new URL("./library-material-levels-schema" + suffix, import.meta.url).href
 );
+export const {
+  LITERATURE_VERSION_LINKS_ADDITION,
+}: typeof import("./literature-version-links-schema.js") = await import(
+  new URL("./literature-version-links-schema" + suffix, import.meta.url).href
+);
 const { DEFAULT_DOCUMENT_LEFT_JOIN }: typeof import("./document-defaults.js") =
   await import(new URL("./document-defaults" + suffix, import.meta.url).href);
 // One current catalog layout. This is not a migration ladder or a list of supported historic layouts.
@@ -1496,13 +1501,7 @@ export const IMPORT_FILES_ATTACHMENTS_TABLE_SQL = withColumns(
   ",UNIQUE(batch_id,external_id)",
   [...LITERATURE_ATTACHMENTS_IMPORT_FILE_COLUMNS],
 );
-/**
- * Paper attachments, links and Markdown notes (ADR 0080, literature spec 5.6,
- * user-organization spec 5.9, storage spec 7). A plain additive change (storage
- * spec 4.4): three new tables with their indexes and three nullable columns on
- * `import_files`, no table rebuild, no backfill, not in
- * LIBRARY_STATE_INPUT_TABLES, no triggers.
- */
+/** Paper attachments, links and Markdown notes (ADR 0080, storage spec 4.4): additive tables, indexes and nullable columns on `import_files`. */
 export const LITERATURE_ATTACHMENTS_ADDITION = defineCatalogAddition(
   "literature-attachments",
   [
@@ -1553,6 +1552,7 @@ export const CATALOG_ADDITIONS = [
   PROCESSOR_PROJECTION_DIRTY_ADDITION,
   LIBRARY_MATERIAL_LEVELS_ADDITION,
   MATERIAL_LEVEL_GATING_ADDITION,
+  LITERATURE_VERSION_LINKS_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

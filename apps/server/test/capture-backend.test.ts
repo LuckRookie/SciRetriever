@@ -324,7 +324,7 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
     });
     expect(before.found).toBe(false);
     expect(before.matched_by).toBeNull();
-    expect(before).not.toHaveProperty("possible_duplicates");
+    expect(before.possible_duplicates).toEqual([]);
 
     const [a, b] = await Promise.all([
       f.call(f.key, "pages/save", r),
@@ -785,7 +785,7 @@ it("saves a title-only page into the shared open batch and rejects an empty item
       has_pdf: false,
       pdf_url: null,
     });
-    expect(preview).not.toHaveProperty("possible_duplicates");
+    expect(preview.possible_duplicates).toEqual([]);
     expect(preview).not.toHaveProperty("sha256");
     expect(f.sql("SELECT * FROM intake_batches")).toEqual([]);
     const input = {
@@ -846,7 +846,7 @@ it("saves a title-only page into the shared open batch and rejects an empty item
   }
 }, 30000);
 
-it("treats suspected duplicates as existing in page capture, collects candidates, breaks ties by smallest literature_id, adds folders, supplements missing PDF, and rejects duplicate_decision", async () => {
+it("creates a new literature for suspected duplicates in page capture with possible_duplicates, leaves existing papers untouched, surfaces on detail and duplicates list, and rejects duplicate_decision", async () => {
   const f = await fixture();
   try {
     // Reject removed duplicate_decision field on /pages/save.
@@ -948,23 +948,34 @@ it("treats suspected duplicates as existing in page capture, collects candidates
     const preview = await f.call(f.key, "pages/preview", {
       metadata: similarMetadata,
     });
-    // A candidate is found but not in the library (ADR 0067 §2, E01).
+    // Under 2-D4 (revoking ADR 0079 §3): similarity-only match does NOT treat
+    // the page as already in the library; it reports possible_duplicates so a
+    // save creates a new literature and links suspected duplicates.
     expect(preview).toMatchObject({
-      found: true,
+      found: false,
       collected: false,
       folder_ids: [],
-      matched_by: "similarity",
-      literature_id: expectedWinner,
-      library_title: baseTitle,
+      matched_by: null,
+      literature_id: null,
+      library_title: null,
       has_pdf: false,
     });
-    expect(preview).not.toHaveProperty("possible_duplicates");
-    // Not found is not collected either.
+    expect(preview.possible_duplicates).toHaveLength(2);
+    expect(preview.possible_duplicates[0]).toMatchObject({
+      literature_id: expectedWinner,
+      title: baseTitle,
+    });
+    // Not found and not similar has empty possible_duplicates.
     expect(
       await f.call(f.key, "pages/preview", {
         metadata: { title: "An unrelated synthetic page about catalysts" },
       }),
-    ).toMatchObject({ found: false, collected: false, folder_ids: [] });
+    ).toMatchObject({
+      found: false,
+      collected: false,
+      folder_ids: [],
+      possible_duplicates: [],
+    });
 
     const saved = await f.call(f.key, "pages/save", {
       request_id: randomUUID(),
@@ -972,16 +983,23 @@ it("treats suspected duplicates as existing in page capture, collects candidates
       folder_ids: [targetFolder.folder_id, missingFolder],
       file: { file_name: "supplement.pdf" },
     });
+    expect(saved.literature_id).not.toBe(expectedWinner);
+    expect(saved.literature_id).not.toBe(candA);
+    expect(saved.literature_id).not.toBe(candB);
     expect(saved).toMatchObject({
-      literature_id: expectedWinner,
-      matched_by: "similarity",
-      library_title: baseTitle,
+      disposition: "created",
+      matched_by: null,
+      library_title: null,
       missing_folder_ids: [missingFolder],
       file: { action: "upload", status: "pending" },
     });
-    expect(["matched", "enriched"]).toContain(saved.disposition);
+    expect(saved.possible_duplicates).toHaveLength(2);
+    expect(saved.possible_duplicates[0]).toMatchObject({
+      literature_id: expectedWinner,
+      title: baseTitle,
+    });
 
-    // Upload supplements the missing primary PDF on the similarity-matched paper.
+    // Upload attaches the PDF as the primary PDF on the NEW literature, leaving candidates untouched.
     const bytes = workbenchPdf();
     const delivery = await fetch(
       `${f.server.origin}/api/v1/intake/batches/${saved.batch_id}/files/${saved.file.file_id}/bytes`,
@@ -998,33 +1016,67 @@ it("treats suspected duplicates as existing in page capture, collects candidates
     expect(delivery.status).toBe(200);
     expect((await delivery.json()).result.file.status).toBe("uploaded");
 
-    const detail = await f.app.library.detail(expectedWinner);
-    expect(detail.collected).toBe(true);
-    // Saved, the candidate is the library's: the preview says so, and names
-    // the folder it is in, not that folder's parent.
+    // Existing candidate stays uncollected, with no web-capture observation, no PDF, and no folder.
+    const existingDetail = await f.app.library.detail(expectedWinner);
+    expect(existingDetail.collected).toBe(false);
+    expect(existingDetail.primary_pdf).toBeNull();
     expect(
-      await f.call(f.key, "pages/preview", { metadata: similarMetadata }),
-    ).toMatchObject({
-      found: true,
-      collected: true,
-      folder_ids: [targetFolder.folder_id],
-      literature_id: expectedWinner,
-      has_pdf: true,
-    });
-    expect(detail.primary_pdf).not.toBeNull();
+      existingDetail.metadata_observations.some(
+        (o) => o.provenance.source_name === "web-capture",
+      ),
+    ).toBe(false);
     expect(
-      detail.metadata_observations.some(
+      existingDetail.possible_duplicates?.map((d) => d.literature_id),
+    ).toContain(saved.literature_id);
+
+    // Newly created paper owns the web-capture observation, primary PDF, folder, and possible_duplicates.
+    const createdDetail = await f.app.library.detail(saved.literature_id);
+    expect(createdDetail.collected).toBe(true);
+    expect(createdDetail.primary_pdf).not.toBeNull();
+    expect(
+      createdDetail.metadata_observations.some(
         (o) => o.provenance.source_name === "web-capture",
       ),
     ).toBe(true);
     expect(
+      createdDetail.possible_duplicates?.map((d) => d.literature_id),
+    ).toEqual([expectedWinner, candA === expectedWinner ? candB : candA]);
+    expect(
+      f.sql(
+        `SELECT folder_id, literature_id FROM folder_members WHERE literature_id='${saved.literature_id}'`,
+      ),
+    ).toEqual([
+      { folder_id: targetFolder.folder_id, literature_id: saved.literature_id },
+    ]);
+    expect(
       f.sql(
         `SELECT folder_id, literature_id FROM folder_members WHERE literature_id='${expectedWinner}'`,
       ),
-    ).toEqual([
-      { folder_id: targetFolder.folder_id, literature_id: expectedWinner },
-    ]);
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
+    ).toEqual([]);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(3);
+
+    // Suspected duplicate relation is immediately queryable in duplicates_query (before any full scan) and mergeable.
+    const dupList = await f.app.duplicates.query({});
+    const dupPair = dupList.items.find(
+      (pair) =>
+        pair.literatures.some((s) => s.literature_id === saved.literature_id) &&
+        pair.literatures.some((s) => s.literature_id === expectedWinner),
+    );
+    expect(dupPair).toBeDefined();
+    await f.app.duplicates.merge({
+      pair_id: dupPair!.pair_id,
+      keep: expectedWinner,
+    });
+    expect(
+      (await f.app.library.detail(expectedWinner)).possible_duplicates?.some(
+        (d) => d.literature_id === saved.literature_id,
+      ),
+    ).toBe(false);
+    expect(
+      (await f.app.duplicates.query({})).items.some(
+        (pair) => pair.pair_id === dupPair!.pair_id,
+      ),
+    ).toBe(false);
   } finally {
     await f.close();
   }

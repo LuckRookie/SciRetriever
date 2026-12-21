@@ -295,12 +295,13 @@ WebPageData                         # 规则见文献与材料 6.4.5
                                     # 页面上像 PDF 的链接，最多 50 条；0.2.0 及更早的扩展不交，视为空
 
 IntakePagePreview
-  found: bool                       # 库里有这一篇（文献库或候选），含按相似认定
+  found: bool                       # 库里有这一篇（文献库或候选），仅严格身份命中时为 true
   collected: bool                   # found 且在文献库；候选为 false，收藏会把它收进文献库（ADR 0067 第 3 节）
   folder_ids?: tuple[FolderId, ...] # collected 时它直接所在的文件夹（不含上级，撤回的文件夹与成员不算）；候选与没找到为空；2026-12-15 之前的服务不返回
-  matched_by: "identity" | "similarity" | None   # 已在库时：按标识（含严格后备键）或按相似（疑似重复）
+  matched_by: "identity" | None     # 已在库时：仅按严格标识（含严格后备键）
   literature_id: LiteratureId | None
   library_title: str | None         # 已在库时为库里那一篇的当前标题
+  possible_duplicates?: tuple[{literature_id, title, first_author, publication_year, similarity}, ...]  # 未严格命中但库里有疑似重复候选时列出（最多 3 项）
   metadata: LiteratureMetadata      # 服务端从页面读出的书目
   has_pdf: bool
   pdf_url: str | None               # 服务端给出的下载地址；扩展照它下载
@@ -315,9 +316,10 @@ IntakePageResult
   batch_id: IntakeBatchId
   item_id: str
   literature_id: LiteratureId | None   # 当前页就是 PDF 时，文件交齐、认出之后才有
-  disposition: "created" | "enriched" | "matched" | None
-  matched_by: "identity" | "similarity" | None   # 已在库（enriched 或 matched）时：按标识或按相似
-  library_title: str | None         # 已在库时为那一篇的当前标题
+  disposition: "created" | "enriched" | "matched" | "restored" | None
+  matched_by: "identity" | None        # 已在库（enriched/matched/restored）时为 "identity"；新建（含疑似重复新建）时为 None
+  library_title: str | None            # 已在库时为那一篇的当前标题；新建时为 None
+  possible_duplicates?: tuple[{literature_id, title, first_author, publication_year, similarity}, ...]  # 新建时若命中疑似重复候选则列出（最多 3 项，同步记在 intake_items）
   metadata: {status: "completed" | "partial" | "failed" | "unavailable" | "pending", job_id: str | None, code: str | None}
                                     # 补全在保存之后于后台进行，第一次回执为 pending；同一请求重放读到最终结果
   missing_folder_ids: tuple[FolderId, ...]

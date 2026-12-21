@@ -154,6 +154,15 @@ const duplicatesModule = await import(
     import.meta.url,
   ).href
 );
+const intakeDuplicatesModule: typeof import("./intake-duplicate-pairs.js") =
+  await import(
+    new URL(
+      import.meta.url.endsWith(".ts")
+        ? "./intake-duplicate-pairs.ts"
+        : "./intake-duplicate-pairs.js",
+      import.meta.url,
+    ).href
+  );
 const attachmentsModule: typeof import("./attachments-engine.js") =
   await import(
     new URL(
@@ -5796,15 +5805,21 @@ function literatureDetailSnapshot(
     const other_versions = versionRows.map((row: Dynamic) =>
       searchItem(row.literature_id, undefined, versionTexts),
     );
+    const live = deletedAt === null;
+    const visSql = visibilityModule.visibleLiteratureSql;
+    const countRef = referenceQueryModule.countVisibleSupportedReferences;
+    const readDups =
+      intakeDuplicatesModule.readLiteraturePossibleDuplicatesFields;
+    const lid = String(id);
     const detail = {
       ...searchItem(id, literature, primaryTexts, true),
-      lane2_running: archiveModule.isArchiveLane2Running(db, String(id)),
-      ...(deletedAt === null
+      lane2_running: archiveModule.isArchiveLane2Running(db, lid),
+      ...(live
         ? {}
         : {
             deleted_folder_paths: folderModule.folderPathsForLiterature(
               db,
-              String(id),
+              lid,
             ),
           }),
       intake_batches: intakeModule.intakeMemberships(db, id),
@@ -5815,24 +5830,11 @@ function literatureDetailSnapshot(
         (a: Dynamic) => a.literature_asset.role !== "primary-pdf",
       ),
       other_versions,
-      reference_count:
-        deletedAt === null
-          ? referenceQueryModule.countVisibleSupportedReferences(
-              db,
-              String(id),
-              "references",
-              visibilityModule.visibleLiteratureSql,
-            )
-          : 0,
-      cited_by_count:
-        deletedAt === null
-          ? referenceQueryModule.countVisibleSupportedReferences(
-              db,
-              String(id),
-              "cited-by",
-              visibilityModule.visibleLiteratureSql,
-            )
-          : 0,
+      ...(live
+        ? readDups(db, lid, String(literature.meta_literature_id), visSql)
+        : { possible_duplicates: [] }),
+      reference_count: live ? countRef(db, lid, "references", visSql) : 0,
+      cited_by_count: live ? countRef(db, lid, "cited-by", visSql) : 0,
     };
     if (!nested) db.exec("COMMIT");
     return { detail };

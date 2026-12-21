@@ -84,18 +84,26 @@ export function withIdentifier(
 }
 
 /**
- * How the library took the page for one of its papers (ADR 0079 §3): the
- * same identifier (or strict fallback key), or a bibliography similar
- * enough (a possible duplicate, the most similar paper taken).
+ * How the library matched the page to an existing paper (2-D4, revoking
+ * ADR 0079 §3): only strict identity (`"identity"`, identifier or strict
+ * fallback key) merges into an existing literature; similarity-only hits create
+ * a new paper and list candidates in `possible_duplicates`.
  */
-export type MatchedBy = "identity" | "similarity";
+export type MatchedBy = "identity";
+interface PossibleDuplicate {
+  literature_id: string;
+  title: string | null;
+  first_author: string | null;
+  publication_year: number | null;
+  similarity: number;
+}
 /**
  * The library's preview of a page (`/api/v1/intake/pages/preview`): what it
- * read from the page, and whether it holds the paper — found by identifier
- * or by similarity, either way that paper. Nothing is written.
+ * read from the page, and whether it holds the paper by strict identity.
+ * Nothing is written.
  */
 export interface Lookup {
-  /** In the catalog: the library's paper or a candidate (ADR 0067 §2). */
+  /** In the catalog by strict identity: the library's paper or a candidate (ADR 0067 §2). */
   found: boolean;
   /**
    * Found and in the library; false for a candidate, which collecting takes
@@ -111,6 +119,7 @@ export interface Lookup {
   matched_by: MatchedBy | null;
   literature_id: string | null;
   library_title: string | null;
+  possible_duplicates?: PossibleDuplicate[];
   metadata: {
     title: string | null;
     authors: { display_name: string }[];
@@ -156,6 +165,8 @@ export interface CaptureResult {
   matched_by: MatchedBy | null;
   /** Already in the library: that paper's title. */
   library_title: string | null;
+  /** Newly created paper with similar library candidates (2-D4). */
+  possible_duplicates?: PossibleDuplicate[];
   metadata: { status: string; job_id: string | null; code: string | null };
   missing_folder_ids: string[];
   file: FileStatus | null;

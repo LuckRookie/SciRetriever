@@ -73,6 +73,7 @@ export interface StoredCapture {
   metadata: CaptureResult["metadata"] | null;
   accepted: StoredCaptureAccepted | null;
   follow_up: StoredCaptureFollowUp | null;
+  possible_duplicates: IntakeBatchItem["possible_duplicates"];
   file: CaptureResult["file"];
 }
 export type CaptureRead =
@@ -256,12 +257,16 @@ export function readCapture(
     .get(r.item_id);
   const item = db
     .prepare(
-      "SELECT file_name,recognition_json FROM intake_items WHERE item_id=?",
+      "SELECT file_name,recognition_json,possible_duplicates_json FROM intake_items WHERE item_id=?",
     )
     .get(r.item_id);
   const work: IntakeItemWork | null = item?.recognition_json
     ? JSON.parse(String(item.recognition_json))
     : null;
+  const possible_duplicates: IntakeBatchItem["possible_duplicates"] =
+    item?.possible_duplicates_json
+      ? JSON.parse(String(item.possible_duplicates_json))
+      : [];
   const { result, follow_up, metadata, accepted } = splitResultJson(
     row.result_json === null ? null : String(row.result_json),
   );
@@ -283,6 +288,7 @@ export function readCapture(
     metadata,
     accepted,
     follow_up,
+    possible_duplicates,
     file: file
       ? (readImportStorage(db, {
           op: "file",

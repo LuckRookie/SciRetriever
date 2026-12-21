@@ -423,33 +423,62 @@ it("takes a paper already in the library, or one similar to it, for that paper: 
   const similar = await popup({
     library: library(
       lookup({
-        found: true,
-        collected: true,
-        matched_by: "similarity",
-        literature_id: "00000000-0000-4000-8000-0000000000a1",
-        library_title: "In library",
+        found: false,
+        collected: false,
+        matched_by: null,
+        literature_id: null,
+        library_title: null,
+        possible_duplicates: [
+          {
+            literature_id: "00000000-0000-4000-8000-0000000000a1",
+            title: "In library",
+            first_author: "Alice Smith",
+            publication_year: 2024,
+            similarity: 0.96,
+          },
+        ],
       }),
       {
-        disposition: "enriched",
-        matched_by: "similarity",
-        library_title: "In library",
+        disposition: "created",
+        matched_by: null,
+        library_title: null,
+        possible_duplicates: [
+          {
+            literature_id: "00000000-0000-4000-8000-0000000000a1",
+            title: "In library",
+            first_author: "Alice Smith",
+            publication_year: 2024,
+            similarity: 0.96,
+          },
+        ],
       },
     ),
   });
   try {
     const tab = similar.tab;
-    await tab.getByText("已在库 · 尚无 PDF").waitFor();
-    await tab.getByText("按书目相似度匹配到文献库中的文献").waitFor();
+    await tab
+      .getByText(
+        "与库里《In library》可能是同一篇的不同版本，收藏后将新建一篇。",
+      )
+      .waitFor();
+    expect(await tab.getByText(/按(?:书目)?相似度匹配/u).count()).toBe(0);
     expect(await tab.getByLabel("连同 PDF").isChecked()).toBe(true);
     await chooseFolder(tab, "电解质");
     const shots = process.env.SCIRETRIEVER_WEB_0079_SHOTS;
     if (shots) {
       await tab.setViewportSize({ width: 360, height: 420 });
-      await tab.screenshot({ path: join(shots, "extension-in-library.png") });
+      await tab.screenshot({
+        path: join(shots, "extension-in-library.png"),
+      });
     }
     await tab.getByRole("button", { name: "收藏", exact: true }).click();
-    await tab.getByText("已将《In library》放入文件夹「电解质」。").waitFor();
+    await tab
+      .getByText(
+        "已新建；与库里《In library》可能是同一篇的不同版本，可在疑似重复中处理，并放入文件夹「电解质」。",
+      )
+      .waitFor();
     await tab.getByText("PDF 已上传。").waitFor();
+    expect(await tab.getByText(/按(?:书目)?相似度匹配/u).count()).toBe(0);
     if (shots)
       await tab.screenshot({
         path: join(shots, "extension-in-library-done.png"),
@@ -827,7 +856,7 @@ it("files a PDF page's paper already in the library only with the PDF, and waits
       pdfLookup({
         found: true,
         collected: true,
-        matched_by: "similarity",
+        matched_by: "identity",
         literature_id: "00000000-0000-4000-8000-0000000000a1",
         library_title: "In library",
         has_pdf: true,
@@ -843,7 +872,7 @@ it("files a PDF page's paper already in the library only with the PDF, and waits
       {
         literature_id: "00000000-0000-4000-8000-0000000000a1",
         disposition: "matched",
-        matched_by: "similarity",
+        matched_by: "identity",
         library_title: "In library",
       },
     ),

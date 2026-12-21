@@ -353,7 +353,7 @@ export interface AddedAtBackfillCursor {
 }
 
 /** Rebuild `library_ordered_members` in bounded slices without re-scanning unrelated tables. */
-export function backfillAddedAtMembers(
+function backfillAddedAtMembers(
   prepare: (sql: string) => StatementSync,
   limit: number,
   rawCursor: unknown,
@@ -392,5 +392,29 @@ export function backfillAddedAtMembers(
       stage,
       after_rowid: previous === null ? null : String(previous),
     },
+  };
+}
+
+export function runAddedAtBackfillStep(
+  prepare: (sql: string) => StatementSync,
+  cursor: unknown,
+  defaultKeys: number,
+  drainDirty: (keys: number) => number,
+  visit: (step: (keys: number) => boolean) => void,
+  moreAfter: boolean,
+) {
+  let repaired = 0;
+  let state = { done: false, cursor };
+  const step = (keys: number) => {
+    repaired += drainDirty(keys);
+    state = backfillAddedAtMembers(prepare, keys, state.cursor);
+    return !state.done;
+  };
+  visit(step);
+  void defaultKeys;
+  return {
+    done: state.done,
+    cursor: state.cursor,
+    value: { rebuilt: 0, repaired, more: !state.done || moreAfter },
   };
 }

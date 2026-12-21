@@ -51,6 +51,7 @@ import {
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
+  LITERATURE_VERSION_LINKS_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
   SCHEMA_FINGERPRINT,
   SCHEMA_MANIFEST,
@@ -369,6 +370,7 @@ it("installs the unresolved-issue index on the existing layout while old readers
             backfill_cursor: null,
           },
           { name: LITERATURE_ATTACHMENTS_ADDITION.name },
+          { name: LITERATURE_VERSION_LINKS_ADDITION.name },
           { name: MATERIAL_LEVEL_GATING_ADDITION.name },
           { name: PROCESSOR_PROJECTION_DIRTY_ADDITION.name },
           { name: READING_MARKS_CONTINUED_ADDITION.name },
@@ -476,6 +478,7 @@ it("keeps known DDL exact and refuses an incompatible or non-additive applicatio
         { name: LIBRARY_TRASH_ADDITION.name },
         // ADR 0080 / commit 758c4254: literature-attachments catalog addition.
         { name: LITERATURE_ATTACHMENTS_ADDITION.name },
+        { name: LITERATURE_VERSION_LINKS_ADDITION.name },
         { name: MATERIAL_LEVEL_GATING_ADDITION.name },
         { name: PROCESSOR_PROJECTION_DIRTY_ADDITION.name },
         { name: READING_MARKS_CONTINUED_ADDITION.name },

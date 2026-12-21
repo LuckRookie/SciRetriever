@@ -66,6 +66,8 @@ const DETAIL_OPTIONAL_KEYS = [
   "draft_facts",
   "text_level",
   "metadata_observations_count",
+  "possible_duplicates",
+  "possible_duplicates_updating",
 ] as const;
 
 export function optionalDetailFieldKeys(

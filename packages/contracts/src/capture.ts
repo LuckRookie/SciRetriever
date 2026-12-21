@@ -70,7 +70,20 @@ export function parseExtensionConnectClaimRequest(
     throw new ContractValidationError(["secret"]);
   return { secret };
 }
-export type IntakePageMatchedBy = "identity" | "similarity";
+/**
+ * How the library matched a captured page to an existing paper (2-D4, revoking
+ * ADR 0079 §3): only strict identity (`"identity"`, identifier or strict
+ * fallback key) merges into an existing literature; similarity-only hits create
+ * a new literature and report `possible_duplicates`.
+ */
+export type IntakePageMatchedBy = "identity";
+export interface IntakePagePossibleDuplicate {
+  readonly literature_id: string;
+  readonly title: string | null;
+  readonly first_author: string | null;
+  readonly publication_year: number | null;
+  readonly similarity: number;
+}
 export class IntakeItemEmptyError extends Error {
   readonly code = "intake-item-empty" as const;
   constructor() {
@@ -172,6 +185,7 @@ export interface IntakePageResult {
   readonly disposition: "created" | "enriched" | "matched" | "restored" | null;
   readonly matched_by: IntakePageMatchedBy | null;
   readonly library_title: string | null;
+  readonly possible_duplicates?: readonly IntakePagePossibleDuplicate[];
   readonly metadata: IntakePageCompletion;
   readonly missing_folder_ids: readonly string[];
   readonly file: IntakeFileStatus | IntakePendingPageFile | null;
@@ -200,6 +214,7 @@ export interface IntakePagePreview {
   readonly matched_by: IntakePageMatchedBy | null;
   readonly literature_id: string | null;
   readonly library_title: string | null;
+  readonly possible_duplicates?: readonly IntakePagePossibleDuplicate[];
   readonly metadata: LiteratureMetadata;
   readonly has_pdf: boolean;
   readonly pdf_url: string | null;

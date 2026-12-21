@@ -19,6 +19,10 @@ import {
   PROCESSOR_PROJECTION_DIRTY_ADDITION,
   seedProjectionReconcileIfNeeded,
 } from "./processor-projection-schema.js";
+import {
+  backfillLiteratureVersionLinksInlineIfSmall,
+  LITERATURE_VERSION_LINKS_ADDITION,
+} from "./literature-version-links-schema.js";
 import { CATALOG_ADDITIONS } from "./schema.js";
 import {
   CatalogSchemaError,
@@ -117,6 +121,18 @@ function rebuildTable(db: DatabaseSync, table: string, sql: string) {
     throw new CatalogSchemaError("catalog-addition-not-additive");
 }
 
+function dropCatalogObject(db: DatabaseSync, key: string) {
+  const [type, name] = key.split(":", 2);
+  if (
+    !type ||
+    !name ||
+    !["table", "index", "trigger", "view"].includes(type) ||
+    !/^[a-z_][a-z0-9_]*$/u.test(name)
+  )
+    throw new CatalogSchemaError("catalog-addition-not-additive");
+  db.exec(`DROP ${type.toUpperCase()} IF EXISTS ${name}`);
+}
+
 /** Convert an internal `CatalogLayoutError` at a storage schema boundary. */
 export function rethrowCatalogLayoutAsSchemaError(error: unknown): void {
   if (error instanceof CatalogLayoutError) {
@@ -133,6 +149,8 @@ function runPostApplyHook(db: DatabaseSync, additionName: string): void {
     seedProjectionReconcileIfNeeded(db);
   if (additionName === LIBRARY_MATERIAL_LEVELS_ADDITION_NAME)
     scheduleMaterialLevelsBackfillIfNeeded(db);
+  if (additionName === LITERATURE_VERSION_LINKS_ADDITION.name)
+    backfillLiteratureVersionLinksInlineIfSmall(db);
 }
 
 /** Applies a built-in addition from the applying release under business admission. */
@@ -177,20 +195,9 @@ export async function applyCatalogAddition(
           if (!isReplaceableProjectionObject(key))
             throw new CatalogSchemaError("catalog-addition-not-additive");
         }
-        const dropObject = (key: string) => {
-          const [type, name] = key.split(":", 2);
-          if (
-            !type ||
-            !name ||
-            !["table", "index", "trigger", "view"].includes(type) ||
-            !/^[a-z_][a-z0-9_]*$/u.test(name)
-          )
-            throw new CatalogSchemaError("catalog-addition-not-additive");
-          db.exec(`DROP ${type.toUpperCase()} IF EXISTS ${name}`);
-        };
         for (const key of addition.drops) {
           if (before.has(key)) {
-            dropObject(key);
+            dropCatalogObject(db, key);
             dropped.add(key);
           }
         }
@@ -213,7 +220,7 @@ export async function applyCatalogAddition(
             ? objectKey(manifestObject(sql))
             : null;
           if (statementKey && addition.replaces.includes(statementKey)) {
-            if (before.has(statementKey)) dropObject(statementKey);
+            if (before.has(statementKey)) dropCatalogObject(db, statementKey);
             replaced.set(statementKey, sql);
           }
           const statement = db.prepare(sql);

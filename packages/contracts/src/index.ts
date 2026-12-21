@@ -3754,6 +3754,8 @@ export interface LiteratureDetail extends LiteratureSearchItem {
   readonly primary_pdf: LiteratureAssetView | null;
   readonly additional_assets: readonly LiteratureAssetView[];
   readonly other_versions: readonly LiteratureSearchItem[];
+  readonly possible_duplicates?: readonly PossibleDuplicateCandidate[];
+  readonly possible_duplicates_updating?: true;
   readonly reference_count: number;
   readonly cited_by_count: number;
 }
@@ -4153,6 +4155,7 @@ export async function parseLiteratureDetail(
     other_versions: Object.freeze(
       array(r.other_versions, []).map(parseLiteratureSearchItem),
     ),
+    ...parsePossibleDuplicatesFields(r),
     reference_count: integer(r.reference_count, [], 0, Number.MAX_SAFE_INTEGER),
     cited_by_count: integer(r.cited_by_count, [], 0, Number.MAX_SAFE_INTEGER),
   });
@@ -4202,17 +4205,19 @@ export * from "./screencast.js";
 export * from "./index-refresh.js";
 export * from "./translation.js";
 export * from "./alignment.js";
-
 export * from "./document-layout.js";
 export * from "./draft-document.js";
 export * from "./intake-page.js";
-
 export * from "./literature-summary.js";
 export * from "./library-trash.js";
 export * from "./sentence-split.js";
 export * from "./key-terms.js";
 export * from "./reading-layers.js";
 export * from "./reading-layers-read.js";
+import {
+  parsePossibleDuplicatesFields,
+  type PossibleDuplicateCandidate,
+} from "./duplicates.js";
 export * from "./duplicates.js";
 export * from "./attachments.js";
 export * from "./notes.js";

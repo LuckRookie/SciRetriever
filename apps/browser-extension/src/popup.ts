@@ -435,12 +435,8 @@ async function lookup(
     },
     "primary",
   );
-  // ADR 0067 §2: found may be the library's paper or a candidate.
+  // Strict identity hit (2-D4): collecting files it, adds missing PDF, and collects candidates.
   const inLibrary = found.found && found.collected !== false;
-  // ADR 0079 §3: the same paper, or the most similar one, is taken for the
-  // library's; collecting files it, adds the PDF it lacks, and takes a
-  // candidate into the library (ADR 0067 §3). One capture per tab: while
-  // the tab is still collecting the page it showed before, “收藏” waits.
   const idle = () => {
     const there = held.includes(folder.value);
     // Asked to fetch the PDF it lacks: that is something to do.
@@ -469,9 +465,6 @@ async function lookup(
         : badge(`候选 · ${pdfState}`, "candidate"),
       places ? h("p", { class: "note" }, places) : null,
       h("h1", {}, found.library_title ?? found.metadata.title ?? "（无标题）"),
-      found.matched_by === "similarity"
-        ? h("p", { class: "note" }, "按书目相似度匹配到文献库中的文献")
-        : null,
       h("label", { for: "folder" }, "文件夹"),
       folder.element,
       pdfChoice,
@@ -482,6 +475,13 @@ async function lookup(
   }
   show(
     h("h1", {}, found.metadata.title ?? page.title ?? "（页面无标题）"),
+    found.possible_duplicates?.length
+      ? h(
+          "p",
+          { class: "note" },
+          `与库里《${found.possible_duplicates[0]!.title ?? "无标题"}》可能是同一篇的不同版本，收藏后将新建一篇。`,
+        )
+      : null,
     found.metadata.authors.length || found.metadata.publication_year
       ? h("p", { class: "byline" }, authorsLine(found.metadata))
       : null,

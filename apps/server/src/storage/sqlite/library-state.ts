@@ -27,13 +27,19 @@ const {
   historicalManualTagSql,
   LIBRARY_ADDED_AT_ORDER_ADDITION,
   LIBRARY_SCALE_ADDITION,
+  LITERATURE_VERSION_LINKS_ADDITION,
 }: typeof import("./schema.js") = await import(
   new URL("./schema" + suffix, import.meta.url).href
 );
 const {
-  backfillAddedAtMembers,
+  runAddedAtBackfillStep,
 }: typeof import("./library-added-at-schema.js") = await import(
   new URL("./library-added-at-schema" + suffix, import.meta.url).href
+);
+const {
+  runVersionLinksBackfillStep,
+}: typeof import("./literature-version-links-schema.js") = await import(
+  new URL("./literature-version-links-schema" + suffix, import.meta.url).href
 );
 const {
   visibleLiteratureSql,
@@ -48,9 +54,11 @@ const {
   backfillLibraryPaging,
   initializeLibraryPaging,
   libraryPagingReady,
+  removeCollectedLiteratures,
 }: typeof import("./library-paging-state.js") = await import(
   new URL("./library-paging-state" + suffix, import.meta.url).href
 );
+export { removeCollectedLiteratures };
 
 export const LIBRARY_STATE_BATCH_SIZE = 256;
 export interface StateSettings {
@@ -173,44 +181,6 @@ export function recordCollectedLiteratures(
   );
 }
 
-/** Return papers to candidates. Only the membership, its entry time and the
- * folder memberships go; every other fact stays. Requires stored membership:
- * while historical evidence still counts, deleting rows would not take effect. */
-export function removeCollectedLiteratures(
-  db: DatabaseSync,
-  targets: LibraryCollectionTargets,
-) {
-  const ids = db
-    .prepare(
-      `SELECT t.literature_id FROM (${targets.sql}) t
-       WHERE EXISTS(SELECT 1 FROM library_collected c WHERE c.literature_id=t.literature_id)`,
-    )
-    .all(...targets.parameters)
-    .map((row) => String(row.literature_id));
-  if (!ids.length) return { removed: 0, folder_members_removed: 0 };
-  const scope = "SELECT value FROM json_each(?)";
-  const json = JSON.stringify(ids);
-  // Folders first: their history trigger re-collects a paper that is still
-  // in library_collected, which is then a no-op.
-  const folder_members_removed = Number(
-    db
-      .prepare(`DELETE FROM folder_members WHERE literature_id IN (${scope})`)
-      .run(json).changes,
-  );
-  const removed = Number(
-    db
-      .prepare(
-        `DELETE FROM library_collected WHERE literature_id IN (${scope})`,
-      )
-      .run(json).changes,
-  );
-  // A later collection takes the time of that collection.
-  db.prepare(
-    `DELETE FROM library_collection_times WHERE literature_id IN (${scope})`,
-  ).run(json);
-  return { removed, folder_members_removed };
-}
-
 export interface LibraryCollectionTargets {
   readonly sql: string;
   readonly parameters: readonly SQLInputValue[];
@@ -327,7 +297,8 @@ export class StoredLibraryState {
       !this.countsReady() ||
       !libraryPagingReady(this.db) ||
       catalogBackfillPending(this.db, LIBRARY_SCALE_ADDITION) ||
-      catalogBackfillPending(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION)
+      catalogBackfillPending(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION) ||
+      catalogBackfillPending(this.db, LITERATURE_VERSION_LINKS_ADDITION)
     );
   }
 
@@ -477,6 +448,10 @@ export class StoredLibraryState {
                 catalogBackfillPending(
                   this.db,
                   LIBRARY_ADDED_AT_ORDER_ADDITION,
+                ) ||
+                catalogBackfillPending(
+                  this.db,
+                  LITERATURE_VERSION_LINKS_ADDITION,
                 ),
             },
             done:
@@ -489,29 +464,35 @@ export class StoredLibraryState {
         },
       }) ??
       runCatalogBackfillBatch(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION, {
-        "library-ordered-members": (cursor) => {
-          let repaired = 0;
-          let state = { done: false, cursor };
-          const step = (keys: number) => {
-            repaired += this.drainDirtySlice(keys);
-            state = backfillAddedAtMembers(this.statement, keys, state.cursor);
-            return !state.done;
-          };
-          if (!shouldYield) step(LIBRARY_STATE_BATCH_SIZE);
-          else visitCatalogBackfillSlices(shouldYield, step);
-          return {
-            done: state.done,
-            cursor: state.cursor,
-            value: {
-              rebuilt: 0,
-              repaired,
-              more:
-                !state.done ||
-                !this.countsReady() ||
-                !libraryPagingReady(this.db),
-            },
-          };
-        },
+        "library-ordered-members": (cursor) =>
+          runAddedAtBackfillStep(
+            this.statement,
+            cursor,
+            LIBRARY_STATE_BATCH_SIZE,
+            (keys) => this.drainDirtySlice(keys),
+            (step) =>
+              shouldYield
+                ? visitCatalogBackfillSlices(shouldYield, step)
+                : void step(LIBRARY_STATE_BATCH_SIZE),
+            !this.countsReady() ||
+              !libraryPagingReady(this.db) ||
+              catalogBackfillPending(
+                this.db,
+                LITERATURE_VERSION_LINKS_ADDITION,
+              ),
+          ),
+      }) ??
+      runCatalogBackfillBatch(this.db, LITERATURE_VERSION_LINKS_ADDITION, {
+        "literature-version-links": (cursor) =>
+          runVersionLinksBackfillStep(
+            this.db,
+            cursor,
+            (step) =>
+              shouldYield
+                ? visitCatalogBackfillSlices(shouldYield, step)
+                : void step(LIBRARY_STATE_BATCH_SIZE),
+            !this.countsReady() || !libraryPagingReady(this.db),
+          ),
       }) ??
       this.refreshProjectionsBatch(shouldYield)
     );
@@ -588,7 +569,8 @@ export class StoredLibraryState {
       more:
         !this.countsReady() ||
         !libraryPagingReady(this.db) ||
-        catalogBackfillPending(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION),
+        catalogBackfillPending(this.db, LIBRARY_ADDED_AT_ORDER_ADDITION) ||
+        catalogBackfillPending(this.db, LITERATURE_VERSION_LINKS_ADDITION),
     };
   }
 }

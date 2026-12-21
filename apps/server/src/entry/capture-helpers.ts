@@ -245,8 +245,9 @@ export async function presentCaptureResult(
   }
   return {
     ...stored.result,
-    matched_by: stored.result.matched_by ?? null,
+    matched_by: stored.result.matched_by === "identity" ? "identity" : null,
     library_title: stored.result.library_title ?? null,
+    possible_duplicates: stored.possible_duplicates,
     file,
     follow_up: presentCaptureFollowUp(stored.follow_up),
   };

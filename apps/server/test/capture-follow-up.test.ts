@@ -362,8 +362,9 @@ it("M03: persists follow-up atomically with accepted and resumes after crash bef
     );
     const atomicItemId = randomUUID();
     const atomicReqId = randomUUID();
-    const now = new Date().toISOString();
-    const day = now.slice(0, 10);
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    const day = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
     await f1.app.database.run({
       kind: "capture_write",
       action: {
@@ -936,7 +937,7 @@ it("M03 (156c): preserves completion reuse and similarity match across crash rep
     });
     expect(f.lookupCalls()).toBe(callsBeforeReplay);
 
-    // 2. Title-only similarity match interrupted after op:accepted and replayed: matched_by stays "similarity".
+    // 2. Title-only similarity hit interrupted after op:accepted and replayed: creates a new paper and preserves possible_duplicates.
     const simTitle = "Quantum Lattice Phase Transition in Layered Cuprates";
     const simSeedReq = captureReq({
       request_id: randomUUID(),
@@ -956,9 +957,16 @@ it("M03 (156c): preserves completion reuse and similarity match across crash rep
     };
     await crashOnceInFolders(simReq);
     const simReplayed = await f.save(simReq);
-    expect(simReplayed.literature_id).toBe(simSeed.literature_id);
-    expect(simReplayed.matched_by).toBe("similarity");
-    expect(simReplayed.library_title).toBe(simTitle);
+    expect(simReplayed.literature_id).not.toBe(simSeed.literature_id);
+    expect(simReplayed.disposition).toBe("created");
+    expect(simReplayed.matched_by).toBeNull();
+    expect(simReplayed.library_title).toBeNull();
+    expect(simReplayed.possible_duplicates).toEqual([
+      expect.objectContaining({
+        literature_id: simSeed.literature_id,
+        title: simTitle,
+      }),
+    ]);
     expect(recCalls).toBeGreaterThanOrEqual(1);
 
     // 3. Two interleaved captures A & B without new identifiers, both with follow_up: 0 new lookup calls.
