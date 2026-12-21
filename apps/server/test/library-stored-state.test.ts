@@ -90,7 +90,7 @@ it("resumes a bounded backfill, serves the current snapshot, and repairs writes 
     expect(await query.counts({})).not.toHaveProperty("status_updating");
     const stored = raw
       .prepare(
-        "SELECT literature_id,status,missing_step FROM library_literature_states ORDER BY literature_id",
+        "SELECT literature_id,status,missing_step,material_level FROM library_literature_states ORDER BY literature_id",
       )
       .all();
     expect(stored).toEqual(

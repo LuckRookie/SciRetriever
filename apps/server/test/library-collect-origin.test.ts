@@ -196,7 +196,7 @@ it("collects concrete versions transactionally and preserves their first selecti
   }
 });
 
-it("uses the complete QuerySelector scope beyond the relevance limit and ignores the browse default", async () => {
+it("uses the complete QuerySelector scope beyond the relevance limit and applies the browse default", async () => {
   const f = await fixture();
   try {
     await f.app.writes.run(async () => {
@@ -236,14 +236,28 @@ it("uses the complete QuerySelector scope beyond the relevance limit and ignores
       executeMaintenance(f.app, "library-collect", {
         selector: { kind: "query", query },
       });
-    expect(await collect(query)).toEqual(result(1001, 1001));
-    expect(await collect({ collection_scope: "collected" })).toEqual(
-      result(1001, 0),
-    );
-    expect(await collect({ publication_year_from: 2026 })).toEqual(
-      result(1, 1),
-    );
-    expect(await collect({ text: "!!!" })).toEqual(result(0, 0));
+    expect(await collect(query)).toEqual({
+      ...result(1001, 1001),
+      collection_scope: "all",
+    });
+    expect(await collect({ collection_scope: "collected" })).toEqual({
+      ...result(1001, 0),
+      collection_scope: "collected",
+    });
+    expect(await collect({ publication_year_from: 2026 })).toEqual({
+      ...result(0, 0),
+      collection_scope: "collected",
+    });
+    expect(
+      await collect({
+        publication_year_from: 2026,
+        collection_scope: "all",
+      }),
+    ).toEqual({ ...result(1, 1), collection_scope: "all" });
+    expect(await collect({ text: "!!!" })).toEqual({
+      ...result(0, 0),
+      collection_scope: "all",
+    });
   } finally {
     await f.close();
   }
@@ -476,7 +490,7 @@ it("shares collection results, business errors and search fields across CLI, MCP
     expect(httpWrite.status).toBe(200);
     expect(await httpWrite.json()).toEqual({
       protocol_version: 1,
-      result: result(1, 1),
+      result: { ...result(1, 1), collection_scope: "all" },
     });
     const items = await checkSearch();
     expect(items).toHaveLength(4);

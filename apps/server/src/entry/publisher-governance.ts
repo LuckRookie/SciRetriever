@@ -219,7 +219,9 @@ export class PublisherGovernanceService {
     } else {
       const query =
         request.selector.kind === "all"
-          ? parseLibrarySearchRequest({ query: {} }).query
+          ? parseLibrarySearchRequest({
+              query: { collection_scope: "all" },
+            }).query
           : parseLibraryQuery(request.selector.query);
       const visited = new Set<string>();
       const seenIds = new Set<string>();

@@ -656,7 +656,7 @@ it("uses actual frequencies for clamped IDF and ranks only the workset prefix th
       "UPDATE literature_search_fts SET title='',content_body=? WHERE rowid=?",
     ).run(terms, n);
     intake.run(id(n), at);
-    insertMember.run(folder, id(n), january);
+    insertMember.run(folder, id(n), at ?? january);
   }
   const query = {
     ...page.query,
@@ -681,8 +681,8 @@ it("uses actual frequencies for clamped IDF and ranks only the workset prefix th
       [id(2), id(3)].includes(String(literature_id)),
     ),
     { literature_id: id(1), relevance: null, workset_at: january },
+    { literature_id: id(4), relevance: null, workset_at: january },
     { literature_id: id(5), relevance: null, workset_at: january },
-    { literature_id: id(4), relevance: null, workset_at: null },
   ]);
   expect(libraryCounts(db, query, page.ftsQuery).total).toBe(5);
   expect(libraryFacets(db, query, page.ftsQuery, 5).total).toBe(5);
@@ -736,7 +736,7 @@ it("uses actual frequencies for clamped IDF and ranks only the workset prefix th
     cursor = result.next_cursor;
   } while (cursor && actual.length <= 5);
   expect(cursor).toBeNull();
-  expect(actual).toEqual([id(2), id(3), id(1), id(5), id(4)]);
+  expect(actual).toEqual([id(2), id(3), id(1), id(4), id(5)]);
 });
 
 it("binds a separately resumable window cursor to the normalized query", async () => {
@@ -927,9 +927,9 @@ it("reuses one raw window for changed filters, quick counts, facets and sort", a
   await expect(service.counts(other, undefined, window_cursor)).rejects.toThrow(
     invalid,
   );
-  expect(() =>
+  await expect(
     service.facets({ query: other, limit: 10, window_cursor }),
-  ).toThrow(invalid);
+  ).rejects.toThrow(invalid);
   await expect(
     service.search({
       query: { ...query, collection_scope: "collected" },

@@ -25,6 +25,7 @@ import { LIBRARY_ADDED_AT_ORDER_ADDITION } from "../src/storage/sqlite/schema.js
 import { SqliteWorker } from "../src/storage/sqlite/worker.js";
 import {
   expectCatalogAdditionRequired,
+  expectedAdditionsFrom,
   initializeCatalogWithoutAddition,
 } from "./catalog-schema-apply-fixture.js";
 
@@ -1005,6 +1006,11 @@ describe("library table sorts, row fields, >10k limits, and added-at migration",
         preDrainDb.close();
       }
 
+      for (const addition of expectedAdditionsFrom(
+        "processor-projection-dirty",
+      ))
+        await applyDeclaredCatalogAddition(catalogPath, addition);
+
       worker = new SqliteWorker(catalogPath);
       const library = new LiteratureQueryService(worker);
       await worker.configureLibraryState(6, "vlm-engine");
@@ -1336,6 +1342,10 @@ describe("library table sorts, row fields, >10k limits, and added-at migration",
         catalogPath,
         LIBRARY_ADDED_AT_ORDER_ADDITION.name,
       );
+      for (const addition of expectedAdditionsFrom(
+        "processor-projection-dirty",
+      ))
+        await applyDeclaredCatalogAddition(catalogPath, addition);
       worker = new SqliteWorker(catalogPath);
       const library = new LiteratureQueryService(worker);
       await worker.configureLibraryState(6, "vlm-engine");
