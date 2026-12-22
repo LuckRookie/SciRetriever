@@ -866,6 +866,10 @@ Context 是临时读取结果，不持久化成 KnowledgeArtifact。若用户要
 
 **显式重建与验证**：`build()` 始终完整读源、创建新 generation，保留原整代校验/CAS；不复用旧 FTS 文字。`verify()` 逐篇从源重算预期条目，与 active 的条目和文字逐项比较，再执行 SQLite/外键健康检查、FTS integrity-check 和整份内容/倒排哈希。成功返回 `IndexVerificationResult {schema_version:1,status:"verified",generation_id,source_revision,entry_count,source_count,elapsed_ms}`。完整哈希扫描在业务写入 admission 外形成有界证明，最终短事务复核数据版本并保存证书；期间有来源或索引变化返回 index-stale，不把并发变化误标为损坏。
 
+**索引的文字**：文档条目的正文与译文先经 `readableText`（`retrieval/readable-text.ts`）去掉 Markdown 图片、标题记号与 HTML 标签，再切词；表格单元格、题注与公式保留。尖括号里是 HTML 标准的元素名才算标签，单字母的元素（`a`、`b`、`i`、`p`、`q`、`s`、`u`）还要在同一段里成对；`<S2>`、`<sigma>`、`x<y>z` 是记号，原样保留。去掉之后没有词的段不进索引；整个版本都没有词时保留它的第一条（正文为空），用来表示这个来源已经处理。2026-12-22 之前写入的条目带着标记文字，`text_rule` 不因此改变：`index-status` 不报过时，检索照常；增量刷新只把来源有变化的文献换成新写法，不会触发全量重建；`verify-index` 逐篇接受两种写法之一，不判为损坏。旧条目在重写之前仍会被 `images`、`table`、`td` 这类标记词命中，片段照样是去掉标记的原文，只有标记的段不返回。换回 2026-12-22 之前的构建时检索照常，但旧构建的 `verify-index` 只认旧写法，会把新写法的条目判为损坏并停用索引；换回之后不要核验，需要核验时先用旧构建重建。
+
+**只重写有全文的文献**：`maintenance refresh-index --full-text` 逐篇重新写入有固定文档版本的文献，不论来源有没有变化，然后照常增量刷新。每篇用增量刷新的同一个接纳事务替换，不建新的代，不改库结构；期间服务照常读写，某篇中途变化时只重读这一篇；中断之后可以重新执行。它持有工作者锁，后台刷新等它结束。只有 CLI 提供。
+
 **容量**：索引没有篇数、条目数或总文字量的上限。单个来源（一篇的元数据，或一个固定文档版本）写入索引的文字最多 64 MiB，超过时这次刷新或重建以 `index-limit` 失败。暂存或写入时磁盘或配额用尽（ENOSPC、EDQUOT、EFBIG）返回 `index-storage-full`。服务启动时，如果上一次刷新以 `index-limit` 失败，自动重新排队一次；仍超过单个来源上限的会再次失败，不循环重试。
 
 **退役代回收**：成功切换 active 后，以及下一次增量刷新比对来源前，持 generation 锁清理全部非 active 代，包括旧 ready 代与中断遗留的 building 暂存；当前结构不保存 failed 状态。每个事务通过 catalog admission 最多删除 128 个条目及对应 FTS 行，并以 1 MiB 原 FTS 文字为批次目标；单条超过目标时独立处理以继续进展。每批重读 active 并拒绝删除它，批次间释放写入 admission；只有条目清空才删除代头，不用一次外键级联删除整代。取消保留已提交回收；已经发布的 active 不撤销，剩余旧代下次刷新续清。回收不改变源 revision，也不自动 VACUUM；释放的页供 SQLite 复用。
@@ -886,13 +890,13 @@ index-status 另有三个可选字段。`index_state=ready|missing|corrupt` 在�
 
 显式增量刷新和后台重建共用持久队列与工作者锁。sidecar 的私有 rebuild_requested/rebuild_settled 记录最新重建意图与已结算序列，不进入 IndexRefreshStatus；旧 sidecar 缺这些字段仍可读。它们区分正在执行的操作和排队意图，保留重建期间的新请求，并使取消/进程关闭后的重建下次继续按重建执行。已结算的失败不会无限重建；显式新请求可重试。请求在通过认证并持久接纳后属于 Application，浏览器连接断开不取消；关闭 Application 则停止本次执行并保留未完成意图。
 
-| 动作          | HTTP                                                               | CLI                       | MCP                                |
-| ------------- | ------------------------------------------------------------------ | ------------------------- | ---------------------------------- |
-| 读取状态      | POST /api/v1/query/index-status，request `{}`                      | maintenance index-status  | index_status                       |
-| 增量刷新      | POST /api/v1/maintenance/index-refresh，request `{kind:"refresh"}` | maintenance refresh-index | refresh_index                      |
-| 完整重建/修复 | POST /api/v1/maintenance/rebuild-index，request `{kind:"rebuild"}` | maintenance rebuild-index | rebuild_index                      |
-| 后台重建      | 同上，request `{kind:"rebuild",background:true}`                   | 使用同步重建命令          | rebuild_index，`{background:true}` |
-| 完整核验      | POST /api/v1/maintenance/verify-index，request `{kind:"verify"}`   | maintenance verify-index  | verify_index                       |
+| 动作          | HTTP                                                               | CLI                                                         | MCP                                |
+| ------------- | ------------------------------------------------------------------ | ----------------------------------------------------------- | ---------------------------------- |
+| 读取状态      | POST /api/v1/query/index-status，request `{}`                      | maintenance index-status                                    | index_status                       |
+| 增量刷新      | POST /api/v1/maintenance/index-refresh，request `{kind:"refresh"}` | maintenance refresh-index（`--full-text` 重写有全文的文献） | refresh_index                      |
+| 完整重建/修复 | POST /api/v1/maintenance/rebuild-index，request `{kind:"rebuild"}` | maintenance rebuild-index                                   | rebuild_index                      |
+| 后台重建      | 同上，request `{kind:"rebuild",background:true}`                   | 使用同步重建命令                                            | rebuild_index，`{background:true}` |
+| 完整核验      | POST /api/v1/maintenance/verify-index，request `{kind:"verify"}`   | maintenance verify-index                                    | verify_index                       |
 
 HTTP 继续使用 protocol_version=1 封套和现有维护认证/Origin/CSRF。增量刷新和后台重建立即返回 IndexRefreshStatus，后续通过 index-status 读取进度；不带 background 的同步重建继续返回原 generation receipt，并可由请求取消。CLI refresh-index 等到队列结算后返回状态，失败输出同一状态且退出码 3；MCP refresh_index 立即返回排队状态。显式成功重建清除失败，验证不自动修复源或投影。其它短命进程退出时可留下已接纳请求，由长驻 Web 或下一次 Application 续跑。scheduled 只表示排队事实，不承诺固定完成时间。
 
@@ -910,9 +914,10 @@ HTTP 继续使用 protocol_version=1 封套和现有维护认证/Origin/CSRF。�
 
 统一检索（合同 `packages/contracts/src/unified-search.ts`，服务 `UnifiedSearchService`，HTTP `POST /api/v1/query/unified-search`，MCP 按需只读工具 `search_unified`）用同一请求同时检索书目（`bibliography`）、正文片段（`passage`）与加工结果（`result`）三路；当 `kinds` 为真子集时只执行被选中的分支，不跑未选分支的 SQL 与水合。三路共享同一套范围谓词构造器（默认 `scope.collection_scope: "collected"`，支持 `literature_ids`、文件夹及子树、标签 `any`/`primary`、`min_material_level`、`text_levels`、`has_primary_pdf`、`statuses`、年份、语言、出版形式与文章类型；加工结果通过 `processor_result_literatures` 叠加同套文献谓词）。
 
-- **正文独立索引（`retrieval_document_fts`）**：由增补集 `retrieval-document-fts` 提供，仅索引 `retrieval_entries.kind='document' AND is_default=1` 的正文单元与译文（与百万级 `metadata` 行解耦）。回填未完成前，正文路标 `passage-index-partial` 并退回既有 `retrieval_fts`；`search_context` 与 `/context` 在该表就绪且未指定显式非默认版本时同样复用 `retrieval_document_fts`，对外合同不变。统一检索正文路使用有界 `ORDER BY rowid DESC LIMIT 4000` + `bm25(retrieval_document_fts, 4.0, 1.0)`，同一单元原文与译文折叠保留较优分，每篇文献最多留前 3 个片段；列表水合直接从 SQLite 投影取摘要与定位锚点，不做整文 Markdown SHA-256 验签（打开阅读页或调用 `search_context` 时仍完整验签）。
+- **正文独立索引（`retrieval_document_fts`）**：由增补集 `retrieval-document-fts` 提供，仅索引 `retrieval_entries.kind='document' AND is_default=1` 的正文单元与译文（与百万级 `metadata` 行解耦）。回填未完成前，正文路标 `passage-index-partial` 并退回既有 `retrieval_fts`；`search_context` 与 `/context` 在该表就绪且未指定显式非默认版本时同样复用 `retrieval_document_fts`，对外合同不变。统一检索正文路使用有界 `ORDER BY rowid DESC LIMIT 4000` + `bm25(retrieval_document_fts, 4.0, 1.0)`，只匹配正文列（`body : (...)`），章节标题带检索词而正文没有的段不算命中。同一单元原文与译文折叠保留较优分，每篇文献最多留前 3 个片段。
+- **正文命中的原文**（`retrieval/unified-search-passages.ts`）：`snippet` 是论文原文（译文命中是已存译文），与建索引用同一个 `readableText` 去掉标记，以命中词为中心，最长约 300 字符。只读该单元的字节区间，并核对索引记下的 `unit_sha256`，不核验整篇闭合；同一篇另读一次结构文件并核对 sha256（章节标题的原样文字只在那里，索引里的已折叠大小写）。同时读取的文献不超过 8 篇。读不到或不符时只缺这一条，由后面的名次补上，`gaps` 记 `passage-source-unavailable` 与文献 ID，不退回索引文字。结构标注里角色为 `references`/`si-references`、或列在 `references[].segment_ids` 中的段标 `in_references: true`。每篇在排名里仍至多占 3 个名次，候选多取到 10 段；翻页第一次遇到某篇时读一次它的结构标注，正文在前、参考文献在后，依次放进这篇的名次，并记在缓存的排名里，之后各页沿用。标注读不到时按相关度次序，同样记下；没有结构标注的文档不标。
 - **书目路与加工结果路**：融合模式下书目路 `literature_search_fts` 单窗扫描上限 10,000、取前 200（仅选书目一路时放宽至 75,000，支持同一窗口内按 `window_offset` 续读剩余命中及更早窗口续翻）；显式 `literature_ids`、小文件夹或已收录集合（`<= 8,000` 篇）走成员驱动精确查全。加工结果路独立使用有界 `4,000` 窗 BM25 + `freshness_rank ASC`，始终叠加 `visibleLiteratureSql` 可见性过滤，每结果最多留前 2 条记录，列表直接从 `processor_record_projection` 投影字段与摘要（不读磁盘文件）。
-- **纯 RRF 融合与翻页**：采用 `score_rule: "rrf-v1"`（`k = 60`、三路等权 `1.0`、不做跨路加分、`freshness === "stale"` 的加工结果乘以 `0.7`），同分按 `(bibliography < passage < result, 稳定主键)` 破平。任一路窗口内命中数大于实际入选数时 `branch_summary` 标 `capped: true` 且 `coverage` 为 `"partial"`。多路融合上限 `FUSION_CAP = 300`（超限置 `fusion_capped: true`）；排序后的轻量主键表缓存在进程内有界 LRU（最多 64 份，TTL 5 分钟），缓存命中时 O(1) 切片并对当前页（`<= 50` 条）重新过一遍可见性后水合，缓存失效或重启后凭游标 `fingerprint` 确定性重算并校验 `snapshot_tokens`（不一致返回 `unified-search-cursor-invalid`）；单路查询超出 300 名后自动切换 `mode: "single-branch"` 继续翻页至 1,000（书目单路继续读完同窗口剩余命中并切至更早 75,000 窗口）。
+- **纯 RRF 融合与翻页**：采用 `score_rule: "rrf-v1"`（`k = 60`、三路等权 `1.0`、不做跨路加分、`freshness === "stale"` 的加工结果乘以 `0.7`），同分按 `(bibliography < passage < result, 稳定主键)` 破平。任一路窗口内命中数大于实际入选数时 `branch_summary` 标 `capped: true` 且 `coverage` 为 `"partial"`。多路融合上限 `FUSION_CAP = 300`（超限置 `fusion_capped: true`）；排序后的轻量主键表缓存在进程内有界 LRU（最多 64 份，TTL 5 分钟），缓存命中时 O(1) 切片并对当前页（`<= 50` 条）重新过一遍可见性后水合，缓存失效或重启后凭游标 `fingerprint` 确定性重算并校验 `snapshot_tokens`（不一致返回 `unified-search-cursor-invalid`）；`rank` 按实际返回的条目连续编号（游标 `v: 2`，旧游标按失效处理）；同一篇内换位的正文命中保留自己的 `rrf_score`，所以分数不随名次单调；单路查询超出 300 名后自动切换 `mode: "single-branch"` 继续翻页至 1,000（书目单路继续读完同窗口剩余命中并切至更早 75,000 窗口）。
 
 ### 4.8 示例与验证
 

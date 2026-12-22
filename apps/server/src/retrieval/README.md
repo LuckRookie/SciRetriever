@@ -7,6 +7,9 @@
 - [query.ts](query.ts) 返回书目与固定文档上下文、来源证据和分页。相关度分页抵达前 1,000 条的末尾时结束。实际截断时返回 `relevance_limit: 1000`。正文命中的 `text_level` 来自已核验的固定版本。
 - [knowledge-query.ts](knowledge-query.ts)：当前混合上下文（schema 3/4）。先保留材料检索排序，再读取算子结果（底层复用单次有界 BM25 批查与每结果最多 2 条）；材料落后时仍交付可核实的命中、缺口与续页，混合游标贯穿两分支核对 active 状态。
 - [unified-search.ts](unified-search.ts)：统一检索服务（`UnifiedSearchService`），负责请求与响应合同校验、纯 RRF（`rrf-v1`，`k=60`、过时加工结果 `×0.7`）排序结果的进程内有界 LRU 游标缓存（最多 64 份，TTL 5 分钟；失效后凭 `fingerprint` 确定性重算）、`FUSION_CAP = 300` 截断与单路查询超出 300 名的续翻衔接。
+- [unified-search-passages.ts](unified-search-passages.ts)：统一检索正文命中的原文。`PassageRanking` 在第一次显示某篇时按结构标注把正文排在参考文献之前，并把次序记进缓存的排名；`PassageReader` 按单元的字节区间读原文或已存译文并核对 hash，截取以命中词为中心的片段；读不到的由服务记缺口并从后面的名次补上。
+- [readable-text.ts](readable-text.ts)：文档 Markdown 去掉图片、标题记号与 HTML 标签后的文字，建索引与片段共用；没有词的段不进索引。
+- [units.ts](units.ts)：把固定文档切成索引单元。
 - [storage.ts](storage.ts)：离线检索存储适配。结果检索复用 [storage/processor-results.ts](../storage/processor-results.ts) 的投影、固定字节校验与证据解析，不维护第二份知识索引。
 - [model.ts](model.ts)：共享的检索错误与评分标识；索引服务直接引用此模块，避免仅为错误类型加载离线 SQLite 适配器，使无库 CLI 查询的 JSON 错误输出保持干净。
 

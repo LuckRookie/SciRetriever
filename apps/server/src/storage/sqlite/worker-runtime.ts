@@ -6934,12 +6934,7 @@ port.on("message", (message: WorkerMessage) => {
           () =>
             unifiedSearchModule
               .get()
-              .hydrateUnifiedSearchRefs(
-                db,
-                cmd.input.refs,
-                cmd.input.baseRank,
-                cmd.input.terms,
-              ),
+              .hydrateUnifiedSearchRefs(db, cmd.input.refs, cmd.input.terms),
           "unified-search-failed",
         );
         break;

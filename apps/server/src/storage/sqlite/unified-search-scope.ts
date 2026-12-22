@@ -1,5 +1,6 @@
 import {
   resolveQueryMaterialLevels,
+  UNIFIED_SEARCH_MAX_PASSAGES_PER_LITERATURE,
   type MaterialLevel,
   type UnifiedSearchScope,
 } from "@sciretriever/contracts";
@@ -270,4 +271,74 @@ export function resolveSmallWorkset(
     }
   }
   return null;
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Hits kept per paper, so that body text can take the ranks of references. */
+const PASSAGE_CANDIDATES_PER_LITERATURE = 10;
+
+export interface PassageCandidate {
+  readonly entry_id: number;
+  readonly literature_id: string;
+  readonly document_version_id: string;
+  readonly unit_ordinal: number;
+  readonly score: number;
+  readonly translation_sha256: string | null;
+  readonly translation_language: string | null;
+}
+
+export function dedupeAndCapPassages(
+  rawRows: readonly PassageCandidate[],
+  topN: number,
+): {
+  refs: PassageCandidate[];
+  spare: (PassageCandidate & { readonly rank: number })[];
+  total: number;
+} {
+  const deduped = new Map<string, PassageCandidate>();
+  for (const row of rawRows) {
+    const key = `${row.literature_id}\0${row.document_version_id}\0${row.unit_ordinal}`;
+    const prev = deduped.get(key);
+    if (!prev) {
+      deduped.set(key, row);
+      continue;
+    }
+    const prevTrans = Boolean(prev.translation_sha256);
+    const curTrans = Boolean(row.translation_sha256);
+    if (prevTrans !== curTrans) {
+      const original = curTrans ? prev : row;
+      deduped.set(key, { ...original, score: Math.min(prev.score, row.score) });
+    } else if (
+      row.score < prev.score ||
+      (row.score === prev.score && row.entry_id < prev.entry_id)
+    ) {
+      deduped.set(key, row);
+    }
+  }
+  const ordered = [...deduped.values()].sort(
+    (a, b) =>
+      a.score - b.score ||
+      compareText(a.literature_id, b.literature_id) ||
+      compareText(a.document_version_id, b.document_version_id) ||
+      a.unit_ordinal - b.unit_ordinal,
+  );
+  const perPaper = new Map<string, number>();
+  const refs: PassageCandidate[] = [];
+  const spare: (PassageCandidate & { readonly rank: number })[] = [];
+  for (const item of ordered) {
+    const count = perPaper.get(item.literature_id) ?? 0;
+    if (
+      count < UNIFIED_SEARCH_MAX_PASSAGES_PER_LITERATURE &&
+      refs.length < topN
+    )
+      refs.push(item);
+    else if (count > 0 && count < PASSAGE_CANDIDATES_PER_LITERATURE)
+      spare.push({ ...item, rank: refs.length + 1 });
+    else continue;
+    perPaper.set(item.literature_id, count + 1);
+  }
+  return { refs, spare, total: ordered.length };
 }

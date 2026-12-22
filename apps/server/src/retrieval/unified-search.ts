@@ -12,12 +12,21 @@ import {
 } from "@sciretriever/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import { ftsMatchQuery, queryTerms } from "../literature/query.js";
+import { ftsQueryPhrases } from "../literature/unicode-casefold.js";
 import type {
   RankedUnifiedRef,
   UnifiedSearchLimits,
   UnifiedSearchPlanResult,
   UnifiedSearchQueryInput,
 } from "../storage/sqlite/unified-search-engine.js";
+import type { SqliteWorker } from "../storage/sqlite/worker.js";
+import type { HydratedUnifiedHit } from "../storage/sqlite/unified-search-hydrate.js";
+import {
+  fewAtATime,
+  PassageRanking,
+  PassageReader,
+  type PassageSources,
+} from "./unified-search-passages.js";
 
 export class UnifiedSearchError extends Error {
   constructor(
@@ -27,7 +36,8 @@ export class UnifiedSearchError extends Error {
   }
 }
 
-interface UnifiedSearchRepository {
+interface UnifiedSearchRepository
+  extends Pick<SqliteWorker, "documentVersion"> {
   unifiedSearchPlan(
     input: UnifiedSearchQueryInput,
     signal?: AbortSignal,
@@ -35,15 +45,15 @@ interface UnifiedSearchRepository {
   unifiedSearchHydrate(
     input: {
       readonly refs: readonly RankedUnifiedRef[];
-      readonly baseRank: number;
       readonly terms: readonly string[];
     },
     signal?: AbortSignal,
-  ): Promise<readonly UnifiedSearchHit[]>;
+  ): Promise<readonly HydratedUnifiedHit[]>;
 }
 
 interface UnifiedCursorPayload {
-  readonly v: 1;
+  /** 2: `base_rank` counts the hits returned so far. */
+  readonly v: 2;
   readonly mode: "fused" | "single-branch";
   readonly fingerprint: string;
   readonly cache_id: string;
@@ -57,11 +67,15 @@ interface UnifiedCursorPayload {
   };
 }
 
+interface SearchPlan extends UnifiedSearchPlanResult {
+  readonly ranking: PassageRanking;
+}
+
 interface CachedRanking {
   readonly fingerprint: string;
   readonly windowBeforeRowid: string | null;
   readonly windowOffset: number;
-  readonly plan: UnifiedSearchPlanResult;
+  readonly plan: SearchPlan;
   readonly expiresAt: number;
 }
 
@@ -121,7 +135,7 @@ function decodeCursor(
       envelope.payload,
     ) as Partial<UnifiedCursorPayload>;
     if (
-      parsed.v !== 1 ||
+      parsed.v !== 2 ||
       (parsed.mode !== "fused" && parsed.mode !== "single-branch") ||
       (parsed.mode === "single-branch" && !singleBranch) ||
       parsed.fingerprint !== expectedFingerprint ||
@@ -189,6 +203,7 @@ export class UnifiedSearchService {
 
   constructor(
     private readonly repository: UnifiedSearchRepository,
+    private readonly sources: PassageSources,
     private readonly options?: { readonly limits?: UnifiedSearchLimits },
   ) {}
 
@@ -208,7 +223,7 @@ export class UnifiedSearchService {
     fingerprint: string,
     windowBeforeRowid: string | null,
     windowOffset: number,
-  ): UnifiedSearchPlanResult | null {
+  ): SearchPlan | null {
     if (!cacheId) return null;
     const entry = this.cache.get(cacheId);
     if (!entry) return null;
@@ -231,7 +246,7 @@ export class UnifiedSearchService {
     fingerprint: string,
     windowBeforeRowid: string | null,
     windowOffset: number,
-    plan: UnifiedSearchPlanResult,
+    plan: SearchPlan,
   ): string {
     const now = Date.now();
     for (const [k, v] of this.cache) {
@@ -263,6 +278,53 @@ export class UnifiedSearchService {
     return task.finally(() => this.active.delete(task));
   }
 
+  /** Hits that are gone or cannot be read are made up for from later ranks. */
+  private async readPage(
+    request: UnifiedSearchRequest,
+    { ranked, ranking }: SearchPlan,
+    offset: number,
+    baseRank: number,
+    signal?: AbortSignal,
+  ) {
+    const terms = queryTerms(request.query);
+    const passages = new PassageReader(
+      this.repository,
+      this.sources,
+      ftsQueryPhrases(request.query),
+      signal,
+    );
+    const items: UnifiedSearchHit[] = [];
+    const unreadable = new Set<string>();
+    let nextOffset = offset;
+    while (items.length < request.limit && nextOffset < ranked.length) {
+      const refs = await ranking.page(
+        nextOffset,
+        request.limit - items.length,
+        this.sources.annotations,
+      );
+      if (signal?.aborted)
+        throw new UnifiedSearchError("unified-search-cancelled");
+      nextOffset += refs.length;
+      const located = await this.repository.unifiedSearchHydrate(
+        { refs, terms },
+        signal,
+      );
+      const read = await fewAtATime(located, async (hit) =>
+        hit.kind !== "passage"
+          ? hit
+          : passages.read(hit).catch(() => {
+              unreadable.add(hit.literature_id);
+              return null;
+            }),
+      );
+      if (signal?.aborted)
+        throw new UnifiedSearchError("unified-search-cancelled");
+      for (const hit of read)
+        if (hit) items.push({ ...hit, rank: baseRank + items.length + 1 });
+    }
+    return { items, nextOffset, unreadable };
+  }
+
   private async run(
     request: UnifiedSearchRequest,
     signal?: AbortSignal,
@@ -291,7 +353,7 @@ export class UnifiedSearchService {
       : null;
 
     if (!plan) {
-      plan = await this.repository.unifiedSearchPlan(
+      const found = await this.repository.unifiedSearchPlan(
         {
           request,
           ftsQuery,
@@ -303,6 +365,7 @@ export class UnifiedSearchService {
         },
         signal,
       );
+      plan = { ...found, ranking: new PassageRanking(found) };
       if (
         cursor &&
         (plan.snapshot_tokens.retrieval_generation !==
@@ -324,30 +387,34 @@ export class UnifiedSearchService {
       throw new UnifiedSearchError("unified-search-cancelled");
     }
 
-    const slice = plan.ranked.slice(offset, offset + request.limit);
-    const items = await this.repository.unifiedSearchHydrate(
-      {
-        refs: slice,
-        baseRank: baseRank + offset,
-        terms,
-      },
+    const { items, nextOffset, unreadable } = await this.readPage(
+      request,
+      plan,
+      offset,
+      baseRank,
       signal,
     );
-
-    const nextOffset = offset + slice.length;
+    const gaps: UnifiedSearchGap[] = [
+      ...plan.gaps,
+      ...[...unreadable].map((literature_id) => ({
+        code: "passage-source-unavailable",
+        literature_id,
+      })),
+    ];
+    const nextBaseRank = baseRank + items.length;
     let nextCursor: string | null = null;
     if (nextOffset < plan.ranked.length) {
       const nextMode: "fused" | "single-branch" =
-        singleBranch && baseRank + nextOffset >= UNIFIED_SEARCH_FUSION_CAP
+        singleBranch && nextBaseRank >= UNIFIED_SEARCH_FUSION_CAP
           ? "single-branch"
           : "fused";
       nextCursor = encodeCursor({
-        v: 1,
+        v: 2,
         mode: nextMode,
         fingerprint,
         cache_id: cacheId,
         offset: nextOffset,
-        base_rank: baseRank,
+        base_rank: nextBaseRank,
         window_before_rowid: windowBeforeRowid,
         window_offset: windowOffset,
         snapshot_tokens: plan.snapshot_tokens,
@@ -355,24 +422,24 @@ export class UnifiedSearchService {
     } else if (singleBranch && request.kinds[0] === "bibliography") {
       if (plan.bibliography_has_more_in_window && plan.ranked.length > 0) {
         nextCursor = encodeCursor({
-          v: 1,
+          v: 2,
           mode: "single-branch",
           fingerprint,
           cache_id: "",
           offset: 0,
-          base_rank: baseRank + plan.ranked.length,
+          base_rank: nextBaseRank,
           window_before_rowid: windowBeforeRowid,
           window_offset: windowOffset + plan.ranked.length,
           snapshot_tokens: plan.snapshot_tokens,
         });
       } else if (plan.bibliography_oldest_rowid !== null) {
         nextCursor = encodeCursor({
-          v: 1,
+          v: 2,
           mode: "single-branch",
           fingerprint,
           cache_id: "",
           offset: 0,
-          base_rank: baseRank + plan.ranked.length,
+          base_rank: nextBaseRank,
           window_before_rowid: plan.bibliography_oldest_rowid,
           window_offset: 0,
           snapshot_tokens: plan.snapshot_tokens,
@@ -385,12 +452,8 @@ export class UnifiedSearchService {
       items,
       branch_summary: plan.branch_summary,
       fusion_capped: plan.fusion_capped,
-      coverage: deriveCoverage(
-        plan.gaps,
-        plan.branch_summary,
-        plan.fusion_capped,
-      ),
-      gaps: plan.gaps,
+      coverage: deriveCoverage(gaps, plan.branch_summary, plan.fusion_capped),
+      gaps,
       next_cursor: nextCursor,
     };
     return parseUnifiedSearchResponse(response);

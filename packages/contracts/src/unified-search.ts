@@ -109,6 +109,7 @@ export interface UnifiedSearchPassageHit {
   readonly section_title: string | null;
   readonly page_region?: PageRegion;
   readonly text_level: TextLevel;
+  readonly in_references?: true;
   readonly matched?: "translation";
   readonly language?: TranslationLanguage;
 }

@@ -2,10 +2,8 @@ import { expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { parseIndexRefreshStatus } from "@sciretriever/contracts";
-import {
-  RetrievalIndexError,
-  RetrievalIndexService,
-} from "../src/retrieval/index.js";
+import { RetrievalIndexService } from "../src/retrieval/index.js";
+import { RetrievalIndexError } from "../src/retrieval/model.js";
 import { archiveFixture } from "./archive-fixture.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";

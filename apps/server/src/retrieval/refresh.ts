@@ -82,6 +82,9 @@ export class IndexRefreshService {
         signal?: AbortSignal,
         progress?: (value: { done: number; total: number }) => Promise<void>,
       ): Promise<RetrievalGenerationReceipt>;
+      rewriteFullText?(
+        signal?: AbortSignal,
+      ): Promise<RetrievalGenerationReceipt>;
     },
     private readonly revision: () => Promise<number>,
     private readonly monitor?: {
@@ -248,10 +251,18 @@ export class IndexRefreshService {
     }
     this.kick();
   }
-  /** Short-lived CLI retains ownership until the accepted queue work settles. */
-  async refresh(signal?: AbortSignal): Promise<IndexRefreshStatus> {
+  /**
+   * Short-lived CLI retains ownership until the accepted queue work settles.
+   * `fullText` first writes every paper with full text again, changed or not.
+   */
+  async refresh(
+    signal?: AbortSignal,
+    fullText = false,
+  ): Promise<IndexRefreshStatus> {
     this.explicitWaiting++;
     try {
+      if (fullText)
+        await this.owned(() => this.index.rewriteFullText!(signal), signal);
       await this.request("refresh");
       for (;;) {
         signal?.throwIfAborted();
@@ -469,14 +480,18 @@ export class IndexRefreshService {
   }
   /** Existing explicit maintenance command also clears a failed scheduled refresh. */
   async rebuild(signal?: AbortSignal): Promise<RetrievalGenerationReceipt> {
+    const result = await this.owned(() => this.rebuildOwned(signal), signal);
+    if ((await this.store.read()).status === "scheduled") this.kick();
+    return result;
+  }
+  /** One index writer at a time across processes; waits for its turn. */
+  private async owned<T>(
+    work: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     for (;;) {
       try {
-        const result = await this.owner.run(
-          () => this.rebuildOwned(signal),
-          signal,
-        );
-        if ((await this.store.read()).status === "scheduled") this.kick();
-        return result;
+        return await this.owner.run(work, signal);
       } catch (error) {
         if (
           !(error instanceof WriteAdmissionError) ||

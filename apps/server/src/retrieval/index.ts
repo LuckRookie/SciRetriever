@@ -21,7 +21,13 @@ import {
   type RetrievalGeneration,
   type RetrievalSource,
 } from "./storage.js";
-import { RetrievalStorageError } from "./model.js";
+import {
+  checkIndexing as check,
+  RetrievalIndexError,
+  RetrievalStorageError,
+} from "./model.js";
+import { readableText, withWords } from "./readable-text.js";
+import { contextUnits } from "./units.js";
 import { RetrievalStorageClient } from "../storage/sqlite/retrieval-client.js";
 import type { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
 import {
@@ -83,91 +89,38 @@ export function metadataIndexBody(metadata: LiteratureMetadata): string {
     .filter((v): v is string => !!v)
     .join("\n");
 }
-export async function* metadataIndexChunks(metadata: LiteratureMetadata) {
+export async function* metadataIndexChunks(
+  metadata: LiteratureMetadata,
+  signal?: AbortSignal,
+) {
   const title = ftsIndexText(metadata.title ?? "");
-  for await (const chunk of chunks(metadataIndexBody(metadata)))
+  for await (const chunk of chunks(metadataIndexBody(metadata), signal))
     yield { title, body: ftsIndexText(chunk) };
 }
-interface Unit {
-  readonly start: number;
-  readonly end: number;
-  readonly section_id: string | null;
-  readonly ordinal: number;
-}
-/** Blank-line blocks preserve complete paragraphs and whole Markdown tables. */
-export async function* contextUnits(
-  markdown: Uint8Array,
-  structure: VerifiedDocumentStructure,
+async function* metadataEntries(
+  source: RetrievalSource,
+  metadata: LiteratureMetadata,
   signal?: AbortSignal,
-): AsyncGenerator<Unit> {
-  if (structure.schema_version === 2) {
-    for (const [ordinal, segment] of structure.segments.entries()) {
-      check(signal);
-      if (ordinal % 256 === 0) await yieldToEventLoop();
-      yield {
-        start: segment.start_utf8,
-        end: segment.end_utf8,
-        section_id: segment.section_id,
-        ordinal,
-      };
-    }
-    return;
-  }
-  let start: number | null = null;
-  let end = 0;
-  let section: string | null = null;
-  let ordinal = 0;
-  const flush = (): Unit | null => {
-    if (start !== null) {
-      const unit = { start, end, section_id: section, ordinal: ordinal++ };
-      start = null;
-      return unit;
-    }
-    return null;
-  };
-  let examined = 0;
-  for (const segment of structure.segments) {
-    if (++examined % 256 === 0) {
-      check(signal);
-      await yieldToEventLoop();
-    }
-    const line = decoder.decode(
-      markdown.subarray(segment.start_utf8, segment.end_utf8),
-    );
-    if (!line.trim() || segment.kind === "heading") {
-      const unit = flush();
-      if (unit) yield unit;
-    }
-    if (!line.trim()) continue;
-    if (start === null) {
-      start = segment.start_utf8;
-      section = segment.section_id;
-    }
-    end = segment.end_utf8;
-    if (segment.kind === "heading") {
-      const unit = flush();
-      if (unit) yield unit;
-    }
-  }
-  const last = flush();
-  if (last) yield last;
-}
-
-export class RetrievalIndexError extends Error {
-  constructor(
-    readonly code:
-      | "index-v4-required"
-      | "index-limit"
-      | "index-storage-full"
-      | "index-cancelled"
-      | "index-source-invalid",
-    options?: ErrorOptions,
-  ) {
-    super(code, options);
-  }
-}
-function check(signal?: AbortSignal): void {
-  if (signal?.aborted) throw new RetrievalIndexError("index-cancelled");
+): AsyncGenerator<RetrievalEntry> {
+  for await (const text of metadataIndexChunks(metadata, signal))
+    yield {
+      kind: "metadata",
+      literature_id: source.literature_id,
+      meta_literature_id: source.meta_literature_id,
+      metadata_revision: source.metadata_revision,
+      metadata_sha256: source.metadata_sha256,
+      document_version_id: null,
+      representation_sha256: null,
+      source_asset_id: null,
+      source_asset_sha256: null,
+      unit_start_utf8: null,
+      unit_end_utf8: null,
+      unit_sha256: null,
+      section_id: null,
+      unit_ordinal: 0,
+      is_default: 1,
+      ...text,
+    };
 }
 type LiteratureSources = Awaited<
   ReturnType<RetrievalStorageClient["literatureSources"]>
@@ -396,6 +349,49 @@ export class RetrievalIndexService {
       return (await this.store.active())!;
     }, signal);
   }
+  /**
+   * Writes the entries of every paper with full text again, one paper at a
+   * time. Other writes go on: a paper that changes meanwhile is read again.
+   */
+  rewriteFullText(signal?: AbortSignal): Promise<RetrievalGeneration> {
+    return this.track(async (active) => {
+      const { generation, position } = await this.store.changesSnapshot();
+      if (!generation) throw new RetrievalStorageError("index-unavailable");
+      const unmoved = { previous: position, position, revision: null };
+      const written = new Set<string>();
+      let after: string | null = null;
+      for (;;) {
+        const page = await this.store.documentPage(after, PAGE);
+        for (const { literature_id: id } of page) {
+          while (!written.has(id)) {
+            check(active);
+            const source = await this.store.literatureSources(id);
+            try {
+              if (
+                await this.stageLiterature(
+                  generation.generation_id,
+                  id,
+                  source,
+                  unmoved,
+                  active,
+                )
+              )
+                written.add(id);
+            } catch (error) {
+              const busy =
+                error instanceof WriteAdmissionError &&
+                error.code === "write-admission-conflict";
+              const { fingerprint } = await this.store.literatureSources(id);
+              if (!busy && fingerprint === source.fingerprint) throw error;
+            }
+          }
+        }
+        if (page.length < PAGE) break;
+        after = page.at(-1)!.document_version_id!;
+      }
+      return (await this.store.active())!;
+    }, signal);
+  }
   private async smallLiteratureUpdate(
     source: LiteratureSources,
     signal: AbortSignal,
@@ -512,32 +508,11 @@ export class RetrievalIndexService {
   private async *literatureEntries(
     source: LiteratureSources,
     signal?: AbortSignal,
+    indexed = readableText,
   ): AsyncGenerator<RetrievalEntry> {
     if (source.metadata) {
-      const s = source.metadata,
-        metadata = await this.verifiedMetadata(s);
-      const title = ftsIndexText(metadata.title ?? ""),
-        body = metadataIndexBody(metadata);
-      for await (const chunk of chunks(body, signal))
-        yield {
-          kind: "metadata",
-          literature_id: s.literature_id,
-          meta_literature_id: s.meta_literature_id,
-          metadata_revision: s.metadata_revision,
-          metadata_sha256: s.metadata_sha256,
-          document_version_id: null,
-          representation_sha256: null,
-          source_asset_id: null,
-          source_asset_sha256: null,
-          unit_start_utf8: null,
-          unit_end_utf8: null,
-          unit_sha256: null,
-          section_id: null,
-          unit_ordinal: 0,
-          is_default: 1,
-          title,
-          body: ftsIndexText(chunk),
-        };
+      const metadata = await this.verifiedMetadata(source.metadata);
+      yield* metadataEntries(source.metadata, metadata, signal);
     }
     for (const s of source.documents) {
       check(signal);
@@ -555,6 +530,7 @@ export class RetrievalIndexService {
             markdown,
             structure,
             signal,
+            indexed,
           )) {
             bytes +=
               Buffer.byteLength(entry.title) + Buffer.byteLength(entry.body);
@@ -607,24 +583,33 @@ export class RetrievalIndexService {
         "translation_sha256",
       ];
       const canonical = (entries: readonly RetrievalEntry[]) =>
-        entries.map((e) => JSON.stringify(keys.map((key) => e[key]))).sort();
+        JSON.stringify(
+          entries.map((e) => JSON.stringify(keys.map((key) => e[key]))).sort(),
+        );
       let after: string | null = null;
       for (;;) {
         check(active);
         const sources = await this.store.metadataPage(after, PAGE);
         for (const item of sources) {
-          const source = await this.store.literatureSources(item.literature_id),
-            expected: RetrievalEntry[] = [];
-          for await (const entry of this.literatureEntries(source, active))
-            expected.push(entry);
-          const actual = await this.store.verificationEntries(
-            scan.generation.generation_id,
-            item.literature_id,
+          const source = await this.store.literatureSources(item.literature_id);
+          const actual = canonical(
+            await this.store.verificationEntries(
+              scan.generation.generation_id,
+              item.literature_id,
+            ),
           );
-          if (
-            JSON.stringify(canonical(expected)) !==
-            JSON.stringify(canonical(actual))
-          ) {
+          const matches = async (indexed?: (text: string) => string) => {
+            const expected: RetrievalEntry[] = [];
+            for await (const entry of this.literatureEntries(
+              source,
+              active,
+              indexed,
+            ))
+              expected.push(entry);
+            return canonical(expected) === actual;
+          };
+          // Entries written before markup was left out are valid until replaced.
+          if (!(await matches()) && !(await matches((text) => text))) {
             if ((await this.store.revision()) !== scan.revision)
               throw new RetrievalStorageError("index-stale");
             throw new RetrievalStorageError("index-corrupt");
@@ -742,32 +727,7 @@ export class RetrievalIndexService {
             for (const source of page) {
               check(signal);
               const metadata = await this.verifiedMetadata(source);
-              const title = ftsIndexText(metadata.title ?? "");
-              const body = metadataIndexBody(metadata);
-              await collect(
-                (async function* () {
-                  for await (const chunk of chunks(body, signal))
-                    yield {
-                      kind: "metadata",
-                      literature_id: source.literature_id,
-                      meta_literature_id: source.meta_literature_id,
-                      metadata_revision: source.metadata_revision,
-                      metadata_sha256: source.metadata_sha256,
-                      document_version_id: null,
-                      representation_sha256: null,
-                      source_asset_id: null,
-                      source_asset_sha256: null,
-                      unit_start_utf8: null,
-                      unit_end_utf8: null,
-                      unit_sha256: null,
-                      section_id: null,
-                      unit_ordinal: 0,
-                      is_default: 1,
-                      title,
-                      body: ftsIndexText(chunk),
-                    };
-                })(),
-              );
+              await collect(metadataEntries(source, metadata, signal));
             }
             if (page.length < PAGE) break;
             after = page.at(-1)!.literature_id;
@@ -924,21 +884,26 @@ export class RetrievalIndexService {
     markdown: Uint8Array,
     structure: VerifiedDocumentStructure,
     signal?: AbortSignal,
+    indexed = readableText,
   ): AsyncGenerator<RetrievalEntry> {
-    yield* this.documentEntries(
+    const original = this.documentEntries(
       source,
       version.representation_sha256,
       markdown,
       structure,
+      indexed,
       signal,
     );
-    yield* this.translationEntries(
+    const translated = this.translationEntries(
       source,
       version,
       markdown,
       structure,
+      indexed,
       signal,
     );
+    yield* indexed === readableText ? withWords(original) : original;
+    yield* indexed === readableText ? withWords(translated) : translated;
   }
   /**
    * One entry (in chunks) per translated unit of the primary PDF's default
@@ -951,6 +916,7 @@ export class RetrievalIndexService {
     version: DocumentRef,
     markdown: Uint8Array,
     structure: VerifiedDocumentStructure,
+    indexed: (text: string) => string,
     signal?: AbortSignal,
   ): AsyncGenerator<RetrievalEntry> {
     if (
@@ -997,7 +963,7 @@ export class RetrievalIndexService {
         ? ftsIndexText(sectionTitle.get(section) ?? "")
         : "";
       const unitSha256 = digest(markdown.subarray(span.start, span.end));
-      for await (const chunk of chunks(unit.translation, signal))
+      for await (const chunk of chunks(indexed(unit.translation), signal))
         yield {
           kind: "document",
           literature_id: source.literature_id,
@@ -1026,6 +992,7 @@ export class RetrievalIndexService {
     representation: string,
     markdown: Uint8Array,
     structure: VerifiedDocumentStructure,
+    indexed: (text: string) => string,
     signal?: AbortSignal,
   ): AsyncGenerator<RetrievalEntry> {
     if (representation !== source.representation_sha256)
@@ -1037,7 +1004,7 @@ export class RetrievalIndexService {
     for await (const unit of contextUnits(markdown, structure, signal)) {
       check(signal);
       const bytes = markdown.subarray(unit.start, unit.end);
-      const text = decoder.decode(bytes);
+      const text = indexed(decoder.decode(bytes));
       let title = "";
       if (unit.section_id) {
         const cached = normalizedTitles.get(unit.section_id);

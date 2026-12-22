@@ -43,7 +43,15 @@ import {
 import { classifyMcpToolCall } from "../src/mcp/access-classification.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
+import { SqliteAnnotationStorage } from "../src/storage/structure-annotations.js";
+import { DocumentTranslationStore } from "../src/translation/document.js";
 import { archiveFixture } from "./archive-fixture.js";
+import {
+  drainPendingDocFts,
+  finalizeSeededDb,
+  insertPassageRow,
+  makeBibSeeder,
+} from "./unified-search-fixture.js";
 
 async function runUnifiedRecordsExtract(
   e: Awaited<ReturnType<typeof archiveFixture>>,
@@ -63,69 +71,6 @@ async function runUnifiedRecordsExtract(
   });
   await e.app.processingTasks!.run(job.job_id);
   expect((await e.app.processingTasks!.read(job.job_id)).failures).toEqual([]);
-}
-
-function finalizeSeededDb(db: DatabaseSync) {
-  db.prepare(
-    "UPDATE library_state_progress SET ready=1, collection_ready=1 WHERE singleton=1",
-  ).run();
-  db.exec("COMMIT");
-  drainPendingDocFts(db);
-}
-
-function drainPendingDocFts(db: DatabaseSync) {
-  const state = new StoredLibraryState(db, {
-    max_tags: 6,
-    archive_profile: "vlm-engine",
-  });
-  let more = true;
-  while (more) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      more = state.refreshBatch().more;
-      db.exec("COMMIT");
-    } catch (error) {
-      if (db.isTransaction) db.exec("ROLLBACK");
-      throw error;
-    }
-  }
-}
-
-function makeBibSeeder(db: DatabaseSync) {
-  const insMeta = db.prepare(
-    "INSERT INTO meta_literatures(meta_literature_id,representative_literature_id) VALUES(?,?)",
-  );
-  const insLit = db.prepare(
-    "INSERT INTO literatures(literature_id,meta_literature_id,version_role) VALUES(?,?,'published')",
-  );
-  const insLitMeta = db.prepare(
-    "INSERT INTO literature_metadata(literature_id,metadata_revision,metadata_sha256,title,abstract,publication_year) VALUES(?,1,?,?,?,2024)",
-  );
-  const insCollected = db.prepare(
-    "INSERT INTO library_collected(literature_id,intake_at) VALUES(?,'2025-01-01T00:00:00.000Z')",
-  );
-  const insFts = db.prepare(
-    "INSERT INTO literature_search_fts(literature_id,title,abstract,authors,affiliations,identifiers,keywords,venue,publisher,volume,issue,pages,content_body) VALUES(?,?,?,'','','','','','','','','','')",
-  );
-  const insState = db.prepare(
-    "INSERT OR REPLACE INTO library_literature_states(literature_id,status,missing_step,material_level,generation,intake_at) VALUES(?,'UNREVIEWED','primary-pdf','none',(SELECT generation FROM library_state_progress WHERE singleton=1),'2025-01-01T00:00:00.000Z')",
-  );
-  return (
-    litId: string,
-    hash: string,
-    title: string,
-    abstract: string,
-    collected: boolean,
-  ) => {
-    const metaId = randomUUID();
-    insMeta.run(metaId, litId);
-    insLit.run(litId, metaId);
-    insLitMeta.run(litId, hash, title, abstract);
-    if (collected) insCollected.run(litId);
-    insFts.run(litId, title.toLowerCase(), abstract.toLowerCase());
-    insState.run(litId);
-    return metaId;
-  };
 }
 
 describe("unified search contract, RRF fusion, scope overlay, backfill fallback, HTTP & MCP", () => {
@@ -258,33 +203,12 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
           .get(e.id) as Record<string, SQLInputValue>;
         expect(existing).toBeTruthy();
         genId = String(existing.generation_id);
-        const insEntry = db2.prepare(
-          "INSERT INTO retrieval_entries(generation_id,kind,literature_id,meta_literature_id,metadata_revision,metadata_sha256,document_version_id,representation_sha256,source_asset_id,source_asset_sha256,unit_start_utf8,unit_end_utf8,unit_sha256,section_id,unit_ordinal,is_default,translation_language,translation_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)",
-        );
-        const insFts = db2.prepare(
-          "INSERT INTO retrieval_fts(rowid,title,body) VALUES(?,?,?)",
-        );
         for (let ord = 10; ord < 15; ord++) {
-          const { lastInsertRowid } = insEntry.run(
-            genId,
-            "document",
-            existing.literature_id!,
-            existing.meta_literature_id!,
-            existing.metadata_revision!,
-            existing.metadata_sha256!,
-            existing.document_version_id!,
-            existing.representation_sha256!,
-            existing.source_asset_id!,
-            existing.source_asset_sha256!,
-            ord * 10,
-            ord * 10 + 9,
-            "a".repeat(64),
-            "sec-1",
-            ord,
-            1,
-          );
-          const body = `spectroscopy passage unit ${ord} with details`;
-          insFts.run(lastInsertRowid, "Section One", body);
+          insertPassageRow(db2, existing, {
+            ordinal: ord,
+            title: "Section One",
+            body: `spectroscopy passage unit ${ord} with details`,
+          });
         }
         db2
           .prepare(
@@ -637,24 +561,41 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
     try {
       await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
       await e.submit("ready");
+      e.setModel((input) => ({
+        records: [
+          {
+            values: { method: "quantumscale template" },
+            evidence: { method: [input.segments![0]!.segment_id] },
+            missing: { method: null },
+          },
+        ],
+      }));
+      await runUnifiedRecordsExtract(e, "qs-tpl");
       await e.app.maintenance!.rebuildIndex();
 
       const catalogPath = join(e.home, "catalog.sqlite");
       const db = new DatabaseSync(catalogPath);
       try {
-        const existingDoc = db
+        const tpl = db
           .prepare(
-            "SELECT * FROM retrieval_entries WHERE kind='document' AND is_default=1 AND literature_id=? LIMIT 1",
+            "SELECT processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at FROM processor_results LIMIT 1",
           )
-          .get(e.id) as Record<string, SQLInputValue>;
-        const genId = String(existingDoc.generation_id);
-
+          .get() as Record<string, SQLInputValue>;
         const seedBib = makeBibSeeder(db);
-        const insEntry = db.prepare(
-          "INSERT INTO retrieval_entries(generation_id,kind,literature_id,meta_literature_id,metadata_revision,metadata_sha256,document_version_id,representation_sha256,source_asset_id,source_asset_sha256,unit_start_utf8,unit_end_utf8,unit_sha256,section_id,unit_ordinal,is_default,translation_language,translation_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)",
+        const insRes = db.prepare(
+          "INSERT INTO processor_results(result_id,comparison_sha256,processor_id,processor_version,complete,producer,content_reference,content_sha256,content_size,content_media_type,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         );
-        const insRetFts = db.prepare(
-          "INSERT INTO retrieval_fts(rowid,title,body) VALUES(?,?,?)",
+        const insResLit = db.prepare(
+          "INSERT INTO processor_result_literatures(result_id,literature_id) VALUES(?,?)",
+        );
+        const insFresh = db.prepare(
+          "INSERT INTO processor_result_freshness(result_id,state) VALUES(?,'current')",
+        );
+        const insProjState = db.prepare(
+          "INSERT INTO processor_projection_state(result_id,content_sha256,record_count) VALUES(?,?,0)",
+        );
+        const insResFts = db.prepare(
+          "INSERT INTO processor_result_fts(result_id,record_id,body) VALUES(?,'',?)",
         );
 
         db.exec("BEGIN IMMEDIATE");
@@ -662,7 +603,7 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
         for (let i = 0; i < 341; i++) {
           const litId = randomUUID();
           const hash = String(i).padStart(64, "c");
-          const metaId = seedBib(
+          seedBib(
             litId,
             hash,
             `Quantumscale Paper ${i}`,
@@ -670,33 +611,28 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
             i < 340,
           );
           if (i < 150) {
-            // Also give the first 150 papers a matching document passage so fused total = 200 + 150 = 350 > 300.
-            const { lastInsertRowid } = insEntry.run(
-              genId,
-              "document",
-              litId,
-              metaId,
-              1,
+            // Give the first 150 papers a matching result row so fused total = 200 + 150 = 350 > 300.
+            const resId = randomUUID();
+            insRes.run(
+              resId,
               hash,
-              existingDoc.document_version_id!,
-              existingDoc.representation_sha256!,
-              existingDoc.source_asset_id!,
-              existingDoc.source_asset_sha256!,
-              0,
-              25,
-              hash,
-              "sec-0",
-              i + 100,
-              1,
+              tpl.processor_id!,
+              tpl.processor_version!,
+              tpl.complete!,
+              tpl.producer!,
+              tpl.content_reference!,
+              tpl.content_sha256!,
+              tpl.content_size!,
+              tpl.content_media_type!,
+              tpl.created_at!,
             );
-            const body = `quantumscale passage text ${i}`;
-            insRetFts.run(lastInsertRowid, "Section", body);
+            insResLit.run(resId, litId);
+            insFresh.run(resId);
+            insProjState.run(resId, tpl.content_sha256!);
+            insResFts.run(resId, `quantumscale result text ${i}`);
           }
         }
-        db.prepare(
-          "UPDATE retrieval_generations SET entry_count=entry_count+150, fts_count=fts_count+150 WHERE generation_id=?",
-        ).run(genId);
-        // Mark processor_results empty so result branch is clean.
+        db.exec("DELETE FROM processor_projection_dirty");
         finalizeSeededDb(db);
       } finally {
         db.close();
@@ -719,7 +655,7 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
         }
         const page = await query.unifiedSearch!.search({
           query: "quantumscale",
-          kinds: ["bibliography", "passage"],
+          kinds: ["bibliography", "result"],
           limit: 50,
           cursor,
         });
@@ -738,13 +674,13 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
       // Verify cursor bound to query fingerprint rejects query change.
       const firstPage = await query.unifiedSearch!.search({
         query: "quantumscale",
-        kinds: ["bibliography", "passage"],
+        kinds: ["bibliography", "result"],
         limit: 10,
       });
       await expect(
         query.unifiedSearch!.search({
           query: "differentquery",
-          kinds: ["bibliography", "passage"],
+          kinds: ["bibliography", "result"],
           limit: 10,
           cursor: firstPage.next_cursor,
         }),
@@ -804,6 +740,8 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
       await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
       await e.submit("ready");
       await e.app.maintenance!.rebuildIndex();
+      // Close the write app so its background refreshBatch cannot drain the pending row before fallback runs.
+      await e.app.close();
 
       const catalogPath = join(e.home, "catalog.sqlite");
       const db = new DatabaseSync(catalogPath);
@@ -816,32 +754,11 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
           )
           .get(e.id) as Record<string, SQLInputValue>;
         genId = String(existing.generation_id);
-        const res = db
-          .prepare(
-            "INSERT INTO retrieval_entries(generation_id,kind,literature_id,meta_literature_id,metadata_revision,metadata_sha256,document_version_id,representation_sha256,source_asset_id,source_asset_sha256,unit_start_utf8,unit_end_utf8,unit_sha256,section_id,unit_ordinal,is_default,translation_language,translation_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)",
-          )
-          .run(
-            genId,
-            "document",
-            existing.literature_id!,
-            existing.meta_literature_id!,
-            existing.metadata_revision!,
-            existing.metadata_sha256!,
-            existing.document_version_id!,
-            existing.representation_sha256!,
-            existing.source_asset_id!,
-            existing.source_asset_sha256!,
-            0,
-            24,
-            "d".repeat(64),
-            "sec-sql",
-            99,
-            1,
-          );
-        insertedEntryId = res.lastInsertRowid;
-        db.prepare(
-          "INSERT INTO retrieval_fts(rowid,title,body) VALUES(?,?,?)",
-        ).run(insertedEntryId, "Old Writer", "oldwriterunicodetoken passage");
+        insertedEntryId = insertPassageRow(db, existing, {
+          ordinal: 99,
+          title: "Old Writer",
+          body: "oldwriterunicodetoken passage",
+        });
         db.prepare(
           "UPDATE retrieval_generations SET entry_count=entry_count+1, fts_count=fts_count+1, content_sha256=?, posting_sha256=? WHERE generation_id=?",
         ).run("0".repeat(64), "a".repeat(64), genId);
@@ -987,30 +904,11 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
           )
           .get(oldCollectedId) as Record<string, SQLInputValue>;
         const genId = String(existingDoc.generation_id);
-        const insEntry = db.prepare(
-          "INSERT INTO retrieval_entries(generation_id,kind,literature_id,meta_literature_id,metadata_revision,metadata_sha256,document_version_id,representation_sha256,source_asset_id,source_asset_sha256,unit_start_utf8,unit_end_utf8,unit_sha256,section_id,unit_ordinal,is_default,translation_language,translation_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)",
-        );
-        const pRes = insEntry.run(
-          genId,
-          "document",
-          oldCollectedId,
-          existingDoc.meta_literature_id!,
-          existingDoc.metadata_revision!,
-          existingDoc.metadata_sha256!,
-          existingDoc.document_version_id!,
-          existingDoc.representation_sha256!,
-          existingDoc.source_asset_id!,
-          existingDoc.source_asset_sha256!,
-          0,
-          25,
-          "e".repeat(64),
-          "sec-trash",
-          50,
-          1,
-        );
-        db.prepare(
-          "INSERT INTO retrieval_fts(rowid,title,body) VALUES(?,?,?)",
-        ).run(pRes.lastInsertRowid, "Section", "trashcheckterm passage");
+        insertPassageRow(db, existingDoc, {
+          ordinal: 50,
+          title: "Section",
+          body: "trashcheckterm passage",
+        });
         db.prepare(
           "UPDATE retrieval_generations SET entry_count=entry_count+1, fts_count=fts_count+1 WHERE generation_id=?",
         ).run(genId);
@@ -1069,15 +967,23 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
       try {
         const directSvc = new UnifiedSearchService(
           {
+            documentVersion: async () => null,
             unifiedSearchPlan: async (input) =>
               executeUnifiedSearchPlan(directDb, input),
             unifiedSearchHydrate: async (input) =>
-              hydrateUnifiedSearchRefs(
-                directDb,
-                input.refs,
-                input.baseRank,
-                input.terms,
-              ),
+              hydrateUnifiedSearchRefs(directDb, input.refs, input.terms),
+          },
+          {
+            files: e.app.files,
+            annotations: new SqliteAnnotationStorage(
+              e.app.database,
+              e.app.files,
+            ),
+            translations: new DocumentTranslationStore(
+              e.app.database,
+              e.app.files,
+              "zh-Hans",
+            ),
           },
           { limits: { singleBibliographyWindow: 5, singleBranchMax: 3 } },
         );

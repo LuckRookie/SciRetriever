@@ -785,7 +785,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "search_unified",
-    "Unified RRF search across bibliography, full-text passages, and processor results. request: {query, kinds?: ['bibliography','passage','result'], scope? (default collection_scope:'collected'; filters: literature_ids, folder, tags, min_material_level, text_levels, has_primary_pdf, statuses, year/language/form/kind), limit?: 1-50, cursor?}. Read-only.",
+    "Search bibliography, full text and results together. in_references: in a reference list. request: {query, kinds?: ['bibliography','passage','result'], scope? (default collection_scope:'collected'; filters: literature_ids, folder, tags, min_material_level, text_levels, has_primary_pdf, statuses, year/language/form/kind), limit?: 1-50, cursor?}.",
     object({
       request: { type: "object" },
     }),

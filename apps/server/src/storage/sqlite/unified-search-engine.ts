@@ -1,13 +1,10 @@
 import {
-  isTranslationLanguage,
   UNIFIED_SEARCH_BRANCH_TOP_N,
   UNIFIED_SEARCH_FUSED_BIBLIOGRAPHY_WINDOW,
   UNIFIED_SEARCH_FUSION_CAP,
-  UNIFIED_SEARCH_MAX_PASSAGES_PER_LITERATURE,
   UNIFIED_SEARCH_RRF_K,
   UNIFIED_SEARCH_SINGLE_BIBLIOGRAPHY_WINDOW,
   UNIFIED_SEARCH_STALE_RESULT_WEIGHT,
-  type TranslationLanguage,
   type UnifiedSearchBranchSummary,
   type UnifiedSearchGap,
   type UnifiedSearchKind,
@@ -18,10 +15,12 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const {
   buildUnifiedScopePredicate,
+  dedupeAndCapPassages,
   resolveSmallWorkset,
 }: typeof import("./unified-search-scope.js") = await import(
   new URL("./unified-search-scope" + suffix, import.meta.url).href
 );
+type PassageCandidate = import("./unified-search-scope.js").PassageCandidate;
 const {
   retrievalDocumentFtsReady,
 }: typeof import("./retrieval-document-fts-schema.js") = await import(
@@ -46,8 +45,9 @@ export interface RankedUnifiedRef {
   readonly stable_key: string;
   readonly literature_id?: string;
   readonly entry_id?: number;
-  readonly matched_translation?: boolean;
-  readonly translation_language?: TranslationLanguage;
+  readonly document_version_id?: string;
+  readonly unit_ordinal?: number;
+  readonly in_references?: true;
   readonly result_id?: string;
   readonly record_id?: string;
   readonly freshness?: "current" | "stale";
@@ -61,6 +61,8 @@ export interface UnifiedSearchLimits {
 
 export interface UnifiedSearchPlanResult {
   readonly ranked: readonly RankedUnifiedRef[];
+  /** Further passages of ranked papers, best first; see PassageRanking. */
+  readonly spare_passages: readonly RankedUnifiedRef[];
   readonly branch_summary: Readonly<
     Partial<Record<UnifiedSearchKind, UnifiedSearchBranchSummary>>
   >;
@@ -269,59 +271,6 @@ function runBibliographyBranch(
   };
 }
 
-interface PassageCandidate {
-  readonly entry_id: number;
-  readonly literature_id: string;
-  readonly document_version_id: string;
-  readonly unit_ordinal: number;
-  readonly score: number;
-  readonly translation_sha256: string | null;
-  readonly translation_language: string | null;
-}
-
-function dedupeAndCapPassages(
-  rawRows: readonly PassageCandidate[],
-  topN: number,
-): { refs: PassageCandidate[]; total: number } {
-  const deduped = new Map<string, PassageCandidate>();
-  for (const row of rawRows) {
-    const key = `${row.literature_id}\0${row.document_version_id}\0${row.unit_ordinal}`;
-    const prev = deduped.get(key);
-    if (!prev) {
-      deduped.set(key, row);
-      continue;
-    }
-    const prevTrans = Boolean(prev.translation_sha256);
-    const curTrans = Boolean(row.translation_sha256);
-    if (prevTrans !== curTrans) {
-      const original = curTrans ? prev : row;
-      deduped.set(key, { ...original, score: Math.min(prev.score, row.score) });
-    } else if (
-      row.score < prev.score ||
-      (row.score === prev.score && row.entry_id < prev.entry_id)
-    ) {
-      deduped.set(key, row);
-    }
-  }
-  const ordered = [...deduped.values()].sort(
-    (a, b) =>
-      a.score - b.score ||
-      compareText(a.literature_id, b.literature_id) ||
-      compareText(a.document_version_id, b.document_version_id) ||
-      a.unit_ordinal - b.unit_ordinal,
-  );
-  const perPaper = new Map<string, number>();
-  const capped: PassageCandidate[] = [];
-  for (const item of ordered) {
-    const count = perPaper.get(item.literature_id) ?? 0;
-    if (count >= UNIFIED_SEARCH_MAX_PASSAGES_PER_LITERATURE) continue;
-    perPaper.set(item.literature_id, count + 1);
-    capped.push(item);
-    if (capped.length >= topN) break;
-  }
-  return { refs: capped, total: ordered.length };
-}
-
 function runPassageBranch(
   db: DatabaseSync,
   request: UnifiedSearchRequest,
@@ -330,6 +279,7 @@ function runPassageBranch(
   gaps: UnifiedSearchGap[],
 ): {
   refs: PassageCandidate[];
+  spare: ReturnType<typeof dedupeAndCapPassages>["spare"];
   summary: UnifiedSearchBranchSummary;
   generationId: string | null;
 } {
@@ -344,6 +294,7 @@ function runPassageBranch(
     gaps.push({ code: "passage-index-unavailable", literature_id: null });
     return {
       refs: [],
+      spare: [],
       summary: { matched_in_window: 0, window_truncated: false },
       generationId: null,
     };
@@ -362,6 +313,7 @@ function runPassageBranch(
   if (!ftsQuery) {
     return {
       refs: [],
+      spare: [],
       summary: { matched_in_window: 0, window_truncated: false },
       generationId: active.generation_id,
     };
@@ -383,6 +335,7 @@ function runPassageBranch(
     if (!small.ids.length) {
       return {
         refs: [],
+        spare: [],
         summary: { matched_in_window: 0, window_truncated: false },
         generationId: active.generation_id,
       };
@@ -447,15 +400,28 @@ function runPassageBranch(
   const bounded = windowTruncated
     ? raw.slice(0, UNIFIED_PASSAGE_BM25_WINDOW)
     : raw;
-  const { refs, total } = dedupeAndCapPassages(bounded, topN);
+  const { refs, spare, total } = dedupeAndCapPassages(bounded, topN);
   return {
     refs,
+    spare,
     summary: {
       matched_in_window: total,
       window_truncated: windowTruncated,
       ...(total > refs.length ? { capped: true } : {}),
     },
     generationId: active.generation_id,
+  };
+}
+
+function passageRef(hit: PassageCandidate, rank: number): RankedUnifiedRef {
+  return {
+    kind: "passage",
+    rrf_score: 1 / (UNIFIED_SEARCH_RRF_K + rank),
+    stable_key: `${hit.literature_id}\0${hit.document_version_id}\0${String(hit.unit_ordinal).padStart(10, "0")}`,
+    literature_id: hit.literature_id,
+    entry_id: Number(hit.entry_id),
+    document_version_id: hit.document_version_id,
+    unit_ordinal: Number(hit.unit_ordinal),
   };
 }
 
@@ -490,6 +456,7 @@ export function executeUnifiedSearchPlan(
       Record<UnifiedSearchKind, UnifiedSearchBranchSummary>
     > = {};
     const merged: RankedUnifiedRef[] = [];
+    let sparePassages: RankedUnifiedRef[] = [];
     let bibliographyOldestRowid: string | null = null;
     let bibliographyHasMoreInWindow = false;
     let retrievalGeneration: string | null = null;
@@ -521,24 +488,13 @@ export function executeUnifiedSearchPlan(
     }
 
     if (request.kinds.includes("passage")) {
-      const pass = runPassageBranch(db, request, ftsQuery, branchTopN, gaps);
+      // A section title alone does not make a passage hit.
+      const bodyQuery = ftsQuery && `body : (${ftsQuery})`;
+      const pass = runPassageBranch(db, request, bodyQuery, branchTopN, gaps);
       branchSummary.passage = pass.summary;
       retrievalGeneration = pass.generationId;
-      for (let i = 0; i < pass.refs.length; i++) {
-        const hit = pass.refs[i]!;
-        const isTrans = Boolean(hit.translation_sha256);
-        merged.push({
-          kind: "passage",
-          rrf_score: 1 / (UNIFIED_SEARCH_RRF_K + i + 1),
-          stable_key: `${hit.literature_id}\0${hit.document_version_id}\0${String(hit.unit_ordinal).padStart(10, "0")}`,
-          literature_id: hit.literature_id,
-          entry_id: Number(hit.entry_id),
-          ...(isTrans ? { matched_translation: true } : {}),
-          ...(isTrans && isTranslationLanguage(hit.translation_language)
-            ? { translation_language: hit.translation_language }
-            : {}),
-        });
-      }
+      merged.push(...pass.refs.map((hit, i) => passageRef(hit, i + 1)));
+      sparePassages = pass.spare.map((hit) => passageRef(hit, hit.rank));
     }
 
     if (request.kinds.includes("result")) {
@@ -582,6 +538,7 @@ export function executeUnifiedSearchPlan(
     if (started) db.exec("COMMIT");
     return {
       ranked,
+      spare_passages: sparePassages,
       branch_summary: branchSummary,
       fusion_capped: fusionCapped,
       gaps,

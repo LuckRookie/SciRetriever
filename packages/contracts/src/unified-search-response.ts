@@ -134,6 +134,7 @@ function parsePassageHit(
 ): UnifiedSearchPassageHit {
   const optKeys = [
     ...(Object.hasOwn(raw, "page_region") ? ["page_region"] : []),
+    ...(Object.hasOwn(raw, "in_references") ? ["in_references"] : []),
     ...(Object.hasOwn(raw, "matched") ? ["matched"] : []),
     ...(Object.hasOwn(raw, "language") ? ["language"] : []),
   ];
@@ -171,6 +172,8 @@ function parsePassageHit(
     item.unit_ordinal < 0
   )
     failField(`items[${index}]`, "invalid passage range");
+  if (item.in_references !== undefined && item.in_references !== true)
+    failField(`items[${index}].in_references`, "must be true");
   if (item.matched !== undefined && item.matched !== "translation")
     failField(`items[${index}].matched`, "must be 'translation'");
   if (item.language !== undefined && !isTranslationLanguage(item.language))
@@ -201,6 +204,7 @@ function parsePassageHit(
       ? { page_region: item.page_region as PageRegion }
       : {}),
     text_level: parseTextLevel(item.text_level),
+    ...(item.in_references ? { in_references: true as const } : {}),
     ...(item.matched ? { matched: "translation" as const } : {}),
     ...(item.language
       ? { language: item.language as TranslationLanguage }

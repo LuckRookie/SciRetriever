@@ -183,7 +183,7 @@ function usage(options: CliOptions): CliResult {
     "  storage inspect|backup --path PATH|restore-check --path PATH\n" +
     "  storage retrieval-inspect|schema-inspect|schema-init --catalog PATH\n" +
     "  storage schema-apply --catalog PATH --addition NAME | storage upgrade-libraries [--check]\n" +
-    "  maintenance rebuild-index|refresh-index|verify-index|verify-catalog|verify-projections|rebuild-library-search|index-status\n" +
+    "  maintenance rebuild-index|refresh-index [--full-text]|verify-index|verify-catalog|verify-projections|rebuild-library-search|index-status\n" +
     "  maintenance publisher-names (--all | --literature-id ID... | --query TEXT) [--ai] [--scan-limit N] [--cursor CURSOR] [--max-ai-requests N] [--output PATH]\n" +
     "  maintenance publisher-names-accept --report FILE|- --name NAME [--name NAME...]\n" +
     "  document parse --literature-id ID --asset-id ID --asset-sha256 SHA256 [--profiles pipeline,vlm-engine] [--force] (default: deployment profile)\n" +
@@ -1088,7 +1088,8 @@ async function executeMaintenanceGroup(
       "verify-projections",
     ].includes(command ?? "")
   ) {
-    if (args.length !== 2) invalidInput();
+    const fullText = command === "refresh-index" && args[2] === "--full-text";
+    if (args.length !== (fullText ? 3 : 2)) invalidInput();
     const value = await withApplication(
       options,
       async (app) => {
@@ -1097,7 +1098,7 @@ async function executeMaintenanceGroup(
         if (command === "refresh-index") {
           if (!app.maintenance.refreshIndex)
             throw new Error("maintenance runtime is unavailable");
-          return app.maintenance.refreshIndex(options.signal);
+          return app.maintenance.refreshIndex(options.signal, fullText);
         }
         if (command === "verify-projections")
           return app.maintenance.verifyProjections
@@ -1115,8 +1116,6 @@ async function executeMaintenanceGroup(
     );
     const result = output(value, options);
     return command === "refresh-index" &&
-      value &&
-      typeof value === "object" &&
       "status" in value &&
       value.status === "failed"
       ? { ...result, code: 3 }

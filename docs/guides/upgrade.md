@@ -133,6 +133,18 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 
 `storage upgrade-libraries --check --json` 用于在停服前只读检查管理员与全部成员库（含已停用）是否缺少本版本声明的结构追加：不取 runtime 或写锁，不改库内容（SQLite 读 WAL 库时可能建出空的 `-wal` 与 `-shm`，与 `schema-inspect` 相同），全部为 `up-to-date` 或 `not-initialized` 时返回 `ok: true`、`needs_upgrade: false` 且退出码 0，任一库缺项或读取失败时退出码 3 并逐库列出结果。
 
+## 正文索引改写
+
+2026-12-22 起，正文索引不再收录图片文件名、表格标签等标记。换上新版本之后旧索引照常可用，不报过时，但 `table`、`td` 这类词仍会命中旧条目。执行一次下面的命令改写，不必停服，也不必停止写入：
+
+```bash
+sciretriever maintenance refresh-index --full-text
+```
+
+它只逐篇重写有全文的文献，中途中断可以重新执行；期间后台的索引刷新等它结束，新入库的文献稍后才能在全文检索里查到。做完可用 `sciretriever maintenance verify-index` 核对。换回旧构建时检索照常，但不要在旧构建上执行 `verify-index`：它不认识新写法，会判为索引损坏。
+
+全量的 `maintenance rebuild-index` 用于索引损坏或切分规则变化。它在开始时固定来源的版本，发布前来源有任何写入，整次重建作废（`index-stale`），所以要留出没有入库、建档与元数据编辑的窗口（35 万篇的库实测约 2 小时）。期间旧索引照常供检索；磁盘上要多留一份全文索引的空间，系统临时目录（`TMPDIR`）另需约等于全部索引文字的空间。
+
 ## 从 0.1.0 升级
 
 0.1.0 只有一个使用者、一个文献库。新版本的 `web` 带账号（[Web 指南 · 账号与成员](web-workbench.md#账号与成员)）：第一次启动时，原有的库原样成为管理员 `admin` 的库，不搬文件、不改 catalog 与配置文件，只新建账号库 `~/.sciretriever/accounts.sqlite`。下面的命令写作 `sciretriever`，源码工作区里换成 `pnpm sciretriever`。
@@ -151,7 +163,7 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 
 4. **启动并登录。** 照原来的命令启动 `sciretriever web --port 4174`。0.1.0 没有密钥文件：启动时设了 `SCIRETRIEVER_WEB_PASSWORD` 的，这个密码写进 `~/.sciretriever/web-key`；没设的，生成一把新密钥写进去。同一次启动建好管理员账号，用户名 `admin`，密码就是密钥文件里的内容。所有浏览器都要重新登录一次。登录后在“设置 → 账号”改密码。
 
-5. **重建检索。** 中文、日文、韩文改为按字检索，已有的索引要重建一次：执行 `sciretriever maintenance rebuild-index` 与 `sciretriever maintenance rebuild-library-search`。服务运行时即可执行；百万篇以上的库要以小时到天计，耗时见上文[结构追加](#结构追加)。
+5. **重建检索。** 中文、日文、韩文改为按字检索，已有的索引要重建一次：执行 `sciretriever maintenance rebuild-index` 与 `sciretriever maintenance rebuild-library-search`。重建期间不能有写入，见上文[正文索引改写](#正文索引改写)；百万篇以上的库要以小时到天计，耗时见上文[结构追加](#结构追加)。
 
 6. **重新接上 Agent 与浏览器扩展。** 0.1.0 的设备连接已经取消，原来接好的 Agent 与扩展会被拒绝。Agent 按[安装说明](../agent/install.md)重新接入；扩展从“找文献 → 网页”下载新的安装包，按“连接”后在打开的网页里允许（[浏览器扩展指南](browser-extension.md#连接)）。调用过 CLI 业务命令（如 `literature`、`folders`、`tags`）的脚本改用 MCP，见[更新记录](../../CHANGELOG.md)。
 

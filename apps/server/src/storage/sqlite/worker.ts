@@ -91,6 +91,7 @@ import {
   sqliteReadRequest,
   SLOW_SHORT_READ,
 } from "./read-lanes.js";
+import type { HydratedUnifiedHit } from "./unified-search-hydrate.js";
 import type {
   TaskDetailRead,
   TaskDetailProbe,
@@ -494,7 +495,6 @@ export type SqliteCommand =
       readonly kind: "unified_search_hydrate";
       readonly input: {
         readonly refs: readonly import("./unified-search-engine.js").RankedUnifiedRef[];
-        readonly baseRank: number;
         readonly terms: readonly string[];
       };
     }
@@ -2629,16 +2629,15 @@ export class SqliteWorker {
   async unifiedSearchHydrate(
     input: {
       readonly refs: readonly import("./unified-search-engine.js").RankedUnifiedRef[];
-      readonly baseRank: number;
       readonly terms: readonly string[];
     },
     signal?: AbortSignal,
-  ): Promise<readonly import("@sciretriever/contracts").UnifiedSearchHit[]> {
+  ): Promise<readonly HydratedUnifiedHit[]> {
     if (signal?.aborted)
       throw new WriteAdmissionError("write-admission-cancelled");
     const reply = await this.send<{
       ok: boolean;
-      value?: readonly import("@sciretriever/contracts").UnifiedSearchHit[];
+      value?: readonly HydratedUnifiedHit[];
       code?: string;
     }>({ kind: "unified_search_hydrate", input: structuredClone(input) });
     if (!reply.ok)

@@ -9,7 +9,6 @@ import {
   type UnifiedSearchBibliographyHit,
   type UnifiedSearchBranchSummary,
   type UnifiedSearchGap,
-  type UnifiedSearchHit,
   type UnifiedSearchPassageHit,
   type UnifiedSearchRequest,
   type UnifiedSearchResultHit,
@@ -227,24 +226,30 @@ function hydrateBibliographyHit(
   };
 }
 
+/** Where a passage is and what its text must hash to; its reader adds the text. */
+export interface LocatedPassage extends UnifiedSearchPassageHit {
+  readonly unit_sha256: string;
+  readonly translation_sha256: string | null;
+}
+export type HydratedUnifiedHit =
+  | UnifiedSearchBibliographyHit
+  | LocatedPassage
+  | UnifiedSearchResultHit;
+
 function hydratePassageHit(
   db: DatabaseSync,
   ref: RankedUnifiedRef,
   rank: number,
-  terms: readonly string[],
-): UnifiedSearchPassageHit | null {
+): LocatedPassage | null {
   const row = db
     .prepare(
       `SELECT e.literature_id, e.meta_literature_id, e.document_version_id,
               e.representation_sha256, e.source_asset_id,
-              e.unit_start_utf8, e.unit_end_utf8, e.unit_ordinal,
+              e.unit_start_utf8, e.unit_end_utf8, e.unit_ordinal, e.unit_sha256,
               e.section_id, e.translation_language, e.translation_sha256,
               m.title AS literature_title,
-              v.schema_version AS doc_schema_version,
-              f.title AS fts_title,
-              f.body AS fts_body
+              v.schema_version AS doc_schema_version
        FROM retrieval_entries e
-       JOIN retrieval_fts f ON f.rowid=e.entry_id
        LEFT JOIN literature_metadata m ON m.literature_id=e.literature_id
        LEFT JOIN document_versions v ON v.document_version_id=e.document_version_id
        WHERE e.entry_id=? AND ${visibleLiteratureSql("e.literature_id")}`,
@@ -259,40 +264,29 @@ function hydratePassageHit(
         unit_start_utf8: number;
         unit_end_utf8: number;
         unit_ordinal: number;
+        unit_sha256: string;
         section_id: string | null;
         translation_language: string | null;
         translation_sha256: string | null;
         literature_title: string | null;
         doc_schema_version: number | null;
-        fts_title: string | null;
-        fts_body: string | null;
       }
     | undefined;
   if (!row) return null;
 
   const textLevel: TextLevel =
     row.doc_schema_version === 3 ? "draft" : "proofread";
-  const isTranslation = Boolean(
-    ref.matched_translation || row.translation_sha256,
-  );
-  const lang =
-    ref.translation_language ??
-    (isTranslationLanguage(row.translation_language)
-      ? row.translation_language
-      : undefined);
-  const sectionTitle =
-    row.fts_title &&
-    row.fts_title.trim().length > 0 &&
-    row.fts_title.trim() !== (row.literature_title ?? "").trim()
-      ? row.fts_title.trim()
-      : null;
+  const isTranslation = Boolean(row.translation_sha256);
+  const lang = isTranslationLanguage(row.translation_language)
+    ? row.translation_language
+    : undefined;
 
   return {
     kind: "passage",
     rank,
     rrf_score: ref.rrf_score,
     source_label: isTranslation ? "正文译文" : "正文",
-    snippet: makeSnippet(row.fts_body ?? "", terms),
+    snippet: "",
     literature_id: row.literature_id,
     meta_literature_id: row.meta_literature_id,
     literature_title: row.literature_title ?? null,
@@ -303,8 +297,11 @@ function hydratePassageHit(
     unit_end_utf8: Number(row.unit_end_utf8),
     unit_ordinal: Number(row.unit_ordinal),
     section_id: row.section_id ?? null,
-    section_title: sectionTitle,
+    section_title: null,
     text_level: textLevel,
+    unit_sha256: row.unit_sha256,
+    translation_sha256: row.translation_sha256,
+    ...(ref.in_references ? { in_references: true as const } : {}),
     ...(isTranslation ? { matched: "translation" as const } : {}),
     ...(isTranslation && lang ? { language: lang } : {}),
   };
@@ -398,22 +395,21 @@ function hydrateResultHit(
 export function hydrateUnifiedSearchRefs(
   db: DatabaseSync,
   refs: readonly RankedUnifiedRef[],
-  baseRank: number,
   terms: readonly string[],
-): readonly UnifiedSearchHit[] {
+): readonly HydratedUnifiedHit[] {
   if (!refs.length) return [];
   const started = !db.isTransaction;
   if (started) db.exec("BEGIN DEFERRED");
   try {
-    const hits: UnifiedSearchHit[] = [];
+    const hits: HydratedUnifiedHit[] = [];
     for (let i = 0; i < refs.length; i++) {
       const ref = refs[i]!;
-      const rank = baseRank + i + 1;
+      const rank = i + 1;
       const hit =
         ref.kind === "bibliography"
           ? hydrateBibliographyHit(db, ref, rank, terms)
           : ref.kind === "passage"
-            ? hydratePassageHit(db, ref, rank, terms)
+            ? hydratePassageHit(db, ref, rank)
             : hydrateResultHit(db, ref, rank, terms);
       if (hit) hits.push(hit);
     }

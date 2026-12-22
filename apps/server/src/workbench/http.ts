@@ -137,7 +137,7 @@ import {
   TranslatedPageUnavailableError,
   type TranslatedPageService,
 } from "../translation/translated-page.js";
-import { RetrievalIndexError } from "../retrieval/index.js";
+import { RetrievalIndexError } from "../retrieval/model.js";
 import { KnowledgeContextError } from "../retrieval/knowledge-query.js";
 import { UnifiedSearchError } from "../retrieval/unified-search.js";
 function isContextLikeError(

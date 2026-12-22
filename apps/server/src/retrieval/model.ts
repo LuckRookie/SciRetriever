@@ -13,3 +13,20 @@ export class RetrievalStorageError extends Error {
     this.code = code;
   }
 }
+
+export class RetrievalIndexError extends Error {
+  constructor(
+    readonly code:
+      | "index-v4-required"
+      | "index-limit"
+      | "index-storage-full"
+      | "index-cancelled"
+      | "index-source-invalid",
+    options?: ErrorOptions,
+  ) {
+    super(code, options);
+  }
+}
+export function checkIndexing(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new RetrievalIndexError("index-cancelled");
+}

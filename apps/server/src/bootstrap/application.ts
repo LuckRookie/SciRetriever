@@ -3384,7 +3384,11 @@ export async function createQueryApplication(
       )),
       context,
       knowledgeContext,
-      unifiedSearch: (unifiedSearch = new UnifiedSearchService(database)),
+      unifiedSearch: (unifiedSearch = new UnifiedSearchService(database, {
+        files,
+        annotations: queryAnnotations,
+        translations: queryTranslations,
+      })),
       indexRefreshStatus: () =>
         readIndexRefreshStatus(
           `${catalogPath}.index-refresh.json`,
