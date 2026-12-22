@@ -15,7 +15,6 @@ export const sectionLabels = {
   tags: "标签词表",
   snapshots: "快照",
   disc: "找文献",
-  ask: "全文检索",
   syn: "综合",
   ext: "算子",
   task: "任务",
@@ -217,25 +216,15 @@ export function translationIssueHint(code: string): string | null {
             : null;
 }
 
-/**
- * 全文检索 (technical 04 §9.7): words are matched as written, translations
- * stored when the full text was parsed are indexed too, Chinese, Japanese
- * and Korean by character; the index line says when its rule is older.
- */
+/** The full-text index and the library search's (page specs “索引状态”). */
 export const retrievalStrings = {
-  hanNote:
-    "按词匹配，不扩展同义词。解析全文时保存的译文也已建入索引，可用中文检索英文文献。",
-  translated: "译文",
-  translatedLabel: "命中的是文献库中的译文，出处为原文的对应段落",
-  kindsAll: "全文与知识",
-  kindsSource: "仅全文",
-  kindsKnowledge: "仅知识",
-  noHitsHint: "可改用全文中的用词，或在高级检索选项中放宽范围。",
-  indexMissing: "尚无全文索引，全文与书目均无法检索。",
+  indexMissing: "还没有全文索引，目前只搜书目与摘要。",
   indexMissingBuild:
-    "尚无全文索引，全文与书目均无法检索。建立约需几分钟，可离开本页。",
+    "还没有全文索引，目前只搜书目与摘要。建立约需几分钟，可离开本页。",
+  textIndexUnavailable: "全文索引暂时不可用，这次没有查正文。",
+  resultIndexUnavailable: "加工结果的索引暂时不可用，这次没有查加工结果。",
   indexCorruptRebuild:
-    "将从已有材料重新建立全文索引，约需几分钟，可离开本页。完成前全文与书目均无法检索。",
+    "将从已有材料重新建立全文索引，约需几分钟，可离开本页。完成前只能搜书目与摘要。",
   indexRebuildSource:
     "从已保存的书目、全文与文献库中的译文重新建立全文索引，不下载 PDF、解析材料或调用模型。通常索引随文献变化自动更新，仅在索引缺失、损坏或检索结果明显异常时需要重建。",
   ruleOld: "检索规则已更新，需要重建索引。",

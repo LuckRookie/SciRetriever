@@ -2,68 +2,39 @@ import {
   parseAssetId,
   parseDocumentSelector,
   parseLiteratureId,
-  type GeneratedKnowledgeContextItem,
   type MaterialContextReference,
 } from "@sciretriever/contracts";
 
-export type FixedDocumentSource = Extract<
+type DocumentReference = Extract<
   MaterialContextReference,
   { kind: "document" }
 >;
-export type FixedSource =
-  | MaterialContextReference
-  | GeneratedKnowledgeContextItem["reference"];
-
-// Scalar URL values identify the saved source; text and result bundles remain in UI memory.
-export const sourceParameterKeys = [
-  "source",
-  "document",
-  "task",
-  "from",
-  "asset",
-  "assetHash",
-  "representation",
-  "start",
-  "end",
-  "metadataHash",
-  "metadataRevision",
-  "result",
-  "resultHash",
-  "record",
-  "returnReader",
-  "collection",
-  "page",
-  "region",
-] as const;
+/** A stretch of one fixed text, as the address keeps it. */
+export type FixedSource = Omit<DocumentReference, "asset_sha256"> & {
+  /**
+   * Null from a search hit, which does not carry it: the document version and
+   * its representation's hash already fix the text.
+   */
+  readonly asset_sha256: DocumentReference["asset_sha256"] | null;
+};
 
 export function sourceParameters(source: FixedSource): Record<string, string> {
-  if (source.kind === "document")
-    return {
-      source: source.kind,
-      document: source.document_version_id,
-      asset: source.asset_id,
-      assetHash: source.asset_sha256,
-      representation: source.representation_sha256,
-      start: String(source.start_utf8),
-      end: String(source.end_utf8),
-    };
-  if (source.kind === "result")
-    return {
-      source: "result",
-      result: source.result_id,
-      resultHash: source.content_sha256,
-      ...(source.record_id ? { record: source.record_id } : {}),
-    };
   return {
     source: source.kind,
-    metadataHash: source.metadata_sha256,
-    metadataRevision: String(source.metadata_revision),
+    document: source.document_version_id,
+    asset: source.asset_id,
+    ...(source.asset_sha256 ? { assetHash: source.asset_sha256 } : {}),
+    representation: source.representation_sha256,
+    start: String(source.start_utf8),
+    end: String(source.end_utf8),
   };
 }
 
+/** The address's fixed text; null for a paper opened as it is now. */
 export function readFixedSource(
   parameters: URLSearchParams,
 ): FixedSource | null {
+  if (parameters.get("source") !== "document") return null;
   const get = (key: string) => {
     const value = parameters.get(key);
     if (!value || parameters.getAll(key).length !== 1)
@@ -82,45 +53,20 @@ export function readFixedSource(
       throw new Error("固定来源范围无效");
     return value;
   };
-  switch (parameters.get("source")) {
-    case null:
-      return null;
-    case "document": {
-      const range = parseDocumentSelector({
-        kind: "range",
-        start_utf8: integer("start"),
-        end_utf8: integer("end"),
-      });
-      if (range.kind !== "range") throw new Error("固定来源范围无效");
-      return {
-        kind: "document",
-        literature_id: parseLiteratureId(get("literature")),
-        document_version_id: parseAssetId(get("document")),
-        representation_sha256: hash("representation"),
-        asset_id: parseAssetId(get("asset")),
-        asset_sha256: hash("assetHash"),
-        start_utf8: range.start_utf8,
-        end_utf8: range.end_utf8,
-      };
-    }
-    case "result":
-      return {
-        kind: "result",
-        result_id: String(parseAssetId(get("result"))),
-        content_sha256: hash("resultHash"),
-        record_id: parameters.get("record"),
-      };
-    case "metadata": {
-      const revision = integer("metadataRevision");
-      if (revision < 1) throw new Error("书目版本无效，请刷新后重试");
-      return {
-        kind: "metadata",
-        literature_id: parseLiteratureId(get("literature")),
-        metadata_revision: revision,
-        metadata_sha256: hash("metadataHash"),
-      };
-    }
-    default:
-      throw new Error("未知固定来源类型");
-  }
+  const range = parseDocumentSelector({
+    kind: "range",
+    start_utf8: integer("start"),
+    end_utf8: integer("end"),
+  });
+  if (range.kind !== "range") throw new Error("固定来源范围无效");
+  return {
+    kind: "document",
+    literature_id: parseLiteratureId(get("literature")),
+    document_version_id: parseAssetId(get("document")),
+    representation_sha256: hash("representation"),
+    asset_id: parseAssetId(get("asset")),
+    asset_sha256: parameters.has("assetHash") ? hash("assetHash") : null,
+    start_utf8: range.start_utf8,
+    end_utf8: range.end_utf8,
+  };
 }

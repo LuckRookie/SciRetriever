@@ -127,31 +127,18 @@ it("rebuilds the v4 index explicitly and searches Context in the real browser pa
     // The Web rebuild is covered under 设置 → 系统; here the application
     // rebuilds it, as CLI and MCP do.
     await web.application.maintenance!.rebuildIndex();
-    await page.goto(`${web.origin}/query?view=ask`);
-    await page
-      .getByRole("searchbox", { name: "问题或关键词", exact: true })
-      .fill("synthetic");
-    await page
-      .getByRole("main")
-      .getByRole("button", { name: "检索", exact: true })
-      .click();
-    await expect
-      .poll(() => page.locator('[data-testid="retrieval-result"]').count())
-      .toBe(2);
-    expect(
-      await page.locator('[data-testid="retrieval-status"]').textContent(),
-    ).toContain("2 条结果");
-    expect(await page.locator(".retrieval-page").textContent()).not.toContain(
-      "此版本的库尚不提供知识检索",
+    const words = encodeURIComponent(
+      JSON.stringify({ text: "evidence paragraph", match_in: "all" }),
     );
-    const document = page.locator(
-      '[data-testid="retrieval-result"][data-kind="source"]',
-    );
-    await document
-      .getByRole("button", { name: "核对出处", exact: true })
-      .click();
+    await page.goto(`${web.origin}/query?view=lib&query=${words}`);
+    const evidence = page.locator(".paper-evidence");
     await expect
-      .poll(() => document.locator(".fixed-source").textContent())
+      .poll(() => evidence.innerText())
+      .toContain("Synthetic evidence paragraph.");
+    // The query workspace reads the passage itself, too.
+    await evidence.click();
+    await expect
+      .poll(() => page.locator(".reading-evidence").textContent())
       .toContain("Synthetic evidence paragraph.");
     expect(errors).toEqual([]);
   } finally {

@@ -17,6 +17,7 @@ export const queryKeys = {
   tasks: ["tasks"],
   browser: ["browser"],
   configuration: ["configuration"],
+  evidence: ["search-evidence"],
 } as const;
 export function createQueryClient() {
   return new QueryClient({
@@ -48,7 +49,11 @@ export function invalidateLibraryContents(queries: QueryClient) {
   void queries.invalidateQueries({ queryKey: queryKeys.library });
   void queries.invalidateQueries({ queryKey: ["folders"] });
 }
-export function invalidateMaterials(queries: QueryClient) {
+/**
+ * Papers left the library or came back: every list that has them. Why the
+ * others were found is unchanged (`search-evidence.ts`).
+ */
+export function invalidateMembership(queries: QueryClient) {
   for (const queryKey of [
     queryKeys.archive,
     queryKeys.tags,
@@ -62,6 +67,10 @@ export function invalidateMaterials(queries: QueryClient) {
     queryKeys.processors,
   ])
     void queries.invalidateQueries({ queryKey });
+}
+export function invalidateMaterials(queries: QueryClient) {
+  invalidateMembership(queries);
+  void queries.invalidateQueries({ queryKey: queryKeys.evidence });
 }
 function publicationKey(view: WorkbenchView | null): string {
   // Observations, screenshots, controller epochs and heartbeat timestamps are

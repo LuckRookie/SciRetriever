@@ -122,10 +122,10 @@ it("gives a failed source test “错误” and its codes only by the row's “�
   }
 }, 60000);
 
-it("says a failed index update in words and copies its reason code beside “重试更新” (page specs “全文检索”)", async () => {
+it("says a failed index update in words and copies its reason code beside “重试更新” (page specs “搜索结果”)", async () => {
   const w = await nextWorkspace({
-    path: "/?view=ask",
-    ready: 'input[placeholder="输入要查找的问题或关键词"]',
+    path: `/?view=lib&query=${encodeURIComponent(JSON.stringify({ text: "synthetic" }))}`,
+    ready: ".match-location",
   });
   try {
     const page = w.page;

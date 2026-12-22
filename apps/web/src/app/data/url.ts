@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import {
   parseLibrarySearchRequest,
   parseLiteratureId,
+  type LibraryMatchLocation,
   type LibrarySort,
   type LibraryQuery,
 } from "@sciretriever/contracts";
@@ -14,7 +15,6 @@ export const sections = [
   "tags",
   "snapshots",
   "disc",
-  "ask",
   "syn",
   "ext",
   "task",
@@ -28,6 +28,46 @@ export const sections = [
 export type Section = (typeof sections)[number];
 /** Pages that were removed: their old addresses open the library (`lib`). */
 const retiredSections: readonly string[] = ["ins"];
+/**
+ * 全文检索 was a page (`view=ask`). Its old addresses open what took its
+ * place (page specs “搜索结果”): the results by their full text, or the
+ * library without words; its list of operator results is in 加工.
+ */
+function moved(url: URL): URL {
+  const next = new URL(url),
+    p = next.searchParams;
+  if (p.get("view") !== "ask") {
+    namePlace(p);
+    return next;
+  }
+  const results = p.get("results") === "all" && !p.has("literature");
+  p.set("view", results ? "ext" : "lib");
+  p.delete("results");
+  if (results) p.set("tab", "results");
+  else namePlace(p, "passage");
+  return next;
+}
+/**
+ * Search words that name no place are looked for in the bibliographies, as
+ * the contract has it (`match_in`), whoever wrote the address, the saved
+ * filter or the shared view; the address says so, and 命中位置 with it.
+ */
+function namePlace(
+  parameters: URLSearchParams,
+  place: LibraryMatchLocation = "bibliography",
+) {
+  const view = parameters.get("view");
+  if (view !== "lib" && sections.some((section) => section === view)) return;
+  try {
+    const query = JSON.parse(
+      parameters.get("query") ?? "null",
+    ) as Partial<LibraryQuery> | null;
+    if (query?.text?.trim() && !query.deleted && !query.match_in)
+      parameters.set("query", JSON.stringify({ ...query, match_in: place }));
+  } catch {
+    // What is wrong with the conditions is `parseUrl`'s to say.
+  }
+}
 export type ReaderMode = "pdf" | "doc" | "know" | "edit" | "results";
 /**
  * The reading layer of the full text (reading-experience 3.3.1): `layer` in
@@ -53,13 +93,13 @@ export const sourceParameterKeys = [
   "representation",
   "start",
   "end",
-  "metadataHash",
-  "metadataRevision",
   "result",
   "resultHash",
   "record",
   "returnReader",
   "collection",
+  // The words 算子结果 is opened with (page specs “右栏”).
+  "words",
   "page",
   "region",
   // The reader's side panel tab, and the attachment on the desk: a leaf
@@ -85,7 +125,7 @@ export interface UrlState {
   warning?: string | null;
 }
 export function parseUrl(search: string): UrlState {
-  const parameters = new URLSearchParams(search);
+  const parameters = moved(new URL(search, "http://localhost/")).searchParams;
   const view = parameters.get("view");
   const section = sections.find((item) => item === view) ?? "lib";
   const reader = parameters.get("reader");
@@ -189,11 +229,12 @@ function checkGuards(): Promise<boolean> {
 }
 function initializeNavigation() {
   if (committedUrl !== null) return;
-  committedUrl = location.href;
+  committedUrl = moved(new URL(location.href)).href;
   committedIndex = historyIndex(history.state) ?? 0;
   history.replaceState(
     { ...history.state, [historyIndexKey]: committedIndex },
     "",
+    committedUrl,
   );
   window.addEventListener("popstate", () => {
     if (restoreUrl === location.href) {
@@ -245,6 +286,22 @@ function subscribe(listener: () => void) {
 export function navigationAllowed(): Promise<boolean> {
   return guards.size ? checkGuards() : Promise.resolve(true);
 }
+/** Where `navigate` would go: a link's own address, for a tab of its own. */
+export function addressOf(
+  parameters: Record<string, string | null>,
+  options: { clearSource?: boolean } = {},
+): URL {
+  initializeNavigation();
+  const url = moved(new URL(committedUrl ?? location.href));
+  if (options.clearSource)
+    for (const key of sourceParameterKeys) url.searchParams.delete(key);
+  for (const [key, value] of Object.entries(parameters)) {
+    if (value === null) url.searchParams.delete(key);
+    else url.searchParams.set(key, value);
+  }
+  namePlace(url.searchParams);
+  return url;
+}
 export function navigate(
   parameters: Record<string, string | null>,
   options: {
@@ -254,14 +311,7 @@ export function navigate(
     force?: boolean;
   } = {},
 ) {
-  initializeNavigation();
-  const url = new URL(committedUrl ?? location.href);
-  if (options.clearSource)
-    for (const key of sourceParameterKeys) url.searchParams.delete(key);
-  for (const [key, value] of Object.entries(parameters)) {
-    if (value === null) url.searchParams.delete(key);
-    else url.searchParams.set(key, value);
-  }
+  const url = addressOf(parameters, options);
   const commit = () => {
     const index = committedIndex + (options.replace ? 0 : 1);
     if (options.replace)

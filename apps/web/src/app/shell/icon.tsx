@@ -2,7 +2,6 @@ const paths: Record<string, string> = {
   lib: "M4 4v16M8 4v16M13 5l4-1 4 15-4 1zM3 8h6M3 16h6",
   disc: "m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6Z",
   ins: "M4 20V4M4 20h17M8 16v-4M13 16V7M18 16v-7",
-  ask: "M13 3H5v18h6M13 3l5 5v3M13 3v5h5M17.5 20.5 20 23M20 17.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
   search: "M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
   snapshots: "M4 8h16v11H4zM7 8V5h10v3M9 12.5h6",
   tags: "M3 12V4h8l10 10-8 8zM7.5 8.5h.01",

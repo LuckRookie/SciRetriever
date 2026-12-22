@@ -1,0 +1,294 @@
+@layer pages {
+  /* Why a paper is in the results (page specs “行下的证据”): one quiet line
+     under its citation, from the title's edge to the row's end — where the
+     match stands, the text around it, and how many there are. */
+  .paper-evidence {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 212px minmax(0, 1fr) auto;
+    column-gap: var(--space-3);
+    align-items: baseline;
+    min-width: 0;
+    margin-top: var(--space-1);
+    padding-left: calc(18px + var(--space-1));
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    line-height: var(--lh-caption);
+    text-decoration: none;
+  }
+  .paper-evidence-place {
+    display: flex;
+    gap: var(--space-2);
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .paper-evidence-place > * {
+    flex: none;
+  }
+  .paper-evidence-place > .paper-evidence-section {
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .paper-evidence-count {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  /* The author's words in serif, a translation or an operator's in sans;
+     both in the secondary ink, under the title's weight. */
+  .paper-evidence-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    color: var(--fg2);
+    font-size: var(--text-control);
+  }
+  .paper-evidence-text[data-lines="2"] {
+    -webkit-line-clamp: 2;
+  }
+  .paper-evidence-text[data-origin="author"],
+  .paper-hit-text[data-origin="author"] {
+    font-family: var(--serif);
+    font-size: var(--text-interface);
+  }
+  a.paper-evidence:hover .paper-evidence-text,
+  .paper-hit:hover .paper-hit-text {
+    text-decoration: underline;
+    text-decoration-color: var(--line3);
+    text-underline-offset: 3px;
+  }
+  a.paper-evidence:focus-visible,
+  .paper-hit:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+    border-radius: var(--radius-xs);
+  }
+  .search-hit {
+    padding-inline: 1px;
+    border-radius: 2px;
+    background: var(--hl);
+    /* The secondary ink around it does not read on the yellow. */
+    color: var(--fg);
+  }
+  :is(.paper-evidence, .paper-hit) .katex {
+    font-size: 1em;
+  }
+
+  /* A table row grows by the line, under its title and up to the material
+     column (its columns come from the row, `gridColumn`). */
+  .paper-row[data-display="table"]:has(> .paper-evidence-cell) {
+    height: auto;
+    padding-bottom: var(--space-2);
+  }
+  .paper-row[data-display="table"]:has(> .paper-evidence-cell)
+    > .library-table-title {
+    min-height: 32px;
+  }
+  .paper-evidence-cell {
+    min-width: 0;
+    /* A table wider than its place scrolls sideways; the line ends in sight. */
+    max-width: calc(100cqi - var(--space-7));
+  }
+  .paper-evidence-cell > .paper-evidence {
+    margin-top: 0;
+  }
+
+  /* The rows' own width decides: with little of it, only the page is said. */
+  .library-results-region {
+    container: library-results / inline-size;
+  }
+  @container library-results (max-width: 899px) {
+    .paper-evidence {
+      grid-template-columns: minmax(64px, max-content) minmax(0, 1fr) auto;
+    }
+    .paper-evidence-section[data-paged] {
+      display: none;
+    }
+    .paper-evidence-section {
+      max-width: 9em;
+    }
+  }
+  /* A phone: the place and the count, then the text on lines of its own. */
+  @container library-results (max-width: 559px) {
+    .paper-evidence {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .paper-evidence-text {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+  }
+  @media (max-width: 720px) {
+    .paper-row:not([data-display="table"]) > .paper-evidence {
+      grid-column: 2;
+    }
+  }
+
+  /* Every match in the current paper (page specs “右栏”). */
+  .paper-hits h3 > span {
+    margin-inline-start: var(--space-1);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  .paper-hit {
+    display: grid;
+    gap: 2px;
+    margin-inline: calc(-1 * var(--space-2));
+    padding: var(--space-2);
+    border-radius: var(--radius-sm);
+    color: var(--fg);
+    text-decoration: none;
+    transition: var(--feedback);
+  }
+  .paper-hit:hover {
+    background: var(--hover);
+    transition: none;
+  }
+  .paper-hit > small {
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .paper-hit-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font-size: var(--text-control);
+    line-height: var(--lh-body);
+  }
+  .paper-hit-text[data-origin="machine"] {
+    color: var(--fg2);
+  }
+  .paper-hits-others {
+    justify-self: start;
+    color: var(--blue);
+    font-size: var(--text-caption);
+    text-decoration: none;
+  }
+  .paper-hits-others:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .paper-hits-others:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+    border-radius: var(--radius-xs);
+  }
+  .paper-hits > .ui-button {
+    justify-self: start;
+    margin-inline-start: calc(-1 * var(--space-3));
+    color: var(--blue);
+  }
+  .bibliography-part > .paper-hits-references {
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .paper-hits-references > .ui-button {
+    padding-inline: var(--space-1);
+    color: var(--blue);
+  }
+
+  /* Where the words are found: at the end of the title's row. */
+  .match-location {
+    flex: none;
+    max-width: 100%;
+    /* On the title's row, whether or not a line stands under it. */
+    align-self: flex-start;
+    margin-inline-start: auto;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .match-location .filter-count {
+    display: inline-block;
+    min-width: 2ch;
+  }
+  .library-controls > .ui-page-header:has(> .match-location) > :first-child {
+    flex: 1 1 auto;
+  }
+  @media (max-width: 720px) {
+    .match-location {
+      margin-inline-start: 0;
+    }
+  }
+  /* The line under the title takes the title's width, never widens it. */
+  .library-search-note {
+    width: 0;
+    min-width: 100%;
+  }
+  /* The tools are at the end of the title's row here (pages.css): the places
+     go to the line under it, after what that line says. Two breaks, each a
+     line of no height; what follows one takes back the gap it adds. */
+  @media (min-width: 721px) {
+    @container library-controls (max-width: 899px) {
+      .library-controls > .ui-page-header:has(> .match-location) {
+        & > :first-child {
+          display: contents;
+        }
+        & .ui-page-title {
+          flex: 1 1 auto;
+          min-width: 0;
+        }
+        &::before {
+          content: "";
+          order: 2;
+          flex: 0 0 100%;
+        }
+        & .library-search-note {
+          order: 3;
+          flex: 1 1 0;
+          min-width: 0;
+          margin-top: calc(-1 * var(--space-2));
+        }
+        & .library-search-scope {
+          margin-top: 0;
+        }
+        & > .match-location {
+          order: 3;
+          align-self: center;
+          margin-top: calc(-1 * var(--space-2));
+        }
+        &::after {
+          order: 4;
+        }
+        & .library-status-filters {
+          order: 5;
+        }
+        & .library-select-all {
+          order: 6;
+        }
+      }
+    }
+  }
+
+  /* The index's line, apart from what the results say of themselves. */
+  .retrieval-index {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    max-width: none;
+    margin: var(--space-2) 0 0;
+    padding: var(--space-2) var(--space-3);
+    border-left: 2px solid var(--line3);
+    border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+    background: var(--callout);
+    font-size: var(--text-caption);
+    line-height: var(--lh-caption);
+    color: var(--fg2);
+  }
+  /* Rule 5's status colours, as the line beside the note. */
+  .retrieval-index[data-tone="problem"] {
+    border-left-color: var(--status-problem);
+    color: var(--fg);
+  }
+  .retrieval-index[data-tone="done"] {
+    border-left-color: var(--status-done);
+  }
+  .retrieval-index > span {
+    flex: 1 1 24em;
+    min-width: 0;
+  }
+}

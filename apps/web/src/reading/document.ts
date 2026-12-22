@@ -827,12 +827,16 @@ export async function renderDocument(
     const block = blockAt(offset);
     if (block && folded(block)) setInfoOpen(true);
     if (block) {
-      // Just below the page header (spec 1.2), which stays over the text.
+      // Just below the page header (spec 1.2), which stays over the text, and
+      // below its one line, which hangs over it.
+      const line = frame.header?.querySelector<HTMLElement>(
+        ".reader-page-header-line",
+      );
       const delta =
         block.getBoundingClientRect().top -
         readingArea(frame.body, frame.header).top +
         ratio * block.clientHeight -
-        12;
+        Math.max(12, line?.offsetHeight ?? 0);
       if (
         animate &&
         frame.animateNavigation?.() &&
@@ -1241,7 +1245,7 @@ export async function renderDocument(
         documentTitle.hidden = same;
       }
       if (
-        source?.kind === "document" &&
+        source &&
         source.start_utf8 < block.end &&
         source.end_utf8 > block.start
       )
@@ -1527,12 +1531,8 @@ export async function renderDocument(
     { root: frame.body, rootMargin: "800px" },
   );
   // Show the first body chunk before waiting for the auxiliary outline.
-  const target =
-    source?.kind === "document" ? source.start_utf8 : state.textOffset;
-  const targetEnd = Math.max(
-    state.loadedEnd,
-    source?.kind === "document" ? source.end_utf8 : target + 1,
-  );
+  const target = source?.start_utf8 ?? state.textOffset;
+  const targetEnd = Math.max(state.loadedEnd, source?.end_utf8 ?? target + 1);
   const initialRevision = jumpRevision;
   // The translation is read before the first text shows in it, so the page
   // does not open in the original and change under the reader.
@@ -1605,7 +1605,7 @@ export async function renderDocument(
     await load();
   if (initialRevision === jumpRevision) {
     // Restore before interaction without leaving an animated scroll in flight.
-    if (source?.kind === "document") go(target, 0);
+    if (source) go(target, 0);
     // A remembered place from another text version: the block at or before
     // its offset, unless the new text ends before it (spec 4.5).
     else if (
@@ -1921,10 +1921,9 @@ export async function renderDocument(
         else findOnLayer(findQuery, from === null, from);
         if (shown === "full" && from !== null) go(from, 0, true);
       },
-      evidence:
-        source?.kind === "document"
-          ? { start: source.start_utf8, end: source.end_utf8 }
-          : null,
+      evidence: source
+        ? { start: source.start_utf8, end: source.end_utf8 }
+        : null,
       offsetOf: (id) => starts.get(id) ?? null,
       onPick: (start) => frame.onPick?.(start) ?? false,
       onPosition: (start) => frame.onPosition?.(start, headAt(start)),

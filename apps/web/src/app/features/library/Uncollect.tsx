@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ConfirmDialog, useToast } from "../../components/index.js";
-import { useApi, invalidateMaterials } from "../../data/query.js";
+import { useApi, invalidateMembership } from "../../data/query.js";
 import { uncollectLiteratures } from "../../data/library.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage } from "../../strings.js";
@@ -31,7 +31,7 @@ export function useLibraryRemoval(
       setPending(null);
       shell.setSelected(new Set());
       onRemoved?.(ids);
-      invalidateMaterials(queries);
+      invalidateMembership(queries);
       toast({
         message:
           ids.length === 1

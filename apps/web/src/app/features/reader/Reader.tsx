@@ -53,7 +53,6 @@ import {
   Tabs,
   Skeleton,
   SplitPane,
-  RichTitle,
   useToast,
   type MenuOption,
 } from "../../components/index.js";
@@ -61,7 +60,6 @@ import { archiveQuery, rows } from "../../data/archive.js";
 import {
   collectLiteratures,
   paperTitle,
-  paperTitleParts,
   readLiterature,
 } from "../../data/library.js";
 import { preferences } from "../../data/preferences.js";
@@ -461,8 +459,7 @@ export default function Reader() {
       !detail.isPlaceholderData &&
       (chosen || detailCurrent) &&
       !source.error &&
-      (!chosen || (route.reader !== "know" && route.reader !== "results")) &&
-      source.value?.kind !== "metadata",
+      (!chosen || (route.reader !== "know" && route.reader !== "results")),
     queryFn: ({ signal }) =>
       resolveReadingSources(
         {
@@ -732,12 +729,10 @@ export default function Reader() {
     if (
       hasPdf &&
       !source.error &&
-      source.value?.kind !== "metadata" &&
       (remembered !== "doc" || !!sources.data || sources.isError)
     )
       return "pdf";
-    if (!hasPdf || source.value?.kind === "metadata" || source.error)
-      return hasPdf ? "pdf" : "doc";
+    if (!hasPdf || source.error) return hasPdf ? "pdf" : "doc";
     if (sources.isError) return "pdf";
     if (!sources.data) return null;
     return sources.data.document
@@ -751,7 +746,6 @@ export default function Reader() {
     detailCurrent,
     catalog,
     id,
-    source.value,
     source.error,
     sources.isError,
     sources.data,
@@ -1439,13 +1433,15 @@ export default function Reader() {
         : route.parameters.has("from")
           ? route.parameters.get("from") === "ext"
             ? "返回结果"
-            : "返回检索"
+            : "返回搜索结果"
           : null;
-  // A fixed text passage: its paragraphs are marked, and it has no PDF page.
-  const evidenceNote =
-    source.value?.kind === "document" && mode === "doc"
-      ? "高亮为证据所在段落；无可靠 PDF 页码"
-      : "";
+  // What of a fixed source is marked, in its text alone; a passage opened
+  // from the search results is said as that and nothing else.
+  const marked = !!source.value && mode === "doc",
+    sourceNote =
+      marked && route.parameters.get("from") === "ask"
+        ? "高亮的是搜索命中的那一段。"
+        : `正在查看固定来源，阅读不会修改材料。${marked ? "高亮为证据所在段落。" : ""}`;
   // Plan 25 block 30: the PDF of a paper without full text says so, with
   // the way to make it where this deployment can.
   const withoutText =
@@ -1486,7 +1482,7 @@ export default function Reader() {
             : fromWhere
               ? {
                   transient: false,
-                  text: `正在查看固定来源，阅读不会修改材料。${evidenceNote ? `${evidenceNote}。` : ""}`,
+                  text: sourceNote,
                   action: { label: fromWhere, run: () => backRef.current() },
                 }
               : translationUnread
@@ -1535,7 +1531,7 @@ export default function Reader() {
       note,
       update,
       fromWhere,
-      evidenceNote,
+      sourceNote,
       withoutText,
       canArchive,
       missingLanguage,
@@ -1838,14 +1834,13 @@ export default function Reader() {
         },
         { clearSource: true },
       );
-    } else
+    } else {
+      const results = route.parameters.get("from") === "ext";
       navigate(
-        {
-          view: route.parameters.get("from") === "ext" ? "ext" : "ask",
-          literature: null,
-        },
-        { clearSource: false },
+        { view: results ? "ext" : "lib", literature: null },
+        { clearSource: !results },
       );
+    }
   };
   const downloadMarkdown = async (text: DocumentSliceText = "original") => {
     const documentRef = sources.data?.document;
@@ -1915,9 +1910,7 @@ export default function Reader() {
   };
   // Spec 3.9: what the paper lacks, said on the page where its text would be.
   const lacking =
-    (mode === "doc" || mode === "pdf") &&
-    sources.isSuccess &&
-    source.value?.kind !== "metadata"
+    (mode === "doc" || mode === "pdf") && sources.isSuccess
       ? !sources.data.material
         ? ("bibliography" as const)
         : mode === "doc" && !sources.data.document
@@ -1935,7 +1928,6 @@ export default function Reader() {
    */
   const bibliographyPage =
     (mode === "doc" || mode === "pdf") &&
-    source.value?.kind !== "metadata" &&
     (lacking === "bibliography" ||
       (detailReady &&
         !detail.data?.primary_pdf &&
@@ -1943,8 +1935,7 @@ export default function Reader() {
         !route.parameters.has("asset") &&
         !route.parameters.has("document")));
   // Spec 6.2 and 6.3: the view asked for is not on screen, or not drawn yet.
-  const wanted =
-    source.value?.kind === "metadata" || !detail.data ? null : viewOf(mode);
+  const wanted = detail.data ? viewOf(mode) : null;
   const preparing =
     !!wanted &&
     !issue &&
@@ -2030,8 +2021,7 @@ export default function Reader() {
     layer !== "map" &&
     !!detail.data?.primary_pdf &&
     !!sources.data?.document &&
-    !!sources.data?.material &&
-    source.value?.kind !== "metadata";
+    !!sources.data?.material;
   // The left page's engine follows the paper; it is released once the pair ends.
   useLayoutEffect(() => {
     const scroller = companionBody.current;
@@ -2558,13 +2548,6 @@ export default function Reader() {
     fullText.mode,
     companionToken,
   ]);
-  const invalidMetadata =
-    source.value?.kind === "metadata" &&
-    detail.data &&
-    !detail.isPlaceholderData &&
-    (source.value.literature_id !== id ||
-      source.value.metadata_sha256 !== detail.data.metadata_sha256 ||
-      source.value.metadata_revision !== detail.data.metadata_revision);
   // Spec 1.6: a proofread text's figures, listed after the headings of the
   // outline; read once the outline is open.
   const proofreadDocument =
@@ -2625,14 +2608,7 @@ export default function Reader() {
       },
     };
   });
-  if (source.error || invalidMetadata)
-    return (
-      <ErrorNotice
-        message={
-          source.error ?? "书目版本已变化，无法以当前内容替代原检索来源。"
-        }
-      />
-    );
+  if (source.error) return <ErrorNotice message={source.error} />;
   if (detail.error)
     return (
       <section className="page">
@@ -3824,7 +3800,7 @@ export default function Reader() {
     ? "返回总结"
     : route.parameters.get("from") === "ext"
       ? "返回结果"
-      : "返回检索";
+      : "返回搜索结果";
   const fixedSource = fromSummary || route.parameters.has("from");
   // Spec 1.4: four tabs; 批注 and 翻译 where the reader can mark and
   // translate, 关联 always (citations need no processing).
@@ -3928,7 +3904,7 @@ export default function Reader() {
           <Button variant="text" icon={<Icon name="arrow" />} onPress={back}>
             {returnLabel}
           </Button>
-          <span>正在查看固定来源，阅读不会修改材料。</span>
+          <span>{sourceNote}</span>
         </div>
       ) : null}
       {/* Spec 1.8.5: a floating layer under the 查找 icon, the 排版 panel's
@@ -4177,11 +4153,7 @@ export default function Reader() {
               ref={body}
               data-mode={mode}
               className={`reading-scroll reader-engine-body ${showSources ? "reading-show-sources" : ""}`}
-              hidden={
-                mode === "know" ||
-                mode === "results" ||
-                source.value?.kind === "metadata"
-              }
+              hidden={mode === "know" || mode === "results"}
               style={
                 {
                   "--reading-font-size": `${fontSize}px`,
@@ -4406,34 +4378,6 @@ export default function Reader() {
                 )
               : null}
             {skeleton}
-            {source.value?.kind === "metadata" &&
-              mode !== "know" &&
-              mode !== "results" && (
-                <div className="reading-scroll">
-                  <article className="reading-article">
-                    <p className="reader-eyebrow">固定书目来源</p>
-                    <h1>
-                      <RichTitle parts={paperTitleParts(detail.data)} />
-                    </h1>
-                    <p>
-                      {detail.data.literature.metadata.abstract ||
-                        "此版本书目无摘要。"}
-                    </p>
-                    <p className="ui-description">
-                      此处核对的是原检索引用的书目版本，而非解析全文。
-                    </p>
-                    <Button
-                      onPress={() =>
-                        shell.openPaper(id, "pdf", {
-                          from: route.parameters.get("from") ?? "ask",
-                        })
-                      }
-                    >
-                      打开现有 PDF
-                    </Button>
-                  </article>
-                </div>
-              )}
             {lacking === "text" ? (
               <div className="reading-scroll reader-lacking">
                 <EmptyState

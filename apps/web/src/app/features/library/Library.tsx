@@ -37,6 +37,7 @@ import {
   PUBLICATION_FORM_LABELS,
   parseLibrarySearchRequest,
   type LibraryCounts,
+  type LibraryMatchLocation,
   type LibrarySort,
   type LibraryQuery,
   type TextLevel,
@@ -78,13 +79,13 @@ import {
   pageQuery,
   scanIncompleteReason,
   viewSort,
+  withWords,
   literatureChoice,
   metadataTitleParts,
   paperAuthors,
   paperTitle,
   paperTitleParts,
   readLibraryCounts,
-  readLiterature,
   searchLibrary,
   scopeIds,
   scopeItems,
@@ -108,7 +109,9 @@ import {
 import { TableCells } from "./table-cells.js";
 import { TagFilterField } from "./TagFilterField.js";
 import {
+  CandidatesHead,
   CountFigure,
+  LibrarySectionHead,
   SearchScope,
   SortRefused,
   inScope,
@@ -117,8 +120,7 @@ import {
 import { useIntakeBatch } from "../../data/intake-batches.js";
 import { AcquireDialog, type AcquireScope } from "./AcquireDialog.js";
 import { ScopeTerms } from "./ScopeTerms.js";
-import { previewSubject, searchSections } from "./shown.js";
-import { keepListed, keepRecent } from "./shown.js";
+import { keepListed, keepRecent, searchSections, useShown } from "./shown.js";
 import {
   HeldPlace,
   rowSlots,
@@ -143,28 +145,21 @@ import {
   shortTime,
 } from "../../strings.js";
 import { OperationDialog, download } from "./OperationDialog.js";
-import {
-  BibliographyContent,
-  Venue,
-  bibliographyNote,
-} from "../bibliography/Bibliography.js";
+import { Venue, bibliographyNote } from "../bibliography/Bibliography.js";
 import {
   ContextMenu,
   type ContextMenuRequest,
 } from "../reader/input/ContextMenu.js";
-import {
-  DeletedLine,
-  RemovedAttachments,
-  useDeletion,
-  useRestore,
-} from "./Trash.js";
+import { RemovedAttachments, useDeletion, useRestore } from "./Trash.js";
 import { useTrashCount } from "../../data/library-trash.js";
 import {
-  attachmentCountText,
-  attachmentCounts,
-  useAttachments,
-} from "../../data/attachments.js";
-import { openAttachmentsTab } from "../reader/open-attachment.js";
+  useSearchEvidence,
+  type PaperEvidence,
+} from "../../data/search-evidence.js";
+import { EvidenceLine } from "../retrieval/EvidenceLine.js";
+import { SearchIndexLine } from "../retrieval/IndexLine.js";
+import { MatchLocation, matchPlaceLabel } from "../retrieval/MatchLocation.js";
+import { LibraryPreview } from "./LibraryPreview.js";
 import {
   ExpandToggle,
   PaperChildren,
@@ -205,16 +200,12 @@ import {
   LITERATURE_DRAG,
   folderPaths,
   openBatch,
-  openFolder,
   scopeQuery,
   useFolders,
-  usePaperFolders,
 } from "./Folders.js";
 import {
   moveLabel,
   ROW_ACTIONS,
-  acquireLabel,
-  needsPdf,
   rowMenuItems,
   type RowActionName,
   type RowActionPage,
@@ -365,7 +356,7 @@ function searchWholeLibrary(text: string) {
     {
       view: "lib",
       literature: null,
-      query: JSON.stringify({ ...emptyQuery(), text: words }),
+      query: JSON.stringify(withWords(emptyQuery(), words)),
       sort: null,
     },
     { clearSource: true },
@@ -493,12 +484,15 @@ export default function Library() {
     // In 最近删除 the search words narrow the view itself.
     (trash && !!route.query.text);
   /** The current filter in words, for dialogs that act on all of it. */
+  const place = matchPlaceLabel(route.query);
   const scopeLabel = () =>
     [
       folderLabel ? `文件夹：${folderLabel}` : "",
       route.query.recently_opened ? "最近读过" : "",
       route.query.deleted ? "最近删除" : "",
-      route.query.text ? `搜索：${route.query.text}` : "",
+      route.query.text
+        ? `搜索：${route.query.text}${place ? `（${place}）` : ""}`
+        : "",
       route.query.text && route.query.collection_scope === "collected"
         ? "仅限文献库"
         : "",
@@ -633,14 +627,18 @@ export default function Library() {
   // A search of the whole library lists a few of the library's own hits,
   // read on their own, then the candidates, which the service lists alone
   // (page specs “搜索结果”); these have no time of joining to sort by.
-  const sectioned =
+  const inSections =
     view === "search" &&
     !route.query.folder &&
     !route.query.recently_opened &&
     route.query.intake_batch_ids.length === 0 &&
     route.query.collection_scope === undefined &&
+    // A candidate has only its bibliography: what is found in full texts and
+    // results is one list.
+    route.query.match_in !== "passage" &&
+    route.query.match_in !== "result" &&
     route.sort !== "collected-desc";
-  const listed = sectioned
+  const listed = inSections
     ? { ...effective, collection_scope: "candidates" as const }
     : effective;
   // At most 1,000 rows are held; the rows scrolled past are read again.
@@ -651,6 +649,15 @@ export default function Library() {
     enabled: api.workspace.readiness === "ready",
   });
   const next = held.query;
+  // Another place's rows are drawn for it once they are here; until then the
+  // ones before stay as they were.
+  const { sectioned, matchIn } = useShown(
+    {
+      sectioned: inSections,
+      matchIn: route.query.match_in ?? "bibliography",
+    },
+    view === "search" && next.isPlaceholderData,
+  );
   // The service refused the sort for a scope over 10,000 papers; it never
   // picks another one itself (page specs “超过一万篇”). A read again after
   // an answer keeps that answer beside the refusal: none of it shows.
@@ -687,7 +694,7 @@ export default function Library() {
         LIBRARY_HITS_SHOWN,
       ),
     placeholderData: keepPreviousData,
-    enabled: sectioned && api.workspace.readiness === "ready",
+    enabled: inSections && api.workspace.readiness === "ready",
   });
   // Each section may be refused the sort on its own (page specs “超过一万篇”);
   // a refused section shows none of an earlier answer.
@@ -707,6 +714,16 @@ export default function Library() {
   const slots = useMemo(
     () => rowSlots(items, candidatesFrom ?? 0, before, after),
     [items, candidatesFrom, before, after],
+  );
+  const evidence = useSearchEvidence(
+    view === "search" ? route.query.text : null,
+    [
+      { pages: shownHeld.pages, former: next.isPlaceholderData },
+      {
+        pages: library ? [library] : [],
+        former: libraryHits.isPlaceholderData,
+      },
+    ],
   );
   // The current row: the one chosen here, else the one left for the reader
   // (its page may be let go); beside the right column, else the first. Never
@@ -792,7 +809,8 @@ export default function Library() {
   const windowLimit =
     windowPage?.scanLimit ?? (windowCursor ? windows.limit : null);
   const scanSide = windowPage?.scanSide ?? (windowCursor ? windows.side : null);
-  const lowerBound = scanIncomplete && windowNumber === 1;
+  const lowerBound =
+    (scanIncomplete && windowNumber === 1) || !!library?.scanIncomplete;
   const nextWindow = windowPage?.nextWindow ?? null;
   const continueWindow = nextWindow
     ? () =>
@@ -968,6 +986,7 @@ export default function Library() {
         ? {}
         : {
             text: route.query.text,
+            match_in: route.query.match_in,
             ...(route.query.collection_scope
               ? { collection_scope: route.query.collection_scope }
               : {}),
@@ -1000,7 +1019,7 @@ export default function Library() {
   useEffect(() => {
     if (text.trim() === (route.query.text ?? "")) return;
     const timer = setTimeout(
-      () => updateQuery({ ...route.query, text: text.trim() || null }),
+      () => updateQuery(withWords(route.query, text)),
       300,
     );
     return () => clearTimeout(timer);
@@ -2359,14 +2378,21 @@ export default function Library() {
             onSubmit={(value) =>
               view === "collected"
                 ? searchWholeLibrary(value)
-                : updateQuery({ ...route.query, text: value.trim() || null })
+                : updateQuery(withWords(route.query, value))
             }
             placeholder={view === "collected" ? "搜索文献" : searchLabel}
           />
         </div>
         <PageHeader
           title={view === "search" ? `搜索“${route.query.text}”` : pageName}
-          note={searchScope}
+          note={
+            view === "search" ? (
+              <div className="library-search-note">
+                {searchScope}
+                <SearchIndexLine counts={counts.data} />
+              </div>
+            ) : null
+          }
           count={
             candidateCount > 0 ? (
               <>
@@ -2393,18 +2419,30 @@ export default function Library() {
             )
           }
           action={
-            <div className="library-quick">
-              {quickLine}
-              <div className="library-toolbar-actions">{toolbarActions}</div>
-              {trash ? null : (
-                <Button
-                  className="library-more"
-                  onPress={() => setMobileTools(true)}
-                >
-                  更多操作
-                </Button>
-              )}
-            </div>
+            <>
+              {view === "search" ? (
+                <MatchLocation
+                  query={route.query}
+                  places={
+                    counts.isPlaceholderData
+                      ? undefined
+                      : counts.data?.match_in_counts
+                  }
+                />
+              ) : null}
+              <div className="library-quick">
+                {quickLine}
+                <div className="library-toolbar-actions">{toolbarActions}</div>
+                {trash ? null : (
+                  <Button
+                    className="library-more"
+                    onPress={() => setMobileTools(true)}
+                  >
+                    更多操作
+                  </Button>
+                )}
+              </div>
+            </>
           }
         />
         {controlsPinned ? controlsRest : null}
@@ -2455,51 +2493,18 @@ export default function Library() {
             candidatesOnly={route.query.collection_scope === "candidates"}
             libraryHead={
               sectioned && candidatesFrom ? (
-                <>
-                  <b>文献库里</b>
-                  {libraryHits.data ? (
-                    <span className="paper-section-count">
-                      {libraryCount(
-                        libraryHits.data.total,
-                        libraryHits.data.truncated,
-                        "篇",
-                      )}
-                    </span>
-                  ) : null}
-                  {libraryHits.data &&
-                  libraryHits.data.total > libraryHits.data.items.length ? (
-                    <Button
-                      variant="text"
-                      size="compact"
-                      onPress={() =>
-                        updateQuery(inScope(route.query, "collected"))
-                      }
-                    >
-                      仅限文献库
-                    </Button>
-                  ) : null}
-                </>
+                <LibrarySectionHead
+                  page={libraryHits.data}
+                  onOnly={() => updateQuery(inScope(route.query, "collected"))}
+                />
               ) : null
             }
             candidatesHead={
               sectioned ? (
-                <>
-                  <b>候选</b>
-                  <span className="paper-section-count">
-                    {/* Both limits in one phrase, “至少 1 万篇”, never with “以上”. */}
-                    {libraryCount(
-                      firstPage?.total ?? 0,
-                      {
-                        truncated: !!firstPage?.truncated,
-                        incomplete: lowerBound,
-                      },
-                      "篇",
-                    )}
-                  </span>
-                  <span className="paper-section-note">
-                    发现任务找到、尚未加入文献库的文献
-                  </span>
-                </>
+                <CandidatesHead
+                  page={firstPage}
+                  incomplete={scanIncomplete && windowNumber === 1}
+                />
               ) : null
             }
             selectAll={selectAll(false)}
@@ -2527,6 +2532,11 @@ export default function Library() {
                       {continueLabel}
                     </Button>
                   }
+                />
+              ) : scanIncomplete ? (
+                <EmptyState
+                  title="已查的部分里没有符合的文献"
+                  description={scanIncompleteReason(null)}
                 />
               ) : trash && !narrowed ? (
                 <EmptyState title="最近删除中没有文献" />
@@ -2625,9 +2635,11 @@ export default function Library() {
             onRowPointerDown={range.onRowPointerDown}
             onCheckClickCapture={range.onClickCapture}
             selectingRange={range.dragging}
+            evidence={evidence}
+            matchIn={matchIn}
             onOpen={(...args) => {
               if (text.trim() !== (route.query.text ?? ""))
-                updateQuery({ ...route.query, text: text.trim() || null });
+                updateQuery(withWords(route.query, text));
               // Coming back, the right column shows the paper that was read.
               currents.set(scopeKey, args[0]);
               shell.openPaper(...args);
@@ -2912,6 +2924,7 @@ export default function Library() {
           id={shownPeek}
           docked={docked}
           mutable={mutable}
+          evidence={evidence}
           deleted={trash}
           onRestore={(id) => restoration.request([id])}
           restoring={restoration.isPending}
@@ -2929,10 +2942,10 @@ export default function Library() {
                 ?.focus(),
             );
           }}
-          onOpen={(id, title) => {
+          onOpen={(...args) => {
             setOverlay(false);
-            currents.set(scopeKey, id);
-            shell.openPaper(id, undefined, undefined, title);
+            currents.set(scopeKey, args[0]);
+            shell.openPaper(...args);
           }}
           onAcquire={(id, title) =>
             setAcquire({
@@ -3021,248 +3034,6 @@ function trashMenuItems(act: (kind: RowAction) => void): MenuOption[] {
     { id: "restore", label: "恢复", onAction: () => act("restore") },
   ];
 }
-/**
- * The preview beside the list (page specs “文献库”): no veil over the page, so
- * another row's preview is one press away; ↑ and ↓ move to the paper before
- * or after; Esc or the close button returns to the row.
- */
-/**
- * The preview's read, made outside the component: the query a row leaves
- * behind keeps the client and the id, not a render of the page and the rows
- * it held then (page specs “页面上留着的行”).
- */
-const paperQuery = (api: ApiClient, id: string) => ({
-  queryKey: ["literature", id],
-  queryFn: ({ signal }: { signal: AbortSignal }) =>
-    readLiterature(api, id, signal),
-  placeholderData: keepPreviousData,
-});
-function LibraryPreview({
-  id,
-  docked,
-  mutable,
-  deleted,
-  onRestore,
-  restoring,
-  onClose,
-  onOpen,
-  onAcquire,
-  onUpload,
-}: {
-  id: string;
-  /** Standing beside the list (wide) rather than opened over it. */
-  docked: boolean;
-  mutable: boolean;
-  /** In 最近删除: when and from where, and “恢复” in place of “获取 PDF”. */
-  deleted: boolean;
-  onRestore: (id: string) => void;
-  restoring: boolean;
-  onClose: () => void;
-  onOpen: (id: string, title: string) => void;
-  onAcquire: (id: string, title: string) => void;
-  onUpload: (id: string, title: string) => void;
-}) {
-  const api = useApi();
-  const panel = useRef<HTMLElement>(null);
-  const preview = useQuery(paperQuery(api, id));
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    // Beside the list it is part of the page: it takes no focus and Esc
-    // leaves it where it is.
-    if (docked) return;
-    panel.current?.focus();
-    const key = (event: KeyboardEvent) => {
-      if (
-        event.key === "Escape" &&
-        !event.defaultPrevented &&
-        !document.querySelector('[role="dialog"], [role="menu"]')
-      ) {
-        // The preview closes first; the selection stays.
-        event.preventDefault();
-        close.current();
-      }
-    };
-    window.addEventListener("keydown", key, true);
-    return () => window.removeEventListener("keydown", key, true);
-  }, [docked]);
-  // What shows, its title and the id each action sends are one record; while
-  // the asked paper is read, the one shown before stays but does nothing.
-  const subject = previewSubject(preview.data, id);
-  const item = subject?.item;
-  const title = item ? paperTitle(item) : "";
-  const shownId = subject?.id ?? id;
-  const waiting = !subject?.current || preview.isPlaceholderData;
-  return (
-    <aside
-      ref={panel}
-      tabIndex={-1}
-      className="library-preview"
-      data-docked={docked || undefined}
-      role="region"
-      aria-label="文献预览"
-      aria-busy={preview.isFetching}
-    >
-      {/* Docked, the page's own button closes the column from this corner;
-          the header only keeps its room. */}
-      <div className="library-preview-header">
-        {docked ? null : (
-          <>
-            <span>↑ ↓ 上一篇、下一篇</span>
-            <IconButton
-              aria-label="关闭预览"
-              variant="text"
-              icon={<Icon name="close" />}
-              onPress={onClose}
-            />
-          </>
-        )}
-      </div>
-      {preview.isPending ? (
-        <p role="status">正在读取…</p>
-      ) : preview.isError ? (
-        <ErrorNotice
-          message={errorMessage(preview.error)}
-          onRetry={() => void preview.refetch()}
-        />
-      ) : item ? (
-        <>
-          <BibliographyContent
-            item={item}
-            attachments={
-              <AttachmentsLine item={item} title={title} disabled={waiting} />
-            }
-            {...(deleted ? { place: <DeletedLine detail={item} /> } : {})}
-            actions={
-              <>
-                {/* Not the page's primary: the selection bar and the
-                    dialogs have theirs (design core, one primary a page). */}
-                <Button
-                  isDisabled={waiting}
-                  onPress={() => onOpen(shownId, title)}
-                >
-                  打开阅读
-                </Button>
-                {deleted ? (
-                  mutable ? (
-                    <Button
-                      isDisabled={waiting}
-                      isPending={restoring}
-                      onPress={() => onRestore(shownId)}
-                    >
-                      恢复
-                    </Button>
-                  ) : null
-                ) : mutable && needsPdf(item) ? (
-                  // Getting it, then uploading it; once the automatic
-                  // routes found none, uploading comes first and getting
-                  // it again stays (2-B8, 2-D8).
-                  <PdfActions
-                    item={item}
-                    disabled={waiting}
-                    onAcquire={() => onAcquire(shownId, title)}
-                    onUpload={() => onUpload(shownId, title)}
-                  />
-                ) : null}
-              </>
-            }
-            folders={<FoldersLine ids={item.folder_ids} disabled={waiting} />}
-          />
-        </>
-      ) : null}
-    </aside>
-  );
-}
-/** The right column's way to a PDF: in the order the row's menu has them. */
-function PdfActions({
-  item,
-  disabled,
-  onAcquire,
-  onUpload,
-}: {
-  item: LiteratureSearchItem;
-  disabled: boolean;
-  onAcquire: () => void;
-  onUpload: () => void;
-}) {
-  const acquire = (
-    <Button key="acquire" isDisabled={disabled} onPress={onAcquire}>
-      {acquireLabel(item)}
-    </Button>
-  );
-  const upload = (
-    <Button key="upload" isDisabled={disabled} onPress={onUpload}>
-      上传 PDF…
-    </Button>
-  );
-  return <>{item.needs_manual_pdf ? [upload, acquire] : [acquire, upload]}</>;
-}
-/**
- * “文件夹” (page specs “右栏”): the path of each folder the paper is in, a
- * press opening that folder in the library; no line when it is in none.
- */
-function FoldersLine({
-  ids,
-  disabled,
-}: {
-  ids: readonly string[] | undefined;
-  /** The preview is still reading another paper. */
-  disabled: boolean;
-}) {
-  const paths = usePaperFolders(ids);
-  if (!paths.length) return null;
-  return (
-    <p className="bibliography-folders" role="group" aria-label="文件夹">
-      <span>文件夹</span>
-      {paths.map((path) => (
-        <Button
-          key={path.id}
-          variant="text"
-          size="compact"
-          isDisabled={disabled}
-          onPress={() => openFolder(path.id)}
-        >
-          {path.label}
-        </Button>
-      ))}
-    </p>
-  );
-}
-/**
- * “附件 n（笔记 a · 文件 b · 链接 c）” (page specs “右栏”): a text button that
- * opens the paper on its attachments tab; no line when it holds none. Read
- * only for a paper that holds something besides nothing at all.
- */
-function AttachmentsLine({
-  item,
-  title,
-  disabled,
-}: {
-  item: LiteratureSearchItem;
-  title: string;
-  /** The preview is still reading another paper. */
-  disabled: boolean;
-}) {
-  const shell = useShell();
-  const id = item.literature.literature_id;
-  const list = useAttachments(id, item.has_children === true);
-  const text = list.data
-    ? attachmentCountText(attachmentCounts(list.data))
-    : null;
-  if (!text || item.has_children !== true) return null;
-  return (
-    <p className="bibliography-attachments">
-      <Button
-        variant="text"
-        size="compact"
-        isDisabled={disabled}
-        onPress={() => openAttachmentsTab(shell.openPaper, { id, title })}
-      >
-        {text}
-      </Button>
-    </p>
-  );
-}
 /** Keys a list row or the preview leaves to the field or menu that has them. */
 const KEEPS_KEYS =
   "input, textarea, select, [contenteditable], [role='menu'], [role='listbox'], [role='dialog'], [role='tablist']";
@@ -3297,6 +3068,8 @@ const LibraryList = memo(function LibraryList({
   onRowPointerDown,
   onCheckClickCapture,
   selectingRange,
+  evidence,
+  matchIn,
   onOpen,
   peek,
   onPreview,
@@ -3341,6 +3114,9 @@ const LibraryList = memo(function LibraryList({
   onRowPointerDown: CheckPointerDown;
   onCheckClickCapture: (event: ReactMouseEvent) => void;
   selectingRange: () => boolean;
+  /** Why each row was found, as far as it is read; none outside a search. */
+  evidence: ReadonlyMap<string, PaperEvidence>;
+  matchIn: LibraryMatchLocation;
   onOpen: ReturnType<typeof useShell>["openPaper"];
   peek: string | null;
   /** Opens the preview on a row, where no right column shows it. */
@@ -3406,6 +3182,7 @@ const LibraryList = memo(function LibraryList({
     paging,
     jump,
     list,
+    growing: evidence.size > 0,
     peek,
     keepsKeys: KEEPS_KEYS,
     onPreview,
@@ -3537,6 +3314,8 @@ const LibraryList = memo(function LibraryList({
               onRowPointerDown={onRowPointerDown}
               onCheckClickCapture={onCheckClickCapture}
               selectingRange={selectingRange}
+              evidence={evidence.get(item.literature.literature_id)}
+              matchIn={matchIn}
               onOpen={onOpen}
               onPreview={onPreview}
               onPeek={onPeek}
@@ -3603,6 +3382,43 @@ const quietState = (item: LiteratureSearchItem) =>
   !item.needs_manual_pdf &&
   !item.software;
 
+/** A list row's second line: the bibliography, and where a candidate came from. */
+function Citation({
+  item,
+  underCandidates,
+}: {
+  item: LiteratureSearchItem;
+  underCandidates: boolean;
+}) {
+  const note = bibliographyNote(item),
+    discovered = item.collected === false,
+    origin = discovered ? item.discovery_origin : null;
+  return (
+    <span className="paper-citation">
+      {rowAuthors(item)} · <Venue name={item.literature.metadata.venue} /> ·{" "}
+      {item.literature.metadata.publication_year ?? "年份未提供"}
+      {/* Literature materials 8.4: its bibliography still lacks parts, or
+          was read only from the PDF's own text. */}
+      {note ? <span className="paper-needs-metadata"> · {note}</span> : null}
+      {origin ? (
+        <span className="paper-discovered">
+          {" · "}
+          <button
+            type="button"
+            className="paper-origin"
+            onClick={() => openBatch(origin.intake_batch_id)}
+          >
+            {underCandidates ? "" : "候选："}
+            {ORIGIN_LABELS[origin.kind]}
+          </button>
+        </span>
+      ) : discovered && !underCandidates ? (
+        // Without a discovery batch the history is not guessed.
+        <span className="paper-discovered"> · 候选</span>
+      ) : null}
+    </span>
+  );
+}
 const LibraryRow = memo(function LibraryRow({
   display,
   deleted,
@@ -3625,6 +3441,8 @@ const LibraryRow = memo(function LibraryRow({
   onRowPointerDown,
   onCheckClickCapture,
   selectingRange,
+  evidence,
+  matchIn,
   onOpen,
   onPreview,
   onPeek,
@@ -3660,6 +3478,8 @@ const LibraryRow = memo(function LibraryRow({
   onRowPointerDown: CheckPointerDown;
   onCheckClickCapture: (event: ReactMouseEvent) => void;
   selectingRange: () => boolean;
+  evidence: PaperEvidence | undefined;
+  matchIn: LibraryMatchLocation;
   onOpen: ReturnType<typeof useShell>["openPaper"];
   onPreview: (id: string) => void;
   onPeek: (id: string) => void;
@@ -3685,6 +3505,15 @@ const LibraryRow = memo(function LibraryRow({
   const contents = expanded ? (
     <PaperChildren id={id} title={title} table={table} />
   ) : null;
+  const why = (
+    <EvidenceLine
+      evidence={evidence}
+      at={matchIn}
+      paper={{ id, title }}
+      columns={table ? columns : null}
+      onOpen={onOpen}
+    />
+  );
   // Work on this paper in “进行中”: its stage stands in the material cell
   // until it ends (page specs “进行中”).
   const working = useProgressOf(id);
@@ -3702,7 +3531,6 @@ const LibraryRow = memo(function LibraryRow({
   // among the row's own actions); once pressed, “已加入” in the same place
   // (page specs “搜索结果”).
   const discovered = item.collected === false;
-  const origin = discovered ? (item.discovery_origin ?? null) : null;
   const collectControl =
     discovered && onCollect ? (
       <Button
@@ -3891,6 +3719,7 @@ const LibraryRow = memo(function LibraryRow({
           }
         />
         {tools}
+        {why}
         {contents}
       </div>
     );
@@ -3899,32 +3728,7 @@ const LibraryRow = memo(function LibraryRow({
       <RichTitle parts={paperTitleParts(item)} />
     </span>
   );
-  const note = bibliographyNote(item);
-  const citation = (
-    <span className="paper-citation">
-      {rowAuthors(item)} · <Venue name={item.literature.metadata.venue} /> ·{" "}
-      {item.literature.metadata.publication_year ?? "年份未提供"}
-      {/* Literature materials 8.4: its bibliography still lacks parts, or
-          was read only from the PDF's own text. */}
-      {note ? <span className="paper-needs-metadata"> · {note}</span> : null}
-      {origin ? (
-        <span className="paper-discovered">
-          {" · "}
-          <button
-            type="button"
-            className="paper-origin"
-            onClick={() => openBatch(origin.intake_batch_id)}
-          >
-            {underCandidates ? "" : "候选："}
-            {ORIGIN_LABELS[origin.kind]}
-          </button>
-        </span>
-      ) : discovered && !underCandidates ? (
-        // Without a discovery batch the history is not guessed.
-        <span className="paper-discovered"> · 候选</span>
-      ) : null}
-    </span>
-  );
+  const citation = <Citation item={item} underCandidates={underCandidates} />;
   return (
     <article {...shared} data-unranked-start={unrankedStart || undefined}>
       {head ? <div className="paper-section-head">{head}</div> : null}
@@ -4009,6 +3813,7 @@ const LibraryRow = memo(function LibraryRow({
         ) : null}
         {tools}
       </span>
+      {why}
       {contents}
     </article>
   );

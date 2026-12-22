@@ -11,7 +11,11 @@ import {
   ErrorNotice,
   useToast,
 } from "../../components/index.js";
-import { useApi, invalidateMaterials } from "../../data/query.js";
+import {
+  invalidateMaterials,
+  invalidateMembership,
+  useApi,
+} from "../../data/query.js";
 import { trashLiteratures } from "../../data/library-trash.js";
 import { useShell } from "../../shell/context.js";
 import type {
@@ -49,7 +53,7 @@ export function useDeletion() {
     toast = useToast(),
     queries = useQueryClient();
   const [pending, setPending] = useState<DeletionRequest | null>(null);
-  const refresh = useCallback(() => invalidateMaterials(queries), [queries]);
+  const refresh = useCallback(() => invalidateMembership(queries), [queries]);
   const remove = useMutation({
     mutationFn: async ({ ids }: DeletionRequest) => {
       const changed = await trashLiteratures(api, "delete", ids);
@@ -145,7 +149,7 @@ export function useRestore(
       const left = new Set(shell.selected);
       for (const id of ids) left.delete(id);
       if (left.size !== shell.selected.size) shell.setSelected(left);
-      invalidateMaterials(queries);
+      invalidateMembership(queries);
       toast(said(restored));
     },
     onError: (error) => toast(`恢复失败：${errorMessage(error)}`),

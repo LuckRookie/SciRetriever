@@ -7,7 +7,11 @@ import {
   RadioGroup,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
-import { exactSearchTotal, libraryCount } from "../../data/library.js";
+import {
+  exactSearchTotal,
+  libraryCount,
+  type LibraryPage,
+} from "../../data/library.js";
 import { errorMessage } from "../../strings.js";
 import type { LibrarySort } from "@sciretriever/contracts";
 import { allowedSortLabel, sortLimitReason } from "./columns.js";
@@ -264,6 +268,62 @@ export function SearchScope({
         </span>
       ) : null}
     </div>
+  );
+}
+
+/** The head of a whole-library search's own hits (page specs “搜索结果”). */
+export function LibrarySectionHead({
+  page,
+  onOnly,
+}: {
+  page: LibraryPage | undefined;
+  /** “仅限文献库”: lists all of them, and only them. */
+  onOnly: () => void;
+}) {
+  return (
+    <>
+      <b>文献库里</b>
+      {page ? (
+        <span className="paper-section-count">
+          {libraryCount(
+            page.total,
+            { truncated: page.truncated, incomplete: page.scanIncomplete },
+            "篇",
+          )}
+        </span>
+      ) : null}
+      {page && page.total > page.items.length ? (
+        <Button variant="text" size="compact" onPress={onOnly}>
+          仅限文献库
+        </Button>
+      ) : null}
+    </>
+  );
+}
+/** The head the candidates begin with; the one place that says what they are. */
+export function CandidatesHead({
+  page,
+  incomplete,
+}: {
+  page: LibraryPage | undefined;
+  /** Earlier hits are still unread: “至少 n 篇”. */
+  incomplete: boolean;
+}) {
+  return (
+    <>
+      <b>候选</b>
+      <span className="paper-section-count">
+        {/* Both limits in one phrase, “至少 1 万篇”, never with “以上”. */}
+        {libraryCount(
+          page?.total ?? 0,
+          { truncated: !!page?.truncated, incomplete },
+          "篇",
+        )}
+      </span>
+      <span className="paper-section-note">
+        发现任务找到、尚未加入文献库的文献
+      </span>
+    </>
   );
 }
 

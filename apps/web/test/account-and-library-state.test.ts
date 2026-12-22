@@ -19,11 +19,10 @@ import {
   previewSubject,
   searchSections,
 } from "../src/app/features/library/shown.js";
-import { retrievalRequest } from "../src/app/features/retrieval/request.js";
 
 /**
  * State kept per account and actions bound to what is shown (review
- * 2026-12-12, F01 F07 F08 F12 F16).
+ * 2026-12-12, F01 F07 F08 F12).
  */
 function memoryStorage() {
   const store = new Map<string, string>();
@@ -178,60 +177,5 @@ describe("a whole-library search in two sections (F08)", () => {
       items: [paper(2, false)],
       candidatesFrom: 0,
     });
-  });
-});
-
-describe("继续查找 and its 重试 (F16)", () => {
-  const draft = {
-    query: "typed, not searched",
-    scope: "query",
-    kinds: "all",
-    count: "10",
-    bytes: "32768",
-  };
-  it("asks the committed search for its next page without reading the form's scope", async () => {
-    const committed = await retrievalRequest(
-      false,
-      { current: null, next: null },
-      { ...draft, query: "searched", scope: "library" },
-      async () => {
-        throw new Error("a library search reads no papers");
-      },
-    );
-    let read = 0;
-    const next = await retrievalRequest(
-      true,
-      { current: committed, next: "page-2" },
-      draft,
-      async () => {
-        read++;
-        return [id(1)];
-      },
-    );
-    expect(read).toBe(0);
-    expect(next).toEqual({ ...committed, continuation: "page-2" });
-    // Asked again after a failure, it is the same page.
-    expect(
-      await retrievalRequest(
-        true,
-        { current: committed, next: "page-2" },
-        draft,
-        async () => [],
-      ),
-    ).toEqual(next);
-  });
-  it("reads the form, and its papers, for a new search", async () => {
-    const request = await retrievalRequest(
-      false,
-      { current: null, next: "page-2" },
-      draft,
-      async () => [id(1)],
-    );
-    expect(request.query).toBe("typed, not searched");
-    expect(request.scope).toEqual({
-      kind: "literatures",
-      literature_ids: [id(1)],
-    });
-    expect(request.continuation).toBeNull();
   });
 });

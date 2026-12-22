@@ -5,6 +5,7 @@ import { useApi } from "../../data/query.js";
 import { RichTitle } from "../../components/index.js";
 import { paperTitleParts, readLiterature } from "../../data/library.js";
 import { statusLabels } from "../../strings.js";
+import { matchPlaceLabel } from "../retrieval/MatchLocation.js";
 
 export function PaperName({ id }: { id: string }) {
   const api = useApi();
@@ -27,6 +28,7 @@ export function PaperName({ id }: { id: string }) {
 
 const labels: Record<string, string> = {
   text: "关键词",
+  match_in: "命中位置",
   title: "标题",
   author: "作者",
   author_orcids: "作者 ORCID",
@@ -58,7 +60,12 @@ export function SnapshotDefinition({ value }: { value: unknown }) {
         篇文献，固定其中的就绪成员。
       </p>
     );
-  const filters = Object.entries(definition.query).filter(
+  const { match_in: _named, ...conditions } = definition.query;
+  void _named;
+  const filters = Object.entries({
+    ...conditions,
+    match_in: matchPlaceLabel(definition.query),
+  }).filter(
     ([, v]) =>
       v !== null &&
       v !== undefined &&

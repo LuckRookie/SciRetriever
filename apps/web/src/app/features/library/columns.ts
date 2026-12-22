@@ -247,9 +247,9 @@ export function moveColumn(
   return at < 0 ? [...columns] : [...rest.slice(0, at), id, ...rest.slice(at)];
 }
 
-const NARROW = "(max-width: 720px)",
-  PHONE = "(max-width: 480px)";
-function useMedia(query: string) {
+export const NARROW = "(max-width: 720px)";
+const PHONE = "(max-width: 480px)";
+export function useMedia(query: string) {
   const [matches, setMatches] = useState(() => matchMedia(query).matches);
   useEffect(() => {
     const media = matchMedia(query);

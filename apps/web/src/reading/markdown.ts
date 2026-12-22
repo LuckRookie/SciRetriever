@@ -34,6 +34,8 @@ const math = (text: string, displayMode: boolean) => {
     return `<span class="katex-error" title="${e(reason)}">${e(text)}</span>`;
   }
 };
+/** A formula inside a line of quoted text (search results). */
+export const formulaHtml = (text: string) => math(text, false);
 /** Raw markup is escaped except for rebuilt table structure. Media are filled only by the document owner. */
 function createMarkdown(allowFragments: boolean) {
   const instance: Marked = new Marked({

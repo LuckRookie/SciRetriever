@@ -67,7 +67,6 @@ import { processingError } from "./form.js";
 import { EvidencePeek, ResultEvidence } from "./Evidence.js";
 import { CoverageBadge } from "./CoverageBadge.js";
 import { ResultHead } from "./ResultHead.js";
-// Also rendered inside 全文检索, which does not load the operator page.
 import "./processing.css";
 interface Filter {
   field: string;
@@ -133,17 +132,10 @@ export default function Results() {
         <Button
           variant="text"
           onPress={() =>
-            navigate(
-              {
-                view: "ask",
-                literature: null,
-                results: route.parameters.get("results"),
-              },
-              { clearSource: true },
-            )
+            navigate({ view: "lib", literature: null }, { clearSource: true })
           }
         >
-          返回检索
+          返回搜索结果
         </Button>
       ) : null}
       {collection || result ? (
@@ -159,13 +151,36 @@ export default function Results() {
     </>
   );
 }
-/** Saved results searched by name or text; shown in 全文检索 as “算子结果”. */
+/**
+ * What the list is searched for. Words looked for in the results' text are
+ * in the address: a library search opens the list with its own, and the way
+ * back from a result finds them again.
+ */
+function useResultSearch() {
+  const words = useUrlState().parameters.get("words") ?? "";
+  const [applied, setApplied] = useState({
+    query: words,
+    scope: words ? "results" : "collections",
+  });
+  const show = (query: string, scope: string) => {
+    setApplied({ query, scope });
+    navigate(
+      { words: (scope === "results" && query) || null },
+      { replace: true },
+    );
+  };
+  return [applied, show] as const;
+}
+/**
+ * “算子结果”, a part of 算子: saved results searched by name or text. Opening
+ * one keeps `tab` in the address, so “全部结果” comes back here.
+ */
 export function ResultList() {
   const api = useApi();
-  const [query, setQuery] = useState(""),
-    [scope, setScope] = useState("collections"),
+  const [applied, show] = useResultSearch();
+  const [query, setQuery] = useState(applied.query),
+    [scope, setScope] = useState(applied.scope),
     [stale, setStale] = useState(false),
-    [applied, setApplied] = useState({ query: "", scope: "collections" }),
     [offset, setOffset] = useState(0),
     [cursors, setCursors] = useState<Record<number, string>>({});
   const data = useQuery({
@@ -216,7 +231,7 @@ export function ResultList() {
           event.preventDefault();
           setOffset(0);
           setCursors({});
-          setApplied({ query: query.trim(), scope });
+          show(query.trim(), scope);
         }}
       >
         <Select
@@ -234,7 +249,7 @@ export function ResultList() {
           onPress={() => {
             setStale((v) => !v);
             setScope("results");
-            setApplied({ query: "", scope: "results" });
+            show("", "results");
             setOffset(0);
             setCursors({});
           }}
@@ -250,7 +265,7 @@ export function ResultList() {
         <Button type="submit">检索</Button>
       </form>
       {/\p{Script=Han}/u.test(applied.query) ? (
-        <p className="retrieval-note">
+        <p className="ui-description">
           按关键词做词法匹配，不会自动跨语言匹配；检索英文正文可尝试原文关键词。
         </p>
       ) : null}
@@ -302,14 +317,12 @@ export function ResultList() {
                               result: id,
                               resultHash: ref!.content_sha256,
                               collection: null,
-                              from: "ask",
                             }
                           : {
                               view: "ext",
                               collection: id,
                               result: null,
                               resultHash: null,
-                              from: "ask",
                             },
                       )
                     }

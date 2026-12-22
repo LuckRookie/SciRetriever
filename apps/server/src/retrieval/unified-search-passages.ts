@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
-import type {
-  ArtifactRef,
-  DocumentRef,
-  DocumentStructureV2,
-  SearchEvidencePassage,
-  SearchExcerpt,
-  StructureAnnotation,
-  UnifiedSearchPassageHit,
+import {
+  EXCERPT_FORMULA,
+  type ArtifactRef,
+  type DocumentRef,
+  type DocumentStructureV2,
+  type SearchEvidencePassage,
+  type SearchExcerpt,
+  type StructureAnnotation,
+  type UnifiedSearchPassageHit,
 } from "@sciretriever/contracts";
 import {
   densest,
@@ -215,14 +216,6 @@ function wordRanges(
 const oneLine = (text: string) => text.replace(/\s+/gu, " ").trim();
 
 /**
- * `$$…$$` and `$…$`, and escaped characters. There is no space inside a single
- * `$`, and a digit follows the closing one only when the content has a sign of
- * mathematics, so that P2$_{1}$2$_{1}$ has formulas and two prices are none.
- */
-const FORMULA =
-  /\\.|\$\$(?:\\.|[^\\$]|\$(?!\$))+\$\$|\$(?![\s$])(?:\\.|[^\\$])*(?<!\s)\$(?!\d)|\$(?![\s$])(?=[^$]*[_^\\{}])(?:\\.|[^\\$])*(?<!\s)\$/gu;
-
-/**
  * The stretch of `text`, which is one line, that holds the most of the query,
  * and where the matches stand in it. A formula is kept or left out whole, and
  * one with a match in it is marked whole, because a part cannot be displayed.
@@ -233,7 +226,7 @@ export function excerpt(
   text: string,
   found: readonly (PhraseHit & { readonly end: number })[],
 ): SearchExcerpt {
-  const formulas = [...text.matchAll(FORMULA)]
+  const formulas = [...text.matchAll(EXCERPT_FORMULA)]
     .filter(({ 0: written }) => written.startsWith("$"))
     .map(({ 0: written, index }): Range => [index, index + written.length]);
   const around = (at: number) =>

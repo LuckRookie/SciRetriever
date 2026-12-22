@@ -15,6 +15,22 @@ import { titleParts, titleText, type TitlePart } from "../../reading/title.js";
 import type { ApiClient } from "./api.js";
 import { archiveWrite } from "./archive.js";
 export const emptyQuery = () => parseLibrarySearchRequest({ query: {} }).query;
+/**
+ * A search started on a page: these words in the same scope and conditions,
+ * looked for everywhere (page specs “搜索结果”), which the query says: one that
+ * names no place means the bibliography (`namePlace` in `url.ts`). 最近删除
+ * looks only at the deleted papers' bibliographies.
+ */
+export const withWords = (query: LibraryQuery, words: string): LibraryQuery => {
+  const { match_in: _place, ...rest } = query;
+  void _place;
+  const text = words.trim() || null;
+  return {
+    ...rest,
+    text,
+    ...(text && !rest.deleted ? { match_in: "all" as const } : {}),
+  };
+};
 /** The orders in words: the list's notices, the acquire dialog, task scopes. */
 export const SORT_LABELS: Record<LibrarySort, string> = {
   "added-desc": "添加时间：近到远",
@@ -106,6 +122,8 @@ export async function searchLibrary(
     cursor: page.next_cursor as string | null,
   };
 }
+/** One page of the library's list, with what was read for it. */
+export type LibraryPage = Awaited<ReturnType<typeof searchLibrary>>;
 export async function readLiterature(
   api: ApiClient,
   id: string,

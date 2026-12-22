@@ -11,7 +11,7 @@ import type { ApiClient } from "./api.js";
 import { emptyQuery, readLiterature } from "./library.js";
 import { readIntakeBatch } from "./intake-batches.js";
 import { listFilters } from "./saved-filters.js";
-import { navigate, sections, type ReaderMode } from "./url.js";
+import { navigate, parseUrl, type ReaderMode } from "./url.js";
 import { progress as shellProgress, type ProgressStore } from "./progress.js";
 import { requestReveal, resolveSharedShow } from "./shared-view.js";
 import { errorMessage, sectionLabels } from "../strings.js";
@@ -70,11 +70,8 @@ function scopeWords(
 }
 /** The page an address opens, by the workbench's own names. */
 function addressPage(address: string): string {
-  const parameters = new URL(address, BASE).searchParams;
-  if (parameters.get("literature")) return "阅读页";
-  const view = parameters.get("view");
-  const section = sections.find((s) => s === view) ?? "lib";
-  return sectionLabels[section] ?? "文献库";
+  const { literature, section } = parseUrl(new URL(address, BASE).search);
+  return literature ? "阅读页" : sectionLabels[section];
 }
 /** The name read from the library: a paper's title, a batch's or filter's name. */
 async function readName(

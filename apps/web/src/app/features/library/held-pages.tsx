@@ -22,7 +22,8 @@ import {
 } from "@tanstack/react-virtual";
 import type { LiteratureSearchItem } from "@sciretriever/contracts";
 import { Button } from "../../components/index.js";
-import type { searchLibrary } from "../../data/library.js";
+import type { LibraryPage } from "../../data/library.js";
+import { keepLetGoSizes, useSteadyGrowth } from "./row-sizes.js";
 
 /**
  * One scope keeps at most this many pages of rows on the page (page specs
@@ -31,7 +32,6 @@ import type { searchLibrary } from "../../data/library.js";
  */
 const HELD_PAGES = 20;
 
-type LibraryPage = Awaited<ReturnType<typeof searchLibrary>>;
 const NO_PAGES: readonly LibraryPage[] = [];
 
 /**
@@ -284,24 +284,6 @@ export function rowSlots(
   };
 }
 
-/**
- * A let-go row's place keeps the height the row was measured at, under its
- * index, so nothing below or in view moves; its own entry is let go too.
- */
-function keepLetGoSizes(
-  sizes: Map<string | number | bigint, number>,
-  was: RowSlots,
-  now: RowSlots,
-) {
-  for (let i = was.end - was.held; i < was.end; i++) {
-    const id = was.at(i)?.literature.literature_id;
-    const size = id === undefined ? undefined : sizes.get(id);
-    if (id === undefined || size === undefined) continue;
-    if (i < now.count && !now.at(i)) sizes.set(i, size);
-    if (now.indexOf(id) < 0) sizes.delete(id);
-  }
-}
-
 /** What the list reads of the query: where it stands and the next reads. */
 export type HeldPaging = Pick<
   HeldQuery,
@@ -334,6 +316,7 @@ export function useHeldList({
   paging,
   jump,
   list,
+  growing,
   peek,
   keepsKeys,
   onPreview,
@@ -348,6 +331,8 @@ export function useHeldList({
   paging: HeldPaging;
   jump: HeldJump;
   list: RefObject<HTMLElement | null>;
+  /** A search's rows grow as their evidence arrives. */
+  growing: boolean;
   peek: string | null;
   /** Where ↑ ↓ keep their own meaning while a preview is open. */
   keepsKeys: string;
@@ -375,14 +360,15 @@ export function useHeldList({
     getItemKey,
   });
   instance.current = virtual;
+  useSteadyGrowth(virtual, growing, list);
   // Before the places are measured again with the new rows.
   const previous = useRef({ rows, scrollKey });
   if (previous.current.rows !== rows) {
     const sizes = virtual.itemSizeCache;
     if (previous.current.scrollKey === scrollKey)
       keepLetGoSizes(sizes, previous.current.rows, rows);
-    // Another scope's places are not this one's.
     else
+      // Another scope's places are not this one's.
       for (const key of sizes.keys())
         if (typeof key === "number") sizes.delete(key);
     previous.current = { rows, scrollKey };

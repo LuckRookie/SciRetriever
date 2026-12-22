@@ -24,7 +24,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 
 ## 查找与阅读
 
-- 先检索，再读文献详情与全文；按服务端分页读取，不一次请求整库内容。按文字检索时带 `sort: "relevance"`，否则可能按入库时间排，前几条不对题。
+- 先检索，再读文献详情与全文；按服务端分页读取，不一次请求整库内容。按文字检索时带 `sort: "relevance"`，否则可能按入库时间排，前几条不对题。检索词默认只在书目与摘要里找；要连正文和加工结果一起找时，在 `query` 里写明 `match_in: "all"`（只看正文写 `"passage"`）。
 - **大库窗口续读与截断**：文本检索或筛选超出单窗上限时，返回会带 `scan_incomplete: true`、`scan_side`（`hits` 或 `members`）与 `next_window_cursor`；计数超过一万篇时会带 `count_truncated: true`。此时返回的是当前窗口的下界（零条也可能有更早命中）。保留同一检索词，把 `next_window_cursor` 作为 `window_cursor` 传给 `search_library`、`library_counts` 或 `library_facets` 可继续查更早一窗；需要精确总数时用按需工具 `library_exact_count`。
 - 一篇文献有没有全文，可以直接看 `search_library` 每条自带的 `document_version_id`（无可读正文时为 `null`）或文献详情（`read_literature`）：主 PDF 没有默认文本、缺的步骤是解析时，就是还没有全文。`read_literature` 默认省略原始 `metadata_observations`（返回 `metadata_observations_count`），只有排查来源差异时再传 `include: ["observations"]`。读全文的工具报错时先看错误码：是请求写错（输入无效）就按提示改请求，不要说成“这篇没有全文”。
 - 一个连接复用同一个 MCP 会话，用完关闭。全库最多 64 个 MCP 会话，闲置 30 分钟后释放；超了返回 `mcp-session-limit`（429），按 `Retry-After` 等一会再试。
@@ -63,7 +63,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 
 - **什么时候读（`shared_view_query`）**：只要使用者说“这篇”“这段”“这里”“我正在看的”“我选的这些”，先调用 `shared_view_query({})`，以 `views` 中 `current: true` 的那一份为准。`enabled` 为 `false` 表示使用者在设置里关掉了共同视野，照实说明，不要猜测。每次读取会记录时间供使用者在设置里查看。
 - **视野里不放整篇正文**：视野给出当前页面、选中文献编号、正在读的文献/材料/锚点、可见划线编号，以及选中未划的那段文字和它的前后文。整篇正文另取。开着几个网页时会有几份视野，先用 `current: true` 那一份（最近互动的页面）。拿到标识后，用已有读取工具读内容——文献详情用 `read_literature`，全文/概览/脉络/片段用 `document_read`，划线与笔记用 `marks_query`。
-- **什么时候给人看（`shared_view_show`）**：找到文献、某一段/某一处划线、文件夹、批次、保存的筛选或本工作台的一个页面要使用者看时，调用 `shared_view_show({target, note})`，附上一句不超过 200 字的纯文本说明；不要把网址贴进对话让使用者自己找。它不会替使用者强行跳转，而是在网页“进行中”里出一项，点“打开”才去。返回的 `open_pages` 为 0 时，说明此刻没有开着的网页，待下次打开网页时再出现（保留 24 小时，最多最近 10 项）。
+- **什么时候给人看（`shared_view_show`）**：找到文献、某一段/某一处划线、文件夹、批次、保存的筛选或本工作台的一个页面要使用者看时，调用 `shared_view_show({target, note})`，附上一句不超过 200 字的纯文本说明；不要把网址贴进对话让使用者自己找。它不会替使用者强行跳转，而是在网页“进行中”里出一项，点“打开”才去。展示一组检索条件时，`query` 原样用你检索时的那一份；连正文一起找的要写明 `match_in: "all"`，不写时网页停在“书目与摘要”。返回的 `open_pages` 为 0 时，说明此刻没有开着的网页，待下次打开网页时再出现（保留 24 小时，最多最近 10 项）。
 
 ## 批注
 

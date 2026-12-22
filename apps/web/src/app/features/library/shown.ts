@@ -1,4 +1,5 @@
 import type { LiteratureSearchItem } from "@sciretriever/contracts";
+import { useRef } from "react";
 
 /**
  * The paper the preview shows (page specs “右栏”): its text, its title in a
@@ -35,6 +36,13 @@ export function searchSections(
     ],
     candidatesFrom: own.length,
   };
+}
+
+/** What the rows on screen were read with, while those of the next read come. */
+export function useShown<T>(value: T, former: boolean): T {
+  const shown = useRef(value);
+  if (!former) shown.current = value;
+  return shown.current;
 }
 
 /**

@@ -978,12 +978,6 @@
   .reader-information a {
     color: var(--blue);
   }
-  .reader-eyebrow {
-    font-family: var(--sans);
-    color: var(--fg2);
-    font-size: var(--text-caption);
-    letter-spacing: 0.06em;
-  }
   .reader-abstract-clamped {
     display: -webkit-box;
     -webkit-line-clamp: 3;

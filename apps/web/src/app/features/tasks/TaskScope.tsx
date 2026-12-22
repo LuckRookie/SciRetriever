@@ -6,6 +6,7 @@ import {
 import { useIntakeBatch } from "../../data/intake-batches.js";
 import { SORT_LABELS } from "../../data/library.js";
 import { skippedText } from "../library/AcquireDialog.js";
+import { matchPlaceLabel } from "../retrieval/MatchLocation.js";
 import { statusLabels } from "../../strings.js";
 
 function readScope(value: unknown): AcquirePdfScope | null {
@@ -23,12 +24,14 @@ function useQueryText(query: LibraryQuery | null) {
     query?.intake_batch_ids.length === 1 ? query.intake_batch_ids[0]! : null;
   const batch = useIntakeBatch(single);
   if (!query) return "";
+  const place = matchPlaceLabel(query);
   return (
     [
       query.intake_batch_ids.length
         ? `批次：${single ? (batch.data?.label ?? "…") : `${query.intake_batch_ids.length} 批`}`
         : "",
       query.text ? `搜索：${query.text}` : "",
+      place ? `命中位置：${place}` : "",
       query.keywords.length ? `作者关键词：${query.keywords.join("、")}` : "",
       query.subject_terms.length
         ? `主题词：${query.subject_terms.join("、")}`

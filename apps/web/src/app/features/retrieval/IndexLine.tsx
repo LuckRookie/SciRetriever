@@ -2,18 +2,19 @@ import {
   parseIndexRefreshStatus,
   parseStrictJsonValue,
   type IndexRefreshStatus,
-  type KnowledgeContextBundle,
+  type LibraryCounts,
 } from "@sciretriever/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button, CopyDiagnostics } from "../../components/index.js";
 import type { ApiClient } from "../../data/api.js";
-import { useApi } from "../../data/query.js";
+import { queryKeys, useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import { record } from "../../data/wire.js";
 import { errorMessage, retrievalStrings as t } from "../../strings.js";
 import { progress } from "../../data/progress.js";
 import { navigate } from "../../data/url.js";
+import "./evidence.css";
 
 /** The index operations use the maintenance CSRF contract in both hosted and independent entries. */
 async function maintain(
@@ -79,28 +80,10 @@ async function boundedBytes(
 }
 
 /** Which index the shown results were read from. */
-export type AnswerIndex = "current" | "stale" | "missing" | "corrupt";
+type AnswerIndex = "current" | "stale" | "missing" | "corrupt";
 const statusKey = ["retrieval", "index-status"] as const;
 export const working = (status: IndexRefreshStatus) =>
   status.status === "scheduled" || status.status === "running";
-/**
- * Mixed answers report the material index in gaps (`material-index-*`, or a
- * per-paper `index-stale`); `result-index-*` is the operator-result index
- * and is not what this line explains.
- */
-export function answerIndex(bundle: KnowledgeContextBundle): AnswerIndex {
-  const codes = [bundle.coverage, ...bundle.gaps.map((gap) => gap.code)].map(
-    (code) => code.replace(/^material-/u, ""),
-  );
-  return codes.includes("index-corrupt")
-    ? "corrupt"
-    : codes.includes("index-unavailable")
-      ? "missing"
-      : codes.includes("index-stale")
-        ? "stale"
-        : "current";
-}
-
 /** Polls the index state while this page is open; React Query stops on unmount. */
 export function useIndexStatus(answer: AnswerIndex | null) {
   const api = useApi();
@@ -191,8 +174,8 @@ async function followRebuild(
     else
       progress.finish(item, "全文索引已重建", [
         {
-          label: "打开全文检索",
-          run: () => navigate({ view: "ask", literature: null }),
+          label: "打开文献库",
+          run: () => navigate({ view: "lib", literature: null }),
         },
       ]);
     return;
@@ -255,7 +238,7 @@ export function rebuildProgress(status: IndexRefreshStatus) {
  * Marks the index state an answer was read against: the server's last
  * finish time, compared as text so client clocks play no part.
  */
-export function useIndexMark() {
+function useIndexMark() {
   const queries = useQueryClient();
   return () => {
     const mark =
@@ -266,10 +249,69 @@ export function useIndexMark() {
 }
 
 /**
- * One line under the search box, shown only while the index is not current.
- * The result line above the results never explains the index.
+ * The index's line under the title of a search (page specs “索引状态”), from
+ * what the search's counts say of the index they were read from. The state of
+ * the index itself is asked for only here, while a search is shown.
  */
-export function IndexLine({
+export function SearchIndexLine({
+  counts,
+}: {
+  counts: LibraryCounts | undefined;
+}) {
+  const queries = useQueryClient(),
+    mark = useIndexMark();
+  const places = counts?.match_in_counts;
+  const answer: AnswerIndex | null = !places
+    ? null
+    : places.passage.match_index_unavailable
+      ? "missing"
+      : places.all.match_index_stale
+        ? "stale"
+        : "current";
+  const status = useIndexStatus(answer).data;
+  const [read, setRead] = useState<string | null>(null);
+  useEffect(() => {
+    if (counts) setRead(mark());
+    // Once for each answer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [counts]);
+  return (
+    <>
+      <IndexLine
+        status={status}
+        answer={answer}
+        mark={read}
+        onSearchAgain={() => {
+          void queries.invalidateQueries({ queryKey: ["library"] });
+          void queries.invalidateQueries({ queryKey: queryKeys.evidence });
+        }}
+      />
+      {[
+        // An index that is there and could not be read this once; one that is
+        // missing or damaged has its own line above.
+        answer === "missing" && status?.index_state === "ready"
+          ? t.textIndexUnavailable
+          : null,
+        places?.result.match_index_unavailable
+          ? t.resultIndexUnavailable
+          : null,
+      ].map((text) =>
+        text ? (
+          <p
+            key={text}
+            role="status"
+            className="retrieval-index"
+            data-tone="problem"
+          >
+            {text}
+          </p>
+        ) : null,
+      )}
+    </>
+  );
+}
+/** One line, shown only while the full-text index is not current. */
+function IndexLine({
   status,
   answer,
   mark,
@@ -380,7 +422,7 @@ export function IndexLine({
           重试更新
         </Button>
       );
-    // Page specs “全文检索”: the reason code only through this copy.
+    // Page specs “索引状态”: the reason code only through this copy.
     const failed = status;
     action = (
       <>

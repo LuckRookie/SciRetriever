@@ -228,19 +228,6 @@ async function openSettings(p: Page, name: string) {
       .click();
   }
 }
-/** Searches the sample library once its index is current. */
-async function searchSample(p: Page, text: string) {
-  await p.locator('input[placeholder="输入要查找的问题或关键词"]').fill(text);
-  await p
-    .getByTestId("retrieval-index")
-    .waitFor({ state: "hidden", timeout: 20_000 })
-    .catch(() => undefined);
-  await p
-    .getByRole("main")
-    .getByRole("button", { name: "检索", exact: true })
-    .click();
-  await p.locator(".retrieval-result").first().waitFor();
-}
 export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "intake",
@@ -395,7 +382,10 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "library-search-discovered",
     name: "文献库 · 搜索结果（含候选）",
-    route: route("lib", `&query=${query({ text: "Synthetic" })}`),
+    route: route(
+      "lib",
+      `&query=${query({ text: "Synthetic", match_in: "all" })}`,
+    ),
     interaction:
       "搜索文献；第一页的候选的行排到前面，分别标为来自引用扩展、来自主题发现与没有来历（来历与排列为模拟）；指针停在第一行候选的文献上",
     // The sample's discovered papers have no discovery batch; the origins
@@ -447,7 +437,10 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "search-window-incomplete",
     name: "搜索 · 更早的命中还没查",
-    route: route("lib", `&query=${query({ text: "Synthetic" })}`),
+    route: route(
+      "lib",
+      `&query=${query({ text: "Synthetic", match_in: "bibliography" })}`,
+    ),
     interaction:
       "整库搜索，最近写入索引的一批之外还有更早的命中（扫描窗口按合同样式模拟）",
     prepare: (p) => scanWindows(p),
@@ -456,7 +449,10 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "search-window-empty",
     name: "搜索 · 最近一批命中里没有",
-    route: route("lib", `&query=${query({ text: "Synthetic" })}`),
+    route: route(
+      "lib",
+      `&query=${query({ text: "Synthetic", match_in: "bibliography" })}`,
+    ),
     interaction:
       "搜索文献，文献库里有命中，候选在最近写入索引的一批命中里没有（扫描窗口与零结果均为模拟）",
     prepare: (p) => scanWindows(p, true),
@@ -465,7 +461,10 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "search-window-second",
     name: "搜索 · 更早的第 2 批",
-    route: route("lib", `&query=${query({ text: "Synthetic" })}`),
+    route: route(
+      "lib",
+      `&query=${query({ text: "Synthetic", match_in: "bibliography" })}`,
+    ),
     interaction:
       "按“继续查更早的”，换到更早的第 2 批（扫描窗口按合同样式模拟）",
     prepare: async (p) => {
@@ -482,7 +481,10 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "search-window-sort",
     name: "搜索 · 更早的命中还没查时的表头",
-    route: route("lib", `&query=${query({ text: "Synthetic" })}`),
+    route: route(
+      "lib",
+      `&query=${query({ text: "Synthetic", match_in: "bibliography" })}`,
+    ),
     interaction:
       "扫描未完时表头全部变灰：只能按相关度（扫描窗口按合同样式模拟）",
     prepare: async (p) => {
@@ -498,7 +500,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "library-folder-scored",
     name: "文献库 · 文件夹内部分打分",
     route: (ids) =>
-      `/?view=lib&query=${query({ text: "Synthetic", folder: { id: ids.folder, include_descendants: true } })}`,
+      `/?view=lib&query=${query({ text: "Synthetic", match_in: "all", folder: { id: ids.folder, include_descendants: true } })}`,
     interaction:
       "在文件夹里搜索，相关度只排了前 5 篇，其余按新增时间在后（部分打分的回执按合同样式模拟）",
     prepare: async (p) => {
@@ -527,7 +529,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "folder-members-window",
     name: "搜索 · 文件夹成员窗口（有结果）",
     route: (ids: DesignSampleIds) =>
-      `/?view=lib&query=${query({ text: "Synthetic", folder: { id: ids.folder, include_descendants: true } })}`,
+      `/?view=lib&query=${query({ text: "Synthetic", match_in: "bibliography", folder: { id: ids.folder, include_descendants: true } })}`,
     interaction:
       "在超过一万篇的文件夹里搜索，只查了最近新增的 8,000 篇（成员窗口按合同样式模拟）",
     prepare: (p) => scanWindows(p, false, true),
@@ -537,7 +539,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "folder-members-empty",
     name: "搜索 · 文件夹成员窗口（零结果）",
     route: (ids: DesignSampleIds) =>
-      `/?view=lib&query=${query({ text: "Synthetic", folder: { id: ids.folder, include_descendants: true } })}`,
+      `/?view=lib&query=${query({ text: "Synthetic", match_in: "bibliography", folder: { id: ids.folder, include_descendants: true } })}`,
     interaction:
       "在超过一万篇的文件夹里搜索，最近新增的 8,000 篇里没有（成员窗口与零结果均为模拟）",
     prepare: (p) => scanWindows(p, true, true),
@@ -547,7 +549,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "folder-members-second",
     name: "搜索 · 文件夹成员窗口（第 2 批）",
     route: (ids: DesignSampleIds) =>
-      `/?view=lib&query=${query({ text: "Synthetic", folder: { id: ids.folder, include_descendants: true } })}`,
+      `/?view=lib&query=${query({ text: "Synthetic", match_in: "bibliography", folder: { id: ids.folder, include_descendants: true } })}`,
     interaction:
       "按“继续查更早的”，换到更早新增的第 2 批（成员窗口按合同样式模拟）",
     prepare: async (p) => {
@@ -972,56 +974,30 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     route: route("tags"),
     ready: '[aria-label="两层标签词表"]',
   },
-  ...[true, false].map(
-    (found): DesignSamplePage => ({
-      id: found ? "retrieval-found" : "retrieval-empty",
-      name: `全文检索 · ${found ? "有结果" : "无结果"}`,
-      route: route("ask"),
-      interaction: `检索 ${found ? "spectroscopy" : "nonexistentdesignword"}`,
-      prepare: async (p) => {
-        await p
-          .getByLabel("问题或关键词", { exact: true })
-          .fill(found ? "spectroscopy" : "nonexistentdesignword");
-        await p
-          .getByRole("main")
-          .getByRole("button", { name: "检索", exact: true })
-          .click();
-        if (found) await p.locator(".retrieval-result").first().waitFor();
-        else
-          await p
-            .getByText(/未找到与/)
-            .first()
-            .waitFor();
-      },
-      ready: '[aria-label="检索结果"]',
+  // Page specs “搜索结果”: the line that says why each paper is found, over
+  // every place, then where the full texts alone are searched.
+  ...(["all", "passage"] as const).map(
+    (place): DesignSamplePage => ({
+      id: `search-${place}`,
+      name: `搜索结果 · ${place === "all" ? "不限" : "正文"}`,
+      route: route(
+        "lib",
+        `&query=${query({ text: "spectroscopy", match_in: place })}`,
+      ),
+      ready: ".paper-evidence",
     }),
   ),
   {
-    id: "retrieval-results",
-    name: "全文检索 · 算子结果",
-    route: route("ask", "&results=all"),
-    ready: ".result-pagination",
+    id: "search-empty",
+    name: "搜索结果 · 无结果",
+    route: route("lib", `&query=${query({ text: "nonexistentdesignword" })}`),
+    ready: ".library-page .ui-empty",
   },
   {
-    id: "retrieval-text",
-    name: "全文检索 · 全文命中",
-    route: route("ask"),
-    // Page specs “全文检索”: each text hit names its version's level.
-    interaction: "检索“spectroscopy”",
-    prepare: async (p) => {
-      const box = p.locator('input[placeholder="输入要查找的问题或关键词"]');
-      await box.fill("spectroscopy");
-      // Search once the sample's index is current (its status line gone).
-      await p
-        .getByTestId("retrieval-index")
-        .waitFor({ state: "hidden", timeout: 20_000 })
-        .catch(() => undefined);
-      await p
-        .getByRole("main")
-        .getByRole("button", { name: "检索", exact: true })
-        .click();
-    },
-    ready: '[data-testid="retrieval-level"]',
+    id: "processing-results",
+    name: "加工 · 算子结果",
+    route: route("ext", "&tab=results"),
+    ready: ".result-pagination",
   },
   {
     id: "tasks",
@@ -1301,20 +1277,6 @@ export const designSamplePages: readonly DesignSamplePage[] = [
       await p.getByRole("button", { name: "MinerU", exact: true }).click();
     },
     ready: ".settings-content .ui-row-form",
-  },
-  {
-    id: "retrieval-unfolded",
-    name: "全文检索 · 展开同一篇的其余命中",
-    route: route("ask"),
-    interaction: "检索“spectroscopy”，展开第一篇的其余命中",
-    prepare: async (p) => {
-      await searchSample(p, "spectroscopy");
-      await p
-        .getByRole("button", { name: /^展开另外 \d+ 条$/u })
-        .first()
-        .click();
-    },
-    ready: '[data-testid="retrieval-group"] .retrieval-more',
   },
   ...[false, true].map(
     (advanced): DesignSamplePage => ({

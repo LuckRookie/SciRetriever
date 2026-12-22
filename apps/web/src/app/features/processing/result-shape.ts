@@ -18,7 +18,7 @@ export type ResultRow = ProcessorRecord & {
  * joined, any other object reads “键：值” pairs; empty is “缺”, with the
  * reason the operator gave.
  */
-export function fieldValue(
+function fieldValue(
   value: ProcessorJson,
   missing: string | null = null,
   depth = 0,

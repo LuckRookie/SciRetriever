@@ -17,7 +17,7 @@ import {
   readProcessorResult,
   resolveProcessorEvidence,
 } from "../../data/processor-results.js";
-import { sourceParameters } from "../../data/sources.js";
+import { sourceParameters } from "../../../reading/source.js";
 import { useShell } from "../../shell/context.js";
 import { processingError } from "./form.js";
 import { display } from "./result-shape.js";

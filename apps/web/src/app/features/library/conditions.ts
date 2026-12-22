@@ -54,6 +54,7 @@ export function queryConditions(
     // the search words stay in the search box (page specs “文献库”).
     if (
       key === "text" ||
+      key === "match_in" ||
       key === "folder" ||
       key === "recently_opened" ||
       key === "deleted" ||

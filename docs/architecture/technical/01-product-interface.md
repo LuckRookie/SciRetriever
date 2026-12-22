@@ -658,11 +658,11 @@ React以React Aria管理键盘/焦点/浮层，TanStack Query管理请求生命�
 
 续读 token 绑定结果 ID/hash、格式、完整传输 hash 与下一偏移，拒绝变更身份、格式、非字符边界、畸形或无效游标。它是位置校验而非授权凭据，每次请求继续执行原认证和固定结果校验。取消信号穿过 HTTP/MCP、共享读取及 Storage；断连不产生后台加工、写入或租约。缺失结果、hash 不符、无效续读分别返回 `processor-result-missing`、`processor-input-changed`、`processor-continuation-invalid`，不会退回最新结果。超过 4 MiB 的合成结果已通过三端逐块重组，Unicode、引用和换行导出、错误身份与取消有直接验证。
 
-#### 4.2.3 检索来源与临时导航状态
+#### 4.2.3 检索来源与导航状态
 
-工作区将命中映射为有类型的固定来源：文档保留 literature/document/asset ID、表示与资产 hash、UTF-8 范围；旧知识／综合保留 artifact、content/manifest/statement hash；元数据保留 literature、revision/hash。URL 的 `source` 区分来源种类，`from=ask` 表达返回入口；服务端只接受有界 scalar 字段，客户端重新解析并在读取时校验。它们不是处理器 result ID，后续结果导航必须另行绑定 result 引用。
+搜索结果里的正文命中用固定来源打开：literature/document/asset ID、表示 hash 与 UTF-8 范围写在 URL 里（`source=document`），从结果证据打开的另带资产 hash；`from=ask` 表达返回入口是搜索结果。服务端只接受有界 scalar 字段，客户端重新解析，读取时核对文档版本与表示 hash，不符时不以当前默认材料代替。加工结果按 result ID 打开。
 
-`RetrievalState` 由单个工作区实例持有，保存检索草稿、已返回结果与 continuation；离开页面 abort 当前请求，旧回执不能覆盖新页面。浏览器后退和“返回检索”使用会话内状态；刷新仍可读取固定来源，但不承诺恢复结果或自动重发检索。UI 状态不写 catalog，也不成为另一份知识事实。
+检索词、条件与命中位置（`match_in`）写在 URL 的 `query` 里，刷新、后退与“返回搜索结果”都据此重新读取；换检索词、条件或离开时 abort 未完成的请求，旧回执不能覆盖新页面。从前的 `view=ask` 地址在客户端改写：带检索词的打开搜索结果并选“正文”，`results=all` 打开加工的“算子结果”，其余打开文献库。UI 状态不写 catalog，也不成为另一份知识事实。
 
 合成预览的 `WorkbenchSession.runAgent()` 仍只执行一次决定。生产 flow 则在每次安全点使用同一会话的 `runAutomaticStep()`，可在模型调用之间受理指导、暂停、接管、人工动作与交还。生产工作台的配置 HTTP 接口复用同一 TypeScript Configuration owner；保存普通配置后分别显示已保存 revision 和运行中 Application 的重启需求。当前正式 TS/HTTP/Web 回环测试覆盖真实 Cloak page、统一 PDF 接纳、最终反馈及 Library 阅读衔接；真实 Publisher 站点仍需独立现场证据。
 

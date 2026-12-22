@@ -16,10 +16,12 @@ import { useApi } from "../data/query.js";
 import { navigate } from "../data/url.js";
 import {
   emptyQuery,
+  libraryCount,
   paperAuthors,
   paperTitle,
   paperTitleParts,
   searchLibrary,
+  withWords,
 } from "../data/library.js";
 import { MaterialLevelBadge } from "../features/bibliography/material-level.js";
 import { useShell } from "./context.js";
@@ -42,7 +44,7 @@ export function refreshAfterOpen(queries: QueryClient) {
   void queries.refetchQueries({ queryKey: paletteKey(""), type: "active" });
 }
 
-/** ⌘K: find a paper by title, author or journal and open it, without leaving the page. */
+/** ⌘K: find a paper as the library's search does and open it, without leaving the page. */
 export function CommandPalette({
   isOpen,
   onOpenChange,
@@ -92,7 +94,7 @@ function Palette({ onClose }: { onClose: () => void }) {
       return searchLibrary(
         api,
         term
-          ? { ...emptyQuery(), text: term }
+          ? withWords(emptyQuery(), term)
           : { ...emptyQuery(), recently_opened: true },
         term ? "relevance" : "opened-desc",
         null,
@@ -121,7 +123,7 @@ function Palette({ onClose }: { onClose: () => void }) {
       {
         view: "lib",
         literature: null,
-        query: JSON.stringify({ ...emptyQuery(), text: text.trim() || null }),
+        query: JSON.stringify(withWords(emptyQuery(), text)),
       },
       { clearSource: true },
     );
@@ -204,7 +206,7 @@ function Palette({ onClose }: { onClose: () => void }) {
       <footer className="command-footer">
         <button type="button" onClick={showAll}>
           {term && results.data
-            ? `在文献库中查看全部 ${results.data.total.toLocaleString()} 篇`
+            ? `在文献库中查看全部 ${libraryCount(results.data.total, { truncated: results.data.truncated, incomplete: results.data.scanIncomplete }, "篇")}`
             : "在文献库中查看全部"}
         </button>
         <span aria-hidden="true">

@@ -226,7 +226,6 @@ const SourceStatistics = page(
   () => import("../features/tasks/SourceStatistics.js"),
 );
 const Browser = page(() => import("../features/browser/Browser.js"));
-const Retrieval = page(() => import("../features/retrieval/Retrieval.js"));
 const Settings = page(() => import("../features/settings/Settings.js"));
 const Processing = page(() => import("../features/processing/Processing.js"));
 const Synthesis = page(() => import("../features/archive/Snapshots.js"));
@@ -685,8 +684,8 @@ function Workspace({ api }: { api: ApiClient }) {
     setDrawer(false);
   };
   const available = (section: Section) =>
-    api.kind === "workspace" || ["lib", "ask", "syn", "ext"].includes(section);
-  const placeSections = (["disc", "ask", "task"] as const).filter(available),
+    api.kind === "workspace" || ["lib", "syn", "ext"].includes(section);
+  const placeSections = (["disc", "task"] as const).filter(available),
     processingSections = (["ext", "snapshots", "tags"] as const).filter(
       available,
     );
@@ -842,8 +841,6 @@ function Workspace({ api }: { api: ApiClient }) {
       <Gallery />
     ) : route.section === "task" ? (
       <Tasks />
-    ) : route.section === "ask" ? (
-      <Retrieval />
     ) : route.section === "set" ? (
       <Settings />
     ) : route.section === "ext" ? (

@@ -898,8 +898,11 @@ async function scanWindows(
             : null;
         if (
           !text ||
-          (request.query as Record<string, unknown> | undefined)
-            ?.collection_scope === "collected"
+          // Only a search of the bibliographies is read in windows.
+          (request.query as Record<string, unknown>).match_in !==
+            "bibliography" ||
+          (request.query as Record<string, unknown>).collection_scope ===
+            "collected"
         )
           return route.continue();
         asked.push({
@@ -959,8 +962,10 @@ it("says a search with older hits unread finds at least so many, goes on to the 
     const page = w.page;
     const asked = await scanWindows(page);
     await page.goto(
-      new URL(`/?view=lib&query=${encode({ text: "Discovered" })}`, page.url())
-        .href,
+      new URL(
+        `/?view=lib&query=${encode({ text: "Discovered", match_in: "bibliography" })}`,
+        page.url(),
+      ).href,
     );
     const count = page.locator(
       ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
@@ -977,8 +982,23 @@ it("says a search with older hits unread finds at least so many, goes on to the 
     expect(
       await page.locator(".ui-page-header .library-search-scope").count(),
     ).toBe(1);
-    expect((await scope.boundingBox())!.y).toBeLessThan(
-      (await page.locator(".library-toolbar-actions").boundingBox())!.y,
+    const y = async (selector: string) =>
+      (await page.locator(selector).boundingBox())!.y;
+    await page.setViewportSize({ width: 2000, height: 1000 });
+    expect(await y(".library-search-scope")).toBeLessThan(
+      await y(".library-toolbar-actions"),
+    );
+    // With less than 900 px the tools end the title's row, however long the
+    // line under it is (2-B14); the places to search end that line.
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    expect(await y(".library-toolbar-actions")).toBeLessThan(
+      await y(".library-search-scope"),
+    );
+    expect(await y(".match-location")).toBeLessThan(
+      await y(".library-status-filters"),
+    );
+    expect(await y(".library-search-scope")).toBeLessThan(
+      await y(".library-status-filters"),
     );
     const quick = page.locator(".library-status-filters");
     await expect
@@ -1042,8 +1062,10 @@ it("says nothing was found in the newest hits, not in the library, and merges th
     const page = w.page;
     await scanWindows(page, { empty: "Nothing" });
     await page.goto(
-      new URL(`/?view=lib&query=${encode({ text: "Nothing" })}`, page.url())
-        .href,
+      new URL(
+        `/?view=lib&query=${encode({ text: "Nothing", match_in: "bibliography" })}`,
+        page.url(),
+      ).href,
     );
     const empty = page.locator(".library-empty");
     await empty
@@ -1079,8 +1101,10 @@ it("says nothing was found in the newest hits, not in the library, and merges th
     // Both limits: the 10,000 one says it, once.
     await scanWindows(page, { truncated: true });
     await page.goto(
-      new URL(`/?view=lib&query=${encode({ text: "Discovered" })}`, page.url())
-        .href,
+      new URL(
+        `/?view=lib&query=${encode({ text: "Discovered", match_in: "bibliography" })}`,
+        page.url(),
+      ).href,
     );
     await expect
       .poll(() =>
@@ -1112,8 +1136,10 @@ it("counts the quick filters in an earlier window too, and goes back to the newe
     const windows: { lost?: boolean } = {};
     const asked = await scanWindows(page, windows);
     await page.goto(
-      new URL(`/?view=lib&query=${encode({ text: "Discovered" })}`, page.url())
-        .href,
+      new URL(
+        `/?view=lib&query=${encode({ text: "Discovered", match_in: "bibliography" })}`,
+        page.url(),
+      ).href,
     );
     const count = page.locator(
       ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
@@ -1153,8 +1179,10 @@ it("counts the quick filters in an earlier window too, and goes back to the newe
     // A window the service no longer knows: back to the newest hits.
     windows.lost = true;
     await page.goto(
-      new URL(`/?view=lib&query=${encode({ text: "Discovered" })}`, page.url())
-        .href,
+      new URL(
+        `/?view=lib&query=${encode({ text: "Discovered", match_in: "bibliography" })}`,
+        page.url(),
+      ).href,
       { waitUntil: "domcontentloaded" },
     );
     await expect.poll(() => count.textContent()).toBe("至少 2 篇符合");
@@ -1299,7 +1327,7 @@ it("says what a large working set's window reads: its newest members in its own 
     const inFolder = (text: string) =>
       page.goto(
         new URL(
-          `/?view=lib&query=${encode({ text, folder: { id: folderId, include_descendants: true } })}`,
+          `/?view=lib&query=${encode({ text, match_in: "bibliography", folder: { id: folderId, include_descendants: true } })}`,
           page.url(),
         ).href,
       );

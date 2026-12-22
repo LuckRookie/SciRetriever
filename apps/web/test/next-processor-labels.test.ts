@@ -134,8 +134,8 @@ it("keeps false distinct from unknown labels, restores associated papers, and ex
     }
     const calls = w.env.modelCalls;
     const url = new URL(w.page.url());
-    // Saved operator results are searched from 全文检索 → 算子结果.
-    url.search = "view=ask&results=all";
+    // Saved operator results are searched in 加工 → 算子结果.
+    url.search = "view=ext&tab=results";
     await w.page.goto(url.href);
     await w.page
       .getByRole("searchbox", { name: "检索已有结果", exact: true })

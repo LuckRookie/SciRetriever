@@ -48,6 +48,11 @@
     border-block: 1px solid var(--line);
     margin-block: var(--space-2);
   }
+  /* One rule between two parts, not each part's own. */
+  .bibliography-part + .bibliography-part {
+    margin-top: calc(-1 * var(--space-2));
+    border-top: 0;
+  }
   .bibliography-part h3,
   .bibliography-terms > span:first-child,
   .bibliography-material > span:first-child {

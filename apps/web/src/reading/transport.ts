@@ -137,25 +137,19 @@ export async function resolveReadingSources(
     );
   let document: DocumentReadingRef | null = null,
     material: DocumentMaterialRef | null = null;
-  if (source?.kind === "document" || params.has("document")) {
-    const version =
-      source?.kind === "document"
-        ? source.document_version_id
-        : params.get("document")!;
+  if (source || params.has("document")) {
+    const version = source?.document_version_id ?? params.get("document")!;
     document = (await describe(version)).document;
     material = document.source_material_ref;
     if (
       material.literature_id !== id ||
-      (source?.kind === "document" &&
+      (source &&
         (document.representation_sha256 !== source.representation_sha256 ||
           material.asset_id !== source.asset_id ||
-          material.asset_sha256 !== source.asset_sha256))
+          (source.asset_sha256 !== null &&
+            material.asset_sha256 !== source.asset_sha256)))
     )
       throw new Error("固定文档与原来源不匹配，未使用默认材料替代。");
-  } else if (source?.kind === "result") {
-    throw new Error(
-      "请从固定处理结果的证据打开原文，不能以当前默认材料替代历史输入。",
-    );
   } else {
     const assetId = params.get("asset") ?? detail.primary_pdf?.asset.asset_id;
     const expectedHash =

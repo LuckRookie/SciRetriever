@@ -188,6 +188,10 @@ it("keeps saved filters in the catalog: the menu applies, saves and deletes thro
     await expect
       .poll(() => new URL(page.url()).searchParams.get("sort"))
       .toBe("title-desc");
+    // It was saved without a place: the bibliographies, as the contract has it.
+    expect(
+      JSON.parse(new URL(page.url()).searchParams.get("query")!),
+    ).toMatchObject({ text: "Unparsed", match_in: "bibliography" });
     expect(JSON.stringify(await list())).toBe(before);
     // “以当前条件更新此筛选”: the current condition replaces the saved one; the name stays.
     await searchLibrary(page, "Synthetic");
@@ -278,10 +282,15 @@ it("keeps saved filters in the catalog: the menu applies, saves and deletes thro
       expect(exported.filters.map((f) => f.name)).toEqual(
         (await list()).map((f) => f.name),
       );
-      // The shell's own five-second look at the tasks is not the export's.
-      expect(sent.filter((request) => request !== "GET /api/tasks")).toEqual([
-        "POST /api/v1/query/filters",
-      ]);
+      // Neither the shell's own five-second look at the tasks nor a search's
+      // at the index is the export's.
+      expect(
+        sent.filter(
+          (request) =>
+            request !== "GET /api/tasks" &&
+            request !== "POST /api/v1/query/index-status",
+        ),
+      ).toEqual(["POST /api/v1/query/filters"]);
       expect(JSON.stringify(await list())).toBe(saved);
       expect(committed()).toBe(version);
     } finally {

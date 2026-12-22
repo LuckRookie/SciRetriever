@@ -22,15 +22,21 @@ export interface SearchEvidencePassagesRequest {
   readonly cursor: string | null;
 }
 
+/**
+ * The formulas of an excerpt, and escaped characters, which are none: `$$…$$`,
+ * or `$…$` where the opening `$` has no space after it and the closing one no
+ * space before it. A digit after the closing `$` is allowed only when the
+ * content has one of `_ ^ \ { }`: P2$_{1}$2 has a formula, "$5–$9" has none.
+ */
+export const EXCERPT_FORMULA =
+  /\\.|\$\$(?:\\.|[^\\$]|\$(?!\$))+\$\$|\$(?![\s$])(?:\\.|[^\\$])*(?<!\s)\$(?!\d)|\$(?![\s$])(?=[^$]*[_^\\{}])(?:\\.|[^\\$])*(?<!\s)\$/gu;
+
 /** An excerpt of the text as printed, at most 300 characters and two "…". */
 export interface SearchExcerpt {
   /**
-   * Formulas are `$…$` or `$$…$$`, where a single opening `$` has no space
-   * after it and its closing `$` no space before it. A digit after the closing
-   * `$` is allowed only when the content has one of `_ ^ \ { }`: P2$_{1}$2 has
-   * a formula, "$5–$9" has none. An
-   * excerpt keeps or leaves out a formula whole. One longer than the excerpt
-   * with the match inside it is quoted in part, as text without its `$`.
+   * Formulas are what `EXCERPT_FORMULA` finds. An excerpt keeps or leaves out
+   * a formula whole. One longer than the excerpt with the match inside it is
+   * quoted in part, as text without its `$`.
    */
   readonly snippet: string;
   /**

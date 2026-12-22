@@ -5,6 +5,8 @@ import {
 } from "@sciretriever/contracts";
 import { RichTitle } from "../../components/index.js";
 import { paperAuthors, paperTitleParts } from "../../data/library.js";
+import { Excerpt } from "../retrieval/Excerpt.js";
+import { markWords } from "../retrieval/excerpt-pieces.js";
 import { MaterialLevel } from "./material-level.js";
 import "./bibliography.css";
 
@@ -53,6 +55,8 @@ export function BibliographyContent({
   kind: showKind = true,
   holdings = true,
   attachments,
+  hits,
+  words,
   place,
   folders,
 }: {
@@ -64,6 +68,10 @@ export function BibliographyContent({
   actions?: ReactNode;
   /** “附件 n（…）” under the actions (page specs “右栏”); the library's. */
   attachments?: ReactNode;
+  /** Where a search's words stand in the paper, before the abstract; the library's. */
+  hits?: ReactNode;
+  /** The search's words, marked in the abstract. */
+  words?: string | null;
   /** The title's heading level where the block sits. */
   heading?: "h1" | "h2";
   /** The kind and year line; the reader's page header carries it instead. */
@@ -122,9 +130,16 @@ export function BibliographyContent({
       {place}
       {actions ? <div className="bibliography-actions">{actions}</div> : null}
       {attachments}
+      {hits}
       <section className="bibliography-part" aria-label="摘要">
         <h3>摘要</h3>
-        <p>{m.abstract ?? "尚未提供摘要。"}</p>
+        <p>
+          {words && m.abstract ? (
+            <Excerpt pieces={markWords(m.abstract, words)} />
+          ) : (
+            (m.abstract ?? "尚未提供摘要。")
+          )}
+        </p>
       </section>
       {terms.length ? (
         <p className="bibliography-terms">

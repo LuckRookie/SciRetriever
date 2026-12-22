@@ -30,7 +30,7 @@
 
 - **读**：`filters_query` 的 `{operation: "list", request: {}}`。每个筛选有 `filter_id`、`name`、`query`、`sort`。`missing_folder_id` 不为空表示条件里的文件夹已被删除，照实告诉使用者。
 - **用**：把它的 `query` 和 `sort` 原样交给 `search_library`。
-- **新建与修改**：`filters_manage` 的 `create {name, query, sort}`（三项都要写）、`rename {filter_id, name}`、`update {filter_id, query, sort}`。名字不超过 128 个字符、不能重名，整库最多 200 个筛选。保存前先用同样的条件检索一次，把篇数告诉使用者。
+- **新建与修改**：`filters_manage` 的 `create {name, query, sort}`（三项都要写）、`rename {filter_id, name}`、`update {filter_id, query, sort}`。名字不超过 128 个字符、不能重名，整库最多 200 个筛选。保存前先用同样的条件检索一次，把篇数告诉使用者。有检索词而要连正文一起找的，`query` 里写明 `match_in: "all"`；不写就只在书目与摘要里找。
 - **删除**：`delete {filter_id}`，不能恢复。先问使用者；需要时先用 `filters_query` 的 `export {}` 留一份。
 - **导出与导入**：`export {}` 导出全部筛选（格式 `sciretriever-filters` 版本 1，最多 200 个）。`filters_manage` 的 `import {items: [{name, query, sort}]}` 一次 1–200 项，逐项返回 `imported`、`renamed`、`skipped` 或 `invalid`；把改了名和没导入的项告诉使用者。
 - **给人看**：`shared_view_show({target: {kind: "scope", filter_id}, note})`。

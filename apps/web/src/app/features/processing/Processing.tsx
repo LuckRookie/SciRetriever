@@ -23,6 +23,9 @@ import {
 import { ProcessingHeader } from "./ProcessingPage.js";
 import "./processing.css";
 const Results = lazy(() => import("./Results.js"));
+const ResultList = lazy(() =>
+  import("./Results.js").then((module) => ({ default: module.ResultList })),
+);
 
 /** Operators: run records and results first, the operator catalogue second. */
 export default function Processing() {
@@ -31,9 +34,15 @@ export default function Processing() {
     shell = useShell(),
     canCreate = api.kind === "workspace";
   // The former 规范与交付 address (`tools=delivery`) lands on the catalogue.
-  const catalog =
-    route.parameters.get("tools") === "delivery" ||
-    route.parameters.get("tab") === "operators";
+  const tab = route.parameters.get("tab"),
+    part =
+      route.parameters.get("tools") === "delivery" || tab === "operators"
+        ? "operators"
+        : tab === "results"
+          ? "results"
+          : "runs";
+  const opened =
+    route.parameters.has("collection") || route.parameters.has("result");
   // Older links still arrive with a fixed snapshot or the library selection.
   const snapshot = route.parameters.get("snapshot"),
     processor = route.parameters.get("processor");
@@ -74,7 +83,7 @@ export default function Processing() {
       />
       <SegmentedControl
         label="算子分区"
-        value={catalog ? "operators" : "runs"}
+        value={part}
         onChange={(value) =>
           navigate({
             view: "ext",
@@ -85,21 +94,25 @@ export default function Processing() {
             processor: null,
             scope: null,
             results: value === "runs" ? "all" : null,
-            tab: value === "operators" ? "operators" : null,
+            tab: value === "runs" ? null : value,
             tools: null,
+            words: null,
           })
         }
         items={[
           { id: "runs", label: "运行记录" },
+          { id: "results", label: "算子结果" },
           { id: "operators", label: "内置算子" },
         ]}
       >
         <Suspense fallback={<Skeleton />}>
-          {catalog ? (
+          {part === "operators" ? (
             <OperatorCatalog
               canCreate={canCreate}
               onRun={(operator) => setDialog({ operator })}
             />
+          ) : part === "results" && !opened ? (
+            <ResultList />
           ) : (
             <Results />
           )}
