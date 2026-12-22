@@ -1,0 +1,35 @@
+@layer pages {
+  .paper-line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--space-3);
+    align-items: center;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+  .paper-line-title {
+    font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .paper-line-citation {
+    grid-column: 1;
+    display: flex;
+    min-width: 0;
+    font-size: var(--text-caption);
+    color: var(--fg2);
+    white-space: pre;
+  }
+  .paper-line-citation > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .paper-line-year {
+    flex: none;
+  }
+  .paper-line .paper-status {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+}

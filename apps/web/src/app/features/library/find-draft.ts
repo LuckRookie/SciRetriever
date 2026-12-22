@@ -50,8 +50,10 @@ export const useFindDraft = () =>
  * read, the repeats, and every non-empty line. Over 200 lines nothing goes;
  * one line read as a title may also be a topic.
  */
-interface FindSummary {
+export interface FindSummary {
   readonly entries: readonly string[];
+  /** The key of each paper in `entries`. */
+  readonly keys: ReadonlySet<string>;
   readonly unread: number;
   readonly repeated: number;
   readonly total: number;
@@ -81,6 +83,7 @@ export function summarize(
   const total = texts.length;
   return {
     entries: entries.map((entry) => entry.text),
+    keys,
     unread,
     repeated,
     total,

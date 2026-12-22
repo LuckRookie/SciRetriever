@@ -123,6 +123,16 @@ export function readLine(text: string): FoundLine {
   return { kind: "title", key: `title:${title}` };
 }
 
+/** An identifier as a line's `key` writes it. */
+export const identifierKey = ({ namespace, value }: Identifier) =>
+  `${namespace}:${value}`;
+/** The DOI, arXiv number or PMID a line was read as; null for the rest. */
+export function lineIdentifier(found: FoundLine): Identifier | null {
+  return found.kind === null || found.kind === "title"
+    ? null
+    : identifier(found.kind, found.key.slice(found.kind.length + 1));
+}
+
 /** What the ball writes beside a line. */
 export function foundLabel(found: FoundLine): string {
   switch (found.kind) {

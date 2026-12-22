@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { LiteratureSearchItem } from "@sciretriever/contracts";
 import { ConfirmDialog } from "../../components/index.js";
 import { progress } from "../../data/progress.js";
 import { useApi } from "../../data/query.js";
@@ -17,6 +18,7 @@ import {
   sourceDirectoryKey,
 } from "../sources/SourceDirectory.js";
 import type { FindLine } from "./find-draft.js";
+import { HeldLink } from "./find-held.js";
 import { foundLabel } from "./find-lines.js";
 import { handOn } from "./find-work.js";
 
@@ -26,16 +28,19 @@ const TOPIC_SCAN = 200;
 const STAGGER_MS = 25;
 
 /**
- * The lines above the 找 ball's box, each with what it was read as and its
- * ×. A line taken away is gone from the list at once; what fades out is
+ * The lines above the 找 ball's box, each with what it was read as, a way
+ * to the paper when the library has it already, and its ×. A line taken away is gone from the list at once; what fades out is
  * only its picture (增删, `usePresenceList`), which nothing can press.
  */
 export function FindLines({
   lines,
+  held,
   locked,
   onDrop,
 }: {
   lines: readonly FindLine[];
+  /** The library's papers, by the key of the line naming them. */
+  held: ReadonlyMap<string, LiteratureSearchItem>;
   locked: boolean;
   onDrop: (id: number) => void;
 }) {
@@ -46,6 +51,7 @@ export function FindLines({
     <ol className="find-lines" aria-label="要找的文献">
       {rows.map(({ key, item: line, state }) => {
         const leaving = state === "leave";
+        const paper = line.found.kind ? held.get(line.found.key) : undefined;
         const style =
           state === "enter"
             ? ({
@@ -63,6 +69,11 @@ export function FindLines({
             <span className="find-line-text" title={line.text}>
               {line.text}
             </span>
+            {paper ? (
+              <HeldLink item={paper} className="find-link">
+                库里已有
+              </HeldLink>
+            ) : null}
             <em>{foundLabel(line.found)}</em>
             <button
               type="button"

@@ -11,19 +11,16 @@ import {
 } from "react-aria-components";
 import type { LiteratureSearchItem } from "@sciretriever/contracts";
 import { AnimatedPanel } from "../motion/index.js";
-import { RichTitle } from "../components/index.js";
 import { useApi } from "../data/query.js";
 import { navigate } from "../data/url.js";
 import {
   emptyQuery,
   libraryCount,
-  paperAuthors,
   paperTitle,
-  paperTitleParts,
   searchLibrary,
   withWords,
 } from "../data/library.js";
-import { MaterialLevelBadge } from "../features/bibliography/material-level.js";
+import { PaperLine } from "../features/bibliography/PaperLine.js";
 import { useShell } from "./context.js";
 import { Icon } from "./icon.js";
 
@@ -175,22 +172,12 @@ function Palette({ onClose }: { onClose: () => void }) {
             key={item.literature.literature_id}
             id={`${list}-${item.literature.literature_id}`}
             role="option"
+            className="paper-line"
             aria-selected={index === active}
             onPointerMove={() => setActive(index)}
             onClick={() => open(item)}
           >
-            <span className="command-title">
-              <RichTitle parts={paperTitleParts(item)} />
-            </span>
-            <span className="command-citation">
-              {paperAuthors(item)} ·{" "}
-              {item.literature.metadata.venue ?? "期刊未提供"} ·{" "}
-              {item.literature.metadata.publication_year ?? "年份未提供"}
-            </span>
-            {item.literature.status === "UNREVIEWED" &&
-            !item.needs_manual_pdf ? null : (
-              <MaterialLevelBadge item={item} />
-            )}
+            <PaperLine item={item} />
           </li>
         ))}
       </ul>

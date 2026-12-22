@@ -45,6 +45,8 @@
     right: 0;
     bottom: calc(100% + 12px);
     width: min(400px, var(--find-room, 400px), calc(100vw - 32px));
+    display: flex;
+    flex-direction: column;
     max-height: calc(100vh - 120px);
     overflow: auto;
     padding: 16px 16px 14px;
@@ -91,8 +93,11 @@
   .find-corner[data-open] .find-panel > :nth-child(3) {
     transition-delay: 170ms;
   }
-  .find-corner[data-open] .find-panel > :nth-child(4) {
+  .find-corner[data-open] .find-panel > :nth-child(n + 4) {
     transition-delay: 210ms;
+  }
+  .find-panel > * {
+    flex: none;
   }
   .find-panel header {
     display: flex;
@@ -139,7 +144,7 @@
     color: var(--placeholder);
   }
   .find-lines {
-    max-height: 168px;
+    max-height: min(168px, 20vh);
     margin: 0;
     padding: 4px 6px 4px 11px;
     overflow: auto;
@@ -194,6 +199,75 @@
     background: var(--status-problem-bg);
     color: var(--status-problem);
   }
+  /* An inline way to a paper or to all of them, in the pen's colour. */
+  .find-link {
+    flex: none;
+    border-radius: var(--radius-xs);
+    color: var(--blue);
+    font-size: 12px;
+    text-decoration: none;
+  }
+  .find-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .find-link:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+
+  /* What the library has for the line in the box, above it: the panel
+     stands on its foot, so only its top edge moves as this changes. It keeps
+     within the window by this part, which alone gives way and scrolls. The
+     rows' own padding stands outside the panel's text edge. */
+  .find-panel > .find-held {
+    flex: 0 1 auto;
+    min-height: 48px;
+    margin: 8px -8px 0;
+    overflow: auto;
+  }
+  .find-panel > .find-held:not(:has(li)) {
+    min-height: 0;
+  }
+  .find-held-count {
+    display: flex;
+    justify-content: space-between;
+    margin: 0;
+    padding: 0 8px;
+    color: var(--fg2);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .find-held ul {
+    margin: 2px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .find-held .paper-line {
+    padding: 5px 8px;
+    color: inherit;
+    text-decoration: none;
+  }
+  .find-held .paper-line:is(:hover, :focus-visible) {
+    background: var(--hover);
+  }
+  .find-held .paper-line:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  /* Narrow: the title has its lines to itself, two at most, so a paper is
+     known by it; the badge ends the line below. */
+  .find-held .paper-line-title {
+    grid-column: 1 / -1;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .find-held .paper-line .paper-status {
+    grid-row: 2;
+  }
   .find-lines button {
     flex: none;
     padding: 0 3px;
@@ -219,6 +293,10 @@
     margin: 0;
     color: var(--fg2);
     font-size: 12px;
+    /* One line always: a second would move the box above it. */
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .find-hint[data-warning] {
     color: var(--status-problem);

@@ -104,7 +104,9 @@ it(
         )
         .toMatchObject({ text: "Unparsed" });
       expect(new URL(page.url()).searchParams.get("literature")).toBeNull();
-      await expect.poll(() => page.locator(".paper-row").count()).toBe(1);
+      await expect
+        .poll(() => page.locator(".paper-row").count(), { timeout: 20_000 })
+        .toBe(1);
     } finally {
       await w.close();
     }

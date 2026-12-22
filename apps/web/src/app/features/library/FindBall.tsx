@@ -3,6 +3,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ClipboardEvent as ReactClipboardEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from "react";
@@ -20,9 +21,20 @@ import { progress } from "../../data/progress.js";
 import { invalidateLibraryContents, useApi } from "../../data/query.js";
 import { useMotionPreference } from "../../motion/index.js";
 import { LookupFailureNotice } from "../intake/LookupFailureNotice.js";
-import { findDraft, summarize, useFindDraft } from "./find-draft.js";
+import {
+  findDraft,
+  summarize,
+  useFindDraft,
+  type FindSummary,
+} from "./find-draft.js";
 import { ChooseFolderDialog } from "./FolderChoice.js";
 import { folderPaths, useFolders } from "./Folders.js";
+import {
+  HeldPapers,
+  useHeldFocus,
+  useHeldLines,
+  useHeldPapers,
+} from "./find-held.js";
 import { FindLines, TopicConfirm } from "./find-parts.js";
 import { handOn, useFindWork } from "./find-work.js";
 import "./find-ball.css";
@@ -76,8 +88,42 @@ function FindHead({
   );
 }
 
+/** Several lines pasted go above at once; one stays in the box as typed. */
+function takePaste(event: ReactClipboardEvent<HTMLInputElement>) {
+  const text = event.clipboardData.getData("text"),
+    box = event.currentTarget;
+  if (box.readOnly || !/[\r\n]/u.test(text.trim())) return;
+  event.preventDefault();
+  // What was selected is replaced; the rest of the box stays.
+  const { value } = box;
+  const from = box.selectionStart ?? value.length,
+    to = box.selectionEnd ?? from;
+  findDraft.take(`${value.slice(0, from)}${text}${value.slice(to)}`);
+}
+
+/** The one sentence over the buttons: what 加入 would do with what is written. */
+function hintWords(summary: FindSummary, held: number, place: Place): string {
+  if (summary.over) return `最多 ${LOOKUP_LINE_LIMIT} 行，请分批加入`;
+  if (!summary.total) return EMPTY_HINT;
+  if (summary.topic) return "可以当作一篇的标题加入，也可以按这个主题去发现";
+  const parts = [];
+  if (held)
+    parts.push(
+      `其中 ${held.toLocaleString()} 篇库里已有，加入时${place ? "只放进文件夹" : "不重复"}`,
+    );
+  if (summary.unread)
+    parts.push(
+      `${summary.unread.toLocaleString()} 行认不出${held ? "" : "，加入时跳过"}`,
+    );
+  if (parts.length) return parts.join("；");
+  return summary.repeated
+    ? `${summary.repeated.toLocaleString()} 行与上面重复，只算一次`
+    : "回车或粘贴多行，逐行放进上面";
+}
+
 /**
- * The 找 ball's panel (page specs “文献库 → ‘找’球”): one box, each line
+ * The 找 ball's panel (page specs “文献库 → ‘找’球”): one box, what the
+ * library has for the line in it (`find-held.tsx`), each line taken
  * labelled as the lookup rules read it, 加入 handing the lines to “指定文献”
  * (a batch, followed in “进行中”) and 按主题发现 asking for a topic run.
  * Every count, label and button reads one summary of the lines and the
@@ -92,6 +138,7 @@ function FindPanel({
   onPlace,
   onTopic,
   onSend,
+  onLeave,
 }: {
   open: boolean;
   input: RefObject<HTMLInputElement | null>;
@@ -100,6 +147,8 @@ function FindPanel({
   onTopic: (query: string) => void;
   /** A handing begins; what it gives is called once the lines are in. */
   onSend: () => () => void;
+  /** The page behind now shows what was asked for. */
+  onLeave: () => void;
 }) {
   const api = useApi(),
     queries = useQueryClient();
@@ -108,23 +157,20 @@ function FindPanel({
   const locked = draft.sending;
   const summary = summarize(draft.lines, draft.typed);
   const { entries, topic } = summary;
+  const list = useRef<HTMLUListElement>(null);
+  const answer = useHeldPapers(draft.typed, open);
+  const focus = useHeldFocus(input);
+  const held = useHeldLines(draft.lines, open && !summary.over);
+  const heldCount = [...summary.keys].filter(
+    (key) => held.has(key) || (answer?.key === key && answer.page.total > 0),
+  ).length;
   useEffect(() => {
     if (!open) return;
     // After the panel has begun to grow, not while it is a ball.
     const timer = setTimeout(() => input.current?.focus(), reduced ? 0 : 120);
     return () => clearTimeout(timer);
   }, [open, reduced, input]);
-  const hint = summary.over
-    ? `最多 ${LOOKUP_LINE_LIMIT} 行，请分批加入`
-    : !summary.total
-      ? EMPTY_HINT
-      : topic
-        ? "可以当作一篇的标题加入，也可以按这个主题去发现"
-        : summary.unread
-          ? `${summary.unread.toLocaleString()} 行认不出，加入时跳过`
-          : summary.repeated
-            ? `${summary.repeated.toLocaleString()} 行与上面重复，只算一次`
-            : "回车或粘贴多行，逐行放进上面";
+  const hint = hintWords(summary, heldCount, place);
   const ready = summary.over ? [] : entries;
   const add = async () => {
     if (!ready.length || locked) return;
@@ -163,14 +209,23 @@ function FindPanel({
     } else if (event.key === "Backspace" && !draft.typed) {
       const last = draft.lines.at(-1);
       if (last) findDraft.drop(last.id);
+    } else if (event.key === "ArrowUp") {
+      const last = list.current?.querySelector<HTMLElement>("li:last-child a");
+      if (!last) return;
+      event.preventDefault();
+      last.focus();
     }
   };
   return (
     <>
       <FindHead place={place} locked={locked} onPlace={onPlace} />
+      {answer ? (
+        <HeldPapers {...{ answer, list, input, focus }} onAll={onLeave} />
+      ) : null}
       <div className="find-box" data-locked={locked || undefined}>
         <FindLines
           lines={draft.lines}
+          held={held}
           locked={locked}
           onDrop={(id) => {
             findDraft.drop(id);
@@ -187,24 +242,18 @@ function FindPanel({
           readOnly={locked}
           value={draft.typed}
           onChange={(event) => findDraft.type(event.target.value)}
-          onPaste={(event) => {
-            const text = event.clipboardData.getData("text");
-            if (locked || !/[\r\n]/u.test(text.trim())) return;
-            event.preventDefault();
-            // What was selected is replaced; the rest of the box stays.
-            const box = event.currentTarget,
-              value = box.value;
-            const from = box.selectionStart ?? value.length,
-              to = box.selectionEnd ?? from;
-            findDraft.take(`${value.slice(0, from)}${text}${value.slice(to)}`);
-          }}
+          onPaste={takePaste}
           onKeyDown={key}
         />
       </div>
       {draft.failure ? (
         <LookupFailureNotice error={draft.failure} />
       ) : (
-        <p className="find-hint" data-warning={summary.over || undefined}>
+        <p
+          className="find-hint"
+          title={hint}
+          data-warning={summary.over || undefined}
+        >
           {hint}
         </p>
       )}
@@ -270,7 +319,8 @@ function useRoom(
 
 /**
  * The 找 ball at the library's lower right (page specs “文献库 → ‘找’球”):
- * papers from outside, without leaving the library. Pressed, its panel
+ * papers from outside, without leaving the library, after saying what the
+ * library has already. Pressed, its panel
  * grows upward out of it and the ball stays, inked, to close it again; Esc
  * or a press outside closes it too. While work it handed on runs a ring
  * turns around it, and what was added shows at its corner. Files dragged
@@ -377,6 +427,7 @@ export function FindBall({ folder }: { folder: string | null }) {
           place={place}
           onPlace={() => setChoosing(true)}
           onTopic={setTopic}
+          onLeave={() => show(false)}
           onSend={() => {
             const began = opening.current;
             // Closed, or closed and opened again, meanwhile: that stays,

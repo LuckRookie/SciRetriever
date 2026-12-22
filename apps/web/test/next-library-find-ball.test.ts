@@ -441,6 +441,9 @@ it("adds into the folder it is opened in: the panel says “放进「new」”, 
       ),
     );
     await expect.poll(() => f.add.textContent()).toBe("加入 2 篇");
+    await expect
+      .poll(() => f.hint.textContent())
+      .toBe("其中 1 篇库里已有，加入时只放进文件夹");
     let made = created();
     await f.add.click();
     expect((await finished(await made)).folder_ids).toEqual([folder]);

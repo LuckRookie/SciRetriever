@@ -66,7 +66,7 @@ import {
 import type { MenuOption } from "../../components/index.js";
 import { AnimatedPanel, Presence, LayoutGroup } from "../../motion/index.js";
 import { ApiError, type ApiClient } from "../../data/api.js";
-import { useApi } from "../../data/query.js";
+import { queryKeys, useApi } from "../../data/query.js";
 import { useUrlState, navigate } from "../../data/url.js";
 import { preferences } from "../../data/preferences.js";
 import {
@@ -168,6 +168,7 @@ import {
 } from "./PaperChildren.js";
 import { useLibraryRemoval } from "./Uncollect.js";
 import { FindBall } from "./FindBall.js";
+import { heldKey } from "./find-held.js";
 import {
   MATERIAL_LEVEL_FILTERS,
   MATERIAL_STATES,
@@ -1173,6 +1174,10 @@ export default function Library() {
         predicate: (query) =>
           JSON.stringify(query.queryKey[2]) !== JSON.stringify(emptyQuery()),
       });
+      // Read elsewhere while they were candidates: what the 找 ball found in
+      // the library, and the papers' own details (the right column, the reader).
+      for (const queryKey of [heldKey, queryKeys.literature])
+        void queries.invalidateQueries({ queryKey });
     },
     [api, known, queries],
   );

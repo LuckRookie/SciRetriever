@@ -340,7 +340,7 @@ function libraryFilter(
     );
   if (q.identifiers.length)
     add(
-      "EXISTS(SELECT 1 FROM literature_metadata_identifiers i JOIN json_each(?) wanted ON i.namespace=json_extract(wanted.value,'$.namespace') AND i.value=json_extract(wanted.value,'$.value') WHERE i.literature_id=l.literature_id)",
+      "l.literature_id IN (SELECT i.literature_id FROM json_each(?) wanted CROSS JOIN literature_metadata_identifiers i ON i.namespace=json_extract(wanted.value,'$.namespace') AND i.value=json_extract(wanted.value,'$.value'))",
       JSON.stringify(q.identifiers),
     );
   if (q.publication_year_from !== null)

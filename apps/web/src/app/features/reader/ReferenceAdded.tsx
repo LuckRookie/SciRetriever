@@ -41,7 +41,8 @@ export function useReferenceAdded(readingFolders: readonly string[]): {
       title: string;
       folders: readonly Folder[];
     } | null>(null);
-  const changed = () => {
+  const changed = (paper: string) => {
+    void queries.invalidateQueries({ queryKey: ["literature", paper] });
     void queries.invalidateQueries({ queryKey: ["library"] });
     void queries.invalidateQueries({ queryKey: ["folders"] });
   };
@@ -51,24 +52,24 @@ export function useReferenceAdded(readingFolders: readonly string[]): {
         operation: "add",
         request: { folder_id: folder.id, literature_ids: [paper] },
       });
-      changed();
+      changed(paper);
       toast(`已将《${title}》放入「${folder.label}」`);
     } catch (error) {
       toast(`放入文件夹失败：${errorMessage(error)}`);
     }
   };
   const added = (added: ReferenceAdded, undone: () => void) => {
-    changed();
     const paper = added.literatureId,
       title = added.title ?? "该文献",
       batch = added.batchId;
+    changed(paper);
     const withdraw = async () => {
       try {
         // `added` formed a batch of its own; `collected` was a candidate.
         if (added.outcome === "added" && batch)
           await api.call(intakeRoute(batch, "withdraw"), {});
         else await uncollectLiteratures(api, [paper]);
-        changed();
+        changed(paper);
         undone();
         toast(`已撤回《${title}》`);
       } catch (error) {
