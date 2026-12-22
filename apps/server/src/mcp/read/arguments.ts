@@ -1,5 +1,9 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import { ReadProblem, takeArguments } from "../agent-arguments.js";
+import {
+  ReadProblem,
+  takeArguments,
+  textField as text,
+} from "../agent-arguments.js";
 import { parsePlace, type TextPlace } from "../place.js";
 import { captionQuery } from "./passages.js";
 import { args } from "./voice.js";
@@ -14,11 +18,6 @@ const PARTS = [
 ] as const;
 const FORMS = ["text", "image", "translation"] as const;
 export const IMAGE_MAX_PAGES = 4;
-const text = (maxLength: number, description: string) => ({
-  type: "string",
-  maxLength,
-  description,
-});
 
 export const READ_TOOL: Tool = {
   name: "read",

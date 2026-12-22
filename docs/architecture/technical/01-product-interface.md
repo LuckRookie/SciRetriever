@@ -755,9 +755,10 @@ apply 绑定 runtime_id、generation、request_id 与保存的 binding revision�
 
 **MCP 工具**（只在 HTTP 版 MCP；stdio 没有打开着的页面，不提供）
 
-- `shared_view_query({})` → `{enabled, views: SharedView[], shows: SharedShow[]}`：`views` 按最近操作排序，开关关着时为空；每次调用记下 `last_read_at` 与 `last_read_by`（`mcp:web-key`）。只读。
-- `shared_view_show({target, note})` → `{show_id, open_pages}`：`open_pages` 是此刻打开着、会看到这一项的页面数，为 0 时等到下次打开网页。
-- skill 写明：用户说“这篇”“这段”“这里”“我选的这些”时，先读 `shared_view_query`，以 `current` 的视野为准；要人看什么时用 `shared_view_show`，不要把地址贴进对话让人自己找。
+- `look`、`show`：给 Agent 用的两个，直接列出，返回是文字，写法见[核心工具与按需取用](#核心工具与按需取用)。每次 `look` 与 `shared_view_query` 都记下 `last_read_at` 与 `last_read_by`（`mcp:web-key`）。
+- `shared_view_query({})` → `{enabled, views: SharedView[], shows: SharedShow[]}`：视野的原样，不再列出，按名称调用照旧。`views` 按最近操作排序，开关关着时为空。只读。
+- `shared_view_show({target, note})` → `{show_id, open_pages}`：不再列出，按名称调用照旧；指批次、保存的筛选、划线和本工作台的地址时仍用它。`open_pages` 是此刻打开着、会看到这一项的页面数，为 0 时等到下次打开网页。
+- skill 写明：用户说“这篇”“这段”“这里”“我选的这些”时，先 `look`；要人看什么时用 `show`，不要把地址贴进对话让人自己找。
 
 ## 5. 共享支撑：配置与凭据
 
@@ -1481,23 +1482,23 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 按 [ADR 0078](../decisions/0078-mcp-core-tools-and-on-demand.md) 与 2026-12-20 Owner 定案（1-D3、1-D4、1-D5），`tools/list` 只列核心工具与四个按需发现/转调工具（`more_tools`、`call_readonly_tool`、`call_write_tool`、`call_tool`），其余工具不列出，经 `more_tools` 取定义，再按读写分类经 `call_readonly_tool`（只放行只读）或 `call_write_tool`（写入/联网/加工及只读，旧名 `call_tool` 保留为别名）调用。按需取用的工具虽然不列出，`tools/call` 直接按名称调用照样放行（与经转调工具相同），旧脚本不受影响；已撤掉的 12 个配置写入/预览/应用/探测工具在 `tools/list`、直接调用与转调中均拒绝。本机 stdio 版照旧列出剩余全部工具，不提供 `more_tools`、`call_*_tool`；`document_read` 与 `document_inspect` 的拆分两边相同（工具定义只有一份）。
 
-**核心工具**（18 个，直接调用）：`status`、`find`、`read`、`check_quote`、`marks_query`、`marks_manage`、`notes_query`、`shared_view_query`、`shared_view_show`、`folders_query`、`folders_manage`、`tags_query`、`collect_literatures`、`add_literatures`、`acquire_pdf`、`list_tasks`、`inspect_task`、`task_run`。
+**核心工具**（18 个，直接调用）：`status`、`find`、`read`、`check_quote`、`look`、`show`、`folders`、`marks_query`、`marks_manage`、`notes_query`、`folders_manage`、`tags_query`、`collect_literatures`、`add_literatures`、`acquire_pdf`、`list_tasks`、`inspect_task`、`task_run`。
 
-**按需取用的类别**（共 99 个；`read_literature`、`document_read`、`read_references` 已由 `read` 取代，`search_library`、`search_context`、`library_counts` 已由 `find` 与 `check_quote` 取代，2026-12-22 起不再列出，按名称直接调用照旧）：
+**按需取用的类别**（共 102 个；`read_literature`、`document_read`、`read_references` 已由 `read` 取代，`search_library`、`search_context`、`library_counts` 已由 `find` 与 `check_quote` 取代，`shared_view_query`、`shared_view_show`、`folders_query` 已由 `look`、`show`、`folders` 取代，2026-12-22 起不再列出，按名称直接调用照旧）：
 
-| 类别 `topic`    | 名称       | 工具                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| --------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reading`       | 阅读与全文 | `search_library`、`search_context`、`library_counts`、`search_unified`、`read_literature`、`document_read`、`document_inspect`、`document_annotation`、`read_artifact_chunk`、`read_references`、`read_reference`、`reading_open`、`reading_status`、`archive_query`、`archive_manage`、`archive_references`、`archive_arrangement`、`read_article_identity`                                                                                      |
-| `organize`      | 整理       | `tags_manage`、`filters_query`、`filters_manage`、`metadata_edit`、`metadata_fields`、`uncollect_literatures`、`library_trash_query`、`library_trash_manage`、`library_facets`、`library_exact_count`、`export_bibliography`、`recognize_literatures`、`operation_history`、`document_annotate`、`archive_arrangement_edit`、`duplicates_scan`、`duplicates_query`、`duplicates_merge`、`attachments_query`、`attachments_manage`、`notes_manage` |
-| `intake`        | 入库       | `import_bibliography`、`intake_batches`、`intake_batch_status`、`intake_batch_report`、`intake_batch_rename`、`intake_batch_withdrawal_preview`、`intake_batch_withdraw`、`intake_batch_restore`、`discover_metadata`、`discover_citations`、`lookup_metadata`、`acquire_pdf_preview`、`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`、`commit_pdf_upload`                                                |
-| `tasks`         | 任务       | `read_task`、`control_task`、`create_task`、`usage_estimate`                                                                                                                                                                                                                                                                                                                                                                                      |
-| `processing`    | 加工与翻译 | `processor_query`、`submit_processor`、`processor_runs`、`literature_results`、`submit_processing`、`snapshot_create`、`snapshot_rename`、`snapshots_query`、`translate_document`、`prepare_analysis_inputs`                                                                                                                                                                                                                                      |
-| `extraction`    | 提取       | `prepare_extraction`、`create_extraction`、`submit_extraction`、`read_extraction`、`read_extraction_receipt`、`close_extraction`、`cancel_extraction`、`retain_extraction`、`cleanup_extractions`、`form_drafts`、`form_drafts_preview`                                                                                                                                                                                                           |
-| `proofread`     | 校订       | `proofread_build`、`proofread_inspect`、`proofread_page`、`proofread_save`、`proofread_text`、`document_publish_proofread`                                                                                                                                                                                                                                                                                                                        |
-| `configuration` | 配置       | `configuration_status`、`configuration_read`、`source_statistics`、`agent_sessions`                                                                                                                                                                                                                                                                                                                                                               |
-| `maintenance`   | 维护       | `rebuild_index`、`rebuild_library_search`、`rebuild_processor_index`、`refresh_index`、`verify_catalog`、`verify_index`、`verify_projections`、`index_status`                                                                                                                                                                                                                                                                                     |
+| 类别 `topic`    | 名称       | 工具                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `reading`       | 阅读与全文 | `search_library`、`search_context`、`library_counts`、`search_unified`、`read_literature`、`document_read`、`document_inspect`、`document_annotation`、`read_artifact_chunk`、`read_references`、`read_reference`、`reading_open`、`reading_status`、`archive_query`、`archive_manage`、`archive_references`、`archive_arrangement`、`read_article_identity`、`shared_view_query`、`shared_view_show`                                                              |
+| `organize`      | 整理       | `folders_query`、`tags_manage`、`filters_query`、`filters_manage`、`metadata_edit`、`metadata_fields`、`uncollect_literatures`、`library_trash_query`、`library_trash_manage`、`library_facets`、`library_exact_count`、`export_bibliography`、`recognize_literatures`、`operation_history`、`document_annotate`、`archive_arrangement_edit`、`duplicates_scan`、`duplicates_query`、`duplicates_merge`、`attachments_query`、`attachments_manage`、`notes_manage` |
+| `intake`        | 入库       | `import_bibliography`、`intake_batches`、`intake_batch_status`、`intake_batch_report`、`intake_batch_rename`、`intake_batch_withdrawal_preview`、`intake_batch_withdraw`、`intake_batch_restore`、`discover_metadata`、`discover_citations`、`lookup_metadata`、`acquire_pdf_preview`、`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`、`commit_pdf_upload`                                                                 |
+| `tasks`         | 任务       | `read_task`、`control_task`、`create_task`、`usage_estimate`                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `processing`    | 加工与翻译 | `processor_query`、`submit_processor`、`processor_runs`、`literature_results`、`submit_processing`、`snapshot_create`、`snapshot_rename`、`snapshots_query`、`translate_document`、`prepare_analysis_inputs`                                                                                                                                                                                                                                                       |
+| `extraction`    | 提取       | `prepare_extraction`、`create_extraction`、`submit_extraction`、`read_extraction`、`read_extraction_receipt`、`close_extraction`、`cancel_extraction`、`retain_extraction`、`cleanup_extractions`、`form_drafts`、`form_drafts_preview`                                                                                                                                                                                                                            |
+| `proofread`     | 校订       | `proofread_build`、`proofread_inspect`、`proofread_page`、`proofread_save`、`proofread_text`、`document_publish_proofread`                                                                                                                                                                                                                                                                                                                                         |
+| `configuration` | 配置       | `configuration_status`、`configuration_read`、`source_statistics`、`agent_sessions`                                                                                                                                                                                                                                                                                                                                                                                |
+| `maintenance`   | 维护       | `rebuild_index`、`rebuild_library_search`、`rebuild_processor_index`、`refresh_index`、`verify_catalog`、`verify_index`、`verify_projections`、`index_status`                                                                                                                                                                                                                                                                                                      |
 
-**`find`、`read`、`check_quote`**（[ADR 0087](../decisions/0087-agent-interface-from-tasks.md)）在 stdio 与 HTTP 都直接列出，只读，不调模型、不联网、不写库。返回是给模型读的文字，没有 `structuredContent`，不含校验值、字节区间和错误码；做不成时带 `isError: true`，用一句话说明原因和下一步。谁在说话、位置怎么写，三个工具相同，见下面 `read` 的“谁在说话”与“位置”。
+**`find`、`read`、`check_quote`**（[ADR 0087](../decisions/0087-agent-interface-from-tasks.md)）在 stdio 与 HTTP 都直接列出，只读，不调模型、不联网、不写库。返回是给模型读的文字，没有 `structuredContent`，不含校验值、字节区间和错误码；做不成时带 `isError: true`，用一句话说明原因和下一步。谁在说话、位置怎么写，各工具相同，见下面 `read` 的“谁在说话”与“位置”。`look`、`show`、`folders` 也是这样返回。
 
 **`find`**：找文献，与网页用同一套检索（列表查询加 `search-evidence`），次序相同。
 
@@ -1513,7 +1514,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 - 每篇给标题、作者（最多三位）、刊名、年份、id、材料种类（与 `read` 同词）、命中在哪些地方，和最说明问题的一句原文；正文命中带 `place`，可以交给 `read`。补充材料里的命中不带 `place`。
 - 一窗没查完时，写明先查了一部分、全部有多少篇还不知道，`more` 接着查更早的；更早的部分里可能再出现列过的文献，返回里会说明。按相关度最多列 1,000 篇。
-- 查了正文时，第一页写明范围里有几篇只有 PDF、正文没有查。零条时写明查了哪里，逐个试过去掉条件、到处都查和查候选（合计最多 4 秒），列出能找到东西的改法与篇数。
+- 查了正文时，第一页在篇数下面写明范围里有几篇只有 PDF、正文没有查。零条时写明查了哪里，逐个试过去掉条件、到处都查和查候选（合计最多 4 秒），列出能找到东西的改法与篇数。
 
 **`check_quote`**：一句话是不是原话，出自哪里。工具只负责找到原文、绝不错说“一字不差”；两句话差在哪、要不要紧，由调用方对着原文自己看。
 
@@ -1531,12 +1532,42 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 - 没能核对的都写明：附件、补充材料和候选，只有 PDF 而没有解析过的篇数，没有文字的页，超时。
 - 实现：`apps/server/src/mcp/quote/`；引文、原文与应有结论的对照表在 `apps/server/test/quote-cases.ts`。
 
+**`look`**：使用者此刻在网页上看什么，没有参数，只读；只在 HTTP 上有。数据就是 [4.6](#46-共同视野) 的视野。
+
+- 以最近操作的网页为准，写明最后操作的时间（服务器的时区）和距现在多久，超过 30 分钟提示可能不在电脑前；另外开着的各一两行。
+- **列表**：文件夹（完整路径）、候选或最近删除，篇数，次序，有值的筛选条件（用网页上的叫法，没有叫法的只写有几个）；勾选的文献最多列 10 篇；右栏停着的那一篇写明“不等于正在读”。
+- **论文**：哪一篇、材料种类、在看 PDF 还是全文、原文还是译文。选中了文字就给原文，逐字对得上、那一页又只有一处时才给 `place`；在全文里选中、读的是原文时，用网页报来的字节区间，不再逐字核对。阅读器里打开的是补充材料等另一份 PDF 时写明，页码与读法都是那一份的。没有选中时，全文给屏幕上那一段（总是原文）和它的 `place`，PDF 没有段落坐标，只给页码和读那一页的写法。
+- 没有打开着的网页、开关关着，各自说明，并给出下一步。
+
+**`show`**：在使用者的网页上放一处，等他点开；只在 HTTP 上有，写操作（与 `shared_view_show` 同档）。
+
+- `paper`（可加 `place`）、`folder`、`query` 里写一个，`note` 必填，最多 200 字符。`folder` 接受名字、路径或 id。`query` 在文献库里到处查。
+- 全文的 `place` 指到那一段；PDF 自带文字的 `place` 只能指到整页，返回里写明。
+- 返回写明指的是什么、此刻有几个网页会看到；没有时说明 24 小时内打开网页会看到。
+
+**`folders`**：列出、新建、改名、移动、删除文件夹，stdio 与 HTTP 都直接列出。
+
+| `do`           | 参数                            | 做什么                                                                                               |
+| -------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `list`（缺省） | `folder` 可选，只列它和它下面的 | 每行 id、篇数（含下级，同一篇算一次）、名字，下级在名字前加点；最多 200 个                           |
+| `create`       | `name`，`parent` 可选           | 不写 `parent` 或写 `/` 建在最上层                                                                    |
+| `rename`       | `folder`、`name`                | 返回写明改前改后                                                                                     |
+| `move`         | `folder`、`parent`              | 移到最上层写 `/`；不能移到自己或自己下面                                                             |
+| `delete`       | `folder`，第二次加 `confirm`    | 第一次只说明会删掉几个文件夹、里面有几篇，并给确认码；带上它再调用才真删。文献都保留，文件夹不能恢复 |
+
+- 确认码由这个文件夹和下面全部文件夹的 id、路径、篇数算出（SHA-256 前 8 位），代表使用者同意的那个范围。没写或对不上就什么都不删，重新说明现在会删什么，并给新的码。它认不出两种变化：篇数不变、只换了几篇文献；核对之后到真正删除之间的一瞬间又有改动。文献本身都不会丢。
+- `folder` 与 `parent` 接受名字、`上级 / 下级` 或 id；先认 id，同名有几个时列出让调用方选。
+- 这个 `do` 用不上的参数会被拒绝，什么都不做，不会忽略。
+- 写操作开始后不因取消而中断，按它自己返回的结果说明；出错而不知道做成没有时，让调用方先列出来看。
+- 分类表按 `do` 分：不写或 `list` 是只读，其余（含认不出的值）是写操作，与 `folders_manage` 同档。以只读方式启动的 stdio（没有 `--maintenance`）只能列出，写操作说明原因和办法。
+- 把文献放进、移出文件夹仍用 `folders_manage` 的 `add`、`remove`；导出分组用 `folders_query` 的 `export`。
+
 **`read`**：读一篇文献，不要求解析过；`as: image` 时返回里加图片块。
 
 | 参数                        | 含义                                                                                                                                                                                                                                                                                                                                                                     |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `paper`（必填）             | 文献 id 或 DOI，也认 arXiv 号、PMID、PMCID；DOI 照写查不到时去掉末尾标点再查。在“最近删除”里的照样能读，并写明                                                                                                                                                                                                                                                           |
-| 只写 `paper`                | 概况：书目、摘要、笔记与附件的数量、材料种类与总页数、目录（解析过的用小节，没解析过的用 PDF 书签，都没有就不给）、图表所在的页、能怎么读                                                                                                                                                                                                                                |
+| 只写 `paper`                | 概况：书目、摘要、笔记与附件的数量、材料种类与总页数、目录（解析过的用小节，没解析过的用 PDF 书签，都没有就不给；连续几个没有标题的只占一行，写明几处）、图表所在的页、能怎么读                                                                                                                                                                                          |
 | `pages`、`section`、`place` | 读正文。`pages` 是 PDF 页码，从 1 起，`3` 或 `3-5`；`section` 是小节标题、标题自带的编号（只认论文自己的编号，不另编号），或 `Figure 3`、`表 2` 这样的图表（没写 `as` 时给图题所在页的图像和图题那段文字，写了 `as: "text"` 才给整页文字）；对不上或有多个时列出候选与页码；`place` 是返回里给过的位置。同时写了几个时依次取 `place`、`section`、`pages`，并在返回里说明 |
 | `part`                      | `overview` 概览、`references` 参考文献、`notes` 笔记与划线、`results` 加工结果（模型替文献库整理的数据，不是论文的 Results 一节）、`file` 附件；附件名写 `file`，PDF 附件可以再写 `pages`，同名附件按加入先后编 `#1`、`#2`                                                                                                                                               |
 | `as`                        | `image` 给 PDF 页面图像，任何有 PDF 的文献都能用，一次最多 4 页；`translation` 给已存的机器译文，不带位置，因为引用只用原文                                                                                                                                                                                                                                              |

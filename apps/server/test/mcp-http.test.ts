@@ -268,9 +268,7 @@ it("uses the official HTTP client, lists the full tool set and matches the share
     const tools = (await remote.client.listTools()).tools;
     const localTools = (await local.listTools()).tools;
     const expectedHttpNames = [
-      ...HTTP_CORE_TOOL_NAMES.filter(
-        (n) => n !== "shared_view_query" && n !== "shared_view_show",
-      ),
+      ...HTTP_CORE_TOOL_NAMES.filter((n) => n !== "look" && n !== "show"),
       ...HTTP_DISCOVERY_TOOLS.map((t) => t.name),
     ];
     expect(tools.map((t) => t.name)).toEqual(expectedHttpNames);
@@ -981,9 +979,7 @@ it.each(["password", "api-key"] as const)(
       const remote = await f.connect(secret, secret);
       const tools = (await remote.client.listTools()).tools;
       const expectedHttpNames = [
-        ...HTTP_CORE_TOOL_NAMES.filter(
-          (n) => n !== "shared_view_query" && n !== "shared_view_show",
-        ),
+        ...HTTP_CORE_TOOL_NAMES.filter((n) => n !== "look" && n !== "show"),
         ...HTTP_DISCOVERY_TOOLS.map((t) => t.name),
       ];
       expect(tools.map((t) => t.name)).toEqual(expectedHttpNames);

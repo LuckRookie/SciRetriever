@@ -52,12 +52,12 @@ const SPEC_CORE_TOOLS = [
   "find",
   "read",
   "check_quote",
+  "look",
+  "show",
+  "folders",
   "marks_query",
   "marks_manage",
   "notes_query",
-  "shared_view_query",
-  "shared_view_show",
-  "folders_query",
   "folders_manage",
   "tags_query",
   "collect_literatures",
@@ -85,6 +85,9 @@ const MOVED_TO_ON_DEMAND = [
   "acquire_pdf_preview",
   "discover_metadata",
   "discover_citations",
+  "folders_query",
+  "shared_view_query",
+  "shared_view_show",
 ] as const;
 
 const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
@@ -107,8 +110,11 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "archive_references",
     "archive_arrangement",
     "read_article_identity",
+    "shared_view_query",
+    "shared_view_show",
   ],
   organize: [
+    "folders_query",
     "tags_manage",
     "filters_query",
     "filters_manage",
@@ -239,7 +245,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(117);
+    expect(catalogNames.length).toBe(120);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
     for (const promoted of ["find", "check_quote", "task_run", "notes_query"])
       expect(HTTP_CORE_TOOL_NAMES).toContain(promoted);
@@ -443,7 +449,10 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       expect(readingTools.tools.map((t) => t.name)).toEqual(
         SPEC_TOPICS.reading,
       );
-      const stdioByName = new Map(stdioList.tools.map((t) => [t.name, t]));
+      // Those about open Web pages are declared once and not offered over stdio.
+      const stdioByName = new Map(
+        [...SHARED_VIEW_TOOLS, ...stdioList.tools].map((t) => [t.name, t]),
+      );
       for (const def of readingTools.tools) {
         const stdioDef = stdioByName.get(def.name)!;
         const dsl = MIGRATED_DSL[def.name];
@@ -657,15 +666,11 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
           arguments: { tool: target },
         });
         expect(single.isError, target).not.toBe(true);
-        const dsl = MIGRATED_DSL[target];
+        const dsl = MIGRATED_DSL[target],
+          def = stdioByName.get(target);
         const expectedDef = dsl
-          ? {
-              ...(target === "shared_view_show"
-                ? httpList.tools.find((t) => t.name === target)
-                : stdioByName.get(target)),
-              inputSchema: independentStrict(dsl),
-            }
-          : stdioByName.get(target);
+          ? { ...def, inputSchema: independentStrict(dsl) }
+          : def;
         expect(
           (single.structuredContent as { result: unknown }).result,
           target,

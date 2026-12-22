@@ -11,6 +11,12 @@ export class ReadProblem extends Error {
   }
 }
 
+/** A text argument in a tool's definition. */
+export const textField = (maxLength: number, description?: string) => ({
+  ...{ type: "string", maxLength },
+  ...(description ? { description } : {}),
+});
+
 type Given = Readonly<Record<string, string | number | readonly string[]>>;
 interface Field {
   readonly type: "string" | "integer" | "array";

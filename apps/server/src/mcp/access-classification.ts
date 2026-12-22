@@ -17,7 +17,7 @@ interface McpToolAccessRule {
   /** Default / fail-closed tier when no narrower operation rule matches. */
   readonly default: McpToolClassification;
   /** Argument property inspected for sub-operation classification. */
-  readonly operationField?: "operation" | "action";
+  readonly operationField?: "operation" | "action" | "do";
   /** Per-operation rules when a tool mixes tiers across sub-operations. */
   readonly byOperation?: Readonly<Record<string, McpToolClassification>>;
   /** Optional refined classifier when sub-operation depends on nested request fields. */
@@ -87,6 +87,7 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<Record<string, McpToolAccessRule>> =
     read: readOnly,
     find: readOnly,
     check_quote: readOnly,
+    look: readOnly,
     read_literature: readOnly,
     document_read: readOnly,
     document_inspect: readOnly,
@@ -147,6 +148,7 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<Record<string, McpToolAccessRule>> =
     browser_tabs: readOnly,
 
     // Local organization, offline draft/proofread/extraction writes, and local intake.
+    show: organizeLocal,
     shared_view_show: organizeLocal,
     folders_manage: organizeLocal,
     filters_manage: organizeLocal,
@@ -185,6 +187,14 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<Record<string, McpToolAccessRule>> =
     cleanup_extractions: organizeLocal,
 
     // Operation-sensitive write/network/model tools.
+    // Listing only reads, and is what is done when nothing else is said.
+    folders: Object.freeze({
+      default: WRITE_LOCAL,
+      operationField: "do",
+      byOperation: Object.freeze({ list: READ }),
+      resolve: ({ do: doing }: Readonly<Record<string, unknown>>) =>
+        [undefined, null, ""].includes(doing as string) ? READ : undefined,
+    }),
     tags_manage: Object.freeze({
       default: WRITE_MODEL,
       operationField: "operation",

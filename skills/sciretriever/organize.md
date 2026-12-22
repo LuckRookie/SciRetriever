@@ -1,16 +1,14 @@
 # 整理与导出
 
-文件夹、标签、保存的筛选、附件与笔记、疑似重复和导出书目。每项操作只对使用者指定的文献或对象做。使用者明确说了“放进哪个文件夹”“改成什么名字”就照做；范围要你自己按检索结果定的，先报篇数再做。删除前先问，并说清能否恢复。请求与返回的完整字段以工具定义为准。`notes_query` 是核心工具；`tags_manage`、`filters_query`、`filters_manage`、`uncollect_literatures`、`library_trash_manage`、`export_bibliography`、`attachments_*`、`notes_manage` 与 `duplicates_*` 是按需取用的工具（`organize` 一类；只读用 `call_readonly_tool`，写入用 `call_write_tool`），见 [SKILL.md](SKILL.md) 的约定。
+文件夹、标签、保存的筛选、附件与笔记、疑似重复和导出书目。每项操作只对使用者指定的文献或对象做。使用者明确说了“放进哪个文件夹”“改成什么名字”就照做；范围要你自己按检索结果定的，先报篇数再做。删除前先问，并说清能否恢复。请求与返回的完整字段以工具定义为准。`folders_query`、`tags_manage`、`filters_query`、`filters_manage`、`uncollect_literatures`、`library_trash_manage`、`export_bibliography`、`attachments_*`、`notes_manage` 与 `duplicates_*` 是按需取用的工具（`organize` 一类；只读用 `call_readonly_tool`，写入用 `call_write_tool`），见 [SKILL.md](SKILL.md) 的约定。
 
 ## 文件夹
 
-- **看有哪些**：`folders_query` 的 `{operation: "list", request: {name?, limit?, cursor?}}` 列出文件夹（不传参数时返回 `{items}`；按名称子串过滤 `name` 或传 `limit`/`cursor` 分页时返回 `{items, total, next_cursor}`）。每个文件夹带 `own_count`（直接放在里面的篇数）和 `total_count`（连同子文件夹，同一篇只算一次）。
-- **看里面有哪些文献**：`find` 的 `folder` 写名字或 id，连子文件夹一起列。
-- **新建、改名、移动**：`folders_manage` 的 `create {name, parent_id?, position?}`、`rename {folder_id, name}`、`move {folder_id, parent_id, position}`。`parent_id` 为 `null` 表示放在最上层。名字不超过 128 个字符。
-- **放入、拿出**：`add` / `remove`，请求 `{folder_id, literature_ids}`，一次最多 1000 篇，多的分几次。把候选放进文件夹会让它进入文献库（见 [use.md](use.md#整理文献库)）。`remove` 只让文献离开这个文件夹，不移出文献库。
-- **删除**：先用 `folders_query` 的 `delete-preview {folder_id}`，它返回 `folder_count`、`descendant_count`、`literature_count`、`membership_count`。告诉使用者会连同多少个子文件夹一起删、涉及多少篇；文献本身不删。删除不能撤销，得到同意后再用 `folders_manage` 的 `delete {folder_id}`。
-- **导出分组**：`folders_query` 的 `export {cursor: null, limit}`（`limit` 1–1000）。第一页带完整的文件夹树，之后沿 `next_cursor` 读到 `null`。成员带 `folder_id`、`literature_id`、已有的 DOI/arXiv/PMID/PMCID、标题和年份。
-- **给人看**：`shared_view_show({target: {kind: "scope", folder_id}, note})`。
+- **列出、新建、改名、移动、删除**：`folders`，写名字、`上级 / 下级` 或 id。同名有几个时它会列出来，让使用者选，不替他选。
+- **删除**：第一次调用只说明会删掉几个文件夹、里面有几篇。告诉使用者，他同意后再带上返回里的确认码调用。说确认码对不上，就是范围变了：把新的说明再告诉他，重新问。文献都保留，文件夹不能恢复。
+- **看里面有哪些文献**：`find` 的 `folder`，连下级一起列。
+- **放入、拿出**：`folders_manage` 的 `add` / `remove`，请求 `{folder_id, literature_ids}`，一次最多 1000 篇，多的分几次。把候选放进文件夹会让它进入文献库（见 [use.md](use.md#整理文献库)）。`remove` 只让文献离开这个文件夹，不移出文献库。
+- **导出分组**：按需的 `folders_query` 的 `export {cursor: null, limit}`（`limit` 1–1000），沿 `next_cursor` 读到 `null`。
 
 ## 标签
 
@@ -33,7 +31,7 @@
 - **新建与修改**：`filters_manage` 的 `create {name, query, sort}`（三项都要写）、`rename {filter_id, name}`、`update {filter_id, query, sort}`。名字不超过 128 个字符、不能重名，整库最多 200 个筛选。保存前先用同样的条件检索一次，把篇数告诉使用者。有检索词而要连正文一起找的，`query` 里写明 `match_in: "all"`；不写就只在书目与摘要里找。
 - **删除**：`delete {filter_id}`，不能恢复。先问使用者；需要时先用 `filters_query` 的 `export {}` 留一份。
 - **导出与导入**：`export {}` 导出全部筛选（格式 `sciretriever-filters` 版本 1，最多 200 个）。`filters_manage` 的 `import {items: [{name, query, sort}]}` 一次 1–200 项，逐项返回 `imported`、`renamed`、`skipped` 或 `invalid`；把改了名和没导入的项告诉使用者。
-- **给人看**：`shared_view_show({target: {kind: "scope", filter_id}, note})`。
+- **给人看**：按需的 `shared_view_show({target: {kind: "scope", filter_id}, note})`。
 
 ## 附件与笔记
 

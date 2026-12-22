@@ -665,7 +665,8 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
     await client.connect(new SdkTransportAdapter(transport));
     remotes.push({ client, transport });
     const names = (await client.listTools()).tools.map((t) => t.name);
-    expect(names).toContain("folders_query");
+    expect(names).not.toContain("folders_query");
+    expect(names).toContain("folders");
     expect(names).toContain("more_tools");
     expect(names).toContain("call_tool");
     expect(names).not.toContain("filters_query");

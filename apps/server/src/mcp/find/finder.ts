@@ -32,7 +32,7 @@ const QUOTE_BYTES = 230;
 const WAYS_MS = 4_000;
 /** `read` says more of each kind of material; its name is what comes first. */
 const kind = (level: string) => level.split(/[：。]/u)[0]!;
-const MATERIAL = {
+export const MATERIAL = {
   proofread: kind(LEVELS.proofread),
   text: kind(LEVELS.draft),
   original: kind(LEVELS.pdf),
@@ -73,7 +73,7 @@ class Finder {
       list: FindList = { ...asked.list, query };
     if (folder)
       query.folder = {
-        id: await folderNamed(this.q, folder, this.signal),
+        id: (await folderNamed(this.q, folder, this.signal)).folder_id,
         include_descendants: true,
       };
     if (tags) {
@@ -216,6 +216,7 @@ class Finder {
         later && "前面列过的可能再出现。",
         partial &&
           "库里更早的还没有查，全部有多少篇还不知道；接着查用最后一行的 more。",
+        unread,
         notes,
       ]),
       body: entries.join("\n"),
@@ -225,7 +226,6 @@ class Finder {
           !next_cursor &&
           total > RELEVANCE_RESULT_LIMIT &&
           `按相关度只列前 ${RELEVANCE_RESULT_LIMIT} 篇。要看其余的，加条件缩小范围。`,
-        unread,
       ]),
     };
   }

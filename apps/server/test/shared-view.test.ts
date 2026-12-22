@@ -417,10 +417,12 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
     const f = await startSharedViewFixture({ home, now: () => now });
     const mcp = await createHttpMcpSession(f.server.origin);
     try {
-      // HTTP MCP exposes shared_view_query & shared_view_show
+      // HTTP MCP lists look and show; the tools they replace answer by name
       const httpTools = await mcp.listTools();
-      expect(httpTools).toContain("shared_view_query");
-      expect(httpTools).toContain("shared_view_show");
+      expect(httpTools).toContain("look");
+      expect(httpTools).toContain("show");
+      expect(httpTools).not.toContain("shared_view_query");
+      expect(httpTools).not.toContain("shared_view_show");
 
       // stdio MCP does NOT expose shared_view_query or shared_view_show
       const stdioHost = createMcpServer({ home, maintenance: true });
@@ -432,6 +434,8 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
         const stdioTools = (await stdioClient.listTools()).tools.map(
           (t) => t.name,
         );
+        expect(stdioTools).not.toContain("look");
+        expect(stdioTools).not.toContain("show");
         expect(stdioTools).not.toContain("shared_view_query");
         expect(stdioTools).not.toContain("shared_view_show");
       } finally {

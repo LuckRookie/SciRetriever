@@ -1,11 +1,30 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { LiteratureSearchItem } from "@sciretriever/contracts";
-import type { QueryApplication } from "../bootstrap/application.js";
+import type {
+  Application,
+  QueryApplication,
+} from "../bootstrap/application.js";
 import { createLogger } from "../logging/index.js";
 import { plainText } from "../retrieval/readable-text.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import { ReadProblem } from "./agent-arguments.js";
+import type { SharedViewService } from "../workbench/shared-view.js";
 import { named, NOTICE, quoted, said, type Answer } from "./read/voice.js";
+
+/** What only some tools need of the server they are called on. */
+export interface AgentHost {
+  /** Whether anything may be written. */
+  readonly maintenance?: boolean;
+  readonly application: () => Promise<Application>;
+  /** The open Web pages; none over stdio. */
+  readonly sharedView?: SharedViewService;
+}
+export type AgentWork = (
+  q: QueryApplication,
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+  host: AgentHost,
+) => Promise<CallToolResult>;
 
 const logger = createLogger("mcp-agent-tool");
 /** The answer in words, and in words as well when it could not be given. */
@@ -13,6 +32,7 @@ export async function inWords(
   q: QueryApplication,
   signal: AbortSignal,
   work: () => Promise<Answer>,
+  failed = "服务器出错，没有查成。原样再试一次；还不行就告诉使用者。",
 ): Promise<CallToolResult> {
   const say = (text: string, isError = false): CallToolResult => ({
     ...(isError ? { isError } : {}),
@@ -34,7 +54,7 @@ export async function inWords(
   } catch (error) {
     // The server reports a damaged catalog with its own maintenance advice.
     if (catalogCorruption(error)) throw error;
-    let text = "服务器出错，没有查成。原样再试一次；还不行就告诉使用者。",
+    let text = failed,
       list = "";
     if (error instanceof ReadProblem) ({ message: text, list = "" } = error);
     else if (signal.aborted) text = "这次查找被取消了。";

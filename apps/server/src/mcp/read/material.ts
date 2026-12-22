@@ -63,20 +63,31 @@ export function captionList(entries: readonly Entry[]): string {
     .map(([page, titles]) => `第 ${page} 页有${titles.join("、")}`)
     .join("；");
 }
+const UNTITLED = "（没有标题）";
 /** Headings as the paper has them; a long book shows its upper levels first. */
 export function contentsList(entries: readonly Entry[]): string {
-  let list = entries;
+  // Headings without a title are one line for as long as nothing else comes.
+  const runs = (list: readonly Entry[]) => {
+    const found: Entry[][] = [];
+    for (const e of list)
+      if (e.title === UNTITLED && found.at(-1)?.[0]!.title === UNTITLED)
+        found.at(-1)!.push(e);
+      else found.push([e]);
+    return found;
+  };
+  let list = runs(entries);
   for (let level = 6; level > 0 && list.length > CONTENTS_MAX; level--)
-    list = list.filter((e) => e.level <= level);
-  if (!list.length) list = entries;
-  const top = Math.min(...list.map((e) => e.level)),
-    lines = list
-      .slice(0, CONTENTS_MAX)
-      .map(
-        (e) =>
-          `${"  ".repeat(Math.min(3, e.level - top))}${named(e.title)}${e.page ? `（第 ${e.page} 页）` : ""}`,
-      ),
-    left = entries.length - lines.length;
+    list = runs(entries.filter((e) => e.level <= level));
+  if (!list.length) list = runs(entries);
+  list = list.slice(0, CONTENTS_MAX);
+  const top = Math.min(...list.flat().map((e) => e.level)),
+    lines = list.map(([e, ...more]) => {
+      const title = more.length
+        ? `（没有标题，连续 ${more.length + 1} 处）`
+        : named(e!.title);
+      return `${"  ".repeat(Math.min(3, e!.level - top))}${title}${e!.page ? `（第 ${e!.page} 页${more.length ? "起" : ""}）` : ""}`;
+    }),
+    left = entries.length - list.flat().length;
   return [...lines, ...(left ? [`（另有 ${left} 个小节没有列出）`] : [])].join(
     "\n",
   );
@@ -153,7 +164,7 @@ export class Materials {
           bytes,
           segments,
           sections: structure.sections.map((s) => ({
-            title: s.title ?? "（没有标题）",
+            title: s.title ?? UNTITLED,
             level: s.level,
             page: segments.find((x) => x.start >= s.start_utf8)?.page ?? null,
             start: s.start_utf8,

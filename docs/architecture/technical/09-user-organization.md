@@ -371,8 +371,8 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 | 入口与授权                | 文件夹                                           | 阅读记录             | 批注与笔记                                      | 文献笔记                      |
 | ------------------------- | ------------------------------------------------ | -------------------- | ----------------------------------------------- | ----------------------------- |
 | Web 登录                  | 读、写                                           | 写（打开阅读页时）   | 读、写、导出 Markdown                           | 读、写、导出                  |
-| stdio MCP 只读模式        | 读（`folders_query`）                            | —                    | 读、导出（`marks_query`）                       | 读、导出（`notes_query`）     |
-| stdio MCP `--maintenance` | 读、写（另加 `folders_manage`）                  | 写（`reading_open`） | 读、写（另加 `marks_manage`）                   | 读、写（另加 `notes_manage`） |
+| stdio MCP 只读模式        | 读（`folders` 的列出、`folders_query`）          | —                    | 读、导出（`marks_query`）                       | 读、导出（`notes_query`）     |
+| stdio MCP `--maintenance` | 读、写（`folders`，另加 `folders_manage`）       | 写（`reading_open`） | 读、写（另加 `marks_manage`）                   | 读、写（另加 `notes_manage`） |
 | HTTP MCP（Web 密钥）      | 读、写                                           | 写（`reading_open`） | 读、写、导出                                    | 读、写、导出                  |
 | 入库 HTTP（Web 密钥）     | 经入库新建文件夹、加入成员；收藏时加入所选文件夹 | —                    | 经入库导入 Zotero 批注（[5.8](#58-导入的批注)） | 经入库导入 Zotero 笔记        |
 
@@ -425,8 +425,8 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 | 能力                   | Web                                                    | MCP                                       | HTTP（Web 登录）                                                 |
 | ---------------------- | ------------------------------------------------------ | ----------------------------------------- | ---------------------------------------------------------------- |
-| 读文件夹               | 侧栏目录树、阅读页信息栏                               | `folders_query`                           | `POST /api/v1/query/folders`                                     |
-| 写文件夹               | 新建、改名、拖动、删除（先预览）、加入与移出、撤销加入 | `folders_manage`                          | `POST /api/v1/maintenance/folders`                               |
+| 读文件夹               | 侧栏目录树、阅读页信息栏                               | `folders`、`folders_query`                | `POST /api/v1/query/folders`                                     |
+| 写文件夹               | 新建、改名、拖动、删除（先预览）、加入与移出、撤销加入 | `folders`、`folders_manage`               | `POST /api/v1/maintenance/folders`                               |
 | 记录打开               | 打开阅读页时                                           | `reading_open`                            | `POST /api/v1/maintenance/reading-open`                          |
 | 加入文献库             | 候选行的“加入文献库”，选择栏“更多”的“加入文献库 n”     | `collect_literatures`                     | `POST /api/v1/maintenance/library-collect`                       |
 | 移出文献库             | 文献操作菜单与选择栏“更多”的“移出文献库…”              | `uncollect_literatures`                   | `POST /api/v1/maintenance/library-uncollect`                     |

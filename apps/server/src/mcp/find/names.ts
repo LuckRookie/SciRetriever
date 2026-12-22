@@ -26,10 +26,10 @@ function only(
   const plain = (name: string) =>
       normalizedTagName(name.replace(/\s*\/\s*/gu, " / ")),
     wanted = plain(value),
-    found = all.filter(
-      ({ id, names }) =>
-        id === value.toLowerCase() || names.some((n) => plain(n) === wanted),
-    ),
+    // An id is never taken for a name, whatever others are called.
+    found = all.some(({ id }) => id === value.toLowerCase())
+      ? all.filter(({ id }) => id === value.toLowerCase())
+      : all.filter(({ names }) => names.some((n) => plain(n) === wanted)),
     list = (some: readonly Named[]) =>
       some
         .slice(0, LISTED)
@@ -46,7 +46,7 @@ function only(
     );
   if (!all.length)
     throw new ReadProblem(
-      `没有叫“${value}”的${what}，库里还没有${what}。去掉 ${argument} 再找。`,
+      `没有叫“${value}”的${what}，库里一个${what}都还没有，${argument} 用不上。`,
     );
   const near = all.filter(({ names }) =>
     names.some((n) => plain(n).includes(wanted) || wanted.includes(plain(n))),
@@ -57,12 +57,15 @@ function only(
   );
 }
 
-/** A folder by id, name or path (`上级 / 下级`). */
-export async function folderNamed(
+export interface FolderPlace extends FolderNode {
+  /** Its name after those above it: `上级 / 下级`. */
+  readonly path: string;
+}
+/** All folders, each with its path. */
+export async function foldersOf(
   q: QueryApplication,
-  value: string,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<readonly FolderPlace[]> {
   const { items } = (await q.folders!.query(
       { operation: "list", request: {} },
       signal,
@@ -72,17 +75,29 @@ export async function folderNamed(
       const above = f.parent_id && byId.get(f.parent_id);
       return above ? `${path(above)} / ${f.name}` : f.name;
     };
-  return only(
-    "文件夹",
-    "folder",
-    value,
-    items.map((f) => ({
-      id: f.folder_id,
-      names: [path(f), f.name],
-      papers: f.total_count,
-    })),
-  );
+  return items.map((f) => ({ ...f, path: path(f) }));
 }
+/** The one of these folders with that id, name or path. */
+export function pickFolder(
+  all: readonly FolderPlace[],
+  value: string,
+  argument = "folder",
+): FolderPlace {
+  const known = all.map(
+      ({ folder_id: id, path, name, total_count: papers }) => ({
+        id,
+        names: [path, name],
+        papers,
+      }),
+    ),
+    id = only("文件夹", argument, value, known);
+  return all.find((f) => f.folder_id === id)!;
+}
+export const folderNamed = async (
+  q: QueryApplication,
+  value: string,
+  signal: AbortSignal,
+) => pickFolder(await foldersOf(q, signal), value);
 /** A tag by id, or by name or synonym in either language. */
 export async function tagNamed(
   q: QueryApplication,

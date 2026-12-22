@@ -9,7 +9,7 @@
 - **查原因**：`inspect_task {job_id}` 给每个目标、结果、失败、事件、获取记录（`acquisition_traces`）、策略与预算。`read_task` 读任务状态、失败与获取记录，跟进进度时用它也可以。
 - **读失败**：每条失败有 `code`、`reason`、`action`、`retryable`。顶层的失败只写了笼统的代码时，往下找同一篇更具体的停止原因，以具体的为准；两处的 `retryable` 不一致时不要自行重试，照实告诉使用者。
 - **向人说明**：用文献标题，不用编号；每篇说清卡在哪一步、为什么、建议怎么办（取自 `action`）。不要把代码原样转给他。
-- **给人看**：`shared_view_show({target: {kind: "address", address: "/?view=task&task=<job_id>"}, note})` 打开网页的任务页。
+- **给人看**：按需的 `shared_view_show({target: {kind: "address", address: "/?view=task&task=<job_id>"}, note})` 打开网页的任务页。
 
 ## 控制任务
 
@@ -23,7 +23,7 @@
 获取 PDF 的任务结束后有篇目没拿到时，不要反复提交，按下面几条交给使用者决定：
 
 1. **说明原因**：`inspect_task` 的 `acquisition_traces` 按篇列出试过的来源。每次尝试有 `source` 和 `result`：`hit` 拿到，`miss` 来源那里没有，`not-enabled` / `not-applicable` 没用这个来源，`failed` / `unavailable` / `rejected` 出错或被拒，`cooldown` 来源暂时限流。带 `problem` 时看它的 `display`：`not-configured`、`credential-invalid`、`no-fulltext-permission` 要使用者到设置里配置来源、更新凭据或确认订阅。`acquisition_traces_truncated` 为 `true` 时说明记录不全。
-2. **列出还缺 PDF 的篇目**：`search_library`（`reading` 一类，经 `call_readonly_tool` 调用）的 `query.has_primary_pdf: false` 列出没有主 PDF 的；`query.needs_manual_pdf: true` 只列自动来源都试过、仍没拿到的。把篇数和标题告诉使用者，需要时用 `shared_view_show` 把这组文献指给他看。
+2. **列出还缺 PDF 的篇目**：`search_library`（`reading` 一类，经 `call_readonly_tool` 调用）的 `query.has_primary_pdf: false` 列出没有主 PDF 的；`query.needs_manual_pdf: true` 只列自动来源都试过、仍没拿到的。把篇数和标题告诉使用者，需要时用按需的 `shared_view_show` 把这个查询指给他看。
 3. **使用者手里有 PDF**：按 [import.md](import.md#给库里已有的文献补-pdf) 补交。
 4. **来源要登录或验证**：获取记录里写着要登录、二次验证或人机验证时，请使用者先在网页的受控浏览器里登录好，再对这几篇发起一次获取 PDF（`acquire_pdf` 按 `literature_id` 点名这几篇；点名即重试，已试完的也会再试）。
 
@@ -46,4 +46,4 @@
 - **估算**：先用 `usage_estimate {kind: "document-translate", request: {literature_id, target_language}}`。翻译会调用模型、产生费用，把估算告诉使用者，同意后再提交。
 - **提交**：`translate_document {literature_id, target_language}`，返回 `outcome`：`queued` 已排入任务，`skipped` 表示这份全文已经有这种语言的完整译文，或原文就是这种语言。每次提交都会新建任务，排队中的不要再提交。被拒时：`translation-needs-proofread` 表示还没有校订过的全文，要先解析全文；`archive-busy` 表示这篇正在解析，等结束再提交。
 - **跟进**：用返回的任务和 `task_run` 查进度。不是文献库默认语言的译文记成单独的步骤 `translate-<小写语言代码>`（如 `translate-ja`），它出问题不影响全文可用。
-- 完成后告诉使用者可以读了，并说明是机器翻译；要他看时用 `shared_view_show` 指到这篇文献。
+- 完成后告诉使用者可以读了，并说明是机器翻译；要他看时用 `show` 指到这篇文献。

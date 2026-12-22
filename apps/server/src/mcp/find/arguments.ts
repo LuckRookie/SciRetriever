@@ -1,13 +1,12 @@
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { LibraryQuery } from "@sciretriever/contracts";
-import { ReadProblem, takeArguments } from "../agent-arguments.js";
+import {
+  ReadProblem,
+  takeArguments,
+  textField as text,
+} from "../agent-arguments.js";
 
-const text = (maxLength: number, description?: string) => ({
-  type: "string",
-  maxLength,
-  ...(description ? { description } : {}),
-});
 export const FIND_TOOL: Tool = {
   name: "find",
   description:

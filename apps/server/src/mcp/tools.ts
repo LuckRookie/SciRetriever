@@ -26,7 +26,7 @@ import { withdrawalTools } from "./intake-withdrawal.js";
 import { TASK_READ_SCHEMA } from "./task-read-schema.js";
 import { DEFAULT_CITATION_RESULT_LIMIT } from "./discovery-args.js";
 import { assertMcpAccessTableComplete } from "./access-classification.js";
-import { AGENT_TOOLS } from "./agent-tools.js";
+import { AGENT_TOOLS, PAGE_TOOLS } from "./agent-tools.js";
 
 export const DOCUMENT_READ_OPERATIONS = [
   "describe",
@@ -916,7 +916,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   contractTool(
     "folders_manage",
-    "Create, rename, move, delete folders or edit membership. Deleting a subtree only removes membership, never papers.",
+    "Put papers in a folder (add) or take them out (remove); they stay in the library. To list, create, rename, move or delete folders use folders.",
     FOLDERS_MANAGE_TOOL_SCHEMA,
     DESTRUCTIVE_LOCAL,
   ),
@@ -1453,6 +1453,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
 
 /** HTTP MCP only (no open Web pages exist over stdio). */
 export const SHARED_VIEW_TOOLS: readonly Tool[] = [
+  ...PAGE_TOOLS,
   tool(
     "shared_view_query",
     "Read the shared view of open Web pages ({enabled, views, shows}). Call first for 'this paper'/'this paragraph'/current selection; use current=true. Returns IDs/anchors only (PDF pages are 1-based; proofread_page = shared_view_page - 1). Records last-read timestamp in memory; makes no library writes.",
@@ -1489,12 +1490,12 @@ export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "find",
   "read",
   "check_quote",
+  "look",
+  "show",
+  "folders",
   "marks_query",
   "marks_manage",
   "notes_query",
-  "shared_view_query",
-  "shared_view_show",
-  "folders_query",
   "folders_manage",
   "tags_query",
   "collect_literatures",
@@ -1511,7 +1512,7 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "reading",
     title: "阅读与全文",
     summary:
-      "Inspect document segments, translations, figures, reference texts, evidence, artifacts, reading history, and archive state or builds.",
+      "Inspect document segments, translations, figures, reference texts, evidence, artifacts, reading history, archive state or builds, and the raw shared view of open Web pages.",
     tools: [
       "search_library",
       "search_context",
@@ -1531,14 +1532,17 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
       "archive_references",
       "archive_arrangement",
       "read_article_identity",
+      "shared_view_query",
+      "shared_view_show",
     ],
   },
   {
     topic: "organize",
     title: "整理",
     summary:
-      "Manage tags, saved filters, metadata edits, uncollecting, trash, bibliography export, faceted/exact counts, recognition, duplicates, attachments, and note writes.",
+      "Export folders, manage tags, saved filters, metadata edits, uncollecting, trash, bibliography export, faceted/exact counts, recognition, duplicates, attachments, and note writes.",
     tools: [
+      "folders_query",
       "tags_manage",
       "filters_query",
       "filters_manage",

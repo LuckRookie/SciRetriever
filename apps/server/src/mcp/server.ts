@@ -1068,8 +1068,7 @@ export function createMcpServer(options: McpOptions = {}) {
           },
         ]);
       const work = AGENT_TOOL_WORK.get(name);
-      if (work) return await work(await reading(), args, signal);
-      if (validator && !validator(args))
+      if (!work && validator && !validator(args))
         throw new McpValidationError(
           "invalid-request",
           formatAjvErrors(validator.errors),
@@ -1086,9 +1085,11 @@ export function createMcpServer(options: McpOptions = {}) {
               .slice(0, 80)}`
           : machineActor("mcp"));
       return await withActivity({ actor }, async () =>
-        isImageTool
-          ? callImageTool(name, args, signal)
-          : result(await call(name, args, signal)),
+        work
+          ? work(await reading(), args, signal, { ...options, application })
+          : isImageTool
+            ? callImageTool(name, args, signal)
+            : result(await call(name, args, signal)),
       );
     } catch (error) {
       const corruption = catalogCorruption(error);
