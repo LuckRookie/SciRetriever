@@ -88,20 +88,66 @@ const changed = (change: (item: Item) => void) => async (route: Route) => {
   await route.fulfill({ response, json: value });
 };
 
+/** The page hears of changed materials from the test alone, by the answer. */
+async function steer(page: Page) {
+  await page.addInitScript(() => {
+    const on = EventSource.prototype.addEventListener;
+    let state = 0;
+    EventSource.prototype.addEventListener = function (
+      this: EventSource,
+      ...all: Parameters<typeof on>
+    ) {
+      if (all[0] !== "materials") return on.apply(this, all);
+      const hear = all[1] as (event: MessageEvent) => void;
+      const tell = () =>
+        hear(
+          new MessageEvent("materials", {
+            data: JSON.stringify({ revision: String(state) }),
+          }),
+        );
+      // The first state it hears is what later ones differ from; a new
+      // connection hears the one there is.
+      tell();
+      Object.assign(window, {
+        change: () => {
+          state++;
+          tell();
+        },
+      });
+    } as typeof on;
+  });
+  return () =>
+    page.evaluate(() => (window as unknown as { change: () => void }).change());
+}
+
+/** How many tables of evidence the page still holds on to. */
+async function tables(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const { result: map } = await cdp.send("Runtime.evaluate", {
+    expression: "Map.prototype",
+  });
+  // Garbage is collected first.
+  const { objects } = await cdp.send("Runtime.queryObjects", {
+    prototypeObjectId: map.objectId!,
+  });
+  const { result } = await cdp.send("Runtime.callFunctionOn", {
+    objectId: objects.objectId!,
+    functionDeclaration: `function () {
+      return this.filter(
+        (map) => map.values().next().value?.passages !== undefined,
+      ).length;
+    }`,
+    returnByValue: true,
+  });
+  return result.value as number;
+}
+
 describe("evidence stays with its paper", () => {
   it("keeps every other line when a paper leaves the list, and asks only for the ones not asked about", async () => {
     await open("/", async (page) => {
       // Here only the list changes; what a change of the materials does is
       // the next case.
-      await page.addInitScript(() => {
-        const on = EventSource.prototype.addEventListener;
-        EventSource.prototype.addEventListener = function (
-          this: EventSource,
-          ...all: Parameters<typeof on>
-        ) {
-          if (all[0] !== "materials") on.apply(this, all);
-        } as typeof on;
-      });
+      await steer(page);
       const asked = watch(page, EVIDENCE);
       await page.goto(
         `${w.origin}${searchPath("retrosynthesis", { folder: { id: folder, include_descendants: true } })}`,
@@ -146,6 +192,131 @@ describe("evidence stays with its paper", () => {
       expect(after.length).toBeLessThanOrEqual(1);
     });
   });
+
+  it("reads again only what is on screen, one read for changes close to each other, and never cuts one off", async () => {
+    await open("/", async (page) => {
+      const change = await steer(page);
+      const asked = watch(page, EVIDENCE);
+      let cancelled = 0,
+        changes = 0,
+        slow = 0;
+      page.on("requestfailed", (sent) => {
+        if (new URL(sent.url()).pathname === EVIDENCE) cancelled++;
+      });
+      await page.route(
+        (url) => url.pathname === EVIDENCE,
+        async (route) => {
+          // The answer says which state of the materials it was read from.
+          const state = changes;
+          const response = await route.fetch();
+          const value = (await response.json()) as {
+            result: { items: { abstract: unknown }[] };
+          };
+          for (const item of value.result.items)
+            item.abstract = { snippet: `state ${state}.`, matches: [] };
+          // Once longer than changes are gathered for, then than they are apart.
+          const wait = state === 0 ? 0 : slow++ ? 1500 : 7000;
+          await new Promise((done) => setTimeout(done, wait));
+          await route.fulfill({ response, json: value }).catch(() => {});
+        },
+      );
+      await page.goto(
+        `${w.origin}${collected("retrosynthesis", { match_in: "bibliography" })}`,
+      );
+      const lines = page.locator(".paper-evidence");
+      await lines.nth(3).waitFor();
+      await page.mouse.move(700, 700);
+      await expect
+        .poll(
+          async () => {
+            await page.mouse.wheel(0, 2000);
+            return asked.length;
+          },
+          { timeout: 20_000 },
+        )
+        .toBeGreaterThan(1);
+      const last = asked.at(-1)!.literature_ids as string[];
+      await page.mouse.wheel(0, -20_000);
+      await page.waitForTimeout(500);
+      const before = await lines.count();
+      expect(before).toBeGreaterThan(3);
+      asked.length = 0;
+      for (; changes < 24; ) {
+        changes++;
+        await change();
+        await page.waitForTimeout(400);
+        expect(await lines.count()).toBe(before);
+      }
+      // The last change came while the page waited or read; it is read too.
+      await expect
+        .poll(() => lines.first().innerText(), { timeout: 20_000 })
+        .toContain("state 24.");
+      expect(cancelled).toBe(0);
+      expect(asked.length).toBeLessThanOrEqual(3);
+      expect(
+        asked.flatMap((item) => item.literature_ids as string[]),
+      ).not.toContain(last.at(-1));
+      expect(await tables(page)).toBeLessThanOrEqual(4);
+      // The others keep what they had until they are scrolled to, after a
+      // paper was read as well.
+      asked.length = 0;
+      await page.getByRole("button", { name: "打开阅读" }).click();
+      await page.locator(".react-reader").waitFor();
+      await page.goBack();
+      await lines.nth(3).waitFor();
+      await page.waitForTimeout(1000);
+      expect(asked).toEqual([]);
+      await page.mouse.move(700, 700);
+      await page.mouse.wheel(0, 20_000);
+      await expect.poll(() => lines.last().innerText()).toContain("state 0.");
+      await expect
+        .poll(() => lines.last().innerText(), { timeout: 20_000 })
+        .toContain("state 24.");
+      expect(asked).toHaveLength(1);
+      expect(asked[0]!.literature_ids).toContain(last.at(-1));
+    });
+  }, 60_000);
+
+  it(
+    "asks for papers fifty at a time, however they came into the list",
+    () =>
+      open("/", async (page) => {
+        const change = await steer(page);
+        const asked = watch(page, EVIDENCE);
+        await page.goto(
+          `${w.origin}${searchPath("retrosynthesis", { folder: { id: folder, include_descendants: true } })}`,
+        );
+        const lines = page.locator(".paper-evidence");
+        await lines.nth(3).waitFor();
+        const count = page.locator(".ui-page-count");
+        const total = parseInt(await count.innerText());
+        const sizes = () =>
+          asked
+            .map((item) => (item.literature_ids as string[]).length)
+            .sort((a, b) => b - a);
+        for (let n = 1; n <= 3; n++) {
+          await page
+            .locator(".paper-row .paper-citation")
+            .first()
+            .click({ button: "right" });
+          await page
+            .getByRole("menuitem", { name: "移出「规划研究」" })
+            .click();
+          await expect
+            .poll(async () => parseInt(await count.innerText()))
+            .toBe(total - n);
+        }
+        await page.mouse.move(700, 700);
+        await page.mouse.wheel(0, 20_000);
+        await expect.poll(sizes).toEqual([50, total - 53, 3]);
+        asked.length = 0;
+        await change();
+        await expect
+          .poll(sizes, { timeout: 20_000 })
+          .toEqual([50, total - 3 - 50]);
+      }),
+    40_000,
+  );
 
   it(
     "is read again when a result is saved, and stands until the answer is there",
@@ -202,6 +373,45 @@ describe("evidence stays with its paper", () => {
       await expect.poll(marks).toEqual(["benchmarks"]);
       expect(passages.every((item) => item.query === "benchmarks")).toBe(true);
     }));
+
+  it(
+    "says why its own search found a row while the two sections come one after the other",
+    () =>
+      open(searchPath("template"), async (page) => {
+        const marks = () =>
+          why(page, "strategies").locator("mark").allInnerTexts();
+        await expect.poll(marks, { timeout: 20_000 }).toContain("template");
+        let release = () => {};
+        const held = new Promise<void>((done) => (release = done));
+        await page.route(
+          (url) => url.pathname === "/api/v1/query/search",
+          async (route) => {
+            const { query } = request(route.request()) as {
+              query: { collection_scope?: string };
+            };
+            if (query.collection_scope === "candidates") await held;
+            await route.continue();
+          },
+        );
+        const box = page.getByRole("searchbox").first();
+        await box.fill("chemically");
+        await box.press("Enter");
+        await expect.poll(marks, { timeout: 20_000 }).toEqual(["chemically"]);
+        // The candidates are still those of the search before.
+        expect(
+          await page
+            .locator(".paper-row", { hasText: "Pathway-Aware" })
+            .count(),
+        ).toBeGreaterThan(0);
+        release();
+        await expect
+          .poll(() =>
+            page.locator(".paper-row", { hasText: "Pathway-Aware" }).count(),
+          )
+          .toBe(0);
+      }),
+    60_000,
+  );
 
   it("draws the rows of the place before as they were until the new list is there", () =>
     open(searchPath("retrosynthesis"), async (page) => {

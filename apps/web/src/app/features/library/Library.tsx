@@ -652,12 +652,14 @@ export default function Library() {
   const next = held.query;
   // Another place's rows are drawn for it once they are here; until then the
   // ones before stay as they were.
-  const { sectioned, matchIn } = useShown(
+  const searched = view === "search" ? route.query.text : null;
+  const { sectioned, matchIn, foundBy } = useShown(
     {
       sectioned: inSections,
       matchIn: route.query.match_in ?? "bibliography",
+      foundBy: searched,
     },
-    view === "search" && next.isPlaceholderData,
+    !!searched && next.isPlaceholderData,
   );
   // The service refused the sort for a scope over 10,000 papers; it never
   // picks another one itself (page specs “超过一万篇”). A read again after
@@ -716,15 +718,11 @@ export default function Library() {
     () => rowSlots(items, candidatesFrom ?? 0, before, after),
     [items, candidatesFrom, before, after],
   );
-  const evidence = useSearchEvidence(
-    view === "search" ? route.query.text : null,
-    [
-      { pages: shownHeld.pages, former: next.isPlaceholderData },
-      {
-        pages: library ? [library] : [],
-        former: libraryHits.isPlaceholderData,
-      },
-    ],
+  const { evidence, drawn } = useSearchEvidence(
+    hits,
+    foundBy,
+    library?.items,
+    useShown(searched, libraryHits.isPlaceholderData),
   );
   // The current row: the one chosen here, else the one left for the reader
   // (its page may be let go); beside the right column, else the first. Never
@@ -2383,7 +2381,9 @@ export default function Library() {
             onSubmit={(value) =>
               view === "collected"
                 ? searchWholeLibrary(value)
-                : updateQuery(withWords(route.query, value))
+                : // The same words stay where they are looked for.
+                  value.trim() !== (route.query.text ?? "") &&
+                  updateQuery(withWords(route.query, value))
             }
             placeholder={view === "collected" ? "搜索文献" : searchLabel}
           />
@@ -2641,6 +2641,7 @@ export default function Library() {
             onCheckClickCapture={range.onClickCapture}
             selectingRange={range.dragging}
             evidence={evidence}
+            onDrawn={drawn}
             matchIn={matchIn}
             onOpen={(...args) => {
               if (text.trim() !== (route.query.text ?? ""))
@@ -2930,6 +2931,7 @@ export default function Library() {
           docked={docked}
           mutable={mutable}
           evidence={evidence}
+          onDrawn={drawn}
           deleted={trash}
           onRestore={(id) => restoration.request([id])}
           restoring={restoration.isPending}
@@ -3074,6 +3076,7 @@ const LibraryList = memo(function LibraryList({
   onCheckClickCapture,
   selectingRange,
   evidence,
+  onDrawn,
   matchIn,
   onOpen,
   peek,
@@ -3121,6 +3124,7 @@ const LibraryList = memo(function LibraryList({
   selectingRange: () => boolean;
   /** Why each row was found, as far as it is read; none outside a search. */
   evidence: ReadonlyMap<string, PaperEvidence>;
+  onDrawn: (id: string) => void;
   matchIn: LibraryMatchLocation;
   onOpen: ReturnType<typeof useShell>["openPaper"];
   peek: string | null;
@@ -3320,6 +3324,7 @@ const LibraryList = memo(function LibraryList({
               onCheckClickCapture={onCheckClickCapture}
               selectingRange={selectingRange}
               evidence={evidence.get(item.literature.literature_id)}
+              onDrawn={onDrawn}
               matchIn={matchIn}
               onOpen={onOpen}
               onPreview={onPreview}
@@ -3447,6 +3452,7 @@ const LibraryRow = memo(function LibraryRow({
   onCheckClickCapture,
   selectingRange,
   evidence,
+  onDrawn,
   matchIn,
   onOpen,
   onPreview,
@@ -3484,6 +3490,7 @@ const LibraryRow = memo(function LibraryRow({
   onCheckClickCapture: (event: ReactMouseEvent) => void;
   selectingRange: () => boolean;
   evidence: PaperEvidence | undefined;
+  onDrawn: (id: string) => void;
   matchIn: LibraryMatchLocation;
   onOpen: ReturnType<typeof useShell>["openPaper"];
   onPreview: (id: string) => void;
@@ -3517,6 +3524,7 @@ const LibraryRow = memo(function LibraryRow({
       paper={{ id, title }}
       columns={table ? columns : null}
       onOpen={onOpen}
+      onDrawn={onDrawn}
     />
   );
   // Work on this paper in “进行中”: its stage stands in the material cell

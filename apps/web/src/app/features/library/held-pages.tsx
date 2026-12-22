@@ -86,7 +86,7 @@ function isPaged(
  * its place: unchanged rows stay the same objects and none is copied.
  */
 function sharePages(old: unknown, next: unknown): unknown {
-  if (!isPaged(old) || !isPaged(next)) return next;
+  if (old === next || !isPaged(old) || !isPaged(next)) return next;
   const earlier = new Map(
     old.pageParams.map((param, i) => [param.index, old.pages[i]]),
   );

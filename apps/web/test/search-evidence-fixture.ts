@@ -283,6 +283,8 @@ export async function openPage(
     await use(page);
     expect(errors).toEqual([]);
   } finally {
+    // Left first: a page only closed keeps its place among the server's 16.
+    await page.goto("about:blank").catch(() => undefined);
     await context.close();
   }
 }

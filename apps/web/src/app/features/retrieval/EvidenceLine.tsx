@@ -5,7 +5,7 @@ import type {
   SearchEvidenceResult,
   SearchExcerpt,
 } from "@sciretriever/contracts";
-import type { ComponentProps, ReactNode } from "react";
+import { useEffect, type ComponentProps, type ReactNode } from "react";
 import { sourceParameters } from "../../../reading/source.js";
 import { titleParts, titleText } from "../../../reading/title.js";
 import { addressOf, navigate } from "../../data/url.js";
@@ -138,6 +138,7 @@ export function EvidenceLine({
   paper,
   columns,
   onOpen,
+  onDrawn,
 }: {
   /** Undefined until it is read; the row leaves no room for it. */
   evidence: SearchEvidenceItem | undefined;
@@ -146,8 +147,11 @@ export function EvidenceLine({
   /** A table row's columns after its title; none in the list. */
   columns: readonly string[] | null;
   onOpen: OpenPaper;
+  /** Told that the row is on screen: its evidence is read then. */
+  onDrawn: (id: string) => void;
 }) {
   const narrow = useMedia(NARROW);
+  useEffect(() => onDrawn(paper.id), [onDrawn, paper.id]);
   if (!evidence) return null;
   // In the table it stands under the title, as far as the material column.
   const material = columns?.indexOf("material") ?? -1;

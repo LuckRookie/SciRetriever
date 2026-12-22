@@ -121,6 +121,11 @@ describe("命中位置 (page specs “搜索结果”)", () => {
       await place(page, "正文").click();
       await expect.poll(() => text(heading(page))).toBe("5 篇符合");
       expect(query(page).match_in).toBe("passage");
+      // The same words entered again stay in the place chosen.
+      const box = page.getByRole("searchbox").first();
+      await box.press("Enter");
+      await page.waitForTimeout(500);
+      expect(query(page).match_in).toBe("passage");
       // The candidates have no full text; the numbers stay as they were.
       expect(await page.locator(".paper-section-head").count()).toBe(0);
       expect(await page.locator(".paper-row").count()).toBe(5);
@@ -152,9 +157,6 @@ describe("命中位置 (page specs “搜索结果”)", () => {
       );
       // New words look everywhere again. Nothing in a text or a result: the
       // one cannot be chosen, the other is not there.
-      const box = page
-        .getByRole("searchbox", { name: "搜索文献", exact: true })
-        .first();
       await box.fill("Schwaller");
       await box.press("Enter");
       await expect.poll(() => text(heading(page))).toBe("1 篇符合");

@@ -18,6 +18,7 @@ export const queryKeys = {
   browser: ["browser"],
   configuration: ["configuration"],
   evidence: ["search-evidence"],
+  evidenceRevision: ["search-evidence", "revision"],
 } as const;
 export function createQueryClient() {
   return new QueryClient({
@@ -70,7 +71,39 @@ export function invalidateMembership(queries: QueryClient) {
 }
 export function invalidateMaterials(queries: QueryClient) {
   invalidateMembership(queries);
+  invalidateEvidence(queries);
+}
+/** Why papers were found is out of date: what is on screen is read again. */
+export function renewEvidence(queries: QueryClient) {
+  queries.setQueryData<number>(
+    queryKeys.evidenceRevision,
+    (revision = 0) => revision + 1,
+  );
   void queries.invalidateQueries({ queryKey: queryKeys.evidence });
+}
+/** While tasks run the materials change every few seconds. */
+const EVIDENCE_PACE = 5000,
+  /** A read that hangs does not keep the old evidence for longer. */
+  EVIDENCE_WAIT = 60_000;
+const evidenceWaiting = new WeakSet<QueryClient>();
+/**
+ * Changes close to each other are read as one, and never cut off a read that
+ * is under way: it ends first, and what changed meanwhile is read after it.
+ */
+function invalidateEvidence(queries: QueryClient) {
+  if (evidenceWaiting.has(queries)) return;
+  evidenceWaiting.add(queries);
+  const latest = Date.now() + EVIDENCE_PACE + EVIDENCE_WAIT;
+  const read = () => {
+    if (
+      Date.now() < latest &&
+      queries.isFetching({ queryKey: queryKeys.evidence })
+    )
+      return void setTimeout(read, 500);
+    evidenceWaiting.delete(queries);
+    renewEvidence(queries);
+  };
+  setTimeout(read, EVIDENCE_PACE);
 }
 function publicationKey(view: WorkbenchView | null): string {
   // Observations, screenshots, controller epochs and heartbeat timestamps are
@@ -99,13 +132,15 @@ export function subscribeInvalidation(
   api: ApiClient,
   queries: QueryClient,
 ): () => void {
-  let previous = publicationKey(api.view);
+  // The first state is where the page starts from, not news: it comes with the
+  // grant, before anything else is read.
+  let previous = api.view && publicationKey(api.view);
   let disconnected = false;
   const onView = () => {
     queries.setQueryData(["browser", "view"], api.view);
-    const current = publicationKey(api.view);
-    if (current !== previous) {
-      previous = current;
+    const before = previous;
+    previous = api.view && publicationKey(api.view);
+    if (before !== null && before !== previous) {
       invalidateMaterials(queries);
       void queries.invalidateQueries({ queryKey: queryKeys.tasks });
     }

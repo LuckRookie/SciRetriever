@@ -8,7 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { Button, CopyDiagnostics } from "../../components/index.js";
 import type { ApiClient } from "../../data/api.js";
-import { queryKeys, useApi } from "../../data/query.js";
+import { renewEvidence, useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import { record } from "../../data/wire.js";
 import { errorMessage, retrievalStrings as t } from "../../strings.js";
@@ -283,7 +283,7 @@ export function SearchIndexLine({
         mark={read}
         onSearchAgain={() => {
           void queries.invalidateQueries({ queryKey: ["library"] });
-          void queries.invalidateQueries({ queryKey: queryKeys.evidence });
+          renewEvidence(queries);
         }}
       />
       {[

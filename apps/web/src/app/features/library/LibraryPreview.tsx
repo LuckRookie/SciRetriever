@@ -83,6 +83,7 @@ export function LibraryPreview({
   docked,
   mutable,
   evidence,
+  onDrawn,
   deleted,
   onRestore,
   restoring,
@@ -97,6 +98,7 @@ export function LibraryPreview({
   mutable: boolean;
   /** Why each row of a search was found. */
   evidence: ReadonlyMap<string, PaperEvidence>;
+  onDrawn: (id: string) => void;
   /** In 最近删除: when and from where, and “恢复” in place of “获取 PDF”. */
   deleted: boolean;
   onRestore: (id: string) => void;
@@ -118,6 +120,7 @@ export function LibraryPreview({
   usePreviewPanel(panel, docked, shownId, onClose);
   const waiting = !subject?.current || preview.isPlaceholderData;
   const found = evidence.get(shownId);
+  useEffect(() => onDrawn(shownId), [onDrawn, shownId]);
   return (
     <aside
       ref={panel}
