@@ -31,17 +31,25 @@ export interface SearchEvidencePassagesRequest {
 export const EXCERPT_FORMULA =
   /\\.|\$\$(?:\\.|[^\\$]|\$(?!\$))+\$\$|\$(?![\s$])(?:\\.|[^\\$])*(?<!\s)\$(?!\d)|\$(?![\s$])(?=[^$]*[_^\\{}])(?:\\.|[^\\$])*(?<!\s)\$/gu;
 
-/** An excerpt of the text as printed, at most 300 characters and two "…". */
+/** Stands in an excerpt for a formula that is too long to be quoted. */
+export const SEARCH_FORMULA_PLACEHOLDER = "（公式）";
+
+/**
+ * An excerpt of the text as printed, at most 300 characters and two "…".
+ * Marks of headings, of links to an address and of bold words are gone where
+ * they are sure to be marks; every other star, sign or bracket is content.
+ */
 export interface SearchExcerpt {
   /**
-   * Formulas are what `EXCERPT_FORMULA` finds. An excerpt keeps or leaves out
-   * a formula whole. One longer than the excerpt with the match inside it is
-   * quoted in part, as text without its `$`.
+   * Formulas are what `EXCERPT_FORMULA` finds.
+   * There is never a part of a formula: it is whole or left out, and one longer
+   * than an excerpt is a `SEARCH_FORMULA_PLACEHOLDER` in the text around it.
    */
   readonly snippet: string;
   /**
    * `[start, end)` of the matched words in `snippet`, in UTF-16 units, sorted
-   * and apart. A match inside a formula covers the whole formula.
+   * and apart. A match inside a formula covers the whole formula, or the
+   * placeholder that stands for it.
    */
   readonly matches: readonly (readonly [number, number])[];
 }
@@ -103,6 +111,12 @@ export interface SearchEvidencePassagesResponse {
   readonly literature_id: string;
   readonly counts: SearchEvidencePassageCounts | null;
   readonly items: readonly SearchEvidencePassage[];
+  /**
+   * The whole abstract as `snippet`, on one line and never cut, with the same
+   * marks as any excerpt: `matches` is empty when no word of the query is in
+   * it. Null when the paper has no abstract, or is not there (`gaps`).
+   */
+  readonly abstract: SearchExcerpt | null;
   readonly gaps: readonly UnifiedSearchGap[];
   readonly next_cursor: string | null;
 }

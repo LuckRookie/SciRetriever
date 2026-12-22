@@ -1288,11 +1288,7 @@ export function createMcpServer(options: McpOptions = {}) {
     };
     const pending = withoutRestartAdmission(execute);
     active.add(pending);
-    try {
-      return await pending;
-    } finally {
-      active.delete(pending);
-    }
+    return pending.finally(() => active.delete(pending));
   });
   const close = (): Promise<void> => {
     closing ??= (async () => {
@@ -1324,6 +1320,8 @@ export function createMcpServer(options: McpOptions = {}) {
   return {
     server,
     connect: (transport: Transport) => server.connect(transport),
+    /** The calls under way have ended, answered or not. */
+    settled: () => Promise.allSettled([...active]),
     close,
   };
 }

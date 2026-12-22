@@ -44,15 +44,12 @@ import {
   type MaterialLevel,
   type ReferenceDetail,
 } from "@sciretriever/contracts";
-import { createHash } from "node:crypto";
 import {
-  compareLibraryMemberPositions,
   isWorksetTimeSort,
   libraryWorksetTimeSort,
-  type LibraryHitWindow,
-  type LibraryMemberPosition,
   type LibrarySearchWindow,
-  type LibraryWindowStart,
+  type LibraryPageStart,
+  type LibraryPageWindow,
 } from "./library-workset-order.js";
 export type * from "./library-workset-order.js";
 import {
@@ -61,7 +58,24 @@ import {
   sortPositionPayload,
   validSortCursorValue,
 } from "./library-sort-keys.js";
+import {
+  canonical,
+  compareText,
+  decodeWindowCursor,
+  digest,
+  nextWindow,
+  fail,
+  LiteratureQueryError,
+  object,
+  parseHitWindow,
+  parseLibrarySearchWindow,
+  unique,
+} from "./library-cursor.js";
 import { queryWords, wordMatches } from "./query-words.js";
+export {
+  LiteratureQueryError,
+  parseLibraryPageWindow,
+} from "./library-cursor.js";
 import { normalizeQueryText } from "./unicode-casefold.js";
 import type {
   ReferencePageRequest,
@@ -117,7 +131,7 @@ export interface LibraryRowsPage extends LibrarySearchTotal, Unjudged {
   readonly tag_backfill_pending?: number;
   readonly ranking_id?: string;
   readonly relevance_scored_count?: number;
-  readonly search_window?: LibrarySearchWindow;
+  readonly search_window?: LibraryPageWindow;
 }
 export interface LibraryQueryRepository {
   literatureBibliographies?(
@@ -139,7 +153,7 @@ export interface LibraryQueryRepository {
     limit: number,
     ftsQuery: string | null,
     signal?: AbortSignal,
-    windowStart?: LibraryWindowStart,
+    windowStart?: LibraryPageStart,
   ): Promise<LibraryFacets>;
   acquirePdfSelection?(
     request: PdfSelectionRequest,
@@ -153,7 +167,7 @@ export interface LibraryQueryRepository {
     query: LibraryQuery,
     ftsQuery: string | null,
     signal?: AbortSignal,
-    windowStart?: LibraryWindowStart,
+    windowStart?: LibraryPageStart,
   ): Promise<LibraryCounts>;
   libraryExactCount?(
     request: LibraryExactCountRequest,
@@ -247,30 +261,12 @@ export class LiteratureNotFoundError extends Error {
     super("requested literature or reference was not found");
   }
 }
-export class LiteratureQueryError extends Error {
-  readonly code = "literature-query";
-  constructor() {
-    super("literature query failed");
-  }
-}
 export class LibrarySortScopeLimitError extends Error {
   readonly code = LIBRARY_SORT_SCOPE_LIMIT;
   constructor() {
     super("narrow the library query or choose a supported sort");
   }
 }
-function fail(): never {
-  throw new LiteratureQueryError();
-}
-function compareText(a: string, b: string): number {
-  const left = Array.from(a, (c) => c.codePointAt(0)!);
-  const right = Array.from(b, (c) => c.codePointAt(0)!);
-  for (let i = 0; i < Math.min(left.length, right.length); i++)
-    if (left[i] !== right[i]) return left[i]! < right[i]! ? -1 : 1;
-  return left.length - right.length;
-}
-const unique = (values: readonly string[]) =>
-  [...new Set(values)].sort(compareText);
 /** The distinct words of a query, as the index writes them (scoring, emptiness). */
 export function queryTerms(value: string): readonly string[] {
   const terms = queryWords(value).flatMap(([typed, ...others]) => [
@@ -334,38 +330,6 @@ export function applyBrowseQueryArgs(
     },
   };
 }
-function floatJson(value: number): string {
-  if (!Number.isFinite(value)) fail();
-  if (Object.is(value, -0)) return "-0.0";
-  if (value !== 0 && (Math.abs(value) < 0.0001 || Math.abs(value) >= 1e16))
-    return value
-      .toExponential()
-      .replace(
-        /e([+-])(\d+)$/u,
-        (_all, sign: string, exponent: string) =>
-          `e${sign}${exponent.padStart(2, "0")}`,
-      );
-  return Number.isInteger(value) ? `${value}.0` : String(value);
-}
-/** Python query cursors have their own JSON contract, including finite bm25 float spelling. */
-function canonical(value: unknown, key = ""): string {
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) fail();
-    return key === "bm25" ? floatJson(value) : JSON.stringify(value);
-  }
-  if (typeof value === "string" || typeof value === "boolean" || value === null)
-    return JSON.stringify(value);
-  if (Array.isArray(value))
-    return `[${value.map((item) => canonical(item)).join(",")}]`;
-  if (value && typeof value === "object")
-    return `{${Object.entries(value)
-      .sort(([a], [b]) => compareText(a, b))
-      .map(([name, item]) => `${JSON.stringify(name)}:${canonical(item, name)}`)
-      .join(",")}}`;
-  return fail();
-}
-const digest = (value: unknown) =>
-  createHash("sha256").update(canonical(value)).digest("hex");
 export function queryFingerprint(query: LibraryQuery): string {
   const contains = (value: string | null) =>
     value === null ? null : normalizeQueryText(value);
@@ -456,7 +420,7 @@ export interface LibraryPageQuery {
   readonly sort: LibraryEffectiveSort;
   readonly after: Position | null;
   readonly limit: number;
-  readonly windowStart?: LibraryWindowStart;
+  readonly windowStart?: LibraryPageStart;
   readonly fullRelevance?: true;
   readonly relevanceForLargeScope?: true;
   readonly rankingKey?: string;
@@ -549,6 +513,7 @@ function encodePosition(
   total: NonNullable<Position["total"]>,
   rankingId?: string,
   window?: LibrarySearchWindow,
+  laterWindow?: string,
 ): string {
   const unscored = p.workset_at !== undefined;
   const typedWindow = window && ("side" in window || unscored);
@@ -556,7 +521,7 @@ function encodePosition(
     kind: "library-search",
     payload: {
       position: positionPayload(p, sort),
-      query_fingerprint: queryFingerprint(query),
+      query_fingerprint: pageFingerprint(query, laterWindow),
       sort,
       total,
       ...(window
@@ -573,198 +538,15 @@ function encodePosition(
     "base64url",
   );
 }
-function object(
-  value: unknown,
-  keys: readonly string[],
-): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join() !== [...keys].sort().join()
-  )
-    fail();
-  return value as Record<string, unknown>;
-}
-
-function validRowid(id: unknown): id is string {
-  return (
-    typeof id === "string" &&
-    /^(?:0|-?[1-9]\d{0,18})$/u.test(id) &&
-    BigInt.asIntN(64, BigInt(id)) === BigInt(id)
-  );
-}
-function parseMemberPosition(value: unknown): LibraryMemberPosition {
-  const { workset_at, literature_id } = object(value, [
-    "workset_at",
-    "literature_id",
-  ]);
-  return {
-    workset_at: workset_at === null ? null : parseUtcTimestamp(workset_at),
-    literature_id: parseLiteratureId(literature_id),
-  };
-}
-
-function parseHitWindow(value: unknown): LibraryHitWindow {
-  const incomplete =
-    !!value &&
-    typeof value === "object" &&
-    Object.hasOwn(value, "scan_incomplete");
-  const { oldest_rowid, newest_rowid, limit, scan_incomplete } = object(value, [
-    "oldest_rowid",
-    "newest_rowid",
-    "limit",
-    ...(incomplete ? ["scan_incomplete"] : []),
-  ]);
-  if (
-    !validRowid(oldest_rowid) ||
-    !validRowid(newest_rowid) ||
-    BigInt(oldest_rowid) > BigInt(newest_rowid) ||
-    typeof limit !== "number" ||
-    !Number.isSafeInteger(limit) ||
-    limit < 1 ||
-    (incomplete && scan_incomplete !== true)
-  )
-    return fail();
-  return {
-    oldest_rowid,
-    newest_rowid,
-    limit,
-    ...(incomplete ? { scan_incomplete: true as const } : {}),
-  };
-}
-
-export function parseLibrarySearchWindow(value: unknown): LibrarySearchWindow {
-  if (!value || typeof value !== "object" || !Object.hasOwn(value, "side"))
-    return parseHitWindow(value);
-  const incomplete = Object.hasOwn(value, "scan_incomplete");
-  const r = object(value, [
-    "side",
-    "newest",
-    "oldest",
-    "limit",
-    ...(incomplete ? ["scan_incomplete"] : []),
-  ]);
-  const newest = parseMemberPosition(r.newest);
-  const oldest = parseMemberPosition(r.oldest);
-  if (
-    r.side !== "members" ||
-    typeof r.limit !== "number" ||
-    !Number.isSafeInteger(r.limit) ||
-    r.limit < 1 ||
-    compareLibraryMemberPositions(newest, oldest) > 0 ||
-    (incomplete && r.scan_incomplete !== true)
-  )
-    fail();
-  return {
-    side: "members",
-    newest,
-    oldest,
-    limit: r.limit as number,
-    ...(incomplete ? { scan_incomplete: true as const } : {}),
-  };
-}
-
-function memberScopeFingerprint(query: LibraryQuery) {
-  if (query.deleted) return digest({ deleted: true });
-  if (query.recently_opened) return digest({ recently_opened: true });
-  if (query.folder) return digest(query.folder);
-  if (query.intake_batch_ids.length)
-    return digest({ intake_batch_ids: unique(query.intake_batch_ids) });
-  if (query.discovery_run_ids.length)
-    return digest({ discovery_run_ids: unique(query.discovery_run_ids) });
-  if (query.collection_scope === "collected")
-    return digest({ collection_scope: "collected" });
-  return fail();
-}
-
-function encodeWindowCursor(
-  query: LibraryQuery,
-  ftsQuery: string,
-  window: LibrarySearchWindow,
-) {
-  const fts_fingerprint = digest(ftsQuery);
-  const scoped = libraryWorksetTimeSort(query) !== undefined;
-  const core = {
-    kind: "library-search-window",
-    payload: scoped
-      ? {
-          fts_fingerprint,
-          scope_fingerprint: memberScopeFingerprint(query),
-          ...("side" in window
-            ? { side: "members", after: window.oldest }
-            : { side: "hits", after: window.oldest_rowid }),
-        }
-      : {
-          fts_fingerprint,
-          before_rowid: "oldest_rowid" in window ? window.oldest_rowid : fail(),
-        },
-    version: scoped ? 3 : 2,
-  };
-  return Buffer.from(canonical({ checksum: digest(core), ...core })).toString(
-    "base64url",
-  );
-}
-
-function decodeWindowCursor(
-  cursor: string,
-  query: LibraryQuery,
-  ftsQuery: string | null,
-): LibraryWindowStart {
-  if (!ftsQuery) return fail();
-  try {
-    const raw = Buffer.from(cursor, "base64url");
-    if (raw.toString("base64url") !== cursor) fail();
-    const e = object(JSON.parse(raw.toString("utf8")), [
-      "checksum",
-      "kind",
-      "payload",
-      "version",
-    ]);
-    if (
-      canonical(e) !== raw.toString("utf8") ||
-      e.kind !== "library-search-window" ||
-      (e.version !== 2 && e.version !== 3) ||
-      digest({ kind: e.kind, payload: e.payload, version: e.version }) !==
-        e.checksum
-    )
-      fail();
-    if (e.version === 3) {
-      const r = object(e.payload, [
-        "fts_fingerprint",
-        "scope_fingerprint",
-        "side",
-        "after",
-      ]);
-      if (
-        r.fts_fingerprint !== digest(ftsQuery) ||
-        r.scope_fingerprint !== memberScopeFingerprint(query)
-      )
-        fail();
-      if (r.side === "members") return parseMemberPosition(r.after);
-      if (r.side === "hits" && validRowid(r.after)) return r.after;
-      return fail();
-    }
-    const { fts_fingerprint, before_rowid } = object(e.payload, [
-      "fts_fingerprint",
-      "before_rowid",
-    ]);
-    if (
-      libraryWorksetTimeSort(query) ||
-      fts_fingerprint !== digest(ftsQuery) ||
-      !validRowid(before_rowid)
-    )
-      return fail();
-    return before_rowid;
-  } catch {
-    return fail();
-  }
-}
+/** A page inside a later window of several places is only read there. */
+const pageFingerprint = (query: LibraryQuery, window?: string) =>
+  window ? digest([queryFingerprint(query), window]) : queryFingerprint(query);
 
 function decodePosition(
   cursor: string,
   query: LibraryQuery,
   sort: LibraryEffectiveSort,
+  laterWindow?: string,
 ): Position {
   try {
     if (cursor.length > 65536 || !/^[A-Za-z0-9_-]+$/u.test(cursor)) fail();
@@ -800,7 +582,7 @@ function decodePosition(
       ...(e.version === 5 || e.version === 7 ? ["search_window"] : []),
     ]);
     if (
-      payload.query_fingerprint !== queryFingerprint(query) ||
+      payload.query_fingerprint !== pageFingerprint(query, laterWindow) ||
       payload.sort !== sort
     )
       fail();
@@ -1424,8 +1206,14 @@ export class LiteratureQueryService {
       return Object.freeze({ items: [], total_count: 0, next_cursor: null });
     const ftsQuery = libraryFtsMatch(query.text);
     if (request.window_cursor && mode === "selection") fail();
-    const windowStart = request.window_cursor
-      ? decodeWindowCursor(request.window_cursor, query, ftsQuery)
+    // Inside a later window of several places, a page cursor names it as well.
+    const [cursor, laterWindow, ...more] = request.cursor?.split(".") ?? [];
+    if (laterWindow === "" || more.length) fail();
+    if (laterWindow && !searchesFullText(query)) fail();
+    const windowCursor = laterWindow ?? request.window_cursor;
+    const ownWindow = searchesFullText(query) ? windowCursor : undefined;
+    const windowStart = windowCursor
+      ? decodeWindowCursor(windowCursor, query, ftsQuery)
       : undefined;
     const defaultSort =
       !explicitDeletedSort &&
@@ -1445,7 +1233,7 @@ export class LiteratureQueryService {
     let after: Position | null = null;
     if (request.cursor !== null) {
       try {
-        after = decodePosition(request.cursor, query, sort);
+        after = decodePosition(cursor!, query, sort, laterWindow);
       } catch (error) {
         // An omitted sort can resume an older intake cursor or a ranked
         // cursor from a large text query with an implicit sort.
@@ -1460,7 +1248,7 @@ export class LiteratureQueryService {
           sort === "collected-desc" || sort === "added-desc"
             ? "intake-desc"
             : "relevance";
-        after = decodePosition(request.cursor, query, sort);
+        after = decodePosition(cursor!, query, sort, laterWindow);
       }
     }
     if (ftsQuery === "")
@@ -1515,13 +1303,7 @@ export class LiteratureQueryService {
       ...(incomplete ? { scan_incomplete: true as const } : {}),
       ...matchIndexFlags(result),
       ...(ftsQuery && window?.scan_incomplete
-        ? {
-            scan_side: ("side" in window ? "members" : "hits") as
-              | "members"
-              | "hits",
-            scan_limit: window.limit,
-            next_window_cursor: encodeWindowCursor(query, ftsQuery, window),
-          }
+        ? nextWindow(query, ftsQuery, window)
         : {}),
       ...(result.tag_backfill_pending === undefined
         ? {}
@@ -1538,8 +1320,9 @@ export class LiteratureQueryService {
               sort,
               total,
               result.ranking_id,
-              result.search_window,
-            )
+              window && "limit" in window ? window : undefined,
+              ownWindow,
+            ) + (ownWindow ? `.${ownWindow}` : "")
           : null,
     });
   }

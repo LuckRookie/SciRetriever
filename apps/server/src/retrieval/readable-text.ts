@@ -112,6 +112,61 @@ export function readableText(source: string): string {
   return text + markdown.slice(at);
 }
 
+/** A link to an address. Compounds put brackets after brackets, too. */
+const LINK =
+  /(\[)[^[\]\n]{0,300}(\]\((?:https?:\/\/|mailto:)(?:[^()\s]|\([^()\s]{0,300}\)){1,1000}\))/gu;
+/**
+ * Words between two or three stars, apart from what stands before and after.
+ * Science has stars of its own (p values, adsorbed states, σ*, products), so
+ * nothing in a line changes unless every star in it belongs to such a pair.
+ */
+const BOLD =
+  /(?<=^|[\s([{"“‘\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}：，。；、（《])(\*{2,3})(?![\s,.;:!?)\]}])[^*\n]{1,500}(?<!\s)(\1)(?![*\p{Script=Latin}\p{Script=Greek}\p{N}])/gmu;
+const BULLET = /^[ \t]*\*[ \t]/u;
+
+/**
+ * One line of what a reader sees, for quoting: `readableText` without the marks
+ * of links and bold words, and `place`, where a character of `source` went.
+ * What may be content stays, marks and all. The index keeps every mark.
+ */
+export function plainText(markdown: string) {
+  const source = readableText(markdown);
+  let rest = "";
+  for (const [from, to] of scanMathSpans(source))
+    rest += source.slice(rest.length, from) + "x".repeat(to - from);
+  rest += source.slice(rest.length);
+  const dropped = new Uint8Array(source.length);
+  let start = 0;
+  for (const line of rest.split("\n")) {
+    const bold = [...line.matchAll(BOLD)];
+    const stars = line.replace(BULLET, "").split("*").length - 1;
+    const paired = bold.reduce((sum, { 1: mark }) => sum + 2 * mark!.length, 0);
+    for (const { 0: all, 1: open, 2: close, index } of [
+      ...line.matchAll(LINK),
+      ...(stars === paired ? bold : []),
+    ]) {
+      const [from, to] = [start + index, start + index + all.length];
+      dropped.fill(1, from, from + open!.length);
+      dropped.fill(1, to - close!.length, to);
+    }
+    start += line.length + 1;
+  }
+  const place = new Uint32Array(source.length + 1);
+  let text = "";
+  let spaced = true;
+  for (let at = 0; at < source.length; at++) {
+    place[at] = text.length;
+    if (dropped[at]) continue;
+    const space = /\s/u.test(source[at]!);
+    if (!space) text += source[at];
+    else if (!spaced) text += " ";
+    spaced = space;
+  }
+  text = text.trimEnd();
+  place[source.length] = text.length;
+  return { source, text, place };
+}
+
 /**
  * Index entries that hold a word. A source without any keeps its first entry,
  * because an entry is what records that the source has been indexed.

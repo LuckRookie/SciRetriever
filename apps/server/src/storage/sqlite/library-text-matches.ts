@@ -12,6 +12,11 @@ import type {
   LibraryPageQuery,
   PassageOnlyPaper,
 } from "../../literature/query.js";
+import type {
+  LibraryRoutesWindow,
+  LibraryRouteStarts,
+  LibraryWindowStart,
+} from "../../literature/library-workset-order.js";
 import type { Ranking } from "./library-search-window.js";
 
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
@@ -30,6 +35,10 @@ const {
 }: typeof import("./processor-projection-dirty.js") = await import(
   new URL("./processor-projection-dirty" + suffix, import.meta.url).href
 );
+const { invalidWindow }: typeof import("./library-search-window.js") =
+  await import(
+    new URL("./library-search-window" + suffix, import.meta.url).href
+  );
 const {
   queryWords,
   wordMatches,
@@ -54,17 +63,21 @@ export interface Route {
   readonly flags: MatchFlags;
   /** Papers whose results here are all out of date. */
   readonly stale?: ReadonlySet<string>;
+  /** Where the entries earlier than its window begin, if there are any. */
+  readonly next?: LibraryWindowStart | undefined;
 }
 export interface TextRoutes {
   readonly bibliography: Route;
   readonly passage: Route & {
     readonly passages: ReadonlyMap<string, PassageOnlyPaper["passages"]>;
+    readonly index?: string;
   };
   readonly result: Route;
   /** Only the latest of these are asked for, latest first. */
   readonly recent?: readonly string[];
   /** Everything was read and nothing scored: the papers go by ID. */
   readonly unranked?: true;
+  readonly window?: LibraryRoutesWindow;
 }
 type PassageRoute = TextRoutes["passage"];
 export interface TextMatches {
@@ -74,15 +87,18 @@ export interface TextMatches {
     readonly relevance: number;
   }[];
   readonly flags: MatchFlags;
+  readonly window?: LibraryRoutesWindow;
 }
 
 /**
- * How much of an index to read: its latest `window` entries, best first; all
- * entries of the papers `within`, best first; or, without both, every entry,
- * which only tells the papers and needs no score.
+ * How much of an index to read: its latest `window` entries, or the latest
+ * `before` one of them, best first; all entries of the papers `within`, best
+ * first; or, without both, every entry, which only tells the papers and needs
+ * no score.
  */
 interface Extent {
-  readonly window?: number;
+  readonly window?: number | undefined;
+  readonly before?: string | undefined;
   readonly within?: string;
 }
 
@@ -101,10 +117,18 @@ const hitsSql = (table: string, score: string, extent: Extent, within = "") =>
   `SELECT ${table}.rowid AS doc,${extent.window || extent.within ? score : "0"} AS score
    FROM ${table} WHERE ${table} MATCH ? AND sr_query_continue()
    ${extent.within ? `AND ${within}` : ""}
+   ${extent.before ? `AND ${table}.rowid<CAST(? AS INTEGER)` : ""}
    ${extent.window ? `ORDER BY ${table}.rowid DESC LIMIT ${extent.window + 1}` : ""}`;
 
-const cut = (rows: readonly unknown[], { window }: Extent): MatchFlags =>
-  window && rows.length > window ? { scan_incomplete: true } : {};
+/** The earliest entry read; the next window begins before it. */
+const OLDEST = "(SELECT CAST(min(doc) AS TEXT) FROM raw) AS oldest";
+const cut = (
+  rows: readonly { readonly oldest?: unknown }[],
+  { window }: Extent,
+): Pick<Route, "flags" | "next"> =>
+  window && rows.length > window
+    ? { flags: { scan_incomplete: true }, next: String(rows[0]!.oldest) }
+    : { flags: {} };
 
 /** A small workset is read whole when its library has more hits than a window. */
 function extentOf(
@@ -112,9 +136,11 @@ function extentOf(
   table: string,
   match: string,
   window: number | undefined,
+  before: string | undefined,
   members: () => string | undefined,
 ): Extent {
   if (!window) return {};
+  if (before) return { window, before };
   const { n } = db
     .prepare(
       `SELECT count(*) AS n FROM (SELECT 1 FROM ${table} WHERE ${table} MATCH ? AND sr_query_continue() LIMIT ?)`,
@@ -128,25 +154,25 @@ function bibliographyHits(
   db: DatabaseSync,
   ftsQuery: string,
   window: number | undefined,
+  before: string | undefined,
 ): Route {
+  const extent = { window, before };
   const rows = db
     .prepare(
-      `WITH raw AS MATERIALIZED (${hitsSql(FTS, `bm25(${FTS})`, window ? { window } : {})})
-       SELECT document.c0 AS id FROM raw
+      `WITH raw AS MATERIALIZED (${hitsSql(FTS, `bm25(${FTS})`, extent)})
+       SELECT document.c0 AS id,${OLDEST} FROM raw
        CROSS JOIN ${FTS}_content document ON document.id=raw.doc
        ORDER BY score,document.c0`,
     )
-    .all(ftsQuery);
-  return {
-    ids: rows.map((row) => String(row.id)),
-    flags: cut(rows, window ? { window } : {}),
-  };
+    .all(ftsQuery, ...(before ? [before] : []));
+  return { ids: rows.map((row) => String(row.id)), ...cut(rows, extent) };
 }
 
 function passageHits(
   db: DatabaseSync,
   ftsQuery: string,
   window: number | undefined,
+  { passage: before, passage_index }: LibraryRouteStarts,
   members: () => string | undefined,
 ): PassageRoute {
   const gaps: UnifiedSearchGap[] = [];
@@ -157,35 +183,39 @@ function passageHits(
       flags: hasDocuments(db) ? { match_index_unavailable: true } : {},
     };
   const { table, generationId } = index;
-  const match = passageMatch(ftsQuery);
-  const extent = extentOf(db, table, match, window, members);
-  const entry = "generation_id=? AND kind='document' AND is_default=1";
-  const args: SQLInputValue[] = [
-    match,
-    ...(extent.within ? [generationId, extent.within] : []),
-    generationId,
-  ];
-  const from = `FROM (${hitsSql(
-    table,
-    passageScoreSql(table),
-    extent,
-    // Looking each entry up by rowid instead would start the MATCH anew.
-    `+${table}.rowid IN (SELECT entry_id FROM retrieval_entries WHERE ${entry} AND literature_id IN (SELECT value FROM json_each(?)))`,
-  )}) raw
-    CROSS JOIN ${table}_content t ON t.id=raw.doc
-    LEFT JOIN retrieval_entries e ON e.entry_id=raw.doc AND e.generation_id=?
-      AND e.kind='document' AND e.is_default=1 AND NOT ${headingUnitSql("e", "t")}`;
   const flags: MatchFlags = gaps.some(
     (gap) => gap.code === "passage-index-stale",
   )
     ? { match_index_stale: true }
     : {};
+  if (before === null) return { ...NOTHING, flags };
+  if (before && passage_index !== generationId) invalidWindow();
+  const match = passageMatch(ftsQuery);
+  const extent = extentOf(db, table, match, window, before, members);
+  const entry = "generation_id=? AND kind='document' AND is_default=1";
+  const args: SQLInputValue[] = [
+    match,
+    ...(extent.within ? [generationId, extent.within] : []),
+    ...(before ? [before] : []),
+    generationId,
+  ];
+  const raw = `WITH raw AS MATERIALIZED (${hitsSql(
+    table,
+    passageScoreSql(table),
+    extent,
+    // Looking each entry up by rowid instead would start the MATCH anew.
+    `+${table}.rowid IN (SELECT entry_id FROM retrieval_entries WHERE ${entry} AND literature_id IN (SELECT value FROM json_each(?)))`,
+  )})`;
+  const from = `FROM raw
+    CROSS JOIN ${table}_content t ON t.id=raw.doc
+    LEFT JOIN retrieval_entries e ON e.entry_id=raw.doc AND e.generation_id=?
+      AND e.kind='document' AND e.is_default=1 AND NOT ${headingUnitSql("e", "t")}`;
   if (!extent.window && !extent.within)
     return {
       ...NOTHING,
       ids: db
         .prepare(
-          `SELECT DISTINCT e.literature_id AS id ${from} WHERE e.literature_id IS NOT NULL`,
+          `${raw} SELECT DISTINCT e.literature_id AS id ${from} WHERE e.literature_id IS NOT NULL`,
         )
         .all(...args)
         .map((row) => String(row.id)),
@@ -193,10 +223,11 @@ function passageHits(
     };
   const rows = db
     .prepare(
-      `SELECT e.literature_id,e.document_version_id,e.unit_ordinal ${from}
+      `${raw} SELECT e.literature_id,e.document_version_id,e.unit_ordinal,${OLDEST} ${from}
        ORDER BY score,e.literature_id,e.document_version_id,e.unit_ordinal`,
     )
     .all(...args);
+  const read = cut(rows, extent);
   const passages = new Map<
     string,
     { document_version_id: string; unit_ordinal: number }[]
@@ -213,7 +244,9 @@ function passageHits(
   }
   return {
     ids: [...passages.keys()],
-    flags: { ...flags, ...cut(rows, extent) },
+    next: read.next,
+    flags: { ...flags, ...read.flags },
+    index: generationId,
     passages,
   };
 }
@@ -227,31 +260,37 @@ function resultHits(
   db: DatabaseSync,
   text: string,
   window: number | undefined,
+  before: string | null | undefined,
   members: () => string | undefined,
 ): Route {
   if (readShortProjectionStatus(db).stale)
     return { ids: [], flags: { match_index_unavailable: true } };
   const table = "processor_result_fts";
   const match = wordMatches(queryWords(text), true).join(" AND ");
-  if (!match) return NOTHING;
-  const extent = extentOf(db, table, match, window, members);
+  if (!match || before === null) return NOTHING;
+  const extent = extentOf(db, table, match, window, before, members);
   const own = "FROM processor_result_literatures p WHERE p.result_id=f.c0";
   const rows = db
     .prepare(
-      `SELECT CASE WHEN f.c1<>'' AND (SELECT count(*) FROM (SELECT 1 ${own} LIMIT 2))=1
+      `WITH raw AS MATERIALIZED (${hitsSql(
+        table,
+        `bm25(${table})`,
+        extent,
+        `${table}.result_id IN (SELECT result_id FROM processor_result_literatures WHERE literature_id IN (SELECT value FROM json_each(?)))`,
+      )})
+       SELECT CASE WHEN f.c1<>'' AND (SELECT count(*) FROM (SELECT 1 ${own} LIMIT 2))=1
            THEN (SELECT p.literature_id ${own}) END AS id,
-         c.state='stale' AS stale
-       FROM (${hitsSql(
-         table,
-         `bm25(${table})`,
-         extent,
-         `${table}.result_id IN (SELECT result_id FROM processor_result_literatures WHERE literature_id IN (SELECT value FROM json_each(?)))`,
-       )}) raw
+         c.state='stale' AS stale,${OLDEST}
+       FROM raw
        CROSS JOIN ${table}_content f ON f.id=raw.doc
        LEFT JOIN processor_result_currentness c ON c.result_id=f.c0
        ORDER BY stale,score,f.c0,f.c1`,
     )
-    .all(match, ...(extent.within ? [extent.within] : []));
+    .all(
+      match,
+      ...(extent.within ? [extent.within] : []),
+      ...(before ? [before] : []),
+    );
   // Current results come first, so a paper's first hit tells its freshness.
   const freshness = new Map<string, boolean>();
   for (const { id, stale } of rows)
@@ -259,7 +298,7 @@ function resultHits(
       freshness.set(String(id), stale === 1);
   return {
     ids: [...freshness.keys()],
-    flags: cut(rows, extent),
+    ...cut(rows, extent),
     stale: new Set([...freshness].filter(([, old]) => old).map(([id]) => id)),
   };
 }
@@ -275,10 +314,11 @@ export function textRoutes(
   query: { readonly text: string; readonly ftsQuery: string },
   wanted: LibraryMatchLocation,
   window: number | undefined,
+  starts: LibraryRouteStarts,
   scope: {
     keep(papers: readonly string[]): readonly string[];
     /** The bibliography's own reading of a workset by its members. */
-    bibliography(): Route | undefined;
+    bibliography(start?: LibraryWindowStart): Route | undefined;
     /** The papers of a small workset, as JSON. */
     members(): string | undefined;
     readonly recent: boolean;
@@ -286,21 +326,30 @@ export function textRoutes(
 ): TextRoutes {
   const wants = (at: LibraryMatchLocation) => wanted === "all" || wanted === at;
   let bibliography: Route = NOTHING;
-  if (wants("bibliography")) {
-    bibliography = bibliographyHits(db, query.ftsQuery, window);
-    if (bibliography.flags.scan_incomplete)
-      bibliography = scope.bibliography() ?? bibliography;
+  const { bibliography: start } = starts;
+  if (wants("bibliography") && start !== null) {
+    if (typeof start !== "object")
+      bibliography = bibliographyHits(db, query.ftsQuery, window, start);
+    if (typeof start === "object" || (!start && bibliography.next))
+      bibliography = scope.bibliography(start) ?? bibliography;
   }
   const passage = wants("passage")
     ? passageHits(
         db,
         query.ftsQuery,
         window && LIBRARY_PASSAGE_WINDOW,
+        starts,
         scope.members,
       )
     : NOTHING;
   const result = wants("result")
-    ? resultHits(db, query.text, window && RESULT_WINDOW, scope.members)
+    ? resultHits(
+        db,
+        query.text,
+        window && RESULT_WINDOW,
+        starts.result,
+        scope.members,
+      )
     : NOTHING;
   const kept = scope.keep([
     ...new Set([...bibliography.ids, ...passage.ids, ...result.ids]),
@@ -310,7 +359,17 @@ export function textRoutes(
     ...route,
     ids: [...new Set(route.ids)].filter((id) => found.has(id)),
   });
+  const places = Object.entries({ bibliography, passage, result })
+    .filter(([at]) => wants(at as LibraryMatchLocation))
+    .map(([at, { next = null }]) => [at, next] as const);
+  const next: LibraryRouteStarts = {
+    ...(Object.fromEntries(places) as LibraryRouteStarts),
+    ...(passage.next ? { passage_index: passage.index! } : {}),
+  };
   return {
+    ...(places.some(([, start]) => start)
+      ? { window: { side: "routes", next, scan_incomplete: true } }
+      : {}),
     bibliography: keep(bibliography),
     passage: keep(passage),
     result: keep(result),
@@ -324,7 +383,7 @@ export function fuseRoutes(
   routes: TextRoutes,
   at: LibraryMatchLocation,
 ): TextMatches {
-  const { recent, unranked, ...places } = routes;
+  const { recent, unranked, window, ...places } = routes;
   const chosen: readonly Route[] =
     at === "all" ? Object.values(places) : [places[at]];
   const scores = new Map<string, number>();
@@ -351,6 +410,7 @@ export function fuseRoutes(
       {},
       ...chosen.map((route) => route.flags),
     ) as MatchFlags,
+    ...(window ? { window } : {}),
   };
 }
 
@@ -359,7 +419,7 @@ const JUDGED_PAPERS_LIMIT = 200;
 
 export function matchRanking(
   { bibliography, passage, result }: TextRoutes,
-  { rows, flags }: TextMatches,
+  { rows, flags, window }: TextMatches,
 ): Ranking {
   const elsewhere = new Set([...bibliography.ids, ...result.ids]);
   const ranked = rows.slice(0, RELEVANCE_RESULT_LIMIT);
@@ -374,6 +434,7 @@ export function matchRanking(
   return {
     rows: ranked,
     flags,
+    ...(window ? { window } : {}),
     unjudged: new Map(unjudged.map((paper) => [paper.literature_id, paper])),
   };
 }

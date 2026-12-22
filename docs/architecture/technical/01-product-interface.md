@@ -1587,7 +1587,7 @@ ImageDescription
 
 MCP HTTP 总 JSON 上限 10 MiB，以容纳原有 `proofread_save`；各工具参数继续受原来 1 MiB+4 KiB 或该工具 9 MiB 限额，回执保持 4 MiB。协议会话全库最多 64；没有在途 HTTP/SSE 的会话空闲 30 分钟后清理（每分钟及新请求时检查）。服务关闭或显式 DELETE 会关闭连接，已经接纳的 durable 任务继续由业务 owner 管理。MCP 连接只借用 Web 的 Application/QueryApplication，不关闭共享 owner。审计身份固定为 `mcp:web-key`，不采用客户端自报名称；认证与 Cookie 不传给 SDK 请求上下文。
 
-认证失败沿用 [2.4.1](#241-机器接入web-密钥) 的错误封套（`login-failed` 为 401，`login-rate-limited` 为 429 与 `Retry-After: 60`，`credential-in-url` 为 400）。MCP 适配层返回标准 JSON-RPC error，data.code 为 mcp-input-invalid（400）、mcp-request-too-large（413）、mcp-session-required（400）、mcp-session-missing（404）、mcp-session-limit（429，Retry-After 60）或 mcp-unavailable（503）。SDK 的协议/版本错误保持其标准 JSON-RPC 响应。Web 密钥在每次请求时通过共享 `WorkbenchAccess` 复核。
+认证失败沿用 [2.4.1](#241-机器接入web-密钥) 的错误封套（`login-failed` 为 401，`login-rate-limited` 为 429 与 `Retry-After: 60`，`credential-in-url` 为 400）。MCP 适配层返回标准 JSON-RPC error，data.code 为 mcp-input-invalid（400）、mcp-request-too-large（413）、mcp-session-required（400）、mcp-session-missing（404）、mcp-session-limit（429，Retry-After 60）、mcp-request-id-in-use（409，同一会话里这个 id 的请求还没做完，新的一个不执行）或 mcp-unavailable（503）。SDK 的协议/版本错误保持其标准 JSON-RPC 响应。Web 密钥在每次请求时通过共享 `WorkbenchAccess` 复核。
 
 #### 附件与笔记
 

@@ -535,61 +535,173 @@ it("bounds HTTP sessions at the library level, bounds request bytes, expires idl
   }
 }, 30000);
 
-it("stops a search whose client is gone, and lets a write go on", async () => {
+/** A server whose search and one write go on until they are told to stop. */
+async function busyFixture() {
   const f = await fixture();
+  const calls: { signal: AbortSignal; finish: (value: never) => void }[] = [];
+  const waits = (signal?: AbortSignal) =>
+    new Promise<never>((resolve, reject) => {
+      calls.push({ signal: signal!, finish: resolve });
+      signal!.addEventListener("abort", () => reject(signal!.reason));
+    });
+  vi.spyOn(f.query.unifiedSearch!, "search").mockImplementation(
+    (_request, signal) => waits(signal),
+  );
+  vi.spyOn(f.app.maintenance!, "rebuildLibrarySearch").mockImplementation(
+    waits,
+  );
+  const { transport } = await f.connect();
+  const session = transport.sessionId!;
+  const start = async (kind: "read" | "write", id: string = kind) => {
+    const controller = new AbortController();
+    const before = calls.length;
+    const answer = fetch(f.http.origin + "/mcp", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "Mcp-Session-Id": session,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params:
+          kind === "read"
+            ? {
+                name: "call_readonly_tool",
+                arguments: {
+                  name: "search_unified",
+                  arguments: { request: { query: "H2" } },
+                },
+              }
+            : {
+                name: "call_write_tool",
+                arguments: { name: "rebuild_library_search", arguments: {} },
+              },
+      }),
+    }).then(
+      (response) => response.text(),
+      () => null,
+    );
+    await vi.waitFor(() => expect(calls.length).toBe(before + 1));
+    return { ...calls[before]!, answer, leave: () => controller.abort() };
+  };
+  return { ...f, session, start };
+}
+
+it("stops a search whose client is gone, and lets a write go on", async () => {
+  const f = await busyFixture();
   try {
-    const signals: AbortSignal[] = [];
-    const waits = (signal?: AbortSignal) => {
-      signals.push(signal!);
-      return new Promise<never>((_resolve, reject) =>
-        signal!.addEventListener("abort", () => reject(signal!.reason)),
-      );
-    };
-    vi.spyOn(f.query.unifiedSearch!, "search").mockImplementation(
-      (_request, signal) => waits(signal),
+    const write = await f.start("write");
+    write.leave();
+    await write.answer;
+    const search = await f.start("read");
+    search.leave();
+    await vi.waitFor(() => expect(search.signal.aborted).toBe(true));
+    expect(write.signal.aborted).toBe(false);
+    // The server is not free to restart before the write has ended.
+    await vi.waitFor(() =>
+      expect(f.http.transportBusy!().activeWrites).toBe(1),
     );
-    vi.spyOn(f.app.maintenance!, "rebuildLibrarySearch").mockImplementation(
-      waits,
+    write.finish({ literatures: 0 } as never);
+    await vi.waitFor(() =>
+      expect(f.http.transportBusy!().activeWrites).toBe(0),
     );
-    const { transport } = await f.connect();
-    const abandon = async (name: string, args: object) => {
-      const controller = new AbortController();
-      const before = signals.length;
-      const pending = fetch(f.http.origin + "/mcp", {
-        method: "POST",
-        signal: controller.signal,
-        headers: {
-          Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
-          "Content-Type": "application/json",
-          Accept: "application/json, text/event-stream",
-          "Mcp-Session-Id": transport.sessionId!,
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: `${name}-abandoned`,
-          method: "tools/call",
-          params: { name, arguments: args },
-        }),
-      }).catch(() => null);
-      await vi.waitFor(() => expect(signals.length).toBe(before + 1));
-      controller.abort();
-      await pending;
-      return signals[before]!;
-    };
-    const write = await abandon("call_write_tool", {
-      name: "rebuild_library_search",
-      arguments: {},
-    });
-    const search = await abandon("call_readonly_tool", {
-      name: "search_unified",
-      arguments: { request: { query: "H2" } },
-    });
-    await vi.waitFor(() => expect(search.aborted).toBe(true));
-    expect(write.aborted).toBe(false);
   } finally {
     await f.close();
   }
 }, 30000);
+
+it("refuses an id that is still in use, and never runs that call", async () => {
+  const f = await busyFixture();
+  try {
+    const again = (id: string) =>
+      f.rpc(
+        WORKBENCH_TEST_PASSWORD,
+        {
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: {
+            name: "call_write_tool",
+            arguments: { name: "rebuild_library_search", arguments: {} },
+          },
+        },
+        f.session,
+      );
+    const refused = async (id: string) => {
+      const answer = await again(id);
+      expect(answer.status).toBe(409);
+      expect(await answer.json()).toMatchObject({
+        error: { code: -32600, data: { code: "mcp-request-id-in-use" } },
+      });
+    };
+    const search = await f.start("read", "same");
+    await refused("same");
+    search.finish({ items: [] } as never);
+    expect(await search.answer).toContain("same");
+    // Answered, the id is free; a write without its client still holds it.
+    const write = await f.start("write", "same");
+    write.leave();
+    await write.answer;
+    await refused("same");
+    write.finish({ literatures: 7 } as never);
+    await vi.waitFor(() =>
+      expect(f.http.transportBusy!().activeWrites).toBe(0),
+    );
+    // Only the calls that were let in have run.
+    const third = await f.start("write", "same");
+    third.finish({ literatures: 8 } as never);
+    expect(await third.answer).toContain("8");
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+it.each([
+  ["a read is cancelled", "read", "cancel"],
+  ["a write is cancelled", "write", "cancel"],
+  ["the session is deleted during a read", "read", "delete"],
+  ["the client of a read is gone", "read", "leave"],
+] as const)(
+  "stops in time after %s",
+  async (_name, kind, how) => {
+    const f = await busyFixture();
+    const call = await f.start(kind);
+    if (how === "cancel")
+      await f.rpc(
+        WORKBENCH_TEST_PASSWORD,
+        {
+          jsonrpc: "2.0",
+          method: "notifications/cancelled",
+          params: { requestId: kind },
+        },
+        f.session,
+      );
+    else if (how === "delete")
+      await fetch(f.http.origin + "/mcp", {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+          "Mcp-Session-Id": f.session,
+        },
+      });
+    else call.leave();
+    await vi.waitFor(() => expect(call.signal.aborted).toBe(true));
+    const stopped = f.http.close().then(() => "stopped");
+    expect(
+      await Promise.race([
+        stopped,
+        new Promise((resolve) => setTimeout(resolve, 5000, "still waiting")),
+      ]),
+    ).toBe("stopped");
+    await f.close();
+  },
+  30000,
+);
 
 it("keeps secret and Cookie material out of SDK context, tool results, audit rows and logs", async () => {
   const f = await fixture();

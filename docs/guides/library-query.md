@@ -77,7 +77,7 @@ await reader.close();
 }
 ```
 
-每条证据带原文片段 `snippet`、片段里命中词的位置 `matches`（UTF-16 的 `[start, end)`，可直接用于 JavaScript 的 `slice`）、章节标题、页码与原文字节区间。每篇另有 `abstract`，摘要里有检索词时给片段，否则为 `null`。片段最长 300 字符加两个“…”，保留公式的 `$…$` 由界面渲染；放得进片段的公式不会被截断或只标一部分，放不进的长公式按普通文字截取。`truncated: true` 时计数是“至少”；`passages: null` 或 `results: null` 表示读不到，不是没有，原因在 `gaps`。参考文献里的命中用 `"group": "references"` 单独取。规则见[命中证据](../architecture/technical/06-retrieval-context.md#412-命中证据search-evidence)。
+每条证据带原文片段 `snippet`、片段里命中词的位置 `matches`（UTF-16 的 `[start, end)`，可直接用于 JavaScript 的 `slice`）、章节标题、页码与原文字节区间。每篇另有 `abstract`，摘要里有检索词时给片段，否则为 `null`；单篇接口的 `abstract` 是整段摘要，没有命中时 `matches` 为空，没有摘要时为 `null`。片段最长 300 字符加两个“…”，保留公式的 `$…$` 由界面渲染；公式不会被截断或只标一部分，放不进片段的长公式换成占位“（公式）”。片段去掉标题、网址链接与 `**粗体**` 的记号，其他符号一律当作内容保留。`truncated: true` 时计数是“至少”；`passages: null` 或 `results: null` 表示读不到，不是没有，原因在 `gaps`。参考文献里的命中用 `"group": "references"` 单独取。规则见[命中证据](../architecture/technical/06-retrieval-context.md#412-命中证据search-evidence)。
 
 ## 读取知识与准备外部提取
 

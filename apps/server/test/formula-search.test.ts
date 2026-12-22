@@ -186,7 +186,7 @@ describe("a formula is found however it is written", () => {
       });
       const { snippet, matches } = items[0]!.results!.best!;
       expect(matches.map(([from, to]) => snippet.slice(from, to))).toEqual([
-        "TiO<sub>2",
+        "TiO$_{2}$",
       ]);
     },
   );

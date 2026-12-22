@@ -7,7 +7,7 @@ import {
 } from "@sciretriever/contracts";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type {
-  LibrarySearchWindow,
+  LibraryPageWindow,
   PassageOnlyPaper,
   ParseDocumentSelection,
   PdfSelection,
@@ -48,13 +48,13 @@ function buildNextCursor(
   ftsQuery: string | null,
   fallbackOrder: SelectionPageResult["fallback_order"],
   row: Record<string, SQLOutputValue>,
-  window?: LibrarySearchWindow,
+  window?: LibraryPageWindow,
 ): Position {
   const literature_id = String(row.literature_id);
   if (fallbackOrder === "fts-rowid")
     return { value: String(row.sort_value), literature_id };
   if (fallbackOrder === "primary-key") return { value: null, literature_id };
-  const wf = window ? { search_window: window } : {};
+  const wf = window && "limit" in window ? { search_window: window } : {};
   if (sort === "relevance") {
     if (ftsQuery === null) return { value: null, literature_id };
     if (row.relevance === null || row.relevance === undefined)

@@ -585,6 +585,134 @@ describe("library search by where the words match", () => {
     });
   });
 
+  it("goes on to the earlier entries of each place, a window at a time", async () => {
+    // More passages and more results than one window, later than all others.
+    catalog((db) => {
+      const row = db
+        .prepare(
+          "SELECT * FROM retrieval_entries WHERE literature_id=? AND kind='document'",
+        )
+        .get(paper.body!) as Record<string, SQLInputValue>;
+      db.exec("BEGIN");
+      for (let ordinal = 100; ordinal <= 20_100; ordinal++)
+        insertPassageRow(db, row, { ordinal, title: "", body: "quenching" });
+      db.exec("COMMIT");
+      indexed(db);
+    });
+    const everywhere = { ...at("all"), collection_scope: "all" as const };
+    try {
+      const first = await search(everywhere, { limit: 2 });
+      expect(first.scan_incomplete).toBe(true);
+      expect(first).not.toHaveProperty("scan_limit");
+      const later = { window_cursor: first.next_window_cursor };
+      const second = await search(everywhere, { ...later, limit: 2 });
+      expect(second).not.toHaveProperty("scan_incomplete");
+      expect(second).not.toHaveProperty("next_window_cursor");
+      expect(second.total_count).toBe(4);
+      // Titles were read through at once; "body" has earlier passages, too.
+      const rest = await search(everywhere, {
+        limit: 5,
+        cursor: second.next_cursor,
+      });
+      expect(rest.total_count).toBe(4);
+      const window = ["body", "real", "referenced", "second"];
+      expect([...second.found, ...rest.found].sort()).toEqual(window);
+      // The page and its window belong together.
+      const [inside, window_] = second.next_cursor!.split(".") as [
+        string,
+        string,
+      ];
+      const { next_cursor: other } = await search(everywhere, { limit: 2 });
+      for (const cursor of [
+        inside,
+        `${inside}.`,
+        `${inside}.${window_}.${window_}`,
+        `${other!}.${window_}`,
+      ])
+        await expect(
+          search(everywhere, { limit: 5, cursor }),
+          cursor,
+        ).rejects.toMatchObject({ code: "literature-query" });
+      // Read again without what the server keeps in between.
+      const again = await createQueryApplication(e.home);
+      try {
+        const page = await again.query!.search({
+          query: everywhere,
+          sort: "relevance",
+          limit: 5,
+          cursor: second.next_cursor,
+        });
+        expect(
+          names(page.items.map((i) => i.literature.literature_id)),
+        ).toEqual(rest.found);
+      } finally {
+        await again.close();
+      }
+
+      const query_ = parseLibrarySearchRequest({ query: everywhere }).query;
+      const counts = await query.query!.counts(
+        query_,
+        undefined,
+        first.next_window_cursor,
+      );
+      expect(counts).toMatchObject({
+        total: 4,
+        match_in_counts: {
+          all: { total_count: 4 },
+          bibliography: { total_count: 0 },
+          passage: { total_count: 4 },
+        },
+      });
+      expect(counts).not.toHaveProperty("scan_incomplete");
+      const facets = { query: query_, limit: 5, ...later };
+      expect(await query.query!.facets(facets)).toMatchObject({ total: 4 });
+      // Filters may change, not the words, the place or the workset.
+      expect(
+        (await search({ ...everywhere, has_primary_pdf: true }, later)).found,
+      ).toEqual(["real"]);
+      for (const other of [
+        { ...everywhere, ...at("passage") },
+        { ...everywhere, text: "luminol" },
+        { ...everywhere, text: "quenching", match_in: "bibliography" as const },
+        at("all"),
+      ])
+        await expect(search(other, later)).rejects.toMatchObject({
+          code: "literature-query",
+        });
+      // Nor does a place of the old index tell anything about a rebuilt one.
+      changed((db) => {
+        const routes = {
+          bibliography: null,
+          passage: "5",
+          passage_index: "rebuilt since",
+          result: null,
+        };
+        expect(() => list(db, query_, { windowStart: { routes } })).toThrow(
+          expect.objectContaining({ code: "literature-query" }),
+        );
+        expect(() =>
+          list(db, query_, {
+            windowStart: { routes: { ...routes, passage: null } },
+          }),
+        ).not.toThrow();
+      });
+      expect((await search(at("all"))).found).toHaveLength(5);
+    } finally {
+      catalog((db) => {
+        db.exec("PRAGMA foreign_keys=OFF; BEGIN");
+        for (const table of ["retrieval_fts", "retrieval_document_fts"])
+          db.exec(
+            `DELETE FROM ${table} WHERE rowid IN (SELECT entry_id FROM retrieval_entries WHERE literature_id='${paper.body!}' AND unit_ordinal>=100)`,
+          );
+        db.prepare(
+          "DELETE FROM retrieval_entries WHERE literature_id=? AND unit_ordinal>=100",
+        ).run(paper.body!);
+        db.exec("COMMIT");
+        indexed(db);
+      });
+    }
+  });
+
   it("tells an outdated index from a missing one, and neither from a window", () => {
     changed((db) => {
       db.exec("UPDATE retrieval_source_revision SET revision=revision+1");

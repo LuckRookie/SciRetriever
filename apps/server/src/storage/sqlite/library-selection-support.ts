@@ -8,7 +8,7 @@ import {
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type {
   LibraryPageQuery,
-  LibrarySearchWindow,
+  LibraryPageWindow,
   PassageOnlyPaper,
   Position,
 } from "../../literature/query.js";
@@ -29,7 +29,7 @@ export interface SelectionPreviewSource {
 
 export interface SelectionPageResult {
   readonly rows: readonly Record<string, SQLOutputValue>[];
-  readonly search_window?: LibrarySearchWindow;
+  readonly search_window?: LibraryPageWindow;
   readonly unjudged?: readonly PassageOnlyPaper[];
   readonly match_index_unavailable?: true;
   readonly fallback_order?: "fts-rowid" | "primary-key";

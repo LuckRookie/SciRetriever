@@ -449,7 +449,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "library_facets",
-    "Count direct active tags, author keywords and subject terms over at most 10,000 matching versions. facets_truncated marks limited coverage and rankings; count_truncated marks a limited total. Includes exact keyword-to-tag alias links. scan_incomplete means earlier hits or workset members remain to scan. Pass search_library's next_window_cursor as window_cursor with the same search terms and, for member windows, the same workset; a search in passages or results has none.",
+    "Count direct active tags, author keywords and subject terms over at most 10,000 matching versions. facets_truncated marks limited coverage and rankings; count_truncated marks a limited total. Includes exact keyword-to-tag alias links. scan_incomplete means earlier hits or workset members remain to scan. Pass search_library's next_window_cursor as window_cursor with the same search terms and match_in and, for member windows, the same workset.",
     object(
       {
         query: { type: "object" },
@@ -709,7 +709,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   contractTool(
     "library_counts",
-    "Count library quick filters (ignoring statuses, needs_manual_pdf, min_material_level). full_text counts papers; statuses, with_primary_pdf, and material_levels count versions. count_truncated/scan_incomplete mark bounded scopes; pass next_window_cursor to continue, which searches in passages or results do not have: narrow them. match_in adds match_in_counts, the number found in each place.",
+    "Count library quick filters (ignoring statuses, needs_manual_pdf, min_material_level). full_text counts papers; statuses, with_primary_pdf, and material_levels count versions. count_truncated/scan_incomplete mark bounded scopes; pass next_window_cursor to count earlier entries, where a match_in search may meet a paper again. match_in adds match_in_counts, the number found in each place.",
     LIBRARY_COUNTS_TOOL_SCHEMA,
   ),
   tool(

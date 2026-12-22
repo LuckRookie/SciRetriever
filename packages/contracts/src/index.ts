@@ -458,7 +458,11 @@ export interface LibrarySearchPage extends LibrarySearchTotal {
   readonly scan_side?: "hits" | "members";
   /** Maximum raw entries in this window, in units of scan_side. */
   readonly scan_limit?: number;
-  /** Start a search (or counts/facets) in the next window on the same side. */
+  /**
+   * Start a search (or counts/facets) in the next window on the same side. With
+   * `match_in` each place goes on by itself, without `scan_side`/`scan_limit`,
+   * and a paper with earlier passages or results comes again in a later window.
+   */
   readonly next_window_cursor?: string;
   readonly items: readonly LiteratureSearchItem[];
   readonly next_cursor: string | null;

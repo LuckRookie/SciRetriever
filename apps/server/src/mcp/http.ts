@@ -6,6 +6,7 @@ import {
   CallToolRequestSchema,
   isInitializeRequest,
   isJSONRPCRequest,
+  type RequestId,
 } from "@modelcontextprotocol/sdk/types.js";
 import { parseStrictJsonObject } from "@sciretriever/contracts";
 import {
@@ -36,6 +37,8 @@ interface Session {
   readonly host: ReturnType<typeof createMcpServer>;
   readonly transport: StreamableHTTPServerTransport;
   readonly responses: Set<ServerResponse>;
+  /** The ids of unfinished requests: the SDK keeps one of each. */
+  readonly calls: Set<RequestId>;
   touched: number;
   closing?: Promise<void>;
 }
@@ -315,6 +318,7 @@ export class McpHttpService {
         host,
         transport,
         responses: new Set(),
+        calls: new Set(),
         touched: this.now(),
       };
       this.sessions.set(id, session);
@@ -329,6 +333,14 @@ export class McpHttpService {
       failure(res, 503, "mcp-unavailable");
       return;
     }
+    const call = isJSONRPCRequest(payload) ? payload.id : undefined;
+    if (call !== undefined) {
+      if (current.calls.has(call)) {
+        failure(res, 409, "mcp-request-id-in-use", -32600);
+        return;
+      }
+      current.calls.add(call);
+    }
     if (req.method !== "DELETE") current.responses.add(res);
     const ended = () => {
       current.responses.delete(res);
@@ -336,27 +348,35 @@ export class McpHttpService {
     };
     res.once("close", ended);
     res.once("finish", ended);
-    // The SDK hears of a client that gave up only when that client says so, and
-    // never answers a cancelled call: unanswered, it would hold up the shutdown.
+    // The SDK hears of a client that gave up only when that client says so.
     const reading = readingCall(payload);
-    res.once("close", () => {
-      if (res.writableFinished || reading === undefined) return;
-      current.transport.onmessage?.({
-        jsonrpc: "2.0",
-        method: "notifications/cancelled",
-        params: { requestId: reading },
-      });
-      const error = { code: -32000, message: "Request was cancelled" };
-      current.transport
-        .send({ jsonrpc: "2.0", id: reading, error })
-        .catch(() => {});
+    const closed = new Promise((resolve) => res.once("close", resolve));
+    const abandoned = closed.then(() => {
+      if (!res.writableFinished && reading !== undefined) {
+        current.transport.onmessage?.({
+          jsonrpc: "2.0",
+          method: "notifications/cancelled",
+          params: { requestId: reading },
+        });
+        const error = { code: -32000, message: "Request was cancelled" };
+        current.transport
+          .send({ jsonrpc: "2.0", id: reading, error })
+          .catch(() => {});
+      }
+      // A write goes on without its client, and until then the server is busy.
+      return current.host.settled();
     });
     protocolHeaders(req);
     try {
-      await current.transport.handleRequest(req, res, payload);
+      // The SDK never answers a call that was cancelled or whose session ended.
+      await Promise.race([
+        current.transport.handleRequest(req, res, payload),
+        abandoned,
+      ]);
     } catch {
       failure(res, 503, "mcp-unavailable");
     } finally {
+      if (call !== undefined) current.calls.delete(call);
       if (!current.transport.sessionId) this.retire(current);
       if (req.method === "DELETE") this.retire(current);
     }

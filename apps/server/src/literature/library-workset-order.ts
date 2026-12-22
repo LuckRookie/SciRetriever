@@ -23,6 +23,28 @@ export interface LibraryMemberWindow {
 export type LibrarySearchWindow = LibraryHitWindow | LibraryMemberWindow;
 /** A hit continuation is its exclusive rowid. Member continuations carry a workset key. */
 export type LibraryWindowStart = string | LibraryMemberPosition;
+/**
+ * Where a `match_in` search goes on in each place it reads: before this entry,
+ * or null once that place has been read through. A place not named here is
+ * read from its latest entry.
+ */
+export interface LibraryRouteStarts {
+  readonly bibliography?: LibraryWindowStart | null;
+  readonly passage?: string | null;
+  /** The passages' index: a rebuilt one numbers its entries anew. */
+  readonly passage_index?: string;
+  readonly result?: string | null;
+}
+/** Earlier entries of a `match_in` search are left, from `next` on. */
+export interface LibraryRoutesWindow {
+  readonly side: "routes";
+  readonly next: LibraryRouteStarts;
+  readonly scan_incomplete: true;
+}
+export type LibraryPageWindow = LibrarySearchWindow | LibraryRoutesWindow;
+export type LibraryPageStart =
+  | LibraryWindowStart
+  | { readonly routes: LibraryRouteStarts };
 
 export function libraryWorksetTimeSort(query: LibraryQuery) {
   if (query.deleted) return "deleted-desc";

@@ -1,15 +1,21 @@
 import {
   LIBRARY_COUNT_LIMIT,
   LIBRARY_SORT_SCOPE_LIMIT,
+  RELEVANCE_RESULT_LIMIT,
   type LibrarySearchTotal,
 } from "@sciretriever/contracts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type {
   LibraryHitWindow,
+  LibraryPageQuery,
   PassageOnlyPaper,
   Position,
 } from "../../literature/query.js";
+import type {
+  LibraryPageStart,
+  LibraryRoutesWindow,
+} from "../../literature/library-workset-order.js";
 import type { LibraryRelevanceRow } from "./library-search-rank.js";
 import type { MatchFlags } from "./library-text-matches.js";
 
@@ -51,6 +57,30 @@ export function resolvedWindowLimits(
     : (limits ?? defaultWindowLimits);
 }
 
+/** The latest hits of a window, or those before or up to an entry. */
+export function rawHits(
+  ftsQuery: string,
+  limit: number,
+  before?: string,
+  previous?: LibraryHitWindow,
+  legacyNewest?: string,
+  projection: Sql = { sql: `FROM ${FTS}`, args: [] },
+): Sql {
+  const [bounds, ...edges] = previous
+    ? [" BETWEEN ? AND ?", previous.oldest_rowid, previous.newest_rowid]
+    : before !== undefined
+      ? ["<?", before]
+      : legacyNewest !== undefined
+        ? ["<=?", legacyNewest]
+        : [];
+  return {
+    sql: `SELECT ${FTS_ROWID} AS doc ${projection.sql}
+      WHERE ${FTS} MATCH ? ${bounds ? `AND ${FTS_ROWID}${bounds}` : ""} AND sr_query_continue()
+      ORDER BY ${FTS_ROWID} DESC LIMIT ?`,
+    args: [...projection.args, ftsQuery, ...edges.map(BigInt), limit],
+  };
+}
+
 /** The limit is applied to raw FTS hits. A separate rowid seek tests one
  * earlier hit without evaluating the filters or scoring the sentinel. */
 export function rawSearchWindow(
@@ -61,16 +91,14 @@ export function rawSearchWindow(
   previous?: LibraryHitWindow,
   legacyNewestRowid?: string,
 ) {
-  const bounds = previous
-    ? {
-        sql: `AND ${FTS_ROWID} BETWEEN ? AND ?`,
-        args: [BigInt(previous.oldest_rowid), BigInt(previous.newest_rowid)],
-      }
-    : beforeRowid !== undefined
-      ? { sql: `AND ${FTS_ROWID} < ?`, args: [BigInt(beforeRowid)] }
-      : legacyNewestRowid !== undefined
-        ? { sql: `AND ${FTS_ROWID} <= ?`, args: [BigInt(legacyNewestRowid)] }
-        : { sql: "", args: [] };
+  const hits = rawHits(
+    ftsQuery,
+    limit,
+    beforeRowid,
+    previous,
+    legacyNewestRowid,
+    projection,
+  );
   const earlier = previous
     ? previous.scan_incomplete
       ? "1"
@@ -80,47 +108,12 @@ export function rawSearchWindow(
         ORDER BY ${FTS_ROWID} DESC LIMIT 1
       ) ELSE 0 END`;
   return {
-    sql: `raw_hits AS MATERIALIZED (
-      SELECT ${FTS_ROWID} AS doc ${projection.sql}
-      WHERE ${FTS} MATCH ? ${bounds.sql} AND sr_query_continue()
-      ORDER BY ${FTS_ROWID} DESC LIMIT ?
-    ), raw_edges AS (
+    sql: `raw_hits AS MATERIALIZED (${hits.sql}), raw_edges AS (
       SELECT min(doc) AS oldest,max(doc) AS newest,count(*) AS raw_count FROM raw_hits
     ), scan AS (
       SELECT oldest,newest,${earlier} AS incomplete FROM raw_edges
     )`,
-    args: [
-      ...projection.args,
-      ftsQuery,
-      ...bounds.args,
-      limit,
-      ...(previous ? [] : [limit, ftsQuery]),
-    ],
-  };
-}
-
-export function rawHitSubquery(
-  ftsQuery: string,
-  limit: number,
-  before?: string,
-  previous?: LibraryHitWindow,
-  legacyNewest?: string,
-): Sql {
-  const bounds = previous
-    ? {
-        sql: `AND ${FTS_ROWID} BETWEEN ? AND ?`,
-        args: [BigInt(previous.oldest_rowid), BigInt(previous.newest_rowid)],
-      }
-    : before !== undefined
-      ? { sql: `AND ${FTS_ROWID}<?`, args: [BigInt(before)] }
-      : legacyNewest !== undefined
-        ? { sql: `AND ${FTS_ROWID}<=?`, args: [BigInt(legacyNewest)] }
-        : { sql: "", args: [] };
-  return {
-    sql: `(SELECT ${FTS_ROWID} AS doc FROM ${FTS}
-      WHERE ${FTS} MATCH ? ${bounds.sql} AND sr_query_continue()
-      ORDER BY ${FTS_ROWID} DESC LIMIT ?) raw_hits`,
-    args: [ftsQuery, ...bounds.args, limit],
+    args: [...hits.args, ...(previous ? [] : [limit, ftsQuery])],
   };
 }
 
@@ -188,6 +181,7 @@ export type Ranking = {
   counted?: LibrarySearchTotal;
   unjudged?: Map<string, PassageOnlyPaper>;
   flags?: MatchFlags;
+  window?: LibraryRoutesWindow;
 };
 
 /** One worker owns each text page and its continuation. Same-file reconnects keep this cache. */
@@ -301,6 +295,37 @@ export const HIT_COST_US = 10;
 export const memberCostUs = (ftsQuery = "") =>
   ftsQuery.includes(" OR ") ? 200 : 77;
 
+/** Counts hits up to one more than `limit`; `about` is how many there are,
+ * going by how far into the index the counted ones reach. */
+export function probeHits(db: DatabaseSync, ftsQuery: string, limit: number) {
+  const { n, reached, last } = db
+    .prepare(
+      `SELECT count(*) AS n,max(doc) AS reached,(SELECT max(id) FROM ${FTS}_docsize) AS last FROM (
+        SELECT rowid AS doc FROM ${FTS} WHERE ${FTS} MATCH ? AND sr_query_continue() LIMIT ?
+      )`,
+    )
+    .get(ftsQuery, limit + 1)!;
+  const hits = Number(n);
+  return {
+    hits,
+    about: hits > limit ? (hits * Number(last)) / Number(reached) : hits,
+  };
+}
+
+/** A search from the member side: of `all` members of a set, or its latest ones.
+ * Reading every hit once takes about 1 µs each, and the members are then looked
+ * up among them; `once` when that beats asking the index for each member. */
+export const membersPlan = (
+  hits: number,
+  ftsQuery: string,
+  members: number,
+  all = false,
+) => ({
+  side: "members" as const,
+  limit: all ? undefined : members,
+  once: hits < members * memberCostUs(ftsQuery),
+});
+
 export function indexedTitleMatch(ftsQuery: string): Sql | undefined {
   const terms = ftsQuery.split(" AND ");
   if (terms.length > 8 || terms.some((term) => !/^"[a-z0-9]+"$/u.test(term)))
@@ -324,6 +349,10 @@ export function invalidWindow(): never {
   });
 }
 
+/** A search in the bibliography alone has one place to go on from. */
+export const indexStart = (start?: LibraryPageStart) =>
+  typeof start === "object" && "routes" in start ? invalidWindow() : start;
+
 export function sortScopeLimit(): never {
   throw Object.assign(new Error("library sort requires a smaller scope"), {
     code: LIBRARY_SORT_SCOPE_LIMIT,
@@ -334,4 +363,99 @@ export function countFromSample(total: number): LibrarySearchTotal {
   return total > LIBRARY_COUNT_LIMIT
     ? { total_count: LIBRARY_COUNT_LIMIT, count_truncated: true }
     : { total_count: total };
+}
+
+export function searchWindowRows(
+  db: DatabaseSync,
+  filter: {
+    readonly criteria: string;
+    readonly criteriaArgs: SQLInputValue[];
+    readonly optionalJoins: string;
+  },
+  request: LibraryPageQuery,
+  cap: number,
+) {
+  const { after, ftsQuery, windowStart: beforeRowid, sort } = request;
+  const previous = after?.search_window;
+  if (previous && "side" in previous) return invalidWindow();
+  if (beforeRowid !== undefined && typeof beforeRowid !== "string")
+    return invalidWindow();
+  const limit = Math.min(cap, previous?.limit ?? cap);
+  const maySwitch = !!request.relevanceForLargeScope && !after;
+  const canRank = sort === "relevance" || maySwitch;
+  const tooManyMatches = after?.total
+    ? Number(
+        !!after.total.count_truncated ||
+          after.total.total_count > LIBRARY_COUNT_LIMIT,
+      )
+    : `total>${LIBRARY_COUNT_LIMIT}`;
+  // A page cursor keeps its first count, even though its eligible rows are
+  // read again and may have changed since that count.
+  const nonRankedLimit = after?.total
+    ? "(SELECT count(*) FROM raw_hits WHERE score IS NOT NULL)"
+    : "total";
+  // One-to-one LEFT JOINs retain every raw hit through LIMIT. A null score
+  // marks an excluded hit, and BM25 runs only for matches in the FTS cursor.
+  const bounded = rawSearchWindow(
+    ftsQuery!,
+    limit,
+    {
+      sql: `, l.literature_id,
+      CASE WHEN ${filter.criteria}
+        THEN ${canRank ? `bm25(${FTS})` : "0"} END AS score
+      FROM ${FTS}
+      LEFT JOIN literatures l ON l.literature_id=${FTS}.literature_id
+      ${filter.optionalJoins}`,
+      args: filter.criteriaArgs,
+    },
+    beforeRowid,
+    previous,
+    after?.legacy_newest_rowid,
+  );
+  const rows = db
+    .prepare(
+      `WITH ${bounded.sql},
+      counted AS (
+        SELECT count(*) AS total,count(DISTINCT literature_id) AS unique_count
+        FROM (SELECT literature_id FROM raw_hits WHERE score IS NOT NULL LIMIT ${LIBRARY_COUNT_LIMIT + 1})
+      ), ranked AS (
+        SELECT literature_id,score FROM raw_hits WHERE score IS NOT NULL
+        ORDER BY score,literature_id LIMIT (
+          SELECT CASE WHEN ${sort === "relevance" ? "1" : "0"} THEN ${RELEVANCE_RESULT_LIMIT}
+            WHEN incomplete OR ${tooManyMatches}
+              THEN ${maySwitch ? RELEVANCE_RESULT_LIMIT : 0}
+            ELSE ${nonRankedLimit} END FROM counted CROSS JOIN scan
+        )
+      )
+      SELECT 0 AS type,NULL AS literature_id,NULL AS relevance,total,unique_count,
+        CAST(oldest AS TEXT) AS oldest_rowid,CAST(newest AS TEXT) AS newest_rowid,incomplete
+        FROM counted CROSS JOIN scan
+      UNION ALL
+      SELECT 1,literature_id,score,NULL,NULL,NULL,NULL,NULL FROM ranked
+      ORDER BY type,relevance,literature_id`,
+    )
+    .all(...bounded.args);
+  const meta = rows.shift()!;
+  if (meta.total !== meta.unique_count)
+    throw new Error("duplicate library search rows");
+  const total = Number(meta.total);
+  const incomplete = meta.incomplete === 1;
+  const window =
+    previous ??
+    buildHitWindowFromScan(
+      meta.oldest_rowid,
+      meta.newest_rowid,
+      incomplete,
+      limit,
+      beforeRowid,
+      after?.legacy_newest_rowid,
+    );
+  return {
+    total,
+    window,
+    rows: rows.map(({ literature_id, relevance }) => ({
+      literature_id: String(literature_id),
+      relevance: Number(relevance),
+    })),
+  };
 }

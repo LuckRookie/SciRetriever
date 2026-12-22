@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   EXCERPT_FORMULA,
+  SEARCH_FORMULA_PLACEHOLDER,
   type ArtifactRef,
   type DocumentRef,
   type DocumentStructureV2,
@@ -27,7 +28,7 @@ import type {
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
 import type { DocumentTranslationStore } from "../translation/document.js";
-import { readableText } from "./readable-text.js";
+import { plainText, readableText } from "./readable-text.js";
 
 export interface PassageSources {
   readonly files: Pick<FileStore, "withVerified" | "withFileRanges">;
@@ -213,52 +214,54 @@ function wordRanges(
   return found;
 }
 
-const oneLine = (text: string) => text.replace(/\s+/gu, " ").trim();
-
 /**
  * The stretch of `text`, which is one line, that holds the most of the query,
  * and where the matches stand in it. A formula is kept or left out whole, and
  * one with a match in it is marked whole, because a part cannot be displayed.
- * One too long for an excerpt is quoted in part when the match is inside it,
- * and then loses its `$`.
+ * A sign stands for one too long for an excerpt.
  */
-export function excerpt(
+function excerpt(
   text: string,
   found: readonly (PhraseHit & { readonly end: number })[],
+  limit: number,
 ): SearchExcerpt {
   const formulas = [...text.matchAll(EXCERPT_FORMULA)]
     .filter(({ 0: written }) => written.startsWith("$"))
-    .map(({ 0: written, index }): Range => [index, index + written.length]);
+    .map(({ 0: written, index }): Range => [index, index + written.length])
+    // Between two amounts there is text, however long.
+    .filter(
+      ([from, to]) =>
+        to - from <= limit || /[_^\\{}]/u.test(text.slice(from, to)),
+    );
+  const long = formulas.find(([from, to]) => to - from > limit);
+  if (long) {
+    const [from, to] = long;
+    const sign = SEARCH_FORMULA_PLACEHOLDER;
+    const moved = (at: number, inside: number) =>
+      at <= from ? at : at < to ? inside : at - to + from + sign.length;
+    return excerpt(
+      text.slice(0, from) + sign + text.slice(to),
+      found.map((match) => ({
+        ...match,
+        at: moved(match.at, from),
+        end: moved(match.end, from + sign.length),
+      })),
+      limit,
+    );
+  }
   const around = (at: number) =>
     formulas.find(([from, to]) => from < at && at < to);
   const hit = found[densest(found).first]?.at ?? 0;
   const held = around(hit);
-  if (held && held[1] - held[0] > EXCERPT_LENGTH) {
-    const [from, to] = held;
-    const marks = text.startsWith("$$", from) ? 2 : 1;
-    const moved = (at: number) =>
-      at - (at > from ? marks : 0) - (at >= to ? marks : 0);
-    return excerpt(
-      text.slice(0, from) +
-        text.slice(from + marks, to - marks) +
-        text.slice(to),
-      found.map((match) => ({
-        ...match,
-        at: moved(match.at),
-        end: moved(match.end),
-      })),
-    );
-  }
   let start = 0;
   let end = text.length;
-  if (end > EXCERPT_LENGTH) {
-    start = Math.max(0, Math.min(hit - EXCERPT_LEAD, end - EXCERPT_LENGTH));
-    if (held)
-      start = Math.max(held[1] - EXCERPT_LENGTH, Math.min(start, held[0]));
+  if (end > limit) {
+    start = Math.max(0, Math.min(hit - EXCERPT_LEAD, end - limit));
+    if (held) start = Math.max(held[1] - limit, Math.min(start, held[0]));
     start = around(start)?.[1] ?? start;
     // Never cut a surrogate pair.
     if (/[\uDC00-\uDFFF]/u.test(text.charAt(start))) start++;
-    end = Math.min(end, start + EXCERPT_LENGTH);
+    end = Math.min(end, start + limit);
     if (/[\uDC00-\uDFFF]/u.test(text.charAt(end))) end--;
     end = around(end)?.[0] ?? end;
     while (text[start] === " ") start++;
@@ -281,13 +284,19 @@ export function excerpt(
   };
 }
 
-/** The same for Markdown that is to be read as a page shows it. */
+/** The same for Markdown that is to be read as a page shows it; up to a limit
+ * of Infinity, which quotes it whole. */
 export function readableExcerpt(
   source: string,
   query: readonly QueryWord[],
+  limit = EXCERPT_LENGTH,
 ): SearchExcerpt {
-  const text = oneLine(readableText(source));
-  return excerpt(text, wordRanges(text, query));
+  const { text, source: written, place } = plainText(source);
+  // A mark parts two words, as it does in the index, so they are found first.
+  const found = wordRanges(written, query)
+    .map((hit) => ({ ...hit, at: place[hit.at]!, end: place[hit.end]! }))
+    .filter(({ at, end }) => at < end);
+  return excerpt(text, found, limit);
 }
 
 /**

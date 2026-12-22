@@ -57,7 +57,6 @@ import {
   parseReferenceDetail,
   parseTaskProgress,
   parseUtcTimestamp,
-  searchesFullText,
   sha256,
   type ArticleIdentityAssessment,
   type ArtifactRef,
@@ -112,12 +111,12 @@ import {
 } from "../../literature/library-workset-order.js";
 import {
   LibrarySortScopeLimitError,
-  parseLibrarySearchWindow,
+  parseLibraryPageWindow,
   type LibraryCollectRequest,
   type LibraryPageQuery,
   type LibraryRowsPage,
-  type LibrarySearchWindow,
-  type LibraryWindowStart,
+  type LibraryPageStart,
+  type LibraryPageWindow,
   type PassageOnlyPaper,
   type SearchSnapshotRow,
 } from "../../literature/query.js";
@@ -416,7 +415,7 @@ export type SqliteCommand =
       readonly request: import("@sciretriever/contracts").LibraryQuery;
       readonly limit: number;
       readonly ftsQuery: string | null;
-      readonly windowStart?: LibraryWindowStart;
+      readonly windowStart?: LibraryPageStart;
     }
   | {
       readonly kind: "acquire_pdf_selection";
@@ -839,7 +838,7 @@ export type SqliteCommand =
       readonly kind: "library_counts";
       readonly query: LibraryPageQuery["query"];
       readonly ftsQuery: string | null;
-      readonly windowStart?: LibraryWindowStart;
+      readonly windowStart?: LibraryPageStart;
       readonly counterRead?: "defer";
     }
   | {
@@ -3732,7 +3731,7 @@ export class SqliteWorker {
     limit: number,
     ftsQuery: string | null,
     signal?: AbortSignal,
-    windowStart?: LibraryWindowStart,
+    windowStart?: LibraryPageStart,
   ) {
     return this.run<import("@sciretriever/contracts").LibraryFacets>(
       {
@@ -3955,7 +3954,7 @@ export class SqliteWorker {
     query: LibraryPageQuery["query"],
     ftsQuery: string | null,
     signal?: AbortSignal,
-    windowStart?: LibraryWindowStart,
+    windowStart?: LibraryPageStart,
   ): Promise<LibraryCounts> {
     const command = {
       kind: "library_counts" as const,
@@ -4191,11 +4190,11 @@ export class SqliteWorker {
       ...summary
     } = page;
     let total: LibrarySearchTotal;
-    let window: LibrarySearchWindow | undefined;
+    let window: LibraryPageWindow | undefined;
     try {
       total = parseLibrarySearchTotal(summary);
       if (search_window !== undefined)
-        window = parseLibrarySearchWindow(search_window);
+        window = parseLibraryPageWindow(search_window);
     } catch {
       throw new SqliteWorkerError();
     }
@@ -4218,8 +4217,7 @@ export class SqliteWorker {
         "side" in window &&
         isWorksetTimeSort(request.query, request.sort);
     if (
-      (total.scan_incomplete !== window?.scan_incomplete &&
-        !searchesFullText(request.query)) ||
+      total.scan_incomplete !== window?.scan_incomplete ||
       ((ranking_id !== undefined ||
         relevance_scored_count !== undefined ||
         (window?.scan_incomplete && !memberTime)) &&

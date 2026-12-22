@@ -12,6 +12,7 @@ import {
   type LibraryPageQuery,
   type LibraryQueryRepository,
 } from "../src/literature/query.js";
+import { parseLibrarySearchWindow } from "../src/literature/library-cursor.js";
 import { initializeCurrentCatalog } from "../src/storage/sqlite/catalog-layout.js";
 import {
   LibraryRelevanceCache,
@@ -1003,6 +1004,7 @@ it("continues inside the original rowid interval after appends and a cache miss"
   const first = libraryPageIds(db, { ...page, limit: 1 }, cache);
   expect(first.rows.map((row) => row.literature_id)).toEqual([id(2), id(3)]);
   const anchor = first.rows[0]!;
+  const window = parseLibrarySearchWindow(first.search_window);
   const request: LibraryPageQuery = {
     ...page,
     after: {
@@ -1010,7 +1012,7 @@ it("continues inside the original rowid interval after appends and a cache miss"
       value: Number(anchor.relevance),
       total: { total_count: first.total_count },
       ranking_id: first.ranking_id!,
-      search_window: first.search_window!,
+      search_window: window,
     },
   };
 

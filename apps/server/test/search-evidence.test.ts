@@ -141,7 +141,7 @@ describe("why a paper was found", () => {
     });
     e.setModel(({ segments }) => ({
       records: [
-        "Vapour deposition",
+        "**Vapour** deposition",
         "Sol-gel route with vapour drying of the vapour",
         "发光材料（薄膜）的制备",
       ]
@@ -264,14 +264,124 @@ describe("why a paper was found", () => {
   it.each([
     ["prices in a paragraph", "palladium catalyst", ["palladium"]],
     ["prices in a table", "iridium", ["Iridium"]],
-    ["a formula too long to quote", "plateau", ["plateau"]],
+    ["a formula too long to quote", "plateau", ["（公式）"]],
     ["the text before such a formula", "law", ["law"]],
   ])("keeps an excerpt with %s short", async (_name, text, words) => {
     const hit = await best(text);
     expect(marked(hit)).toEqual(words);
     expect(hit.snippet.length).toBeLessThanOrEqual(302);
     if (text === "plateau" || text === "law")
-      expect(hit.snippet).not.toContain("$");
+      expect(hit.snippet).toBe(
+        "The rate law reads （公式） and then levels off.",
+      );
+  });
+
+  it("puts a sign where a formula is too long to quote, never a part of it", () => {
+    const long = (mark: string) =>
+      `${mark}${"\\frac{a}{b} + ".repeat(30)}\\vec{\\sigma} + ${"c_{1} + ".repeat(30)}d${mark}`;
+    const sigma = [[["sigma"]]];
+    for (const mark of ["$", "$$"]) {
+      // Nothing else is there, or text on both sides, or another formula.
+      expect(readableExcerpt(long(mark), sigma)).toEqual({
+        snippet: "（公式）",
+        matches: [[0, 4]],
+      });
+      const among = readableExcerpt(
+        `${FILLER.repeat(8)}Here ${long(mark)} holds for $x_{1}$ and sigma, ${long(mark)}. ${FILLER.repeat(8)}`,
+        sigma,
+      );
+      expect(among.snippet).toContain("Here （公式） holds for $x_{1}$ and");
+      expect(marked(among)).toEqual(["（公式）", "sigma", "（公式）"]);
+      expect(among.snippet).not.toMatch(/frac|vec/u);
+      expect(among.snippet.length).toBeLessThanOrEqual(302);
+    }
+    // The whole abstract has room for it.
+    expect(readableExcerpt(long("$"), sigma, Infinity).snippet).toBe(long("$"));
+    // Between two amounts stands text, however long.
+    const prices = `US$5 a gram ${FILLER.repeat(9)}sigma in US$.`;
+    expect(readableExcerpt(prices, sigma).snippet).toContain("sigma in US$.");
+  });
+
+  it.each([
+    ["**分流至 lupinine。**然后", "分流至 lupinine。然后"],
+    ["产率：**高**，**选择性**一般", "产率：高，选择性一般"],
+    [
+      "* **Yield**: 90%\n* **Route** (***short***)",
+      "* Yield: 90% * Route (short)",
+    ],
+    ["## Title\n\nText of **it**.", "Title Text of it."],
+    [
+      "see [the page](https://a.org/b_(c)) or [us](mailto:a@b.org)",
+      "see the page or us",
+    ],
+    ["**rate $k_{1} * k_{2}$ of** it", "rate $k_{1} * k_{2}$ of it"],
+  ])("quotes %j without its Markdown marks", (source, text) => {
+    expect(readableExcerpt(source, [[["x"]]]).snippet).toBe(text);
+  });
+
+  it.each([
+    // Significance and footnotes.
+    "*p < 0.05, **p < 0.01, ***p < 0.001",
+    "**p<0.01,**q<0.01 and **p < 0.01 vs A, **p < 0.01 vs B",
+    "12%**/15%**, 3.1**, 4.2** and (n = 5)**, (n = 6)**",
+    "**Corresponding author.\n**These authors contributed equally.",
+    "* Corresponding author.\n* These authors contributed equally.",
+    "**Significant** at *p < 0.05",
+    // Adsorbed states, excited states, antibonding orbitals, axes.
+    "*CO–*CO coupling, *COOH/*CO and *OH + *H",
+    "π→π*, n→π* and σ→σ* states, (π–π)*, (n–π)*",
+    "S**, T** and the a*, b* and c* axes; C*–H and M*",
+    // Signs and relations where a line begins.
+    "cooled to\n- 80 °C, then\n- 5 °C",
+    "stable at\n> 300 °C and\n< 5 bar",
+    "2 H2\n+ O2\n= 2 H2O",
+    "ΔG =\n- kT ln Q\n- pV",
+    // Products, powers, stars of a convolution.
+    "a*b, a*b*c, a * b * c, f*g, 2**3 and 4**5, x **2 + y **2",
+    "5 * 10^3 * x and 3*10**4",
+    // Italics are no surer than the stars above.
+    "*R*3*m*, *P*2$_{1}$/*c*, *Fm*3*m*, *in situ*",
+    // Underscores, tildes, primes, backslashes, brackets.
+    "C_2, x_i and y_i, snake_case_name, __init__, _id_, k_B_T",
+    "~5 nm, ~~10 nm to ~~20 nm",
+    "5`-ATG-3` and 3`,5`-cAMP",
+    "\\_ \\* \\[x\\] \\-5",
+    "[Ru(bpy)3](PF6)2, [Fe](a), [12](#r), [x](/y), [a, b](c, d)",
+    "$a*b$ and $c*d$, $(\\pm)$-form",
+    "1. One\n2) two\n#5 sample",
+  ])("changes nothing in %j", (source) => {
+    expect(readableExcerpt(source, [[["x"]]]).snippet).toBe(
+      source.replace(/\s+/gu, " "),
+    );
+  });
+
+  it("finds the words in the text as it is written, then drops the marks", () => {
+    const shown = (source: string, query: string) =>
+      marked(readableExcerpt(source, queryWords(query)));
+    expect(shown("**Abstract**We report", "abstract")).toEqual(["Abstract"]);
+    expect(shown("the *R*3*m* phase", "R3m")).toEqual(["R*3*m"]);
+    expect(shown("the *Fm*3*m* phase", "Fm3m")).toEqual(["Fm*3*m"]);
+    expect(shown("a **low yield** of  **it**", "yield it")).toEqual([
+      "yield",
+      "it",
+    ]);
+    // Far into a passage, the excerpt still is where the word is.
+    const far = `${"**One** more line.\n".repeat(60)}A **rare** word.`;
+    expect(shown(far, "rare")).toEqual(["rare"]);
+    // What stood in an address is gone.
+    const link = "see [the page](https://a.org/rare) here";
+    expect(readableExcerpt(link, queryWords("rare"))).toEqual({
+      snippet: "see the page here",
+      matches: [],
+    });
+  });
+
+  it("reads thousands of open marks at once", () => {
+    for (const mark of ["[", "**", "[a](https://", "** a ", "(**b "]) {
+      const started = performance.now();
+      readableExcerpt(mark.repeat(50_000), [[["x"]]]);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
   });
 
   it("takes a subscript for a formula when a digit follows, but not a price", () => {
@@ -326,6 +436,7 @@ describe("why a paper was found", () => {
         freshness: "current",
       },
     });
+    expect(results!.best!.snippet).toBe("method: Vapour deposition");
     expect(marked(results!.best!)).toEqual(
       results!.best!.snippet.match(/vapour/giu),
     );
@@ -413,6 +524,29 @@ describe("why a paper was found", () => {
       /^….*Films of Ge\$_\{2\}\$Te and Ruthenium-black\.$/u,
     );
     expect(await abstract("osmium")).toBeNull();
+
+    // The one paper that is open gets the whole abstract, marked the same way.
+    const whole = async (query: string, literature_id: string = candidate) =>
+      (await passages({ query, literature_id })).abstract;
+    const text = `${FILLER.repeat(5)}Films of Ge$_{2}$Te and Ruthenium-black.`;
+    expect((await whole("ruthenium"))!.snippet).toBe(text);
+    expect(marked((await whole("ruthenium"))!)).toEqual(["Ruthenium"]);
+    expect(marked((await whole("Ge2Te"))!)).toEqual(["Ge$_{2}$Te"]);
+    // No hit is not the same as no abstract.
+    expect(await whole("osmium")).toEqual({ snippet: text, matches: [] });
+    catalog((db) => {
+      db.prepare(
+        "UPDATE literature_metadata SET abstract=NULL WHERE literature_id=?",
+      ).run(candidate);
+      indexed(db);
+    });
+    expect(await whole("osmium")).toBeNull();
+    expect(
+      await passages({ query: "osmium", literature_id: randomUUID() }),
+    ).toMatchObject({
+      abstract: null,
+      gaps: [{ code: "literature-not-found" }],
+    });
   });
 
   it("reads text drafts the same way", async () => {
@@ -870,6 +1004,7 @@ describe("why a paper was found", () => {
         await passages({ query: "cobalt barrier", literature_id: id }),
       ).toEqual({
         literature_id: id,
+        abstract: null,
         counts: null,
         items: [],
         gaps: [{ code, literature_id: id }],

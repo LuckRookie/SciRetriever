@@ -13,6 +13,10 @@ import {
   libraryCounts,
   libraryPageIds,
 } from "../src/storage/sqlite/library-page.js";
+import {
+  membersPlan,
+  probeHits,
+} from "../src/storage/sqlite/library-search-window.js";
 import { StoredLibraryState } from "../src/storage/sqlite/library-state.js";
 import { executeUnifiedSearchPlan } from "../src/storage/sqlite/unified-search-engine.js";
 import { headingUnitSql } from "../src/storage/sqlite/unified-search-scope.js";
@@ -254,6 +258,44 @@ describe("a search in a small workset reads the hits once", () => {
         };
         expect(readsHits("H2")).toBe(true);
         expect(readsHits("energy")).toBe(false);
+      } finally {
+        db.exec("ROLLBACK");
+      }
+    }));
+
+  it("reads all hits once for many members, and asks for each of a few", () =>
+    catalog((db) => {
+      const plan = (hits: number, members: number, query = "H2") =>
+        membersPlan(hits, ftsMatchQuery(query), members, true).once;
+      // 350,000 papers: every hit costs about 1 µs, a member 77 or 200 µs.
+      expect(plan(250_000, 3_600)).toBe(true);
+      expect(plan(250_000, 10)).toBe(false);
+      expect(plan(210_000, 1_000, "energy")).toBe(false);
+      const ftsQuery = ftsMatchQuery("energy");
+      const all = probeHits(db, ftsQuery, 1_000);
+      expect(all.about).toBe(all.hits);
+      expect(probeHits(db, ftsQuery, 20).about / all.hits).toBeCloseTo(1, 0);
+      db.exec("BEGIN");
+      try {
+        db.exec(
+          "DELETE FROM library_collected WHERE literature_id NOT IN (SELECT literature_id FROM library_collected ORDER BY literature_id LIMIT 2)",
+        );
+        const expected = db
+          .prepare(
+            `SELECT count(*) AS n FROM library_collected w
+             JOIN literature_search_fts_content d ON d.c0=w.literature_id
+             CROSS JOIN literature_search_fts f ON f.rowid=d.id WHERE literature_search_fts MATCH ?`,
+          )
+          .get(ftsMatchQuery("H2"))!.n;
+        let found: ReturnType<typeof library> | undefined;
+        const statements = prepared(db, () => {
+          found = library(db, "H2");
+        });
+        expect(statements.some((sql) => sql.includes("+document.id IN"))).toBe(
+          true,
+        );
+        expect(found!.counts.total).toBe(expected);
+        expect(found!.page.rows).toHaveLength(Number(expected));
       } finally {
         db.exec("ROLLBACK");
       }

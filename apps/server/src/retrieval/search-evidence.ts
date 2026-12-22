@@ -22,7 +22,6 @@ import type { LocatedPassage } from "../storage/sqlite/unified-search-hydrate.js
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import { type OpenSearches, UnifiedSearchError } from "./model.js";
 import {
-  excerpt,
   fewAtATime,
   inReferences,
   PassageReader,
@@ -49,8 +48,8 @@ interface SortedPassages {
 
 const passageKey = (hit: LocatedPassage) =>
   `${hit.document_version_id}\0${hit.unit_ordinal}`;
-const resultEvidence = ({ text, found, ...result }: ResultMatch) => ({
-  ...excerpt(text, found),
+const resultEvidence = ({ text, ...result }: ResultMatch, query: string) => ({
+  ...readableExcerpt(text, queryWords(query)),
   ...result,
 });
 
@@ -274,7 +273,7 @@ export class SearchEvidenceService {
               : null,
           results: results && {
             ...results,
-            best: results.best && resultEvidence(results.best),
+            best: results.best && resultEvidence(results.best, query),
           },
           abstract: abstractEvidence(paper.abstract, query),
         };
@@ -291,8 +290,14 @@ export class SearchEvidenceService {
     const { query, literature_id, group, limit } = request;
     const found = await this.match(query, [literature_id], false, signal);
     const gaps: UnifiedSearchGap[] = [...found.gaps];
-    const none = { literature_id, items: [], next_cursor: null, counts: null };
     const paper = found.papers[0];
+    const abstract = paper?.abstract
+      ? readableExcerpt(paper.abstract, queryWords(query), Infinity)
+      : null;
+    const none = {
+      ...{ literature_id, abstract },
+      ...{ items: [], next_cursor: null, counts: null },
+    };
     if (!paper) gaps.push({ code: "literature-not-found", literature_id });
     if (!paper || !found.passages_available) return { ...none, gaps };
     const unreadable = { code: "passage-source-unavailable", literature_id };
@@ -309,6 +314,7 @@ export class SearchEvidenceService {
     if (read.includes(undefined)) gaps.push(unreadable);
     return {
       literature_id,
+      abstract,
       counts: passages.counts,
       items: read.filter((item) => !!item),
       gaps,

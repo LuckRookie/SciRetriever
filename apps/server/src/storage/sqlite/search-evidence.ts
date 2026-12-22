@@ -45,7 +45,7 @@ export interface SearchEvidenceInput {
   readonly literature_ids: readonly string[];
   readonly ftsQuery: string;
   readonly words: readonly QueryWord[];
-  /** Quoted FTS5 strings, all required; null leaves out results and abstract. */
+  /** Quoted FTS5 strings, all required; null leaves out results. */
   readonly resultTokens: readonly string[] | null;
 }
 export interface PassageMatch extends RankedUnifiedRef {
@@ -61,9 +61,7 @@ export interface ResultMatch {
   readonly record_id: string;
   readonly processor_id: string;
   readonly freshness: "current" | "stale";
-  /** One line, and where the query stands in it. */
   readonly text: string;
-  readonly found: readonly (PhraseHit & { readonly end: number })[];
 }
 export interface PaperMatches {
   readonly literature_id: string;
@@ -219,25 +217,6 @@ function passageReader(
   };
 }
 
-const START = "\u0001";
-const END = "\u0002";
-/** The ranges `highlight()` marked, and the text without the marks. */
-function markedText(marked: string): Pick<ResultMatch, "text" | "found"> {
-  const found: (PhraseHit & { readonly end: number })[] = [];
-  let text = "";
-  for (const [i, part] of marked.split(START).entries()) {
-    const [match, rest] = i ? part.split(END) : ["", part];
-    if (i)
-      found.push({
-        at: text.length,
-        phrase: match!.toLowerCase(),
-        end: text.length + match!.length,
-      });
-    text += match! + (rest ?? "");
-  }
-  return { text, found };
-}
-
 /**
  * Matches in results made from one paper alone. `processor_result_fts` cannot
  * be read by result, so the paper's records are matched in a table of their
@@ -265,7 +244,7 @@ function resultReader(
     const scratch = new DatabaseSync(":memory:");
     try {
       scratch.exec(
-        "CREATE VIRTUAL TABLE records USING fts5(body,tokenize='unicode61'); CREATE VIRTUAL TABLE shown USING fts5(body,tokenize='unicode61'); BEGIN",
+        "CREATE VIRTUAL TABLE records USING fts5(body,tokenize='unicode61'); BEGIN",
       );
       const add = scratch.prepare(
         "INSERT INTO records(rowid,body) VALUES(?,?)",
@@ -281,15 +260,6 @@ function resultReader(
       const best = matched.find((row) => row.state !== "stale") ?? matched[0];
       if (!best) return { total: 0, truncated, best: null };
       const payload = JSON.parse(String(best.payload_json)) as ProcessorJson;
-      const text = extractProjectionFields(payload)
-        .text.replace(/\s+/gu, " ")
-        .trim();
-      scratch.prepare("INSERT INTO shown(body) VALUES(?)").run(text);
-      const shown = scratch
-        .prepare(
-          "SELECT highlight(shown,0,?,?) AS text FROM shown WHERE shown MATCH ?",
-        )
-        .get(START, END, tokens.join(" OR "));
       return {
         total: matched.length,
         truncated,
@@ -298,7 +268,7 @@ function resultReader(
           record_id: String(best.record_id),
           processor_id: String(best.processor_id),
           freshness: best.state === "stale" ? "stale" : "current",
-          ...markedText(String(shown?.text ?? text)),
+          text: extractProjectionFields(payload).text,
         },
       };
     } finally {
@@ -339,9 +309,7 @@ export function matchSearchEvidence(
     );
     const papers = ids.map((id) => ({
       literature_id: id,
-      abstract: resultTokens
-        ? ((abstract.get(id)?.abstract ?? null) as string | null)
-        : null,
+      abstract: (abstract.get(id)?.abstract ?? null) as string | null,
       ...passages(id),
       results: results(id),
     }));
