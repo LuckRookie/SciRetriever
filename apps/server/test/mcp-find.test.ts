@@ -301,6 +301,9 @@ describe("find and check_quote", () => {
     });
     expect(narrow.text).toContain("同时满足 venue、years、material");
     expect(narrow.text).not.toContain("- 去掉 venue");
+    expect(none.text).not.toContain("换成英文词");
+    const chinese = await find({ query: "钙钛矿" });
+    expect(chinese.text).toContain("换成英文词再查一次");
     const years = await find({ query: "zeolite", years: "1990-1995" });
     expect(years.text).toContain("- 去掉 years：有 13 篇");
     for (const [open, n] of [
@@ -345,7 +348,7 @@ describe("find and check_quote", () => {
     expect(whole.error).toBe(false);
     expect(whole.text).toMatch(/^▌一字不差。/u);
     expect(whole.text).toMatch(
-      /▌id \S+ · 第 1 页 · 全文，已校对\n(?:[^▌].*\n)+▌\[t1\.[^\]]+\] 所在的整句：\nThe clean/u,
+      /▌id \S+ · 第 1 页 · 小节“Results” · 全文，已校对\n(?:[^▌].*\n)+▌\[t1\.[^\]]+\] 所在的整句：\nThe clean/u,
     );
     expect(whole.text).toContain(`▌id ${e.id}`);
     // The whole sentence, not only what was quoted of it.

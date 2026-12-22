@@ -6,7 +6,7 @@ export interface TextUnit {
   readonly start: number;
   readonly end: number;
 }
-/** A heading, bookmark or caption the reader can go to. */
+/** A heading, bookmark or caption (with its `text`) the reader can go to. */
 export interface Entry {
   readonly title: string;
   readonly level: number;
@@ -14,6 +14,7 @@ export interface Entry {
   /** Sections of a parsed text only. */
   readonly start?: number;
   readonly end?: number;
+  readonly text?: string;
 }
 const JOIN_BYTES = 400;
 const SPLIT_BYTES = 2_400;
@@ -138,7 +139,12 @@ export function captionsOf(
   for (const { text, page } of blocks) {
     const at = page === null ? null : label(text.slice(0, 200));
     if (at && CAPTION.test(at.rest) && !SENTENCE.test(at.rest))
-      found.set(`${at.title} ${page}`, { title: at.title, level: 1, page });
+      found.set(`${at.title} ${page}`, {
+        title: at.title,
+        level: 1,
+        page,
+        text,
+      });
   }
   return [...found.values()].sort((a, b) => a.page! - b.page!);
 }

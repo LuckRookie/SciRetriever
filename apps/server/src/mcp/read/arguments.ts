@@ -1,6 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { ReadProblem, takeArguments } from "../agent-arguments.js";
 import { parsePlace, type TextPlace } from "../place.js";
+import { captionQuery } from "./passages.js";
 import { args } from "./voice.js";
 
 const PARTS = [
@@ -27,10 +28,13 @@ export const READ_TOOL: Tool = {
     type: "object",
     properties: {
       paper: text(300, "Paper id or DOI."),
-      pages: text(40, "PDF pages from 1, like 3 or 3-5."),
+      pages: text(
+        40,
+        "PDF pages from 1, like 3 or 3-12; some 6 to 12 fit one answer.",
+      ),
       section: text(
         300,
-        "Section title, or its own number, as on the card; or a figure or table like Figure 3.",
+        "Section title, or its own number, as on the card; or a figure or table like Figure 3, shown as an image with its caption.",
       ),
       place: text(60, "A place from another answer; gives the text around it."),
       part: {
@@ -47,7 +51,7 @@ export const READ_TOOL: Tool = {
         default: "text",
         description: `image: the PDF page, at most ${IMAGE_MAX_PAGES} pages.`,
       },
-      more: text(8_000, "Continues a cut answer."),
+      more: text(8_000, "Only when an answer gives one."),
     },
     required: ["paper"],
     additionalProperties: false,
@@ -100,15 +104,7 @@ function parseMore(value: string): ReadTarget & { after: ReadPosition } {
     if (
       PARTS.includes(token.part) &&
       FORMS.includes(token.as) &&
-      typeof token.after.content === "string" &&
-      [token.section ?? "", token.file ?? ""].every(
-        (given) => typeof given === "string",
-      ) &&
-      [
-        token.after.page,
-        token.after.byte,
-        ...(token.pages ? [token.pages.from, token.pages.to] : []),
-      ].every((n) => Number.isSafeInteger(n) && n >= 0)
+      typeof token.after.content === "string"
     )
       return token;
   } catch {
@@ -175,7 +171,10 @@ export function parseReadArguments(
   return {
     paper,
     part,
-    as: (given.as ?? "text") as ReadTarget["as"],
+    as: (given.as ??
+      (range === "section" && captionQuery(section!)
+        ? "image"
+        : "text")) as ReadTarget["as"],
     ...(place ? { place } : {}),
     ...(range === "section" ? { section: section! } : {}),
     ...(range === "pages" ? { pages: parsePages(given.pages!) } : {}),

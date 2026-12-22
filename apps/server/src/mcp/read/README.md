@@ -10,6 +10,7 @@ Agent 给一篇文献，就能读到它：系统选手上最好的材料，写�
 - [card.ts](card.ts)：只写 `paper` 时的概况。
 - [material.ts](material.ts)：打开解析过的全文或 PDF 自带的文字，找小节、书签与图表。
 - [passages.ts](passages.ts)：段落的合并与切分、一页 PDF 文字的整理、图题与标题的辨认，都是纯函数。
+- [portion.ts](portion.ts)：一次给哪些段落：整页为单位，一页太长才在页内断开，纯函数。
 - [parts.ts](parts.ts)：概览、参考文献、笔记与划线、加工结果、附件清单。
 
 正文与图像来自 [PDF 文字读取](../../proofread/pdf-text.ts)、[页面图像](../../proofread/pdf-pages.ts)和[文档读取服务](../../document/read.ts)，这里不另做一套。位置见 [place.ts](../place.ts)。

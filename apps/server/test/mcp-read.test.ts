@@ -34,6 +34,7 @@ import {
   type DocumentReadService,
 } from "../src/document/read.js";
 import { SqliteWorkerError } from "../src/storage/sqlite/worker.js";
+import { portionOf } from "../src/mcp/read/portion.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { PdfTextError, type PdfTextReader } from "../src/proofread/pdf-text.js";
 import { resolveMupdfRuntime } from "../src/proofread/mupdf.js";
@@ -222,7 +223,15 @@ describe("read: papers with only a PDF", () => {
     id.long = await add(
       5,
       "Long pages",
-      paperPdf(Array.from({ length: 8 }, (_, i) => lines(`page ${i + 1}`, 50))),
+      paperPdf([
+        ...Array.from({ length: 8 }, (_, i) => lines(`page ${i + 1}`, 50)),
+        // More than an answer holds; `y` leaves 2 points between lines.
+        Array.from({ length: 370 }, (_, i) => ({
+          text: `Word ${i + 1} of the long page ${"and of its small print ".repeat(3)}`,
+          x: 40,
+          y: 760 + 12 * i,
+        })),
+      ]),
     );
     id.trap = await add(
       6,
@@ -290,7 +299,7 @@ describe("read: papers with only a PDF", () => {
     expect(two.text.indexOf("Line 6 about methods")).toBeLessThan(
       two.text.indexOf("Right column begins here."),
     );
-    expect(two.text).toContain('下一步：pages: "4"');
+    expect(two.text).not.toContain("接着读");
     expect(two.text).not.toMatch(internals);
     expect(places(two.text).map((p) => p.place.split(".")[0])).toEqual(
       expect.arrayContaining(["p2", "p3"]),
@@ -298,7 +307,7 @@ describe("read: papers with only a PDF", () => {
     // A number is as good as a string; the last page has no next one.
     const last = await mcp.read({ paper: id.paper, pages: 6 });
     expect(last.text).toContain("about conclusion");
-    expect(last.text).not.toContain("下一步");
+    expect(last.text).not.toContain("接着读");
   });
 
   it("goes to a section by its bookmark and to a figure by its caption", async () => {
@@ -322,6 +331,20 @@ describe("read: papers with only a PDF", () => {
       expect(figure.text).toContain("第 3 页的图像，共 6 页");
       expect(figure.images).toHaveLength(1);
     }
+    // A figure is to be seen: its image comes unasked, with what it says.
+    const seen = await mcp.read({ paper: id.paper, section: "Figure 3" });
+    expect(seen.images).toHaveLength(1);
+    expect(seen.text).toContain(
+      "\nFigure 3. Growth rate against temperature.\n",
+    );
+    expect(seen.text).toContain('这一页的文字：pages: "3"');
+    const words = await mcp.read({
+      paper: id.paper,
+      section: "Figure 3",
+      as: "text",
+    });
+    expect(words.images).toHaveLength(0);
+    expect(words.text).toContain("The rate rises with temperature.");
     const missing = await mcp.read({ paper: id.paper, section: "Figure 9" });
     expect(missing.error).toBe(true);
     expect(missing.text).toContain("第 3 页有图 3");
@@ -348,27 +371,48 @@ describe("read: papers with only a PDF", () => {
     expect(first.text).toContain("没有写页码，给的是第 1 页");
   });
 
-  it("continues a cut answer until every line was read once", async () => {
-    let args: Record<string, unknown> = { paper: id.long, pages: "2-7" },
-      seen = "",
+  it("ends an answer with a page, says which pages it gives, and loses no line", async () => {
+    // Seven pages of 5 KB: six fit, the seventh does not.
+    const first = await mcp.read({ paper: id.long, pages: "2-20" });
+    expect(own(first.text)).toMatch(
+      /^▌第 2–\d 页（要的是第 2–9 页），共 9 页。/u,
+    );
+    expect(moreIn(first.text)).toBeUndefined();
+    let args: Record<string, unknown> | null = {
+        paper: id.long,
+        pages: "2-9",
+      },
       calls = 0;
-    for (;;) {
-      const part = await mcp.read(args);
-      expect(part.error).toBe(false);
-      expect(Buffer.byteLength(part.text)).toBeLessThan(16_000);
-      seen += part.text;
-      calls++;
-      const more = moreIn(part.text);
-      if (!more) break;
-      args = { paper: id.long, more };
+    const texts: string[] = [];
+    while (args) {
+      const { error, text } = await mcp.read(args);
+      expect(error).toBe(false);
+      expect(Buffer.byteLength(text)).toBeLessThan(34_000);
+      expect(++calls).toBeLessThan(6);
+      texts.push(text);
+      const next = /接着读：(pages|more): "([^"]+)"/u.exec(text);
+      args = next && { paper: id.long, [next[1]!]: next[2] };
     }
-    expect(calls).toBeGreaterThan(1);
-    for (let page = 2; page <= 7; page++)
+    const seen = texts.join("\n");
+    for (let page = 2; page <= 8; page++) {
       for (let line = 1; line <= 50; line++)
         expect(seen.split(`Line ${line} about page ${page}:`)).toHaveLength(2);
+      // No page is spread over two answers.
+      expect(
+        texts.filter((t) => t.includes(`about page ${page}:`)),
+      ).toHaveLength(1);
+    }
     expect(seen).not.toContain("about page 1:");
-    expect(seen).not.toContain("about page 8:");
-    const elsewhere = await mcp.read({ ...args, paper: id.other });
+    // Only the last page is longer than an answer; it alone is cut inside.
+    for (let line = 1; line <= 370; line++)
+      expect(seen.split(`Word ${line} of the long page`)).toHaveLength(2);
+    const cut = texts.filter((t) => moreIn(t));
+    expect(cut).toHaveLength(1);
+    expect(cut[0]).toContain("第 9 页的一部分（要的是第 9 页）");
+    const elsewhere = await mcp.read({
+      paper: id.other,
+      more: moreIn(cut[0]!),
+    });
     expect(elsewhere.error).toBe(true);
     expect(elsewhere.text).toContain("去掉 more");
   });
@@ -627,6 +671,27 @@ describe("read: papers with only a PDF", () => {
     } finally {
       await weak.close();
     }
+    // A bracket without a name, alone on its line, is a formula in pieces; one
+    // within a line is mostly a bond or a sign.
+    for (const [block, marked] of [
+      ["E =\n\uFFFD\nmax x\n(2)", true],
+      ["The C\uFFFDC bond is weak.", false],
+    ] as const) {
+      const odd = await connect({
+        ...q,
+        pdfText: {
+          read: async () => ({
+            page_count: 1,
+            pages: [{ page: 1, blocks: [block], cut: false }],
+            bookmarks: [],
+            locked: false,
+          }),
+        } as unknown as PdfTextReader,
+      });
+      const { text } = await odd.read({ paper: id.paper, pages: "1" });
+      await odd.close();
+      expect(text.includes("公式没有认全"), block).toBe(marked);
+    }
   });
 
   it("says that a paper is in the trash, by DOI as by id", async () => {
@@ -857,6 +922,56 @@ describe("read: passages and places", () => {
     }
     const solid = Buffer.from("金".repeat(50));
     expect(cutEnd(solid, 0, solid.length, 100)).toBe(99);
+  });
+  it("gives whole pages of a parsed text, whatever the order of its paragraphs", () => {
+    const unit = (page: number | null, start: number) => ({
+        page,
+        start,
+        end: start + 10,
+      }),
+      size = () => 10,
+      take = (
+        units: ReturnType<typeof unit>[],
+        pages?: { from: number; to: number },
+        read?: { continued: boolean },
+      ) => {
+        const { chosen, left, given, rest } = portionOf(
+          pages,
+          9,
+          units,
+          size,
+          30,
+          read,
+        );
+        return { starts: chosen.map((u) => u.start), left, given, rest };
+      };
+    // The first paragraph begins on page 2; a caption of page 3 comes late;
+    // page 5 has no text of its own.
+    const text = [unit(2, 0), unit(3, 10), unit(4, 20), unit(3, 30)];
+    expect(take([...text, unit(6, 40)], { from: 3, to: 6 })).toEqual({
+      starts: [0, 10, 30],
+      left: undefined,
+      given: { from: 3, to: 3 },
+      rest: { from: 4, to: 6 },
+    });
+    expect(take(text.slice(1, 3), { from: 3, to: 5 })).toMatchObject({
+      given: { from: 3, to: 5 },
+      rest: undefined,
+    });
+    const long = [1, 2, 3, 4].map((n) => unit(4, n * 10));
+    expect(
+      take([...long, unit(5, 50)], { from: 2, to: 5 }, { continued: true }),
+    ).toMatchObject({
+      starts: [10, 20, 30],
+      left: { start: 40 },
+      given: { from: 4, to: 4 },
+    });
+    // An old text without page numbers goes on by its bytes.
+    expect(take([1, 2, 3, 4].map((n) => unit(null, n)))).toMatchObject({
+      starts: [1, 2, 3],
+      left: { start: 4 },
+      given: undefined,
+    });
   });
   it("tells captions from sentences and headings by number or name", () => {
     const captions = captionsOf(

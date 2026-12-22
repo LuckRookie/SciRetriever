@@ -18,6 +18,7 @@ import {
   captionQuery,
   captionsOf,
   findEntries,
+  pdfPageText,
   textOf,
   type Entry,
   type TextUnit,
@@ -87,6 +88,8 @@ export interface Target {
   readonly pages?: PageRange;
   /** A section of the parsed text, which is read without its neighbours. */
   readonly section?: Entry;
+  /** What the caption says when a figure or table was asked for. */
+  readonly caption?: string;
 }
 export const pageName = ({ from, to }: PageRange) =>
   from === to
@@ -164,27 +167,23 @@ export class Materials {
   }
   /** Figures and tables by their captions, and how far the search went. */
   async captions(source: Source, parsed: Parsed | null, scanned?: PdfText) {
-    if (parsed?.count)
-      return {
-        captions: captionsOf(
-          parsed.segments.map((s) => ({
-            page: s.page,
-            text: textOf(parsed.bytes, s),
-          })),
-        ),
-        checked: "",
-      };
-    const pdf =
-        scanned ??
-        (await this.pdf(source, { from: 1, to: PDF_TEXT_MAX_PAGES })),
-      read = pdf.pages.length;
+    const pdf = parsed?.count
+        ? null
+        : (scanned ??
+          (await this.pdf(source, { from: 1, to: PDF_TEXT_MAX_PAGES }))),
+      texts = pdf
+        ? pdf.pages.map(pdfPageText)
+        : [{ source: parsed!.bytes, units: parsed!.segments }];
     return {
       captions: captionsOf(
-        pdf.pages.flatMap(({ blocks, page }) =>
-          blocks.map((text) => ({ text, page })),
+        texts.flatMap(({ source: bytes, units }) =>
+          units.map((u) => ({ page: u.page, text: textOf(bytes, u) })),
         ),
       ),
-      checked: read < pdf.page_count ? `（只查了前 ${read} 页）` : "",
+      checked:
+        pdf && pdf.pages.length < pdf.page_count
+          ? `（只查了前 ${pdf.pages.length} 页）`
+          : "",
     };
   }
   async section(
@@ -195,16 +194,17 @@ export class Materials {
     const caption = captionQuery(name);
     if (caption) {
       const { captions, checked } = await this.captions(source, parsed),
-        pages = captions.flatMap((c) => (c.title === caption ? c.page! : [])),
-        page = pages[0];
-      if (pages.length > 1)
+        found = captions.filter((c) => c.title === caption),
+        page = found[0]?.page;
+      if (found.length > 1)
         throw new ReadProblem(
-          `第 ${pages.join("、")} 页都有像“${caption}”图题的文字，分不清是哪一处。用 pages 写其中一页，例如 pages: "${page}"。`,
+          `第 ${found.map((c) => c.page).join("、")} 页都有像“${caption}”图题的文字，分不清是哪一处。用 pages 写其中一页，例如 pages: "${page}"。`,
         );
       if (page)
         return {
           name: `“${caption}”的图题在第 ${page} 页；给的是整页，图本身也可能在前后一页`,
           pages: { from: page, to: page },
+          caption: found[0]!.text!,
         };
       throw new ReadProblem(
         `没找到“${caption}”的图题或表题${checked}。${captions.length ? `找到的：${captionList(captions)}。` : ""}可以用 as: "image" 按页看图。`,

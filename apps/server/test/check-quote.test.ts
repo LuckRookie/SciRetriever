@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compareQuote } from "../src/mcp/quote/compare.js";
-import { QUOTE_CASES } from "./quote-cases.js";
+import { QUOTE_CASES, WRONG_WORDS } from "./quote-cases.js";
 
 const units = (...texts: readonly string[]) =>
   texts.map((text, i) => {
@@ -62,6 +62,30 @@ describe("what may be said of a quote", () => {
     ] as const)
       expect(said(quote, source)).toEqual({ ...none, same: true });
     expect(said("stable films", "These are not stable films.").cut).toBe(true);
+  });
+
+  it("points at the wrong word, not at a heading with the same words", () => {
+    for (const { quote, source, ...told } of WRONG_WORDS)
+      expect(compare(quote, source), quote).toMatchObject(told);
+    // Any word of a sentence, under any heading made of three of its words.
+    const words =
+      "Every measured surface of thin copper oxide films relaxes slowly under dry argon above room temperature".split(
+        " ",
+      );
+    for (const [i, word] of words.entries())
+      for (let k = 0; k < words.length; k++) {
+        const heading = [0, 5, 9].map((n) => words[(k + n) % words.length]),
+          quote = [...words.slice(0, i), "zebra", ...words.slice(i + 1)],
+          found = compare(
+            `${quote.join(" ")}.`,
+            `${heading.join(" ")}\n\n${words.join(" ")}. Then more.`,
+          );
+        expect(found, `${word} under ${heading.join(" ")}`).toMatchObject({
+          added: ["zebra"],
+          sentence: `${words.join(" ")}.`,
+        });
+        expect(found!.missing).toContain(word);
+      }
   });
 
   it("sees what is around a quote in the next paragraph and beyond a batch", () => {

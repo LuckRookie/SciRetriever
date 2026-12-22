@@ -235,3 +235,49 @@ export const QUOTE_CASES: Readonly<Record<string, QuoteGroup>> = {
     ],
   },
 };
+
+/** A quote with a wrong word, and what the answer has to point at. */
+export const WRONG_WORDS: readonly {
+  readonly quote: string;
+  readonly source: string;
+  readonly added: readonly string[];
+  readonly missing: readonly string[];
+  readonly sentence: string;
+}[] = [
+  {
+    // The heading has words of the sentence, so its pieces count twice.
+    quote:
+      "Evaluation in retrosynthesis is largely constrained by three realities.",
+    source:
+      "Pitfalls and Best Practice for Retrosynthesis Evaluation\n\nEvaluation in retrosynthesis is largely constrained by two realities. First, a route is long.",
+    added: ["three"],
+    missing: ["two"],
+    sentence:
+      "Evaluation in retrosynthesis is largely constrained by two realities.",
+  },
+  {
+    // The next sentence begins with a small letter; it is still not meant.
+    quote:
+      "Evaluation in retrosynthesis is largely constrained by three realities.",
+    source:
+      "Retrosynthesis Evaluation\n\nEvaluation in retrosynthesis is largely constrained by two realities. pH is one.",
+    added: ["three"],
+    missing: ["two"],
+    sentence:
+      "Evaluation in retrosynthesis is largely constrained by two realities. pH is one.",
+  },
+  {
+    quote: "Growth of the films stops at 700 K.",
+    source: "## Growth of the films\nGrowth of the films stops at 600 K.",
+    added: ["700"],
+    missing: ["600"],
+    sentence: "Growth of the films stops at 600 K.",
+  },
+  {
+    quote: "催化剂在空气中不稳定。",
+    source: "催化剂在空气中\n\n催化剂在空气中很稳定。",
+    added: ["不"],
+    missing: ["很"],
+    sentence: "催化剂在空气中很稳定。",
+  },
+];

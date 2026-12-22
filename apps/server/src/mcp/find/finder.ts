@@ -169,6 +169,10 @@ class Finder {
         page.match_index_unavailable &&
           "正文或加工结果的索引现在读不了，可能漏掉在那里命中的文献。",
         page.match_index_stale && "索引还没跟上最近的改动，可能有漏。",
+        /\p{sc=Han}/u.test(words ?? "") &&
+          total <= 3 &&
+          !(cursor || listed || later) &&
+          "检索词是中文，查到的很少；文献多半是英文的，换成英文词再查一次。",
       ]),
       [unread, evidence] = await Promise.all([
         bodies && !later && !listed && this.unread(query, look_in),
@@ -361,7 +365,7 @@ class Finder {
       `没有找到。查的是${scope}${words ? `的${LOOKED[look_in]}，“${clip(named(words), 200)}”里的词要全部出现` : ""}${given.length ? `，同时满足 ${given.map(([name]) => name).join("、")}` : ""}。`,
       known && `可以这样改：\n${known}`,
       words
-        ? "- 少写几个词，或换个说法；外文文献用外文词找"
+        ? "- 少写几个词，或换个说法"
         : query.identifiers &&
           "库里没有这个标识的文献。可以按标题再找一次，或用 add_literatures 加进来（会联网，先问使用者）。",
     ]);

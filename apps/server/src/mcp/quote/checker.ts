@@ -12,7 +12,7 @@ import { NO_PDF, pdfProblem } from "../read/card.js";
 import { findPaper } from "../read/find.js";
 import { LEVELS, Materials, type Source } from "../read/material.js";
 import { pdfPageText } from "../read/passages.js";
-import { args, quoted, said, type Answer } from "../read/voice.js";
+import { args, named, quoted, said, type Answer } from "../read/voice.js";
 import { compareQuote, type Comparison, type QuoteUnit } from "./compare.js";
 
 export const CHECK_QUOTE_TOOL: Tool = {
@@ -77,7 +77,7 @@ class Checker {
   /** Compares some paragraphs; whether they have the quote itself. */
   private compare(
     paper: Paper,
-    level: string,
+    level: (start: number) => string,
     units: readonly QuoteUnit[],
     kind?: "text" | "pdf",
     inner?: readonly [number, number],
@@ -89,7 +89,7 @@ class Checker {
     const { page, start, source } = near.units[0]!,
       { end } = near.units.filter((unit) => unit.source === source).at(-1)!,
       place = kind ? placeOf(kind, page, source, { start, end }) : null,
-      found = { ...near, paper, level, place };
+      found = { ...near, paper, level: level(start), place };
     this.found = best?.exact ? [...this.found, found] : [found];
     return near.exact;
   }
@@ -101,9 +101,16 @@ class Checker {
       parsed = main && (await materials.parsed(main));
     if (materials.damaged)
       notes.add("解析过的全文损坏，读不出来，没有核对它；请告诉使用者。");
-    const [level, kind] = parsed
-      ? ([LEVELS[parsed.level], "text"] as const)
-      : ([LEVELS.pdf, "pdf"] as const);
+    const kind = parsed ? "text" : "pdf",
+      // The innermost section with a title of its own comes last.
+      level = (start: number) => {
+        const inside = parsed?.sections.filter(
+            (s) =>
+              s.start! <= start && start < s.end! && s.title !== "（没有标题）",
+          ),
+          title = inside?.at(-1)?.title;
+        return `${title ? `小节“${named(title)}” · ` : ""}${LEVELS[parsed?.level ?? "pdf"]}`;
+      };
     try {
       // A quote may run over from one batch into the next, and what is around
       // it counts: the unit at either end is there only to be seen beside it.
@@ -136,7 +143,7 @@ class Checker {
       notes.add(`PDF 没有核对完：${pdfProblem(error)}`);
     }
     const source = Buffer.from(paper.literature.metadata.abstract ?? "");
-    this.compare(paper, "书目里的摘要", [
+    this.compare(paper, () => "书目里的摘要", [
       { source, page: null, start: 0, end: source.length },
     ]);
   }

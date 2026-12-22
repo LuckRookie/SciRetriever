@@ -43,16 +43,19 @@ import {
   textOf,
   type TextUnit,
 } from "./passages.js";
+import { portionName, portionOf, type Portion } from "./portion.js";
 import { args, NOTICE, quoted, said, type Answer } from "./voice.js";
 
-/** Bytes of text in one answer; the rest is reached with `more`. */
-const ANSWER_BYTES = 12_000;
+/** Bytes of text in one answer; Codex cuts what a tool returns at 40 KB. */
+const ANSWER_BYTES = 32_000;
 const CONTEXT_BYTES = 3_000;
 const FILE_MAX_BYTES = 32 * 1024 * 1024;
 const FIGURE = "[图]";
+/** A tall bracket or sum without a name, on a line of its own in a formula. */
+const BRACKET = /^[\uFFFD\uF8EB-\uF8FE]$/mu;
 
+/** A stretch of the text as shown, with the tool's line ahead of it. */
 interface Passage extends TextUnit {
-  readonly place: string | null;
   readonly text: string;
 }
 /** The parsed text links its images by file; a reader sees them on the page. */
@@ -112,12 +115,12 @@ class PaperReader {
     return r.place ? this.place(main, r.place) : this.source(main, r.pages);
   }
   /** Arguments that go on from here, in the same file. */
-  private go(on: Record<string, string>): string {
-    return args({ ...on, file: this.fileName });
-  }
-  private look({ from, to }: PageRange): string {
+  private go({ from, to }: PageRange, as?: string): string {
     const pages = from === to ? `${from}` : `${from}-${to}`;
-    return this.go({ pages, as: "image" });
+    return args({ pages, as, file: this.fileName });
+  }
+  private look(pages: PageRange): string {
+    return this.go(pages, "image");
   }
   /** The only place where the tool's words and the paper's come together. */
   private answer(
@@ -158,6 +161,12 @@ class PaperReader {
   private more(after: ReadPosition): string {
     return `还没完，接着读：${args({ more: moreOf(this.request, after) })}`;
   }
+  /** On to the next pages; within a page only where it is too long. */
+  private onward({ rest, left }: Portion, content: string, as?: string) {
+    return left
+      ? this.more({ page: left.page ?? 0, byte: left.start, content })
+      : rest && `还没完，接着读：${this.go(rest, as)}`;
+  }
   private resume(content: string): ReadPosition | undefined {
     const { after } = this.request;
     if (after && after.content !== content)
@@ -169,7 +178,7 @@ class PaperReader {
   private within(from: number, count: number | null) {
     if (count !== null && from > count)
       throw new ReadProblem(
-        `没有第 ${from} 页：这份 PDF 共 ${count} 页，写 1 到 ${count} 之间的页码（从 1 起，不是期刊上印的页码），例如 ${this.go({ pages: `${count}` })}。`,
+        `没有第 ${from} 页：这份 PDF 共 ${count} 页，写 1 到 ${count} 之间的页码（从 1 起，不是期刊上印的页码），例如 ${this.go({ from: count, to: count })}。`,
       );
   }
 
@@ -199,9 +208,17 @@ class PaperReader {
       );
     }
     // A parsed text without page numbers cannot answer for a page.
-    return parsed && (parsed.count || target.section || !pages)
-      ? this.parsedText(parsed, target)
-      : this.pdfText(source, target);
+    if (!parsed || (!parsed.count && !target.section && pages))
+      return this.pdfText(source, target);
+    const { bytes, level, content, count } = parsed,
+      units = this.segments(parsed, target);
+    return this.passages(
+      target,
+      count,
+      LEVELS[level],
+      content,
+      this.cut("text", bytes, units, this.resume(content)?.byte),
+    );
   }
   private segments(
     { segments, count }: Parsed,
@@ -229,25 +246,20 @@ class PaperReader {
   ): Passage[] {
     return joinUnits(bytes, units)
       .filter((u) => u.start >= from)
-      .map((unit) => ({
-        ...unit,
-        text: shown(textOf(bytes, unit)),
-        place:
-          this.fileName === undefined
-            ? placeOf(kind, unit.page, bytes, unit)
-            : null,
-      }));
-  }
-  private parsedText(parsed: Parsed, target: Target): CallToolResult {
-    const { bytes, level, content, count } = parsed,
-      from = this.resume(content)?.byte;
-    return this.passages(
-      target,
-      count,
-      LEVELS[level],
-      this.cut("text", bytes, this.segments(parsed, target), from),
-      (next) => next && { page: 0, byte: next.start, content },
-    );
+      .map((unit) => {
+        const text = shown(textOf(bytes, unit)),
+          mark = [
+            this.fileName === undefined &&
+              `[${placeOf(kind, unit.page, bytes, unit)}]`,
+            kind === "pdf" &&
+              BRACKET.test(text) &&
+              `这一段的公式没有认全，看图：${this.look({ from: unit.page!, to: unit.page! })}`,
+          ].filter(Boolean);
+        return {
+          ...unit,
+          text: mark.length ? `${said(mark.join(" "))}\n${text}` : text,
+        };
+      });
   }
   private async pdfText(source: Source, target: Target) {
     const pages = target.pages ?? { from: 1, to: Number.MAX_SAFE_INTEGER },
@@ -266,7 +278,6 @@ class PaperReader {
             page: page.page,
             start: at,
             end: at,
-            place: null,
             text: said(what),
           });
         if (!readable)
@@ -289,30 +300,23 @@ class PaperReader {
       { ...target, pages },
       pdf.page_count,
       LEVELS.pdf,
+      content,
       passages,
-      (next) =>
-        next
-          ? { page: next.page!, byte: next.start, content }
-          : last < Math.min(pages.to, pdf.page_count)
-            ? { page: last + 1, byte: 0, content }
-            : undefined,
+      last,
     );
   }
   /** What is read, where it stands and what kind of text it is. */
   private heading(
-    { name, pages, section }: Target,
+    target: Target,
     count: number | null,
+    portion: Portion,
     ...rest: readonly string[]
   ): string {
-    const to = pages && Math.min(pages.to, count ?? pages.to),
-      where = section
-        ? ""
-        : pages
-          ? pageName({ from: pages.from, to: to! })
-          : "整篇";
     return [
-      name,
-      [where, count && `共 ${count} 页`].filter(Boolean).join("，"),
+      target.name,
+      [portionName(portion, target), count && `共 ${count} 页`]
+        .filter(Boolean)
+        .join("，"),
       this.fileName === undefined ? "" : `附件 ${this.fileName}`,
       ...rest,
     ]
@@ -325,46 +329,35 @@ class PaperReader {
     target: Target,
     count: number | null,
     level: string,
+    content: string,
     passages: readonly Passage[],
-    position: (next: Passage | undefined) => ReadPosition | undefined,
+    read = Infinity,
   ): CallToolResult {
-    let size = 0,
-      n = 0;
-    const lines: string[] = [];
-    for (const { page, place, text } of passages) {
-      size += Buffer.byteLength(text);
-      if (n && size > ANSWER_BYTES) break;
-      if (
-        page &&
-        page !== passages[n - 1]?.page &&
-        passages.at(-1)!.page !== passages[0]!.page
-      )
-        lines.push(said(`第 ${page} 页`));
-      if (place) lines.push(said(`[${place}]`));
-      lines.push(text);
-      n++;
-    }
-    const more = position(passages[n]),
-      { pages, section } = target,
-      to = pages && !section && Math.min(pages.to, count ?? pages.to),
-      from = passages[0]?.page,
-      last = passages[n - 1]?.page,
-      body = lines.join("\n");
+    const portion = portionOf(
+        target.pages,
+        count,
+        passages,
+        ({ text }) => Buffer.byteLength(text) + 1,
+        ANSWER_BYTES,
+        { continued: !!this.request.after, read },
+      ),
+      { chosen, given } = portion,
+      body = chosen
+        .flatMap(({ page, text }, n) =>
+          page && page !== chosen[n - 1]?.page
+            ? [said(`第 ${page} 页`), text]
+            : text,
+        )
+        .join("\n");
     return this.answer({
-      head: this.heading(target, count, level),
+      head: this.heading(target, count, portion, level),
       body,
       next: [
         // Even a corrected text leaves its figures on the page.
-        from &&
-          last &&
+        given &&
           (level !== LEVELS.proofread || body.includes(FIGURE)) &&
-          `看图、公式和表格：${this.look({ from, to: last })}`,
-        more
-          ? this.more(more)
-          : !!to &&
-            !!count &&
-            to < count &&
-            `下一步：${this.go({ pages: `${to + 1}` })}`,
+          `看图、公式和表格：${this.look(given)}`,
+        this.onward(portion, content),
       ]
         .filter(Boolean)
         .join("\n"),
@@ -376,9 +369,18 @@ class PaperReader {
     target: Target,
   ): Promise<CallToolResult> {
     const { content, count } = parsed,
-      chosen = this.segments(parsed, target),
-      end = Math.max(...chosen.map((s) => s.end)),
-      start = this.resume(content)?.byte ?? chosen[0]!.start;
+      from = this.resume(content)?.byte,
+      // A translation is about as long as its original.
+      portion = portionOf(
+        target.pages,
+        count,
+        this.segments(parsed, target).filter((s) => s.end > (from ?? 0)),
+        (s) => s.end - s.start,
+        ANSWER_BYTES,
+        { continued: from !== undefined },
+      ),
+      end = Math.max(...portion.chosen.map((s) => s.end)),
+      start = from ?? portion.chosen[0]!.start;
     const read = await this.q
       .documentRead!.slice(
         {
@@ -400,15 +402,18 @@ class PaperReader {
           );
         throw error;
       });
-    const at = read.actual_range?.end_utf8 ?? end;
+    const at = read.actual_range?.end_utf8 ?? end,
+      given =
+        at < end ? { ...portion, left: { page: null, start: at } } : portion;
     return this.answer({
       head: this.heading(
         target,
         count,
+        given,
         "机器译文，可能有错，没译出的段落是原文；引用要用原文，去掉 as 再读一次",
       ),
       body: shown(read.text),
-      next: at < end ? this.more({ page: 0, byte: at, content }) : "",
+      next: this.onward(given, content, "translation") ?? "",
     });
   }
 
@@ -459,9 +464,7 @@ class PaperReader {
         ),
         ...part("下文", place.end, near.at(-1)?.end ?? place.end),
       ].join("\n"),
-      next: page
-        ? `读整页：${this.go({ pages: `${page}` })}`
-        : "读前后更多：用 section。",
+      next: pages ? `读整页：${this.go(pages)}` : "读前后更多：用 section。",
     });
   }
 
@@ -484,8 +487,10 @@ class PaperReader {
     return this.answer(
       {
         head: `${target.name && `${target.name}。`}${pageName({ from, to })}的图像，共 ${count} 页${this.fileName === undefined ? "" : `，附件 ${this.fileName}`}。${target.pages ? "" : "没有写页码，给的是第 1 页。"}`,
-        next:
-          to < last
+        body: shown(target.caption ?? ""),
+        next: target.caption
+          ? `这一页的文字：${this.go({ from, to })}`
+          : to < last
             ? `一次最多 ${IMAGE_MAX_PAGES} 页，接着看：${this.look({ from: to + 1, to: last })}`
             : !target.pages && count > 1
               ? `看别的页：${this.look({ from: 2, to: 2 })}`

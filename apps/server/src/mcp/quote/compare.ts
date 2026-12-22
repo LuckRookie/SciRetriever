@@ -58,6 +58,8 @@ const line = (markdown: string) =>
       .replace(/\u00AD\s*\n\s*/gu, "")
       .replace(LINE_END, BREAK),
   ).text;
+/** A blank line or the end of a heading, where no sentence goes on. */
+const PARAGRAPH = /\n(?:[ \t]*\n\s*|(?<=^ {0,3}#{1,6}[ \t][^\n]*\n))/gmu;
 /** The text in one way of writing, and where each of its characters was. */
 function levelled(text: string, broken: (typeof BREAKS)[number]) {
   let out = "",
@@ -126,14 +128,14 @@ function letters(text: string) {
   return { out, at };
 }
 /** The stretch that has the most of the quote's groups of three letters. */
-function nearest(quote: string, text: string): [Span, number] | null {
+function nearest(quote: string, text: string, bounds: readonly Span[]) {
   const q = letters(quote).out,
     { out, at } = letters(text),
     size = Math.min(GRAM, q.length),
     wide = q.length - size + 1,
-    grams = new Set(
-      Array.from({ length: wide }, (_, i) => q.slice(i, i + size)),
-    );
+    groups = (of: string) => Array.from(of, (_, i) => of.slice(i, i + size)),
+    tail = q.slice(-2 * GRAM),
+    grams = new Set(groups(q));
   let held = 0,
     most = 0,
     best = 0;
@@ -143,13 +145,33 @@ function nearest(quote: string, text: string): [Span, number] | null {
     if (held > most) [most, best] = [held, i];
   }
   if (!size || most / wide < NEAR) return null;
-  let from = Math.max(0, best - wide + 1);
-  while (!has(from)) from++;
-  // As long as the quote at least: what differs may be at its ends.
-  const to = Math.min(out.length, Math.max(best + size, from + q.length));
-  from = Math.max(0, Math.min(from, to - q.length));
+  // As long as the quote, because what differs may be at its ends. It moves
+  // on by no more than that: to look at all of a text takes too long.
+  let from = Math.max(0, best + size - q.length),
+    to = Math.min(out.length, from + q.length);
+  const [base, low] = [from, Math.max(0, at[from]! - BESIDE)],
+    near = groups(out.slice(from, to + q.length)).map((g) => grams.has(g) && g),
+    holds = (...[a, b]: Span) => new Set(near.slice(a - base, b - base)).size,
+    far = at[Math.min(out.length, to + q.length) - 1]! + BESIDE,
+    starts = bounds.map(([start]) => start);
+  for (const { 0: end, index } of text.slice(low, far).matchAll(ENDS))
+    starts.push(low + index + end.length);
+  // A heading or a sentence before may repeat its words: the stretch begins
+  // or ends with a sentence where that leaves out next to nothing.
+  for (const start of starts) {
+    if (start <= at[from]! || start > Math.min(far, at[to - 1]!)) continue;
+    let k = from;
+    while (at[k]! < start) k++;
+    const all = holds(from, to) - GRAM,
+      // Where the quote ends, if it does, else where it would.
+      last = out.lastIndexOf(tail, k + q.length),
+      end = last > k ? last + tail.length : Math.min(out.length, k + q.length);
+    if (holds(k, end) > all) [from, to] = [k, end];
+    else if (holds(from, k) > all) to = k;
+  }
+  const found: Span = [at[from]!, at[to - 1]! + 1];
   // Never as good as the quote found sign by sign.
-  return [[at[from]!, at[to - 1]! + 1], (0.99 * most) / wide];
+  return [found, (0.99 * most) / wide] as const;
 }
 
 // "Fig. 3" does not end a sentence.
@@ -196,7 +218,13 @@ export function compareQuote(
   [inner, outer]: Span = [0, units.length],
 ): Comparison | null {
   const quote = line(value),
-    texts = units.map((unit) => line(textOf(unit.source, unit))),
+    // The unit each paragraph is in.
+    unitOf: number[] = [],
+    texts = units.flatMap((unit, i) =>
+      textOf(unit.source, unit)
+        .split(PARAGRAPH)
+        .map((part) => (unitOf.push(i), line(part))),
+    ),
     // A word may go on in the next block or on the next page.
     text = texts.join("\n").replace(LINE_END, BREAK).replaceAll("\n", " "),
     bounds: Span[] = [];
@@ -219,8 +247,8 @@ export function compareQuote(
     ) {
       const to = from + wanted.length,
         found: Span = [at[from]!, at[to - 1]! + 1];
-      if (found[0] < (bounds[inner]?.[0] ?? Infinity)) continue;
-      if (found[1] > (bounds[outer - 1]?.[1] ?? -1)) break;
+      if (found[0] < (bounds[unitOf.indexOf(inner)]?.[0] ?? Infinity)) continue;
+      if (found[1] > (bounds[unitOf.lastIndexOf(outer - 1)]?.[1] ?? -1)) break;
       exact = !cutOff(
         out.slice(Math.max(0, from - BESIDE), from),
         wanted,
@@ -231,9 +259,10 @@ export function compareQuote(
     if (exact) break;
   }
   const cut = !!span && !exact,
-    [at, score] = span ? [span, 1] : (nearest(quote, text) ?? [null, 0]);
-  if (!at) return null;
-  const unitAt = (place: number) => bounds.findIndex(([, end]) => place <= end),
+    near = span ? ([span, 1] as const) : nearest(quote, text, bounds);
+  if (!near) return null;
+  const [at, score] = near,
+    unitAt = (place: number) => bounds.findIndex(([, end]) => place <= end),
     begin = unitAt(at[0]),
     end = unitAt(at[1] - 1),
     // What it was cut off from may be in the paragraph next to it.
@@ -246,7 +275,7 @@ export function compareQuote(
     missing = excess(there, said);
   return {
     ...{ exact, cut, score },
-    units: units.slice(first, last + 1),
+    units: units.slice(unitOf[first], unitOf[last]! + 1),
     sentence: sentence.replaceAll(BREAK, " "),
     added: [...new Set(excess(said, wordsOf(sentence)))],
     missing: [...new Set(missing)],
