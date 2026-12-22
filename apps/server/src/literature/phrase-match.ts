@@ -21,13 +21,6 @@ export function withoutDiacritics(text: string): string {
     .replace(/[\u0300-\u0331]/gu, "");
 }
 
-/**
- * The phrases of a query as FTS5 strings for results, whose text is indexed as
- * written: a run of CJK characters is one word there. A record must hold all.
- */
-export const resultFtsTokens = (phrases: readonly (readonly string[])[]) =>
-  phrases.map((words) => `"${words.join("")}"`);
-
 /** The first hit of the stretch of one excerpt that holds the most phrases. */
 export function densest(found: readonly PhraseHit[]): {
   readonly first: number;

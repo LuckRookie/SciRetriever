@@ -31,14 +31,11 @@ const {
   new URL("./processor-projection-dirty" + suffix, import.meta.url).href
 );
 const {
-  ftsQueryPhrases,
-}: typeof import("../../literature/unicode-casefold.js") = await import(
-  new URL("../../literature/unicode-casefold" + suffix, import.meta.url).href
+  queryWords,
+  wordMatches,
+}: typeof import("../../literature/query-words.js") = await import(
+  new URL("../../literature/query-words" + suffix, import.meta.url).href
 );
-const { resultFtsTokens }: typeof import("../../literature/phrase-match.js") =
-  await import(
-    new URL("../../literature/phrase-match" + suffix, import.meta.url).href
-  );
 /** Index entries one list or count reads, before any filter. */
 export const LIBRARY_PASSAGE_WINDOW = 20_000;
 const RESULT_WINDOW = 4_000;
@@ -235,7 +232,7 @@ function resultHits(
   if (readShortProjectionStatus(db).stale)
     return { ids: [], flags: { match_index_unavailable: true } };
   const table = "processor_result_fts";
-  const match = resultFtsTokens(ftsQueryPhrases(text)).join(" AND ");
+  const match = wordMatches(queryWords(text), true).join(" AND ");
   if (!match) return NOTHING;
   const extent = extentOf(db, table, match, window, members);
   const own = "FROM processor_result_literatures p WHERE p.result_id=f.c0";

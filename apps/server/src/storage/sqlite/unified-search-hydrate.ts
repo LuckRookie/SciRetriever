@@ -120,27 +120,6 @@ const FTS_BIB_COLUMNS = [
   "content_body",
 ] as const;
 
-function makeSnippet(
-  text: string,
-  terms: readonly string[],
-  maxChars = 300,
-): string {
-  const clean = text.replace(/\s+/gu, " ").trim();
-  if (clean.length <= maxChars) return clean;
-  const lower = clean.toLowerCase();
-  let hitPos = -1;
-  for (const term of terms) {
-    if (!term) continue;
-    const idx = lower.indexOf(term.toLowerCase());
-    if (idx >= 0 && (hitPos < 0 || idx < hitPos)) hitPos = idx;
-  }
-  if (hitPos < 0 || hitPos < Math.floor(maxChars * 0.4))
-    return clean.slice(0, maxChars).trimEnd() + "…";
-  const start = Math.max(0, hitPos - Math.floor(maxChars * 0.3));
-  const slice = clean.slice(start, start + maxChars).trim();
-  return `${start > 0 ? "…" : ""}${slice}${start + maxChars < clean.length ? "…" : ""}`;
-}
-
 function hydrateBibliographyHit(
   db: DatabaseSync,
   ref: RankedUnifiedRef,
@@ -202,17 +181,12 @@ function hydrateBibliographyHit(
         matchedFields.push(FTS_BIB_COLUMNS[i]!);
     }
   }
-  const snippetSource =
-    row.abstract && row.abstract.trim().length > 0
-      ? row.abstract
-      : (row.title ?? "");
-
   return {
     kind: "bibliography",
     rank,
     rrf_score: ref.rrf_score,
     source_label: "书目",
-    snippet: makeSnippet(snippetSource, terms),
+    snippet: row.abstract?.trim() ? row.abstract : (row.title ?? ""),
     literature_id: row.literature_id,
     meta_literature_id: row.meta_literature_id,
     document_version_id: row.document_version_id ?? null,
@@ -311,7 +285,6 @@ function hydrateResultHit(
   db: DatabaseSync,
   ref: RankedUnifiedRef,
   rank: number,
-  terms: readonly string[],
 ): UnifiedSearchResultHit | null {
   const resultId = ref.result_id!;
   const recordId = ref.record_id ?? "";
@@ -374,7 +347,7 @@ function hydrateResultHit(
     rank,
     rrf_score: ref.rrf_score,
     source_label: `加工结果 · ${row.processor_id}`,
-    snippet: makeSnippet(snippetText, terms),
+    snippet: snippetText,
     result_id: row.result_id,
     content_sha256: row.content_sha256,
     record_id: recordId || null,
@@ -390,7 +363,8 @@ function hydrateResultHit(
 
 /**
  * Hydrate only the current page (<= 50 items) directly from SQLite projections,
- * without reading full markdown or processor JSON files from disk.
+ * without reading full markdown or processor JSON files from disk. A snippet
+ * is the whole text here; the service that asked quotes it.
  */
 export function hydrateUnifiedSearchRefs(
   db: DatabaseSync,
@@ -410,7 +384,7 @@ export function hydrateUnifiedSearchRefs(
           ? hydrateBibliographyHit(db, ref, rank, terms)
           : ref.kind === "passage"
             ? hydratePassageHit(db, ref, rank)
-            : hydrateResultHit(db, ref, rank, terms);
+            : hydrateResultHit(db, ref, rank);
       if (hit) hits.push(hit);
     }
     if (started) db.exec("COMMIT");

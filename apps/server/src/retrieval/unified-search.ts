@@ -11,9 +11,8 @@ import {
   type UnifiedSearchResponse,
 } from "@sciretriever/contracts";
 import { createHash, randomUUID } from "node:crypto";
-import { resultFtsTokens } from "../literature/phrase-match.js";
 import { ftsMatchQuery, queryTerms } from "../literature/query.js";
-import { ftsQueryPhrases } from "../literature/unicode-casefold.js";
+import { queryWords, wordMatches } from "../literature/query-words.js";
 import type {
   RankedUnifiedRef,
   UnifiedSearchLimits,
@@ -28,6 +27,7 @@ import {
   fewAtATime,
   PassageRanking,
   PassageReader,
+  readableExcerpt,
   type PassageSources,
 } from "./unified-search-passages.js";
 
@@ -272,10 +272,11 @@ export class UnifiedSearchService {
     signal?: AbortSignal,
   ) {
     const terms = queryTerms(request.query);
+    const words = queryWords(request.query);
     const passages = new PassageReader(
       this.repository,
       this.sources,
-      ftsQueryPhrases(request.query),
+      words,
       signal,
     );
     const items: UnifiedSearchHit[] = [];
@@ -296,7 +297,7 @@ export class UnifiedSearchService {
       );
       const read = await fewAtATime(located, async (hit) =>
         hit.kind !== "passage"
-          ? hit
+          ? { ...hit, snippet: readableExcerpt(hit.snippet, words).snippet }
           : passages.read(hit).catch(() => {
               unreadable.add(hit.literature_id);
               return null;
@@ -325,7 +326,7 @@ export class UnifiedSearchService {
     const windowOffset = cursor?.window_offset ?? 0;
     const terms = queryTerms(request.query);
     const ftsQuery = ftsMatchQuery(request.query);
-    const resultFtsQuery = resultFtsTokens(ftsQueryPhrases(request.query)).join(
+    const resultFtsQuery = wordMatches(queryWords(request.query), true).join(
       " AND ",
     );
 

@@ -53,7 +53,9 @@
 
 [intake-recognition.ts](intake-recognition.ts) 依次核对标识、标题与作者/年份，只复用配置允许的元数据查询；第 2 步按配置来源顺序查询并在首个核对通过的来源立即返回，第 3 步去重规范化标题线索并并行查询 Crossref 与 OpenAlex；过滤 Crossref 的 `component` 补充材料记录、按作品合并候选，并跳过明显不是标题的暂时标题垃圾值（PII、出版商文章号、文件名/`.pdf`/`.doc`/`.wps`、含与首页文字不符的 `?`/`\uFFFD` 及纯数字标点）；按 Unicode 码点计算标题相似度，候选不自动接纳。`recognizeNamed` 认使用者点名的一行，`recognizeByIdentifier` 供从原文读出 DOI 后按标识核对。预览不写文献事实。[post-parse-recognition.ts](post-parse-recognition.ts) 在原始解析发布后只处理书目待补文献，保留来源与人工锁；不执行解析或模型。[file-recognition.ts](file-recognition.ts) 是入库后重新识别的逐篇执行：只处理带标记、有主 PDF、未删除未撤回的文献，经受限读取重读所保存的主 PDF，以入库时同一认篇服务认；未认出且配置了元数据模型角色时接着调用 [original-text-bibliography.ts](original-text-bibliography.ts)。[original-text-bibliography.ts](original-text-bibliography.ts) 用 MuPDF 读主 PDF 前 3 页文字层（总计最多 12,000 码点，复用 [file-clues.ts](file-clues.ts) 的字形还原），以 `analysis` 角色和提示词版本 `bibliography-from-text-v1` 提取印刷书目并逐项校验；读出 DOI 时先按标识再认一次（`original-text-recognition`），否则以最低优先级的 `source_kind = "analysis"`、`source_name = "original-text"` 来源记录（字段状态 `source = "authority"`）接纳并清除书目待补。认出接纳共用 [recognition-adoption.ts](recognition-adoption.ts)。建档元数据一步从校订全文接纳题名时也会原子清除书目待补。文献查询的 `needs_metadata` 与 `bibliography_from_original_text` 标记独立于建档状态。
 
-[phrase-match.ts](phrase-match.ts)：检索片段共用的纯函数，按 FTS5 的规则去掉变音符号，找出含检索词最多的一段；`resultFtsTokens` 是检索词查加工结果的写法，各处共用。
+[phrase-match.ts](phrase-match.ts)：检索片段共用的纯函数，按 FTS5 的规则去掉变音符号，找出含检索词最多的一段。
+
+[query-words.ts](query-words.ts)：检索词切成词，并给出每个词在索引里可能的写法（`CO2`、`CO₂`、`CO<sub>2</sub>`、`$\mathrm{CO}_2$` 互相找得到）；`wordMatches` 写成 FTS5 表达式。书目、正文、加工结果的检索与片段高亮都用它。
 
 [possible-duplicates.ts](possible-duplicates.ts) 提供可能重复的纯判断与只读服务（配合 [possible-duplicate-query.ts](possible-duplicate-query.ts) 构造安全的 FTS5 标题检索表达式与候选上限常量）：复用认篇的标题规范化和码点相似度，结合第一作者和年份给出最多三个有序候选；标识、来源库编号及严格身份命中优先。服务通过按标题查 `literature_search_fts` 与有界未入索引兜底取候选并支持写锁外预取（按版本号校验并发写入），不扫全库、不写文献事实。入库预览只比较已在库文献，确认按顺序重判；同批已接纳的前序条目也参与比较。批次与网页收藏共用本判断，候选不自行触发合并或新增。
 

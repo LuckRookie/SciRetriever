@@ -10,9 +10,8 @@ import {
   type SearchEvidenceResponse,
   type UnifiedSearchGap,
 } from "@sciretriever/contracts";
-import { resultFtsTokens } from "../literature/phrase-match.js";
 import { ftsMatchQuery } from "../literature/query.js";
-import { ftsQueryPhrases } from "../literature/unicode-casefold.js";
+import { queryWords, wordMatches } from "../literature/query-words.js";
 import type {
   PaperMatches,
   PassageMatch,
@@ -57,7 +56,7 @@ const resultEvidence = ({ text, found, ...result }: ResultMatch) => ({
 
 function abstractEvidence(abstract: string | null, query: string) {
   if (!abstract) return null;
-  const quoted = readableExcerpt(abstract, ftsQueryPhrases(query));
+  const quoted = readableExcerpt(abstract, queryWords(query));
   return quoted.matches.length ? quoted : null;
 }
 
@@ -131,10 +130,8 @@ export class SearchEvidenceService {
           {
             literature_ids: ids.slice(i, i + PAPERS_AT_A_TIME),
             ftsQuery: ftsMatchQuery(query),
-            phrases: ftsQueryPhrases(query),
-            resultTokens: results
-              ? resultFtsTokens(ftsQueryPhrases(query))
-              : null,
+            words: queryWords(query),
+            resultTokens: results ? wordMatches(queryWords(query), true) : null,
           },
           signal,
         ),
@@ -224,7 +221,7 @@ export class SearchEvidenceService {
     return new PassageReader(
       this.repository,
       this.sources,
-      ftsQueryPhrases(query),
+      queryWords(query),
       signal,
       this.documents,
     );

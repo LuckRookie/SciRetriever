@@ -458,7 +458,11 @@ function scoreText(
   const titleTokens = title.split(" ");
   const bodyTokens = body.split(" ");
   let matched = 0;
+  const phrase = (text: string, term: string) =>
+    ` ${text} `.split(` ${term} `).length - 1;
   for (const term of terms) {
+    if (term.includes(" "))
+      matched += 4 * phrase(title, term) + phrase(body, term);
     matched += 4 * titleTokens.filter((token) => token === term).length;
     matched += bodyTokens.filter((token) => token === term).length;
   }

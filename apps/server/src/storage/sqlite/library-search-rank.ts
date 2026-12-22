@@ -247,7 +247,12 @@ export function rankLibraryMembers(
   budget = LIBRARY_MEMBER_SCORE_BUDGET,
   onMeta?: (row: Record<string, SQLOutputValue>) => void,
 ) {
-  const terms = ftsQuery.split(" AND ");
+  // bm25() scores every phrase, and a word may be any one of several.
+  const terms = ftsQuery.match(/"[^"]*"/gu) ?? [];
+  let phrase = 0;
+  const words = ftsQuery
+    .split(" AND ")
+    .map((word) => word.split(" OR ").map(() => phrase++));
   const tokenizer = new PhraseTokenizer();
   const seen = new Set<string>();
   const scores: Score[] = [];
@@ -297,7 +302,7 @@ export function rankLibraryMembers(
             0,
           )
         : 0;
-      const cost = (length + SCORE_LOOKUP_COST) * terms.length;
+      const cost = (length + SCORE_LOOKUP_COST) * words.length;
       if (cost > budget) {
         budget = 0;
         if (tail.length < RELEVANCE_RESULT_LIMIT)
@@ -314,7 +319,7 @@ export function rankLibraryMembers(
       if (
         !text ||
         !countIndexedText(text, phraseStarts, frequencies, tokenizer) ||
-        frequencies.includes(0)
+        !words.every((any) => any.some((index) => frequencies[index]))
       ) {
         const marked = highlights.get(doc, ftsQuery);
         if (!marked) throw new Error("missing FTS5 match");

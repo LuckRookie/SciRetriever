@@ -61,7 +61,8 @@ import {
   sortPositionPayload,
   validSortCursorValue,
 } from "./library-sort-keys.js";
-import { ftsQueryPhrases, normalizeQueryText } from "./unicode-casefold.js";
+import { queryWords, wordMatches } from "./query-words.js";
+import { normalizeQueryText } from "./unicode-casefold.js";
 import type {
   ReferencePageRequest,
   ReferencePageSnapshot,
@@ -272,16 +273,15 @@ const unique = (values: readonly string[]) =>
   [...new Set(values)].sort(compareText);
 /** The distinct words of a query, as the index writes them (scoring, emptiness). */
 export function queryTerms(value: string): readonly string[] {
-  return [...new Set(ftsQueryPhrases(value).flat())];
+  const terms = queryWords(value).flatMap(([typed, ...others]) => [
+    ...typed!,
+    ...others.map((phrase) => phrase.join(" ")),
+  ]);
+  return [...new Set(terms)];
 }
-/**
- * The FTS5 MATCH of a query: every phrase is required; a run of CJK
- * characters is one phrase of adjacent one-character words (spec 9.7).
- */
+/** The FTS5 MATCH of a query: every word is required (spec 9.7). */
 export function ftsMatchQuery(value: string): string {
-  return ftsQueryPhrases(value)
-    .map((phrase) => `"${phrase.join(" ")}"`)
-    .join(" AND ");
+  return wordMatches(queryWords(value)).join(" AND ");
 }
 function libraryFtsMatch(text: string | null): string | null {
   return text === null ? null : ftsMatchQuery(text);

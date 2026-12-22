@@ -611,6 +611,8 @@ it("preserves member BM25 scores for overlapping phrases and Unicode terms", () 
     ['"研究"', 4],
     ['"a a" AND "a" AND "café"', 4],
     ['"café" AND "cafe" AND "研究"', 3],
+    ['("systems" OR "café" OR "absent")', 5],
+    ['("in" OR "a a" OR "absent") AND "of"', 4],
   ] as const) {
     const exact = allRanks(db, ftsQuery).filter(({ literature_id }) =>
       collected.includes(String(literature_id)),
@@ -684,6 +686,17 @@ it("uses actual frequencies for clamped IDF and ranks only the workset prefix th
     { literature_id: id(4), relevance: null, workset_at: january },
     { literature_id: id(5), relevance: null, workset_at: january },
   ]);
+  // The same word in several notations costs what one costs.
+  expect(
+    libraryPageIds(
+      db,
+      {
+        ...storageRequest,
+        ftsQuery: '("ranked" OR "absent" OR "ranked absent")',
+      },
+      new LibraryRelevanceCache(1, 2 * (3 + 256)),
+    ),
+  ).toMatchObject({ total_count: 5, relevance_scored_count: 2 });
   expect(libraryCounts(db, query, page.ftsQuery).total).toBe(5);
   expect(libraryFacets(db, query, page.ftsQuery, 5).total).toBe(5);
   expect(

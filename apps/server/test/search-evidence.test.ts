@@ -9,9 +9,8 @@ import {
   type SearchExcerpt,
 } from "@sciretriever/contracts";
 import { createQueryApplication } from "../src/bootstrap/application.js";
-import { resultFtsTokens } from "../src/literature/phrase-match.js";
 import { ftsMatchQuery } from "../src/literature/query.js";
-import { ftsQueryPhrases } from "../src/literature/unicode-casefold.js";
+import { queryWords, wordMatches } from "../src/literature/query-words.js";
 import {
   PassageReader,
   readableExcerpt,
@@ -281,7 +280,7 @@ describe("why a paper was found", () => {
       (_, i) => `near${i} ${group} at 10<sup>-3</sup>5 bar,`,
     ).join(" ");
     for (let i = 0; i < 20; i++) {
-      const quoted = readableExcerpt(text, [[`near${i}`]]);
+      const quoted = readableExcerpt(text, [[[`near${i}`]]]);
       expect(marked(quoted)).toEqual([`near${i}`]);
       expect(quoted.snippet).toContain("$");
       expect(
@@ -289,9 +288,9 @@ describe("why a paper was found", () => {
       ).not.toContain("$");
     }
     expect(
-      marked(readableExcerpt(`${group} 10<sup>-3</sup>5`, [["1"]])),
+      marked(readableExcerpt(`${group} 10<sup>-3</sup>5`, [[["1"]]])),
     ).toEqual(["$_{1}$", "$_{1}$", "$_{1}$"]);
-    expect(marked(readableExcerpt("10<sup>-3</sup>5", [["3"]]))).toEqual([
+    expect(marked(readableExcerpt("10<sup>-3</sup>5", [[["3"]]]))).toEqual([
       "$^{-3}$",
     ]);
     for (const prices of [
@@ -299,7 +298,7 @@ describe("why a paper was found", () => {
       "$5–$9 a gram",
       "US$5/US$9 a gram",
     ])
-      expect(marked(readableExcerpt(prices, [["5"]]))).toEqual(["5"]);
+      expect(marked(readableExcerpt(prices, [[["5"]]]))).toEqual(["5"]);
   });
 
   it("counts records of results made from this paper alone, the closest first", async () => {
@@ -495,8 +494,8 @@ describe("why a paper was found", () => {
         return matchSearchEvidence(db, {
           literature_ids: ids,
           ftsQuery: ftsMatchQuery(query),
-          phrases: ftsQueryPhrases(query),
-          resultTokens: resultFtsTokens(ftsQueryPhrases(query)),
+          words: queryWords(query),
+          resultTokens: wordMatches(queryWords(query), true),
         });
       } finally {
         db.exec("ROLLBACK");

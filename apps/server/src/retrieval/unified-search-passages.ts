@@ -15,6 +15,7 @@ import {
   withoutDiacritics,
   type PhraseHit,
 } from "../literature/phrase-match.js";
+import type { QueryWord } from "../literature/query-words.js";
 import { ftsIndexText } from "../literature/unicode-casefold.js";
 import type { FileStore } from "../storage/files/store.js";
 import type { LocatedPassage } from "../storage/sqlite/unified-search-hydrate.js";
@@ -178,12 +179,19 @@ export class PassageRanking {
 
 type Range = readonly [number, number];
 
-/** Where the phrases of a query stand in `text`, matched as the index matches. */
-function phraseRanges(
+/** Where the words of a query stand in `text`, matched as the index matches. */
+function wordRanges(
   text: string,
-  phrases: readonly (readonly string[])[],
+  query: readonly QueryWord[],
 ): (PhraseHit & { readonly end: number })[] {
-  const wanted = phrases.map((terms) => terms.map(withoutDiacritics));
+  const wanted = query.flatMap((word, phrase) =>
+    word.map((terms, i) => ({
+      phrase,
+      terms: terms.map(withoutDiacritics),
+      // Only what is typed as CJK has its characters next to each other.
+      apart: i > 0,
+    })),
+  );
   const words = [...text.matchAll(WORD)].map(({ 0: word, index: at }) => ({
     at,
     end: at + word.length,
@@ -193,11 +201,11 @@ function phraseRanges(
     !text.slice(words[i - 1]!.end, words[i]!.at).trim();
   const found: (PhraseHit & { readonly end: number })[] = [];
   for (const [i, { at }] of words.entries())
-    for (const [phrase, terms] of wanted.entries())
+    for (const { phrase, terms, apart } of wanted)
       if (
         terms.every(
           (term, k) =>
-            words[i + k]?.term === term && (k === 0 || follows(i + k)),
+            words[i + k]?.term === term && (k === 0 || apart || follows(i + k)),
         )
       )
         found.push({ at, phrase, end: words[i + terms.length - 1]!.end });
@@ -283,10 +291,10 @@ export function excerpt(
 /** The same for Markdown that is to be read as a page shows it. */
 export function readableExcerpt(
   source: string,
-  phrases: readonly (readonly string[])[],
+  query: readonly QueryWord[],
 ): SearchExcerpt {
   const text = oneLine(readableText(source));
-  return excerpt(text, phraseRanges(text, phrases));
+  return excerpt(text, wordRanges(text, query));
 }
 
 /**
@@ -304,7 +312,7 @@ export class PassageReader {
   constructor(
     private readonly catalog: Pick<SqliteWorker, "documentVersion">,
     private readonly sources: PassageSources,
-    private readonly phrases: readonly (readonly string[])[],
+    private readonly query: readonly QueryWord[],
     private readonly signal?: AbortSignal,
     private readonly recent?: Recent<PassageDocument>,
   ) {}
@@ -397,7 +405,7 @@ export class PassageReader {
       hit.translation_sha256
         ? await this.translation(document, hit, hit.translation_sha256)
         : await this.original(document, hit, hit.unit_sha256),
-      this.phrases,
+      this.query,
     );
     if (!quoted.snippet) return null;
     const title = document.sectionTitles.get(hit.section_id ?? "");

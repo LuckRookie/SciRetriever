@@ -1,6 +1,7 @@
 import type { ProcessorJson, UnifiedSearchGap } from "@sciretriever/contracts";
 import { DatabaseSync } from "node:sqlite";
 import type { PhraseHit } from "../../literature/phrase-match.js";
+import type { QueryWord } from "../../literature/query-words.js";
 import type { RankedUnifiedRef } from "./unified-search-engine.js";
 
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
@@ -43,7 +44,7 @@ const SHORT = EXCERPT_LENGTH / 2;
 export interface SearchEvidenceInput {
   readonly literature_ids: readonly string[];
   readonly ftsQuery: string;
-  readonly phrases: readonly (readonly string[])[];
+  readonly words: readonly QueryWord[];
   /** Quoted FTS5 strings, all required; null leaves out results and abstract. */
   readonly resultTokens: readonly string[] | null;
 }
@@ -89,20 +90,21 @@ export interface SearchEvidenceMatches {
  * library. Being short earns nothing, and a label of a few words loses to a
  * sentence that says as much.
  */
-function weigh(body: string, phrases: readonly string[]) {
+function weigh(body: string, words: readonly (readonly string[])[]) {
   const text = ` ${withoutDiacritics(body)} `;
   const found: PhraseHit[] = [];
   let relevance = 0;
-  for (const [phrase, words] of phrases.entries()) {
+  for (const [phrase, word] of words.entries()) {
     let times = 0;
-    for (
-      let at = text.indexOf(words);
-      at >= 0;
-      at = text.indexOf(words, at + words.length - 1)
-    ) {
-      found.push({ at, phrase });
-      times++;
-    }
+    for (const needle of word)
+      for (
+        let at = text.indexOf(needle);
+        at >= 0;
+        at = text.indexOf(needle, at + needle.length - 1)
+      ) {
+        found.push({ at, phrase });
+        times++;
+      }
     relevance +=
       times / (times + 1.2 * Math.max(1, text.length / (2 * EXCERPT_LENGTH)));
   }
@@ -127,7 +129,7 @@ interface DocumentPlace {
 function passageReader(
   db: DatabaseSync,
   { generationId, table }: NonNullable<ReturnType<typeof passageIndex>>,
-  { ftsQuery, phrases }: SearchEvidenceInput,
+  { ftsQuery, words }: SearchEvidenceInput,
 ) {
   const runs = db.prepare(
     `SELECT document_version_id,min(entry_id) AS first,max(entry_id) AS last
@@ -164,7 +166,9 @@ function passageReader(
               (a.place ?? 0) - (b.place ?? 0),
           )
           .map(({ id }) => id);
-  const needles = phrases.map((p) => ` ${withoutDiacritics(p.join(" "))} `);
+  const needles = words.map((word) =>
+    word.map((phrase) => ` ${withoutDiacritics(phrase.join(" "))} `),
+  );
   return (
     id: string,
   ): Pick<PaperMatches, "passages" | "passages_truncated"> => {
