@@ -67,6 +67,10 @@
     line-height: var(--lh-body);
     overflow-wrap: anywhere;
   }
+  /* The abstract is there before its marks: they take no room in its lines. */
+  .bibliography-part > p > .search-hit {
+    padding-inline: 0;
+  }
   .bibliography-terms > span:first-child {
     margin-inline-end: var(--space-2);
     white-space: nowrap;

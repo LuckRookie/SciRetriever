@@ -1,11 +1,15 @@
+import { join } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { parseFolderNode } from "@sciretriever/contracts";
 import type { Page, Request, Route } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { insertPassageRow } from "../../server/test/unified-search-fixture.js";
 import {
   addAbstracted,
   extractMethod,
   openPage,
   paper,
+  put,
   query,
   row,
   searchPath,
@@ -650,4 +654,175 @@ describe("where the words are looked for is the search's own", () => {
       await page.getByRole("button", { name: "全部结果" }).click();
       await expect.poll(() => box.inputValue()).toBe("retrosynthesis");
     }));
+
+  it("marks the abstract as the service does, with one read, and moves none of its text", async () => {
+    const id = "00000000-0000-0000-0000-000000009001",
+      title = "Thin films for water splitting";
+    await put(w.env, id, {
+      title,
+      year: 2021,
+      abstract:
+        "Façade coatings were grown at $10^{-3}$ Pa. The photo-catalytic films hold Fe<sub>2</sub>O<sub>3</sub> beside Fe(OH)<sub>3</sub> at p &lt; 0.05, and the facade kept its colour through every one of the weathering tests that followed. The same Fe2O3 films were later taken apart, and what was left of the façade was weighed again.",
+    });
+    await w.env.app.database.collectLiteratures([id]);
+    await open("/", async (page) => {
+      const PASSAGES = "/api/v1/query/search-evidence-passages";
+      const asked = watch(page, PASSAGES);
+      const abstract = column(page).getByRole("region", { name: "摘要" });
+      const marks = async () =>
+        (await abstract.locator("mark").allInnerTexts()).map((mark) =>
+          mark.replace(/\s+/gu, ""),
+        );
+      /** Every character of the abstract with where it stands. */
+      const set = () =>
+        abstract.locator("p").evaluate((p) => {
+          const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT),
+            range = document.createRange(),
+            all: string[] = [];
+          while (walk.nextNode()) {
+            const { data } = walk.currentNode as Text;
+            for (let i = 0; i < data.length; i++) {
+              if (/\s/u.test(data[i]!)) continue;
+              range.setStart(walk.currentNode, i);
+              range.setEnd(walk.currentNode, i + 1);
+              const { x, y } = range.getBoundingClientRect();
+              all.push(`${data[i]!} ${Math.round(x)} ${Math.round(y)}`);
+            }
+          }
+          return all;
+        });
+      const release = await hold(page, PASSAGES);
+      await page.goto(`${w.origin}${collected("facade Fe2O3")}`);
+      await expect.poll(() => asked.length).toBe(1);
+      // Its words are only in the abstract: not a section of no passages.
+      await abstract.locator(".katex").nth(3).waitFor();
+      const before = await set();
+      expect(await marks()).toEqual([]);
+      release();
+      // Fe, 2, O and 3 are marked one by one: two of them are formulas.
+      await expect.poll(async () => (await marks()).length).toBe(8);
+      const all = await marks();
+      expect([all[0], all[1], ...all.slice(5)]).toEqual([
+        "Façade",
+        "Fe",
+        "facade",
+        "Fe2O3",
+        "façade",
+      ]);
+      expect(await set()).toEqual(before);
+      expect(await column(page).locator(".paper-hits").count()).toBe(0);
+      expect(asked).toHaveLength(1);
+
+      // Found in the text as well: the read of its passages has the abstract.
+      asked.length = 0;
+      await page.goto(`${w.origin}${collected("retrosynthesis")}`);
+      await row(page, "benchmark").locator(".paper-citation").click();
+      await expect.poll(marks).toEqual(["retrosynthesis"]);
+      expect(
+        asked.filter((item) => item.literature_id === paper.benchmark),
+      ).toHaveLength(1);
+
+      // It cannot be read: the abstract as it is, and no error.
+      await page.route(
+        (url) => url.pathname === PASSAGES,
+        (route) =>
+          route.fulfill({
+            status: 500,
+            json: { protocol_version: 1, code: "internal" },
+          }),
+      );
+      const failed = page.waitForResponse((r) => r.url().includes(PASSAGES));
+      await page.goto(`${w.origin}${collected("facade Fe2O3")}`);
+      await failed;
+      await expect.poll(() => text(abstract)).toContain("weighed again.");
+      expect(await marks()).toEqual([]);
+      expect(await page.getByRole("alert").count()).toBe(0);
+    });
+  }, 60_000);
+
+  it("goes on to the earlier passages and results, and says no number it was not given", async () => {
+    // More of both than one window reads (one more than its limit), each with
+    // an earlier entry of the same paper; the earliest passage is another's.
+    const db = new DatabaseSync(join(w.env.home, "catalog.sqlite"));
+    try {
+      const entry = (id: string) =>
+        db
+          .prepare(
+            "SELECT * FROM retrieval_entries WHERE literature_id=? AND kind='document' LIMIT 1",
+          )
+          .get(id) as Record<string, SQLInputValue>;
+      const { result_id } = db
+        .prepare("SELECT result_id FROM processor_result_literatures LIMIT 1")
+        .get() as { result_id: string };
+      const record = db.prepare(
+        "INSERT INTO processor_result_fts(result_id,record_id,body) VALUES(?,?,'quenching')",
+      );
+      const flow = entry(paper.flow),
+        passage = { title: "", body: "quenching" };
+      db.exec("BEGIN");
+      insertPassageRow(db, entry(paper.cited), { ordinal: 100, ...passage });
+      for (let i = 0; i <= 20_001; i++)
+        insertPassageRow(db, flow, { ordinal: 100 + i, ...passage });
+      for (let i = 0; i <= 4_001; i++) record.run(result_id, `later-${i}`);
+      db.exec(
+        "UPDATE retrieval_generations SET source_revision=(SELECT revision FROM retrieval_source_revision)",
+      );
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+    for (const [match_in, first, second] of [
+      ["passage", ["flow"], ["cited", "flow"]],
+      ["result", ["strategies"], ["strategies"]],
+      // The library is small and read whole; of the candidates none is found.
+      ["all", ["cited", "flow", "strategies"], ["cited", "flow", "strategies"]],
+    ] as const)
+      await open(searchPath("quenching", { match_in }), async (page) => {
+        const line = page.locator(".library-relevance-limit"),
+          count = page.locator(".ui-page-count"),
+          listed = async () =>
+            (await page.locator(".paper-row .paper-title").allInnerTexts())
+              .map((title) => title.trim())
+              .sort();
+        const titles = (names: readonly (keyof typeof TITLES)[]) =>
+          names.map((name) => TITLES[name]).sort();
+        await row(page, first[0]).waitFor();
+        await expect.poll(listed).toEqual(titles(first));
+        await expect
+          .poll(() => text(count))
+          .toBe(`至少 ${first.length} 篇符合`);
+        expect(await text(line)).toBe(
+          "只查了最近加入的一部分结果 · 继续查更早的",
+        );
+        await line.getByRole("button", { name: "继续查更早的" }).click();
+        await expect.poll(listed).toEqual(titles(second));
+        // This window's own number: a paper comes again, none is added up.
+        await expect
+          .poll(() => text(count))
+          .toBe(`本页结果 ${second.length} 篇符合`);
+        expect(await text(line)).toBe("只查了更早的第 2 批结果 · 回到最近的");
+        await line.getByRole("button", { name: "回到最近的" }).click();
+        await expect.poll(listed).toEqual(titles(first));
+        // Nothing found in what was read is not nothing in the library.
+        await page.route(
+          (url) => url.pathname === "/api/v1/query/search",
+          async (route) => {
+            const response = await route.fetch();
+            const value = (await response.json()) as { page: object };
+            Object.assign(value.page, { items: [], total_count: 0 });
+            await route.fulfill({ response, json: value });
+          },
+        );
+        await page.reload();
+        const empty = page.locator(".library-empty");
+        await empty
+          .getByText("最近加入的一部分结果里没有符合的，更早的尚未查询")
+          .waitFor();
+        await empty.getByRole("button", { name: "继续查更早的" }).click();
+        await empty
+          .getByText("更早的第 2 批结果里没有符合的", { exact: true })
+          .waitFor();
+        expect(await text(line)).toBe("只查了更早的第 2 批结果 · 回到最近的");
+      });
+  }, 90_000);
 });

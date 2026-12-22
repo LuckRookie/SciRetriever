@@ -868,6 +868,8 @@ async function scanWindows(
   options: {
     empty?: string;
     truncated?: boolean;
+    /** How many papers the first window finds. */
+    total?: number;
     lost?: boolean;
     /** A large working set read by its newest members (ADR 0065 §6.4). */
     members?: boolean;
@@ -944,6 +946,7 @@ async function scanWindows(
               ...(options.scored === undefined
                 ? {}
                 : { relevance_scored_count: options.scored }),
+              ...(options.total ? { total_count: options.total } : {}),
               ...(options.truncated
                 ? { total_count: 10000, count_truncated: true }
                 : {}),
@@ -975,9 +978,7 @@ it("says a search with older hits unread finds at least so many, goes on to the 
     const scope = page.locator(".library-search-scope");
     await expect
       .poll(() => scope.locator(".library-relevance-limit").textContent())
-      .toBe(
-        "只查了最近加入的 75,000 条结果，按相关度显示前 1,000 篇 · 继续查更早的",
-      );
+      .toBe("只查了最近加入的 75,000 条结果 · 继续查更早的");
     // One line directly under the title, above the tools.
     expect(
       await page.locator(".ui-page-header .library-search-scope").count(),
@@ -1024,7 +1025,7 @@ it("says a search with older hits unread finds at least so many, goes on to the 
     await end
       .getByRole("button", { name: "继续查更早的", exact: true })
       .click();
-    await expect.poll(() => count.textContent()).toBe("本页结果 2 篇符合");
+    await expect.poll(() => count.textContent()).toBe("此批 2 篇符合");
     await expect
       .poll(() =>
         asked.filter((a) => a.window === "window-2").map((a) => a.name),
@@ -1122,6 +1123,20 @@ it("says nothing was found in the newest hits, not in the library, and merges th
     await expect
       .poll(() => candidatesHead.locator(".paper-section-count").textContent())
       .toBe("至少 1 万篇");
+    // Only the first 1,000 are listed: said where there are more than those.
+    const line = page.locator(".library-relevance-limit");
+    const cut =
+      "只查了最近加入的 75,000 条结果，按相关度显示前 1,000 篇 · 继续查更早的";
+    await expect.poll(() => line.textContent()).toBe(cut);
+    for (const [total, said] of [
+      [1000, "只查了最近加入的 75,000 条结果 · 继续查更早的"],
+      [1001, cut],
+    ] as const) {
+      await page.unrouteAll({ behavior: "wait" });
+      await scanWindows(page, { total });
+      await page.reload();
+      await expect.poll(() => line.textContent()).toBe(said);
+    }
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -1196,9 +1211,7 @@ it("counts the quick filters in an earlier window too, and goes back to the newe
           .locator(".library-search-scope .library-relevance-limit")
           .textContent(),
       )
-      .toBe(
-        "只查了最近加入的 75,000 条结果，按相关度显示前 1,000 篇 · 继续查更早的",
-      );
+      .toBe("只查了最近加入的 75,000 条结果 · 继续查更早的");
     expect(await count.textContent()).toBe("至少 2 篇符合");
     expect(await page.getByRole("alert").count()).toBe(0);
     expect(w.errors).toEqual([]);

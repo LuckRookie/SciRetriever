@@ -21,7 +21,7 @@ import { errorMessage } from "../../strings.js";
 import { BibliographyContent } from "../bibliography/Bibliography.js";
 import { openAttachmentsTab } from "../reader/open-attachment.js";
 import type { OpenPaper } from "../retrieval/EvidenceLine.js";
-import { PaperHits } from "../retrieval/PaperHits.js";
+import { PaperHits, useMarkedAbstract } from "../retrieval/PaperHits.js";
 import { openFolder, usePaperFolders } from "./Folders.js";
 import { acquireLabel, needsPdf } from "./row-actions.js";
 import { previewSubject } from "./shown.js";
@@ -120,6 +120,7 @@ export function LibraryPreview({
   usePreviewPanel(panel, docked, shownId, onClose);
   const waiting = !subject?.current || preview.isPlaceholderData;
   const found = evidence.get(shownId);
+  const abstract = useMarkedAbstract(found, shownId);
   useEffect(() => onDrawn(shownId), [onDrawn, shownId]);
   return (
     <aside
@@ -160,7 +161,7 @@ export function LibraryPreview({
             attachments={
               <AttachmentsLine item={item} title={title} disabled={waiting} />
             }
-            words={found?.words ?? null}
+            abstract={abstract}
             hits={
               found ? (
                 <PaperHits

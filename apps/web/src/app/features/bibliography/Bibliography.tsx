@@ -2,11 +2,12 @@ import type { ReactNode } from "react";
 import {
   PUBLICATION_FORM_LABELS,
   type LiteratureSearchItem,
+  type SearchExcerpt,
 } from "@sciretriever/contracts";
 import { RichTitle } from "../../components/index.js";
 import { paperAuthors, paperTitleParts } from "../../data/library.js";
 import { Excerpt } from "../retrieval/Excerpt.js";
-import { markWords } from "../retrieval/excerpt-pieces.js";
+import { excerptPieces, unmarked } from "../retrieval/excerpt-pieces.js";
 import { MaterialLevel } from "./material-level.js";
 import "./bibliography.css";
 
@@ -56,7 +57,7 @@ export function BibliographyContent({
   holdings = true,
   attachments,
   hits,
-  words,
+  abstract,
   place,
   folders,
 }: {
@@ -70,8 +71,8 @@ export function BibliographyContent({
   attachments?: ReactNode;
   /** Where a search's words stand in the paper, before the abstract; the library's. */
   hits?: ReactNode;
-  /** The search's words, marked in the abstract. */
-  words?: string | null;
+  /** The abstract with a search's words marked, once that is read. */
+  abstract?: SearchExcerpt | null;
   /** The title's heading level where the block sits. */
   heading?: "h1" | "h2";
   /** The kind and year line; the reader's page header carries it instead. */
@@ -134,10 +135,10 @@ export function BibliographyContent({
       <section className="bibliography-part" aria-label="摘要">
         <h3>摘要</h3>
         <p>
-          {words && m.abstract ? (
-            <Excerpt pieces={markWords(m.abstract, words)} />
+          {m.abstract ? (
+            <Excerpt pieces={excerptPieces(abstract ?? unmarked(m.abstract))} />
           ) : (
-            (m.abstract ?? "尚未提供摘要。")
+            "尚未提供摘要。"
           )}
         </p>
       </section>

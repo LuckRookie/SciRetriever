@@ -100,6 +100,7 @@ export async function readPassages(
   return {
     ...page,
     items: listField(page, "items").filter(sound),
+    abstract: sound(page.abstract) ? page.abstract : null,
   } as unknown as SearchEvidencePassagesResponse;
 }
 

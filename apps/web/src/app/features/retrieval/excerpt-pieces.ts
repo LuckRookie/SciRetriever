@@ -1,4 +1,5 @@
 import { EXCERPT_FORMULA, type SearchExcerpt } from "@sciretriever/contracts";
+import { titleParts, type TitlePart } from "../../../reading/title.js";
 
 /** A stretch of an excerpt: text as printed or a formula, matched or not. */
 export interface ExcerptPiece {
@@ -93,33 +94,20 @@ export function startNearHit(
   return pieces;
 }
 
-const CJK =
-  "[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}]";
-/** A run of CJK characters, or a word of any other script. */
-const WORD = new RegExp(`${CJK}+|(?:(?!${CJK})[\\p{L}\\p{N}\\p{M}])+`, "gu");
-const plain = (word: string) =>
-  word.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-
 /**
- * A text of our own marked by the search words, for an abstract shown whole:
- * the service marks only its excerpt. Words are compared as the index does,
- * without case and accents; CJK words stand anywhere in a run of characters.
+ * A text of our own, unmarked, as the service writes it in an excerpt: raised
+ * and lowered characters are formulas, other tags are gone.
  */
-export function markWords(text: string, words: string): ExcerptPiece[] {
-  const wanted = new Set((words.match(WORD) ?? []).map(plain));
-  const matches: [number, number][] = [];
-  for (const { 0: run, index } of text.matchAll(WORD))
-    if (wanted.has(plain(run))) matches.push([index, index + run.length]);
-    else if (WIDE.test(run))
-      for (const word of wanted)
-        for (
-          let at = run.indexOf(word);
-          at >= 0;
-          at = run.indexOf(word, at + 1)
-        )
-          matches.push([index + at, index + at + word.length]);
-  return cutAtMatches(
-    text,
-    matches.sort((a, b) => a[0] - b[0]),
-  );
+export function unmarked(text: string): SearchExcerpt {
+  const written = (parts: readonly TitlePart[]): string =>
+    parts
+      .map((part) => {
+        if (typeof part === "string") return part;
+        const inner = written(part.parts);
+        if ((part.tag !== "sub" && part.tag !== "sup") || inner.includes("$"))
+          return inner;
+        return `$${part.tag === "sub" ? "_" : "^"}{${inner}}$`;
+      })
+      .join("");
+  return { snippet: written(titleParts(text)), matches: [] };
 }

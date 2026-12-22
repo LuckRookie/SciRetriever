@@ -831,10 +831,15 @@ export default function Library() {
   // hits of the index, or a large working set's newest members in its own
   // order. Only the object read changes; the sentences stay the same.
   const members = scanSide === "members";
-  /** “最近加入的 75,000 条结果”, “最近新增的 8,000 篇”, and their earlier batches. */
+  /**
+   * “最近加入的 75,000 条结果”, “最近新增的 8,000 篇”, and their earlier batches;
+   * no number where each place is read by a window of its own.
+   */
   const windowPhrase =
     windowLimit === null
-      ? null
+      ? windowNumber === 1
+        ? "最近加入的一部分结果"
+        : `更早的第 ${windowNumber} 批结果`
       : members
         ? `${windowNumber === 1 ? "最近" : "更早"}${order}的${windowNumber === 1 ? "" : `第 ${windowNumber} 批`} ${libraryCount(windowLimit, false)} 篇`
         : `${windowNumber === 1 ? "最近加入的" : `更早的第 ${windowNumber} 批`} ${libraryCount(windowLimit, false)} 条结果`;
@@ -1999,7 +2004,7 @@ export default function Library() {
           incomplete={lowerBound}
           exact={windowNumber === 1}
           // An earlier window counts its own hits.
-          prefix={windowNumber > 1 ? "本页结果 " : ""}
+          prefix={windowNumber > 1 ? "此批 " : ""}
           suffix="符合"
         />
       );
@@ -2100,18 +2105,17 @@ export default function Library() {
             : null)
         }
         relevanceLimit={
-          route.sort === "relevance" && !emptyWindow
-            ? (firstPage?.relevanceLimit ?? null)
+          // Given for every window left incomplete, however few it found.
+          route.sort === "relevance" &&
+          firstPage?.relevanceLimit &&
+          (firstPage.truncated || firstPage.total > firstPage.relevanceLimit)
+            ? firstPage.relevanceLimit
             : null
         }
         scoredNote={scoredNote}
         continueLabel={continueLabel}
         firstWindowLabel={firstWindowLabel}
-        windowPhrase={
-          (scanIncomplete || windowNumber > 1) && !emptyWindow
-            ? windowPhrase
-            : null
-        }
+        windowPhrase={windowed && !emptyWindow ? windowPhrase : null}
         onFirstWindow={windowNumber > 1 ? firstWindow : null}
         onContinue={emptyWindow ? null : continueWindow}
         onRelevance={
@@ -2524,25 +2528,24 @@ export default function Library() {
                     onRestore={() => updateQuery(route.query, allowedSort)}
                   />
                 )
-              ) : scanIncomplete && continueWindow && windowPhrase ? (
+              ) : windowed ? (
                 // Nothing in this window is not nothing in the library.
-                <EmptyState
-                  title={`${windowPhrase}里没有符合的，更早的尚未查询`}
-                  action={
-                    <Button
-                      variant="text"
-                      size="compact"
-                      onPress={continueWindow}
-                    >
-                      {continueLabel}
-                    </Button>
-                  }
-                />
-              ) : scanIncomplete ? (
-                <EmptyState
-                  title="已查的部分里没有符合的文献"
-                  description={scanIncompleteReason(null)}
-                />
+                windowPage ? (
+                  <EmptyState
+                    title={`${windowPhrase}里没有符合的${scanIncomplete ? "，更早的尚未查询" : ""}`}
+                    action={
+                      continueWindow ? (
+                        <Button
+                          variant="text"
+                          size="compact"
+                          onPress={continueWindow}
+                        >
+                          {continueLabel}
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                ) : null
               ) : trash && !narrowed ? (
                 <EmptyState title="最近删除中没有文献" />
               ) : view === "collected" && !narrowed ? (
@@ -2603,8 +2606,7 @@ export default function Library() {
                   way on to the earlier hits. */}
                 {candidatesFrom !== null &&
                 slots.count === candidatesFrom &&
-                scanIncomplete &&
-                windowPhrase ? (
+                scanIncomplete ? (
                   <p className="library-candidates-none" role="status">
                     <b>候选</b>
                     {windowPhrase}里没有，更早的尚未查询

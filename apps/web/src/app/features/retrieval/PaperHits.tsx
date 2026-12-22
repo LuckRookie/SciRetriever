@@ -1,3 +1,4 @@
+import type { SearchExcerpt } from "@sciretriever/contracts";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Button } from "../../components/index.js";
@@ -48,6 +49,21 @@ function usePassages(
     staleTime: Infinity,
     enabled,
   });
+}
+
+/**
+ * The current paper's whole abstract as the service marks it: from the same
+ * read as its passages, which is made for the abstract alone only when that
+ * has the words and the text has none. Null until it is read, or cannot be.
+ */
+export function useMarkedAbstract(
+  evidence: PaperEvidence | undefined,
+  id: string,
+): SearchExcerpt | null {
+  const { words = "", passages, abstract } = evidence ?? {};
+  const inBody = passages ? bodyCount(passages) : 0;
+  const { data } = usePassages(words, id, "body", inBody > 0 || !!abstract);
+  return data?.pages[0]?.abstract ?? null;
 }
 
 /**
@@ -121,7 +137,7 @@ export function PaperHits({
   };
   return (
     <>
-      {body.data || (inReferences > 0 && inBody === 0) ? (
+      {(inBody > 0 ? body.data : inReferences > 0) ? (
         <section className="bibliography-part paper-hits">
           {inBody > 0 ? (
             <>

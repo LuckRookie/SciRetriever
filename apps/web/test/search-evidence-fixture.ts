@@ -135,7 +135,7 @@ const CANDIDATES = [
   "Assessing the extrapolation capability of template-free retrosynthesis models",
 ];
 
-async function put(
+export async function put(
   env: Env,
   id: string,
   { year, ...metadata }: { title: string; year: number; abstract?: string },
