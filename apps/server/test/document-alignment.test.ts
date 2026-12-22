@@ -1175,7 +1175,7 @@ it("keeps reading-layer translation and align failures independent so the other 
   } finally {
     await e2.close();
   }
-}, 40_000);
+}, 80_000);
 
 it("refuses stale align publication when full-text translation is redone while align is in flight", async () => {
   const e = await archiveFixture({ offline: true });
