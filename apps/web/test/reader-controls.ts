@@ -28,6 +28,12 @@ export async function ballPair(ball: Locator) {
 /** One of the reader's two floating balls (reading-experience 1.9, ADR 0071). */
 export const readerBall = (page: Page, id: "read" | "translate") =>
   page.locator(`.reader-ball-row[data-ball="${id}"] .reader-ball`);
+/** Two presses close together are a double click (the pair, ADR 0071): waits until the next is a click of its own. */
+async function pastDoubleClick(page: Page, ball: Locator) {
+  const last = Number((await ball.getAttribute("data-pressed")) ?? 0);
+  const wait = last + 450 - (await page.evaluate(() => performance.now()));
+  if (wait > 0) await page.waitForTimeout(wait);
+}
 /**
  * Shows the PDF or the reading copy with the 读 ball: it says where one
  * click goes (读 on the PDF, 看 on the reading copy).
@@ -49,10 +55,7 @@ export async function readerView(
   // A paper with only one of the two has no ball: it already shows that one.
   for (let i = 0; i < 100; i++) {
     if (await ball.isVisible()) {
-      // Two presses close together are a double click (the pair, ADR 0071).
-      const last = Number((await ball.getAttribute("data-pressed")) ?? 0);
-      const wait = last + 450 - (await page.evaluate(() => performance.now()));
-      if (wait > 0) await page.waitForTimeout(wait);
+      await pastDoubleClick(page, ball);
       const label = (await ball.innerText()).trim();
       if (label === (pdf ? "看" : "读")) await ball.click();
       // Settled: the address and the ball say the view asked for.
@@ -108,7 +111,9 @@ export async function readerLanguage(
   }
   // 译 is written while the original shows, 原 while the translation does.
   const label = (await ball.innerText()).trim();
-  if (label === (target === "translation" ? "译" : "原")) await ball.click();
+  if (label !== (target === "translation" ? "译" : "原")) return;
+  await pastDoubleClick(page, ball);
+  await ball.click();
 }
 /** The “排版” panel (plan 25 block 30), opened from its button or, below 760 px, from “更多”. */
 export async function openType(page: Page) {

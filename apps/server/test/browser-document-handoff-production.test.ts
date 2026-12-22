@@ -788,13 +788,14 @@ it
         (event) =>
           event.kind === "ended" && event.request === oldRequest.request,
       );
-      let oldTerminal = evidence.findIndex(
+      const networkTerminal = evidence.findIndex(
         (event) =>
           (event.kind === "Network.loadingFinished" ||
             event.kind === "Network.loadingFailed") &&
           event.network === oldScriptNetwork &&
           event.session === originalNetwork.session,
       );
+      let oldTerminal = networkTerminal;
       const originalStream = evidence.find(
         (event) =>
           event.kind === "command" &&
@@ -841,7 +842,13 @@ it
         oldTerminal = oldEnded;
       expect(oldTerminal).toBeGreaterThanOrEqual(0);
       expect(oldTerminal).toBeLessThan(firstB);
-      if (failedResponse >= 0) expect(oldEnded).toBeGreaterThan(failedResponse);
+      // CDP does not order a target's Network.loadingFailed against the root
+      // Fetch pause that reports the same failure; the first one ends the request.
+      if (
+        failedResponse >= 0 &&
+        !(networkTerminal >= 0 && networkTerminal < failedResponse)
+      )
+        expect(oldEnded).toBeGreaterThan(failedResponse);
       if (keepalive && !earlyHeaders) {
         if (terminalBeforeHandoff) {
           expect(oldEnded).toBeGreaterThanOrEqual(0);
