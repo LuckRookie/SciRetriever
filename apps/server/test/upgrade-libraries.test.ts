@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -16,6 +17,7 @@ import { runCli } from "../src/cli/main.js";
 import {
   handleWorkerStartupFailure,
   upgradeCatalogAdditions,
+  type UpgradeLibrariesCheckReport,
   type UpgradeLibrariesReport,
 } from "../src/cli/upgrade-libraries.js";
 import {
@@ -652,5 +654,87 @@ process.on("message", (msg) => {
     await uninitUpgrade!.run;
     expect(uninitRestarted).toBe(0);
     expect(uninitFailed).toBe(1);
+  }, 30000);
+
+  it("checks all libraries read-only via --check without taking locks or writing catalog/WAL", async () => {
+    const missingAddition = CATALOG_ADDITIONS.at(-1)!.name;
+    const env = await setupMultiAccountHome([
+      { username: "alice", missingAddition },
+      { username: "uninit", uninitialized: true },
+    ]);
+    const [alice, uninit] = env.members;
+    const snap = (p: string) =>
+      [p, `${p}-wal`].map((f) => {
+        try {
+          return createHash("sha256").update(readFileSync(f)).digest("hex");
+        } catch {
+          return null;
+        }
+      });
+    const runCheck = async () => {
+      let stdout = "";
+      const res = await runCli(
+        ["storage", "upgrade-libraries", "--check", "--json"],
+        {
+          home: env.home,
+          stdout: (chunk) => {
+            stdout += chunk;
+          },
+          stderr: () => {},
+        },
+      );
+      return {
+        code: res.code,
+        report: JSON.parse(stdout) as UpgradeLibrariesCheckReport,
+      };
+    };
+
+    const lock = await acquireCatalogWriteLock(alice!.catalog);
+    const before = snap(alice!.catalog);
+    try {
+      const checked = await runCheck();
+      expect(checked.code).toBe(3);
+      expect(checked.report.ok).toBe(true);
+      expect(checked.report.needs_upgrade).toBe(true);
+      expect(
+        checked.report.libraries.find(
+          (l) => l.account_id === alice!.account_id,
+        ),
+      ).toMatchObject({
+        status: "needs-upgrade",
+        missing_addition: missingAddition,
+        error: null,
+      });
+      expect(
+        checked.report.libraries.find(
+          (l) => l.account_id === uninit!.account_id,
+        ),
+      ).toMatchObject({ status: "not-initialized", missing_addition: null });
+      expect(snap(alice!.catalog)).toEqual(before);
+    } finally {
+      await lock.release();
+    }
+
+    await upgradeCatalogAdditions(alice!.catalog);
+    const clean = await runCheck();
+    expect(clean.code).toBe(0);
+    expect(clean.report.ok).toBe(true);
+    expect(clean.report.needs_upgrade).toBe(false);
+
+    // Unreadable/unsafe target reports failed (exit 3) while checking others.
+    await mkdir(join(uninit!.library_home, ".sciretriever"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    await symlink(join(env.home, "missing-target.sqlite"), uninit!.catalog);
+    const failed = await runCheck();
+    expect(failed.code).toBe(3);
+    expect(failed.report.ok).toBe(false);
+    expect(
+      failed.report.libraries.find((l) => l.account_id === uninit!.account_id),
+    ).toMatchObject({ status: "failed", missing_addition: null });
+    expect(
+      failed.report.libraries.find((l) => l.account_id === alice!.account_id),
+    ).toMatchObject({ status: "up-to-date", missing_addition: null });
   }, 30000);
 });

@@ -60,6 +60,26 @@ export interface UpgradeLibrariesReport {
   readonly libraries: readonly LibraryUpgradeResult[];
 }
 
+export interface LibraryUpgradeCheckResult
+  extends Pick<
+    LibraryUpgradeResult,
+    "account_id" | "username" | "duration_ms" | "error"
+  > {
+  readonly status:
+    | "up-to-date"
+    | "needs-upgrade"
+    | "not-initialized"
+    | "failed";
+  readonly missing_addition: string | null;
+}
+
+export interface UpgradeLibrariesCheckReport {
+  readonly ok: boolean;
+  readonly needs_upgrade: boolean;
+  readonly target_additions: readonly string[];
+  readonly libraries: readonly LibraryUpgradeCheckResult[];
+}
+
 function resolveLibraryCatalogPath(
   systemHome: string,
   libraryHome: string,
@@ -240,6 +260,89 @@ function classifyUpgradeError(error: unknown): {
   return { code: "catalog-upgrade-failed", reason: String(error) };
 }
 
+interface UpgradeTarget {
+  readonly account_id: string;
+  readonly username: string | null;
+  readonly catalogPath: string;
+}
+
+async function collectUpgradeTargets(
+  systemHome: string,
+): Promise<UpgradeTarget[]> {
+  const sys = resolve(systemHome);
+  const empty = await isConfirmedEmptyStateDir(
+    join(sys, ".sciretriever", "catalog.sqlite"),
+  );
+  const systemConfig = empty ? undefined : await loadConfiguration(sys);
+  const adminCatalog = resolveLibraryCatalogPath(sys, sys, systemConfig);
+  const accounts = empty ? null : await listAccountsReadOnly(sys);
+  const targets: UpgradeTarget[] = [];
+  const seen = new Set<string>();
+  for (const acc of accounts ?? []) {
+    const catalogPath = resolveLibraryCatalogPath(
+      sys,
+      acc.library_home,
+      systemConfig,
+    );
+    if (seen.has(catalogPath)) continue;
+    seen.add(catalogPath);
+    targets.push({
+      account_id: acc.account_id,
+      username: acc.username,
+      catalogPath,
+    });
+  }
+  if (!seen.has(adminCatalog))
+    targets.unshift({
+      account_id: "admin",
+      username: null,
+      catalogPath: adminCatalog,
+    });
+  return targets;
+}
+
+/** Read-only check of missing catalog additions across all accounts; takes no runtime or write lock and changes no library content. */
+export async function checkAllLibraries(
+  systemHome: string,
+): Promise<UpgradeLibrariesCheckReport> {
+  const libraries: LibraryUpgradeCheckResult[] = [];
+  for (const target of await collectUpgradeTargets(systemHome)) {
+    const started = performance.now();
+    const base = { account_id: target.account_id, username: target.username };
+    try {
+      const next = await findNextMissingAddition(target.catalogPath);
+      const missing = next && next !== "not-initialized" ? next : null;
+      const status =
+        next === "not-initialized"
+          ? "not-initialized"
+          : missing
+            ? "needs-upgrade"
+            : "up-to-date";
+      libraries.push({
+        ...base,
+        status,
+        missing_addition: missing,
+        duration_ms: Math.round(performance.now() - started),
+        error: null,
+      });
+    } catch (error) {
+      libraries.push({
+        ...base,
+        status: "failed",
+        missing_addition: null,
+        duration_ms: Math.round(performance.now() - started),
+        error: classifyUpgradeError(error),
+      });
+    }
+  }
+  return {
+    ok: libraries.every((lib) => lib.status !== "failed"),
+    needs_upgrade: libraries.some((lib) => lib.status === "needs-upgrade"),
+    target_additions: CATALOG_ADDITIONS.map((a) => a.name),
+    libraries,
+  };
+}
+
 /**
  * Upgrade the admin catalog and every account library registered in accounts.sqlite
  * (including disabled accounts). Reads only config.toml and accounts.sqlite read-only;
@@ -249,47 +352,7 @@ export async function upgradeAllLibraries(
   systemHome: string,
   signal?: AbortSignal,
 ): Promise<UpgradeLibrariesReport> {
-  const sys = resolve(systemHome);
-  const defaultAdminCatalog = join(sys, ".sciretriever", "catalog.sqlite");
-  const emptySystemDeployment =
-    await isConfirmedEmptyStateDir(defaultAdminCatalog);
-  const systemConfig = emptySystemDeployment
-    ? undefined
-    : await loadConfiguration(sys);
-  const adminCatalog = resolveLibraryCatalogPath(sys, sys, systemConfig);
-  const accounts = emptySystemDeployment
-    ? null
-    : await listAccountsReadOnly(sys);
-
-  const targets: {
-    readonly account_id: string;
-    readonly username: string | null;
-    readonly catalogPath: string;
-  }[] = [];
-  const seen = new Set<string>();
-  if (accounts && accounts.length > 0) {
-    for (const acc of accounts) {
-      const catalogPath = resolveLibraryCatalogPath(
-        sys,
-        acc.library_home,
-        systemConfig,
-      );
-      if (seen.has(catalogPath)) continue;
-      seen.add(catalogPath);
-      targets.push({
-        account_id: acc.account_id,
-        username: acc.username,
-        catalogPath,
-      });
-    }
-  }
-  if (!seen.has(adminCatalog)) {
-    targets.unshift({
-      account_id: "admin",
-      username: null,
-      catalogPath: adminCatalog,
-    });
-  }
+  const targets = await collectUpgradeTargets(systemHome);
 
   const libraries: LibraryUpgradeResult[] = [];
   for (const target of targets) {
@@ -477,6 +540,16 @@ export async function executeStorageSchemaCommand(
   invalidInput: () => never,
 ): Promise<CliResult> {
   if (command === "upgrade-libraries") {
+    if (args.length === 3 && args[2] === "--check") {
+      const report = await checkAllLibraries(systemHome);
+      options.stdout?.(
+        `${JSON.stringify(report, null, options.json ? 0 : 2)}\n`,
+      );
+      return {
+        code: report.ok && !report.needs_upgrade ? 0 : 3,
+        value: report,
+      };
+    }
     if (args.length !== 2) invalidInput();
     return executeUpgradeLibraries(options, systemHome);
   }

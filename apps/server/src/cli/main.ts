@@ -182,7 +182,7 @@ function usage(options: CliOptions): CliResult {
     "  doctor  # check local startup dependencies\n" +
     "  storage inspect|backup --path PATH|restore-check --path PATH\n" +
     "  storage retrieval-inspect|schema-inspect|schema-init --catalog PATH\n" +
-    "  storage schema-apply --catalog PATH --addition NAME | storage upgrade-libraries\n" +
+    "  storage schema-apply --catalog PATH --addition NAME | storage upgrade-libraries [--check]\n" +
     "  maintenance rebuild-index|refresh-index|verify-index|verify-catalog|verify-projections|rebuild-library-search|index-status\n" +
     "  maintenance publisher-names (--all | --literature-id ID... | --query TEXT) [--ai] [--scan-limit N] [--cursor CURSOR] [--max-ai-requests N] [--output PATH]\n" +
     "  maintenance publisher-names-accept --report FILE|- --name NAME [--name NAME...]\n" +

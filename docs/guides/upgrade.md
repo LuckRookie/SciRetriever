@@ -131,6 +131,8 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 
 旧构建不认识最近删除：换回旧构建时库照常可读写，但已删除的文献会在旧构建里照常显示，它重算过的计数也可能把它们算进去。
 
+`storage upgrade-libraries --check --json` 用于在停服前只读检查管理员与全部成员库（含已停用）是否缺少本版本声明的结构追加：不取 runtime 或写锁，不改库内容（SQLite 读 WAL 库时可能建出空的 `-wal` 与 `-shm`，与 `schema-inspect` 相同），全部为 `up-to-date` 或 `not-initialized` 时返回 `ok: true`、`needs_upgrade: false` 且退出码 0，任一库缺项或读取失败时退出码 3 并逐库列出结果。
+
 ## 从 0.1.0 升级
 
 0.1.0 只有一个使用者、一个文献库。新版本的 `web` 带账号（[Web 指南 · 账号与成员](web-workbench.md#账号与成员)）：第一次启动时，原有的库原样成为管理员 `admin` 的库，不搬文件、不改 catalog 与配置文件，只新建账号库 `~/.sciretriever/accounts.sqlite`。下面的命令写作 `sciretriever`，源码工作区里换成 `pnpm sciretriever`。

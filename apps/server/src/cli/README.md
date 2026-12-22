@@ -21,7 +21,7 @@
 命令分派复用 Application/Entry，配置规则归 `configuration/`；不要在命令分支中复制下载、解析或业务查询实现。
 
 - `jobs runtime` 操作显式连接的 Web 执行器，`browser session` 可持续观察和控制其 Browser。
-- `storage schema-inspect --catalog PATH` 列出增补集、回填进度和额外对象。缺少本版本需要的增补集时返回 `catalog-addition-required` 和 `addition`。`storage schema-apply --catalog PATH --addition NAME` 只接受本版本声明的增补集。`storage upgrade-libraries`（不接受 `--account`）只读 `config.toml` 与 `accounts.sqlite`，列出管理员与所有成员（含已停用）的库并逐库补齐缺失的声明增补集，逐库输出 JSON，占用时立即报 `write-admission` 错误而不等待，任一库失败退出码非 0 且其余库继续完成。
+- `storage schema-inspect --catalog PATH` 列出增补集、回填进度和额外对象。缺少本版本需要的增补集时返回 `catalog-addition-required` 和 `addition`。`storage schema-apply --catalog PATH --addition NAME` 只接受本版本声明的增补集。`storage upgrade-libraries [--check]`（不接受 `--account`）只读 `config.toml` 与 `accounts.sqlite`，列出管理员与所有成员（含已停用）的库；加 `--check` 时仅以只读方式（不取 runtime 或写锁，不改库内容）检查各库是否缺增补集，全部就绪或未初始化退出码 0、有缺项或失败退出码 3；不加 `--check` 时逐库补齐缺失的声明增补集，占用时立即报 `write-admission` 错误而不等待，任一库失败退出码非 0 且其余库继续完成。
 - `import metadata` 在本进程同步完成书目入库，不恢复或过期其它批次；`import bibliography --request FILE|-` 与 `import lookup --request FILE|-` 同样同步完成，输出 `{protocol_version:1,result}`；`import pdf` 与 `import supplement-pdf` 流式读取显式路径或 stdin，没有 16 MiB 上限。
 - `export metadata` 导出 BibTeX/BibLaTeX/RIS/CSL JSON 或单篇元数据；`export pdf` 导出主 PDF 到显式路径或 stdout。
 - `archive build|resume|resolve|translate` 提交建档任务并在本进程等待其完成；`archive status|issues|issue-count|stats|events` 通过只读 `QueryApplication` 查询。
