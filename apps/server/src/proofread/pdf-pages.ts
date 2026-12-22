@@ -13,7 +13,7 @@ export function pdfPages(
   files: FileStore,
   cache: ProofreadCache,
   renderer: () => Promise<PdfRegionRenderer>,
-  images: () => Promise<MupdfPageRenderer>,
+  images: MupdfPageRenderer,
 ): PdfPages {
   const read = async (id: string, hash: string, signal?: AbortSignal) => {
     signal?.throwIfAborted();
@@ -69,9 +69,7 @@ export function pdfPages(
           height: data.readUInt32BE(20),
         };
       }
-      const image = await (
-        await images()
-      ).render(bytes, hash, page, region, signal);
+      const image = await images.render(bytes, hash, page, region, signal);
       await cache.save(key, image.data, image.media_type, signal);
       return image;
     },

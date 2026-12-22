@@ -63,6 +63,7 @@ import {
   type WorkbenchOperation,
 } from "../workbench/machine-client.js";
 import { PdfUploads } from "./pdf-upload.js";
+import { readPaper } from "./read/reader.js";
 import { serverInfo } from "./server-info.js";
 import { isWholeArgumentError, parseWholeArguments } from "./envelope-parse.js";
 import { createIntakeWithdrawal } from "./intake-withdrawal.js";
@@ -150,6 +151,17 @@ const ALL_TOPIC_LIST = HTTP_ON_DEMAND_TOPICS.map((t) => t.topic).join(", ");
 
 const MAX_VALIDATION_FIELDS = 20;
 
+/** Reads whose arguments are, as they stand, the request of one query. */
+const WHOLE_ARGUMENT_QUERIES: Readonly<Record<string, QueryOperation>> = {
+  reading_status: "reading-status",
+  filters_query: "filters",
+  folders_query: "folders",
+  library_trash_query: "library-trash",
+  duplicates_query: "duplicates",
+  marks_query: "marks",
+  attachments_query: "attachments",
+  notes_query: "notes",
+};
 const REQUEST_WRAPPED_TOOLS = new Set([
   "document_read",
   "document_inspect",
@@ -770,20 +782,8 @@ export function createMcpServer(options: McpOptions = {}) {
       return a.processingTasks.read(id);
     }
     const q = await reading();
-    if (name === "reading_status")
-      return executeQuery(q, "reading-status", args, signal);
-    if (name === "filters_query")
-      return executeQuery(q, "filters", args, signal);
-    if (name === "folders_query")
-      return executeQuery(q, "folders", args, signal);
-    if (name === "library_trash_query")
-      return executeQuery(q, "library-trash", args, signal);
-    if (name === "duplicates_query")
-      return executeQuery(q, "duplicates", args, signal);
-    if (name === "marks_query") return executeQuery(q, "marks", args, signal);
-    if (name === "attachments_query")
-      return executeQuery(q, "attachments", args, signal);
-    if (name === "notes_query") return executeQuery(q, "notes", args, signal);
+    if (Object.hasOwn(WHOLE_ARGUMENT_QUERIES, name))
+      return executeQuery(q, WHOLE_ARGUMENT_QUERIES[name]!, args, signal);
     if (name === "search_library") {
       if (Object.hasOwn(args, "query")) {
         const queryObj =
@@ -1067,6 +1067,8 @@ export function createMcpServer(options: McpOptions = {}) {
             reason: `payload exceeds size limit (${payloadBytes} bytes > ${payloadLimit} bytes); split large inputs across calls`,
           },
         ]);
+      if (name === "read")
+        return await readPaper(await reading(), args, signal);
       if (validator && !validator(args))
         throw new McpValidationError(
           "invalid-request",
@@ -1083,12 +1085,10 @@ export function createMcpServer(options: McpOptions = {}) {
               .name.replace(/[\p{Cc}\p{Cf}]/gu, "")
               .slice(0, 80)}`
           : machineActor("mcp"));
-      if (isImageTool)
-        return await withActivity({ actor }, () =>
-          callImageTool(name, args, signal),
-        );
-      return result(
-        await withActivity({ actor }, () => call(name, args, signal)),
+      return await withActivity({ actor }, async () =>
+        isImageTool
+          ? callImageTool(name, args, signal)
+          : result(await call(name, args, signal)),
       );
     } catch (error) {
       const corruption = catalogCorruption(error);

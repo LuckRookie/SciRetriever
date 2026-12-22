@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PageRegion } from "@sciretriever/contracts";
 import type { AgentImagePart } from "../agents/protocol.js";
+import { mupdfChildren } from "./mupdf-turns.js";
 
 /** The bundled MuPDF release; scripts/vendor/build-mupdf.mjs pins the same source. */
 export const MUPDF_VERSION = "1.28.6";
@@ -98,18 +99,37 @@ pix.saveAsPNG(a[6])
 print(JSON.stringify({ width: pix.getWidth(), height: pix.getHeight() }))
 `;
 
+/** PDFs kept between pages; those being read stay as long as they are read. */
+const IDLE_DOCUMENTS_MAX = 4;
+interface OpenDocument {
+  readonly file: Promise<string>;
+  readers: number;
+}
 /**
  * Page images rendered by a separate `mutool` process. The PDF is written once
  * per content hash to a private directory that `close()` removes; MuPDF reads
- * the file itself, so document size is not bounded by an IPC message.
+ * the file itself, so document size is not bounded by an IPC message. Making
+ * one costs nothing: the bundle is looked up at the first page.
  */
 export class MupdfPageRenderer {
   private directory: Promise<string> | null = null;
-  private readonly documents = new Map<string, Promise<string>>();
+  private lookup: Promise<MupdfRuntime | undefined> | null = null;
+  private readonly documents = new Map<string, OpenDocument>();
+  private readonly closing = new AbortController();
+  private readonly rendering = new Set<Promise<unknown>>();
+  private written = 0;
   constructor(
-    private readonly runtime: MupdfRuntime,
+    private readonly runtime?: MupdfRuntime,
     private readonly timeoutMs = 60_000,
   ) {}
+  private async executable() {
+    if (this.runtime) return this.runtime.executable;
+    const found = await (this.lookup ??= resolveMupdfRuntime());
+    if (found) return found.executable;
+    // A bundle built later is found without a restart.
+    this.lookup = null;
+    throw new Error("proofread-renderer-unavailable");
+  }
   private workspace() {
     this.directory ??= (async () => {
       const directory = await mkdtemp(join(tmpdir(), "sciretriever-mupdf-"));
@@ -118,23 +138,45 @@ export class MupdfPageRenderer {
     })();
     return this.directory;
   }
-  private document(bytes: Uint8Array, hash: string) {
-    let path = this.documents.get(hash);
-    if (!path) {
-      path = this.workspace().then(async (directory) => {
-        const file = join(directory, `${hash}.pdf`);
+  private async withDocument<T>(
+    bytes: Uint8Array,
+    hash: string,
+    work: (file: string) => Promise<T>,
+  ): Promise<T> {
+    const document = this.documents.get(hash) ?? {
+      // A name of its own: an earlier copy may still be on its way out.
+      file: this.workspace().then(async (directory) => {
+        const file = join(directory, `${hash}-${++this.written}.pdf`);
         await writeFile(file, bytes, { mode: 0o600 });
         return file;
-      });
-      this.documents.set(hash, path);
-      // Keep the few documents a page batch is reading; drop the oldest file.
-      if (this.documents.size > 4) {
-        const [oldest, evicted] = this.documents.entries().next().value!;
-        this.documents.delete(oldest);
-        void evicted.then((file) => rm(file, { force: true })).catch(() => {});
-      }
+      }),
+      readers: 0,
+    };
+    this.documents.delete(hash);
+    this.documents.set(hash, document);
+    document.readers++;
+    try {
+      return await work(
+        await document.file.catch((error: unknown) => {
+          this.documents.delete(hash);
+          throw error;
+        }),
+      );
+    } finally {
+      document.readers--;
+      await this.dropIdle();
     }
-    return path;
+  }
+  /** Drops the files used longest ago, never one that is being read. */
+  private async dropIdle() {
+    const dropped: Promise<string>[] = [];
+    for (const [hash, { file, readers }] of this.documents)
+      if (this.documents.size > IDLE_DOCUMENTS_MAX && !readers) {
+        this.documents.delete(hash);
+        dropped.push(file);
+      }
+    for (const file of dropped)
+      await file.then((path) => rm(path, { force: true })).catch(() => {});
   }
   /** `page` is zero-based; `region` uses 0-1000 page coordinates. */
   async render(
@@ -144,18 +186,36 @@ export class MupdfPageRenderer {
     region: PageRegion | null,
     signal?: AbortSignal,
   ): Promise<AgentImagePart> {
-    signal?.throwIfAborted();
+    const stop = signal
+        ? AbortSignal.any([signal, this.closing.signal])
+        : this.closing.signal,
+      image = mupdfChildren.run(async () => {
+        const executable = await this.executable();
+        return this.withDocument(bytes, hash, (file) =>
+          this.draw(executable, file, page, region, stop),
+        );
+      }, stop);
+    this.rendering.add(image);
+    try {
+      return await image;
+    } finally {
+      this.rendering.delete(image);
+    }
+  }
+  private async draw(
+    executable: string,
+    file: string,
+    page: number,
+    region: PageRegion | null,
+    signal: AbortSignal,
+  ): Promise<AgentImagePart> {
     const directory = await this.workspace(),
-      file = await this.document(bytes, hash),
-      output = join(
-        directory,
-        `${hash}-${page}-${createHash("sha256").update(JSON.stringify(region)).digest("hex").slice(0, 16)}-${process.hrtime.bigint()}.png`,
-      ),
+      output = `${file}-${process.hrtime.bigint()}.png`,
       [x0, y0, x1, y1] = region ?? [0, 0, 1000, 1000];
     try {
       const stdout = await new Promise<string>((resolve, reject) =>
         execFile(
-          this.runtime.executable,
+          executable,
           [
             "run",
             join(directory, "render.js"),
@@ -168,7 +228,7 @@ export class MupdfPageRenderer {
             timeout: this.timeoutMs,
             maxBuffer: 64 * 1024,
             env: {},
-            ...(signal ? { signal } : {}),
+            signal,
           },
           (error, out) =>
             error
@@ -190,13 +250,16 @@ export class MupdfPageRenderer {
       await rm(output, { force: true });
     }
   }
+  /** Stops what is being drawn, then removes every file. */
   async close() {
-    const directory = this.directory;
-    this.directory = null;
-    this.documents.clear();
-    if (directory)
-      await rm(await directory, { recursive: true, force: true }).catch(
-        () => {},
-      );
+    this.closing.abort(new Error("proofread-renderer-closed"));
+    await Promise.allSettled(this.rendering);
+    if (this.directory)
+      await rm(await this.directory, {
+        recursive: true,
+        force: true,
+        // A stopped child may write its last bytes meanwhile.
+        maxRetries: 3,
+      }).catch(() => {});
   }
 }

@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { FileStore } from "../src/storage/files/store.js";
 import {
   cluesUnreadReason,
@@ -12,9 +13,12 @@ import {
   selectPageIdentifiers,
 } from "../src/literature/file-clues.js";
 import {
+  MUPDF_VERSION,
+  MupdfPageRenderer,
   resolveMupdfRuntime,
   mupdfBundleCandidates,
 } from "../src/proofread/mupdf.js";
+import { PdfTextReader } from "../src/proofread/pdf-text.js";
 import {
   clueArxiv,
   clueDois,
@@ -300,6 +304,157 @@ it("bounds the complete clue read by ten seconds and keeps a missing reader dist
   expect(performance.now() - start).toBeGreaterThanOrEqual(9900);
   expect(performance.now() - start).toBeLessThan(15_000);
 }, 20_000);
+
+// Kept apart from the timers that a case replaces.
+const realTimeout = globalThis.setTimeout,
+  pause = (ms: number) => new Promise((resolve) => realTimeout(resolve, ms));
+/** Stands for a mutool busy with heavy PDFs until `finish`. */
+async function busyMutool() {
+  const root = await mkdtemp(join(tmpdir(), "sciretriever-busy-mutool-")),
+    executable = join(root, "bin", "mutool"),
+    script = `#!/bin/sh
+echo x >> ${root}/started
+while [ ! -e ${root}/go ]; do sleep 0.05; done
+for last; do :; done
+case "$last" in *.png) echo > "$last";; esac
+echo '{"width":1,"height":1,"page_count":1,"pages":[],"bookmarks":[]}'
+`;
+  await mkdir(join(root, "bin"));
+  await writeFile(executable, script, { mode: 0o700 });
+  await writeFile(
+    join(root, "manifest.json"),
+    JSON.stringify({
+      name: "mupdf",
+      version: MUPDF_VERSION,
+      platform: `${process.platform}-${process.arch}`,
+      executable: "bin/mutool",
+      executable_sha256: createHash("sha256").update(script).digest("hex"),
+    }),
+  );
+  return {
+    root,
+    runtime: { executable, version: MUPDF_VERSION },
+    started: () =>
+      vi.waitFor(() => readFile(join(root, "started"), "utf8"), 20_000),
+    finish: () => writeFile(join(root, "go"), ""),
+  };
+}
+const titled = recognitionPdf({ info: { title: "Synthetic queued title" } });
+it("counts the time limit from the start of the read, not from the queue, whose own limit is longer", async () => {
+  const busy = await busyMutool(),
+    images = new MupdfPageRenderer(busy.runtime, 3_600_000),
+    store = new FileStore(join(busy.root, "files"));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const drawn = Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        images.render(Buffer.from("%PDF"), `h${i}`, 0, null),
+      ),
+    );
+    const clues = read(titled, "Queued.pdf"),
+      stage = await store.stage();
+    await stage.write(titled);
+    const original = stage.withFile((file) =>
+        new FileClueReader(runtime).readOriginalText(file),
+      ),
+      settled = vi.fn();
+    void clues.then(settled);
+    void original.then(settled);
+    for (let second = 0; second < 30; second++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await pause(10);
+    }
+    expect(settled).not.toHaveBeenCalled();
+    await busy.finish();
+    expect(await clues).toMatchObject({
+      status: "read",
+      info: { title: "Synthetic queued title" },
+    });
+    expect((await original).status).not.toBe("failed");
+    await stage.discard();
+    await drawn;
+    // A queue that never moves ends as a timeout too.
+    await rm(join(busy.root, "go"));
+    const held = Promise.allSettled(
+        Array.from({ length: 8 }, (_, i) =>
+          images.render(Buffer.from("%PDF"), `h${i}`, 0, null),
+        ),
+      ),
+      stuck = read(titled, "Stuck.pdf"),
+      ended = vi.fn();
+    void stuck.then(ended);
+    for (let minute = 0; minute < 20 && !ended.mock.calls.length; minute++) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await pause(10);
+    }
+    expect(await stuck).toMatchObject({ unread: "reader-timeout" });
+    await busy.finish();
+    await held;
+  } finally {
+    vi.useRealTimers();
+    await busy.finish();
+    await images.close();
+    await store.close();
+    await rm(busy.root, { recursive: true, force: true });
+  }
+}, 30_000);
+// With a single place there is none to keep free.
+it.skipIf(availableParallelism() < 4 || totalmem() < 4 * 2 ** 30)(
+  "imports a PDF while reading on demand is stuck in heavy ones",
+  async () => {
+    const real = await runtime(),
+      busy = await busyMutool(),
+      before = process.env.SCIRETRIEVER_MUPDF;
+    process.env.SCIRETRIEVER_MUPDF = busy.root;
+    const texts = new PdfTextReader(
+      {
+        getAsset: async () => ({
+          asset_id: "a",
+          sha256: "b",
+          path: "c",
+          size_bytes: 1,
+          media_type: "application/pdf",
+        }),
+      } as unknown as ConstructorParameters<typeof PdfTextReader>[0],
+      {
+        withVerifiedFile: async (
+          _path: string,
+          _ref: unknown,
+          use: (file: unknown) => Promise<unknown>,
+        ) => use({ withDescriptor: (run: (fd: number) => unknown) => run(0) }),
+      } as unknown as ConstructorParameters<typeof PdfTextReader>[1],
+    );
+    try {
+      const reading = Promise.allSettled(
+        Array.from({ length: 6 }, () =>
+          texts.read({ asset_id: "a", sha256: "b" }, { from: 1, to: 1 }),
+        ),
+      );
+      await busy.started();
+      await pause(300);
+      expect(
+        await read(
+          titled,
+          "Meanwhile.pdf",
+          new FileClueReader(async () => real),
+        ),
+      ).toMatchObject({
+        status: "read",
+        info: { title: "Synthetic queued title" },
+      });
+      await busy.finish();
+      expect((await reading).map((r) => r.status)).toEqual(
+        Array(6).fill("fulfilled"),
+      );
+    } finally {
+      await busy.finish();
+      if (before === undefined) delete process.env.SCIRETRIEVER_MUPDF;
+      else process.env.SCIRETRIEVER_MUPDF = before;
+      await rm(busy.root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
 
 /** Runs the clue script itself under the reader's limits, for what FileClues does not expose. */
 async function runClueScript(bytes: Uint8Array) {

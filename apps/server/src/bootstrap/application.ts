@@ -264,7 +264,8 @@ import type { RawParserBackend } from "../parsing/ports.js";
 import { ParsingFailure } from "../parsing/ports.js";
 import { RawParsingService } from "../parsing/raw-service.js";
 import { pdfPages } from "../proofread/pdf-pages.js";
-import { MupdfPageRenderer, resolveMupdfRuntime } from "../proofread/mupdf.js";
+import { PdfTextReader } from "../proofread/pdf-text.js";
+import { MupdfPageRenderer } from "../proofread/mupdf.js";
 import type { PdfPages } from "../proofread/contract.js";
 import { DraftPublicationService } from "../document/draft-publication.js";
 import {
@@ -513,6 +514,8 @@ export interface QueryApplication {
     "inspect" | "status" | "page" | "pageBytes" | "editor" | "readingStatus"
   > | null;
   readonly rawParseRead?: Pick<SqliteRawParseStorage, "current"> | null;
+  readonly pdfPages?: PdfPages;
+  readonly pdfText?: PdfTextReader;
   readonly processorRead?: ProcessorReader | null;
   readonly tasks?: ReturnType<typeof createTaskReader>;
   readonly taskRead?: (jobId: string) => ReturnType<typeof readProcessingTask>;
@@ -921,7 +924,7 @@ async function createApplicationOwned(
   let valueVerifier: ProcessorValueVerifier | undefined;
   let rawParseStorage: SqliteRawParseStorage | undefined;
   let regionRenderer: PdfRegionRenderer | undefined;
-  let pageImages: MupdfPageRenderer | undefined;
+  const pageImages = new MupdfPageRenderer();
   let completion: LiteratureCompletionService | undefined;
   let manualPdf: ManualPdfIngestionService | undefined;
   let importSessions: ImportSessionService | undefined;
@@ -1056,7 +1059,7 @@ async function createApplicationOwned(
         () => proofreadDocuments?.close(),
         () => rawParsing?.close(),
         () => regionRenderer?.close(),
-        () => pageImages?.close(),
+        () => pageImages.close(),
         async () => {
           clearInterval(walTimer);
           await walCheck;
@@ -2040,14 +2043,7 @@ async function createApplicationOwned(
             }
             return regionRenderer;
           },
-          async () => {
-            if (!pageImages) {
-              const runtime = await resolveMupdfRuntime();
-              if (!runtime) throw new Error("proofread-renderer-unavailable");
-              pageImages = new MupdfPageRenderer(runtime);
-            }
-            return pageImages;
-          },
+          pageImages,
         );
       draftDocuments = new DraftPublicationService(
         database,
@@ -3058,7 +3054,7 @@ export async function createQueryApplication(
   let rawParseRead: SqliteRawParseStorage | null = null;
   let proofreadRead: ProofreadService | null = null;
   let proofreadRenderer: PdfRegionRenderer | undefined;
-  let proofreadImages: MupdfPageRenderer | undefined;
+  const proofreadImages = new MupdfPageRenderer();
   let extractionPreparation: ExtractionPreparationService | null = null;
   let extractionRead: ExtractionDeliveryService | null = null;
   let context: MaterialContextService | null = null;
@@ -3086,7 +3082,7 @@ export async function createQueryApplication(
         async () => documentRead?.close(),
         async () => proofreadRead?.close(),
         () => proofreadRenderer?.close(),
-        () => proofreadImages?.close(),
+        () => proofreadImages.close(),
         async () => rawParseRead?.close(),
         async () => files?.close(),
         () => database.close(),
@@ -3154,39 +3150,30 @@ export async function createQueryApplication(
     );
     const literature = new LiteratureQueryService(inListOrder(database, files));
     rawParseRead = new SqliteRawParseStorage(database, files);
-    if (rawParseRead) {
-      const storage = new SqliteProofreadStorage(database, files);
-      const pages =
-        options.proofreadPages ??
-        pdfPages(
-          database,
-          files,
-          {
-            read: (key, signal) => storage.read(key, signal),
-            // Query rendering remains ephemeral; it never creates a cache row.
-            save: async () => "",
-          },
-          async () => {
-            if (!proofreadRenderer) {
-              const runtime = await resolveVerifiedCloakRuntime(
-                process.env.SCIRETRIEVER_CLOAK_BUNDLE,
-              );
-              if (!runtime) throw new Error("proofread-renderer-unavailable");
-              proofreadRenderer = new PdfRegionRenderer(runtime.executablePath);
-            }
-            return proofreadRenderer;
-          },
-          async () => {
-            if (!proofreadImages) {
-              const runtime = await resolveMupdfRuntime();
-              if (!runtime) throw new Error("proofread-renderer-unavailable");
-              proofreadImages = new MupdfPageRenderer(runtime);
-            }
-            return proofreadImages;
-          },
-        );
-      proofreadRead = new ProofreadService(rawParseRead, storage, pages);
-    }
+    const storage = new SqliteProofreadStorage(database, files);
+    const pages =
+      options.proofreadPages ??
+      pdfPages(
+        database,
+        files,
+        {
+          read: (key, signal) => storage.read(key, signal),
+          // Query rendering remains ephemeral; it never creates a cache row.
+          save: async () => "",
+        },
+        async () => {
+          if (!proofreadRenderer) {
+            const runtime = await resolveVerifiedCloakRuntime(
+              process.env.SCIRETRIEVER_CLOAK_BUNDLE,
+            );
+            if (!runtime) throw new Error("proofread-renderer-unavailable");
+            proofreadRenderer = new PdfRegionRenderer(runtime.executablePath);
+          }
+          return proofreadRenderer;
+        },
+        proofreadImages,
+      );
+    proofreadRead = new ProofreadService(rawParseRead, storage, pages);
     extractionPreparation = new ExtractionPreparationService(
       documentRead,
       literature,
@@ -3378,6 +3365,8 @@ export async function createQueryApplication(
       },
       literatureArtifacts: new LiteratureArtifactService(database, files),
       documentRead,
+      pdfPages: pages,
+      pdfText: new PdfTextReader(database, files),
       extractionPreparation,
       extractionRead: (extractionRead = new ExtractionDeliveryService(
         database,

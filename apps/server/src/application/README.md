@@ -23,3 +23,5 @@
 `source-results.ts` 是任务来源汇总与来源统计共用的纯归约器；`source-statistics.ts` 从既有事件按固定水位分页读取，既不回填历史，也不探测来源。
 
 `portal-gate.ts` 定义门户总闸在库进程侧的跨模块中性名额租约接口（`model`、`parsing`、`browser`、`lane1`、`lane2`），单库模式不注入该接口，保持进程内原有上限与调度。
+
+`concurrency-gate.ts` 是进程内先来先得的并发上限，排队可随信号取消；建档第二道与 MuPDF 子进程共用这个实现，各有各的名额。

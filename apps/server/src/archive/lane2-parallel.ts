@@ -1,77 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { ConcurrencyGate } from "../application/concurrency-gate.js";
 import { isQuotaExhaustedError } from "../application/portal-gate.js";
 
-interface Waiter {
-  readonly grant: () => void;
-  readonly abort: () => void;
-}
-
 /**
- * Shared FIFO concurrency gate for one paper's overlapping Lane 2 work
- * (reading-layer translation + chunk alignment). Shares the paper's configured
- * `[proofread].max_concurrent_pages` budget without adding extra model slots;
- * when capacity is 1 or saturated, requests degrade smoothly to serial order.
+ * One paper's overlapping Lane 2 work (reading-layer translation + chunk
+ * alignment) shares the paper's `[proofread].max_concurrent_pages` budget
+ * without extra model slots; at capacity 1 it degrades to serial order.
  */
-class Lane2ConcurrencyGate {
-  private readonly limit: number;
-  private active = 0;
-  private readonly queue: Waiter[] = [];
-
-  constructor(limit: number) {
-    this.limit = Math.max(1, Math.trunc(limit) || 1);
-  }
-
-  private release(): void {
-    const next = this.queue.shift();
-    if (next) {
-      // Hand off the active slot directly so no concurrent arrival can jump the queue
-      // or exceed `this.limit` before the waiter resumes.
-      next.grant();
-    } else {
-      this.active--;
-    }
-  }
-
-  async run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    signal?.throwIfAborted();
-    if (this.active < this.limit) {
-      this.active++;
-    } else {
-      await new Promise<void>((resolve, reject) => {
-        const waiter: Waiter = {
-          grant: () => {
-            signal?.removeEventListener("abort", onAbort);
-            resolve();
-          },
-          abort: () => {
-            reject(signal?.reason ?? new Error("aborted"));
-          },
-        };
-        const onAbort = () => {
-          const idx = this.queue.indexOf(waiter);
-          if (idx >= 0) this.queue.splice(idx, 1);
-          waiter.abort();
-        };
-        if (signal) {
-          signal.addEventListener("abort", onAbort, { once: true });
-          if (signal.aborted) {
-            onAbort();
-            return;
-          }
-        }
-        this.queue.push(waiter);
-      });
-    }
-    try {
-      signal?.throwIfAborted();
-      return await fn();
-    } finally {
-      this.release();
-    }
-  }
-}
-
-const lane2Gate = new AsyncLocalStorage<Lane2ConcurrencyGate>();
+const lane2Gate = new AsyncLocalStorage<ConcurrencyGate>();
 
 /**
  * Run a Lane 2 model call under the paper's shared concurrency gate when
@@ -154,7 +90,7 @@ async function runLane2TranslateAndAlign(input: {
   ) => Promise<void>;
 }): Promise<void> {
   if (!input.hasTranslate && !input.hasAlign) return;
-  const gate = new Lane2ConcurrencyGate(input.concurrency);
+  const gate = new ConcurrencyGate(input.concurrency);
   const stop = new AbortController();
   const laneSignal = input.signal
     ? AbortSignal.any([input.signal, stop.signal])

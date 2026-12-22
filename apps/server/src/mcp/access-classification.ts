@@ -84,6 +84,7 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<Record<string, McpToolAccessRule>> =
     configuration_status: readOnly,
     configuration_read: readOnly,
     search_library: readOnly,
+    read: readOnly,
     read_literature: readOnly,
     document_read: readOnly,
     document_inspect: readOnly,

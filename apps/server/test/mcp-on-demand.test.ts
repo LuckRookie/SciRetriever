@@ -51,10 +51,8 @@ const SPEC_CORE_TOOLS = [
   "status",
   "search_library",
   "library_counts",
-  "read_literature",
-  "document_read",
+  "read",
   "search_context",
-  "read_references",
   "marks_query",
   "marks_manage",
   "notes_query",
@@ -72,6 +70,9 @@ const SPEC_CORE_TOOLS = [
 ] as const;
 
 const MOVED_TO_ON_DEMAND = [
+  "read_literature",
+  "document_read",
+  "read_references",
   "import_bibliography",
   "export_bibliography",
   "intake_batches",
@@ -87,9 +88,12 @@ const MOVED_TO_ON_DEMAND = [
 const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
   reading: [
     "search_unified",
+    "read_literature",
+    "document_read",
     "document_inspect",
     "document_annotation",
     "read_artifact_chunk",
+    "read_references",
     "read_reference",
     "reading_open",
     "reading_status",
@@ -230,7 +234,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(114);
+    expect(catalogNames.length).toBe(115);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
     for (const promoted of [
       "search_context",
@@ -284,7 +288,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_CORE_TOOL_NAMES.map((name) => declared.get(name)!),
       ...HTTP_DISCOVERY_TOOLS,
     ];
-    expect(listed).toHaveLength(25);
+    expect(listed).toHaveLength(23);
     for (const item of listed) {
       expect(
         (item.description ?? "").length,
@@ -328,9 +332,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         stdioClient.connect(sClientTr),
       ]);
 
-      // HTTP tools/list: exactly 25 tools (21 core + 4 discovery) and <= 28,000 chars serialized.
+      // HTTP tools/list: exactly 23 tools (19 core + 4 discovery) and <= 28,000 chars serialized.
       const httpList = await httpClient.listTools();
-      expect(httpList.tools).toHaveLength(25);
+      expect(httpList.tools).toHaveLength(23);
       expect(httpList.tools.map((t) => t.name)).toEqual([
         ...SPEC_CORE_TOOLS,
         "more_tools",
@@ -499,8 +503,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       expect(marksWire.properties.request.description).toContain(
         "end_utf8:int 1..",
       );
-      const docWire = httpList.tools.find((t) => t.name === "document_read")!
-        .inputSchema as unknown as {
+      const docWire = readingTools.tools.find(
+        (t) => t.name === "document_read",
+      )!.inputSchema as unknown as {
         properties: { request: { description?: string } };
       };
       expect(docWire.properties.request.description).toContain("describe{");
