@@ -26,7 +26,7 @@ import { withdrawalTools } from "./intake-withdrawal.js";
 import { TASK_READ_SCHEMA } from "./task-read-schema.js";
 import { DEFAULT_CITATION_RESULT_LIMIT } from "./discovery-args.js";
 import { assertMcpAccessTableComplete } from "./access-classification.js";
-import { READ_TOOL } from "./read/arguments.js";
+import { AGENT_TOOLS } from "./agent-tools.js";
 
 export const DOCUMENT_READ_OPERATIONS = [
   "describe",
@@ -343,7 +343,7 @@ export const BROWSER_MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
 ];
 export const QUERY_TOOLS: readonly Tool[] = [
-  READ_TOOL,
+  ...AGENT_TOOLS,
   tool(
     "form_drafts_preview",
     "Preview missing or explicitly older-method drafts from existing current raw parses. Returns mutually exclusive paper counts plus process_parts (query selectors omit collection_scope -> collected only; pass collection_scope:'all' to include candidates; echoes effective collection_scope). Read-only: no PDF inspection, draft formation, parser, model or network. Remote Agents use HTTP MCP /mcp; no direct Bearer query route.",
@@ -1486,10 +1486,9 @@ export interface HttpOnDemandTopic {
 /** Single source of truth for HTTP MCP core tools (ADR 0078, revised 2026-12-21). */
 export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "status",
-  "search_library",
-  "library_counts",
+  "find",
   "read",
-  "search_context",
+  "check_quote",
   "marks_query",
   "marks_manage",
   "notes_query",
@@ -1514,6 +1513,9 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     summary:
       "Inspect document segments, translations, figures, reference texts, evidence, artifacts, reading history, and archive state or builds.",
     tools: [
+      "search_library",
+      "search_context",
+      "library_counts",
       "search_unified",
       "read_literature",
       "document_read",

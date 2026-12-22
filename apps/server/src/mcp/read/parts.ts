@@ -10,7 +10,7 @@ import type { QueryApplication } from "../../bootstrap/application.js";
 import { AnnotationError } from "../../document/annotations.js";
 import { DocumentReadError } from "../../document/read.js";
 import { extractStructuredFields } from "../../storage/processor-context-projection.js";
-import { ReadProblem } from "./arguments.js";
+import { ReadProblem } from "../agent-arguments.js";
 import type { Source } from "./material.js";
 import { args, named, quoted, type Answer } from "./voice.js";
 
@@ -81,9 +81,14 @@ function apart(files: readonly PaperFile[]): readonly PaperFile[] {
 const fileLine = (f: PaperFile) =>
   `- ${f.name}（${f.media_type}，${Math.ceil(f.size / 1024)} KB${f.added_at ? `，${day(f.added_at)} 加入` : ""}）`;
 export function findFile(files: readonly PaperFile[], name: string): PaperFile {
-  const wanted = name.trim().toLowerCase(),
-    exact = files.find((f) => f.name.toLowerCase() === wanted),
-    close = files.filter((f) => f.name.toLowerCase().includes(wanted));
+  const plain = (text: string) =>
+      text.replace(/\s+/gu, " ").trim().toLowerCase(),
+    wanted = plain(name),
+    same = files.filter((f) => plain(f.name) === wanted),
+    exact =
+      same.find((f) => f.name === name) ??
+      (same.length === 1 ? same[0] : undefined),
+    close = files.filter((f) => plain(f.name).includes(wanted));
   if (exact) return exact;
   if (close.length === 1) return close[0]!;
   throw new ReadProblem(

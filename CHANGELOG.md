@@ -10,6 +10,7 @@
 
 **能做什么**
 
+- MCP 新增 `find` 与 `check_quote`（stdio 与 HTTP 都直接列出，只读）：`find` 一次在书目、正文和加工结果里找文献，每篇写明能读到什么、命中在哪里并引一句原文；`check_quote` 核对一句话是不是原话、出自哪篇哪页，给出原文里的整句；只有空白、行末断词、连字、引号与短横的样式不同时才说一字不差，其余都说不是一字不差并提示两边多出来的词；写了文献时只有 PDF 的也能核对，附件与候选不查。HTTP 版不再列出 `search_library`、`search_context`、`library_counts`（按名称直接调用、经 `call_readonly_tool` 调用都照旧，定义在 `more_tools` 的 `reading` 一类）。Skill 的查找与阅读改用这三个工具，全文由 71,470 字节减为 66,684 字节。
 - MCP 新增 `read`（stdio 与 HTTP 都直接列出）：Agent 给文献 id 或 DOI 就能读一篇，没解析过、只有 PDF 的也能读文字和看页面图像，不花模型费用；每段正文带一个位置，可以拿来再读。HTTP 版不再列出 `read_literature`、`document_read`、`read_references`（按名称直接调用、经 `call_readonly_tool` 调用都照旧，定义在 `more_tools` 的 `reading` 一类）。
 - 修复：多篇文献同时看页面图像时会失败，并在临时目录留下 PDF 副本。渲染器只建一次，正在读的 PDF 不再被清掉，关闭时全部删除；读 PDF 文字与渲染页面的子进程共用一个并发上限，Agent 读文献最多占一半，不会把导入识别挤到超时。
 - HTTP 版 MCP 核心工具列表从 31 个收缩为 21 个（守住 28,000 字符上限，为后续合同生成完整参数结构腾出空间），10 个工具移入按需取用（名称、参数、返回与直接按名调用均不变）：`archive_manage` 归 `reading`（经 `call_write_tool`）；`uncollect_literatures`、`library_trash_manage`（经 `call_write_tool`）与 `export_bibliography`（经 `call_readonly_tool`）归 `organize`；`import_bibliography`、`discover_metadata`、`discover_citations`（经 `call_write_tool`）与 `intake_batches`、`intake_batch_status`、`acquire_pdf_preview`（经 `call_readonly_tool`）归 `intake`。代价：移出核心的写入类工具改经 `call_write_tool` 调用，客户端会按最严标注对待，可能每次都要确认。`more_tools` 新增可选 `{tool}` 参数，可单独取回任一核心或按需工具的完整定义（`{}` 与 `{topic}` 返回不变）；stdio 版仍列出全套工具。同时修正 7 个 `*_manage` 与 `intake_batches` 校验失败时 `fields[].path` 的 `request.` 前缀漂移。

@@ -63,7 +63,7 @@ import {
   type WorkbenchOperation,
 } from "../workbench/machine-client.js";
 import { PdfUploads } from "./pdf-upload.js";
-import { readPaper } from "./read/reader.js";
+import { AGENT_TOOL_WORK } from "./agent-tools.js";
 import { serverInfo } from "./server-info.js";
 import { isWholeArgumentError, parseWholeArguments } from "./envelope-parse.js";
 import { createIntakeWithdrawal } from "./intake-withdrawal.js";
@@ -1067,8 +1067,8 @@ export function createMcpServer(options: McpOptions = {}) {
             reason: `payload exceeds size limit (${payloadBytes} bytes > ${payloadLimit} bytes); split large inputs across calls`,
           },
         ]);
-      if (name === "read")
-        return await readPaper(await reading(), args, signal);
+      const work = AGENT_TOOL_WORK.get(name);
+      if (work) return await work(await reading(), args, signal);
       if (validator && !validator(args))
         throw new McpValidationError(
           "invalid-request",

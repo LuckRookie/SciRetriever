@@ -23,7 +23,7 @@
 获取 PDF 的任务结束后有篇目没拿到时，不要反复提交，按下面几条交给使用者决定：
 
 1. **说明原因**：`inspect_task` 的 `acquisition_traces` 按篇列出试过的来源。每次尝试有 `source` 和 `result`：`hit` 拿到，`miss` 来源那里没有，`not-enabled` / `not-applicable` 没用这个来源，`failed` / `unavailable` / `rejected` 出错或被拒，`cooldown` 来源暂时限流。带 `problem` 时看它的 `display`：`not-configured`、`credential-invalid`、`no-fulltext-permission` 要使用者到设置里配置来源、更新凭据或确认订阅。`acquisition_traces_truncated` 为 `true` 时说明记录不全。
-2. **列出还缺 PDF 的篇目**：`search_library` 的 `query.has_primary_pdf: false` 列出没有主 PDF 的；`query.needs_manual_pdf: true` 只列自动来源都试过、仍没拿到的。把篇数和标题告诉使用者，需要时用 `shared_view_show` 把这组文献指给他看。
+2. **列出还缺 PDF 的篇目**：`search_library`（`reading` 一类，经 `call_readonly_tool` 调用）的 `query.has_primary_pdf: false` 列出没有主 PDF 的；`query.needs_manual_pdf: true` 只列自动来源都试过、仍没拿到的。把篇数和标题告诉使用者，需要时用 `shared_view_show` 把这组文献指给他看。
 3. **使用者手里有 PDF**：按 [import.md](import.md#给库里已有的文献补-pdf) 补交。
 4. **来源要登录或验证**：获取记录里写着要登录、二次验证或人机验证时，请使用者先在网页的受控浏览器里登录好，再对这几篇发起一次获取 PDF（`acquire_pdf` 按 `literature_id` 点名这几篇；点名即重试，已试完的也会再试）。
 

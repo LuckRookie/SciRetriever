@@ -11,7 +11,8 @@ import {
   formatMcpImageResult,
   type FormatMcpImageInput,
 } from "../image-content.js";
-import { ReadProblem, type PageRange } from "./arguments.js";
+import { ReadProblem } from "../agent-arguments.js";
+import type { PageRange } from "./arguments.js";
 import { pageName, type Source } from "./material.js";
 import { said } from "./voice.js";
 

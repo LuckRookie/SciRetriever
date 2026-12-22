@@ -5,7 +5,7 @@
 ## 文件夹
 
 - **看有哪些**：`folders_query` 的 `{operation: "list", request: {name?, limit?, cursor?}}` 列出文件夹（不传参数时返回 `{items}`；按名称子串过滤 `name` 或传 `limit`/`cursor` 分页时返回 `{items, total, next_cursor}`）。每个文件夹带 `own_count`（直接放在里面的篇数）和 `total_count`（连同子文件夹，同一篇只算一次）。
-- **看里面有哪些文献**：`search_library` 的 `query.folder: {id, include_descendants}`；`include_descendants: true` 连子文件夹一起列。
+- **看里面有哪些文献**：`find` 的 `folder` 写名字或 id，连子文件夹一起列。
 - **新建、改名、移动**：`folders_manage` 的 `create {name, parent_id?, position?}`、`rename {folder_id, name}`、`move {folder_id, parent_id, position}`。`parent_id` 为 `null` 表示放在最上层。名字不超过 128 个字符。
 - **放入、拿出**：`add` / `remove`，请求 `{folder_id, literature_ids}`，一次最多 1000 篇，多的分几次。把候选放进文件夹会让它进入文献库（见 [use.md](use.md#整理文献库)）。`remove` 只让文献离开这个文件夹，不移出文献库。
 - **删除**：先用 `folders_query` 的 `delete-preview {folder_id}`，它返回 `folder_count`、`descendant_count`、`literature_count`、`membership_count`。告诉使用者会连同多少个子文件夹一起删、涉及多少篇；文献本身不删。删除不能撤销，得到同意后再用 `folders_manage` 的 `delete {folder_id}`。
@@ -18,7 +18,7 @@
 
 - **读词表**：`tags_query` 的 `list` / `search`，请求可带 `query`、`limit`、`offset`、`status`、`parent_id`、`category`、`controlled`（布尔，按受控/自由筛选），返回 `{items, total, next_offset}`。每项带 `controlled` 和直接打在文献上的 `uses`（不含子标签）。`show {tag_id}` 读一个标签，`changes {since, limit}` 读词表的修改记录。
 - **读一篇的标签**：`assignment {literature_id}`，含这组标签的 `revision`；要理由与全文依据用 `assignment-detail {literature_id}`。
-- **按标签找文献**：`search_library` 的 `query.tags: {ids, mode}`，最多 64 个标签。`mode: "primary"` 只找把它当主标签的，`"any"` 找带这个标签的。
+- **按标签找文献**：`find` 的 `tags` 写名字，带其中任一个的都算。
 - **写操作都要带当前版本号**：改词表带 `expected_version`（取 `tags_query` 的 `state {}` 返回的 `version`）；整组改一篇的标签或锁定时带 `expected_revision`（取 `assignment` 的 `revision`，这篇还没有标签时为 0）；`add` / `remove` 可选带 `expected_revision`。返回 `tag-vocabulary-stale` 或 `tag-assignment-stale` 表示别人刚改过：重新读一遍，按新内容再确认，不要直接重发。
 - **改词表**：`tags_manage` 的 `change {mutation, expected_version, reason}`。`mutation.op` 可以是新建、升格（`promote`，把自由标签收入受控词表）、合并（支持把自由标签并入受控标签）、改上级、改类别、改定义、改名、锁定或撤销；也可用快捷操作 `promote {tag_id, definition, ..., expected_version, reason}`。没有删除，合并到另一个标签是最接近的做法。撤销一次修改前，先用 `tags_query` 的 `undo-preview {change_version}` 看会影响什么，告诉使用者再做。
 - **给一篇手动增删标签（不需要全文依据）**：优先用 `tags_manage` 的 `add {literature_id, tag_id | name, reason?, expected_revision?}`（按名称加时，命中已有标签则复用，否则自动建自由标签，未解析全文也能打）与 `remove {literature_id, tag_id, reason?, expected_revision?}`（允许把一篇的标签全部删空；删掉的模型标签会被记录为抑制，后续自动打标不会加回）。整组保存用 `assign`（允许 `items: []`），锁定或解锁用 `lock {literature_id, tag_id, locked, expected_revision}`；两者都会保留已有模型标签的来源与全文依据，不会改写成手动。
@@ -29,7 +29,7 @@
 保存的筛选是一组起了名字的检索条件和排序。
 
 - **读**：`filters_query` 的 `{operation: "list", request: {}}`。每个筛选有 `filter_id`、`name`、`query`、`sort`。`missing_folder_id` 不为空表示条件里的文件夹已被删除，照实告诉使用者。
-- **用**：把它的 `query` 和 `sort` 原样交给 `search_library`。
+- **用**：把它的 `query` 和 `sort` 原样交给 `search_library`（`reading` 一类，经 `call_readonly_tool` 调用）。
 - **新建与修改**：`filters_manage` 的 `create {name, query, sort}`（三项都要写）、`rename {filter_id, name}`、`update {filter_id, query, sort}`。名字不超过 128 个字符、不能重名，整库最多 200 个筛选。保存前先用同样的条件检索一次，把篇数告诉使用者。有检索词而要连正文一起找的，`query` 里写明 `match_in: "all"`；不写就只在书目与摘要里找。
 - **删除**：`delete {filter_id}`，不能恢复。先问使用者；需要时先用 `filters_query` 的 `export {}` 留一份。
 - **导出与导入**：`export {}` 导出全部筛选（格式 `sciretriever-filters` 版本 1，最多 200 个）。`filters_manage` 的 `import {items: [{name, query, sort}]}` 一次 1–200 项，逐项返回 `imported`、`renamed`、`skipped` 或 `invalid`；把改了名和没导入的项告诉使用者。
@@ -60,7 +60,7 @@
 ## 导出书目
 
 - `export_bibliography {literature_ids, format}`（`organize` 一类，经 `call_readonly_tool` 调用），`format` 是 `bibtex`、`biblatex`、`ris` 或 `csl-json`。只读，不改库。
-- 一次最多 100 篇。先用 `search_library`（或文件夹、保存的筛选）取得文献编号，多的分几批；返回 `response-budget` 时把每批改小。
+- 一次最多 100 篇。先用 `find`（或保存的筛选）取得文献编号，多的分几批；返回 `response-budget` 时把每批改小。
 - 返回 `{format, literature_ids, text, sha256, byte_size}`。把 `text` 写进使用者指定的文件；BibTeX、BibLaTeX、RIS 分批导出时按批次顺序首尾相接。
 - 告诉使用者导出了多少篇、写到了哪个文件。请求的篇数与返回的 `literature_ids` 对不上时照实说明。
 - 导出批注（划线与笔记）见 [use.md](use.md#批注)。

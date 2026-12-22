@@ -432,9 +432,9 @@ describe("read: papers with only a PDF", () => {
     const flood = await mcp.read({ paper, section: "a".repeat(2_000_000) });
     expect(flood.text).toContain("payload exceeds size limit");
     await said({ paper, pages: ["3"] }, "pages 要写成一个字符串");
-    await said({}, "缺少 paper", "search_library");
-    await said({ paper: "Film growth" }, "search_library");
-    await said({ paper: randomUUID() }, "search_library");
+    await said({}, "缺少 paper", "先用 find");
+    await said({ paper: "Film growth" }, "先用 find");
+    await said({ paper: randomUUID() }, "用 find 按标题");
     await said({ paper: "10.1000/none" }, "add_literatures");
     await said({ paper, pages: "1", as: "translation" }, "没有译文");
     await said({ paper, part: "overview" }, "没有概览");
@@ -537,6 +537,7 @@ describe("read: papers with only a PDF", () => {
         });
     await attach("SI.txt", Buffer.from("The first supplement."));
     await attach("SI.txt", Buffer.from("The second supplement."));
+    await attach("Raw  data.txt", Buffer.from("Two spaces in the name."));
     const plain = join(home, "plain.pdf"),
       locked = join(home, "locked.pdf");
     await writeFile(plain, paperPdf([lines("a secret", 3)]));
@@ -554,6 +555,10 @@ describe("read: papers with only a PDF", () => {
     }
     expect(texts[0]).toContain("The first supplement.");
     expect(texts[1]).toContain("The second supplement.");
+    for (const file of ["Raw  data.txt", "raw data.txt"])
+      expect((await mcp.read({ paper, file })).text).toContain(
+        "Two spaces in the name.",
+      );
     const either = await mcp.read({ paper, file: "SI.txt" });
     expect(either.error).toBe(true);
     expect(either.text).toContain("- SI.txt #2");

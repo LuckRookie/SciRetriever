@@ -1481,13 +1481,13 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 按 [ADR 0078](../decisions/0078-mcp-core-tools-and-on-demand.md) 与 2026-12-20 Owner 定案（1-D3、1-D4、1-D5），`tools/list` 只列核心工具与四个按需发现/转调工具（`more_tools`、`call_readonly_tool`、`call_write_tool`、`call_tool`），其余工具不列出，经 `more_tools` 取定义，再按读写分类经 `call_readonly_tool`（只放行只读）或 `call_write_tool`（写入/联网/加工及只读，旧名 `call_tool` 保留为别名）调用。按需取用的工具虽然不列出，`tools/call` 直接按名称调用照样放行（与经转调工具相同），旧脚本不受影响；已撤掉的 12 个配置写入/预览/应用/探测工具在 `tools/list`、直接调用与转调中均拒绝。本机 stdio 版照旧列出剩余全部工具，不提供 `more_tools`、`call_*_tool`；`document_read` 与 `document_inspect` 的拆分两边相同（工具定义只有一份）。
 
-**核心工具**（19 个，直接调用）：`status`、`search_library`、`library_counts`、`read`、`search_context`、`marks_query`、`marks_manage`、`notes_query`、`shared_view_query`、`shared_view_show`、`folders_query`、`folders_manage`、`tags_query`、`collect_literatures`、`add_literatures`、`acquire_pdf`、`list_tasks`、`inspect_task`、`task_run`。
+**核心工具**（18 个，直接调用）：`status`、`find`、`read`、`check_quote`、`marks_query`、`marks_manage`、`notes_query`、`shared_view_query`、`shared_view_show`、`folders_query`、`folders_manage`、`tags_query`、`collect_literatures`、`add_literatures`、`acquire_pdf`、`list_tasks`、`inspect_task`、`task_run`。
 
-**按需取用的类别**（共 96 个；`read_literature`、`document_read`、`read_references` 已由 `read` 取代，2026-12-22 起不再列出，按名称直接调用照旧）：
+**按需取用的类别**（共 99 个；`read_literature`、`document_read`、`read_references` 已由 `read` 取代，`search_library`、`search_context`、`library_counts` 已由 `find` 与 `check_quote` 取代，2026-12-22 起不再列出，按名称直接调用照旧）：
 
 | 类别 `topic`    | 名称       | 工具                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reading`       | 阅读与全文 | `search_unified`、`read_literature`、`document_read`、`document_inspect`、`document_annotation`、`read_artifact_chunk`、`read_references`、`read_reference`、`reading_open`、`reading_status`、`archive_query`、`archive_manage`、`archive_references`、`archive_arrangement`、`read_article_identity`                                                                                                                                            |
+| `reading`       | 阅读与全文 | `search_library`、`search_context`、`library_counts`、`search_unified`、`read_literature`、`document_read`、`document_inspect`、`document_annotation`、`read_artifact_chunk`、`read_references`、`read_reference`、`reading_open`、`reading_status`、`archive_query`、`archive_manage`、`archive_references`、`archive_arrangement`、`read_article_identity`                                                                                      |
 | `organize`      | 整理       | `tags_manage`、`filters_query`、`filters_manage`、`metadata_edit`、`metadata_fields`、`uncollect_literatures`、`library_trash_query`、`library_trash_manage`、`library_facets`、`library_exact_count`、`export_bibliography`、`recognize_literatures`、`operation_history`、`document_annotate`、`archive_arrangement_edit`、`duplicates_scan`、`duplicates_query`、`duplicates_merge`、`attachments_query`、`attachments_manage`、`notes_manage` |
 | `intake`        | 入库       | `import_bibliography`、`intake_batches`、`intake_batch_status`、`intake_batch_report`、`intake_batch_rename`、`intake_batch_withdrawal_preview`、`intake_batch_withdraw`、`intake_batch_restore`、`discover_metadata`、`discover_citations`、`lookup_metadata`、`acquire_pdf_preview`、`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`、`commit_pdf_upload`                                                |
 | `tasks`         | 任务       | `read_task`、`control_task`、`create_task`、`usage_estimate`                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -1497,11 +1497,45 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 | `configuration` | 配置       | `configuration_status`、`configuration_read`、`source_statistics`、`agent_sessions`                                                                                                                                                                                                                                                                                                                                                               |
 | `maintenance`   | 维护       | `rebuild_index`、`rebuild_library_search`、`rebuild_processor_index`、`refresh_index`、`verify_catalog`、`verify_index`、`verify_projections`、`index_status`                                                                                                                                                                                                                                                                                     |
 
-**`read`**（[ADR 0087](../decisions/0087-agent-interface-from-tasks.md) 的第一个工具，stdio 与 HTTP 都直接列出，只读）：读一篇文献，不要求解析过，不调模型、不联网、不写库。返回是给模型读的文字（`as: image` 时加图片块），没有 `structuredContent`，不含校验值、字节区间和作者编号。
+**`find`、`read`、`check_quote`**（[ADR 0087](../decisions/0087-agent-interface-from-tasks.md)）在 stdio 与 HTTP 都直接列出，只读，不调模型、不联网、不写库。返回是给模型读的文字，没有 `structuredContent`，不含校验值、字节区间和错误码；做不成时带 `isError: true`，用一句话说明原因和下一步。谁在说话、位置怎么写，三个工具相同，见下面 `read` 的“谁在说话”与“位置”。
+
+**`find`**：找文献，与网页用同一套检索（列表查询加 `search-evidence`），次序相同。
+
+| 参数                                   | 含义                                                                                                                                                |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `query`                                | 关键词，全部出现才算；只写了 DOI、arXiv 号、PMID 或 PMCID 时按标识查（照写查不到时去掉末尾标点再查），没写 `which` 就连候选一起查。不写就按条件列出 |
+| `look_in`                              | `everywhere`（缺省）、`bibliography`、`text`、`results`，即 `match_in` 的 `all`、`bibliography`、`passage`、`result`                                |
+| `folder`、`tags`                       | 名字或 id。文件夹含子文件夹，也可写 `上级 / 下级`；标签认同义词，带其中任一个的都算。同名有几个时列出让调用方选，没有时列出相近的                   |
+| `author`、`venue`、`years`、`material` | 筛选；`years` 是起止两个年份，`null` 的一头不限；`material` 是至少有哪种材料                                                                        |
+| `which`                                | `library`（缺省）、`candidates`、`both`、`deleted`（最近删除，只查书目）                                                                            |
+| `sort`、`limit`                        | 有 `query` 时缺省按相关度，否则按所查范围的缺省次序；每次 1–50 篇，缺省 10                                                                          |
+| `more`                                 | 上一次返回里给的串，单独就能接着看。它包住翻页与续查更早两种游标，调用方不用分辨                                                                    |
+
+- 每篇给标题、作者（最多三位）、刊名、年份、id、材料种类（与 `read` 同词）、命中在哪些地方，和最说明问题的一句原文；正文命中带 `place`，可以交给 `read`。补充材料里的命中不带 `place`。
+- 一窗没查完时，写明先查了一部分、全部有多少篇还不知道，`more` 接着查更早的；更早的部分里可能再出现列过的文献，返回里会说明。按相关度最多列 1,000 篇。
+- 查了正文时，第一页写明范围里有几篇只有 PDF、正文没有查。零条时写明查了哪里，逐个试过去掉条件、到处都查和查候选（合计最多 4 秒），列出能找到东西的改法与篇数。
+
+**`check_quote`**：一句话是不是原话，出自哪里。工具只负责找到原文、绝不错说“一字不差”；两句话差在哪、要不要紧，由调用方对着原文自己看。
+
+| 结论         | 条件                                                                                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 一字不差     | 只有下面白名单里的写法不同，其余逐字符相等，而且引文的首尾没有切断什么                                                                                                          |
+| 不是一字不差 | 其余够像的。给出引文多出来的词和原文多出来的词（按空白切词、按出现次数比，各最多 8 个）；词和次数都相同时说明差别在次序、空格、标点或符号；引文逐字都在、只是首尾被切断时也说明 |
+| 没找到       | 写明它不等于不是原话，查了什么、没查什么、下一步                                                                                                                                |
+
+- **白名单**：连续空白（含换行）算一个空格；小写字母之间断在行尾的连字符；连字（ﬁ）；引号的样式；长得一样的短横（‐ ‑ ‒ – − -）；软连字符与零宽字符。Markdown 的粗体、链接等版式标记先按检索摘录同样的办法去掉。不解析公式：`$10^{3}$` 与 10³、CO2 与 CO₂、300K 与 300 K 都不是一字不差。
+- **首尾**：引文紧挨着的前后字符只能是空白、标点或引号括号，标点不能夹在一个数或词的中间（5.2、author’s）；隔着空格、`$`、`*` 紧挨着正负号、大小于号、约等号、公式命令，或前面是 not、cannot、n’t、不、没有等，或两边都是数字（10 000）时，也不算一字不差；从断行的词中间开始或结束也不算。中文没有词间空格，引文要从标点处开始和结束。
+- 前两种都给出文献、页、`place` 和原文里的整句；不是一字不差时附上看那一页图像的写法。
+- 写了 `paper`（id、DOI 等，与 `read` 相同）：核对主 PDF（有解析过的全文用全文，否则用 PDF 自带文字）和书目里的摘要；最多 600 页、45 秒。
+- 没写 `paper`：只查文献库。用整句和最多 5 个片段各做一次统一检索，取最像的 8 篇（两轮，共 16 篇）逐篇比对；最多 10 秒。
+- 没能核对的都写明：附件、补充材料和候选，只有 PDF 而没有解析过的篇数，没有文字的页，超时。
+- 实现：`apps/server/src/mcp/quote/`；引文、原文与应有结论的对照表在 `apps/server/test/quote-cases.ts`。
+
+**`read`**：读一篇文献，不要求解析过；`as: image` 时返回里加图片块。
 
 | 参数                        | 含义                                                                                                                                                                                                                                                                                                         |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `paper`（必填）             | 文献 id 或 DOI；DOI 照写查不到时去掉末尾标点再查。在“最近删除”里的照样能读，并写明                                                                                                                                                                                                                           |
+| `paper`（必填）             | 文献 id 或 DOI，也认 arXiv 号、PMID、PMCID；DOI 照写查不到时去掉末尾标点再查。在“最近删除”里的照样能读，并写明                                                                                                                                                                                               |
 | 只写 `paper`                | 概况：书目、摘要、笔记与附件的数量、材料种类与总页数、目录（解析过的用小节，没解析过的用 PDF 书签，都没有就不给）、图表所在的页、能怎么读                                                                                                                                                                    |
 | `pages`、`section`、`place` | 读正文。`pages` 是 PDF 页码，从 1 起，`3` 或 `3-5`；`section` 是小节标题、标题自带的编号（只认论文自己的编号，不另编号），或 `Figure 3`、`表 2` 这样的图表（到它图题所在的页）；对不上或有多个时列出候选与页码；`place` 是返回里给过的位置。同时写了几个时依次取 `place`、`section`、`pages`，并在返回里说明 |
 | `part`                      | `overview` 概览、`references` 参考文献、`notes` 笔记与划线、`results` 加工结果（模型替文献库整理的数据，不是论文的 Results 一节）、`file` 附件；附件名写 `file`，PDF 附件可以再写 `pages`，同名附件按加入先后编 `#1`、`#2`                                                                                   |

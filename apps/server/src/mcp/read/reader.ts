@@ -5,13 +5,13 @@ import { DocumentReadError } from "../../document/read.js";
 import { createLogger } from "../../logging/index.js";
 import { PdfTextError } from "../../proofread/pdf-text.js";
 import { catalogCorruption } from "../../storage/sqlite/errors.js";
+import { ReadProblem } from "../agent-arguments.js";
 import { isMcpImageMimeType } from "../image-content.js";
 import { holdsPlace, placeOf, type TextPlace } from "../place.js";
 import {
   IMAGE_MAX_PAGES,
   moreOf,
   parseReadArguments,
-  ReadProblem,
   type PageRange,
   type ReadPosition,
   type ReadRequest,

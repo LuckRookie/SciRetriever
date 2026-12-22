@@ -1,4 +1,5 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { ReadProblem, takeArguments } from "../agent-arguments.js";
 import { parsePlace, type TextPlace } from "../place.js";
 import { args } from "./voice.js";
 
@@ -57,17 +58,6 @@ export const READ_TOOL: Tool = {
     openWorldHint: false,
   },
 };
-
-/** Something the reader cannot do as asked; its message says what to do next. */
-export class ReadProblem extends Error {
-  constructor(
-    message: string,
-    /** What to choose from, in the paper's words. */
-    readonly list?: string,
-  ) {
-    super(message);
-  }
-}
 
 export interface PageRange {
   readonly from: number;
@@ -143,46 +133,15 @@ function parsePages(value: string): PageRange {
   if (!from || !to) throw new ReadProblem("pages 的页码从 1 起，没有第 0 页。");
   return { from: Math.min(from, to), to: Math.max(from, to) };
 }
-function oneOf<T extends string>(
-  name: string,
-  value: string | undefined,
-  allowed: readonly [T, ...T[]],
-): T {
-  const found = allowed.find((a) => a === value?.toLowerCase());
-  if (value !== undefined && !found)
-    throw new ReadProblem(
-      `${name} 只能是 ${allowed.join("、")} 之一；收到的是 "${value}"。`,
-    );
-  return found ?? allowed[0];
-}
-
 /** The tool's arguments, as forgiving as is unambiguous. */
 export function parseReadArguments(
   input: Record<string, unknown>,
 ): ReadRequest {
-  const properties = READ_TOOL.inputSchema.properties as Record<
-      string,
-      { readonly maxLength?: number }
-    >,
-    known = Object.keys(properties),
-    given: Record<string, string> = {};
-  for (const [name, value] of Object.entries(input)) {
-    if (!known.includes(name))
-      throw new ReadProblem(
-        `没有 ${name.slice(0, 40)} 这个参数。可以用的是 ${known.join("、")}。`,
-      );
-    if (value === null || value === "") continue;
-    if (typeof value !== "string" && typeof value !== "number")
-      throw new ReadProblem(`${name} 要写成一个字符串。`);
-    const most = properties[name]!.maxLength ?? 40;
-    if (String(value).length > most)
-      throw new ReadProblem(`${name} 太长，最多 ${most} 个字符。`);
-    given[name] = String(value);
-  }
+  const given = takeArguments(READ_TOOL, input) as { [K in string]?: string };
   const { paper, more, file, section, place: placeText } = given;
   if (!paper)
     throw new ReadProblem(
-      "缺少 paper：写文献 id 或 DOI。不知道时先用 search_library 按标题查。",
+      "缺少 paper：写文献 id 或 DOI。不知道时先用 find 按标题找。",
     );
   if (more)
     return {
@@ -195,7 +154,7 @@ export function parseReadArguments(
     };
   const ranges = ["place", "section", "pages"].filter((name) => given[name]),
     range = ranges[0],
-    asked = oneOf("part", given.part, PARTS),
+    asked = (given.part ?? "card") as ReadTarget["part"],
     part = file ? "file" : asked,
     remarks: string[] = [];
   if (ranges.length > 1)
@@ -216,7 +175,7 @@ export function parseReadArguments(
   return {
     paper,
     part,
-    as: oneOf("as", given.as, FORMS),
+    as: (given.as ?? "text") as ReadTarget["as"],
     ...(place ? { place } : {}),
     ...(range === "section" ? { section: section! } : {}),
     ...(range === "pages" ? { pages: parsePages(given.pages!) } : {}),

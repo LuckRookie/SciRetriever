@@ -12,7 +12,8 @@ import {
 } from "../../document/read.js";
 import { catalogCorruption } from "../../storage/sqlite/errors.js";
 import { SqliteWorkerError } from "../../storage/sqlite/worker.js";
-import { ReadProblem, type PageRange } from "./arguments.js";
+import { ReadProblem } from "../agent-arguments.js";
+import type { PageRange } from "./arguments.js";
 import {
   captionQuery,
   captionsOf,

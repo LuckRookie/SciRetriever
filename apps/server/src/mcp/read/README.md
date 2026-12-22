@@ -3,9 +3,9 @@
 Agent 给一篇文献，就能读到它：系统选手上最好的材料，写明是哪一种，读不了时说明下一步。不解析、不调模型、不联网、不写库。
 
 - [voice.ts](voice.ts)：区分工具的话与文献的内容：行首的 `▌`、固定的提醒、下一步参数的写法。
-- [arguments.ts](arguments.ts)：工具定义与每个参数的长度上限，参数的解析与取舍，续读串 `more`；`ReadProblem` 的文字就是给 Agent 的说明。
+- [arguments.ts](arguments.ts)：工具定义与每个参数的长度上限，参数的取舍，续读串 `more`；逐项检查用上级的 `agent-arguments.ts`。
 - [reader.ts](reader.ts)：入口 `readPaper`；按参数读正文、译文、图像、位置与附件，控制篇幅；返回只在 `answer` 一处拼成。
-- [find.ts](find.ts)：按 id 或 DOI 找到文献，包括最近删除的。
+- [find.ts](find.ts)：按 id、DOI 等标识找到文献，包括最近删除的；认标识的规则 `find` 工具也用它。
 - [images.ts](images.ts)：PDF 页面与图片附件变成图像块。
 - [card.ts](card.ts)：只写 `paper` 时的概况。
 - [material.ts](material.ts)：打开解析过的全文或 PDF 自带的文字，找小节、书签与图表。

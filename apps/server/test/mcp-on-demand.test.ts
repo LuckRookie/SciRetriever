@@ -49,10 +49,9 @@ import { coreProcessingFixture } from "./core-processing-fixture.js";
 
 const SPEC_CORE_TOOLS = [
   "status",
-  "search_library",
-  "library_counts",
+  "find",
   "read",
-  "search_context",
+  "check_quote",
   "marks_query",
   "marks_manage",
   "notes_query",
@@ -70,6 +69,9 @@ const SPEC_CORE_TOOLS = [
 ] as const;
 
 const MOVED_TO_ON_DEMAND = [
+  "search_library",
+  "search_context",
+  "library_counts",
   "read_literature",
   "document_read",
   "read_references",
@@ -87,6 +89,9 @@ const MOVED_TO_ON_DEMAND = [
 
 const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
   reading: [
+    "search_library",
+    "search_context",
+    "library_counts",
     "search_unified",
     "read_literature",
     "document_read",
@@ -234,14 +239,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(115);
+    expect(catalogNames.length).toBe(117);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
-    for (const promoted of [
-      "search_context",
-      "library_counts",
-      "task_run",
-      "notes_query",
-    ])
+    for (const promoted of ["find", "check_quote", "task_run", "notes_query"])
       expect(HTTP_CORE_TOOL_NAMES).toContain(promoted);
     for (const removed of REMOVED_CONFIG_TOOLS)
       expect(declared.has(removed)).toBe(false);
@@ -288,7 +288,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_CORE_TOOL_NAMES.map((name) => declared.get(name)!),
       ...HTTP_DISCOVERY_TOOLS,
     ];
-    expect(listed).toHaveLength(23);
+    expect(listed).toHaveLength(22);
     for (const item of listed) {
       expect(
         (item.description ?? "").length,
@@ -332,9 +332,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         stdioClient.connect(sClientTr),
       ]);
 
-      // HTTP tools/list: exactly 23 tools (19 core + 4 discovery) and <= 28,000 chars serialized.
+      // HTTP tools/list: exactly 22 tools (18 core + 4 discovery) and <= 28,000 chars serialized.
       const httpList = await httpClient.listTools();
-      expect(httpList.tools).toHaveLength(23);
+      expect(httpList.tools).toHaveLength(22);
       expect(httpList.tools.map((t) => t.name)).toEqual([
         ...SPEC_CORE_TOOLS,
         "more_tools",
@@ -512,8 +512,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       expect(docWire.properties.request.description).toContain(
         "doc_id xor lit_id",
       );
-      const ctxWire = httpList.tools.find((t) => t.name === "search_context")!
-        .inputSchema as unknown as {
+      const ctxWire = readingTools.tools.find(
+        (t) => t.name === "search_context",
+      )!.inputSchema as unknown as {
         properties: {
           kind: { enum: string[] };
           request: { type: string; description?: string };
@@ -605,7 +606,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       expect(oldArchiveStep.structuredContent).toMatchObject({
         result: { failure: { code: "archive-contract-obsolete" } },
       });
-      const searchWire = httpList.tools.find(
+      const searchWire = readingTools.tools.find(
         (t) => t.name === "search_library",
       )!.inputSchema as unknown as {
         anyOf: { properties?: { query?: object } }[];
@@ -618,7 +619,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         "collect_literatures",
         "shared_view_show",
       ]) {
-        const schema = httpList.tools.find(
+        const schema = [...httpList.tools, ...readingTools.tools].find(
           (t) => t.name === stubbed,
         )!.inputSchema;
         expect(JSON.stringify(schema), stubbed).toContain(
@@ -841,8 +842,8 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       // call_tool / call_write_tool / call_readonly_tool: core tool, discovery tool, and unknown tool -> mcp-input-invalid + data.hint.
       for (const [badName, expectedHintSub] of [
         ["status", "core tool"],
-        ["search_context", "core tool"],
-        ["library_counts", "core tool"],
+        ["find", "core tool"],
+        ["check_quote", "core tool"],
         ["task_run", "core tool"],
         ["notes_query", "core tool"],
         ["more_tools", "discovery tool"],
