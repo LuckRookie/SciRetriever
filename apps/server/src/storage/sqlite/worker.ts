@@ -2624,6 +2624,7 @@ export class SqliteWorker {
       throw new WriteAdmissionError("write-admission-cancelled");
     const reply = await this.send<{ ok: boolean; value?: T; code?: string }>(
       structuredClone(command),
+      signal,
     );
     if (reply.ok) return reply.value!;
     throw new KnowledgeStorageError(reply.code ?? "unified-search-failed");

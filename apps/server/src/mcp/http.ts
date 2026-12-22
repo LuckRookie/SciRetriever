@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolRequestSchema,
+  isInitializeRequest,
+  isJSONRPCRequest,
+} from "@modelcontextprotocol/sdk/types.js";
 import { parseStrictJsonObject } from "@sciretriever/contracts";
 import {
   createQueryApplication,
@@ -17,6 +21,7 @@ import { activityContext } from "../logging/activity.js";
 import { createLogger } from "../logging/index.js";
 import type { MachineRoute } from "../workbench/machine-http.js";
 import type { SharedViewService } from "../workbench/shared-view.js";
+import { classifyMcpToolCall } from "./access-classification.js";
 import { createMcpServer } from "./server.js";
 
 import { SdkTransportAdapter } from "./transport.js";
@@ -43,6 +48,16 @@ export interface McpHttpOptions {
     readonly sessions?: number;
     readonly idle_ms?: number;
   };
+}
+/** The id of a call that only reads: once its client is gone, it reads for nobody. */
+function readingCall(payload: unknown) {
+  const call = CallToolRequestSchema.safeParse(payload);
+  if (!call.success || !isJSONRPCRequest(payload)) return undefined;
+  const { name, arguments: args } = call.data.params;
+  return name === "call_readonly_tool" ||
+    classifyMcpToolCall(name, args)?.tier === "read"
+    ? payload.id
+    : undefined;
 }
 function failure(
   res: ServerResponse,
@@ -321,6 +336,21 @@ export class McpHttpService {
     };
     res.once("close", ended);
     res.once("finish", ended);
+    // The SDK hears of a client that gave up only when that client says so, and
+    // never answers a cancelled call: unanswered, it would hold up the shutdown.
+    const reading = readingCall(payload);
+    res.once("close", () => {
+      if (res.writableFinished || reading === undefined) return;
+      current.transport.onmessage?.({
+        jsonrpc: "2.0",
+        method: "notifications/cancelled",
+        params: { requestId: reading },
+      });
+      const error = { code: -32000, message: "Request was cancelled" };
+      current.transport
+        .send({ jsonrpc: "2.0", id: reading, error })
+        .catch(() => {});
+    });
     protocolHeaders(req);
     try {
       await current.transport.handleRequest(req, res, payload);

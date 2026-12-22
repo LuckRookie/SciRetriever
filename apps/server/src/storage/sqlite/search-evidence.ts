@@ -146,7 +146,7 @@ function passageReader(
     `SELECT e.entry_id,t.c1 AS body,e.unit_ordinal,e.unit_start_utf8
      FROM ${table} f CROSS JOIN ${table}_content t ON t.id=f.rowid
      CROSS JOIN retrieval_entries e ON e.entry_id=f.rowid
-     WHERE ${table} MATCH ? AND f.rowid BETWEEN ? AND ? AND NOT ${headingUnitSql("e", "t")}
+     WHERE ${table} MATCH ? AND sr_query_continue() AND f.rowid BETWEEN ? AND ? AND NOT ${headingUnitSql("e", "t")}
      ORDER BY f.rowid LIMIT ?`,
   );
   const place = db.prepare(

@@ -458,7 +458,7 @@ export function runUnifiedResultBranch(
          FROM processor_result_fts f
          JOIN processor_results r ON r.result_id=f.result_id
          JOIN processor_result_currentness c ON c.result_id=r.result_id
-         WHERE processor_result_fts MATCH ?
+         WHERE processor_result_fts MATCH ? AND sr_query_continue()
            AND r.rowid<=?
            AND (f.record_id<>'' OR NOT EXISTS(SELECT 1 FROM processor_record_projection p WHERE p.result_id=f.result_id))${scopeSql}
          ORDER BY f.rowid DESC

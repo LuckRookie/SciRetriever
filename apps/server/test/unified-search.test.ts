@@ -940,6 +940,7 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
       // S2: single-branch bibliography window continuation (window=5, topN=3) returns all 12 without skips
       // and reports capped: true + coverage: "partial".
       const directDb = new DatabaseSync(catalogPath);
+      directDb.function("sr_query_continue", () => 1);
       new StoredLibraryState(directDb, {
         max_tags: 6,
         archive_profile: "vlm-engine",

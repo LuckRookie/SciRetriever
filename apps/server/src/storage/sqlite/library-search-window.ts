@@ -294,6 +294,13 @@ export function relevancePage(
   return rows;
 }
 
+/** The work of a workset search, in microseconds: for a hit, and for a member.
+ * Asked for one row, FTS5 looks for the next match of every way a word may be
+ * written, and the rare ways are far apart. */
+export const HIT_COST_US = 10;
+export const memberCostUs = (ftsQuery = "") =>
+  ftsQuery.includes(" OR ") ? 200 : 77;
+
 export function indexedTitleMatch(ftsQuery: string): Sql | undefined {
   const terms = ftsQuery.split(" AND ");
   if (terms.length > 8 || terms.some((term) => !/^"[a-z0-9]+"$/u.test(term)))

@@ -535,6 +535,62 @@ it("bounds HTTP sessions at the library level, bounds request bytes, expires idl
   }
 }, 30000);
 
+it("stops a search whose client is gone, and lets a write go on", async () => {
+  const f = await fixture();
+  try {
+    const signals: AbortSignal[] = [];
+    const waits = (signal?: AbortSignal) => {
+      signals.push(signal!);
+      return new Promise<never>((_resolve, reject) =>
+        signal!.addEventListener("abort", () => reject(signal!.reason)),
+      );
+    };
+    vi.spyOn(f.query.unifiedSearch!, "search").mockImplementation(
+      (_request, signal) => waits(signal),
+    );
+    vi.spyOn(f.app.maintenance!, "rebuildLibrarySearch").mockImplementation(
+      waits,
+    );
+    const { transport } = await f.connect();
+    const abandon = async (name: string, args: object) => {
+      const controller = new AbortController();
+      const before = signals.length;
+      const pending = fetch(f.http.origin + "/mcp", {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "Mcp-Session-Id": transport.sessionId!,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `${name}-abandoned`,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      }).catch(() => null);
+      await vi.waitFor(() => expect(signals.length).toBe(before + 1));
+      controller.abort();
+      await pending;
+      return signals[before]!;
+    };
+    const write = await abandon("call_write_tool", {
+      name: "rebuild_library_search",
+      arguments: {},
+    });
+    const search = await abandon("call_readonly_tool", {
+      name: "search_unified",
+      arguments: { request: { query: "H2" } },
+    });
+    await vi.waitFor(() => expect(search.aborted).toBe(true));
+    expect(write.aborted).toBe(false);
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
 it("keeps secret and Cookie material out of SDK context, tool results, audit rows and logs", async () => {
   const f = await fixture();
   const logs: string[] = [];

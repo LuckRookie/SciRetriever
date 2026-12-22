@@ -73,6 +73,8 @@ const {
   relevancePage,
   resolvedWindowLimits,
   indexedTitleMatch,
+  HIT_COST_US,
+  memberCostUs,
   invalidWindow,
   sortScopeLimit,
   countFromSample,
@@ -675,8 +677,6 @@ export function librarySelectionFilter(
 }
 
 type Filter = ReturnType<typeof libraryFilter>;
-const HIT_COST_US = 10;
-const MEMBER_COST_US = 77;
 function memberTextSource(
   q: LibraryQuery,
   filter: Filter,
@@ -901,7 +901,7 @@ function chooseWorksetSide(
   const indexedOrder = hasMemberOrder(scope);
   const cappedHitsCheaper =
     !indexedOrder ||
-    windowLimit * HIT_COST_US <= memberWindowLimit * MEMBER_COST_US;
+    windowLimit * HIT_COST_US <= memberWindowLimit * memberCostUs();
   if (
     knownMembers !== undefined &&
     knownMembers > exactMembersLimit &&
@@ -916,11 +916,11 @@ function chooseWorksetSide(
         ? knownMembers
         : memberWindowLimit;
 
-  // Compare the planned work in microseconds. Only a large workset can
-  // choose an incomplete hit window. A small one scans all its members
-  // when the bounded probe cannot prove that scanning all hits is cheaper.
-  const breakEven = Math.floor((estimate * MEMBER_COST_US) / HIT_COST_US);
-  const probeLimit = Math.min(windowLimit, breakEven);
+  // Only a large workset can choose an incomplete hit window. A small one scans
+  // all its members unless the probe proves that scanning all hits is cheaper.
+  const memberCost = memberCostUs(ftsQuery);
+  const breakEven = (estimate * memberCost) / HIT_COST_US;
+  const probeLimit = Math.min(windowLimit, Math.floor(breakEven));
   const { n } = db
     .prepare(
       `SELECT count(*) AS n FROM (
@@ -929,7 +929,7 @@ function chooseWorksetSide(
     )
     .get(ftsQuery, probeLimit + 1)!;
   const hits = Number(n);
-  const neededMembers = Math.ceil((hits * HIT_COST_US) / MEMBER_COST_US);
+  const neededMembers = Math.ceil((hits * HIT_COST_US) / memberCost);
   if (
     knownMembers === undefined &&
     hits <= probeLimit &&

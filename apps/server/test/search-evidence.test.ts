@@ -77,6 +77,7 @@ describe("why a paper was found", () => {
   let query: Awaited<ReturnType<typeof createQueryApplication>>;
   const catalog = <T>(use: (db: DatabaseSync) => T): T => {
     const db = new DatabaseSync(join(e.home, "catalog.sqlite"));
+    db.function("sr_query_continue", () => 1);
     try {
       return use(db);
     } finally {

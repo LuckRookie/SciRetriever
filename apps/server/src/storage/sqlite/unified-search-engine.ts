@@ -117,8 +117,8 @@ function runBibliographySmallWorkset(
           FROM json_each(?) w
           CROSS JOIN literatures l ON l.literature_id=w.value
           CROSS JOIN literature_search_fts_content d ON d.c0=l.literature_id
-          WHERE ${scopePred.sql}
-            AND EXISTS(SELECT 1 FROM literature_search_fts WHERE literature_search_fts.rowid=d.id AND literature_search_fts MATCH ?)`,
+          WHERE sr_query_continue() AND ${scopePred.sql}
+            AND +d.id IN (SELECT rowid FROM literature_search_fts WHERE literature_search_fts MATCH ? AND sr_query_continue())`,
     args: [JSON.stringify(ids), ...scopePred.args, ftsQuery] as SQLInputValue[],
   };
   const ranked = rankLibraryMembers(db, matches, ftsQuery);
@@ -190,7 +190,7 @@ function runBibliographyBranch(
               literature_search_fts.literature_id AS literature_id,
               bm25(literature_search_fts) AS score
        FROM literature_search_fts
-       WHERE literature_search_fts MATCH ? ${beforeClause}
+       WHERE literature_search_fts MATCH ? AND sr_query_continue() ${beforeClause}
        ORDER BY literature_search_fts.rowid DESC
        LIMIT ?
      ),
@@ -290,7 +290,8 @@ function runPassageBranch(
       generationId: null,
     };
   const { table: ftsTable, generationId } = index;
-  if (!ftsQuery) {
+  const small = resolveSmallWorkset(db, request.scope);
+  if (!ftsQuery || small?.ids.length === 0) {
     return {
       refs: [],
       spare: [],
@@ -304,76 +305,41 @@ function runPassageBranch(
     request.scope,
     "e.literature_id",
   );
-  const small = resolveSmallWorkset(db, request.scope);
-
-  let raw: PassageCandidate[];
-  if (small) {
-    if (!small.ids.length) {
-      return {
-        refs: [],
-        spare: [],
-        summary: { matched_in_window: 0, window_truncated: false },
-        generationId,
-      };
-    }
-    raw = db
-      .prepare(
-        `WITH scoped AS MATERIALIZED (
-           SELECT e.entry_id, e.literature_id, e.document_version_id, e.unit_ordinal,
-                  e.translation_sha256, e.translation_language
-           FROM json_each(?) w
-           CROSS JOIN retrieval_entries e
-             ON e.generation_id=? AND e.kind='document' AND e.literature_id=w.value AND e.is_default=1
-           CROSS JOIN ${ftsTable}_content t ON t.id=e.entry_id
-           WHERE ${scopePred.sql}
-             AND EXISTS(SELECT 1 FROM ${ftsTable} WHERE rowid=e.entry_id AND ${ftsTable} MATCH ?)
-             AND NOT ${headingUnitSql("e", "t")}
-           ORDER BY e.entry_id DESC
-           LIMIT ${UNIFIED_PASSAGE_BM25_WINDOW + 1}
-         )
-         SELECT s.entry_id, s.literature_id, s.document_version_id, s.unit_ordinal,
-                s.translation_sha256, s.translation_language,
-                ${passageScoreSql(ftsTable)} AS score
-         FROM scoped s
-         JOIN ${ftsTable} ON ${ftsTable}.rowid=s.entry_id
-         WHERE ${ftsTable} MATCH ?
-         ORDER BY score ASC, s.literature_id ASC, s.document_version_id ASC, s.unit_ordinal ASC`,
-      )
-      .all(
-        JSON.stringify(small.ids),
-        generationId,
-        ...scopePred.args,
-        ftsQuery,
-        ftsQuery,
-      ) as unknown as PassageCandidate[];
-  } else {
-    raw = db
-      .prepare(
-        `WITH win AS MATERIALIZED (
-           SELECT f.rowid AS entry_id,
-                  ${passageScoreSql(ftsTable)} AS score,
-                  e.literature_id, e.document_version_id, e.unit_ordinal,
-                  e.translation_sha256, e.translation_language
-           FROM ${ftsTable} f
-           CROSS JOIN retrieval_entries e ON e.entry_id=f.rowid
-           CROSS JOIN ${ftsTable}_content t ON t.id=e.entry_id
-           WHERE ${ftsTable} MATCH ?
-             AND e.generation_id=? AND e.kind='document' AND e.is_default=1
-             AND ${scopePred.sql} AND NOT ${headingUnitSql("e", "t")}
-           ORDER BY f.rowid DESC
-           LIMIT ${UNIFIED_PASSAGE_BM25_WINDOW + 1}
-         )
-         SELECT entry_id, literature_id, document_version_id, unit_ordinal,
-                score, translation_sha256, translation_language
-         FROM win
-         ORDER BY score ASC, literature_id ASC, document_version_id ASC, unit_ordinal ASC`,
-      )
-      .all(
-        ftsQuery,
-        generationId,
-        ...scopePred.args,
-      ) as unknown as PassageCandidate[];
-  }
+  // One pass over the hits, for a small workset as well: asked for one rowid,
+  // FTS5 looks for the next match beyond it, which for a phrase of common words
+  // takes milliseconds, and bm25() counts all hits of a statement anyway.
+  const members = small
+    ? `AND +f.rowid IN (
+         SELECT m.entry_id FROM json_each(?) w CROSS JOIN retrieval_entries m
+           ON m.generation_id=? AND m.kind='document' AND m.literature_id=w.value AND m.is_default=1)`
+    : "";
+  const raw = db
+    .prepare(
+      `WITH win AS MATERIALIZED (
+         SELECT f.rowid AS entry_id,
+                ${passageScoreSql(ftsTable)} AS score,
+                e.literature_id, e.document_version_id, e.unit_ordinal,
+                e.translation_sha256, e.translation_language
+         FROM ${ftsTable} f
+         CROSS JOIN retrieval_entries e ON e.entry_id=f.rowid
+         CROSS JOIN ${ftsTable}_content t ON t.id=e.entry_id
+         WHERE ${ftsTable} MATCH ? AND sr_query_continue() ${members}
+           AND e.generation_id=? AND e.kind='document' AND e.is_default=1
+           AND ${scopePred.sql} AND NOT ${headingUnitSql("e", "t")}
+         ORDER BY f.rowid DESC
+         LIMIT ${UNIFIED_PASSAGE_BM25_WINDOW + 1}
+       )
+       SELECT entry_id, literature_id, document_version_id, unit_ordinal,
+              score, translation_sha256, translation_language
+       FROM win
+       ORDER BY score ASC, literature_id ASC, document_version_id ASC, unit_ordinal ASC`,
+    )
+    .all(
+      ftsQuery,
+      ...(small ? [JSON.stringify(small.ids), generationId] : []),
+      generationId,
+      ...scopePred.args,
+    ) as unknown as PassageCandidate[];
 
   const windowTruncated = raw.length > UNIFIED_PASSAGE_BM25_WINDOW;
   const bounded = windowTruncated
