@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { IndexRefreshService } from "../src/retrieval/refresh.js";
+import { DraftBackfillSelection } from "../src/application/jobs/drafts.js";
 import { ExecutionQueue } from "../src/application/jobs/service.js";
 import { createTaskReader } from "../src/entry/task-read.js";
 import { ExecutionRepository } from "../src/storage/execution/repository.js";
@@ -912,3 +913,110 @@ it("coalesces one thousand pending draft publication refreshes into the latest r
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+const SORT_KEY_PAPERS = [
+  {
+    n: 21,
+    title: "Sort paper Baker",
+    author: { display_name: "Alice The-Baker", family_name: "  the Baker " },
+    venue: "The Journal of Optics",
+    publisher: "An Elsevier Press",
+  },
+  {
+    n: 22,
+    title: "Sort paper Alpha",
+    author: { display_name: "  A   Alpha Org", family_name: null },
+    venue: "an Annual Review",
+    publisher: "Springer",
+  },
+  {
+    n: 23,
+    title: "Sort paper Zhang",
+    author: { display_name: "Zed Zhang", family_name: "Zhang" },
+    venue: "Cell",
+    publisher: "A A Balkema",
+  },
+] as const;
+
+const SORT_KEY_CASES = [
+  ["author-asc", [22, 21, 23]],
+  ["venue-asc", [22, 23, 21]],
+  ["publisher-asc", [23, 21, 22]],
+] as const;
+
+it.each([
+  ["acquire_pdf_selection", "none"],
+  ["parse_document_selection", "pdf"],
+  ["draft_text_read backfill-candidates", "parsed"],
+] as const)(
+  "sorts %s by author/venue/publisher on a cold worker",
+  async (label, stage) => {
+    const f = await coreProcessingFixture();
+    try {
+      for (const p of SORT_KEY_PAPERS) {
+        const lit = parseLiterature({
+          ...FIXTURE_LITERATURE,
+          literature_id: id(p.n),
+          meta_literature_id: id(p.n + 100),
+          metadata: {
+            ...FIXTURE_LITERATURE.metadata,
+            title: p.title,
+            authors: [
+              {
+                kind: "person",
+                display_name: p.author.display_name,
+                given_name: null,
+                family_name: p.author.family_name,
+                orcid: null,
+                affiliations: [],
+              },
+            ],
+            venue: p.venue,
+            publisher: p.publisher,
+            identifiers: [],
+          },
+        });
+        await f.app.database.putLiterature(lit);
+        await f.app.database.collectLiteratures([lit.literature_id]);
+        if (stage === "none") continue;
+        await f.app.maintenance!.ingestPdf({
+          literature_id: lit.literature_id,
+          bytes: workbenchPdf(`10.5555/sort-key-${p.n}`),
+        });
+        if (stage === "parsed") {
+          const asset = (await f.app.library.detail(lit.literature_id))
+            .primary_pdf!.asset;
+          await rawOnly(f, asset);
+        }
+      }
+      const backfill = new DraftBackfillSelection(f.app.database, "vlm-engine");
+      for (const [sort, expected] of SORT_KEY_CASES) {
+        const selector = {
+          kind: "query" as const,
+          query: { collection_scope: "collected" as const },
+          sort,
+          limit: 3,
+        };
+        const ids =
+          stage === "none"
+            ? (await f.app.library.pdfSelection(selector)).items.map(
+                (item) => item.literature_id,
+              )
+            : stage === "pdf"
+              ? (await f.app.library.parseSelection(selector)).items.map(
+                  (item) => item.literature_id,
+                )
+              : (
+                  await backfill.select({
+                    selector,
+                    include_older_method: false,
+                  })
+                ).targets.map((target) => target.literature_id);
+        expect(ids, `${label} ${sort}`).toEqual(expected.map(id));
+      }
+    } finally {
+      await f.close();
+    }
+  },
+  40_000,
+);

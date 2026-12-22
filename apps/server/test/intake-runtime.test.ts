@@ -1032,3 +1032,48 @@ it("supports CLI import supplement-pdf with unified uploaded, existing and attac
     await f.close();
   }
 }, 40_000);
+
+it("prepares and matches an existing literature on a cold worker when admitting an HTTP import batch", async () => {
+  const f = await fixture();
+  try {
+    const existing = parseLiterature({
+      ...FIXTURE_LITERATURE,
+      literature_id: randomUUID(),
+      meta_literature_id: randomUUID(),
+      metadata: {
+        ...EMPTY_METADATA,
+        title: "Synthetic runtime paper 0",
+        identifiers: [{ namespace: "doi", value: "10.5555/intake-runtime-0" }],
+      },
+    });
+    await f.app.database.putLiterature(existing);
+    await f.app.database.collectLiteratures([existing.literature_id]);
+    const id = await f.create([record(0), record(1)]);
+    expect(
+      (await f.api<{ batch: IntakeBatch }>(f.batchPath(id) + "/preview")).batch
+        .state,
+    ).toBe("running");
+    await until(async () => (await f.status(id)).state === "finished");
+    expect(await f.status(id)).toMatchObject({
+      state: "finished",
+      result: "completed",
+      counts: { hits: 2, enriched: 1, created: 1 },
+    });
+    const rows = f.sql(
+      "SELECT external_id,disposition,literature_id FROM import_record_results ORDER BY external_id",
+    );
+    expect(rows).toMatchObject([
+      {
+        external_id: "record-0",
+        disposition: "enriched",
+        literature_id: existing.literature_id,
+      },
+      {
+        external_id: "record-1",
+        disposition: "created",
+      },
+    ]);
+  } finally {
+    await f.close();
+  }
+});
