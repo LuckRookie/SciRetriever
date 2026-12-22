@@ -63,6 +63,22 @@ await reader.close();
 
 建档发布会将全文索引按篇增量刷新排队，元数据仍在全文检索范围内，固定全文与建档完成无需等待。`sciretriever maintenance index-status` 可查看索引是否存在/已知损坏、队列状态、当前或最近操作，以及重建的来源进度。需要手动追赶时运行 `sciretriever maintenance refresh-index --json`，它等待增量刷新结算；需要完整重建时使用上述重建命令。Web/MCP 可将重建放到后台，接纳后关闭页面仍继续；同步命令的行为保留。各字段含义、HTTP/MCP 请求与进度边界统一见[后台调度与状态](../architecture/technical/06-retrieval-context.md#49-材料-context-的实现边界)。
 
+### 一篇为什么命中
+
+`POST /api/v1/query/search-evidence` 对一页至多 50 篇文献各给一条证据，`POST /api/v1/query/search-evidence-passages` 列出一篇的全部命中段，封套同上：
+
+```json
+{
+  "protocol_version": 1,
+  "request": {
+    "query": "conventional planning",
+    "literature_ids": ["00000000-0000-0000-0000-000000000001"]
+  }
+}
+```
+
+每条证据带原文片段 `snippet`、片段里命中词的位置 `matches`（UTF-16 的 `[start, end)`，可直接用于 JavaScript 的 `slice`）、章节标题、页码与原文字节区间。每篇另有 `abstract`，摘要里有检索词时给片段，否则为 `null`。片段最长 300 字符加两个“…”，保留公式的 `$…$` 由界面渲染；放得进片段的公式不会被截断或只标一部分，放不进的长公式按普通文字截取。`truncated: true` 时计数是“至少”；`passages: null` 或 `results: null` 表示读不到，不是没有，原因在 `gaps`。参考文献里的命中用 `"group": "references"` 单独取。规则见[命中证据](../architecture/technical/06-retrieval-context.md#412-命中证据search-evidence)。
+
 ## 读取知识与准备外部提取
 
 总结和综合通过 `processorRead` 读取固定结果、记录、证据及导出；没有单独的旧 KnowledgeArtifact 分析/默认指针接口。操作示例见[知识加工指南](knowledge-processors.md)。
@@ -78,6 +94,24 @@ await reader.close();
 MCP `search_library`、`read_literature`、`read_references` 与 CLI `export metadata/pdf/content` 使用查询组装。未初始化或不可用库返回明确错误；需要新增事实时另行导入或维护。导出按显式目标写出副本，不修改库内原件。查询结果、任务完成标志与模型科学质量是不同事实。
 
 入库批次与范围词频：`intake_batches` 列出批次或读取单个批次，`intake_batch_rename` 改名或恢复默认名，`library_facets` 统计一组筛选结果里最常见的作者关键词和主题词。改名需要维护模式，其余在默认只读模式即可用。筛选条件 `intake_batch_ids`、`subject_terms` 与其它 `LibraryQuery` 字段一起使用，见 [technical/06 §2.1.1](../architecture/technical/06-retrieval-context.md#211-libraryquery)。
+
+## 连正文和加工结果一起搜
+
+在文献库查询里加 `match_in`，检索词就不只在书目里找：`passage` 只看正文，`result` 只看单篇加工结果，`all` 三处都看，每篇文献只出现一行；不写时与原来一样只查书目。例如 MCP `search_library`：
+
+```json
+{ "query": { "text": "retrosynthesis", "match_in": "all" } }
+```
+
+CLI 按查询导出书目时用 `--match-in`，例如 `export metadata bibtex OUTPUT --query retrosynthesis --match-in all`。同一个 `query` 可以交给 `library_counts`（另给四处各有多少篇的 `match_in_counts`）、取 PDF、解析、建档、加入文献库和保存的筛选，它们用的是同一批文献。
+
+列表和计数可能带三种标记：
+
+- `scan_incomplete`：还有更早的命中没有查，篇数是“至少”，0 也不代表没有。先加筛选条件，或在一个文件夹里搜；8,000 篇以内的范围总会查全。
+- `match_index_stale`：索引建好之后有文献变化，刚变化的可能还找不到；更新索引后再搜。
+- `match_index_unavailable`：正文或结果索引现在读不了，这一处没有结果。
+
+对查询结果做批量操作（取 PDF、解析、建档、导出、加入文献库等）时会查全，不受列表窗口限制；要查的那一处索引读不了时以 `index-unavailable` 拒绝。正文索引还在更新时，批量操作只作用于已入索引的部分；快照、建档、导出、补全、用量估算与补初稿不会提示这一点，刚加入或改过的文献多时先更新索引。只取前几篇时按列表的相关度次序。要看命中的原文段落，用统一检索 `search_unified`。规则见[查询技术篇 2.1.9](../architecture/technical/06-retrieval-context.md#219-检索词在哪里命中match_in)。
 
 ## 按保存的筛选查询
 

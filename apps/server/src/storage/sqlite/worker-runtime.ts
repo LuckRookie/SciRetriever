@@ -25,6 +25,7 @@ import {
   ContractTextValidation,
   globalLibraryCountScope,
   LIBRARY_SORT_SCOPE_LIMIT,
+  searchesFullText,
   projectTaskProgress,
 } from "@sciretriever/contracts";
 import process from "node:process";
@@ -256,6 +257,8 @@ const processorModule =
 const unifiedSearchModule = lazyModule<
   typeof import("./unified-search-engine.js")
 >("./unified-search-engine");
+const searchEvidenceModule =
+  lazyModule<typeof import("./search-evidence.js")>("./search-evidence");
 function runWorkerAction(fn: () => unknown, fallbackCode: string) {
   try {
     return { ok: true, value: fn() };
@@ -1296,7 +1299,9 @@ function librarySnapshot(
       conditions.push("literature_id IN (SELECT value FROM json_each(?))");
       parameters.push(JSON.stringify([...scopeMatches]));
     }
-    if (ftsQuery !== null) {
+    // The papers of a full-text search need not match in the bibliography.
+    const matched = !!scope && searchesFullText(scope);
+    if (ftsQuery !== null && !matched) {
       conditions.push("literature_search_fts MATCH ?");
       parameters.push(ftsQuery);
     }
@@ -1325,8 +1330,8 @@ function librarySnapshot(
       parameters.push(JSON.stringify(ids));
     }
     const selection =
-      ftsQuery === null
-        ? "SELECT literature_id,NULL AS relevance FROM literatures"
+      ftsQuery === null || matched
+        ? `SELECT literature_id,${matched ? "0" : "NULL"} AS relevance FROM literatures`
         : "SELECT literature_id,bm25(literature_search_fts) AS relevance FROM literature_search_fts";
     let rows = db
       .prepare(
@@ -1504,17 +1509,20 @@ function libraryExactCount(
         snapshot_at,
         counts: libraryPageModule.libraryCounts(db, query, ftsQuery, true, at),
       };
-    return {
-      kind,
-      snapshot_at,
-      total_count: libraryPageModule.librarySearchTotal(
+    const { total_count, match_index_stale } =
+      libraryPageModule.librarySearchTotal(
         db,
         query,
         ftsQuery,
         true,
         undefined,
         at,
-      ).total_count,
+      );
+    return {
+      kind,
+      snapshot_at,
+      total_count,
+      ...(match_index_stale ? { match_index_stale } : {}),
     };
   });
 }
@@ -1821,11 +1829,10 @@ function openLibrarySelectionCursor(
   const { mode, query, ftsQuery, sort, deduplicateByMeta } = command;
   validateDiscoveryCauses(query.discovery_run_ids);
   const filter = libraryPageModule.librarySelectionFilter(db, query, ftsQuery);
+  const relevanceExpr = filter.relevance;
   const sortValueExpr =
-    sort === "relevance" ? "bm25(literature_search_fts)" : "m.publication_year";
+    sort === "relevance" ? relevanceExpr : "m.publication_year";
   const sortDir = sort === "relevance" ? "ASC" : "DESC";
-  const relevanceExpr =
-    ftsQuery === null ? "NULL" : "bm25(literature_search_fts)";
   const sql =
     mode === "export" && deduplicateByMeta
       ? `WITH hits AS (
@@ -2042,7 +2049,11 @@ function collectLibrarySelection(
     ? libraryStateModule.recordCollectedLiteratures(db, targets)
     : 0;
   queryCheckpoint();
-  return { target_count, newly_collected };
+  return {
+    target_count,
+    newly_collected,
+    ...(targets.match_index_stale ? { match_index_stale: true } : {}),
+  };
 }
 function uncollectLibrarySelection(
   request: import("../../literature/query.js").LibraryCollectRequest,
@@ -2074,7 +2085,11 @@ function uncollectLibrarySelection(
     ? libraryStateModule.removeCollectedLiteratures(db, targets)
     : { removed: 0, folder_members_removed: 0 };
   queryCheckpoint();
-  return { target_count, ...removal };
+  return {
+    target_count,
+    ...removal,
+    ...(targets.match_index_stale ? { match_index_stale: true } : {}),
+  };
 }
 function listLiterature(afterId: Dynamic, limit: Dynamic): Dynamic {
   const rows = db
@@ -6096,6 +6111,7 @@ const COMMAND_MODULES: Partial<
   processor: [processorModule],
   unified_search_plan: [unifiedSearchModule],
   unified_search_hydrate: [unifiedSearchModule],
+  search_evidence: [searchEvidenceModule],
   extraction: [extractionModule],
   retrieval: [retrievalModule],
   literature_bibliographies: [bibliographyModule],
@@ -6935,6 +6951,14 @@ port.on("message", (message: WorkerMessage) => {
             unifiedSearchModule
               .get()
               .hydrateUnifiedSearchRefs(db, cmd.input.refs, cmd.input.terms),
+          "unified-search-failed",
+        );
+        break;
+      }
+      case "search_evidence": {
+        const { input } = message.command;
+        value = runWorkerAction(
+          () => searchEvidenceModule.get().matchSearchEvidence(db, input),
           "unified-search-failed",
         );
         break;

@@ -57,6 +57,7 @@ import {
   parseReferenceDetail,
   parseTaskProgress,
   parseUtcTimestamp,
+  searchesFullText,
   sha256,
   type ArticleIdentityAssessment,
   type ArtifactRef,
@@ -114,8 +115,10 @@ import {
   parseLibrarySearchWindow,
   type LibraryCollectRequest,
   type LibraryPageQuery,
+  type LibraryRowsPage,
   type LibrarySearchWindow,
   type LibraryWindowStart,
+  type PassageOnlyPaper,
   type SearchSnapshotRow,
 } from "../../literature/query.js";
 import { MetadataTextNormalization } from "../../literature/unicode-casefold.js";
@@ -497,6 +500,10 @@ export type SqliteCommand =
         readonly refs: readonly import("./unified-search-engine.js").RankedUnifiedRef[];
         readonly terms: readonly string[];
       };
+    }
+  | {
+      readonly kind: "search_evidence";
+      readonly input: import("./search-evidence.js").SearchEvidenceInput;
     }
   | {
       readonly kind: "article_identity_put";
@@ -1628,7 +1635,9 @@ export class SqliteWorker {
                 ? new CatalogSchemaError(reply.code, undefined, reply.addition)
                 : reply.code === LIBRARY_SORT_SCOPE_LIMIT
                   ? new LibrarySortScopeLimitError()
-                  : new SqliteWorkerError(workerFailureCode(reply.code)),
+                  : reply.code === "index-unavailable"
+                    ? new RetrievalStorageError(reply.code)
+                    : new SqliteWorkerError(workerFailureCode(reply.code)),
         );
     });
     this.worker.on("error", () => {
@@ -2499,17 +2508,13 @@ export class SqliteWorker {
     });
   }
   draftBackfillCandidates(
-    selector: import("@sciretriever/contracts").AcquirePdfSelector,
-    profile: string,
-    ftsQuery: string | null,
+    request: import("./draft-text-engine.js").DraftBackfillRequest,
     signal?: AbortSignal,
-  ): Promise<
-    readonly import("./draft-text-engine.js").DraftBackfillCandidate[]
-  > {
+  ): Promise<import("./draft-text-engine.js").DraftBackfillCandidates> {
     return this.run(
       {
         kind: "draft_text_read",
-        request: { kind: "backfill-candidates", selector, profile, ftsQuery },
+        request: { kind: "backfill-candidates", ...request },
       },
       signal,
     );
@@ -2611,38 +2616,35 @@ export class SqliteWorker {
     };
     return read ? send() : this.admission!.run(send, signal);
   }
-  async unifiedSearchPlan(
+  private async searchRead<T>(
+    command: SqliteCommand,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    if (signal?.aborted)
+      throw new WriteAdmissionError("write-admission-cancelled");
+    const reply = await this.send<{ ok: boolean; value?: T; code?: string }>(
+      structuredClone(command),
+    );
+    if (reply.ok) return reply.value!;
+    throw new KnowledgeStorageError(reply.code ?? "unified-search-failed");
+  }
+  unifiedSearchPlan(
     input: import("./unified-search-engine.js").UnifiedSearchQueryInput,
     signal?: AbortSignal,
   ): Promise<import("./unified-search-engine.js").UnifiedSearchPlanResult> {
-    if (signal?.aborted)
-      throw new WriteAdmissionError("write-admission-cancelled");
-    const reply = await this.send<{
-      ok: boolean;
-      value?: import("./unified-search-engine.js").UnifiedSearchPlanResult;
-      code?: string;
-    }>({ kind: "unified_search_plan", input: structuredClone(input) });
-    if (!reply.ok)
-      throw new KnowledgeStorageError(reply.code ?? "unified-search-failed");
-    return reply.value!;
+    return this.searchRead({ kind: "unified_search_plan", input }, signal);
   }
-  async unifiedSearchHydrate(
-    input: {
-      readonly refs: readonly import("./unified-search-engine.js").RankedUnifiedRef[];
-      readonly terms: readonly string[];
-    },
+  unifiedSearchHydrate(
+    input: Extract<SqliteCommand, { kind: "unified_search_hydrate" }>["input"],
     signal?: AbortSignal,
   ): Promise<readonly HydratedUnifiedHit[]> {
-    if (signal?.aborted)
-      throw new WriteAdmissionError("write-admission-cancelled");
-    const reply = await this.send<{
-      ok: boolean;
-      value?: readonly HydratedUnifiedHit[];
-      code?: string;
-    }>({ kind: "unified_search_hydrate", input: structuredClone(input) });
-    if (!reply.ok)
-      throw new KnowledgeStorageError(reply.code ?? "unified-search-failed");
-    return reply.value!;
+    return this.searchRead({ kind: "unified_search_hydrate", input }, signal);
+  }
+  searchEvidence(
+    input: import("./search-evidence.js").SearchEvidenceInput,
+    signal?: AbortSignal,
+  ): Promise<import("./search-evidence.js").SearchEvidenceMatches> {
+    return this.searchRead({ kind: "search_evidence", input }, signal);
   }
   async inspectExecutionRuntime(): Promise<ExecutionRuntimeInspection> {
     const value = await this.run<unknown>({
@@ -4147,21 +4149,14 @@ export class SqliteWorker {
   async librarySearchPage(
     request: LibraryPageQuery,
     signal?: AbortSignal,
-  ): Promise<
-    LibrarySearchTotal & {
-      readonly rows: readonly SearchSnapshotRow[];
-      readonly tag_backfill_pending?: number;
-      readonly ranking_id?: string;
-      readonly relevance_scored_count?: number;
-      readonly search_window?: LibrarySearchWindow;
-    }
-  > {
+  ): Promise<LibraryRowsPage> {
     type Page = {
       rows: unknown;
       tag_backfill_pending?: number;
       ranking_id?: string;
       relevance_scored_count?: number;
       search_window?: unknown;
+      unjudged?: readonly PassageOnlyPaper[];
     } & Record<string, unknown>;
     const result = await this.run<Page | { defer: true }>(
       {
@@ -4191,6 +4186,7 @@ export class SqliteWorker {
       ranking_id,
       relevance_scored_count,
       search_window,
+      unjudged,
       ...summary
     } = page;
     let total: LibrarySearchTotal;
@@ -4221,7 +4217,8 @@ export class SqliteWorker {
         "side" in window &&
         isWorksetTimeSort(request.query, request.sort);
     if (
-      total.scan_incomplete !== window?.scan_incomplete ||
+      (total.scan_incomplete !== window?.scan_incomplete &&
+        !searchesFullText(request.query)) ||
       ((ranking_id !== undefined ||
         relevance_scored_count !== undefined ||
         (window?.scan_incomplete && !memberTime)) &&
@@ -4250,6 +4247,7 @@ export class SqliteWorker {
         ? {}
         : { relevance_scored_count }),
       ...(window ? { search_window: window } : {}),
+      ...(unjudged ? { unjudged } : {}),
     };
   }
   async librarySnapshot(
@@ -5021,7 +5019,8 @@ export class SqliteReadLane {
   ): Promise<T> {
     const affinityId =
       command.kind === "library_search_page"
-        ? command.request.after?.ranking_id
+        ? (command.request.judged?.ranking_id ??
+          command.request.after?.ranking_id)
         : undefined;
     const slotIndex = this.selectSlot(path, options, affinityId);
     const slot = this.slots[slotIndex]!;

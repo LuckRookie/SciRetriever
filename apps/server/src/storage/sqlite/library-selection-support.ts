@@ -1,11 +1,18 @@
 import {
   LIBRARY_COUNT_LIMIT,
   RELEVANCE_RESULT_LIMIT,
+  searchesFullText,
   type LibraryQuery,
   type LibrarySort,
 } from "@sciretriever/contracts";
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
-import type { LibrarySearchWindow, Position } from "../../literature/query.js";
+import type {
+  LibraryPageQuery,
+  LibrarySearchWindow,
+  PassageOnlyPaper,
+  Position,
+} from "../../literature/query.js";
+import type { MatchFlags } from "./library-text-matches.js";
 
 export type ExtraSqlPredicate = (statusExpr: string) => {
   readonly sql: string;
@@ -17,11 +24,14 @@ export interface SelectionPreviewSource {
   readonly matching: string;
   readonly args: readonly SQLInputValue[];
   readonly incomplete: string;
+  readonly flags?: MatchFlags;
 }
 
 export interface SelectionPageResult {
   readonly rows: readonly Record<string, SQLOutputValue>[];
   readonly search_window?: LibrarySearchWindow;
+  readonly unjudged?: readonly PassageOnlyPaper[];
+  readonly match_index_unavailable?: true;
   readonly fallback_order?: "fts-rowid" | "primary-key";
 }
 
@@ -78,6 +88,7 @@ export interface LibrarySelectionPrimitives<TFilter extends FilterLike> {
       readonly after: Position | null;
       readonly limit: number;
       readonly ftsQuery: string | null;
+      readonly judged?: NonNullable<LibraryPageQuery["judged"]>;
     },
     cache: undefined,
     extra: {
@@ -122,6 +133,7 @@ export interface EligiblePageRequest {
   readonly needStatus: boolean;
   readonly extraPredicate: ExtraSqlPredicate;
   readonly exhaustive: boolean;
+  readonly judged?: LibraryPageQuery["judged"] | undefined;
 }
 
 interface SortCheckRequest {
@@ -209,7 +221,11 @@ function countEligibleRows<TFilter extends FilterLike>(
   req: CountEligibleRequest,
   cap: number,
 ): number {
-  if (req.ftsQuery !== null && !req.query.recently_opened) {
+  if (
+    req.ftsQuery !== null &&
+    !req.query.recently_opened &&
+    !searchesFullText(req.query)
+  ) {
     const filter = p.libraryFilter(db, req.query, null, {
       countStatuses: req.needStatus,
       textScope: true,
@@ -356,6 +372,17 @@ function readEligiblePage<TFilter extends FilterLike>(
     exhaustive,
   } = req;
   if (ftsQuery !== null) {
+    if (exhaustive && searchesFullText(q)) {
+      const filter = p.libraryFilter(db, q, ftsQuery, {
+        countStatuses: needStatus,
+        allowDeleted: false,
+        extraPredicate,
+      });
+      return {
+        ...exhaustivePrimaryKeyPage(db, filter, after, limit),
+        fallback_order: "primary-key",
+      };
+    }
     if (exhaustive && !q.recently_opened) {
       const filter = p.libraryFilter(db, q, null, {
         countStatuses: needStatus,
@@ -370,12 +397,23 @@ function readEligiblePage<TFilter extends FilterLike>(
     }
     const page = p.textLibraryPage(
       db,
-      { query: q, sort, after, limit, ftsQuery },
+      {
+        query: q,
+        sort,
+        after,
+        limit,
+        ftsQuery,
+        ...(req.judged ? { judged: req.judged } : {}),
+      },
       undefined,
       { countStatuses: needStatus, allowDeleted: false, extraPredicate },
     );
     return {
       rows: page.rows,
+      ...(page.unjudged ? { unjudged: page.unjudged } : {}),
+      ...(page.match_index_unavailable
+        ? { match_index_unavailable: true }
+        : {}),
       ...(page.search_window ? { search_window: page.search_window } : {}),
     };
   }

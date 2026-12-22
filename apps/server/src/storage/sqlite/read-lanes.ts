@@ -168,6 +168,7 @@ export const SQLITE_READ_LANES = {
       "draft_text_read.current",
       "draft_text_read.primary-defaults",
       "unified_search_hydrate",
+      "search_evidence",
     ],
   },
   long: {

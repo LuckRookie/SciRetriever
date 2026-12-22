@@ -22,12 +22,17 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
   parseDraftDocumentRef,
+  searchesFullText,
   type ArtifactRef,
   type DraftDocumentRef,
   type TextLevel,
   type AcquirePdfSelector,
   type VersionRole,
 } from "@sciretriever/contracts";
+import type {
+  LibraryPageQuery,
+  PassageOnlyPaper,
+} from "../../literature/query.js";
 import type * as Logging from "../../logging/index.js";
 import type * as Defaults from "./document-defaults.js";
 import type { DocumentDefaultRequest } from "./document-defaults.js";
@@ -106,16 +111,22 @@ export interface DraftBackfillCandidate {
 export type DraftTextRead =
   | { readonly kind: "facts"; readonly document_version_id: string }
   | { readonly kind: "current"; readonly asset_id: string }
-  | {
-      readonly kind: "backfill-candidates";
-      readonly selector: AcquirePdfSelector;
-      readonly ftsQuery: string | null;
-      readonly profile: string;
-    }
+  | ({ readonly kind: "backfill-candidates" } & DraftBackfillRequest)
   | {
       readonly kind: "primary-defaults";
       readonly literature_ids: readonly string[];
     };
+export interface DraftBackfillRequest {
+  readonly selector: AcquirePdfSelector;
+  readonly ftsQuery: string | null;
+  readonly profile: string;
+  readonly judged?: LibraryPageQuery["judged"];
+}
+export interface DraftBackfillCandidates {
+  readonly candidates: readonly DraftBackfillCandidate[];
+  /** Judge these, then ask again: there are no candidates yet. */
+  readonly unjudged?: readonly PassageOnlyPaper[];
+}
 export type DraftTextWrite =
   | { readonly kind: "commit"; readonly publication: DraftVersionPublication }
   | {
@@ -137,16 +148,34 @@ export function runDraftTextRead(db: DatabaseSync, request: DraftTextRead) {
   requireSchema(db);
   if (request.kind === "backfill-candidates") {
     const selector = request.selector;
-    const ids =
-      selector.kind === "query"
-        ? libraryPageIds(db, {
-            query: selector.query,
-            sort: selector.sort,
-            after: null,
-            limit: Number.MAX_SAFE_INTEGER,
-            ftsQuery: request.ftsQuery,
-          }).rows.map((row) => String(row.literature_id))
-        : [...selector.literature_ids];
+    let ids: string[];
+    if (selector.kind === "query") {
+      const { query, sort, limit } = selector;
+      const read = (extra: Partial<LibraryPageQuery>) =>
+        libraryPageIds(db, {
+          query,
+          sort,
+          after: null,
+          limit: Number.MAX_SAFE_INTEGER,
+          ftsQuery: request.ftsQuery,
+          ...extra,
+        });
+      const fullText = searchesFullText(query);
+      // The first few are those of the list; then every other match follows.
+      const list =
+        fullText && (limit === null || sort !== "relevance")
+          ? undefined
+          : read(request.judged ? { judged: request.judged } : {});
+      if (list?.unjudged) return { candidates: [], unjudged: list.unjudged };
+      const all = fullText ? read({ fullRelevance: true }).rows : [];
+      ids = [
+        ...new Set(
+          [...(list?.rows ?? []), ...all].map((row) =>
+            String(row.literature_id),
+          ),
+        ),
+      ];
+    } else ids = [...selector.literature_ids];
     const members = db
       .prepare(
         `SELECT literature_id,version_role FROM literatures WHERE ${visibleLiteratureSql("literature_id")} AND literature_id IN (SELECT value FROM json_each(?))`,
@@ -194,11 +223,12 @@ export function runDraftTextRead(db: DatabaseSync, request: DraftTextRead) {
       });
       byLiterature.set(id, list);
     }
-    return ids.map((id) => ({
+    const candidates = ids.map((id) => ({
       literature_id: id,
       version_role: byId.get(id)!.version_role as VersionRole,
       parts: byLiterature.get(id) ?? [],
     }));
+    return { candidates };
   }
   if (request.kind === "facts") {
     const row = db

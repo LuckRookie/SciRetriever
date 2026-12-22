@@ -1,4 +1,7 @@
-import { LITERATURE_STATUSES } from "@sciretriever/contracts";
+import {
+  LITERATURE_STATUSES,
+  type LIBRARY_MATERIAL_STATES,
+} from "@sciretriever/contracts";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
@@ -36,6 +39,33 @@ const countInScope = (condition: string) => `sum(${selected} AND ${condition})`;
 export const HAS_PRIMARY_PDF_SQL = `EXISTS(SELECT 1 FROM literature_assets pdf WHERE pdf.literature_id=l.literature_id AND pdf.role='primary-pdf' AND ${visibleObjectSql("literature-asset", "pdf.literature_asset_id")})`;
 export const HAS_EXHAUSTION_SQL =
   "EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions ex WHERE ex.literature_id=l.literature_id)";
+
+/** Membership of one material category, over a hit row aliased `l`. */
+export const MATERIAL_SQL: Record<
+  (typeof LIBRARY_MATERIAL_STATES)[number],
+  string
+> = {
+  READY: "l.status='READY'",
+  ASSET_READY: "l.status='ASSET_READY'",
+  metadata: `l.status='UNREVIEWED' AND NOT ${HAS_EXHAUSTION_SQL}`,
+  ARCHIVING: "l.status='ARCHIVING'",
+  ARCHIVE_FAILED: "l.status='ARCHIVE_FAILED'",
+  unavailable: `l.status='UNREVIEWED' AND ${HAS_EXHAUSTION_SQL}`,
+  EXCLUDED: "l.status='EXCLUDED'",
+};
+/** Single-pass material category condition over `(status, exhausted)` rows. */
+export const MATERIAL_SINGLE_PASS_SQL: Record<
+  (typeof LIBRARY_MATERIAL_STATES)[number],
+  string
+> = {
+  READY: "status='READY'",
+  ASSET_READY: "status='ASSET_READY'",
+  metadata: "status='UNREVIEWED' AND NOT exhausted",
+  ARCHIVING: "status='ARCHIVING'",
+  ARCHIVE_FAILED: "status='ARCHIVE_FAILED'",
+  unavailable: "status='UNREVIEWED' AND exhausted",
+  EXCLUDED: "status='EXCLUDED'",
+};
 
 // Paper outcomes use every visible sibling, including versions without
 // metadata or outside the collected scope. Only the scope membership and

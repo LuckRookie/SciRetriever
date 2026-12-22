@@ -16,10 +16,8 @@ import {
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { KnowledgeContextService } from "../src/retrieval/knowledge-query.js";
-import {
-  UnifiedSearchError,
-  UnifiedSearchService,
-} from "../src/retrieval/unified-search.js";
+import { UnifiedSearchError } from "../src/retrieval/model.js";
+import { UnifiedSearchService } from "../src/retrieval/unified-search.js";
 import { SqliteProcessorStorage } from "../src/storage/processor-results.js";
 import { StoredLibraryState } from "../src/storage/sqlite/library-state.js";
 import {
@@ -35,6 +33,7 @@ import {
   executeUnifiedSearchPlan,
   hydrateUnifiedSearchRefs,
 } from "../src/storage/sqlite/unified-search-engine.js";
+import { matchSearchEvidence } from "../src/storage/sqlite/search-evidence.js";
 import {
   HTTP_CORE_TOOL_NAMES,
   HTTP_ON_DEMAND_TOPICS,
@@ -51,27 +50,8 @@ import {
   finalizeSeededDb,
   insertPassageRow,
   makeBibSeeder,
+  runUnifiedRecordsExtract,
 } from "./unified-search-fixture.js";
-
-async function runUnifiedRecordsExtract(
-  e: Awaited<ReturnType<typeof archiveFixture>>,
-  key: string,
-  field = "method",
-) {
-  const job = await e.app.processors!.submit({
-    schema_version: 1,
-    idempotency_key: key,
-    name: key,
-    processor: { id: "records", version: "2" },
-    spec: {
-      record_meaning: `Extract ${key}`,
-      fields: [{ name: field, description: field }],
-    },
-    inputs: [{ kind: "literature", literature_id: e.id }],
-  });
-  await e.app.processingTasks!.run(job.job_id);
-  expect((await e.app.processingTasks!.read(job.job_id)).failures).toEqual([]);
-}
 
 describe("unified search contract, RRF fusion, scope overlay, backfill fallback, HTTP & MCP", () => {
   it("validates UnifiedSearchRequest defaults and rejects malformed inputs", () => {
@@ -972,6 +952,8 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
               executeUnifiedSearchPlan(directDb, input),
             unifiedSearchHydrate: async (input) =>
               hydrateUnifiedSearchRefs(directDb, input.refs, input.terms),
+            searchEvidence: async (input) =>
+              matchSearchEvidence(directDb, input),
           },
           {
             files: e.app.files,

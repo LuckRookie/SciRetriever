@@ -638,3 +638,32 @@ export function tagBackfillPending(
       .get(wanted, wanted)!.n,
   );
 }
+
+export const TAG_DISPLAY_NAME =
+  "coalesce(nullif(json_extract(t.row_json,'$.name_zh'),''),json_extract(t.row_json,'$.name_en'))";
+export type FacetWord = { value: string; count: number };
+
+/** Resolve only the returned keyword window through the indexed alias key. */
+export function keywordTags(
+  db: DatabaseSync,
+  words: readonly FacetWord[],
+): import("@sciretriever/contracts").LibraryFacets["keywords"] {
+  const names = [
+    ...new Set(words.map((word) => normalizedTagName(word.value))),
+  ];
+  const links = new Map<string, { tag_id: string; name: string }>();
+  if (names.length)
+    for (const row of db
+      .prepare(
+        `SELECT a.normalized_name,t.tag_id,${TAG_DISPLAY_NAME} AS name FROM tag_aliases a JOIN tags t ON t.tag_id=a.tag_id WHERE a.normalized_name IN (SELECT value FROM json_each(?)) AND t.status='active'`,
+      )
+      .all(JSON.stringify(names)))
+      links.set(String(row.normalized_name), {
+        tag_id: String(row.tag_id),
+        name: String(row.name),
+      });
+  return words.map((word) => ({
+    ...word,
+    tag: links.get(normalizedTagName(word.value)) ?? null,
+  }));
+}

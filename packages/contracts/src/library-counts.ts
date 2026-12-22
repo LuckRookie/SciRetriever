@@ -7,7 +7,9 @@ import {
   type LiteratureStatus,
 } from "./index.js";
 import {
+  LIBRARY_MATCH_LOCATIONS,
   MIN_MATERIAL_LEVELS,
+  type LibraryMatchLocation,
   type MinMaterialLevel,
 } from "./library-query-schema.js";
 export { MIN_MATERIAL_LEVELS, type MinMaterialLevel };
@@ -101,7 +103,18 @@ export const LIBRARY_COUNT_FLAGS = [
   "counts_backfill_pending",
   "status_updating",
   "scan_incomplete",
+  "match_index_stale",
+  "match_index_unavailable",
 ] as const;
+
+/** Whether the query's words are looked up beyond the bibliography. */
+export function searchesFullText(
+  query: Pick<LibraryQuery, "text" | "match_in">,
+): boolean {
+  return (
+    query.text !== null && !!query.match_in && query.match_in !== "bibliography"
+  );
+}
 
 export function globalLibraryCountScope(
   query: LibraryQuery,
@@ -131,6 +144,10 @@ export interface LibraryCountFlags {
   readonly status_updating?: true;
   /** There are earlier entries on the scan side outside the current window. */
   readonly scan_incomplete?: true;
+  /** Of a `match_in` query: papers changed since the full text was indexed. */
+  readonly match_index_stale?: true;
+  /** Of a `match_in` query: an index could not be read, so nothing in it was found. */
+  readonly match_index_unavailable?: true;
 }
 
 export interface LibrarySearchTotal extends LibraryCountFlags {
@@ -263,7 +280,15 @@ export interface LibraryCounts extends LibraryCountFlags {
   readonly material_counts?: Readonly<
     Record<LibraryMaterialState, LibraryMaterialCount>
   >;
+  /**
+   * Present when the query has `match_in`: versions the same query finds with
+   * each value. A number with a flag may be too low, also at 0.
+   */
+  readonly match_in_counts?: LibraryMatchCounts;
 }
+export type LibraryMatchCounts = Readonly<
+  Record<LibraryMatchLocation, LibrarySearchTotal>
+>;
 
 function parseMaterialCounts(
   value: unknown,
@@ -294,6 +319,14 @@ function parseMaterialLevelsCounts(
   if (proofread > text || text > original || original > total) fail();
   return Object.freeze({ original, text, proofread });
 }
+function parseMatchCounts(value: unknown): LibraryMatchCounts {
+  const r = record(value, LIBRARY_MATCH_LOCATIONS);
+  return Object.freeze(
+    Object.fromEntries(
+      LIBRARY_MATCH_LOCATIONS.map((at) => [at, parseLibrarySearchTotal(r[at])]),
+    ) as Record<LibraryMatchLocation, LibrarySearchTotal>,
+  );
+}
 export function parseLibraryCounts(value: unknown): LibraryCounts {
   const r = record(
     value,
@@ -311,6 +344,7 @@ export function parseLibraryCounts(value: unknown): LibraryCounts {
       "collection_scope",
       "material_counts",
       "material_levels",
+      "match_in_counts",
     ],
   );
   const states = record(r.statuses, LITERATURE_STATUSES);
@@ -342,6 +376,9 @@ export function parseLibraryCounts(value: unknown): LibraryCounts {
     ...parseOptionalCollectionScope(r),
     ...(material_counts ? { material_counts } : {}),
     ...(material_levels ? { material_levels } : {}),
+    ...(Object.hasOwn(r, "match_in_counts")
+      ? { match_in_counts: parseMatchCounts(r.match_in_counts) }
+      : {}),
     ...(Object.hasOwn(r, "collection_counts")
       ? {
           collection_counts: (() => {
@@ -370,7 +407,14 @@ export function parseLibraryCounts(value: unknown): LibraryCounts {
   });
 }
 
-export interface AcquirePdfCounts {
+const SELECTION_FLAGS = [
+  "count_truncated",
+  "scan_incomplete",
+  "match_index_stale",
+  "match_index_unavailable",
+] as const;
+type SelectionFlags = Pick<LibraryCountFlags, (typeof SELECTION_FLAGS)[number]>;
+export interface AcquirePdfCounts extends SelectionFlags {
   readonly collection_scope?: LibraryCollectionScope;
   readonly matched: number;
   readonly process: number;
@@ -382,7 +426,7 @@ export interface AcquirePdfCounts {
   /** Preview inspected only a bounded text-search window; earlier matches were not scanned. */
   readonly scan_incomplete?: true;
 }
-export interface ParseDocumentCounts {
+export interface ParseDocumentCounts extends SelectionFlags {
   readonly collection_scope?: LibraryCollectionScope;
   readonly matched: number;
   readonly process: number;
@@ -394,21 +438,10 @@ export interface ParseDocumentCounts {
   /** Preview inspected only a bounded text-search window; earlier matches were not scanned. */
   readonly scan_incomplete?: true;
 }
-function selectionBoundFlags(r: Record<string, unknown>): {
-  readonly count_truncated?: true;
-  readonly scan_incomplete?: true;
-} {
-  const truncated = Object.hasOwn(r, "count_truncated");
-  const incomplete = Object.hasOwn(r, "scan_incomplete");
-  if (
-    (truncated && r.count_truncated !== true) ||
-    (incomplete && r.scan_incomplete !== true)
-  )
-    fail();
-  return {
-    ...(truncated ? { count_truncated: true as const } : {}),
-    ...(incomplete ? { scan_incomplete: true as const } : {}),
-  };
+function selectionBoundFlags(r: Record<string, unknown>): SelectionFlags {
+  const given = SELECTION_FLAGS.filter((flag) => Object.hasOwn(r, flag));
+  if (given.some((flag) => r[flag] !== true)) fail();
+  return Object.fromEntries(given.map((flag) => [flag, true as const]));
 }
 export function parseAcquirePdfCounts(value: unknown): AcquirePdfCounts {
   const r = record(
@@ -420,7 +453,7 @@ export function parseAcquirePdfCounts(value: unknown): AcquirePdfCounts {
       "skipped_unavailable",
       "over_limit",
     ],
-    ["collection_scope", "count_truncated", "scan_incomplete"],
+    ["collection_scope", ...SELECTION_FLAGS],
   );
   const counts: AcquirePdfCounts = {
     ...parseOptionalCollectionScope(r),
@@ -445,7 +478,7 @@ export function parseParseDocumentCounts(value: unknown): ParseDocumentCounts {
   const r = record(
     value,
     ["matched", "process", "skipped_no_pdf", "skipped_parsed", "over_limit"],
-    ["collection_scope", "count_truncated", "scan_incomplete"],
+    ["collection_scope", ...SELECTION_FLAGS],
   );
   const counts: ParseDocumentCounts = {
     ...parseOptionalCollectionScope(r),
@@ -498,14 +531,17 @@ export function parseLibraryExactCountRequest(
 export type LibraryExactCount = { readonly snapshot_at: string } & (
   | { readonly kind: "counts"; readonly counts: LibraryCounts }
   | { readonly kind: "facets"; readonly facets: LibraryFacets }
-  | { readonly kind: "search-total"; readonly total_count: number }
+  | ({ readonly kind: "search-total"; readonly total_count: number } & Pick<
+      LibraryCountFlags,
+      "match_index_stale"
+    >)
 );
 
 export function parseLibraryExactCount(value: unknown): LibraryExactCount {
   const r = record(
     value,
     ["kind", "snapshot_at"],
-    ["counts", "facets", "total_count"],
+    ["counts", "facets", "total_count", "match_index_stale"],
   );
   const snapshot_at = parseUtcTimestamp(r.snapshot_at);
   switch (r.kind) {
@@ -527,8 +563,13 @@ export function parseLibraryExactCount(value: unknown): LibraryExactCount {
       return { kind: r.kind, snapshot_at, facets };
     }
     case "search-total":
-      record(r, ["kind", "snapshot_at", "total_count"]);
-      return { kind: r.kind, snapshot_at, total_count: count(r.total_count) };
+      record(r, ["kind", "snapshot_at", "total_count"], ["match_index_stale"]);
+      return {
+        kind: r.kind,
+        snapshot_at,
+        total_count: count(r.total_count),
+        ...selectionBoundFlags(r),
+      };
     default:
       return fail();
   }

@@ -79,7 +79,7 @@ function formatReadableJson(value: ProcessorJson, depth = 0): string {
         .join("；");
 }
 
-function extractProjectionFields(value: unknown): {
+export function extractProjectionFields(value: unknown): {
   readonly fields: readonly KnowledgeContextResultField[];
   readonly text: string;
 } {

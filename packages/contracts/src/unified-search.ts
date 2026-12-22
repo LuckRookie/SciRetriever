@@ -1,4 +1,3 @@
-import { exactRecord, type ExactRecordIssue } from "./exact-keys.js";
 import { parseTextLevel, type TextLevel } from "./draft-document.js";
 import {
   MIN_MATERIAL_LEVELS,
@@ -6,7 +5,6 @@ import {
   type MinMaterialLevel,
 } from "./library-counts.js";
 import {
-  ContractValidationError,
   LITERATURE_STATUSES,
   parseAssetId,
   parseLiteratureId,
@@ -18,6 +16,7 @@ import type {
   KnowledgeContextResultField,
   KnowledgeContextResultTextLevel,
 } from "./knowledge-context.js";
+import { exact, failField, parseSearchText } from "./search-request.js";
 import type { TranslationLanguage } from "./translation.js";
 export { parseUnifiedSearchResponse } from "./unified-search-response.js";
 
@@ -175,19 +174,6 @@ const DEFAULT_SCOPE: UnifiedSearchScope = Object.freeze({
   publication_forms: Object.freeze([]),
   article_kinds: Object.freeze([]),
 });
-
-function fail(issues: readonly ExactRecordIssue[] = []): never {
-  throw new ContractValidationError(
-    issues.map((i) => i.path),
-    issues,
-  );
-}
-function failField(path: string, reason: string): never {
-  fail([{ path, reason }]);
-}
-function exact(value: unknown, keys: readonly string[], prefix = "") {
-  return exactRecord(value, keys, (issues) => fail(issues ?? []), prefix);
-}
 
 function stringList(
   value: unknown,
@@ -389,10 +375,7 @@ export function parseUnifiedSearchRequest(
     },
     ["query", "kinds", "scope", "limit", "cursor"],
   );
-  if (typeof r.query !== "string") failField("query", "must be a string");
-  const query = r.query.trim();
-  if (!query || utf8.encode(query).length > 512)
-    failField("query", "must be non-empty and at most 512 UTF-8 bytes");
+  const query = parseSearchText(r.query);
   if (
     !Array.isArray(r.kinds) ||
     r.kinds.length < 1 ||

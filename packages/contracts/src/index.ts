@@ -4,6 +4,7 @@ import {
   MISSING_STEPS,
   parseLibraryQueryFromDsl,
   type CollectionScope,
+  type LibraryMatchLocation,
   type LiteratureStatus,
   type MinMaterialLevel,
   type MissingStep,
@@ -15,6 +16,7 @@ export {
   COLLECTION_SCOPES,
   COLLECT_LITERATURES_TOOL_SCHEMA,
   LIBRARY_COUNTS_TOOL_SCHEMA,
+  LIBRARY_MATCH_LOCATIONS,
   LIBRARY_QUERY_PARTIAL_SCHEMA,
   LIBRARY_QUERY_SCHEMA,
   LIBRARY_QUERY_STUBS,
@@ -27,6 +29,7 @@ export {
   TEXT_LEVELS,
   VERSION_ROLES,
   type CollectionScope,
+  type LibraryMatchLocation,
   type LiteratureStatus,
   type MinMaterialLevel,
   type MissingStep,
@@ -107,6 +110,7 @@ import { parseIntakeBatchId, type IntakeBatchId } from "./intake.js";
 export * from "./capture.js";
 export * from "./long-document.js";
 export * from "./unified-search.js";
+export * from "./search-evidence.js";
 import {
   parseLongDocumentInfo,
   type LongDocumentInfo,
@@ -305,6 +309,8 @@ export interface Asset {
   readonly path: RelativeArtifactPath;
 }
 export interface LibraryQuery {
+  /** Where `text` may match; absent means bibliography. Dropped without `text`. */
+  readonly match_in?: LibraryMatchLocation | null;
   /** `candidates`: visible papers that are not in the library. */
   readonly collection_scope?: CollectionScope;
   readonly min_material_level?: MinMaterialLevel | null;
@@ -382,6 +388,8 @@ export interface CollectLiteraturesRequest {
 export interface CollectLiteraturesResult {
   readonly target_count: number;
   readonly newly_collected: number;
+  /** Papers changed since the full text of a `match_in` query was indexed. */
+  readonly match_index_stale?: true;
 }
 /** Same selector as collecting; removing from the library returns papers to candidates. */
 export type UncollectLiteraturesRequest = CollectLiteraturesRequest;
@@ -389,6 +397,7 @@ export interface UncollectLiteraturesResult {
   readonly target_count: number;
   readonly removed: number;
   readonly folder_members_removed: number;
+  readonly match_index_stale?: true;
 }
 export interface LiteratureSearchItem {
   readonly collected?: boolean;

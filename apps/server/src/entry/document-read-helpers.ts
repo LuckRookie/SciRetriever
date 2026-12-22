@@ -9,6 +9,15 @@ import { MarkError } from "../literature/marks.js";
 import type { QueryApplication } from "../bootstrap/application.js";
 import { operationRecord } from "./query-operations.js";
 
+/** The service that answers each search operation. */
+export const searchServices = (q: QueryApplication) => ({
+  context: q.context,
+  "knowledge-context": q.knowledgeContext,
+  "unified-search": q.unifiedSearch,
+  "search-evidence": q.unifiedSearch?.evidence,
+  "search-evidence-passages": q.unifiedSearch?.evidence.passages,
+});
+
 /**
  * Resolve `literature_id` -> default readable `document_version_id` when a
  * `document_read` or `reference-texts` request passes `literature_id` directly.

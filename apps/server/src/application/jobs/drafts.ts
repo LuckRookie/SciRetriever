@@ -77,15 +77,20 @@ export class DraftBackfillSelection {
       selector.kind === "query" && selector.query.text !== null
         ? queryTerms(selector.query.text)
         : null;
-    const candidates =
+    const { candidates } =
       terms?.length === 0
-        ? []
+        ? { candidates: [] }
         : await this.database.draftBackfillCandidates(
-            selector,
-            this.profile,
-            terms === null || selector.kind !== "query" || !selector.query.text
-              ? null
-              : ftsMatchQuery(selector.query.text),
+            {
+              selector,
+              profile: this.profile,
+              ftsQuery:
+                terms === null ||
+                selector.kind !== "query" ||
+                !selector.query.text
+                  ? null
+                  : ftsMatchQuery(selector.query.text),
+            },
             signal,
           );
     const counts = {

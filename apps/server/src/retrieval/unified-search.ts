@@ -11,6 +11,7 @@ import {
   type UnifiedSearchResponse,
 } from "@sciretriever/contracts";
 import { createHash, randomUUID } from "node:crypto";
+import { resultFtsTokens } from "../literature/phrase-match.js";
 import { ftsMatchQuery, queryTerms } from "../literature/query.js";
 import { ftsQueryPhrases } from "../literature/unicode-casefold.js";
 import type {
@@ -21,6 +22,8 @@ import type {
 } from "../storage/sqlite/unified-search-engine.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { HydratedUnifiedHit } from "../storage/sqlite/unified-search-hydrate.js";
+import { OpenSearches, UnifiedSearchError } from "./model.js";
+import { SearchEvidenceService } from "./search-evidence.js";
 import {
   fewAtATime,
   PassageRanking,
@@ -28,16 +31,8 @@ import {
   type PassageSources,
 } from "./unified-search-passages.js";
 
-export class UnifiedSearchError extends Error {
-  constructor(
-    readonly code: "unified-search-cursor-invalid" | "unified-search-cancelled",
-  ) {
-    super(code);
-  }
-}
-
 interface UnifiedSearchRepository
-  extends Pick<SqliteWorker, "documentVersion"> {
+  extends Pick<SqliteWorker, "documentVersion" | "searchEvidence"> {
   unifiedSearchPlan(
     input: UnifiedSearchQueryInput,
     signal?: AbortSignal,
@@ -94,16 +89,6 @@ function requestFingerprint(request: UnifiedSearchRequest): string {
       scope: request.scope,
     }),
   );
-}
-
-function buildResultFtsQuery(query: string): string {
-  const tokens = query
-    .trim()
-    .split(/\s+/u)
-    .map((t) => t.trim())
-    .filter(Boolean);
-  if (!tokens.length) return "";
-  return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(" AND ");
 }
 
 function encodeCursor(payload: UnifiedCursorPayload): string {
@@ -198,18 +183,23 @@ function deriveCoverage(
 
 export class UnifiedSearchService {
   private readonly cache = new Map<string, CachedRanking>();
-  private stopped = false;
-  private readonly active = new Set<Promise<UnifiedSearchResponse>>();
+  private readonly searches = new OpenSearches();
+  readonly evidence: SearchEvidenceService;
 
   constructor(
     private readonly repository: UnifiedSearchRepository,
     private readonly sources: PassageSources,
     private readonly options?: { readonly limits?: UnifiedSearchLimits },
-  ) {}
+  ) {
+    this.evidence = new SearchEvidenceService(
+      repository,
+      sources,
+      this.searches,
+    );
+  }
 
   async close(): Promise<void> {
-    this.stopped = true;
-    await Promise.allSettled([...this.active]);
+    await this.searches.close();
     this.cache.clear();
   }
 
@@ -270,12 +260,7 @@ export class UnifiedSearchService {
 
   search(value: unknown, signal?: AbortSignal): Promise<UnifiedSearchResponse> {
     const request = parseUnifiedSearchRequest(value);
-    if (this.stopped || signal?.aborted) {
-      return Promise.reject(new UnifiedSearchError("unified-search-cancelled"));
-    }
-    const task = this.run(request, signal);
-    this.active.add(task);
-    return task.finally(() => this.active.delete(task));
+    return this.searches.run(() => this.run(request, signal), signal);
   }
 
   /** Hits that are gone or cannot be read are made up for from later ranks. */
@@ -340,7 +325,9 @@ export class UnifiedSearchService {
     const windowOffset = cursor?.window_offset ?? 0;
     const terms = queryTerms(request.query);
     const ftsQuery = ftsMatchQuery(request.query);
-    const resultFtsQuery = buildResultFtsQuery(request.query);
+    const resultFtsQuery = resultFtsTokens(ftsQueryPhrases(request.query)).join(
+      " AND ",
+    );
 
     let cacheId = cursor?.cache_id ?? "";
     let plan = cursor

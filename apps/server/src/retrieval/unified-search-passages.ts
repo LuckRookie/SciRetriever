@@ -2,9 +2,19 @@ import { createHash } from "node:crypto";
 import type {
   ArtifactRef,
   DocumentRef,
+  DocumentStructureV2,
+  SearchEvidencePassage,
+  SearchExcerpt,
   StructureAnnotation,
   UnifiedSearchPassageHit,
 } from "@sciretriever/contracts";
+import {
+  densest,
+  EXCERPT_LEAD,
+  EXCERPT_LENGTH,
+  withoutDiacritics,
+  type PhraseHit,
+} from "../literature/phrase-match.js";
 import { ftsIndexText } from "../literature/unicode-casefold.js";
 import type { FileStore } from "../storage/files/store.js";
 import type { LocatedPassage } from "../storage/sqlite/unified-search-hydrate.js";
@@ -19,16 +29,27 @@ import { readableText } from "./readable-text.js";
 
 export interface PassageSources {
   readonly files: Pick<FileStore, "withVerified" | "withFileRanges">;
-  readonly annotations: Pick<SqliteAnnotationStorage, "current">;
+  readonly annotations: Pick<
+    SqliteAnnotationStorage,
+    "current" | "state" | "byId"
+  >;
   readonly translations: Pick<DocumentTranslationStore, "lookup" | "load">;
 }
-interface PassageDocument {
+export interface PassageDocument {
   readonly version: DocumentRef;
   readonly markdownPath: string;
   readonly sectionTitles: ReadonlyMap<string, string | null>;
+  /** The segment an index unit begins with, by its first byte. */
+  readonly segments: ReadonlyMap<number, PassageSegment>;
+}
+/** What the document structure says about one passage. */
+interface PassageSegment {
+  /** Running text, not a heading, a caption, a table or anything set with a figure. */
+  readonly paragraph: boolean;
+  /** One-based; null when the structure keeps no pages. */
+  readonly page: number | null;
 }
 
-const SNIPPET_LENGTH = 300;
 /** Words as the index splits them: each CJK character is one. */
 const WORD =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]\p{M}*|[\p{L}\p{N}](?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[\p{L}\p{N}\p{M}])*/gu;
@@ -63,8 +84,28 @@ export async function fewAtATime<T, R>(
   return results;
 }
 
+/** The last things read; one that could not be read is not kept. */
+export class Recent<T> {
+  private readonly entries = new Map<string, Promise<T>>();
+  constructor(private readonly size: number) {}
+  get(key: string, load: () => Promise<T>): Promise<T> {
+    const value = this.entries.get(key) ?? load();
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    if (this.entries.size > this.size)
+      this.entries.delete(this.entries.keys().next().value!);
+    value.catch(() => {
+      if (this.entries.get(key) === value) this.entries.delete(key);
+    });
+    return value;
+  }
+}
+
 /** Annotations exist only for structures whose units are their segments. */
-function inReferences(annotation: StructureAnnotation | null, unit: number) {
+export function inReferences(
+  annotation: StructureAnnotation | null,
+  unit: number,
+) {
   const segment = annotation?.segment_roles[unit];
   return (
     !!segment &&
@@ -135,45 +176,117 @@ export class PassageRanking {
   }
 }
 
-/** The stretch of `text` holding the most of the query, matched as the index matches. */
-function snippet(
+type Range = readonly [number, number];
+
+/** Where the phrases of a query stand in `text`, matched as the index matches. */
+function phraseRanges(
   text: string,
   phrases: readonly (readonly string[])[],
-): string {
-  const clean = text.replace(/\s+/gu, " ").trim();
-  if (clean.length <= SNIPPET_LENGTH) return clean;
-  const lead = Math.floor(SNIPPET_LENGTH * 0.3);
-  const found: { readonly at: number; readonly phrase: number }[] = [];
-  const words = [...clean.matchAll(WORD)].map(({ 0: word, index: at }) => ({
+): (PhraseHit & { readonly end: number })[] {
+  const wanted = phrases.map((terms) => terms.map(withoutDiacritics));
+  const words = [...text.matchAll(WORD)].map(({ 0: word, index: at }) => ({
     at,
     end: at + word.length,
-    term: ftsIndexText(word),
+    term: withoutDiacritics(ftsIndexText(word)),
   }));
   const follows = (i: number) =>
-    !clean.slice(words[i - 1]!.end, words[i]!.at).trim();
+    !text.slice(words[i - 1]!.end, words[i]!.at).trim();
+  const found: (PhraseHit & { readonly end: number })[] = [];
   for (const [i, { at }] of words.entries())
-    for (const [phrase, terms] of phrases.entries())
+    for (const [phrase, terms] of wanted.entries())
       if (
         terms.every(
           (term, k) =>
             words[i + k]?.term === term && (k === 0 || follows(i + k)),
         )
       )
-        found.push({ at, phrase });
-  let hit = 0;
-  let most = 0;
-  for (const [i, { at }] of found.entries()) {
-    const held = new Set<number>();
-    for (let j = i; found[j] && found[j]!.at < at + SNIPPET_LENGTH - lead; j++)
-      held.add(found[j]!.phrase);
-    if (held.size > most) [hit, most] = [at, held.size];
+        found.push({ at, phrase, end: words[i + terms.length - 1]!.end });
+  return found;
+}
+
+const oneLine = (text: string) => text.replace(/\s+/gu, " ").trim();
+
+/**
+ * `$$…$$` and `$…$`, and escaped characters. There is no space inside a single
+ * `$`, and a digit follows the closing one only when the content has a sign of
+ * mathematics, so that P2$_{1}$2$_{1}$ has formulas and two prices are none.
+ */
+const FORMULA =
+  /\\.|\$\$(?:\\.|[^\\$]|\$(?!\$))+\$\$|\$(?![\s$])(?:\\.|[^\\$])*(?<!\s)\$(?!\d)|\$(?![\s$])(?=[^$]*[_^\\{}])(?:\\.|[^\\$])*(?<!\s)\$/gu;
+
+/**
+ * The stretch of `text`, which is one line, that holds the most of the query,
+ * and where the matches stand in it. A formula is kept or left out whole, and
+ * one with a match in it is marked whole, because a part cannot be displayed.
+ * One too long for an excerpt is quoted in part when the match is inside it,
+ * and then loses its `$`.
+ */
+export function excerpt(
+  text: string,
+  found: readonly (PhraseHit & { readonly end: number })[],
+): SearchExcerpt {
+  const formulas = [...text.matchAll(FORMULA)]
+    .filter(({ 0: written }) => written.startsWith("$"))
+    .map(({ 0: written, index }): Range => [index, index + written.length]);
+  const around = (at: number) =>
+    formulas.find(([from, to]) => from < at && at < to);
+  const hit = found[densest(found).first]?.at ?? 0;
+  const held = around(hit);
+  if (held && held[1] - held[0] > EXCERPT_LENGTH) {
+    const [from, to] = held;
+    const marks = text.startsWith("$$", from) ? 2 : 1;
+    const moved = (at: number) =>
+      at - (at > from ? marks : 0) - (at >= to ? marks : 0);
+    return excerpt(
+      text.slice(0, from) +
+        text.slice(from + marks, to - marks) +
+        text.slice(to),
+      found.map((match) => ({
+        ...match,
+        at: moved(match.at),
+        end: moved(match.end),
+      })),
+    );
   }
-  let start = Math.max(0, Math.min(hit - lead, clean.length - SNIPPET_LENGTH));
-  let end = Math.min(clean.length, start + SNIPPET_LENGTH);
-  // Never cut a surrogate pair.
-  if (/[\uDC00-\uDFFF]/u.test(clean.charAt(start))) start--;
-  if (/[\uDC00-\uDFFF]/u.test(clean.charAt(end))) end--;
-  return `${start ? "…" : ""}${clean.slice(start, end).trim()}${end < clean.length ? "…" : ""}`;
+  let start = 0;
+  let end = text.length;
+  if (end > EXCERPT_LENGTH) {
+    start = Math.max(0, Math.min(hit - EXCERPT_LEAD, end - EXCERPT_LENGTH));
+    if (held)
+      start = Math.max(held[1] - EXCERPT_LENGTH, Math.min(start, held[0]));
+    start = around(start)?.[1] ?? start;
+    // Never cut a surrogate pair.
+    if (/[\uDC00-\uDFFF]/u.test(text.charAt(start))) start++;
+    end = Math.min(end, start + EXCERPT_LENGTH);
+    if (/[\uDC00-\uDFFF]/u.test(text.charAt(end))) end--;
+    end = around(end)?.[0] ?? end;
+    while (text[start] === " ") start++;
+    while (text[end - 1] === " ") end--;
+  }
+  const lead = start ? "…" : "";
+  const shift = lead.length - start;
+  const matches: [number, number][] = [];
+  for (const match of found) {
+    const from = (around(match.at)?.[0] ?? match.at) + shift;
+    const to = (around(match.end)?.[1] ?? match.end) + shift;
+    if (from < lead.length || to > end + shift) continue;
+    const last = matches.at(-1);
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else matches.push([from, to]);
+  }
+  return {
+    snippet: `${lead}${text.slice(start, end)}${end < text.length ? "…" : ""}`,
+    matches,
+  };
+}
+
+/** The same for Markdown that is to be read as a page shows it. */
+export function readableExcerpt(
+  source: string,
+  phrases: readonly (readonly string[])[],
+): SearchExcerpt {
+  const text = oneLine(readableText(source));
+  return excerpt(text, phraseRanges(text, phrases));
 }
 
 /**
@@ -193,6 +306,7 @@ export class PassageReader {
     private readonly sources: PassageSources,
     private readonly phrases: readonly (readonly string[])[],
     private readonly signal?: AbortSignal,
+    private readonly recent?: Recent<PassageDocument>,
   ) {}
 
   private options(artifact: ArtifactRef) {
@@ -204,7 +318,7 @@ export class PassageReader {
   private document(id: string): Promise<PassageDocument> {
     const known = this.documents.get(id);
     if (known) return known;
-    const loading = (async () => {
+    const load = async () => {
       const found = await this.catalog.documentVersion(id);
       if (!found) throw new Error("passage document missing");
       const { version } = found;
@@ -212,19 +326,48 @@ export class PassageReader {
         found.structure_artifact_path,
         version.structure,
         collect,
-        this.options(version.structure),
+        // Not cancelled with a request: another one may be waiting for it.
+        { maxBytes: version.structure.byte_size },
       );
-      const { sections } = JSON.parse(decoder.decode(structure)) as {
-        sections: { section_id: string; title: string | null }[];
+      const { sections, segments, layout } = JSON.parse(
+        decoder.decode(structure),
+      ) as Pick<DocumentStructureV2, "sections" | "layout"> & {
+        // Version 1 has neither pages nor a layout.
+        segments: Pick<
+          DocumentStructureV2["segments"][number],
+          "segment_id" | "kind" | "start_utf8"
+        >[];
       };
+      const inFigure = new Set(
+        layout?.figure_groups.flatMap((group) =>
+          [...group.objects, ...group.captions, ...(group.notes ?? [])].map(
+            (part) => part.segment_id,
+          ),
+        ),
+      );
       return {
         version,
         markdownPath: found.markdown_artifact_path,
         sectionTitles: new Map(sections.map((s) => [s.section_id, s.title])),
+        segments: new Map(
+          segments.map((s) => [
+            s.start_utf8,
+            {
+              paragraph:
+                (s.kind === "text" || s.kind === "list") &&
+                !inFigure.has(s.segment_id),
+              page: "page" in s ? Number(s.page) + 1 : null,
+            },
+          ]),
+        ),
       };
-    })();
+    };
+    const loading = this.recent?.get(id, load) ?? load();
     this.documents.set(id, loading);
     return loading;
+  }
+  async segments(id: string): Promise<PassageDocument["segments"]> {
+    return (await this.document(id)).segments;
   }
   /** Null when nothing but markup is there; rejects when it cannot be read. */
   async read({
@@ -232,20 +375,46 @@ export class PassageReader {
     translation_sha256,
     ...hit
   }: LocatedPassage): Promise<UnifiedSearchPassageHit | null> {
+    const found = await this.evidence({
+      ...hit,
+      unit_sha256,
+      translation_sha256,
+    });
+    return (
+      found && {
+        ...hit,
+        snippet: found.snippet,
+        section_title: found.section_title,
+      }
+    );
+  }
+  /** The same, with where the matches are and the page. */
+  async evidence(hit: LocatedPassage): Promise<SearchEvidencePassage | null> {
     const document = await this.document(hit.document_version_id);
     if (document.version.representation_sha256 !== hit.representation_sha256)
       throw new Error("passage document changed");
-    const text = readableText(
-      translation_sha256
-        ? await this.translation(document, hit, translation_sha256)
-        : await this.original(document, hit, unit_sha256),
+    const quoted = readableExcerpt(
+      hit.translation_sha256
+        ? await this.translation(document, hit, hit.translation_sha256)
+        : await this.original(document, hit, hit.unit_sha256),
+      this.phrases,
     );
-    if (!text.trim()) return null;
+    if (!quoted.snippet) return null;
     const title = document.sectionTitles.get(hit.section_id ?? "");
     return {
-      ...hit,
-      snippet: snippet(text, this.phrases),
+      ...quoted,
+      document_version_id: hit.document_version_id,
+      representation_sha256: hit.representation_sha256,
+      asset_id: hit.asset_id,
+      unit_start_utf8: hit.unit_start_utf8,
+      unit_end_utf8: hit.unit_end_utf8,
+      section_id: hit.section_id,
       section_title: title ? readableText(title) : null,
+      page: document.segments.get(hit.unit_start_utf8)?.page ?? null,
+      text_level: hit.text_level,
+      ...(hit.in_references ? { in_references: true as const } : {}),
+      ...(hit.matched ? { matched: hit.matched } : {}),
+      ...(hit.language ? { language: hit.language } : {}),
     };
   }
   private async original(

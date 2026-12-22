@@ -8,6 +8,7 @@ import {
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type {
   LibrarySearchWindow,
+  PassageOnlyPaper,
   ParseDocumentSelection,
   PdfSelection,
   PdfSelectionRequest,
@@ -30,6 +31,11 @@ const {
 }: typeof import("../../literature/software-item.js") = await import(
   new URL("../../literature/software-item" + suffix, import.meta.url).href
 );
+
+const { requireIndex }: typeof import("./library-text-matches.js") =
+  await import(
+    new URL("./library-text-matches" + suffix, import.meta.url).href
+  );
 
 export const CURRENT_PARSE_SQL =
   "EXISTS(SELECT 1 FROM raw_parse_current c WHERE c.source_asset_id=a.asset_id AND c.source_sha256=a.sha256 AND c.profile=? AND c.raw_parse_id IS NOT NULL)";
@@ -237,7 +243,7 @@ function previewCounts(
     ? db
         .prepare(
           `WITH ${source.prefix}
-           window AS MATERIALIZED (${source.matching} LIMIT ${LIBRARY_COUNT_LIMIT + 1}),
+           window AS MATERIALIZED (SELECT * FROM (${source.matching}) LIMIT ${LIBRARY_COUNT_LIMIT + 1}),
            sample AS (SELECT * FROM window LIMIT ${LIBRARY_COUNT_LIMIT})
            SELECT (SELECT count(*) FROM window) AS window_total, ${source.incomplete} AS incomplete,
              count(*) AS matched,
@@ -249,7 +255,7 @@ function previewCounts(
     : db
         .prepare(
           `WITH ${source.prefix}
-           window AS MATERIALIZED (${source.matching} LIMIT ${LIBRARY_COUNT_LIMIT + 1}),
+           window AS MATERIALIZED (SELECT * FROM (${source.matching}) LIMIT ${LIBRARY_COUNT_LIMIT + 1}),
            sample AS (SELECT * FROM window LIMIT ${LIBRARY_COUNT_LIMIT})
            SELECT (SELECT count(*) FROM window) AS window_total, ${source.incomplete} AS incomplete,
              count(*) AS matched,
@@ -272,6 +278,7 @@ function previewCounts(
       ? { count_truncated: true as const }
       : {}),
     ...(Number(row.incomplete) === 1 ? { scan_incomplete: true as const } : {}),
+    ...source.flags,
   };
   return isPdf
     ? {
@@ -336,6 +343,7 @@ function runQuerySelection<T extends AcquirePdfCounts | ParseDocumentCounts>(
   readonly counts: T;
   readonly items: PdfSelection["items"];
   readonly next_cursor?: Position | null;
+  readonly unjudged?: readonly PassageOnlyPaper[];
 } {
   const { selector } = request;
   if (selector.kind === "literatures")
@@ -377,6 +385,7 @@ function runQuerySelection<T extends AcquirePdfCounts | ParseDocumentCounts>(
     });
   }
   if (request.previewOnly) return { counts, items: [] };
+  requireIndex(counts);
   if (
     selector.query.deleted === true ||
     (!isContinuation &&
@@ -423,7 +432,10 @@ function runQuerySelection<T extends AcquirePdfCounts | ParseDocumentCounts>(
     needStatus: isPdf,
     extraPredicate,
     exhaustive,
+    judged: request.judged,
   });
+  requireIndex(page);
+  if (page.unjudged) return { counts, items: [], unjudged: page.unjudged };
   const hasMore = page.rows.length > wanted;
   const slice = page.rows.slice(0, wanted);
   const items = hydrateItems(

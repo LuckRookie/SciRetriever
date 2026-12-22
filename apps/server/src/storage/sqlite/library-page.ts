@@ -12,17 +12,21 @@ const {
   new URL("./intake-visibility" + suffix, import.meta.url).href
 );
 import type * as Tags from "./tag-engine.js";
-const { resolveLibraryTagIds, tagBackfillPending }: typeof Tags = await import(
+const {
+  keywordTags,
+  resolveLibraryTagIds,
+  TAG_DISPLAY_NAME,
+  tagBackfillPending,
+}: typeof Tags = await import(
   new URL("./tag-engine" + suffix, import.meta.url).href
 );
 import {
   LITERATURE_STATUSES,
-  normalizedTagName,
   draftSortFields,
   globalLibraryCountScope,
   LIBRARY_COUNT_LIMIT,
   LIBRARY_MATERIAL_STATES,
-  LIBRARY_SORT_SCOPE_LIMIT,
+  searchesFullText,
   RELEVANCE_RESULT_LIMIT,
 } from "@sciretriever/contracts";
 import type * as DraftFacts from "./draft-facts.js";
@@ -56,29 +60,67 @@ const {
   new URL("./library-selection-support" + suffix, import.meta.url).href
 );
 export { CURRENT_PARSE_SQL };
-import type { ExtraSqlPredicate } from "./library-selection-support.js";
+const {
+  defaultWindowLimits,
+  FTS,
+  FTS_OWNER,
+  FTS_ROWID,
+  buildHitWindowFromScan,
+  hitWindowBounds,
+  LibraryRelevanceCache,
+  rawHitSubquery,
+  rawSearchWindow,
+  relevancePage,
+  resolvedWindowLimits,
+  indexedTitleMatch,
+  invalidWindow,
+  sortScopeLimit,
+  countFromSample,
+}: typeof import("./library-search-window.js") = await import(
+  new URL("./library-search-window" + suffix, import.meta.url).href
+);
+type Sql = import("./library-search-window.js").Sql;
+type WindowLimits = import("./library-search-window.js").WindowLimits;
+type LibraryRelevanceCache =
+  import("./library-search-window.js").LibraryRelevanceCache;
+type Ranking = import("./library-search-window.js").Ranking;
+export { LibraryRelevanceCache };
+const {
+  applyJudged,
+  fuseRoutes,
+  matchCounts,
+  matchRanking,
+  textRoutes,
+  requireIndex,
+}: typeof import("./library-text-matches.js") = await import(
+  new URL("./library-text-matches" + suffix, import.meta.url).href
+);
+type TextMatches = import("./library-text-matches.js").TextMatches;
+type TextRoutes = import("./library-text-matches.js").TextRoutes;
+import type {
+  ExtraSqlPredicate,
+  SelectionPreviewSource,
+} from "./library-selection-support.js";
 import type {
   LibraryCounts,
   LibraryFacets,
   LibraryQuery,
   LibrarySearchTotal,
 } from "@sciretriever/contracts";
-import { randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { LibraryMemberPosition } from "../../literature/library-workset-order.js";
 import type {
   LibraryCollectRequest,
   LibraryEffectiveSort,
-  LibraryHitWindow,
   LibraryMemberWindow,
   LibraryPageQuery,
   LibrarySearchWindow,
   LibraryWindowStart,
+  PassageOnlyPaper,
   Position,
 } from "../../literature/query.js";
 import type { LibraryCollectionTargets } from "./library-state.js";
 import type { WorksetKind } from "./library-paging-schema.js";
-import type { LibraryRelevanceRow } from "./library-search-rank.js";
 const {
   isWorksetTimeSort,
   libraryWorksetTimeSort,
@@ -100,11 +142,12 @@ const {
   new URL("./library-table-fields" + suffix, import.meta.url).href
 );
 const {
-  rankLibraryMembers,
-  LIBRARY_MEMBER_SCORE_BUDGET,
-}: typeof import("./library-search-rank.js") = await import(
-  new URL("./library-search-rank" + suffix, import.meta.url).href
+  UNIFIED_SMALL_WORKSET_LIMIT,
+}: typeof import("./unified-search-scope.js") = await import(
+  new URL("./unified-search-scope" + suffix, import.meta.url).href
 );
+const { rankLibraryMembers }: typeof import("./library-search-rank.js") =
+  await import(new URL("./library-search-rank" + suffix, import.meta.url).href);
 const {
   libraryPagingReady,
   orderedMembersReady,
@@ -129,32 +172,11 @@ const {
 const {
   HAS_PRIMARY_PDF_SQL,
   HAS_EXHAUSTION_SQL,
+  MATERIAL_SINGLE_PASS_SQL,
+  MATERIAL_SQL,
 }: typeof import("./library-count-store.js") = await import(
   new URL("./library-count-store" + suffix, import.meta.url).href
 );
-/** Membership of one material category, over a hit row aliased `l`. */
-const MATERIAL_SQL: Record<(typeof LIBRARY_MATERIAL_STATES)[number], string> = {
-  READY: "l.status='READY'",
-  ASSET_READY: "l.status='ASSET_READY'",
-  metadata: `l.status='UNREVIEWED' AND NOT ${HAS_EXHAUSTION_SQL}`,
-  ARCHIVING: "l.status='ARCHIVING'",
-  ARCHIVE_FAILED: "l.status='ARCHIVE_FAILED'",
-  unavailable: `l.status='UNREVIEWED' AND ${HAS_EXHAUSTION_SQL}`,
-  EXCLUDED: "l.status='EXCLUDED'",
-};
-/** Single-pass material category condition over `(status, exhausted)` rows. */
-const MATERIAL_SINGLE_PASS_SQL: Record<
-  (typeof LIBRARY_MATERIAL_STATES)[number],
-  string
-> = {
-  READY: "status='READY'",
-  ASSET_READY: "status='ASSET_READY'",
-  metadata: "status='UNREVIEWED' AND NOT exhausted",
-  ARCHIVING: "status='ARCHIVING'",
-  ARCHIVE_FAILED: "status='ARCHIVE_FAILED'",
-  unavailable: "status='UNREVIEWED' AND exhausted",
-  EXCLUDED: "status='EXCLUDED'",
-};
 const recentCutoffAt = (at: number) =>
   new Date(at - 30 * 86_400_000).toISOString();
 export function collectionTimeSql(id: string, ready: boolean) {
@@ -501,87 +523,160 @@ function libraryFilter(
   };
 }
 
+type MatchOptions = LibraryFilterOptions & {
+  /** What a `match_in` search found, when the caller has it already. */
+  found?: TextMatches | undefined;
+  /** For lists and counts. Without it a `match_in` search reads every match. */
+  limits?: WindowLimits | undefined;
+};
+
+/** Of all papers found, `libraryFilter` would take the latest read again. */
+const picksRecent = (q: LibraryQuery, { allowDeleted }: LibraryFilterOptions) =>
+  q.recently_opened === true && !(q.deleted && allowDeleted);
+
+/**
+ * The filter of a whole query, text included. A `match_in` search beyond the
+ * bibliography is resolved to its papers here and read from that list, so
+ * counts, pages, selections and collecting all work on the same ones.
+ */
+function queryFilter(
+  db: DatabaseSync,
+  q: LibraryQuery,
+  ftsQuery: string | null,
+  { found: known, limits, extraPredicate, ...options }: MatchOptions = {},
+) {
+  const found =
+    known ??
+    (ftsQuery && searchesFullText(q)
+      ? fuseRoutes(
+          libraryTextRoutes(db, q, ftsQuery, { ...options, limits }),
+          q.match_in!,
+        )
+      : undefined);
+  if (!limits) requireIndex(found?.flags);
+  const filtering = {
+    ...options,
+    ...(extraPredicate ? { extraPredicate } : {}),
+  };
+  if (!found)
+    return {
+      ...libraryFilter(db, q, ftsQuery, filtering),
+      found,
+      /** Orders the matches best first, ascending. */
+      relevance: ftsQuery === null ? "NULL" : "bm25(literature_search_fts)",
+    };
+  const filter = libraryFilter(
+    db,
+    picksRecent(q, options) ? { ...q, recently_opened: false } : q,
+    null,
+    { ...filtering, textScope: true },
+  );
+  const trashed = q.deleted && options.allowDeleted;
+  return {
+    ...filter,
+    found,
+    relevance: "hit.key",
+    from: `FROM json_each(?) hit
+      ${trashed ? "CROSS JOIN library_trash lt ON lt.literature_id=hit.value" : ""}
+      CROSS JOIN literatures l ON l.literature_id=hit.value
+      CROSS JOIN literature_metadata m ON m.literature_id=l.literature_id
+      ${filter.orderedState} ${filter.orderedCollection}`,
+    args: [
+      JSON.stringify(found.rows.map((row) => row.literature_id)),
+      ...filter.args,
+    ],
+  };
+}
+
+function libraryTextRoutes(
+  db: DatabaseSync,
+  query: LibraryQuery,
+  ftsQuery: string,
+  { limits, ...options }: Omit<MatchOptions, "extraPredicate">,
+  at = query.match_in!,
+): TextRoutes {
+  const plain: { -readonly [K in keyof LibraryQuery]: LibraryQuery[K] } = {
+    ...query,
+  };
+  delete plain.match_in;
+  const { recentCutoff: cutoff = recentCutoffAt(Date.now()) } = options;
+  const recent = picksRecent(query, options);
+  const scope = textScope(
+    db,
+    plain,
+    ftsQuery,
+    cutoff,
+    options.countStatuses,
+    options.allowDeleted === true,
+  );
+  const ids = ({ sql, args }: Sql) =>
+    db
+      .prepare(sql)
+      .all(...args)
+      .map((row) => String(row.literature_id));
+  return textRoutes(
+    db,
+    { text: query.text!, ftsQuery },
+    at,
+    limits?.windowLimit,
+    {
+      recent,
+      keep(papers) {
+        const rows = papers.map((literature_id) => ({
+          literature_id,
+          relevance: 0,
+        }));
+        const { from, where, args } = queryFilter(db, plain, null, {
+          ...options,
+          found: { rows, flags: {} },
+        });
+        return ids({
+          sql: `SELECT l.literature_id ${from}
+            ${recent ? "CROSS JOIN reading_history h ON h.literature_id=l.literature_id" : ""} ${where}
+            ${recent ? "AND h.last_opened_at>=? ORDER BY h.last_opened_at DESC,l.literature_id" : ""}`,
+          args: [...args, ...(recent ? [cutoff] : [])],
+        });
+      },
+      members() {
+        if (!scope.source) return undefined;
+        const { sql, args } = scope.source;
+        const members = ids({
+          sql: `SELECT literature_id FROM (${sql}) LIMIT ${UNIFIED_SMALL_WORKSET_LIMIT + 1}`,
+          args,
+        });
+        return members.length > UNIFIED_SMALL_WORKSET_LIMIT
+          ? undefined
+          : JSON.stringify(members);
+      },
+      bibliography() {
+        const read =
+          scope.source &&
+          readWorksetText(db, scope, plain, ftsQuery, cutoff, limits!);
+        if (read?.side !== "members") return undefined;
+        const ranked = rankLibraryMembers(db, read.matches(true), ftsQuery);
+        return {
+          ids: [
+            ...ranked.rows.map((row) => row.literature_id),
+            ...ids(read.matches(false)),
+          ],
+          flags: read.window?.scan_incomplete ? { scan_incomplete: true } : {},
+        };
+      },
+    },
+  );
+}
+
 export function librarySelectionFilter(
   db: DatabaseSync,
   q: LibraryQuery,
   ftsQuery: string | null,
 ) {
-  return libraryFilter(db, q, ftsQuery, { textScope: true });
+  return queryFilter(db, q, ftsQuery, { textScope: true });
 }
 
 type Filter = ReturnType<typeof libraryFilter>;
-type Sql = { sql: string; args: SQLInputValue[] };
-const FTS = "literature_search_fts";
-const FTS_ROWID = FTS + ".rowid";
-const FTS_OWNER = "literature_search_fts_content";
-const LIBRARY_SEARCH_WINDOW_LIMIT = 75_000;
-const LIBRARY_MEMBER_WINDOW_LIMIT = 8_000;
 const HIT_COST_US = 10;
 const MEMBER_COST_US = 77;
-type WindowLimits = {
-  readonly windowLimit: number;
-  readonly memberWindowLimit: number;
-  readonly exactMembersLimit: number;
-};
-const defaultWindowLimits: WindowLimits = {
-  windowLimit: LIBRARY_SEARCH_WINDOW_LIMIT,
-  memberWindowLimit: LIBRARY_MEMBER_WINDOW_LIMIT,
-  exactMembersLimit: LIBRARY_COUNT_LIMIT,
-};
-function resolvedWindowLimits(limits?: number | WindowLimits): WindowLimits {
-  return typeof limits === "number"
-    ? { ...defaultWindowLimits, windowLimit: limits }
-    : (limits ?? defaultWindowLimits);
-}
-
-/** The limit is applied to raw FTS hits. A separate rowid seek tests one
- * earlier hit without evaluating the filters or scoring the sentinel. */
-function rawSearchWindow(
-  ftsQuery: string,
-  limit: number,
-  projection: Sql,
-  beforeRowid?: string,
-  previous?: LibraryHitWindow,
-  legacyNewestRowid?: string,
-) {
-  const bounds = previous
-    ? {
-        sql: `AND ${FTS_ROWID} BETWEEN ? AND ?`,
-        args: [BigInt(previous.oldest_rowid), BigInt(previous.newest_rowid)],
-      }
-    : beforeRowid !== undefined
-      ? { sql: `AND ${FTS_ROWID} < ?`, args: [BigInt(beforeRowid)] }
-      : legacyNewestRowid !== undefined
-        ? { sql: `AND ${FTS_ROWID} <= ?`, args: [BigInt(legacyNewestRowid)] }
-        : { sql: "", args: [] };
-  const earlier = previous
-    ? previous.scan_incomplete
-      ? "1"
-      : "0"
-    : `CASE WHEN raw_count=? THEN EXISTS(
-        SELECT 1 FROM ${FTS} WHERE ${FTS} MATCH ? AND ${FTS_ROWID}<oldest AND sr_query_continue()
-        ORDER BY ${FTS_ROWID} DESC LIMIT 1
-      ) ELSE 0 END`;
-  return {
-    sql: `raw_hits AS MATERIALIZED (
-      SELECT ${FTS_ROWID} AS doc ${projection.sql}
-      WHERE ${FTS} MATCH ? ${bounds.sql} AND sr_query_continue()
-      ORDER BY ${FTS_ROWID} DESC LIMIT ?
-    ), raw_edges AS (
-      SELECT min(doc) AS oldest,max(doc) AS newest,count(*) AS raw_count FROM raw_hits
-    ), scan AS (
-      SELECT oldest,newest,${earlier} AS incomplete FROM raw_edges
-    )`,
-    args: [
-      ...projection.args,
-      ftsQuery,
-      ...bounds.args,
-      limit,
-      ...(previous ? [] : [limit, ftsQuery]),
-    ],
-  };
-}
-
 function memberTextSource(
   q: LibraryQuery,
   filter: Filter,
@@ -645,23 +740,6 @@ function memberTextSource(
       args: [],
     };
   return undefined;
-}
-
-function indexedTitleMatch(ftsQuery: string): Sql | undefined {
-  const terms = ftsQuery.split(" AND ");
-  if (terms.length > 8 || terms.some((term) => !/^"[a-z0-9]+"$/u.test(term)))
-    return undefined;
-  // Spaces delimit ASCII tokens in unicode61. A positive title check
-  // proves the match. Other titles still need the complete FTS lookup.
-  return {
-    sql: `CASE WHEN instr(document.c1,char(0))=0 AND ${terms
-      .map(() => "instr(' '||document.c1||' ',?)>0")
-      .join(" AND ")}
-      THEN 1 ELSE EXISTS(
-        SELECT 1 FROM ${FTS} WHERE ${FTS_ROWID}=document.id AND ${FTS} MATCH ?
-      ) END`,
-    args: [...terms.map((term) => ` ${term.slice(1, -1)} `), ftsQuery],
-  };
 }
 
 function textScope(
@@ -875,88 +953,6 @@ function chooseWorksetSide(
     side: "members" as const,
     limit: exact ? undefined : memberWindowLimit,
   };
-}
-
-function rawHitSubquery(
-  ftsQuery: string,
-  limit: number,
-  before?: string,
-  previous?: LibraryHitWindow,
-  legacyNewest?: string,
-): Sql {
-  const bounds = previous
-    ? {
-        sql: `AND ${FTS_ROWID} BETWEEN ? AND ?`,
-        args: [BigInt(previous.oldest_rowid), BigInt(previous.newest_rowid)],
-      }
-    : before !== undefined
-      ? { sql: `AND ${FTS_ROWID}<?`, args: [BigInt(before)] }
-      : legacyNewest !== undefined
-        ? { sql: `AND ${FTS_ROWID}<=?`, args: [BigInt(legacyNewest)] }
-        : { sql: "", args: [] };
-  return {
-    sql: `(SELECT ${FTS_ROWID} AS doc FROM ${FTS}
-      WHERE ${FTS} MATCH ? ${bounds.sql} AND sr_query_continue()
-      ORDER BY ${FTS_ROWID} DESC LIMIT ?) raw_hits`,
-    args: [ftsQuery, ...bounds.args, limit],
-  };
-}
-
-function buildHitWindowFromScan(
-  oldest: unknown,
-  newest: unknown,
-  incomplete: boolean,
-  limit: number,
-  before?: string,
-  legacyNewest?: string,
-): LibraryHitWindow | undefined {
-  if (
-    typeof oldest === "string" &&
-    typeof newest === "string" &&
-    (incomplete || before !== undefined || legacyNewest !== undefined)
-  ) {
-    return {
-      oldest_rowid: oldest,
-      newest_rowid: newest,
-      limit,
-      ...(incomplete ? { scan_incomplete: true as const } : {}),
-    };
-  }
-  return undefined;
-}
-
-function hitWindowBounds(
-  db: DatabaseSync,
-  ftsQuery: string,
-  limit: number,
-  before?: string,
-  legacyNewest?: string,
-): LibraryHitWindow | undefined {
-  const raw = rawSearchWindow(
-    ftsQuery,
-    limit,
-    { sql: `FROM ${FTS}`, args: [] },
-    before,
-    undefined,
-    legacyNewest,
-  );
-  const meta = db
-    .prepare(
-      `WITH ${raw.sql}
-      SELECT CAST(oldest AS TEXT) AS oldest_rowid,
-        CAST(newest AS TEXT) AS newest_rowid,
-        incomplete
-      FROM scan`,
-    )
-    .get(...raw.args)!;
-  return buildHitWindowFromScan(
-    meta.oldest_rowid,
-    meta.newest_rowid,
-    Number(meta.incomplete) === 1,
-    limit,
-    before,
-    legacyNewest,
-  );
 }
 
 function orderedMemberScans(
@@ -1214,7 +1210,28 @@ function textAggregation(
   countStatuses = false,
   limits = defaultWindowLimits,
   allowDeleted = true,
-) {
+  found?: TextMatches,
+): SelectionPreviewSource & {
+  readonly filter: Filter & { readonly found?: TextMatches | undefined };
+} {
+  if (searchesFullText(query)) {
+    if (windowStart !== undefined) invalidWindow();
+    const filter = queryFilter(db, query, ftsQuery, {
+      countStatuses,
+      recentCutoff: cutoff,
+      allowDeleted,
+      limits,
+      ...(found ? { found } : {}),
+    });
+    return {
+      filter,
+      matching: `SELECT l.literature_id${countStatuses ? `,${filter.status} AS status,${filter.materialLevel} AS material_level` : ""} ${filter.from} ${filter.where}`,
+      args: filter.args,
+      prefix: "",
+      incomplete: "0",
+      flags: filter.found!.flags,
+    };
+  }
   const scope = textScope(
     db,
     query,
@@ -1274,16 +1291,11 @@ function textAggregation(
   };
 }
 
-function invalidWindow(): never {
-  throw Object.assign(new Error("invalid library search window"), {
-    code: "literature-query",
-  });
-}
 /** Full QuerySelector scope with the same predicates as paging. */
 export function libraryCollectionTargets(
   db: DatabaseSync,
   { selector, ftsQuery }: LibraryCollectRequest,
-): LibraryCollectionTargets {
+): LibraryCollectionTargets & { readonly match_index_stale?: true } {
   if (selector.kind === "literatures")
     return {
       sql: `SELECT l.literature_id FROM json_each(?) i
@@ -1292,8 +1304,18 @@ export function libraryCollectionTargets(
         WHERE sr_query_continue() AND ${visibleLiteratureSql("l.literature_id")}`,
       parameters: [JSON.stringify(selector.literature_ids)],
     };
-  const { from, where, args } = libraryFilter(db, selector.query, ftsQuery);
-  return { sql: `SELECT l.literature_id ${from} ${where}`, parameters: args };
+  const { from, where, args, found } = queryFilter(
+    db,
+    selector.query,
+    ftsQuery,
+  );
+  return {
+    sql: `SELECT l.literature_id ${from} ${where}`,
+    parameters: args,
+    ...(found?.flags.match_index_stale
+      ? { match_index_stale: true as const }
+      : {}),
+  };
 }
 
 function countsFromTotals(
@@ -1363,8 +1385,20 @@ export function libraryCounts(
   if (scope && state.countsReady())
     return countsFromTotals(db, scope, recentCutoff);
   const bounded = !exact && scope === null;
+  const windows = resolvedWindowLimits(limits);
+  const matchOptions = {
+    recentCutoff,
+    allowDeleted: true,
+    limits: exact ? undefined : windows,
+  };
+  const routes =
+    ftsQuery && q.match_in
+      ? libraryTextRoutes(db, q, ftsQuery, matchOptions, "all")
+      : undefined;
+  const found =
+    routes && searchesFullText(q) ? fuseRoutes(routes, q.match_in!) : undefined;
   const text =
-    !exact && ftsQuery
+    ftsQuery && !exact
       ? textAggregation(
           db,
           q,
@@ -1372,15 +1406,18 @@ export function libraryCounts(
           recentCutoff,
           windowStart,
           true,
-          resolvedWindowLimits(limits),
+          windows,
+          true,
+          found,
         )
       : undefined;
   const filter =
     text?.filter ??
-    libraryFilter(db, q, ftsQuery, {
+    queryFilter(db, q, ftsQuery, {
       countStatuses: true,
       recentCutoff,
       allowDeleted: true,
+      found,
     });
   const {
     from,
@@ -1459,16 +1496,20 @@ export function libraryCounts(
        ${singlePassMaterials ? "CROSS JOIN material_totals m" : ""}`,
     )
     .get(...(text?.args ?? args), recentCutoff)!;
-  return formatLibraryCountsRow(
-    row,
-    countReadFlags(state, updating),
-    scope,
-    fullTextCountsFromRow({
-      total: row.papers,
-      obtained: row.obtained,
-      exhausted: row.exhausted,
-    }),
-  );
+  return {
+    ...formatLibraryCountsRow(
+      row,
+      countReadFlags(state, updating),
+      scope,
+      fullTextCountsFromRow({
+        total: row.papers,
+        obtained: row.obtained,
+        exhausted: row.exhausted,
+      }),
+    ),
+    ...found?.flags,
+    ...(routes ? { match_in_counts: matchCounts(routes) } : {}),
+  };
 }
 
 function countReadFlags(
@@ -1488,7 +1529,9 @@ export function librarySearchTotal(
   query: LibraryQuery,
   ftsQuery: string | null,
   exact: boolean,
-  filter?: ReturnType<typeof libraryFilter>,
+  filter?: Pick<Filter, "from" | "where" | "args" | "updating"> & {
+    readonly found?: TextMatches | undefined;
+  },
   at = Date.now(),
   allowDeleted = true,
 ): LibrarySearchTotal {
@@ -1496,11 +1539,14 @@ export function librarySearchTotal(
   const scope = ftsQuery === null ? globalLibraryCountScope(query) : null;
   const matches =
     filter ??
-    libraryFilter(db, query, ftsQuery, {
+    queryFilter(db, query, ftsQuery, {
       recentCutoff: recentCutoffAt(at),
       allowDeleted,
     });
-  const flags = countReadFlags(state, matches.updating);
+  const flags = {
+    ...countReadFlags(state, matches.updating),
+    ...matches.found?.flags,
+  };
   const levelTotal = state.countsReady()
     ? materialLevelScopeTotal(query, ftsQuery, (s) => scopeTotals(db, s))
     : null;
@@ -1522,134 +1568,14 @@ export function librarySearchTotal(
 }
 
 type PageRow = Record<string, SQLOutputValue>;
-type Ranking = {
-  rows: LibraryRelevanceRow[];
-  relevance_scored_count?: number;
-};
-
-/** One worker owns each text page and its continuation. Same-file reconnects keep this cache. */
-export class LibraryRelevanceCache {
-  private readonly windows = new Map<
-    string,
-    { key: string; ranking: Ranking }
-  >();
-
-  readonly windowLimit: number;
-  readonly memberScoreBudget: number;
-  readonly memberWindowLimit: number;
-  readonly exactMembersLimit: number;
-
-  constructor(
-    windowLimit = LIBRARY_SEARCH_WINDOW_LIMIT,
-    memberScoreBudget = LIBRARY_MEMBER_SCORE_BUDGET,
-    memberWindowLimit = LIBRARY_MEMBER_WINDOW_LIMIT,
-    exactMembersLimit = LIBRARY_COUNT_LIMIT,
-  ) {
-    this.windowLimit = windowLimit;
-    this.memberScoreBudget = memberScoreBudget;
-    this.memberWindowLimit = memberWindowLimit;
-    this.exactMembersLimit = exactMembersLimit;
-  }
-
-  get(id: string, key: string) {
-    const window = this.windows.get(id);
-    if (!window || window.key !== key) return undefined;
-    this.windows.delete(id);
-    this.windows.set(id, window);
-    return window.ranking;
-  }
-
-  put(key: string, ranking: Ranking) {
-    const id = randomUUID();
-    this.windows.set(id, { key, ranking });
-    if (this.windows.size > 16)
-      this.windows.delete(this.windows.keys().next().value!);
-    return id;
-  }
-
-  clear() {
-    this.windows.clear();
-  }
-}
-
-function relevancePage(
-  db: DatabaseSync,
-  ranked: LibraryRelevanceRow[],
-  after: Position | null,
-  limit: number,
-  cached: boolean,
-  deleted = false,
-) {
-  if (
-    !cached &&
-    new Set(ranked.map((row) => row.literature_id)).size !== ranked.length
-  )
-    throw new Error("duplicate library search rows");
-  let start = 0;
-  if (after) {
-    const at = after.workset_at;
-    if (at !== undefined) {
-      const next = ranked.findIndex(
-        (row) =>
-          row.relevance === null &&
-          (row.workset_at === at
-            ? row.literature_id > after.literature_id
-            : at !== null && (row.workset_at === null || row.workset_at < at)),
-      );
-      start = next < 0 ? ranked.length : next;
-    } else {
-      const anchor = ranked.findIndex(
-        (row) => row.literature_id === after.literature_id,
-      );
-      if (anchor >= 0) start = anchor + 1;
-      else {
-        const next = ranked.findIndex(
-          (row) =>
-            row.relevance === null ||
-            row.relevance > Number(after.value) ||
-            (row.relevance === after.value &&
-              row.literature_id > after.literature_id),
-        );
-        start = next < 0 ? ranked.length : next;
-      }
-    }
-  }
-  const visible = cached
-    ? db.prepare(
-        deleted
-          ? `SELECT 1 FROM library_trash t JOIN literatures l USING(literature_id) JOIN literature_metadata m USING(literature_id)
-        WHERE l.literature_id=? AND sr_query_continue() AND ${readableLiteratureSql("l.literature_id")}`
-          : `SELECT 1 FROM literatures l JOIN literature_metadata m USING(literature_id)
-        WHERE l.literature_id=? AND sr_query_continue() AND ${visibleLiteratureSql("l.literature_id")}`,
-      )
-    : undefined;
-  const rows: LibraryRelevanceRow[] = [];
-  for (let i = start; i < ranked.length && rows.length <= limit; i++) {
-    const row = ranked[i]!;
-    if (!visible || visible.get(row.literature_id)) rows.push(row);
-  }
-  return rows;
-}
-
 type Page = LibrarySearchTotal & {
   readonly rows: PageRow[];
   readonly tag_backfill_pending?: number;
   readonly ranking_id?: string;
   readonly relevance_scored_count?: number;
   readonly search_window?: LibrarySearchWindow;
+  readonly unjudged?: readonly PassageOnlyPaper[];
 };
-
-function sortScopeLimit(): never {
-  throw Object.assign(new Error("library sort requires a smaller scope"), {
-    code: LIBRARY_SORT_SCOPE_LIMIT,
-  });
-}
-
-function countFromSample(total: number): LibrarySearchTotal {
-  return total > LIBRARY_COUNT_LIMIT
-    ? { total_count: LIBRARY_COUNT_LIMIT, count_truncated: true }
-    : { total_count: total };
-}
 
 function searchWindowRows(
   db: DatabaseSync,
@@ -1659,9 +1585,9 @@ function searchWindowRows(
 ) {
   const { after, ftsQuery, windowStart: beforeRowid, sort } = request;
   const previous = after?.search_window;
-  if (previous && "side" in previous) invalidWindow();
+  if (previous && "side" in previous) return invalidWindow();
   if (beforeRowid !== undefined && typeof beforeRowid !== "string")
-    invalidWindow();
+    return invalidWindow();
   const limit = Math.min(cap, previous?.limit ?? cap);
   const maySwitch = !!request.relevanceForLargeScope && !after;
   const canRank = sort === "relevance" || maySwitch;
@@ -1768,12 +1694,126 @@ type TextPageExtra = {
   readonly extraPredicate?: ExtraSqlPredicate;
 };
 
+/**
+ * One page of a `match_in` search beyond the bibliography, one row per paper.
+ * A selection of the first few takes the papers it can use (`extraPredicate`)
+ * in the order the list shows them.
+ */
+function textMatchPage(
+  db: DatabaseSync,
+  request: LibraryPageQuery,
+  cache?: LibraryRelevanceCache,
+  { extraPredicate, ...extra }: TextPageExtra = {},
+): Page {
+  const { query, after, limit, rankingKey, judged } = request;
+  let { sort } = request;
+  if (request.windowStart !== undefined || after?.search_window)
+    invalidWindow();
+  const options: MatchOptions = {
+    allowDeleted: true,
+    ...extra,
+    recentCutoff: recentCutoffAt(Date.now()),
+    limits: cache ?? defaultWindowLimits,
+  };
+  let rankingId = judged?.ranking_id ?? after?.ranking_id;
+  let ranking =
+    rankingId && rankingKey ? cache?.get(rankingId, rankingKey) : undefined;
+  let found: TextMatches = { rows: [], flags: ranking?.flags ?? {} };
+  let usable: ReadonlySet<unknown> | undefined;
+  let total = after?.total ?? ranking?.counted;
+  if (!ranking || !total) {
+    const routes = libraryTextRoutes(db, query, request.ftsQuery!, options);
+    found = fuseRoutes(routes, query.match_in!);
+    if (extraPredicate) {
+      const { from, where, args } = queryFilter(db, query, null, {
+        ...options,
+        found,
+        extraPredicate,
+      });
+      usable = new Set(
+        db
+          .prepare(`SELECT l.literature_id AS id ${from} ${where}`)
+          .all(...args)
+          .map(({ id }) => id),
+      );
+    }
+    total ??= countFromSample(usable?.size ?? found.rows.length);
+    if (
+      sort !== "relevance" &&
+      (found.flags.scan_incomplete || total.count_truncated)
+    ) {
+      if (request.relevanceForLargeScope && !after) sort = "relevance";
+      else sortScopeLimit();
+    }
+    if (sort === "relevance" && !ranking) {
+      ranking = { ...matchRanking(routes, found), counted: total };
+      rankingId = rankingKey && cache?.put(rankingKey, ranking);
+    }
+  }
+  const filter = queryFilter(db, query, null, { ...options, found });
+  const summary = {
+    ...total,
+    ...countReadFlags(storedLibraryState(db), filter.updating),
+    ...tagBackfillField(db, filter, query),
+    ...found.flags,
+  };
+  if (!ranking)
+    return {
+      ...summary,
+      rows: materializedTextRows(
+        db,
+        sort,
+        after,
+        limit,
+        {
+          sql: "SELECT value AS literature_id FROM json_each(?)",
+          args: [
+            JSON.stringify(
+              usable ? [...usable] : found.rows.map((row) => row.literature_id),
+            ),
+          ],
+        },
+        filter.pagingReady,
+        filter.membersReady,
+        query,
+      ),
+    };
+  if (judged) applyJudged(ranking, judged.papers);
+  const page = { ...summary, ...(rankingId ? { ranking_id: rankingId } : {}) };
+  const ranked = usable
+    ? [...ranking.rows, ...found.rows.slice(ranking.rows.length)].filter(
+        (row) => usable.has(row.literature_id),
+      )
+    : ranking.rows;
+  const shown = relevancePage(
+    db,
+    ranked,
+    after,
+    limit,
+    true,
+    query.deleted === true,
+  );
+  if (judged) {
+    // Every row down to the end of this page must have its final place. What
+    // is not kept is judged at once, not page by page.
+    const last = rankingId && shown[limit - 1]?.literature_id;
+    const end = ranking.rows.findIndex((row) => row.literature_id === last);
+    const unjudged = ranking.rows
+      .slice(0, end < 0 ? undefined : end + 1)
+      .flatMap((row) => ranking.unjudged!.get(row.literature_id) ?? []);
+    if (unjudged.length) return { ...page, rows: [], unjudged };
+  }
+  return { ...page, rows: shown };
+}
+
 function textLibraryPage(
   db: DatabaseSync,
   request: LibraryPageQuery,
   cache?: LibraryRelevanceCache,
   extra?: TextPageExtra,
 ): Page {
+  if (searchesFullText(request.query))
+    return textMatchPage(db, request, cache, extra);
   const { query, ftsQuery, after, limit, rankingKey, windowStart } = request;
   let { sort } = request;
   const cutoff = recentCutoffAt(Date.now());
@@ -2197,7 +2237,7 @@ export function libraryPageIds(
   const workset = orderedWorkset(q);
   const plainIntakeAdded =
     sort === "added-desc" && !workset && q.collection_scope !== "collected";
-  const filter = libraryFilter(db, q, ftsQuery, {
+  const filter = queryFilter(db, q, ftsQuery, {
     intakeOrder:
       (sort === "intake-desc" || plainIntakeAdded) &&
       ftsQuery === null &&
@@ -2254,7 +2294,6 @@ export function libraryPageIds(
         )
       : undefined;
   if (indexed) return { rows: indexed, ...summary };
-  const relevance = ftsQuery === null ? "NULL" : "bm25(literature_search_fts)";
   return {
     rows: materializedPage(
       db,
@@ -2262,7 +2301,7 @@ export function libraryPageIds(
       after,
       limit,
       filter,
-      relevance,
+      filter.relevance,
       q,
       allowDeleted,
     ),
@@ -2349,35 +2388,6 @@ function materializedPage(
   return rows;
 }
 
-const TAG_DISPLAY_NAME =
-  "coalesce(nullif(json_extract(t.row_json,'$.name_zh'),''),json_extract(t.row_json,'$.name_en'))";
-type FacetWord = { value: string; count: number };
-
-/** Resolve only the returned keyword window through the indexed alias key. */
-function keywordTags(
-  db: DatabaseSync,
-  words: readonly FacetWord[],
-): LibraryFacets["keywords"] {
-  const names = [
-    ...new Set(words.map((word) => normalizedTagName(word.value))),
-  ];
-  const links = new Map<string, { tag_id: string; name: string }>();
-  if (names.length)
-    for (const row of db
-      .prepare(
-        `SELECT a.normalized_name,t.tag_id,${TAG_DISPLAY_NAME} AS name FROM tag_aliases a JOIN tags t ON t.tag_id=a.tag_id WHERE a.normalized_name IN (SELECT value FROM json_each(?)) AND t.status='active'`,
-      )
-      .all(JSON.stringify(names)))
-      links.set(String(row.normalized_name), {
-        tag_id: String(row.tag_id),
-        name: String(row.name),
-      });
-  return words.map((word) => ({
-    ...word,
-    tag: links.get(normalizedTagName(word.value)) ?? null,
-  }));
-}
-
 export function libraryFacets(
   db: DatabaseSync,
   query: LibraryQuery,
@@ -2392,7 +2402,7 @@ export function libraryFacets(
   const scope = ftsQuery === null ? globalLibraryCountScope(query) : null;
   const recentCutoff = recentCutoffAt(at);
   const text =
-    !exact && ftsQuery
+    ftsQuery && !exact
       ? textAggregation(
           db,
           query,
@@ -2405,12 +2415,12 @@ export function libraryFacets(
       : undefined;
   const filter =
     text?.filter ??
-    libraryFilter(db, query, ftsQuery, { recentCutoff, allowDeleted: true });
+    queryFilter(db, query, ftsQuery, { recentCutoff, allowDeleted: true });
   const { from, where, args, updating } = filter;
   const matching = text?.matching ?? `SELECT l.literature_id ${from} ${where}`;
   const sample = exact
     ? `matches AS MATERIALIZED (${matching})`
-    : `window AS MATERIALIZED (${matching} LIMIT ${LIBRARY_COUNT_LIMIT + 1}),
+    : `window AS MATERIALIZED (SELECT * FROM (${matching}) LIMIT ${LIBRARY_COUNT_LIMIT + 1}),
        matches AS MATERIALIZED (SELECT * FROM window LIMIT ${LIBRARY_COUNT_LIMIT})`;
   // Share the filtered membership and layer rows between coverage and top terms.
   // All fields are read in the caller's one SQLite snapshot, without loading details.
@@ -2448,6 +2458,7 @@ export function libraryFacets(
     ...(truncated ? { facets_truncated: true as const } : {}),
     ...(truncated && !scope ? { count_truncated: true as const } : {}),
     ...(result.incomplete ? { scan_incomplete: true as const } : {}),
+    ...filter.found?.flags,
     total,
     coverage: {
       tags: Number(result.tags_coverage),
@@ -2457,7 +2468,7 @@ export function libraryFacets(
     tags: JSON.parse(String(result.tags_json)) as LibraryFacets["tags"],
     keywords: keywordTags(
       db,
-      JSON.parse(String(result.keywords_json)) as FacetWord[],
+      JSON.parse(String(result.keywords_json)) as Tags.FacetWord[],
     ),
     subject_terms: JSON.parse(
       String(result.subjects_json),
@@ -2467,7 +2478,7 @@ export function libraryFacets(
 import type { PdfSelectionRequest } from "../../literature/query.js";
 const selectionSupport = createLibrarySelectionSupport({
   orderedWorkset,
-  libraryFilter,
+  libraryFilter: queryFilter,
   textAggregation,
   textLibraryPage,
   indexedLibraryPage,

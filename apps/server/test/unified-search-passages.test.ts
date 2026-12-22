@@ -14,6 +14,7 @@ import { SqliteAnnotationStorage } from "../src/storage/structure-annotations.js
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { archiveFixture } from "./archive-fixture.js";
 import {
+  failAnnotationReads,
   finalizeSeededDb,
   indexWithMarkup,
   insertPassageRow,
@@ -160,10 +161,8 @@ describe("passage hits quote the paper", () => {
     );
   });
 
-  it("does not take a section title for a passage that never says it", async () => {
-    expect((await passages("barriers")).map((hit) => hit.snippet)).toEqual([
-      "Barriers",
-    ]);
+  it("takes neither a heading nor the title of its section for a passage", async () => {
+    expect(await passages("barriers")).toEqual([]);
   });
 
   it("marks reference hits and puts them after the paper's other passages, across pages too", async () => {
@@ -204,18 +203,8 @@ describe("passage hits quote the paper", () => {
   it.each([1, 2])(
     "neither repeats nor skips a hit when page %i cannot read the annotation",
     async (failing) => {
-      const original = SqliteAnnotationStorage.prototype.current;
       let page = 0;
-      const spy = vi
-        .spyOn(SqliteAnnotationStorage.prototype, "current")
-        .mockImplementation(function (
-          this: SqliteAnnotationStorage,
-          ...args: Parameters<typeof original>
-        ) {
-          return page === failing
-            ? Promise.reject(new Error("synthetic read failure"))
-            : original.apply(this, args);
-        });
+      const spy = failAnnotationReads(() => page === failing);
       try {
         const seen: string[] = [];
         let cursor: string | null = null;
@@ -288,7 +277,8 @@ describe("passage hits quote the paper", () => {
     } finally {
       db.close();
     }
-    expect(await passages("images")).toEqual([]);
+    for (const word of ["images", "barriers"])
+      expect(await passages(word)).toEqual([]);
     expect((await passages("zirconia"))[0]!.snippet).toBe(
       "Catalyst Loss Fe$_{2}$O$_{3}$ Zirconia < 5%",
     );

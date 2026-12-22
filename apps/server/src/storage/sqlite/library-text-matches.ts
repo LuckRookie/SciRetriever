@@ -1,0 +1,413 @@
+import {
+  LIBRARY_COUNT_LIMIT,
+  LIBRARY_MATCH_LOCATIONS,
+  RELEVANCE_RESULT_LIMIT,
+  type LibraryCountFlags,
+  type LibraryMatchCounts,
+  type LibraryMatchLocation,
+  type UnifiedSearchGap,
+} from "@sciretriever/contracts";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type {
+  LibraryPageQuery,
+  PassageOnlyPaper,
+} from "../../literature/query.js";
+import type { Ranking } from "./library-search-window.js";
+
+const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+const {
+  hasDocuments,
+  headingUnitSql,
+  passageIndex,
+  passageMatch,
+  passageScoreSql,
+  rrfScore,
+}: typeof import("./unified-search-scope.js") = await import(
+  new URL("./unified-search-scope" + suffix, import.meta.url).href
+);
+const {
+  readShortProjectionStatus,
+}: typeof import("./processor-projection-dirty.js") = await import(
+  new URL("./processor-projection-dirty" + suffix, import.meta.url).href
+);
+const {
+  ftsQueryPhrases,
+}: typeof import("../../literature/unicode-casefold.js") = await import(
+  new URL("../../literature/unicode-casefold" + suffix, import.meta.url).href
+);
+const { resultFtsTokens }: typeof import("../../literature/phrase-match.js") =
+  await import(
+    new URL("../../literature/phrase-match" + suffix, import.meta.url).href
+  );
+/** Index entries one list or count reads, before any filter. */
+export const LIBRARY_PASSAGE_WINDOW = 20_000;
+const RESULT_WINDOW = 4_000;
+/** The papers of "recently read", as `libraryFilter` limits them. */
+const RECENT_PAPERS = 100;
+const FTS = "literature_search_fts";
+
+/** What a search could not read: three different things. */
+export type MatchFlags = Pick<
+  LibraryCountFlags,
+  "scan_incomplete" | "match_index_stale" | "match_index_unavailable"
+>;
+export interface Route {
+  /** Papers found this way, best first; a repeated one counts once. */
+  readonly ids: readonly string[];
+  readonly flags: MatchFlags;
+  /** Papers whose results here are all out of date. */
+  readonly stale?: ReadonlySet<string>;
+}
+export interface TextRoutes {
+  readonly bibliography: Route;
+  readonly passage: Route & {
+    readonly passages: ReadonlyMap<string, PassageOnlyPaper["passages"]>;
+  };
+  readonly result: Route;
+  /** Only the latest of these are asked for, latest first. */
+  readonly recent?: readonly string[];
+  /** Everything was read and nothing scored: the papers go by ID. */
+  readonly unranked?: true;
+}
+type PassageRoute = TextRoutes["passage"];
+export interface TextMatches {
+  /** Every paper found and kept by the query's filters, best first. */
+  readonly rows: readonly {
+    readonly literature_id: string;
+    readonly relevance: number;
+  }[];
+  readonly flags: MatchFlags;
+}
+
+/**
+ * How much of an index to read: its latest `window` entries, best first; all
+ * entries of the papers `within`, best first; or, without both, every entry,
+ * which only tells the papers and needs no score.
+ */
+interface Extent {
+  readonly window?: number;
+  readonly within?: string;
+}
+
+/** Nobody acts on papers, or counts them exactly, where an index is missing. */
+export function requireIndex(flags: MatchFlags | undefined) {
+  if (flags?.match_index_unavailable)
+    throw Object.assign(new Error("full-text index unavailable"), {
+      code: "index-unavailable",
+    });
+}
+
+const NOTHING: PassageRoute = { ids: [], flags: {}, passages: new Map() };
+
+/** The entries of `table` that match, as `doc` and `score`. */
+const hitsSql = (table: string, score: string, extent: Extent, within = "") =>
+  `SELECT ${table}.rowid AS doc,${extent.window || extent.within ? score : "0"} AS score
+   FROM ${table} WHERE ${table} MATCH ? AND sr_query_continue()
+   ${extent.within ? `AND ${within}` : ""}
+   ${extent.window ? `ORDER BY ${table}.rowid DESC LIMIT ${extent.window + 1}` : ""}`;
+
+const cut = (rows: readonly unknown[], { window }: Extent): MatchFlags =>
+  window && rows.length > window ? { scan_incomplete: true } : {};
+
+/** A small workset is read whole when its library has more hits than a window. */
+function extentOf(
+  db: DatabaseSync,
+  table: string,
+  match: string,
+  window: number | undefined,
+  members: () => string | undefined,
+): Extent {
+  if (!window) return {};
+  const { n } = db
+    .prepare(
+      `SELECT count(*) AS n FROM (SELECT 1 FROM ${table} WHERE ${table} MATCH ? AND sr_query_continue() LIMIT ?)`,
+    )
+    .get(match, window + 1)!;
+  const within = Number(n) > window ? members() : undefined;
+  return within === undefined ? { window } : { within };
+}
+
+function bibliographyHits(
+  db: DatabaseSync,
+  ftsQuery: string,
+  window: number | undefined,
+): Route {
+  const rows = db
+    .prepare(
+      `WITH raw AS MATERIALIZED (${hitsSql(FTS, `bm25(${FTS})`, window ? { window } : {})})
+       SELECT document.c0 AS id FROM raw
+       CROSS JOIN ${FTS}_content document ON document.id=raw.doc
+       ORDER BY score,document.c0`,
+    )
+    .all(ftsQuery);
+  return {
+    ids: rows.map((row) => String(row.id)),
+    flags: cut(rows, window ? { window } : {}),
+  };
+}
+
+function passageHits(
+  db: DatabaseSync,
+  ftsQuery: string,
+  window: number | undefined,
+  members: () => string | undefined,
+): PassageRoute {
+  const gaps: UnifiedSearchGap[] = [];
+  const index = passageIndex(db, gaps);
+  if (!index)
+    return {
+      ...NOTHING,
+      flags: hasDocuments(db) ? { match_index_unavailable: true } : {},
+    };
+  const { table, generationId } = index;
+  const match = passageMatch(ftsQuery);
+  const extent = extentOf(db, table, match, window, members);
+  const entry = "generation_id=? AND kind='document' AND is_default=1";
+  const args: SQLInputValue[] = [
+    match,
+    ...(extent.within ? [generationId, extent.within] : []),
+    generationId,
+  ];
+  const from = `FROM (${hitsSql(
+    table,
+    passageScoreSql(table),
+    extent,
+    // Looking each entry up by rowid instead would start the MATCH anew.
+    `+${table}.rowid IN (SELECT entry_id FROM retrieval_entries WHERE ${entry} AND literature_id IN (SELECT value FROM json_each(?)))`,
+  )}) raw
+    CROSS JOIN ${table}_content t ON t.id=raw.doc
+    LEFT JOIN retrieval_entries e ON e.entry_id=raw.doc AND e.generation_id=?
+      AND e.kind='document' AND e.is_default=1 AND NOT ${headingUnitSql("e", "t")}`;
+  const flags: MatchFlags = gaps.some(
+    (gap) => gap.code === "passage-index-stale",
+  )
+    ? { match_index_stale: true }
+    : {};
+  if (!extent.window && !extent.within)
+    return {
+      ...NOTHING,
+      ids: db
+        .prepare(
+          `SELECT DISTINCT e.literature_id AS id ${from} WHERE e.literature_id IS NOT NULL`,
+        )
+        .all(...args)
+        .map((row) => String(row.id)),
+      flags,
+    };
+  const rows = db
+    .prepare(
+      `SELECT e.literature_id,e.document_version_id,e.unit_ordinal ${from}
+       ORDER BY score,e.literature_id,e.document_version_id,e.unit_ordinal`,
+    )
+    .all(...args);
+  const passages = new Map<
+    string,
+    { document_version_id: string; unit_ordinal: number }[]
+  >();
+  for (const row of rows) {
+    if (row.literature_id === null) continue;
+    const id = String(row.literature_id);
+    const hits = passages.get(id) ?? [];
+    passages.set(id, hits);
+    hits.push({
+      document_version_id: String(row.document_version_id),
+      unit_ordinal: Number(row.unit_ordinal),
+    });
+  }
+  return {
+    ids: [...passages.keys()],
+    flags: { ...flags, ...cut(rows, extent) },
+    passages,
+  };
+}
+
+/**
+ * Results about one paper; what a synthesis says belongs to no single one.
+ * Only records count: the index names a result without any by its processor
+ * and settings, which are no words about the paper.
+ */
+function resultHits(
+  db: DatabaseSync,
+  text: string,
+  window: number | undefined,
+  members: () => string | undefined,
+): Route {
+  if (readShortProjectionStatus(db).stale)
+    return { ids: [], flags: { match_index_unavailable: true } };
+  const table = "processor_result_fts";
+  const match = resultFtsTokens(ftsQueryPhrases(text)).join(" AND ");
+  if (!match) return NOTHING;
+  const extent = extentOf(db, table, match, window, members);
+  const own = "FROM processor_result_literatures p WHERE p.result_id=f.c0";
+  const rows = db
+    .prepare(
+      `SELECT CASE WHEN f.c1<>'' AND (SELECT count(*) FROM (SELECT 1 ${own} LIMIT 2))=1
+           THEN (SELECT p.literature_id ${own}) END AS id,
+         c.state='stale' AS stale
+       FROM (${hitsSql(
+         table,
+         `bm25(${table})`,
+         extent,
+         `${table}.result_id IN (SELECT result_id FROM processor_result_literatures WHERE literature_id IN (SELECT value FROM json_each(?)))`,
+       )}) raw
+       CROSS JOIN ${table}_content f ON f.id=raw.doc
+       LEFT JOIN processor_result_currentness c ON c.result_id=f.c0
+       ORDER BY stale,score,f.c0,f.c1`,
+    )
+    .all(match, ...(extent.within ? [extent.within] : []));
+  // Current results come first, so a paper's first hit tells its freshness.
+  const freshness = new Map<string, boolean>();
+  for (const { id, stale } of rows)
+    if (id !== null && !freshness.has(String(id)))
+      freshness.set(String(id), stale === 1);
+  return {
+    ids: [...freshness.keys()],
+    flags: cut(rows, extent),
+    stale: new Set([...freshness].filter(([, old]) => old).map(([id]) => id)),
+  };
+}
+
+/**
+ * The papers each route finds, kept by the query's own filters. With a
+ * `window` (lists and counts) a search reads a bounded number of entries
+ * whatever the library holds. Without one it reads them all, for whoever acts
+ * on the papers and needs every one.
+ */
+export function textRoutes(
+  db: DatabaseSync,
+  query: { readonly text: string; readonly ftsQuery: string },
+  wanted: LibraryMatchLocation,
+  window: number | undefined,
+  scope: {
+    keep(papers: readonly string[]): readonly string[];
+    /** The bibliography's own reading of a workset by its members. */
+    bibliography(): Route | undefined;
+    /** The papers of a small workset, as JSON. */
+    members(): string | undefined;
+    readonly recent: boolean;
+  },
+): TextRoutes {
+  const wants = (at: LibraryMatchLocation) => wanted === "all" || wanted === at;
+  let bibliography: Route = NOTHING;
+  if (wants("bibliography")) {
+    bibliography = bibliographyHits(db, query.ftsQuery, window);
+    if (bibliography.flags.scan_incomplete)
+      bibliography = scope.bibliography() ?? bibliography;
+  }
+  const passage = wants("passage")
+    ? passageHits(
+        db,
+        query.ftsQuery,
+        window && LIBRARY_PASSAGE_WINDOW,
+        scope.members,
+      )
+    : NOTHING;
+  const result = wants("result")
+    ? resultHits(db, query.text, window && RESULT_WINDOW, scope.members)
+    : NOTHING;
+  const kept = scope.keep([
+    ...new Set([...bibliography.ids, ...passage.ids, ...result.ids]),
+  ]);
+  const found = new Set(kept);
+  const keep = <R extends Route>(route: R): R => ({
+    ...route,
+    ids: [...new Set(route.ids)].filter((id) => found.has(id)),
+  });
+  return {
+    bibliography: keep(bibliography),
+    passage: keep(passage),
+    result: keep(result),
+    ...(scope.recent ? { recent: kept } : {}),
+    ...(window ? {} : { unranked: true }),
+  };
+}
+
+/** One row per paper: each route adds its rank of the paper once (RRF). */
+export function fuseRoutes(
+  routes: TextRoutes,
+  at: LibraryMatchLocation,
+): TextMatches {
+  const { recent, unranked, ...places } = routes;
+  const chosen: readonly Route[] =
+    at === "all" ? Object.values(places) : [places[at]];
+  const scores = new Map<string, number>();
+  for (const { ids, stale } of chosen)
+    for (const [i, id] of ids.entries())
+      scores.set(
+        id,
+        unranked ? 0 : (scores.get(id) ?? 0) + rrfScore(i + 1, stale?.has(id)),
+      );
+  const latest =
+    recent &&
+    new Set(recent.filter((id) => scores.has(id)).slice(0, RECENT_PAPERS));
+  return {
+    // Smaller is better, as in every relevance the library orders by.
+    rows: [...scores]
+      .filter(([id]) => !latest || latest.has(id))
+      .map(([literature_id, score]) => ({ literature_id, relevance: -score }))
+      .sort(
+        (a, b) =>
+          a.relevance - b.relevance ||
+          (a.literature_id < b.literature_id ? -1 : 1),
+      ),
+    flags: Object.assign(
+      {},
+      ...chosen.map((route) => route.flags),
+    ) as MatchFlags,
+  };
+}
+
+/** Papers of one search whose passages are looked up in the reference list. */
+const JUDGED_PAPERS_LIMIT = 200;
+
+export function matchRanking(
+  { bibliography, passage, result }: TextRoutes,
+  { rows, flags }: TextMatches,
+): Ranking {
+  const elsewhere = new Set([...bibliography.ids, ...result.ids]);
+  const ranked = rows.slice(0, RELEVANCE_RESULT_LIMIT);
+  const unjudged = ranked
+    .map(({ literature_id: id }) => id)
+    .filter((id) => !elsewhere.has(id))
+    .slice(0, JUDGED_PAPERS_LIMIT)
+    .map((literature_id) => ({
+      literature_id,
+      passages: passage.passages.get(literature_id)!,
+    }));
+  return {
+    rows: ranked,
+    flags,
+    unjudged: new Map(unjudged.map((paper) => [paper.literature_id, paper])),
+  };
+}
+
+/** Moves papers that match only in their references behind all others. */
+export function applyJudged(
+  { rows, unjudged }: Ranking,
+  papers: NonNullable<LibraryPageQuery["judged"]>["papers"],
+) {
+  for (const { literature_id, references_only } of papers) {
+    if (!unjudged!.delete(literature_id) || !references_only) continue;
+    const at = rows.findIndex((row) => row.literature_id === literature_id);
+    const [row] = rows.splice(at, 1);
+    // Relevance is negative, so adding 1 keeps it behind every other row.
+    rows.push({ literature_id, relevance: row!.relevance! + 1 });
+  }
+}
+
+export function matchCounts(routes: TextRoutes): LibraryMatchCounts {
+  const counts = LIBRARY_MATCH_LOCATIONS.map((at) => {
+    const { rows, flags } = fuseRoutes(routes, at);
+    return [
+      at,
+      {
+        total_count: Math.min(rows.length, LIBRARY_COUNT_LIMIT),
+        ...(rows.length > LIBRARY_COUNT_LIMIT
+          ? { count_truncated: true as const }
+          : {}),
+        ...flags,
+      },
+    ];
+  });
+  return Object.fromEntries(counts) as LibraryMatchCounts;
+}

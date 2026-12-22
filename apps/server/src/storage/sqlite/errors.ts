@@ -95,6 +95,8 @@ export function selectionErrorReply(
   sortLimitCode: string,
 ): { readonly code: string } | null {
   if (!(error instanceof Error) || !("code" in error)) return null;
+  // Every way to act on a full-text search refuses without its index.
+  if (error.code === "index-unavailable") return { code: error.code };
   if (
     error.code === sortLimitCode &&
     (commandKind === "library_search_page" ||

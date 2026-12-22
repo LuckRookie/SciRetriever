@@ -7,6 +7,22 @@ export interface LibraryMemberPosition {
   readonly workset_at: string | null;
   readonly literature_id: string;
 }
+export interface LibraryHitWindow {
+  readonly oldest_rowid: string;
+  readonly newest_rowid: string;
+  readonly limit: number;
+  readonly scan_incomplete?: true;
+}
+export interface LibraryMemberWindow {
+  readonly side: "members";
+  readonly newest: LibraryMemberPosition;
+  readonly oldest: LibraryMemberPosition;
+  readonly limit: number;
+  readonly scan_incomplete?: true;
+}
+export type LibrarySearchWindow = LibraryHitWindow | LibraryMemberWindow;
+/** A hit continuation is its exclusive rowid. Member continuations carry a workset key. */
+export type LibraryWindowStart = string | LibraryMemberPosition;
 
 export function libraryWorksetTimeSort(query: LibraryQuery) {
   if (query.deleted) return "deleted-desc";

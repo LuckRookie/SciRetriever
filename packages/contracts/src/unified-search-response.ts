@@ -1,8 +1,6 @@
-import { exactRecord, type ExactRecordIssue } from "./exact-keys.js";
 import { parseTextLevel } from "./draft-document.js";
 import { MATERIAL_LEVELS, type MaterialLevel } from "./library-counts.js";
 import {
-  ContractValidationError,
   parseAssetId,
   parseEvidenceRef,
   parseLiteratureId,
@@ -12,6 +10,7 @@ import type {
   KnowledgeContextResultField,
   KnowledgeContextResultTextLevel,
 } from "./knowledge-context.js";
+import { exact, failField } from "./search-request.js";
 import {
   isTranslationLanguage,
   type TranslationLanguage,
@@ -28,18 +27,6 @@ import {
   type UnifiedSearchResultHit,
 } from "./unified-search.js";
 
-function fail(issues: readonly ExactRecordIssue[] = []): never {
-  throw new ContractValidationError(
-    issues.map((i) => i.path),
-    issues,
-  );
-}
-function failField(path: string, reason: string): never {
-  fail([{ path, reason }]);
-}
-function exact(value: unknown, keys: readonly string[], prefix = "") {
-  return exactRecord(value, keys, (issues) => fail(issues ?? []), prefix);
-}
 function parseSha256(value: unknown, path: string): string {
   if (typeof value !== "string" || !/^[0-9a-f]{64}$/u.test(value))
     failField(path, "must be a 64-character lowercase hex sha256");

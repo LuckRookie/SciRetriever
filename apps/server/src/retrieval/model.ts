@@ -30,3 +30,38 @@ export class RetrievalIndexError extends Error {
 export function checkIndexing(signal?: AbortSignal): void {
   if (signal?.aborted) throw new RetrievalIndexError("index-cancelled");
 }
+
+export class UnifiedSearchError extends Error {
+  constructor(
+    readonly code: "unified-search-cursor-invalid" | "unified-search-cancelled",
+  ) {
+    super(code);
+  }
+}
+
+/** Searches under way: a closing service refuses new ones and waits for these. */
+export class OpenSearches {
+  private stopped = false;
+  private readonly active = new Set<Promise<unknown>>();
+
+  /** Whatever a cancelled search ends with, it is reported as cancelled. */
+  async run<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const cancelled = () => new UnifiedSearchError("unified-search-cancelled");
+    if (this.stopped || signal?.aborted) throw cancelled();
+    const task = work();
+    this.active.add(task);
+    try {
+      const result = await task;
+      if (signal?.aborted) throw cancelled();
+      return result;
+    } catch (error) {
+      throw signal?.aborted ? cancelled() : error;
+    } finally {
+      this.active.delete(task);
+    }
+  }
+  async close(): Promise<void> {
+    this.stopped = true;
+    await Promise.allSettled([...this.active]);
+  }
+}

@@ -48,7 +48,10 @@ import {
 import { ProofreadError } from "../proofread/service.js";
 import { KnowledgeContextError } from "../retrieval/knowledge-query.js";
 import { MaterialContextError } from "../retrieval/query.js";
-import { UnifiedSearchError } from "../retrieval/unified-search.js";
+import {
+  RetrievalStorageError,
+  UnifiedSearchError,
+} from "../retrieval/model.js";
 import { TagError } from "../tags/rules.js";
 import {
   exportBibliographyRequest,
@@ -62,6 +65,7 @@ import {
   readLiteratureQuery,
   readReferenceTextsQuery,
   resolveDocumentTarget,
+  searchServices,
 } from "./document-read-helpers.js";
 
 export class ProductOperationError extends Error {
@@ -189,6 +193,8 @@ export const QUERY_OPERATIONS = [
   "context",
   "knowledge-context",
   "unified-search",
+  "search-evidence",
+  "search-evidence-passages",
   "extraction-prepare",
   "extraction-operation-read",
   "extraction-receipt",
@@ -601,6 +607,11 @@ async function readQuery(
       throw new DocumentReadError("document-integrity", { cause: error });
     }
   }
+  const searches = searchServices(q);
+  if (Object.hasOwn(searches, operation))
+    return (
+      searches[operation as keyof typeof searches] ?? unavailable()
+    ).search(value, signal);
   switch (operation) {
     case "artifact-chunk":
       return readLibraryArtifact(q, value, signal);
@@ -654,16 +665,6 @@ async function readQuery(
         r.status_group as "active" | "attention" | "ended" | undefined,
       );
     }
-    case "context":
-    case "knowledge-context":
-    case "unified-search":
-      return (
-        {
-          context: q.context,
-          "knowledge-context": q.knowledgeContext,
-          "unified-search": q.unifiedSearch,
-        }[operation] ?? unavailable()
-      ).search(value, signal);
     case "extraction-prepare":
       if (!q.extractionPreparation) unavailable();
       return q.extractionPreparation.prepare(value, signal);
@@ -779,7 +780,8 @@ export function isQueryFailure(
     error instanceof ExtractionSpecError ||
     error instanceof LiteratureNotFoundError ||
     error instanceof LiteratureQueryError ||
-    error instanceof LibrarySortScopeLimitError
+    error instanceof LibrarySortScopeLimitError ||
+    error instanceof RetrievalStorageError
   );
 }
 export async function executeQuery(

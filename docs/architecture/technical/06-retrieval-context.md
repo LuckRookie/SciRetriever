@@ -37,6 +37,7 @@
 ```text
 LibraryQuery
   text: str | None
+  match_in?: "all" | "bibliography" | "passage" | "result" | None   # text 在哪里命中，见 2.1.9；省略只查书目
   title: str | None
   author: str | None
   author_orcids: tuple[str, ...]
@@ -575,13 +576,49 @@ FullTextCounts
 - **关系**：`total = obtained + missing`，`exhausted ≤ missing`。“还可以再试”是 `missing − exhausted`，入口可以这样显示，合同不另设字段。
 - **与状态计数的关系**：状态计数按版本，`full_text` 按论文，两者不能相加相减。例如一篇论文的预印本是 `UNREVIEWED`、正式版是 `READY`，状态计数里两个版本各计一次，`full_text` 里这篇论文只计一次，算已取得。
 
-**计数器与截断。** 没有筛选，或只按文献库或候选筛选时，各数来自写入时维护的计数器（候选为全部文献减文献库），读取是常数级；计数器与文献状态在同一事务里增减，其他写入者的变更由触发器记下、后台按变化量改正，等待改正期间从同一快照精确计算。有筛选或搜索时，计数与分面取到第 10,001 个命中即停：超过时带 `count_truncated`，分面带 `facets_truncated`，表示分面的覆盖与排名来自前 10,000 个版本；全部文献与文献库的总数仍准确（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 2 条）。带文本时，计数与分面只数搜索窗口里的命中（[2.1.2](#212-搜索请求与页面)）；窗口之外还有更早的原始命中或成员时带 `scan_incomplete`，各数表示“至少 n”，两种标记可以同时出现。
+**计数器与截断。** 没有筛选，或只按文献库或候选筛选时，各数来自写入时维护的计数器（候选为全部文献减文献库），读取是常数级；计数器与文献状态在同一事务里增减，其他写入者的变更由触发器记下、后台按变化量改正，等待改正期间从同一快照精确计算。有筛选或搜索时，计数与分面取到第 10,001 个命中即停：超过时带 `count_truncated`，分面带 `facets_truncated`，表示分面的覆盖与排名来自前 10,000 个版本；全部文献与文献库的总数仍准确（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 2 条）。带文本时，计数与分面只数搜索窗口里的命中（[2.1.2](#212-搜索请求与页面)）；窗口之外还有更早的原始命中或成员时带 `scan_incomplete`，各数表示“至少 n”，两种标记可以同时出现。查询带 `match_in` 时的计数见 [2.1.9](#219-检索词在哪里命中match_in)。
 
 **准确数。** `LibraryExactCountRequest {kind: "counts" | "search-total", query} | {kind: "facets", query, limit}` 在长请求道上用一个读快照算出准确数，可取消，返回 `snapshot_at` 与对应结果；每次请求重新计算，不缓存。HTTP `/api/v1/query/library-exact-count` 与 MCP `library_exact_count` 共用这个合同。
 
 **一致性与只读。** 同一次读取的全部数字来自同一个只读快照。计数不联网、不调用模型、不创建任务，不写库（规1）。全部文献与文献库的各数读自写入时维护的计数器（[存储 2.3.6](07-versioned-storage.md#236-有意保存与有意推导)）；有筛选或搜索时的各数是查询时的聚合，不另存。
 
 **材料档与兼容筛选。** `LibraryQuery.min_material_level`（`original` / `text` / `proofread`，缺省或 null 不限）按版本筛选至少达到该材料档的文献；省略时不进入规范化的查询，已有请求与 cursor 的字节不变。旧筛选 `has_primary_pdf`（true 对应 `original|text|proofread`，false 对应 `none`）与 `text_levels`（`draft` 对应 `text`，`proofread` 对应 `proofread`）统一换算到 `material_level` 取交集，作为兼容别名保留。无其他筛选且计数器就绪时，总数直接取自 `library_count_totals` 的三档列，入库倒序首页沿 `library_literature_states_material` 按档位索引合并取页。
+
+#### 2.1.9 检索词在哪里命中（match_in）
+
+`match_in` 决定 `text` 在哪里找，结果仍是一篇文献一行：
+
+- `bibliography`：只查书目，找到的文献、次序与计数同省略这个字段；差别是查询带着这个字段，所以游标与排名缓存各自独立，计数多给 `match_in_counts`。省略或为 null 时不进入规范化的查询，已有请求、游标、保存的筛选与幂等键的字节不变；没有 `text` 时写了也会在解析时去掉。
+- `passage`：正文里有命中的文献，口径与[统一检索](#411-统一检索unified-search)的正文路相同（只算正文文字，标题段不算），译文命中也算。
+- `result`：单篇加工结果的记录里有命中的文献。没有记录的结果只会因处理器名或规范文字命中，不算；来自多篇的综合结果不属于其中任何一篇，也不进这个列表。统一检索仍会返回这两种。检索词的切分与另两处相同，标点不影响结果；加工结果按原文入索引，所以一串汉字要整串相同才命中。
+- `all`：以上三路的并集。
+
+**一处决定范围。** `library-page.ts` 的 `queryFilter` 先把这种查询解析成一份文献名单，再把名单交给原有的筛选语句，所有入口都读它。最近删除与被撤回的文献照常排除。读多少由用途决定，口径与书目检索一致：
+
+- **列表、翻页、计数、分面、选择预览**：读有界的窗口，见下。
+- **选中一批去做事**：快照、批量建档、用量估算、数据库补全、导出、加入与移出文献库、补初稿、不限篇数的取 PDF 与解析，以及准确数，都查全，不受窗口限制，也不算 BM25，所以没有相关度次序，按 `literature_id` 排（导出也是）。
+
+**索引读不了或过期时。** 本次查询的位置有索引读不了时，上面这些入口和带 `limit` 的取 PDF、解析、补初稿都以 `index-unavailable` 拒绝，不返回空名单，也不退成只查书目；`match_in: "bibliography"` 不受正文索引影响。准确计数同样只看本次查询的位置，其余位置的篇数带 `match_index_unavailable`。正文索引更新期间，这些入口照常执行，只作用于已入索引的部分；其中快照、批量建档、导出、数据库补全、用量估算与补初稿不带标记，取 PDF 与解析的预览、准确数、加入与移出文献库的回执带 `match_index_stale`。
+
+**排序。** `relevance` 按篇做 RRF：每一路先在筛选后的文献里排名（同篇取最好的一条），一篇的得分是各路 `1/(60 + 名次)` 之和，加工结果全部过时的一路乘以 `0.7`，同分按 `literature_id`。规则与统一检索共用 `rrfScore`。只由正文一路命中、且命中的段全在参考文献里的文献排到最后：判断依据是结构标注，翻到哪一页就判到哪一页，一次搜索最多判 200 篇，结果记在缓存的排名里；标注缺失或读不到的保持原次序。“取前 N 篇”（带 `limit` 的取 PDF、解析、补初稿）按列表的这个次序，跳过不合条件的文献；两者都经过 `retrieval/references-only.ts` 的 `inListOrder`。取前 1,000 条、排名缓存与游标的规则同 [2.1.2](#212-搜索请求与页面)。其他排序沿用原有界限：命中超过 10,000 篇或扫描未完时返回 `library-sort-scope-limit`。最近读过的范围里，每个位置各取自己命中的文献中最近读的 100 篇。
+
+**窗口。** 书目读最近写入索引的 75,000 条命中（读不完而范围是可以逐篇查的工作集时，改从成员一侧查），正文读 20,000 段，加工结果读 4,000 条，筛选只对这些命中里的文献做。正文或结果的命中多于窗口，而范围是不超过 8,000 篇的工作集（文件夹、批次、任务产出、最近读过、最近删除、小的文献库）时，改为一次 `MATCH` 只留这些文献的条目，全部读完，所以小范围总是精确。
+
+**读取量。** 窗口内读取的行数与库的大小无关。随命中总数增长的有三处：FTS5 的 `bm25()` 要走一遍检索词的倒排来统计词频（原有的书目搜索相同）；小工作集的那次 `MATCH` 要走完倒排，但只对成员的条目取数与打分；查全时每条命中都要读一次条目。
+
+**已知偏离。** [ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 4 条要求没扫完时可以续查更早的一窗。这种查询在大范围里没扫完时没有 `next_window_cursor`，也不接受 `window_cursor`：三路各有自己的窗口，逐窗融合的名次不能相互比较。这时只能缩小范围或换更具体的词。
+
+查全还不满足同一节第 12 条（写入让行）。复查者按实测外推，每条命中约 3 µs，耗时随命中总数增长。冻结任务目标（不限篇数的取 PDF 与解析）和数据库补全每页都重新查全一次；加入与移出文献库在写事务里查全，这段时间占着写许可。触发条件：一个检索词的正文匹配段到几十万时，冻结要改为一次查询、用游标续读，加入与移出文献库要把查找移到写事务之外。在那之前记为已知偏离。
+
+**三种标记。** 页面、计数、分面与选择预览分开表示三件事，可以同时出现：
+
+- `scan_incomplete`：某一路还有没读的命中，各数是“至少 n 篇”，0 也不表示全库没有。
+- `match_index_stale`：正文索引建好之后又有文献变化，刚变化的可能还找不到。加入与移出文献库的回执也带它。
+- `match_index_unavailable`：正文或结果索引这时读不了，那一路没有结果；其余各路完整，所以排序不受限。库里没有任何文档时不带。
+
+**四个位置的篇数。** 查询带 `match_in` 时 `LibraryCounts` 另给 `match_in_counts: {all, bibliography, passage, result}`，每项是 `{total_count, count_truncated?}` 加上面三种标记：同一组条件换成那个取值会找到多少篇，与当前取值无关；和其他计数一样忽略快速筛选。
+
+MCP `search_library` 与 `library_counts` 在 `query.match_in` 里传，CLI 按查询导出书目（`export metadata`）用 `--match-in`；默认都不变。
 
 ### 2.2 查询
 
@@ -914,10 +951,29 @@ HTTP 继续使用 protocol_version=1 封套和现有维护认证/Origin/CSRF。�
 
 统一检索（合同 `packages/contracts/src/unified-search.ts`，服务 `UnifiedSearchService`，HTTP `POST /api/v1/query/unified-search`，MCP 按需只读工具 `search_unified`）用同一请求同时检索书目（`bibliography`）、正文片段（`passage`）与加工结果（`result`）三路；当 `kinds` 为真子集时只执行被选中的分支，不跑未选分支的 SQL 与水合。三路共享同一套范围谓词构造器（默认 `scope.collection_scope: "collected"`，支持 `literature_ids`、文件夹及子树、标签 `any`/`primary`、`min_material_level`、`text_levels`、`has_primary_pdf`、`statuses`、年份、语言、出版形式与文章类型；加工结果通过 `processor_result_literatures` 叠加同套文献谓词）。
 
-- **正文独立索引（`retrieval_document_fts`）**：由增补集 `retrieval-document-fts` 提供，仅索引 `retrieval_entries.kind='document' AND is_default=1` 的正文单元与译文（与百万级 `metadata` 行解耦）。回填未完成前，正文路标 `passage-index-partial` 并退回既有 `retrieval_fts`；`search_context` 与 `/context` 在该表就绪且未指定显式非默认版本时同样复用 `retrieval_document_fts`，对外合同不变。统一检索正文路使用有界 `ORDER BY rowid DESC LIMIT 4000` + `bm25(retrieval_document_fts, 4.0, 1.0)`，只匹配正文列（`body : (...)`），章节标题带检索词而正文没有的段不算命中。同一单元原文与译文折叠保留较优分，每篇文献最多留前 3 个片段。
-- **正文命中的原文**（`retrieval/unified-search-passages.ts`）：`snippet` 是论文原文（译文命中是已存译文），与建索引用同一个 `readableText` 去掉标记，以命中词为中心，最长约 300 字符。只读该单元的字节区间，并核对索引记下的 `unit_sha256`，不核验整篇闭合；同一篇另读一次结构文件并核对 sha256（章节标题的原样文字只在那里，索引里的已折叠大小写）。同时读取的文献不超过 8 篇。读不到或不符时只缺这一条，由后面的名次补上，`gaps` 记 `passage-source-unavailable` 与文献 ID，不退回索引文字。结构标注里角色为 `references`/`si-references`、或列在 `references[].segment_ids` 中的段标 `in_references: true`。每篇在排名里仍至多占 3 个名次，候选多取到 10 段；翻页第一次遇到某篇时读一次它的结构标注，正文在前、参考文献在后，依次放进这篇的名次，并记在缓存的排名里，之后各页沿用。标注读不到时按相关度次序，同样记下；没有结构标注的文档不标。
+- **正文独立索引（`retrieval_document_fts`）**：由增补集 `retrieval-document-fts` 提供，仅索引 `retrieval_entries.kind='document' AND is_default=1` 的正文单元与译文（与百万级 `metadata` 行解耦）。回填未完成前，正文路标 `passage-index-partial` 并退回既有 `retrieval_fts`；`search_context` 与 `/context` 在该表就绪且未指定显式非默认版本时同样复用 `retrieval_document_fts`，对外合同不变。统一检索正文路使用有界 `ORDER BY rowid DESC LIMIT 4000` + `bm25(retrieval_document_fts, 4.0, 1.0)`，只匹配正文列（`body : (...)`），章节标题带检索词而正文没有的段不算命中；单独成段的标题也不算：文字等于所在章节的标题、是有标题章节的第一个单元（标题带标记或是译文时靠这一条，构建器的 `s-` 章节以正文开头，不适用），或等于这篇论文的题名（`headingUnitSql`，新旧索引行都适用）。同一单元原文与译文折叠保留较优分，每篇文献最多留前 3 个片段。
+- **正文命中的原文**（`retrieval/unified-search-passages.ts`）：`snippet` 是论文原文（译文命中是已存译文），与建索引用同一个 `readableText` 去掉标记，以命中词为中心，最长 300 字符，两端截断处另加“…”；公式整段保留或整段略去，规则见 [4.12](#412-命中证据search-evidence)。只读该单元的字节区间，并核对索引记下的 `unit_sha256`，不核验整篇闭合；同一篇另读一次结构文件并核对 sha256（章节标题的原样文字只在那里，索引里的已折叠大小写）。同时读取的文献不超过 8 篇。读不到或不符时只缺这一条，由后面的名次补上，`gaps` 记 `passage-source-unavailable` 与文献 ID，不退回索引文字。结构标注里角色为 `references`/`si-references`、或列在 `references[].segment_ids` 中的段标 `in_references: true`。每篇在排名里仍至多占 3 个名次，候选多取到 10 段；翻页第一次遇到某篇时读一次它的结构标注，正文在前、参考文献在后，依次放进这篇的名次，并记在缓存的排名里，之后各页沿用。标注读不到时按相关度次序，同样记下；没有结构标注的文档不标。
 - **书目路与加工结果路**：融合模式下书目路 `literature_search_fts` 单窗扫描上限 10,000、取前 200（仅选书目一路时放宽至 75,000，支持同一窗口内按 `window_offset` 续读剩余命中及更早窗口续翻）；显式 `literature_ids`、小文件夹或已收录集合（`<= 8,000` 篇）走成员驱动精确查全。加工结果路独立使用有界 `4,000` 窗 BM25 + `freshness_rank ASC`，始终叠加 `visibleLiteratureSql` 可见性过滤，每结果最多留前 2 条记录，列表直接从 `processor_record_projection` 投影字段与摘要（不读磁盘文件）。
 - **纯 RRF 融合与翻页**：采用 `score_rule: "rrf-v1"`（`k = 60`、三路等权 `1.0`、不做跨路加分、`freshness === "stale"` 的加工结果乘以 `0.7`），同分按 `(bibliography < passage < result, 稳定主键)` 破平。任一路窗口内命中数大于实际入选数时 `branch_summary` 标 `capped: true` 且 `coverage` 为 `"partial"`。多路融合上限 `FUSION_CAP = 300`（超限置 `fusion_capped: true`）；排序后的轻量主键表缓存在进程内有界 LRU（最多 64 份，TTL 5 分钟），缓存命中时 O(1) 切片并对当前页（`<= 50` 条）重新过一遍可见性后水合，缓存失效或重启后凭游标 `fingerprint` 确定性重算并校验 `snapshot_tokens`（不一致返回 `unified-search-cursor-invalid`）；`rank` 按实际返回的条目连续编号（游标 `v: 2`，旧游标按失效处理）；同一篇内换位的正文命中保留自己的 `rrf_score`，所以分数不随名次单调；单路查询超出 300 名后自动切换 `mode: "single-branch"` 继续翻页至 1,000（书目单路继续读完同窗口剩余命中并切至更早 75,000 窗口）。
+
+### 4.12 命中证据（Search Evidence）
+
+网页的结果列表是一篇一行，每行要说明为什么命中。两个只读接口（合同 `packages/contracts/src/search-evidence.ts`，服务 `SearchEvidenceService`，由 `UnifiedSearchService.evidence` 持有；只有 HTTP，MCP 不加工具）对给定的文献回答这件事，不改变也不重做排序：
+
+- `POST /api/v1/query/search-evidence`，请求 `{query, literature_ids}`（1–50 篇，不重复）。按请求次序返回每篇的 `passages`（`total` 含参考文献、`references`、`truncated`、最好的一条 `best`）、`results`（只由这一篇做成的加工结果的记录数与最好的一条）与 `abstract`（摘要的片段）。没有命中就是 0 与 `null`。
+- `POST /api/v1/query/search-evidence-passages`，请求 `{query, literature_id, group?, limit?, cursor?}`。`group` 为 `body`（默认）或 `references`，按正文出现次序（主 PDF 在前，再是补充材料）分页，`limit` 至多 50；`counts` 总是两组合计。游标绑定检索词、文献与分组，指向上一页最后一段；换了其中一项，或那一段已不在命中里（正文换了版本）时返回 `unified-search-cursor-invalid`。
+
+规则：
+
+- **哪些段算命中**与 [4.11](#411-统一检索unified-search) 相同：同一份索引、同一条 `body : (…)` 查询，同一单元原文与译文都命中时算一段并给原文，只有译文命中时给译文并标 `matched: "translation"`。标题按同一条 `headingUnitSql` 去掉。文献库搜索的 `match_in` 也用这几条，所以 `passage` 列出的每一篇这里 `total` 都大于 0，没列出的都为 0，`result` 同样；`headingUnitSql` 认不出的标题（如不在章节开头的小标题）两边都算命中，这里只把它排在正文段落之后。例外：列表没查完（`scan_incomplete`）时可能漏列；一篇的结果记录超过 500 条而命中都在其后时，这里是 `total: 0` 加 `truncated: true`。
+- **最好的一条**先取正文，只有参考文献命中时才取参考文献并标 `in_references`。同一组里依次比较：是不是正文段落（结构里 `kind` 为 `text` 或 `list`，且不在 `layout.figure_groups` 里；标题、图注、表格、图中文字、公式排后）、一个片段的范围内含几个检索词、相关度（词频按 BM25 的方式饱和，不含词的稀有程度，不足 150 字符的段按比例降低）、在文中的先后。
+- **命中的位置** `matches` 是 `snippet` 内的 `[start, end)`，按 UTF-16 单位，已排序且互不重叠，按索引的规则比较：大小写、变音符号不计，连字符与上下标分词，连续的中日韩文字是一个短语。命中落在公式里时标整段公式。
+- **公式**是 `$$…$$`，或 `$…$` 且开头的 `$` 后不是空格、结尾的 `$` 前不是空格；结尾的 `$` 后面紧跟数字时，内容里有 `_`、`^`、`\`、`{`、`}` 之一才算公式。所以 `P2$_{1}$2$_{1}$2$_{1}$` 的每个下标都是公式，两个价格之间的文字不是。网页渲染片段要用同一条规则。不长于 300 字符的公式在片段里整段保留或整段略去；更长的公式略去，只有命中词就在它里面时才截取命中词前后的一段，按普通文字给出并去掉它的 `$`，高亮只到命中的词。片段因此不超过 300 字符加两个“…”。
+- **摘要** `abstract`：摘要里有检索词中的任何一个词时给片段与高亮，去标记与匹配同正文；只有标题或作者命中时为 `null`。候选文献同样给。取用次序由界面决定。
+- **加工结果**的检索词与正文同样切分，标点不计，一串中日韩文字保持整串（`resultFtsTokens`，与 `match_in`、统一检索共用）；片段来自记录的字段，位置由 FTS5 `highlight()` 给出。
+- **页码** `page` 从 1 起，取该单元第一个结构段的页；结构里没有页时为 `null`。字节区间、文档版本与 `representation_sha256` 用来在阅读页打开那一段。
+- **代价**只与所给文献有关。一份文档的索引条目是连续写入的，原文在译文之前；先由 `retrieval_entries_scope` 取得每份文档的 rowid 区间，主 PDF 在前，再在每个区间内做 `MATCH … AND rowid BETWEEN`；不调用 `bm25()`，它要数全库的命中。每篇至多看 1,000 段命中与 500 条结果记录，已在原文命中的译文不占名额；超出时 `truncated: true`，计数为“至少”。目录库每次只查 5 篇，已取消的请求在两次之间停下。一次请求内每份结构只读一次，最近 250 份结构与标注留在内存里（版本不变，标注按 ID 取），原文每次按区间读取并核对。`processor_result_fts` 不能按结果读取，所以每篇的记录各在一张临时内存表里用同一个分词器匹配，最好的一条因此不随同页其他文献变化。没有记录的结果（空结果）不算命中。
+- **缺口**：库里没有、已删除或撤回的文献不在 `items` 里，记 `literature-not-found`；正文或标注读不到时只缺这一篇，`passages`（或 `best`）为 `null`，记 `passage-source-unavailable`。索引的状态与 `match_in` 的标记一一对应，文献 ID 为 `null`：`passage-index-stale` 即 `match_index_stale`，照常给出命中；`passage-index-unavailable` 与 `result-index-unavailable` 即 `match_index_unavailable`，没有读，`passages` 或 `results` 为 `null`。库里还没有任何文档时两边都不标。`passage-index-partial` 只说明改查了较慢的旧表，命中不缺。没有结构标注的文档（初稿）不区分参考文献。
 
 ### 4.8 示例与验证
 

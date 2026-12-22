@@ -60,6 +60,14 @@ export const COLLECTION_SCOPES = ["collected", "all", "candidates"] as const;
 export type CollectionScope = (typeof COLLECTION_SCOPES)[number];
 export const MIN_MATERIAL_LEVELS = ["original", "text", "proofread"] as const;
 export type MinMaterialLevel = (typeof MIN_MATERIAL_LEVELS)[number];
+/** Where the words of `text` may match; without it, titles, abstracts and other metadata. */
+export const LIBRARY_MATCH_LOCATIONS = [
+  "all",
+  "bibliography",
+  "passage",
+  "result",
+] as const;
+export type LibraryMatchLocation = (typeof LIBRARY_MATCH_LOCATIONS)[number];
 export const TEXT_LEVELS = ["draft", "proofread"] as const;
 export type TextLevel = (typeof TEXT_LEVELS)[number];
 const QUERY_SORTS = [...LIBRARY_BASE_SORTS, ...DRAFT_FACT_SORTS] as const;
@@ -133,6 +141,7 @@ const trailingOptionalFields = {
   has_image_only_pages: optional(nullable(bool())),
   cited_by_results: optional(nullable(bool())),
   has_unfound_citations: optional(nullable(bool())),
+  match_in: optional(nullable(enumOf(LIBRARY_MATCH_LOCATIONS))),
 };
 
 type BaseQueryFields = typeof headQueryFields &
@@ -223,6 +232,7 @@ const STRIP_NULL_KEYS = [
   "has_image_only_pages",
   "cited_by_results",
   "has_unfound_citations",
+  "match_in",
 ] as const;
 
 export function parseLibraryQueryFromDsl(
@@ -247,6 +257,7 @@ export function parseLibraryQueryFromDsl(
     identifiers: Object.freeze(identifiers),
   };
   for (const key of STRIP_NULL_KEYS) if (out[key] === null) delete out[key];
+  if (out.text === null) delete out.match_in;
   if (out.text_levels !== undefined) {
     if (out.text_levels.length === 0) delete out.text_levels;
     else out.text_levels = Object.freeze([...new Set(out.text_levels)].sort());
@@ -272,7 +283,7 @@ export const SEARCH_LIBRARY_TOOL_SCHEMA = union([
     sort: optional(
       enumOf(["deleted-desc", ...QUERY_SORTS], {
         description:
-          "added-desc/asc uses scope added time; author/venue/publisher-asc/desc put missing values last; >10,000 rows accept indexed sorts.",
+          "added-* uses scope added time; missing values sort last; >10,000 rows accept indexed sorts.",
       }),
     ),
   }),

@@ -137,9 +137,8 @@ import {
   TranslatedPageUnavailableError,
   type TranslatedPageService,
 } from "../translation/translated-page.js";
-import { RetrievalIndexError } from "../retrieval/model.js";
+import { RetrievalIndexError, UnifiedSearchError } from "../retrieval/model.js";
 import { KnowledgeContextError } from "../retrieval/knowledge-query.js";
-import { UnifiedSearchError } from "../retrieval/unified-search.js";
 function isContextLikeError(
   error: unknown,
 ): error is MaterialContextError | KnowledgeContextError | UnifiedSearchError {
@@ -1349,10 +1348,12 @@ export async function startWorkbenchHttp(
                             : "command-rejected";
         if (response.destroyed) return;
         if (
-          error instanceof LibrarySortScopeLimitError &&
+          (error instanceof LibrarySortScopeLimitError ||
+            error instanceof RetrievalStorageError) &&
           !response.headersSent
         ) {
-          json(response, 400, { code: error.code });
+          const status = error instanceof RetrievalStorageError ? 409 : 400;
+          json(response, status, { code: error.code });
           return;
         }
         if (response.headersSent) {
@@ -3203,6 +3204,8 @@ const ARCHIVE_HTTP_READS = [
   "notes",
   "library-counts",
   "library-exact-count",
+  "search-evidence",
+  "search-evidence-passages",
   "processor-runs",
   "literature-results",
   "usage-estimate",
@@ -4387,8 +4390,12 @@ function createQueryHttpHandler(
           response.destroy();
           return;
         }
-        if (error instanceof LibrarySortScopeLimitError) {
-          json(response, 400, { protocol_version: 1, code: error.code });
+        if (
+          error instanceof LibrarySortScopeLimitError ||
+          error instanceof RetrievalStorageError
+        ) {
+          const status = error instanceof RetrievalStorageError ? 409 : 400;
+          json(response, status, { protocol_version: 1, code: error.code });
           return;
         }
         const code = isContextLikeError(error)

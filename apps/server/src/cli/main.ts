@@ -434,6 +434,7 @@ function query(
         ? { needs_metadata: false }
         : {}),
     ...(args.includes("--deleted") ? { deleted: true } : {}),
+    match_in: argument(args, "--match-in"),
     title: argument(args, "--title"),
     author: argument(args, "--author"),
     author_orcids: argumentsOf(args, "--author-orcid"),

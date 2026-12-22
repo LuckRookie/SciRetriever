@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { Application } from "../src/bootstrap/application.js";
+import { expect, vi } from "vitest";
 import { ftsIndexText } from "../src/literature/unicode-casefold.js";
+import { SqliteAnnotationStorage } from "../src/storage/structure-annotations.js";
 import { StoredLibraryState } from "../src/storage/sqlite/library-state.js";
+import type { archiveFixture } from "./archive-fixture.js";
 
 export function finalizeSeededDb(db: DatabaseSync) {
   db.prepare(
@@ -154,4 +157,39 @@ export async function indexWithMarkup(
     "UPDATE retrieval_generations SET entry_count=entry_count+?,fts_count=fts_count+?,content_sha256=?,posting_sha256=?",
   ).run(added, added, "0".repeat(64), "a".repeat(64));
   drainPendingDocFts(db);
+}
+
+export async function runUnifiedRecordsExtract(
+  e: Awaited<ReturnType<typeof archiveFixture>>,
+  key: string,
+  field = "method",
+) {
+  const job = await e.app.processors!.submit({
+    schema_version: 1,
+    idempotency_key: key,
+    name: key,
+    processor: { id: "records", version: "2" },
+    spec: {
+      record_meaning: `Extract ${key}`,
+      fields: [{ name: field, description: field }],
+    },
+    inputs: [{ kind: "literature", literature_id: e.id }],
+  });
+  await e.app.processingTasks!.run(job.job_id);
+  expect((await e.app.processingTasks!.read(job.job_id)).failures).toEqual([]);
+}
+
+/** Annotation reads fail while `failing` says so. */
+export function failAnnotationReads(failing: () => boolean) {
+  const original = SqliteAnnotationStorage.prototype.current;
+  return vi
+    .spyOn(SqliteAnnotationStorage.prototype, "current")
+    .mockImplementation(function (
+      this: SqliteAnnotationStorage,
+      ...args: Parameters<typeof original>
+    ) {
+      return failing()
+        ? Promise.reject(new Error("synthetic read failure"))
+        : original.apply(this, args);
+    });
 }

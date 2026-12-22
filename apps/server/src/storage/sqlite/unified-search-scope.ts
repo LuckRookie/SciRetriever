@@ -1,7 +1,10 @@
 import {
   resolveQueryMaterialLevels,
   UNIFIED_SEARCH_MAX_PASSAGES_PER_LITERATURE,
+  UNIFIED_SEARCH_RRF_K,
+  UNIFIED_SEARCH_STALE_RESULT_WEIGHT,
   type MaterialLevel,
+  type UnifiedSearchGap,
   type UnifiedSearchScope,
 } from "@sciretriever/contracts";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
@@ -26,6 +29,79 @@ const { orderedMembersReady }: typeof import("./library-paging-state.js") =
 const { resolveLibraryTagIds }: typeof import("./tag-engine.js") = await import(
   new URL("./tag-engine" + suffix, import.meta.url).href
 );
+
+const {
+  retrievalDocumentFtsReady,
+}: typeof import("./retrieval-document-fts-schema.js") = await import(
+  new URL("./retrieval-document-fts-schema" + suffix, import.meta.url).href
+);
+
+/** What one branch adds to a hit it ranks at `rank` (from 1). */
+export const rrfScore = (rank: number, stale = false): number =>
+  (stale ? UNIFIED_SEARCH_STALE_RESULT_WEIGHT : 1) /
+  (UNIFIED_SEARCH_RRF_K + rank);
+
+/** The index passage hits are read from; null when there is none to read. */
+export function passageIndex(
+  db: DatabaseSync,
+  gaps: UnifiedSearchGap[],
+): { readonly generationId: string; readonly table: string } | null {
+  const active = db
+    .prepare(
+      "SELECT g.generation_id, g.source_revision, g.status FROM retrieval_active_generation a JOIN retrieval_generations g ON g.generation_id=a.generation_id WHERE a.singleton=1",
+    )
+    .get() as
+    | { generation_id: string; source_revision: number; status: string }
+    | undefined;
+  if (!active || active.status !== "ready") {
+    gaps.push({ code: "passage-index-unavailable", literature_id: null });
+    return null;
+  }
+  const source = db
+    .prepare("SELECT revision FROM retrieval_source_revision WHERE singleton=1")
+    .get() as { revision?: number } | undefined;
+  if (active.source_revision < Number(source?.revision ?? 0))
+    gaps.push({ code: "passage-index-stale", literature_id: null });
+  const ready = retrievalDocumentFtsReady(db, active.generation_id);
+  if (!ready) gaps.push({ code: "passage-index-partial", literature_id: null });
+  return {
+    generationId: active.generation_id,
+    table: ready ? "retrieval_document_fts" : "retrieval_fts",
+  };
+}
+
+/** Without documents there is nothing a missing index could tell. */
+export const hasDocuments = (db: DatabaseSync) =>
+  !!db.prepare("SELECT 1 FROM document_defaults LIMIT 1").get();
+
+/** Only body text makes a passage hit, not the title of its section. */
+export const passageMatch = (ftsQuery: string) =>
+  ftsQuery && `body : (${ftsQuery})`;
+export const passageScoreSql = (table: string) => `bm25(${table}, 4.0, 1.0)`;
+
+/**
+ * Whether a unit is only a heading, which is no passage hit either. `e` names
+ * its retrieval_entries row, `text` its row in the FTS content table (c0 the
+ * section's title, c1 the unit's own words). A titled section opens with its
+ * heading, so its first unit is one also when markup makes it shorter than the
+ * title or it is a translation; only the `s-` sections of the archive builders
+ * open with content. The paper's own title may stand in no titled section. The
+ * byte limits only spare longer units the lookups: headings stay below them.
+ */
+export const headingUnitSql = (e: string, text: string) => `(
+  ${text}.c1=${text}.c0
+  OR (${text}.c0<>'' AND CASE WHEN ${e}.translation_sha256 IS NULL
+      THEN length(${text}.c1)<length(${text}.c0)
+      ELSE ${e}.unit_end_utf8-${e}.unit_start_utf8<2*length(${text}.c0)+64 END
+    AND ${e}.section_id NOT LIKE 's-%' AND ${e}.section_id IS NOT (
+      SELECT before.section_id FROM retrieval_entries before INDEXED BY retrieval_entries_version
+      WHERE before.generation_id=${e}.generation_id AND before.document_version_id=${e}.document_version_id
+        AND before.unit_ordinal<${e}.unit_ordinal
+      ORDER BY before.unit_ordinal DESC LIMIT 1))
+  OR (${e}.unit_end_utf8-${e}.unit_start_utf8<512 AND EXISTS(
+    SELECT 1 FROM literature_search_fts_content paper
+    WHERE paper.c0=${e}.literature_id AND paper.c1=${text}.c1))
+)`;
 
 export const UNIFIED_SMALL_WORKSET_LIMIT = 8_000;
 

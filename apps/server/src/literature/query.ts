@@ -14,6 +14,7 @@ import {
   type LiteratureBibliographySummary,
   LITERATURE_STATUSES,
   LIBRARY_SORT_SCOPE_LIMIT,
+  searchesFullText,
   RELEVANCE_RESULT_LIMIT,
   type LibraryCounts,
   type LibraryExactCount,
@@ -48,8 +49,12 @@ import {
   compareLibraryMemberPositions,
   isWorksetTimeSort,
   libraryWorksetTimeSort,
+  type LibraryHitWindow,
   type LibraryMemberPosition,
+  type LibrarySearchWindow,
+  type LibraryWindowStart,
 } from "./library-workset-order.js";
+export type * from "./library-workset-order.js";
 import {
   sortCursorSpec,
   sortItemValue,
@@ -87,8 +92,13 @@ export interface PdfSelectionOptions {
 export interface PdfSelectionRequest extends PdfSelectionOptions {
   readonly selector: import("@sciretriever/contracts").AcquirePdfSelector;
   readonly ftsQuery: string | null;
+  readonly judged?: LibraryPageQuery["judged"];
 }
-export interface PdfSelection {
+/** Judge these, then ask again: nothing was selected yet. */
+interface Unjudged {
+  readonly unjudged?: readonly PassageOnlyPaper[];
+}
+export interface PdfSelection extends Unjudged {
   readonly counts: import("@sciretriever/contracts").AcquirePdfCounts;
   readonly items: readonly {
     readonly literature_id: import("@sciretriever/contracts").LiteratureId;
@@ -96,10 +106,17 @@ export interface PdfSelection {
   }[];
   readonly next_cursor?: Position | null;
 }
-export interface ParseDocumentSelection {
+export interface ParseDocumentSelection extends Unjudged {
   readonly counts: import("@sciretriever/contracts").ParseDocumentCounts;
   readonly items: PdfSelection["items"];
   readonly next_cursor?: Position | null;
+}
+export interface LibraryRowsPage extends LibrarySearchTotal, Unjudged {
+  readonly rows: readonly SearchSnapshotRow[];
+  readonly tag_backfill_pending?: number;
+  readonly ranking_id?: string;
+  readonly relevance_scored_count?: number;
+  readonly search_window?: LibrarySearchWindow;
 }
 export interface LibraryQueryRepository {
   literatureBibliographies?(
@@ -145,15 +162,7 @@ export interface LibraryQueryRepository {
   librarySearchPage(
     request: LibraryPageQuery,
     signal?: AbortSignal,
-  ): Promise<
-    LibrarySearchTotal & {
-      readonly rows: readonly SearchSnapshotRow[];
-      readonly tag_backfill_pending?: number;
-      readonly ranking_id?: string;
-      readonly relevance_scored_count?: number;
-      readonly search_window?: LibrarySearchWindow;
-    }
-  >;
+  ): Promise<LibraryRowsPage>;
   literatureDetailSnapshot(literatureId: string): Promise<{
     readonly detail: unknown;
   } | null>;
@@ -407,6 +416,7 @@ export function queryFingerprint(query: LibraryQuery): string {
     title: contains(query.title),
     venue: contains(query.venue),
     version_roles: unique(query.version_roles),
+    ...(query.match_in ? { match_in: query.match_in } : {}),
     ...(query.min_material_level
       ? { min_material_level: query.min_material_level }
       : {}),
@@ -439,22 +449,6 @@ export interface Position {
   readonly search_window?: LibrarySearchWindow;
   readonly legacy_newest_rowid?: string;
 }
-export interface LibraryHitWindow {
-  readonly oldest_rowid: string;
-  readonly newest_rowid: string;
-  readonly limit: number;
-  readonly scan_incomplete?: true;
-}
-export interface LibraryMemberWindow {
-  readonly side: "members";
-  readonly newest: LibraryMemberPosition;
-  readonly oldest: LibraryMemberPosition;
-  readonly limit: number;
-  readonly scan_incomplete?: true;
-}
-export type LibrarySearchWindow = LibraryHitWindow | LibraryMemberWindow;
-/** A hit continuation is its exclusive rowid. Member continuations carry a workset key. */
-export type LibraryWindowStart = string | LibraryMemberPosition;
 export type LibraryEffectiveSort = LibrarySort | "deleted-desc";
 export interface LibraryPageQuery {
   readonly query: LibraryQuery;
@@ -466,6 +460,22 @@ export interface LibraryPageQuery {
   readonly fullRelevance?: true;
   readonly relevanceForLargeScope?: true;
   readonly rankingKey?: string;
+  /** Sent when the caller can tell which papers match only in their references. */
+  readonly judged?: {
+    readonly ranking_id: string | null;
+    readonly papers: readonly {
+      readonly literature_id: string;
+      readonly references_only: boolean;
+    }[];
+  };
+}
+/** A paper found by its full text alone, with every passage that matched. */
+export interface PassageOnlyPaper {
+  readonly literature_id: string;
+  readonly passages: readonly {
+    readonly document_version_id: string;
+    readonly unit_ordinal: number;
+  }[];
 }
 export interface LibraryCollectRequest {
   readonly selector: import("@sciretriever/contracts").CollectLiteraturesRequest["selector"];
@@ -1046,6 +1056,12 @@ export async function verifyLiteratureDetailSnapshot(
     metadata_observations: Object.freeze(metadata_observations),
   });
 }
+const matchIndexFlags = (page: LibraryRowsPage) => ({
+  ...(page.match_index_stale && { match_index_stale: true as const }),
+  ...(page.match_index_unavailable && {
+    match_index_unavailable: true as const,
+  }),
+});
 export class LiteratureQueryService {
   constructor(private readonly repository: LibraryQueryRepository) {}
   /** Public current identifiers/title/year read, sharing the repository's snapshot. */
@@ -1469,13 +1485,14 @@ export class LiteratureQueryService {
     );
     signal?.throwIfAborted();
     const window = result.search_window;
+    const incomplete = result.scan_incomplete || window?.scan_incomplete;
     const memberTime =
       window && "side" in window && isWorksetTimeSort(query, sort);
     if (
       result.ranking_id ||
       (relevanceForLargeScope &&
         !after &&
-        (window?.scan_incomplete || result.count_truncated) &&
+        (incomplete || result.count_truncated) &&
         !memberTime)
     )
       sort = "relevance";
@@ -1489,16 +1506,16 @@ export class LiteratureQueryService {
       ...total,
       ...(mode !== "selection" &&
       sort === "relevance" &&
-      (result.total_count > RELEVANCE_RESULT_LIMIT ||
-        result.search_window?.scan_incomplete)
+      (result.total_count > RELEVANCE_RESULT_LIMIT || incomplete)
         ? { relevance_limit: RELEVANCE_RESULT_LIMIT }
         : {}),
       ...(result.relevance_scored_count === undefined
         ? {}
         : { relevance_scored_count: result.relevance_scored_count }),
+      ...(incomplete ? { scan_incomplete: true as const } : {}),
+      ...matchIndexFlags(result),
       ...(ftsQuery && window?.scan_incomplete
         ? {
-            scan_incomplete: true as const,
             scan_side: ("side" in window ? "members" : "hits") as
               | "members"
               | "hits",
@@ -1592,7 +1609,8 @@ export class LiteratureQueryService {
         query.recently_opened ||
         query.intake_batch_ids?.length ||
         query.min_material_level ||
-        typeof query.has_primary_pdf === "boolean"
+        typeof query.has_primary_pdf === "boolean" ||
+        searchesFullText(query)
         ? query
         : undefined,
     );

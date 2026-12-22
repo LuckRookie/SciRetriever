@@ -2,9 +2,7 @@ import {
   UNIFIED_SEARCH_BRANCH_TOP_N,
   UNIFIED_SEARCH_FUSED_BIBLIOGRAPHY_WINDOW,
   UNIFIED_SEARCH_FUSION_CAP,
-  UNIFIED_SEARCH_RRF_K,
   UNIFIED_SEARCH_SINGLE_BIBLIOGRAPHY_WINDOW,
-  UNIFIED_SEARCH_STALE_RESULT_WEIGHT,
   type UnifiedSearchBranchSummary,
   type UnifiedSearchGap,
   type UnifiedSearchKind,
@@ -16,16 +14,16 @@ const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const {
   buildUnifiedScopePredicate,
   dedupeAndCapPassages,
+  headingUnitSql,
+  passageIndex,
+  passageMatch,
+  passageScoreSql,
   resolveSmallWorkset,
+  rrfScore,
 }: typeof import("./unified-search-scope.js") = await import(
   new URL("./unified-search-scope" + suffix, import.meta.url).href
 );
 type PassageCandidate = import("./unified-search-scope.js").PassageCandidate;
-const {
-  retrievalDocumentFtsReady,
-}: typeof import("./retrieval-document-fts-schema.js") = await import(
-  new URL("./retrieval-document-fts-schema" + suffix, import.meta.url).href
-);
 const { rankLibraryMembers }: typeof import("./library-search-rank.js") =
   await import(new URL("./library-search-rank" + suffix, import.meta.url).href);
 const {
@@ -283,46 +281,24 @@ function runPassageBranch(
   summary: UnifiedSearchBranchSummary;
   generationId: string | null;
 } {
-  const active = db
-    .prepare(
-      "SELECT g.generation_id, g.source_revision, g.status FROM retrieval_active_generation a JOIN retrieval_generations g ON g.generation_id=a.generation_id WHERE a.singleton=1",
-    )
-    .get() as
-    | { generation_id: string; source_revision: number; status: string }
-    | undefined;
-  if (!active || active.status !== "ready") {
-    gaps.push({ code: "passage-index-unavailable", literature_id: null });
+  const index = passageIndex(db, gaps);
+  if (!index)
     return {
       refs: [],
       spare: [],
       summary: { matched_in_window: 0, window_truncated: false },
       generationId: null,
     };
-  }
-  const sourceRev = Number(
-    (
-      db
-        .prepare(
-          "SELECT revision FROM retrieval_source_revision WHERE singleton=1",
-        )
-        .get() as { revision?: number } | undefined
-    )?.revision ?? 0,
-  );
-  if (active.source_revision < sourceRev)
-    gaps.push({ code: "passage-index-stale", literature_id: null });
+  const { table: ftsTable, generationId } = index;
   if (!ftsQuery) {
     return {
       refs: [],
       spare: [],
       summary: { matched_in_window: 0, window_truncated: false },
-      generationId: active.generation_id,
+      generationId,
     };
   }
 
-  const docFtsReady = retrievalDocumentFtsReady(db, active.generation_id);
-  if (!docFtsReady)
-    gaps.push({ code: "passage-index-partial", literature_id: null });
-  const ftsTable = docFtsReady ? "retrieval_document_fts" : "retrieval_fts";
   const scopePred = buildUnifiedScopePredicate(
     db,
     request.scope,
@@ -337,7 +313,7 @@ function runPassageBranch(
         refs: [],
         spare: [],
         summary: { matched_in_window: 0, window_truncated: false },
-        generationId: active.generation_id,
+        generationId,
       };
     }
     raw = db
@@ -348,14 +324,16 @@ function runPassageBranch(
            FROM json_each(?) w
            CROSS JOIN retrieval_entries e
              ON e.generation_id=? AND e.kind='document' AND e.literature_id=w.value AND e.is_default=1
+           CROSS JOIN ${ftsTable}_content t ON t.id=e.entry_id
            WHERE ${scopePred.sql}
              AND EXISTS(SELECT 1 FROM ${ftsTable} WHERE rowid=e.entry_id AND ${ftsTable} MATCH ?)
+             AND NOT ${headingUnitSql("e", "t")}
            ORDER BY e.entry_id DESC
            LIMIT ${UNIFIED_PASSAGE_BM25_WINDOW + 1}
          )
          SELECT s.entry_id, s.literature_id, s.document_version_id, s.unit_ordinal,
                 s.translation_sha256, s.translation_language,
-                bm25(${ftsTable}, 4.0, 1.0) AS score
+                ${passageScoreSql(ftsTable)} AS score
          FROM scoped s
          JOIN ${ftsTable} ON ${ftsTable}.rowid=s.entry_id
          WHERE ${ftsTable} MATCH ?
@@ -363,7 +341,7 @@ function runPassageBranch(
       )
       .all(
         JSON.stringify(small.ids),
-        active.generation_id,
+        generationId,
         ...scopePred.args,
         ftsQuery,
         ftsQuery,
@@ -373,14 +351,15 @@ function runPassageBranch(
       .prepare(
         `WITH win AS MATERIALIZED (
            SELECT f.rowid AS entry_id,
-                  bm25(${ftsTable}, 4.0, 1.0) AS score,
+                  ${passageScoreSql(ftsTable)} AS score,
                   e.literature_id, e.document_version_id, e.unit_ordinal,
                   e.translation_sha256, e.translation_language
            FROM ${ftsTable} f
            CROSS JOIN retrieval_entries e ON e.entry_id=f.rowid
+           CROSS JOIN ${ftsTable}_content t ON t.id=e.entry_id
            WHERE ${ftsTable} MATCH ?
              AND e.generation_id=? AND e.kind='document' AND e.is_default=1
-             AND ${scopePred.sql}
+             AND ${scopePred.sql} AND NOT ${headingUnitSql("e", "t")}
            ORDER BY f.rowid DESC
            LIMIT ${UNIFIED_PASSAGE_BM25_WINDOW + 1}
          )
@@ -391,7 +370,7 @@ function runPassageBranch(
       )
       .all(
         ftsQuery,
-        active.generation_id,
+        generationId,
         ...scopePred.args,
       ) as unknown as PassageCandidate[];
   }
@@ -409,14 +388,14 @@ function runPassageBranch(
       window_truncated: windowTruncated,
       ...(total > refs.length ? { capped: true } : {}),
     },
-    generationId: active.generation_id,
+    generationId,
   };
 }
 
 function passageRef(hit: PassageCandidate, rank: number): RankedUnifiedRef {
   return {
     kind: "passage",
-    rrf_score: 1 / (UNIFIED_SEARCH_RRF_K + rank),
+    rrf_score: rrfScore(rank),
     stable_key: `${hit.literature_id}\0${hit.document_version_id}\0${String(hit.unit_ordinal).padStart(10, "0")}`,
     literature_id: hit.literature_id,
     entry_id: Number(hit.entry_id),
@@ -480,7 +459,7 @@ export function executeUnifiedSearchPlan(
         const hit = bib.refs[i]!;
         merged.push({
           kind: "bibliography",
-          rrf_score: 1 / (UNIFIED_SEARCH_RRF_K + i + 1),
+          rrf_score: rrfScore(i + 1),
           stable_key: hit.literature_id,
           literature_id: hit.literature_id,
         });
@@ -488,9 +467,13 @@ export function executeUnifiedSearchPlan(
     }
 
     if (request.kinds.includes("passage")) {
-      // A section title alone does not make a passage hit.
-      const bodyQuery = ftsQuery && `body : (${ftsQuery})`;
-      const pass = runPassageBranch(db, request, bodyQuery, branchTopN, gaps);
+      const pass = runPassageBranch(
+        db,
+        request,
+        passageMatch(ftsQuery),
+        branchTopN,
+        gaps,
+      );
       branchSummary.passage = pass.summary;
       retrievalGeneration = pass.generationId;
       merged.push(...pass.refs.map((hit, i) => passageRef(hit, i + 1)));
@@ -509,11 +492,9 @@ export function executeUnifiedSearchPlan(
       processorWatermark = res.watermark;
       for (let i = 0; i < res.refs.length; i++) {
         const hit = res.refs[i]!;
-        const weight =
-          hit.freshness === "stale" ? UNIFIED_SEARCH_STALE_RESULT_WEIGHT : 1;
         merged.push({
           kind: "result",
-          rrf_score: weight / (UNIFIED_SEARCH_RRF_K + i + 1),
+          rrf_score: rrfScore(i + 1, hit.freshness === "stale"),
           stable_key: `${hit.result_id}\0${hit.record_id}`,
           result_id: hit.result_id,
           record_id: hit.record_id,

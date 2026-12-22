@@ -1,0 +1,326 @@
+import { createHash } from "node:crypto";
+import {
+  parseSearchEvidencePassagesRequest,
+  parseSearchEvidenceRequest,
+  type SearchEvidenceItem,
+  type SearchEvidencePassage,
+  type SearchEvidencePassageCounts,
+  type SearchEvidencePassagesRequest,
+  type SearchEvidencePassagesResponse,
+  type SearchEvidenceResponse,
+  type UnifiedSearchGap,
+} from "@sciretriever/contracts";
+import { resultFtsTokens } from "../literature/phrase-match.js";
+import { ftsMatchQuery } from "../literature/query.js";
+import { ftsQueryPhrases } from "../literature/unicode-casefold.js";
+import type {
+  PaperMatches,
+  PassageMatch,
+  ResultMatch,
+  SearchEvidenceMatches,
+} from "../storage/sqlite/search-evidence.js";
+import type { LocatedPassage } from "../storage/sqlite/unified-search-hydrate.js";
+import type { SqliteWorker } from "../storage/sqlite/worker.js";
+import { type OpenSearches, UnifiedSearchError } from "./model.js";
+import {
+  excerpt,
+  fewAtATime,
+  inReferences,
+  PassageReader,
+  readableExcerpt,
+  Recent,
+  type PassageDocument,
+  type PassageSources,
+} from "./unified-search-passages.js";
+
+/** One read of the catalog takes these papers and lets other reads in. */
+const PAPERS_AT_A_TIME = 5;
+/** Documents kept: 50 papers of a primary PDF and four supplementary ones. */
+const RECENT_DOCUMENTS = 250;
+/** Tried in order when the best one turns out to hold nothing but markup. */
+const BEST_CANDIDATES = 3;
+
+/** A paper's matches; `best` puts the most telling first. */
+interface SortedPassages {
+  readonly counts: SearchEvidencePassageCounts;
+  readonly body: readonly PassageMatch[];
+  readonly references: readonly PassageMatch[];
+  readonly best: readonly PassageMatch[];
+}
+
+const passageKey = (hit: LocatedPassage) =>
+  `${hit.document_version_id}\0${hit.unit_ordinal}`;
+const resultEvidence = ({ text, found, ...result }: ResultMatch) => ({
+  ...excerpt(text, found),
+  ...result,
+});
+
+function abstractEvidence(abstract: string | null, query: string) {
+  if (!abstract) return null;
+  const quoted = readableExcerpt(abstract, ftsQueryPhrases(query));
+  return quoted.matches.length ? quoted : null;
+}
+
+/** Names the list a cursor belongs to; the last passage seen follows. */
+const cursorPrefix = (r: SearchEvidencePassagesRequest) =>
+  `${createHash("sha256")
+    .update(JSON.stringify([r.query, r.literature_id, r.group]))
+    .digest("hex")}\0`;
+/** How many of `matches` stand before the cursor. */
+function cursorOffset(
+  request: SearchEvidencePassagesRequest,
+  matches: readonly PassageMatch[],
+): number {
+  if (request.cursor === null) return 0;
+  const cursor = Buffer.from(request.cursor, "base64url").toString("utf8");
+  const prefix = cursorPrefix(request);
+  const at = matches.findIndex((match) => prefix + match.stable_key === cursor);
+  // Also when the text it stood in was replaced: a new first page is needed.
+  if (at < 0) throw new UnifiedSearchError("unified-search-cursor-invalid");
+  return at + 1;
+}
+
+/**
+ * Why given papers were found: the passages and results a query matches in
+ * them. What it costs depends on those papers, never on the library.
+ */
+export class SearchEvidenceService {
+  // Versions and annotations never change, and a page is asked for again when
+  // the query is refined or one of its papers is selected.
+  private readonly documents = new Recent<PassageDocument>(RECENT_DOCUMENTS);
+  private readonly references = new Recent<ReadonlySet<number>>(
+    RECENT_DOCUMENTS,
+  );
+  /** All matching passages of one paper. */
+  readonly passages = {
+    search: (
+      value: unknown,
+      signal?: AbortSignal,
+    ): Promise<SearchEvidencePassagesResponse> =>
+      this.searches.run(() => this.passagesOf(value, signal), signal),
+  };
+
+  constructor(
+    private readonly repository: Pick<
+      SqliteWorker,
+      "documentVersion" | "searchEvidence" | "unifiedSearchHydrate"
+    >,
+    private readonly sources: PassageSources,
+    private readonly searches: OpenSearches,
+  ) {}
+
+  /** The best evidence of each paper on one page of results. */
+  search(
+    value: unknown,
+    signal?: AbortSignal,
+  ): Promise<SearchEvidenceResponse> {
+    return this.searches.run(() => this.page(value, signal), signal);
+  }
+
+  /** A few papers at a time: a cancelled search stops between them. */
+  private async match(
+    query: string,
+    ids: readonly string[],
+    results: boolean,
+    signal?: AbortSignal,
+  ): Promise<SearchEvidenceMatches> {
+    const parts: SearchEvidenceMatches[] = [];
+    for (let i = 0; i < ids.length; i += PAPERS_AT_A_TIME)
+      parts.push(
+        await this.repository.searchEvidence(
+          {
+            literature_ids: ids.slice(i, i + PAPERS_AT_A_TIME),
+            ftsQuery: ftsMatchQuery(query),
+            phrases: ftsQueryPhrases(query),
+            resultTokens: results
+              ? resultFtsTokens(ftsQueryPhrases(query))
+              : null,
+          },
+          signal,
+        ),
+      );
+    const gaps = new Map(
+      parts.flatMap((part) => part.gaps).map((gap) => [gap.code, gap]),
+    );
+    return {
+      papers: parts.flatMap((part) => part.papers),
+      passages_available: parts.every((part) => part.passages_available),
+      gaps: [...gaps.values()],
+    };
+  }
+
+  /** The units of a document that are its reference list. */
+  private async referenceUnits(id: string): Promise<ReadonlySet<number>> {
+    const { annotations } = this.sources;
+    const { current } = await annotations.state(id);
+    if (!current) return new Set();
+    return this.references.get(current.annotation_id, async () => {
+      const annotation = await annotations.byId(current.annotation_id);
+      const units = annotation?.segment_roles.keys() ?? [];
+      return new Set(
+        [...units].filter((unit) => inReferences(annotation, unit)),
+      );
+    });
+  }
+
+  /** References come second. */
+  private async sort(
+    { passages, passages_truncated: truncated }: PaperMatches,
+    reader: PassageReader,
+  ): Promise<SortedPassages> {
+    const body: PassageMatch[] = [];
+    const references: PassageMatch[] = [];
+    const paragraphs = new Set<PassageMatch>();
+    for (const id of new Set(passages.map((p) => p.document_version_id))) {
+      const [segments, inList] = await Promise.all([
+        reader.segments(id),
+        this.referenceUnits(id),
+      ]);
+      for (const match of passages) {
+        if (match.document_version_id !== id) continue;
+        if (segments.get(match.unit_start_utf8)?.paragraph)
+          paragraphs.add(match);
+        if (inList.has(match.unit_ordinal))
+          references.push({ ...match, in_references: true });
+        else body.push(match);
+      }
+    }
+    const rank = (match: PassageMatch) => Number(paragraphs.has(match));
+    return {
+      counts: {
+        total: body.length + references.length,
+        references: references.length,
+        truncated,
+      },
+      body,
+      references,
+      // The sort is stable: of equals, the first in the paper.
+      best: [...(body.length ? body : references)]
+        .sort(
+          (a, b) =>
+            rank(b) - rank(a) || b.held - a.held || b.relevance - a.relevance,
+        )
+        .slice(0, BEST_CANDIDATES),
+    };
+  }
+
+  /** By the key the match has. */
+  private async locate(
+    refs: readonly PassageMatch[],
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, LocatedPassage>> {
+    const hits = await this.repository.unifiedSearchHydrate(
+      { refs, terms: [] },
+      signal,
+    );
+    return new Map(
+      hits
+        .filter((hit) => hit.kind === "passage")
+        .map((hit) => [passageKey(hit), hit]),
+    );
+  }
+
+  private reader(query: string, signal?: AbortSignal): PassageReader {
+    return new PassageReader(
+      this.repository,
+      this.sources,
+      ftsQueryPhrases(query),
+      signal,
+      this.documents,
+    );
+  }
+
+  private async page(
+    value: unknown,
+    signal?: AbortSignal,
+  ): Promise<SearchEvidenceResponse> {
+    const { query, literature_ids } = parseSearchEvidenceRequest(value);
+    const found = await this.match(query, literature_ids, true, signal);
+    const reader = this.reader(query, signal);
+    const gaps: UnifiedSearchGap[] = [...found.gaps];
+    const gap = (code: string, literature_id: string) =>
+      gaps.push({ code, literature_id });
+    const there = new Set(found.papers.map((paper) => paper.literature_id));
+    for (const id of literature_ids)
+      if (!there.has(id)) gap("literature-not-found", id);
+    const sorted = await fewAtATime(found.papers, (paper) =>
+      signal?.aborted
+        ? Promise.resolve(null)
+        : this.sort(paper, reader).catch(() => null),
+    );
+    const located = await this.locate(
+      sorted.flatMap((passages) => passages?.best ?? []),
+      signal,
+    );
+    const items = await fewAtATime(
+      found.papers.map((paper, i) => ({ paper, passages: sorted[i]! })),
+      async ({ paper, passages }): Promise<SearchEvidenceItem> => {
+        const { literature_id, results } = paper;
+        let best: SearchEvidencePassage | null = null;
+        try {
+          for (const { stable_key } of passages?.best ?? []) {
+            const hit = located.get(stable_key);
+            // Gone since it was matched: the index has just been refreshed.
+            if (!hit) throw new Error("passage missing");
+            best = await reader.evidence(hit);
+            if (best) break;
+          }
+          if (!passages) throw new Error("passages unreadable");
+        } catch {
+          gap("passage-source-unavailable", literature_id);
+        }
+        return {
+          literature_id,
+          passages:
+            passages && found.passages_available
+              ? { ...passages.counts, best }
+              : null,
+          results: results && {
+            ...results,
+            best: results.best && resultEvidence(results.best),
+          },
+          abstract: abstractEvidence(paper.abstract, query),
+        };
+      },
+    );
+    return { items, gaps };
+  }
+
+  private async passagesOf(
+    value: unknown,
+    signal?: AbortSignal,
+  ): Promise<SearchEvidencePassagesResponse> {
+    const request = parseSearchEvidencePassagesRequest(value);
+    const { query, literature_id, group, limit } = request;
+    const found = await this.match(query, [literature_id], false, signal);
+    const gaps: UnifiedSearchGap[] = [...found.gaps];
+    const none = { literature_id, items: [], next_cursor: null, counts: null };
+    const paper = found.papers[0];
+    if (!paper) gaps.push({ code: "literature-not-found", literature_id });
+    if (!paper || !found.passages_available) return { ...none, gaps };
+    const unreadable = { code: "passage-source-unavailable", literature_id };
+    const reader = this.reader(query, signal);
+    const passages = await this.sort(paper, reader).catch(() => null);
+    if (!passages) return { ...none, gaps: [...gaps, unreadable] };
+    const start = cursorOffset(request, passages[group]);
+    const shown = passages[group].slice(start, start + limit);
+    const located = await this.locate(shown, signal);
+    const read = await fewAtATime(shown, async ({ stable_key }) => {
+      const hit = located.get(stable_key);
+      return hit ? reader.evidence(hit).catch(() => undefined) : undefined;
+    });
+    if (read.includes(undefined)) gaps.push(unreadable);
+    return {
+      literature_id,
+      counts: passages.counts,
+      items: read.filter((item) => !!item),
+      gaps,
+      next_cursor:
+        start + shown.length < passages[group].length
+          ? Buffer.from(
+              cursorPrefix(request) + shown.at(-1)!.stable_key,
+            ).toString("base64url")
+          : null,
+    };
+  }
+}

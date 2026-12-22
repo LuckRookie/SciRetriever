@@ -279,6 +279,7 @@ import {
 import { RetrievalIndexService } from "../retrieval/index.js";
 import { KnowledgeContextService } from "../retrieval/knowledge-query.js";
 import { UnifiedSearchService } from "../retrieval/unified-search.js";
+import { inListOrder } from "../retrieval/references-only.js";
 import { MaterialContextService } from "../retrieval/query.js";
 import { ExecutionRepository } from "../storage/execution/repository.js";
 import { ArtifactReclaimer } from "../storage/files/reclamation.js";
@@ -2104,7 +2105,7 @@ async function createApplicationOwned(
       layersStore,
     );
     valueVerifier = new ProcessorValueVerifier(documentRead);
-    const library = new LiteratureQueryService(database);
+    const library = new LiteratureQueryService(inListOrder(database, files));
     articleIdentity = new ArticleIdentityService(
       documentRead,
       library,
@@ -2294,7 +2295,7 @@ async function createApplicationOwned(
       jobs && queue && rawParseStorage && draftDocuments
         ? new DraftBackfillService(
             new DraftBackfillSelection(
-              database,
+              inListOrder(database, files),
               configuration.parsing.archive_profile,
             ),
             jobs,
@@ -3151,7 +3152,7 @@ export async function createQueryApplication(
       queryTranslations,
       queryLayers,
     );
-    const literature = new LiteratureQueryService(database);
+    const literature = new LiteratureQueryService(inListOrder(database, files));
     rawParseRead = new SqliteRawParseStorage(database, files);
     if (rawParseRead) {
       const storage = new SqliteProofreadStorage(database, files);
@@ -3304,7 +3305,7 @@ export async function createQueryApplication(
       importSessions,
       formDraftsPreview: (value, signal) =>
         new DraftBackfillSelection(
-          database,
+          inListOrder(database, files),
           configuration.parsing.archive_profile,
         ).preview(value, signal),
       usageEstimate: (value, signal) => estimating.estimate(value, signal),
