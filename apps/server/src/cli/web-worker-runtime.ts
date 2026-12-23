@@ -312,7 +312,7 @@ export function runWebWorker(
       request.runtime_id,
       request.generation,
       request.apply_state,
-      (value) => send(packet({ event: "apply", request: value })),
+      (value, auto) => send(packet({ event: "apply", request: value, auto })),
       (value) =>
         new Promise<boolean>((resolve) => {
           const nonce = randomUUID();

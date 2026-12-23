@@ -401,7 +401,7 @@ it.each([true, false])(
               .getByRole("region", { name: "任务详情", exact: true })
               .textContent(),
           )
-          .toContain("保存并重启");
+          .toContain("生效后回到此任务重试");
         // The raw code only through “⋯ → 复制诊断信息” (design core rule 8).
         const detail = w.page.getByRole("region", {
           name: "任务详情",

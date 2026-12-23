@@ -6,6 +6,7 @@
 
 - [application.ts](application.ts)：正式 Application 与独立只读 QueryApplication；统一构造业务 owner、共享运行时和资源关闭顺序。
 - [sqlite-tmpdir.ts](sqlite-tmpdir.ts)：库进程启动时按 `<库目录>/tmp`（权限 `0700`）设置进程级 `process.env.SQLITE_TMPDIR`（若外部已设置则不覆盖，门户进程不调用），使 C 侧 SQLite 的排序与建索引溢出文件（`etilqs_*`）统一落在库目录下。
+- [supervised.ts](supervised.ts)：告诉换代的一方，工作台此刻有哪些请求、画面与导入会被切断。
 - [workbench.ts](workbench.ts)：正式工作台、独立阅读/维护页与 synthetic Browser 预览的组装；把 HTTP 意图交给既有 owner。
 
 ## 模型与能力运行时
@@ -20,7 +21,7 @@
 - 没有初始 Literature 时，Browser 投影明确为未选择；随后真实任务内部的文章会话通过同一 `browserCollaboration` 连接工作台。
 - PDF Completion Job 和解析/分析/综合等加工任务复用同一 `ProcessingTaskService` 与 ExecutionRepository；`taskHttpAdapters` 仅完成协议适配。
 - 查询和维护路由由 HTTP 层共享，不增加另一监听端口，也不让普通查询触发加工。
-- catalog 和资产根由启动快照固定；保存 `[paths]` 或其他普通配置后，页面报告需要重启，当前对象图不会自动迁移、创建或切换数据。
+- catalog 和资产根由启动快照固定；保存配置只由换代生效（`configuration/apply.ts`），当前对象图不会自动迁移、创建或切换数据。
 - 仅对不存在的目标执行 create-if-absent 初始化；已有库继续通过迁移门验证，不自动升级、替换或搬迁。自定义目标父目录须已存在。
 - 关闭时先停止并排空 HTTP 请求，再停止 Browser/任务运行时、查询 reader 和 Application；各入口返回的 `close()` 应由调用方释放。
 

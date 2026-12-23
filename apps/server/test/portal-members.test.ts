@@ -547,7 +547,12 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
     const stub = (hasActiveWork: () => Promise<boolean>, activeWrites = 0) =>
       ({
         application: { importSessions: { hasActiveWork } },
-        transportBusy: () => ({ activeWrites, webSockets: 0, sseStreams: 0 }),
+        transportBusy: () => ({
+          activeWrites,
+          activeReads: 0,
+          webSockets: 0,
+          sseStreams: 0,
+        }),
       }) as unknown as Parameters<typeof inspectWorkerBusy>[0];
     let tries = 0;
     const flaky = () =>

@@ -157,7 +157,7 @@ function PathRow({
           </FormLine>
           {done ? (
             <FormNote tone="done" role="status">
-              已保存，重启服务后生效；已有文件不会移动。
+              已保存，点页头的“应用配置”后生效；已有文件不会移动。
             </FormNote>
           ) : null}
           {save.isError ? (
@@ -215,7 +215,7 @@ export function SystemSettings({
     [
       open ? `有 ${open} 项需要配置` : "",
       runtime.state === "restart-required"
-        ? "已保存的配置需重启服务后生效"
+        ? "已保存的配置尚未生效"
         : runtime.state === "current" && !open
           ? "配置与运行中的一致"
           : "",

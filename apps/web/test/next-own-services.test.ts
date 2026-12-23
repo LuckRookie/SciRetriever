@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Page } from "playwright";
+import type { Page, Route } from "playwright";
 import { expect, it } from "vitest";
 import { WORKBENCH_TEST_PASSWORD } from "../../server/test/workbench-auth-fixture.js";
 import { startPortal } from "./portal-fixture.js";
@@ -194,6 +194,64 @@ it("lets the administrator provide models and parsing, and a member choose them 
     );
     await shoot(member, "F21-member-models-offered");
 
+    // The page header (page specs “设置 → 保存”), in each state a save
+    // can be in; the service's answers are changed on the way.
+    const applying = member.locator(".apply-configuration");
+    const patched = (path: string, changes: object) =>
+      [
+        (url: URL) => url.pathname === path,
+        async (route: Route) => {
+          const response = await route.fetch();
+          const body = (await response.json()) as { result: object };
+          await route.fulfill({
+            response,
+            json: { ...body, result: { ...body.result, ...changes } },
+          });
+        },
+      ] as const;
+    const idle = {
+      queued: 0,
+      running: 0,
+      foreground: 0,
+      probes: 0,
+      browser_transfers: 0,
+    };
+    for (const [name, state, text, button] of [
+      [
+        "waiting",
+        { state: "pending", blockers: { ...idle, running: 2 } },
+        "当前任务结束后生效",
+        0,
+      ],
+      ["now", { state: "pending", blockers: idle }, "正在应用…", 0],
+      [
+        "failed",
+        { state: "failed", reason: "模型服务 mine 没有填密钥。" },
+        "尚未应用：模型服务 mine 没有填密钥。应用配置",
+        1,
+      ],
+      ["stopped", { state: "failed", reason: null }, "应用失败应用配置", 1],
+      ["person", { state: "idle" }, "应用配置", 1],
+    ] as const) {
+      const answers = [
+        patched("/api/configuration/apply", state),
+        patched("/api/configuration/sources", { restart_required: true }),
+      ];
+      for (const [url, answer] of answers) await member.route(url, answer);
+      await settings(member, portal.origin, "models");
+      await expect.poll(() => applying.textContent()).toBe(text);
+      expect(await applying.getByRole("button").count()).toBe(button);
+      await shoot(member, `apply-${name}`);
+      await member.unrouteAll({ behavior: "wait" });
+    }
+    await settings(member, portal.origin, "models");
+    await work(member, "默认模型").waitFor();
+    expect(await applying.count()).toBe(0);
+
+    // Opened anew, the page has the works on the default model folded.
+    await foldOthers(member).click();
+    await work(member, "文献标注").waitFor();
+
     // The menu: the default first, then the sources; a model that cannot
     // read images is grey for 全文校订 and says why.
     await member.getByRole("button", { name: "全文校订", exact: true }).click();
@@ -241,6 +299,19 @@ it("lets the administrator provide models and parsing, and a member choose them 
     await adding
       .getByRole("textbox", { name: "模型服务名称", exact: true })
       .fill("mine");
+    // Meanwhile the choice above applies by itself: their library restarts,
+    // and the page stays where it is with what is being filled in.
+    const settled = async () => {
+      await applying.getByText("正在应用…").waitFor({ timeout: 30_000 });
+      await applying.waitFor({ state: "detached", timeout: 60_000 });
+    };
+    await settled();
+    expect(new URL(member.url()).pathname).toBe("/");
+    expect(
+      await adding
+        .getByRole("textbox", { name: "模型服务名称", exact: true })
+        .inputValue(),
+    ).toBe("mine");
     const address = adding.getByRole("textbox", {
       name: "模型服务地址",
       exact: true,
@@ -279,17 +350,7 @@ it("lets the administrator provide models and parsing, and a member choose them 
       .fill("m1");
     await model.getByRole("button", { name: "添加", exact: true }).click();
     await member.locator('[data-item="model:mine/m1"]').waitFor();
-    // Their own default: the works without a choice follow it. The page
-    // reads the directory again after the save, here slowly: 应用配置 waits
-    // for it, else it would apply the revision before the save (refused).
-    await member.route(
-      (url) => url.pathname === "/api/configuration/sources",
-      async (route) => {
-        await new Promise((done) => setTimeout(done, 1500));
-        await route.continue();
-      },
-      { times: 1 },
-    );
+    // Their own default: the works without a choice follow it.
     await choose(member, "默认模型", /^m1/u);
     await expect
       .poll(() => work(member, "默认模型").textContent())
@@ -301,29 +362,8 @@ it("lets the administrator provide models and parsing, and a member choose them 
       await member.locator('[data-item="model:mine/m1"]').textContent(),
     ).toContain("用于默认模型、摘要与分析");
     await shoot(member, "F21-member-models-own");
-    // 应用配置 restarts their library alone.
-    // The status may come and go between two polls: the accepted request is
-    // what the wait holds on to (its URL carries the client id).
-    await Promise.all([
-      member.waitForResponse(
-        (r) =>
-          r.url().includes("/api/configuration/apply") &&
-          r.request().method() === "POST",
-      ),
-      member.getByRole("button", { name: "应用配置" }).click(),
-    ]);
-    // The page waits for the restart quietly and, once it ends, without a
-    // reload: the button does not come back and the choice stays.
-    const applying = member.getByText(/将在任务结束后生效|正在重启/u);
-    await expect
-      .poll(
-        async () =>
-          (await applying.count()) === 0 &&
-          (await member.getByRole("button", { name: "应用配置" }).count()) ===
-            0,
-        { timeout: 90_000, interval: 1000 },
-      )
-      .toBe(true);
+    // It applies by itself, without a reload, and leaves nothing behind.
+    await settled();
     await member.reload();
     await expect
       .poll(() => work(member, "默认模型").textContent(), { timeout: 30_000 })
@@ -436,13 +476,27 @@ it("lets the administrator provide models and parsing, and a member choose them 
     expect(await readFile(layer, "utf8")).toMatch(/"?source"? = "shared"/u);
     // No longer offered: the choice is grey and says why.
     await settings(admin, portal.origin, "fulltext");
-    const unshare = admin.waitForResponse(
-      (r) => new URL(r.url()).pathname === "/api/configuration/publish-json",
-    );
+    // It may fall in the moment the save before it is applied: the page
+    // then sends it again.
+    const refused: unknown[] = [];
+    const unshare = admin.waitForResponse(async (r) => {
+      if (new URL(r.url()).pathname !== "/api/configuration/publish-json")
+        return false;
+      if (r.status() === 200) return true;
+      refused.push(await r.json().catch(() => r.status()));
+      return false;
+    });
     await admin
       .getByRole("switch", { name: "向成员提供解析服务", exact: true })
       .press("Space");
-    expect((await unshare).status()).toBe(200);
+    await unshare.catch((cause: unknown) => {
+      throw new Error(JSON.stringify(refused), { cause });
+    });
+    // Refused as it restarts, or just after under the page's old grant.
+    for (const answer of refused)
+      expect(["configuration-apply-busy", "authentication-required"]).toContain(
+        (answer as { code?: unknown }).code,
+      );
     await expect
       .poll(
         async () => {

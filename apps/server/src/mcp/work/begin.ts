@@ -126,7 +126,7 @@ export async function modelProblems(
       `${ready.configured ? "现在选的模型做不了这件事" : "还没有配置模型"}。请使用者在网页“设置 → 模型”里${ready.configured ? "换一个能看图的" : "配置"}。`,
     parsing &&
       !app.rawParsing &&
-      "还没有配置解析服务。请使用者在网页“设置 → 全文处理”里配置，按提示重启服务。",
+      "还没有配置解析服务。请使用者在网页“设置 → 全文处理”里配置，保存后自动生效。",
     await spent("agents", "模型"),
     parsing && (await spent("parsing", "解析")),
   ].filter((problem): problem is string => !!problem);

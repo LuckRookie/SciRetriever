@@ -2752,7 +2752,15 @@ export class ImportSessionService extends ImportSessionReadService {
   }
   /** True only when work is running now or a durable auto-advancing batch awaits pickup. */
   async hasActiveWork(): Promise<boolean> {
-    if (
+    if (this.hasRunningWork()) return true;
+    return hasPendingDurableImport(
+      await this.read<StoredImportSession[]>({ op: "active" }),
+      this.now(),
+    );
+  }
+  /** Work under way in this process; a batch waiting for a person is not. */
+  hasRunningWork(): boolean {
+    return (
       [
         this.confirmations,
         this.admissions,
@@ -2765,11 +2773,6 @@ export class ImportSessionService extends ImportSessionReadService {
       this.autoAdmitting > 0 ||
       this.fileItems.hasActiveRecognition() ||
       this.lookupItems.hasActiveRecognition()
-    )
-      return true;
-    return hasPendingDurableImport(
-      await this.read<StoredImportSession[]>({ op: "active" }),
-      this.now(),
     );
   }
   private async confirmOwned(id: string): Promise<IntakeBatch> {

@@ -200,7 +200,9 @@ describe("formal Web launch and database binding", () => {
         await catalogForm
           .getByRole("button", { name: "保存", exact: true })
           .click();
-        await catalogForm.getByText("已保存，重启服务后生效").waitFor();
+        await catalogForm
+          .getByText("已保存，点页头的“应用配置”后生效")
+          .waitFor();
         const artifactsForm = await openPath(page, "文件存放位置");
         await artifactsForm
           .getByRole("textbox", { name: "文件存放位置", exact: true })
@@ -208,7 +210,9 @@ describe("formal Web launch and database binding", () => {
         await artifactsForm
           .getByRole("button", { name: "保存", exact: true })
           .click();
-        await artifactsForm.getByText("已保存，重启服务后生效").waitFor();
+        await artifactsForm
+          .getByText("已保存，点页头的“应用配置”后生效")
+          .waitFor();
         expect((await owner.read()).configuration.paths).toMatchObject({
           catalog_path: nextCatalog,
           artifact_root: nextArtifacts,

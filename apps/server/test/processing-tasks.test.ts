@@ -1062,6 +1062,9 @@ describe("durable product processing tasks", () => {
           const stmt = raw.prepare(
             "INSERT INTO execution_jobs(job_id,target_kind,selector_json,policy_version,status,idempotency_key,created_at,finished_at) VALUES(?,?,?,?,?,?,?,NULL)",
           );
+          const started = raw.prepare(
+            "INSERT INTO execution_events(event_id,job_id,sequence,kind,payload_json,created_at) VALUES(?,?,1,'task-start-requested','{}',?)",
+          );
           for (let i = 0; i < count; i++) {
             const n = offset + i;
             const status = n % 3 === 0 ? "running" : "queued";
@@ -1077,6 +1080,11 @@ describe("durable product processing tasks", () => {
               "v1",
               status,
               `idem-${String(n).padStart(5, "0")}`,
+              createdAt,
+            );
+            started.run(
+              `start-${n}`,
+              `job-${String(n).padStart(5, "0")}`,
               createdAt,
             );
           }

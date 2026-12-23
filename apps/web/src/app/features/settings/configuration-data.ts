@@ -53,7 +53,7 @@ export function runtimeStatus(value: JsonRecord) {
     value.runtime_configuration_current === false;
   if (ordinaryConfigurationPending)
     messages.push(
-      "配置已保存；当前服务的浏览器与任务运行仍使用启动时的配置，重启服务后生效。连接测试读取已保存的配置。",
+      "配置已保存；当前服务的浏览器与任务运行仍使用启动时的配置，应用后生效。连接测试读取已保存的配置。",
     );
   else if (value.runtime_configuration_current === true)
     messages.push(
@@ -61,7 +61,7 @@ export function runtimeStatus(value: JsonRecord) {
     );
   if (parserNeedsRestart)
     notes.push(
-      "服务启动时缺少 MinerU 凭据，解析服务未启用。保存凭据后，连接测试可验证当前服务；实际解析须重启服务后生效。",
+      "服务启动时缺少 MinerU 凭据，解析服务未启用；补上凭据、配置生效后启用。",
     );
   else if (parserRuntime?.assembled === false)
     notes.push(
@@ -73,7 +73,7 @@ export function runtimeStatus(value: JsonRecord) {
     );
   if (sourceNeedsRestart)
     notes.push(
-      `服务启动时未能启用所选来源（${unavailableSources.join("、")}）。保存凭据后，连接测试读取当前凭据；来源功能须重启服务后生效。`,
+      `服务启动时缺少所选来源（${unavailableSources.join("、")}）的凭据，来源未启用；补上凭据、配置生效后启用。`,
     );
   else if (runtimeCapabilities === null)
     messages.push("当前服务的运行状态无法确认。连接测试仍读取已保存的配置。");

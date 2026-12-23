@@ -47,6 +47,7 @@ import {
   acquisitionConfigurationFailure,
   configuredAcquisitionRoutes,
 } from "./acquisition-selection.js";
+import { unmanagedApply } from "./unmanaged-apply.js";
 import {
   currentSourceState,
   readSourceState,
@@ -78,25 +79,6 @@ export const sourceDetails = (
   field?: string,
 ): SourceTechnicalDetails => ({
   diagnostics: code ? [{ code, scope, ...(field ? { field } : {}) }] : [],
-});
-export const unmanagedApply = (): ConfigurationApplyState => ({
-  managed: false,
-  runtime_id: null,
-  generation: null,
-  state: "unmanaged",
-  request_id: null,
-  target_binding_revision: null,
-  current_binding_revision: null,
-  can_cancel: false,
-  updated_at: new Date().toISOString(),
-  problem: null,
-  blockers: {
-    queued: 0,
-    running: 0,
-    foreground: 0,
-    probes: 0,
-    browser_transfers: 0,
-  },
 });
 type Presence = ReturnType<typeof bundlePreview>;
 export function hasSourceField(

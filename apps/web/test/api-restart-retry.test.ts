@@ -95,6 +95,27 @@ describe("ApiClient library-restarting auto-retry", () => {
     expect(errorMessage(error)).toBe("文献库正在重启，稍后自动重试。");
   });
 
+  it("sends a configuration save again when the save before it is being applied, and no other request", async () => {
+    const busy = { code: "configuration-apply-busy" };
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse(409, busy))
+      .mockResolvedValueOnce(jsonResponse(200, { ok: true }))
+      .mockResolvedValueOnce(jsonResponse(409, busy));
+
+    const api = new ApiClient();
+    const saving = api.request("/api/configuration/publish-json", {});
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await saving).toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const error = await api
+      .request("/api/tasks", {})
+      .catch((cause: unknown) => cause);
+    expect((error as ApiError).code).toBe("configuration-apply-busy");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("does not auto-retry on 503 library-unavailable and keeps its wording", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")

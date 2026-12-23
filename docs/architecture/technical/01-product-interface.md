@@ -710,7 +710,16 @@ React以React Aria管理键盘/焦点/浮层，TanStack Query管理请求生命�
 
 正式 `web` 命令是前台父进程，使用当前 Node 和随包私有入口 fork 一个 worker，不打开 catalog、不装配第二个 Application、不提供父进程 HTTP。worker 持有 Application/HTTP；直接嵌入 startProductionWorkbench 未注入 lifecycle 时为 unmanaged。来源目录、单源保存/测试与 apply 均经 configuration-operations 共享边界，接口封套为 protocol_version=1/result；来源合同与存储规则见[来源目录](03-literature-materials.md#310-来源目录与安全测试)。
 
-apply 绑定 runtime_id、generation、request_id 与保存的 binding revision。同目标在途幂等，不同目标冲突；等待中目标变化产生 stale failure。先回送并 flush 202，再异步交接。waiting/draining 可取消，commit 后不可取消。状态包括 unmanaged/idle/waiting/draining/stopping/starting/applied/cancelled/failed；blockers 分 queued、running、foreground、probes、browser_transfers，原因码仅在安全 problem 技术详情中。
+**保存后自动应用**：经服务保存的配置（普通配置、来源、凭据、成员的账号层）使 binding revision 与运行中的不同时，由库进程自己应用，不依赖网页开着。分两段：
+
+1. **等空闲，不占任何锁**（状态 pending）：最后一次保存后静 5 秒，然后每 5 秒看一次。没有任何 blocker、也没有别的进程占用这个库才往下走；期间新工作照常准入，又有保存就重新计时，目标是最后保存的版本。正在应答的请求（含上传、下载与连接测试；事件流和 MCP 客户端的 GET 流一直开着，不算）、观看中的浏览器画面和本进程正在做的导入计入 foreground。别的进程的占用从内核的锁表里读，不去试锁。
+2. **切换**：先做启动前校验，再走下面的交接，不可取消。取到锁后若发现又有工作，立即放锁回到第 1 段，不持专用 intent 等待。
+
+以下不自动应用，由人点“应用配置”：`[paths]` 与运行中的不同（同一份配置里的其他改动一起留给人，因为换过去可能新建空库）；配置文件被直接修改（等待中被改也停下；成员只看自己那一层，管理员同时改了系统层就按新的合成结果继续等）。校验不通过时状态为 failed，`reason` 是给人看的原因；旧的一代继续服务，不重试，下一次保存再触发。旧的一代退出之后新的一代起不来时，下一次有人访问再启动（[账号与门户 3.2](10-accounts.md#32-库进程的启动与就绪)）。
+
+下面是交接本身，人点“应用配置”时从头走，等待期间持专用 intent。
+
+apply 绑定 runtime_id、generation、request_id 与保存的 binding revision。同目标在途幂等，不同目标冲突；等待中目标变化产生 stale failure。先回送并 flush 202，再异步交接。人发起的 waiting/draining 可取消，commit 后不可取消。状态包括 unmanaged/idle/pending/waiting/draining/stopping/starting/applied/cancelled/failed；blockers 分 queued（只算已请求启动的；只保存未启动的任务换代后原样还在）、running、foreground、probes、browser_transfers，原因码仅在安全 problem 技术详情中。
 
 每次异步取锁、释放锁或检查返回后，在写交接状态前重新核对本请求身份；取消后迟到的锁不能恢复 waiting/draining，旧请求异常不能改写后继请求。并发同目标请求在配置读取后再次合并为同一在途 receipt；迟到的取消确认只处理其原请求。
 
@@ -1272,7 +1281,7 @@ secret/Cookie 不泄漏。当前 TypeScript 验证使用合成临时 home、测�
 | 显式 probe            | 每次测试新建 `ConfigurationProbeSession` | 保存后的下一次 probe 使用新配置，结束确定性 close          |
 | 当前请求的凭据        | 已组装 adapter 派发每次请求之前          | 下一请求看到撤销/轮换；已进入 transport 的请求按原授权结算 |
 
-`configuration_revision` 与保存的 snapshot revision 分开比较。普通参数保存成功并不等于现有 Browser/Jobs 对象图已经重组装。启动时未组装的能力也不会因后来补 key 自动出现；必须重启/重建 Application。已组装能力的新请求能够重新授权凭据，两者不能合并成一个“保存后立即生效”的承诺。
+`configuration_revision` 与保存的 snapshot revision 分开比较。普通参数保存成功并不等于现有 Browser/Jobs 对象图已经重组装。启动时未组装的能力也不会因后来补 key 就在原对象图里出现；要换代重建 Application（[4.3.3](#433-web-守护与应用配置)）。已组装能力的新请求能够重新授权凭据，两者不能合并成一个“保存后立即生效”的承诺。
 
 Metadata、授权 Acquisition、Agents 的 HTTP POST 和远程 MinerU `/parse` 在新外部动作边界复核当前凭据。必需凭据缺失在本地拒绝，再进入 transport 就太迟；允许匿名的公开来源维持其原本无 key 行为。loopback 服务继续禁止携带远程 credential，origin 改变不复用旧授权。
 

@@ -744,20 +744,8 @@ max_input_bytes = 250000
     await expectProbeStatus(alice.call, "browser-model", null, true, 403);
     await expectProbeStatus(alice.call, "parse", null, false, 403);
 
-    // 6. Alice applies configuration -> ONLY Alice's library worker restarts (gen 2);
+    // 6. What Alice saved applies by itself -> ONLY Alice's library worker restarts (gen 2);
     //    Admin's and Bob's worker PIDs stay identical!
-    const dirBeforeApply = (await (
-      await alice.call("/api/configuration/sources")
-    ).json()) as {
-      result: { binding_revision: string; runtime: { runtime_id: string } };
-    };
-    const applyRes = await alice.call("/api/configuration/apply", {
-      request_id: randomUUID(),
-      runtime_id: dirBeforeApply.result.runtime.runtime_id,
-      target_binding_revision: dirBeforeApply.result.binding_revision,
-    });
-    expect(applyRes.status).toBe(202);
-
     const aliceGen2 = await waitFor(() =>
       diagnostics.find(
         (d) =>

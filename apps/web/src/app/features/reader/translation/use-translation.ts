@@ -86,7 +86,7 @@ function message(error: unknown): string {
   if (failure) return failure;
   if (error instanceof ApiError) {
     if (error.code === "translation-model-unavailable")
-      return "所选模型不可用，请更换模型，或在设置中登记模型后重启服务。";
+      return "所选模型不可用，请更换模型，或在设置中登记模型。";
     if (error.code === "translation-unavailable") return "当前服务未开启翻译。";
     if (error.code === "invalid-command")
       return `选中的文字过长或为空，一次最多 ${TRANSLATION_MAX_CHARS} 字。`;

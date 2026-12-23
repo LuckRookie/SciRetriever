@@ -510,7 +510,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       await section("系统");
       await expect
         .poll(() => runtimeState.textContent())
-        .toContain("已保存的配置需重启服务后生效");
+        .toContain("已保存的配置尚未生效");
       expect(pageErrors).toEqual([]);
       const closingWorkbench = workbench;
       const closeApplication = closingWorkbench.application.close.bind(

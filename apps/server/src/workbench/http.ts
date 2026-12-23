@@ -1062,10 +1062,16 @@ export interface WorkbenchHttpServer {
     readonly sseStreams: number;
     readonly webSockets: number;
     readonly activeWrites: number;
+    readonly activeReads: number;
   };
   close(): Promise<void>;
 }
 
+/** An MCP client's GET stays open for as long as the client likes. */
+function requestKind({ method, url }: IncomingMessage) {
+  if (method === "POST" || method === "DELETE") return "writes";
+  return url?.split("?")[0] === "/mcp" ? "streams" : "reads";
+}
 /** Deadlines cover receiving the body, never the duration of an admitted operation. */
 function guardRequestBody(
   request: IncomingMessage,
@@ -1270,7 +1276,7 @@ export async function startWorkbenchHttp(
       );
   const sharedView = options.sharedView ?? ownedSharedView!;
   const pending = new Set<Promise<void>>();
-  let activeHttpWrites = 0;
+  const inFlight = { writes: 0, reads: 0, streams: 0 };
   const stopUploads = new AbortController();
   let closing = false;
   const queryHandler = options.query
@@ -1291,9 +1297,8 @@ export async function startWorkbenchHttp(
     },
     (request, response) => {
       guardRequestBody(request, response, options.uploadIdleTimeoutMs);
-      const isWriteRequest =
-        request.method === "POST" || request.method === "DELETE";
-      if (isWriteRequest) activeHttpWrites++;
+      const kind = requestKind(request);
+      inFlight[kind]++;
       const operation = withoutRestartAdmission(() =>
         handle(request, response),
       ).catch((error: unknown) => {
@@ -1427,17 +1432,14 @@ export async function startWorkbenchHttp(
         });
       });
       pending.add(operation);
-      void operation.then(
-        () => {
-          if (isWriteRequest) activeHttpWrites--;
-          pending.delete(operation);
-        },
-        () => {
-          if (isWriteRequest) activeHttpWrites--;
-          pending.delete(operation);
-          response.destroy();
-        },
-      );
+      const settled = () => {
+        inFlight[kind]--;
+        pending.delete(operation);
+      };
+      void operation.then(settled, () => {
+        settled();
+        response.destroy();
+      });
     },
   );
   async function handle(
@@ -3122,7 +3124,8 @@ export async function startWorkbenchHttp(
     transportBusy: () => ({
       sseStreams: streams.size,
       webSockets: screencast.activeCount(),
-      activeWrites: activeHttpWrites,
+      activeWrites: inFlight.writes,
+      activeReads: inFlight.reads,
     }),
     close: async () => {
       if (closing) return;

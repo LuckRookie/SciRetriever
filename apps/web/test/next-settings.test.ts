@@ -118,14 +118,14 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
       .getByRole("region", { name: "运行状态" })
       .locator(".settings-runtime-note");
     await expect.poll(() => note.textContent()).toContain("core");
-    expect(await note.textContent()).toContain("重启服务后生效");
+    expect(await note.textContent()).toContain("配置生效后启用");
     expect(
       await page
         .getByRole("region", { name: "运行状态" })
         .getByRole("button", { name: "技术详情" })
         .count(),
     ).toBe(0);
-    expect(await runtime.textContent()).toContain("重启服务后生效");
+    expect(await runtime.textContent()).toContain("尚未生效");
     expect(await runtime.textContent()).not.toContain("core");
     expect(await runtime.getAttribute("data-state")).toBe("restart-required");
     await tab("文献来源与 PDF");
@@ -235,7 +235,7 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
       ),
     ).not.toContain(syntheticSecret);
     await tab("系统");
-    expect(await runtime.textContent()).toContain("重启服务后生效");
+    expect(await runtime.textContent()).toContain("尚未生效");
     expect(await note.textContent()).toContain("core");
     expect(await runtime.getAttribute("data-state")).toBe("restart-required");
     expect(w.errors).toEqual([]);

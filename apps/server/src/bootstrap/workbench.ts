@@ -1,5 +1,6 @@
 import { machineBusinessRoutes } from "./machine-routes.js";
 import { RestartAdmission } from "../application/restart-admission.js";
+import { supervised } from "./supervised.js";
 import type { ConfigurationLifecycle } from "../configuration/apply.js";
 import { sourceConfiguration } from "../configuration/sources.js";
 import {
@@ -232,6 +233,7 @@ function configurationHttpAdapter(
   ) => {
     const updated = await promise.then(updateLibraryState);
     if (!isLayered) await onSystemConfigurationPublished?.(sections);
+    await lifecycle?.saved();
     return readPublicSnapshot(signal).catch(() => updated);
   };
   const opSeams = { ...probeSeams, network: application.networkBudget };
@@ -245,11 +247,10 @@ function configurationHttpAdapter(
         signal,
         opSeams,
       );
-      if (
-        !isLayered &&
-        (operation === "source-save" || operation === "source-selection")
-      )
-        await onSystemConfigurationPublished?.(["sources"]);
+      if (operation === "source-save" || operation === "source-selection") {
+        if (!isLayered) await onSystemConfigurationPublished?.(["sources"]);
+        await lifecycle?.saved();
+      }
       return result;
     },
     runtime_revision: application.configuration_revision,
@@ -293,6 +294,7 @@ function configurationHttpAdapter(
               signal,
             );
             await updateLibraryState(result.snapshot);
+            await lifecycle?.saved();
             return result;
           },
         }
@@ -322,6 +324,7 @@ function configurationHttpAdapter(
         else if (edit.namespace === "mineru") sections.push("parsing");
         await onSystemConfigurationPublished?.(sections);
       }
+      await lifecycle?.saved();
       return application.configurationStatus(signal);
     },
   };
@@ -714,7 +717,7 @@ async function startProductionWorkbenchOwned(
         options.onSystemConfigurationPublished,
       ),
     });
-    return { ...http, session, application: app, close };
+    return supervised(options, { ...http, session, application: app, close });
   } catch (error) {
     try {
       await close();

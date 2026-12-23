@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   parseConfigurationApplyRequest,
   parseConfigurationApplyCancelRequest,
@@ -9,17 +10,30 @@ import type { Application } from "../bootstrap/application.js";
 import {
   sourceConfiguration,
   sourceDetails,
-  unmanagedApply,
   SourceConfigurationError,
   type SourceConfigurationOwner,
 } from "./sources.js";
+import { unmanagedApply } from "./unmanaged-apply.js";
+import { LayeredConfigurationOwner } from "./account-layer.js";
 import { sourceProbes } from "./source-probes.js";
-import { preflightConfigurationBeforeApply } from "./startup-preflight.js";
+import {
+  ConfigurationStartupPreflightError,
+  preflightConfigurationBeforeApply,
+} from "./startup-preflight.js";
+
+/** How long after the last save, and between two looks at a busy library. */
+const QUIET_MS = 5_000;
+/** Once handing over has begun no new work is taken. */
+const HANDING_OVER = ["waiting", "draining", "stopping"];
 export interface ConfigurationLifecycle {
   state(): ConfigurationApplyState;
   request(value: unknown): Promise<ConfigurationApplyState>;
   cancel(value: unknown): Promise<ConfigurationApplyState>;
   flushed(): void;
+  /** Requests being answered, browser views being watched, imports running. */
+  serving: () => number;
+  /** After every save through the service; never fails the save. */
+  saved(): Promise<void>;
   bind(application: Application, sources: SourceConfigurationOwner): void;
 }
 export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
@@ -27,11 +41,19 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
   private sources: SourceConfigurationOwner | undefined;
   private current: ConfigurationApplyState;
   private unflushed: ConfigurationApplyRequest | undefined;
+  private saves = 0;
+  /** The revision last saved through the service, when it is to apply by itself. */
+  private target: string | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  serving: () => number = () => 0;
   constructor(
     readonly runtimeId: string,
     readonly generation: number,
     initial: ConfigurationApplyState | undefined,
-    private readonly sendApply: (request: ConfigurationApplyRequest) => void,
+    private readonly sendApply: (
+      request: ConfigurationApplyRequest,
+      auto: boolean,
+    ) => void,
     private readonly sendCancel: (
       request: ConfigurationApplyCancelRequest,
     ) => Promise<boolean>,
@@ -74,8 +96,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
   private pending(
     request: ConfigurationApplyRequest,
   ): ConfigurationApplyState | null {
-    if (!["waiting", "draining", "stopping"].includes(this.current.state))
-      return null;
+    if (!HANDING_OVER.includes(this.current.state)) return null;
     if (
       request.target_binding_revision === this.current.target_binding_revision
     )
@@ -89,9 +110,86 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
       generation: this.generation,
       updated_at: new Date().toISOString(),
     };
-    this.app?.restartAdmission?.freeze(
-      ["waiting", "draining", "stopping"].includes(value.state),
-    );
+    this.app?.restartAdmission?.freeze(HANDING_OVER.includes(value.state));
+    clearTimeout(this.timer);
+    if (value.state === "pending")
+      this.timer = setTimeout(() => void this.settle(), QUIET_MS).unref();
+  }
+  /**
+   * A save applies by itself (01 4.3.3). A changed library or file location
+   * never does: the restart could open an empty library.
+   */
+  async saved(): Promise<void> {
+    const save = ++this.saves;
+    try {
+      const { binding_revision, blockers } = await this.inspect(),
+        due = await this.due(binding_revision);
+      if (save !== this.saves) return;
+      this.target = due;
+      if (due && !HANDING_OVER.includes(this.current.state))
+        this.update({
+          ...this.current,
+          state: "pending",
+          problem: null,
+          reason: null,
+          // The one request surely being answered is the save itself.
+          blockers: { ...blockers, foreground: 0 },
+        });
+      else if (["pending", "failed"].includes(this.current.state))
+        this.update({ ...this.current, state: "idle" });
+    } catch {
+      // Saved all the same: 应用配置 stays for a person to press.
+    }
+  }
+  /**
+   * The revision of what this library's own people saved, while it may apply
+   * by itself; for a member their layer alone, whatever the system layer does.
+   */
+  private async due(binding: string): Promise<string | null> {
+    const { owner, runtime } = this.sources!,
+      { paths } = (await owner.read()).configuration;
+    if (
+      binding === this.current.current_binding_revision ||
+      JSON.stringify(paths) !== JSON.stringify(runtime!.configuration.paths)
+    )
+      return null;
+    return owner instanceof LayeredConfigurationOwner
+      ? (await owner.synthesizeCurrent()).accountRevision
+      : binding;
+  }
+  /** Looks whether the library is idle, taking no lock; only then hands over. */
+  private async settle(): Promise<void> {
+    const pending = this.current;
+    try {
+      await preflightConfigurationBeforeApply(this.sources!.owner);
+      const { binding_revision, blockers } = await this.inspect(),
+        due = await this.due(binding_revision);
+      if (
+        !blockers.foreground &&
+        (await this.app!.restartAdmission!.occupied())
+      )
+        blockers.foreground = 1;
+      if (this.current !== pending) return;
+      // Changed since by editing the file: that is a person's to apply.
+      if (due === null || due !== this.target)
+        return this.update({ ...pending, state: "idle" });
+      if (Object.values(blockers).some((n) => n > 0))
+        return this.update({ ...pending, blockers });
+      const request = {
+        request_id: randomUUID(),
+        runtime_id: this.runtimeId,
+        target_binding_revision: binding_revision,
+      };
+      this.update({ ...pending, ...request, state: "waiting", blockers });
+      this.sendApply(request, true);
+    } catch (error) {
+      if (this.current === pending) this.refuse(error);
+    }
+  }
+  private refuse(error: unknown): void {
+    if (error instanceof ConfigurationStartupPreflightError)
+      this.fail(error.code, error.reason);
+    else this.fail("configuration-apply-handoff-failed");
   }
   async request(value: unknown): Promise<ConfigurationApplyState> {
     const request = parseConfigurationApplyRequest(value);
@@ -107,7 +205,12 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
       );
     // Check the target before anything waits on it; then look again for a
     // request that started meanwhile, so concurrent requests still coalesce.
-    await preflightConfigurationBeforeApply(this.sources.owner);
+    try {
+      await preflightConfigurationBeforeApply(this.sources.owner);
+    } catch (error) {
+      if (!HANDING_OVER.includes(this.current.state)) this.refuse(error);
+      throw error;
+    }
     const raced = this.pending(request);
     if (raced) return raced;
     this.update({
@@ -117,6 +220,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
       target_binding_revision: request.target_binding_revision,
       can_cancel: true,
       problem: null,
+      reason: null,
     });
     this.unflushed = request;
     return this.current;
@@ -125,7 +229,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
     const request = this.unflushed;
     if (!request) return;
     this.unflushed = undefined;
-    this.sendApply(request);
+    this.sendApply(request, false);
   }
   async cancel(value: unknown): Promise<ConfigurationApplyState> {
     const request = parseConfigurationApplyCancelRequest(value);
@@ -149,6 +253,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
   async inspect() {
     if (!this.app || !this.sources) throw new Error("lifecycle-not-bound");
     const local = this.app.restartAdmission!.blockers();
+    local.foreground = Math.max(local.foreground, this.serving());
     local.browser_transfers = Math.max(
       local.browser_transfers,
       this.app.execution?.transfers.activeCount() ?? 0,
@@ -164,7 +269,8 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
           "running",
         ])) ?? [];
       for (const job of jobs) {
-        if (job.status === "queued") queued++;
+        // Saved without being started, a task stays as it is over a restart.
+        if (job.status === "queued") queued += Number(job.start_requested);
         else if (job.status === "running") running++;
       }
       if (jobs.length < 1000) break;
@@ -195,7 +301,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
         .catalog_path!,
     };
   }
-  fail(code: string) {
+  fail(code: string, reason: string | null = null) {
     this.update({
       ...this.current,
       state: "failed",
@@ -204,6 +310,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
         display: "error",
         technical_details: sourceDetails(code, "apply"),
       },
+      reason,
     });
   }
 }

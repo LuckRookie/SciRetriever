@@ -360,7 +360,7 @@ export const fullTextStrings = {
     "解析全文的“翻译”步骤将校订后的全文逐段译为该语言，并保存到文献库；阅读页的“译文”“对照”与 PDF 的对照翻译均读取该译文。",
   settingsLanguage: "译文语言",
   settingsLanguageHelp:
-    "在配置文件的 [translation] 一节修改 target_language，重启服务后生效。仅影响此后的解析全文，已有译文保留。",
+    "在配置文件的 [translation] 一节修改 target_language，再点页头的“应用配置”。仅影响此后的解析全文，已有译文保留。",
 } as const;
 /**
  * The reading layers (reading-experience 3.1–3.3.3, 3.8, 3.9; ADR 0069):
@@ -622,6 +622,7 @@ export function knownServiceMessage(code: string): string | null {
         "invalid-input": "输入内容无效，请检查后重试。",
         "not-found": "所需内容不存在或已被移除。",
         "library-restarting": "文献库正在重启，稍后自动重试。",
+        "configuration-apply-busy": "正在应用上一次的设置，请稍后再试。",
         "library-unavailable": "文献库暂时不可用，请检查服务状态。",
         "catalog-schema-refused": "数据库结构尚未就绪，请先完成数据库转换。",
         "catalog-layout-not-current": "数据库结构与当前程序不一致。",

@@ -38,7 +38,8 @@ import {
   resolveAccountsDataRoot,
   type OrdinaryConfiguration,
 } from "../configuration/index.js";
-import { unmanagedApply, sourceDetails } from "../configuration/sources.js";
+import { sourceDetails } from "../configuration/sources.js";
+import { unmanagedApply } from "../configuration/unmanaged-apply.js";
 import { createLogger } from "../logging/index.js";
 import { installServerFileLog } from "../logging/file-sink.js";
 import type { BudgetClock, BudgetLimits } from "../network/budget.js";
@@ -97,6 +98,8 @@ export const WEB_LIFECYCLE_PROTOCOL = 1;
 /** Spec §3.3: idle shutdown timeout (30 min) and open member library cap (40, excluding admin). */
 export const LIBRARY_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 export const MAX_OPEN_MEMBER_LIBRARIES = 40;
+/** Spec §3.2: a library that did not start starts again on a visit, at most this often. */
+const START_AGAIN_MS = 10_000;
 /** Spec §11.3: hourly month-rollover check for automatic quota resume. */
 export const QUOTA_MONTH_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 /** Spec §12.1: periodic background sweep interval for due (6h+) library disk scans. */
@@ -336,6 +339,7 @@ class ManagedLibraryProcess {
   startupWaiter: Promise<string | null> | undefined;
   private resolveStartupWaiter: ((socket: string | null) => void) | undefined;
   private hasBeenReady = false;
+  private launchedAt = 0;
   /** Monotonic epoch incremented on reopen() so a stale failing worker's exit cannot re-mark failed. */
   private reopenEpoch = 0;
   private autoUpgradeAttempted = false;
@@ -598,17 +602,29 @@ class ManagedLibraryProcess {
     this.diagnostic(code);
   }
 
-  private async handoff(request: ConfigurationApplyRequest) {
+  /**
+   * `auto`: nobody asked for this moment, so whatever is found under way goes
+   * first. The locks are given back and the worker waits for idle again.
+   */
+  private async handoff(request: ConfigurationApplyRequest, auto: boolean) {
     const current = () =>
       !this.applyCancelled &&
       !this.portalStopping &&
       !this.gracefulStopping &&
       this.apply?.request_id === request.request_id;
+    const giveBack = async (changes: Partial<ConfigurationApplyState> = {}) => {
+      await this.releaseLocks();
+      if (!current()) return;
+      this.apply = undefined;
+      this.update({ ...changes, state: "pending" });
+    };
+    const stale = () =>
+      auto ? giveBack() : this.failApply("configuration-apply-target-stale");
     try {
       const initial = await this.inspect();
       if (!current()) return;
       if (initial.binding_revision !== request.target_binding_revision)
-        return this.failApply("configuration-apply-target-stale");
+        return await stale();
       const gate = new RestartAdmission(this.libraryHome, [
         this.ready!.catalog,
         initial.catalog,
@@ -620,22 +636,24 @@ class ManagedLibraryProcess {
           break;
         } catch (error) {
           if (!(error instanceof RestartAdmissionError)) throw error;
+          if (auto) return await giveBack();
           await sleep(this.ctx.options.pollMs ?? 100);
         }
       }
       if (!current()) return;
-      this.update({ state: "waiting", can_cancel: true });
+      this.update({ state: "waiting", can_cancel: !auto });
       for (;;) {
         if (!current()) return;
         const snapshot = await this.inspect();
         if (!current()) return;
         if (snapshot.binding_revision !== request.target_binding_revision)
-          return this.failApply("configuration-apply-target-stale");
+          return await stale();
         this.update({ blockers: snapshot.blockers });
         if (
           Object.values(snapshot.blockers).some((n) => n > 0) ||
           snapshot.external_busy
         ) {
+          if (auto) return await giveBack({ blockers: snapshot.blockers });
           await sleep(this.ctx.options.pollMs ?? 100);
           continue;
         }
@@ -643,6 +661,7 @@ class ManagedLibraryProcess {
           this.locks.activity = await gate.acquire("activity", "exclusive");
         } catch (error) {
           if (!(error instanceof RestartAdmissionError)) throw error;
+          if (auto) return await giveBack();
           await sleep(this.ctx.options.pollMs ?? 100);
           continue;
         }
@@ -651,11 +670,12 @@ class ManagedLibraryProcess {
         const final = await this.inspect();
         if (!current()) return;
         if (final.binding_revision !== request.target_binding_revision)
-          return this.failApply("configuration-apply-target-stale");
+          return await stale();
         if (
           Object.values(final.blockers).some((n) => n > 0) ||
           final.external_busy
         ) {
+          if (auto) return await giveBack({ blockers: final.blockers });
           await this.locks.activity.release();
           delete this.locks.activity;
           if (!current()) return;
@@ -804,6 +824,7 @@ class ManagedLibraryProcess {
     this.configStale = false;
     this.ready = undefined;
     this.touch();
+    this.launchedAt = Date.now();
     this.generation++;
     const generation = this.generation;
     const launchEpoch = this.reopenEpoch;
@@ -877,25 +898,8 @@ class ManagedLibraryProcess {
         this.child === undefined &&
         generation === this.generation;
       if (worker !== this.child && !isTrailingUsage) return;
-      if (
-        !unknownMessage ||
-        typeof unknownMessage !== "object" ||
-        Array.isArray(unknownMessage)
-      ) {
-        this.clearStartupTimer();
-        startupFailed = true;
-        this.diagnostic("web-ipc-invalid");
-        this.settleStartupWaiter(null);
-        this.rejectFirst(new WebSupervisorError("web-ipc-invalid"));
-        if (this.alwaysOn) this.ctx.onProtocolFailure();
-        else {
-          this.failed = true;
-          this.post(worker, { command: "stop", version: 1, generation });
-        }
-        return;
-      }
-      const message = unknownMessage as Record<string, unknown>;
-      if (message.version !== 1 || message.generation !== generation) {
+      const message = unknownMessage as Record<string, unknown> | null;
+      if (message?.version !== 1 || message.generation !== generation) {
         this.clearStartupTimer();
         startupFailed = true;
         this.diagnostic("web-ipc-invalid");
@@ -960,8 +964,10 @@ class ManagedLibraryProcess {
         this.ready = r;
         this.diagnostic("web-worker-ready", undefined, undefined, r.pid);
         this.touch();
+        // Also when its first start after the commit failed and a later one did not.
+        const applied = handoffBootstrap || this.committed;
         this.update({
-          state: handoffBootstrap ? "applied" : "idle",
+          state: applied ? "applied" : "idle",
           current_binding_revision: r.binding_revision,
           runtime_id: runtimeId,
           generation,
@@ -975,7 +981,7 @@ class ManagedLibraryProcess {
             this.settleStartupWaiter(this.socketPath);
             if (this.alwaysOn) {
               this.ctx.options.onReady?.(r);
-              if (handoffBootstrap) this.ctx.onAdminHandoffApplied?.();
+              if (applied) this.ctx.onAdminHandoffApplied?.();
             }
             this.resolveFirst(r);
           },
@@ -1304,7 +1310,8 @@ class ManagedLibraryProcess {
       } else if (message.event === "apply") {
         // Spec §§3.5, 10.3: each library process coordinates its own generation handoff;
         // only admin handoff marks other libraries stale (in ready handler).
-        const request = message.request as ConfigurationApplyRequest;
+        const request = message.request as ConfigurationApplyRequest,
+          auto = message.auto === true;
         if (
           !request ||
           request.runtime_id !== runtimeId ||
@@ -1327,12 +1334,13 @@ class ManagedLibraryProcess {
           state: "waiting",
           request_id: request.request_id,
           target_binding_revision: request.target_binding_revision,
-          can_cancel: true,
+          can_cancel: !auto,
           problem: null,
+          reason: null,
         });
         this.applyRun = (
           this.applyRun?.catch(() => undefined) ?? Promise.resolve()
-        ).then(() => this.handoff(request));
+        ).then(() => this.handoff(request, auto));
         void this.applyRun.catch(() => undefined);
       } else if (message.event === "system-config-published") {
         const nonce = typeof message.nonce === "string" ? message.nonce : "";
@@ -1700,6 +1708,23 @@ class ManagedLibraryProcess {
     } else if (wasBackingOff && !this.child) {
       this.settleStartupWaiter(null);
     }
+  }
+
+  /**
+   * Someone asks for a library that did not start: what stopped it may be over.
+   * One that crashed too often stays down until it is reopened.
+   */
+  startAgain(): void {
+    if (
+      !this.failed ||
+      this.child ||
+      this.failureCode === "web-crash-limit" ||
+      Date.now() - this.launchedAt < START_AGAIN_MS
+    )
+      return;
+    const upgraded = this.autoUpgradeAttempted;
+    this.reopen();
+    this.autoUpgradeAttempted = upgraded;
   }
 
   async stop(protocolFailed = false): Promise<void> {
@@ -2314,6 +2339,7 @@ export async function startWebSupervisor(
       const account = store.findAccountById(accountId);
       return Boolean(account && account.status === "active");
     };
+    libraries.get(accountId)?.startAgain();
     return waitForLibrarySocket({
       waitTimeoutMs,
       ...(signal ? { signal } : {}),

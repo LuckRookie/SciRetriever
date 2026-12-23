@@ -6,17 +6,22 @@ import { Button } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import { errorMessage } from "../../strings.js";
-import { ProblemLabel } from "./problem.js";
+import { ProblemDiagnostics } from "./problem.js";
 import { readSourceDirectory, sourceDirectoryKey } from "./SourceDirectory.js";
 import "./sources.css";
 
-const moving = ["waiting", "draining", "stopping", "starting"];
+const moving = ["pending", "waiting", "draining", "stopping", "starting"];
 
-/** Page-header control: applies saved configuration by restarting the service once work allows. */
+/**
+ * Page header: how the saved configuration comes into effect. The service
+ * applies a save by itself; the button is for what it leaves to a person: a
+ * new library or file location, an edited configuration file, a failure.
+ */
 export function ApplyConfiguration() {
   const api = useApi(),
     queries = useQueryClient(),
-    [failure, setFailure] = useState("");
+    // Said until the service's state moves on.
+    [failure, setFailure] = useState({ at: "", said: "" });
   const directory = useQuery({
     queryKey: sourceDirectoryKey,
     queryFn: ({ signal }) => readSourceDirectory(api, signal),
@@ -33,27 +38,27 @@ export function ApplyConfiguration() {
         moving.includes(query.state.data?.state ?? "") ? 1000 : false,
       ),
   });
-  // When a restart ends, the directory read before it still says a restart
-  // is required; read it again so the button does not come back.
+  // When a restart ends, what was read before it still says a restart is
+  // required; read it again so the button does not come back.
   const wasMoving = useRef(false),
     nowMoving = moving.includes(apply.data?.state ?? "");
   useEffect(() => {
     if (wasMoving.current && !nowMoving)
-      void queries.invalidateQueries({ queryKey: sourceDirectoryKey });
+      void queries.invalidateQueries({ queryKey: ["configuration"] });
     wasMoving.current = nowMoving;
   }, [nowMoving, queries]);
   const state = apply.data,
     required = directory.data?.restart_required === true;
   if (!state || !directory.data) return null;
   const post = async (path: string, body: unknown) => {
-    setFailure("");
+    let said = "";
     try {
       await api.request(path, body);
     } catch (error) {
-      setFailure(errorMessage(error));
-    } finally {
-      await queries.invalidateQueries({ queryKey: ["configuration"] });
+      said = errorMessage(error);
     }
+    await queries.invalidateQueries({ queryKey: ["configuration"] });
+    setFailure({ at: state.updated_at, said });
   };
   if (!state.managed)
     return required ? (
@@ -61,18 +66,25 @@ export function ApplyConfiguration() {
         重启服务后生效
       </span>
     ) : null;
-  const work =
-    state.blockers.queued +
-    state.blockers.running +
-    state.blockers.foreground +
-    state.blockers.probes +
-    state.blockers.browser_transfers;
+  if (!nowMoving && !required) return null;
+  const waiting =
+    ["pending", "waiting"].includes(state.state) &&
+    Object.values(state.blockers).some((n) => n > 0);
+  const failed =
+    failure.said && failure.at === state.updated_at
+      ? `应用失败：${failure.said}`
+      : state.state !== "failed"
+        ? ""
+        : state.reason
+          ? // Refused before anything was stopped: often a key still to fill in.
+            `尚未应用：${state.reason}`
+          : "应用失败";
   return (
     <span className="apply-configuration">
-      {state.state === "waiting" ? (
+      {nowMoving ? (
         <>
           <span role="status">
-            将在任务结束后生效{work ? `（另有 ${work} 项）` : ""}
+            {waiting ? "当前任务结束后生效" : "正在应用…"}
           </span>
           {state.can_cancel ? (
             <Button
@@ -88,12 +100,11 @@ export function ApplyConfiguration() {
             </Button>
           ) : null}
         </>
-      ) : moving.includes(state.state) ? (
-        <span role="status">正在重启…</span>
-      ) : required ? (
+      ) : (
         <>
-          {state.state === "failed" && state.problem ? (
-            <ProblemLabel display={state.problem.display} />
+          {failed ? <span className="problem-label">{failed}</span> : null}
+          {failed === "应用失败" ? (
+            <ProblemDiagnostics problem={state.problem} />
           ) : null}
           <Button
             variant="primary"
@@ -115,8 +126,7 @@ export function ApplyConfiguration() {
             应用配置
           </Button>
         </>
-      ) : null}
-      {failure ? <span className="problem-label">{failure}</span> : null}
+      )}
     </span>
   );
 }

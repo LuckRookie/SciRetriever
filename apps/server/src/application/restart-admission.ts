@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join, resolve } from "node:path";
+import { protocolLockHeld } from "../storage/lock-holders.js";
 import {
   acquireRestartLock,
   WriteAdmissionError,
@@ -73,6 +74,13 @@ export class RestartAdmission {
         browser_transfers: 0,
       }),
     };
+  }
+  /** Whether any process works on this library now, seen without taking a lock. */
+  async occupied(): Promise<boolean> {
+    for (const id of this.identities)
+      for (const lock of ["restart-activity", "execution-runtime"])
+        if (await protocolLockHeld(`${id}.${lock}`)) return true;
+    return false;
   }
   async newWork<T>(
     work: () => Promise<T>,

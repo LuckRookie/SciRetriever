@@ -267,8 +267,7 @@ export default function Settings() {
     : null;
   const onCredential = (result: JsonRecord) => {
     setRuntime((current) => ({ ...current, ...result }));
-    void readiness.refetch();
-    void read.refetch();
+    void queries.invalidateQueries({ queryKey: ["configuration"] });
   };
   const refresh = async () => {
     try {

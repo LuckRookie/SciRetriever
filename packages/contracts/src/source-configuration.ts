@@ -209,20 +209,24 @@ export interface SourceSelectionPlan {
   readonly pdf_routes: readonly SourceRoute[];
   readonly technical_details: SourceTechnicalDetails;
 }
+const APPLY_STATES = [
+  "unmanaged",
+  "idle",
+  /** Saved; applied by itself once the library is idle, taking work until then. */
+  "pending",
+  "waiting",
+  "draining",
+  "stopping",
+  "starting",
+  "applied",
+  "cancelled",
+  "failed",
+] as const;
 export interface ConfigurationApplyState {
   readonly managed: boolean;
   readonly runtime_id: string | null;
   readonly generation: number | null;
-  readonly state:
-    | "unmanaged"
-    | "idle"
-    | "waiting"
-    | "draining"
-    | "stopping"
-    | "starting"
-    | "applied"
-    | "cancelled"
-    | "failed";
+  readonly state: (typeof APPLY_STATES)[number];
   readonly request_id: string | null;
   readonly target_binding_revision: string | null;
   readonly current_binding_revision: string | null;
@@ -236,6 +240,8 @@ export interface ConfigurationApplyState {
   };
   readonly updated_at: string;
   readonly problem: SourceProblem | null;
+  /** The sentence for a person when the check before applying refused it. */
+  readonly reason: string | null;
 }
 export interface SourceDirectory {
   readonly schema_version: 1;
@@ -754,17 +760,7 @@ export const parseConfigurationApplyState: Reader<ConfigurationApplyState> = (
     managed: bool,
     runtime_id: nullable(token),
     generation: nullable(integer),
-    state: one([
-      "unmanaged",
-      "idle",
-      "waiting",
-      "draining",
-      "stopping",
-      "starting",
-      "applied",
-      "cancelled",
-      "failed",
-    ]),
+    state: one(APPLY_STATES),
     request_id: nullable(token),
     target_binding_revision: nullable(token),
     current_binding_revision: nullable(token),
@@ -779,6 +775,7 @@ export const parseConfigurationApplyState: Reader<ConfigurationApplyState> = (
       }),
     updated_at: parseUtcTimestamp,
     problem: nullable(parseSourceProblem),
+    reason: nullable((v) => (typeof v === "string" ? v : fail())),
   });
   if (
     (!r.managed &&

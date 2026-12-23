@@ -1,5 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { acquireExecutionRuntime } from "../src/storage/execution/runtime-owner.js";
 import {
   mkdtemp,
@@ -15,118 +13,20 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { beforeAll, afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { RestartAdmission } from "../src/application/restart-admission.js";
 import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
 import { ManagedConfigurationLifecycle } from "../src/configuration/apply.js";
 import { sourceConfiguration } from "../src/configuration/sources.js";
 import { TypeScriptConfigurationOwner } from "../src/configuration/owner.js";
+import { startWebSupervisor } from "../src/cli/web-supervisor.js";
+import { workbenchTestAccess } from "./workbench-auth-fixture.js";
 import {
-  startWebSupervisor,
-  type WebSupervisor,
-} from "../src/cli/web-supervisor.js";
-import { portalLogin, workbenchTestAccess } from "./workbench-auth-fixture.js";
-beforeAll(async () => {
-  await promisify(execFile)("pnpm", ["exec", "tsc", "-b"], {
-    cwd: resolve("."),
-    timeout: 90000,
-  });
-  await promisify(execFile)(
-    process.execPath,
-    ["scripts/build-workbench-assets.mjs"],
-    { cwd: resolve("."), timeout: 90000 },
-  );
-}, 120000);
-const servers: { server: WebSupervisor; home: string }[] = [];
-afterEach(async () => {
-  for (const r of servers.splice(0)) {
-    await writeFile(join(r.home, "allow-close"), "");
-    await writeFile(join(r.home, "finish-parsing"), "");
-    await writeFile(join(r.home, "finish-probe"), "");
-    await writeFile(join(r.home, "cancel-transfer"), "");
-    await writeFile(join(r.home, "finish-transfer-cleanup"), "");
-    await r.server.close();
-    await rm(r.home, { recursive: true, force: true });
-  }
-});
-async function start(
-  fixture = false,
-  options: Partial<Parameters<typeof startWebSupervisor>[0]> = {},
-) {
-  const home = await mkdtemp(join(tmpdir(), "sciretriever-web-supervisor-"));
-  await mkdir(join(home, ".sciretriever"), { mode: 0o700 });
-  await writeFile(
-    join(home, ".sciretriever", "config.toml"),
-    '[execution]\nmax_concurrency=1\n[sources.acquisition]\nmode="custom"\nproviders=[]\n',
-    { mode: 0o600 },
-  );
-  const server = await startWebSupervisor({
-    home,
-    port: 0,
-    access: workbenchTestAccess,
-    workerEntry: fixture
-      ? fileURLToPath(
-          new URL("./fixtures/web-lifecycle-worker.mjs", import.meta.url),
-        )
-      : resolve("apps/server/dist/cli/web-worker.js"),
-    ...options,
-  });
-  servers.push({ home, server });
-  return { home, server };
-}
-async function client(server: WebSupervisor) {
-  const origin = new URL(
-    server.ready.urls.find((u) => u.startsWith("http://127.0.0.1:"))!,
-  ).origin;
-  const auth = await portalLogin(origin),
-    root = await fetch(origin, { headers: { Cookie: auth } }),
-    cookie = `${auth}; ${root.headers
-      .getSetCookie()
-      .map((s) => s.split(";")[0])
-      .join("; ")}`;
-  const init = await fetch(`${origin}/api/clients`, {
-    method: "POST",
-    headers: {
-      Origin: origin,
-      Cookie: cookie,
-      "X-Workbench-Init": "1",
-      "Content-Type": "application/json",
-    },
-    body: "{}",
-  });
-  const grant = (await init.json()) as { client_id: string; csrf: string };
-  const call = async (path: string, value?: unknown) =>
-    fetch(`${origin}${path}?client_id=${grant.client_id}`, {
-      method: value === undefined ? "GET" : "POST",
-      headers: {
-        Origin: origin,
-        Cookie: cookie,
-        "Content-Type": "application/json",
-        "X-Workbench-Csrf": grant.csrf,
-      },
-      ...(value === undefined ? {} : { body: JSON.stringify(value) }),
-    });
-  const config = async (name: string, value?: unknown) => {
-    const response = await call(`/api/configuration/${name}`, value);
-    return {
-      status: response.status,
-      body: (await response.json()) as Record<string, unknown>,
-    };
-  };
-  return { origin, cookie, call, config };
-}
-async function apply(c: Awaited<ReturnType<typeof client>>) {
-  const d = (await c.config("sources")).body.result as {
-    binding_revision: string;
-    runtime: { runtime_id: string };
-  };
-  const request = {
-    request_id: randomUUID(),
-    runtime_id: d.runtime.runtime_id,
-    target_binding_revision: d.binding_revision,
-  };
-  return { request, response: await c.config("apply", request) };
-}
+  apply,
+  client,
+  start,
+  startParsing,
+} from "./web-supervisor-fixture.js";
 it("flushes 202, hands one generation to its successor on the same ephemeral port, and invalidates old authentication", async () => {
   const { server } = await start();
   const c = await client(server),
@@ -152,27 +52,7 @@ it("drains real queued/running tasks, rejects new submissions and keeps publishe
     seed = JSON.parse(await readFile(join(home, "seed.json"), "utf8"));
   const ids: string[] = [];
   for (let i = 0; i < 2; i++) {
-    const response = await c.call("/api/tasks", {
-      kind: "processing",
-      request: {
-        schema_version: 1,
-        idempotency_key: randomUUID(),
-        operations: [
-          {
-            operation: "parse-documents",
-            request: { ...seed, profiles: ["pipeline"] },
-          },
-        ],
-      },
-    });
-    const result = (await response.json()) as { task: { job_id: string } };
-    expect({ status: response.status, ...result }).toMatchObject({
-      status: 201,
-    });
-    ids.push(result.task.job_id);
-    expect(
-      (await c.call(`/api/tasks/${result.task.job_id}/start`, {})).status,
-    ).toBe(202);
+    ids.push(await startParsing(c, home));
   }
   await expect
     .poll(async () =>
@@ -226,22 +106,7 @@ it("cancels a waiting apply without restarting and does not kill a stalled grace
     onDiagnostic: (v) => diagnostics.push(v.code),
   });
   const c = await client(server);
-  const seed = JSON.parse(await readFile(join(home, "seed.json"), "utf8"));
-  const response = await c.call("/api/tasks", {
-    kind: "processing",
-    request: {
-      schema_version: 1,
-      idempotency_key: randomUUID(),
-      operations: [
-        {
-          operation: "parse-documents",
-          request: { ...seed, profiles: ["pipeline"] },
-        },
-      ],
-    },
-  });
-  const job = (await response.json()) as { task: { job_id: string } };
-  await c.call(`/api/tasks/${job.task.job_id}/start`, {});
+  const job = await startParsing(c, home);
   await expect
     .poll(async () =>
       readFile(join(home, "parser-started"), "utf8").then(
@@ -265,7 +130,7 @@ it("cancels a waiting apply without restarting and does not kill a stalled grace
   // Owner cancellation remains available while apply is waiting.
   const second = await apply(c);
   await expect.poll(() => server.state.state).toBe("waiting");
-  const cancelled = await c.call(`/api/tasks/${job.task.job_id}/cancel`, {});
+  const cancelled = await c.call(`/api/tasks/${job}/cancel`, {});
   expect(cancelled.status).toBe(200);
   expect(await cancelled.json()).toMatchObject({
     task: { job: { status: "cancelled" } },
@@ -381,23 +246,8 @@ it("uses bounded crash backoff, treats naked 75 as a crash, and never replays a 
     retryDelays: [10, 20, 40],
     onDiagnostic: (v) => codes.push(v.code),
   });
-  const c = await client(server),
-    seed = JSON.parse(await readFile(join(home, "seed.json"), "utf8"));
-  const response = await c.call("/api/tasks", {
-    kind: "processing",
-    request: {
-      schema_version: 1,
-      idempotency_key: randomUUID(),
-      operations: [
-        {
-          operation: "parse-documents",
-          request: { ...seed, profiles: ["pipeline"] },
-        },
-      ],
-    },
-  });
-  const job = (await response.json()) as { task: { job_id: string } };
-  await c.call(`/api/tasks/${job.task.job_id}/start`, {});
+  const c = await client(server);
+  const job = await startParsing(c, home);
   await expect
     .poll(async () =>
       readFile(join(home, "parser-started"), "utf8").then(
@@ -409,7 +259,7 @@ it("uses bounded crash backoff, treats naked 75 as a crash, and never replays a 
   process.kill(server.ready.pid, "SIGKILL");
   await expect.poll(() => server.ready.generation, { timeout: 20000 }).toBe(2);
   const next = await client(server);
-  const read = await next.call(`/api/tasks/${job.task.job_id}`),
+  const read = await next.call(`/api/tasks/${job}`),
     saved = (await read.json()) as { task: { job: { status: string } } };
   expect(saved.task.job.status).toBe("interrupted");
   expect(

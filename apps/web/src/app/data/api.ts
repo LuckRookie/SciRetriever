@@ -34,13 +34,25 @@ function waitForRetry(ms: number, signal?: AbortSignal | null): Promise<void> {
   });
 }
 
-async function isLibraryRestarting(response: Response): Promise<boolean> {
-  if (response.status !== 503) return false;
+/**
+ * Whether the restart alone refused this before any of it ran. Only a
+ * configuration request is refused whole as the library is about to restart
+ * for the save before it.
+ */
+async function isLibraryRestarting(
+  response: Response,
+  pathname = "",
+): Promise<boolean> {
+  if (![409, 503].includes(response.status)) return false;
   const body = (await response
     .clone()
     .json()
     .catch(() => null)) as { code?: unknown } | null;
-  return body?.code === "library-restarting";
+  return (
+    body?.code === "library-restarting" ||
+    (body?.code === "configuration-apply-busy" &&
+      pathname.startsWith("/api/configuration/"))
+  );
 }
 
 async function requestClientWithRetry(signal: AbortSignal): Promise<Response> {
@@ -300,7 +312,7 @@ export class ApiClient {
     if (
       !retriedRestart &&
       !init.keepalive &&
-      (await isLibraryRestarting(response))
+      (await isLibraryRestarting(response, pathname))
     ) {
       await waitForRetry(
         parseRetryAfterMs(response.headers.get("Retry-After")),

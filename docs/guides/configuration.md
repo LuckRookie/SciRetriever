@@ -111,7 +111,7 @@ browser
 
 解析配置时两项仍可省略；正式 `sciretriever web` 启动会把缺失项补齐为 `~/.sciretriever/catalog.sqlite` 与 `~/.sciretriever/artifacts/`，通过同一 Configuration owner、`paths` 分区和 revision CAS 保存，供 Web、CLI、MCP 共享。已有值保留。目标数据库不存在时在启动阶段创建完整空库，自定义文件的父目录须已存在；已有数据库不自动升级或覆盖。
 
-Web 设置中的“文献数据库”使用同一发布边界。当前进程仍绑定启动时的库，保存后须重启；保存本身不创建、升级或搬迁 catalog/资产。重启后新目标不存在则创建空库，不自动搬迁原资料；使用已有库时应选择对应资产目录。首页和设置分别显示实际运行路径与已保存值。用法见[Web 任务工作台](web-workbench.md)。
+Web 设置中的“文献数据库”使用同一发布边界。当前进程仍绑定启动时的库，保存后要点页头的“应用配置”，不会自动应用；保存本身不创建、升级或搬迁 catalog/资产。应用后新目标不存在则创建空库，不自动搬迁原资料；使用已有库时应选择对应资产目录。首页和设置分别显示实际运行路径与已保存值。用法见[Web 任务工作台](web-workbench.md)。
 
 一个文献库共用一个 `artifact_root`。新文件在该根下按 `originals/pdf`、
 `parsed/markdown`、`parsed/structure`、`parsed/images`、`parsed/resources`、
@@ -500,7 +500,7 @@ browser = false
   或按域名配置规则。
 - 经代理时仍在本机检查目标 URL 与 DNS，再由代理建隧道；TLS 在隧道内由 SciRetriever 或 Chromium 端到端完成，照常校验证书。
 - 代理连不上、认证失败或拒绝 CONNECT 时报 `proxy-unavailable`，不回退直连。
-- 修改后与其他普通配置一样，需要“应用配置”或重启服务才进入正在运行的服务。
+- 在网页上修改后与其他普通配置一样自动应用；直接改配置文件的，要点页头的“应用配置”或重启服务。
 
 配置不接受逐 Publisher 的本地许可、route、selector 或规则字段。`enabled = true` 启用唯一通用
 route，但不会证明组织合同、机构 IP、Profile 已登录或具体文章权限；每篇文章仍区分正文捕获、
@@ -662,14 +662,14 @@ MinerU 和可选 CloakBrowser secret 操作只更新同目录下的 `credentials
 TypeScript owner，可编辑 Sources 的 Auto/Custom、来源和扫描上限、WOS/Unpaywall 参数，管理 Model Provider/Model 注册表，并选择 Browser/Analyze 模型和编辑已有 Parser/Browser 字段。按 revision 校验并发布；冲突时
 保留浏览器中的草稿，刷新最新 snapshot 后允许用户修正或重试。Probe 按请求重读设置和凭据，随后
 重新读取 readiness；页面加载和普通刷新不会隐式联网，probe 结果不写入配置或 Catalog。长寿命
-Workbench Application 在点击页头“应用配置”前仍使用启动时的普通配置；“应用配置”只重建当前程序的运行时，
+Workbench Application 使用启动时的普通配置；在网页上保存后，等当前任务结束自动重建当前程序的运行时，
 不需要在终端重启服务，也不构建程序或迁移数据库（见[初始化与恢复](upgrade.md#web-守护的首次切换与程序升级)）。凭据则由每个新外部请求在 Network/adapter 派发边界从固定 credentials 文件重读并按
 origin/operation 重新授权；保存或撤销后，已进入传输的动作可结算，后续动作使用新值或稳定拒绝。
 Probe 也在每次点击时重读配置和凭据。Model Provider、Source 和 MinerU 凭据通过独立 password 输入保存，
 提交后输入立即清空；页面只显示 presence，不回显值，也不会把 secret 放入 URL、history、DOM 或普通错误。
 Sources、Provider/Model 与运行配置分区分别保存，不覆盖其它分区的未保存草稿；切换页面保留草稿，显式刷新会重新载入已保存值。删除或重命名被任务引用的 Model/Provider 前，先调整并保存任务模型。Source 仅改扫描上限时保留已有来源顺序，新选项稳定追加。
 
-保存后的 readiness 不代表当前进程已组装该能力。启动时因缺凭据未组装的 Parser 或已选来源，补齐凭据后还需重启工作台；已组装能力的凭据轮换不要求重启。页面分别显示普通配置和运行能力的重启需求，未知状态明确报告。高级预算、其它来源参数及未提供字段继续使用 CLI 配置中心或固定 TOML。该工作台仍是本机 operator 界面，不改变 `config` CLI 的支持合同。
+保存后的 readiness 不代表当前进程已组装该能力。启动时因缺凭据未组装的 Parser 或已选来源，补齐凭据后随自动应用组装；已组装能力的凭据轮换不要求重启。页面分别显示普通配置和运行能力的重启需求，未知状态明确报告。高级预算、其它来源参数及未提供字段继续使用 CLI 配置中心或固定 TOML。该工作台仍是本机 operator 界面，不改变 `config` CLI 的支持合同。
 
 CLI Configuration TUI 每次显式 Probe 都新建 session，保存配置后下一次 Probe 重新读取当前设置和凭据；
 TUI 进程不持有供普通命令复用的 Application。每次后续 CLI 命令则从固定文件组装新的 Application。
@@ -1093,4 +1093,4 @@ HTTP `GET /api/configuration/sources` 与既有配置接口共用登录和客户
 
 测试主状态为可用、错误，或未配置/凭据无效/无全文权限三种可处理情况。裸 403、超时、限流和挑战不证明全文权限被拒；未知失败统一错误；原因码不显示，用这一行“⋯ → 复制诊断信息”取。正常空结果不是错误，但也不证明该文章可下载。
 
-受管 `web` 可通过 `GET/POST /api/configuration/apply` 读取/发起应用，`apply-cancel` 取消尚未提交关闭的请求。请求带运行时代次身份、request_id 和目标 binding revision。等待期间停止新工作准入，既有队列继续完成；任务取消和既有 Browser 人工协助仍可用。目标配置变化会失败并提示重新应用。新代就绪前可能短暂断连；登录不失效，页面自动重新连上，不需重新登录。直接嵌入 `startProductionWorkbench` 未注入生命周期时返回 unmanaged，不会退出宿主进程。程序升级与首次切换步骤见[安装](installation.md)和[升级](upgrade.md)。
+受管 `web` 保存后自动应用：先等空闲（`pending`，新工作照常准入），再切换；改 `[paths]` 或直接改配置文件的除外（规则见[产品接口 4.3.3](../architecture/technical/01-product-interface.md#433-web-守护与应用配置)）。`GET/POST /api/configuration/apply` 读取/由人发起应用，`apply-cancel` 取消尚未提交关闭的请求。由人发起的请求带运行时代次身份、request_id 和目标 binding revision。等待期间停止新工作准入，既有队列继续完成；任务取消和既有 Browser 人工协助仍可用。目标配置变化会失败并提示重新应用。新代就绪前可能短暂断连；登录不失效，页面自动重新连上，不需重新登录。直接嵌入 `startProductionWorkbench` 未注入生命周期时返回 unmanaged，不会退出宿主进程。程序升级与首次切换步骤见[安装](installation.md)和[升级](upgrade.md)。

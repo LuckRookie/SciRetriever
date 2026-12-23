@@ -53,8 +53,7 @@ export function TaskProblems({
       ) ? (
         // The summary carries “前往模型设置”: one action per failure.
         <p>
-          分析模型尚未配置或配置不可用。请在设置中配置模型与角色，保存并重启 Web
-          后，回到此任务重试；未修复配置时重试仍会失败。
+          分析模型尚未配置或配置不可用。请在设置中配置，生效后回到此任务重试；未修复配置时重试仍会失败。
         </p>
       ) : null}
     </>

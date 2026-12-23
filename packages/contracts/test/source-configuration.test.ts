@@ -117,6 +117,7 @@ it("rejects forged PDF validation, sensitive extras and inconsistent apply state
     },
     updated_at: result.finished_at,
     problem: null,
+    reason: null,
   };
   expect(parseConfigurationApplyState(state).state).toBe("unmanaged");
   expect(() =>

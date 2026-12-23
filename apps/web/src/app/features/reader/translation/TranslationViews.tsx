@@ -236,8 +236,7 @@ export function TranslationPanel({
           isDisabled={!catalog?.models.length}
           {...(catalog && !catalog.models.length
             ? {
-                description:
-                  "尚无已登记的模型；在设置中登记并重启服务后可选用。",
+                description: "尚无已登记的模型；在设置中登记后可选用。",
               }
             : {})}
           onChange={(value) => setSettings({ model: value })}

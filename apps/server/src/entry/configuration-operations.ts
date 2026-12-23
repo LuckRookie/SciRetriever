@@ -1,4 +1,4 @@
-import { unmanagedApply } from "../configuration/sources.js";
+import { unmanagedApply } from "../configuration/unmanaged-apply.js";
 import { sourceConfiguration } from "../configuration/sources.js";
 import { sourceProbes } from "../configuration/source-probes.js";
 import {
