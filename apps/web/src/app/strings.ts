@@ -569,7 +569,6 @@ export function knownServiceMessage(code: string): string | null {
         "folder-not-found": "文件夹已不存在，请刷新后重试。",
         "literature-not-found": "部分文献已不存在，请刷新后重试。",
         "operation-not-open": "此交付操作已关闭，无法再提交。",
-        "knowledge-index-unavailable": "知识检索索引不可用，请检查或重建索引。",
         "browser-network-drain-timeout":
           "浏览器网络连接未能及时关闭，请查看服务日志。",
         "browser-page-runtime":
@@ -640,7 +639,8 @@ export function knownServiceMessage(code: string): string | null {
         "network-error": "网络连接失败，请检查连接后重试。",
         "Failed to fetch": "网络连接失败，请检查连接后重试。",
         "fetch failed": "网络连接失败，请检查连接后重试。",
-        "request-cancelled": "操作已取消。",
+        "viewer-limit":
+          "同时打开的网页已达 16 个上限，请关闭不使用的网页后重试。",
         "network-proxy-invalid": "代理地址只接受 http://主机:端口。",
         "network-proxy-required":
           "有服务设为使用代理，代理地址不能为空。请取消相应设置，或填写代理地址。",

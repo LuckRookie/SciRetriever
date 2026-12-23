@@ -35,6 +35,26 @@ function syntheticSession() {
   );
 }
 
+/** A signed-in browser's calls to one server. */
+async function browser(origin: string) {
+  const auth = await workbenchLogin(origin);
+  const index = await fetch(origin, { headers: { Cookie: auth } });
+  const headers = {
+    Cookie: [
+      auth,
+      ...index.headers.getSetCookie().map((v) => v.split(";")[0]),
+    ].join("; "),
+    Origin: origin,
+    "Content-Type": "application/json",
+    "X-Workbench-Init": "1",
+  };
+  return {
+    headers,
+    attach: () =>
+      fetch(origin + "/api/clients", { method: "POST", headers, body: "{}" }),
+  };
+}
+
 it.each(["synthetic", "production"] as const)(
   "reports %s client capacity without closing the workspace, and admits clients after an authenticated detach",
   async (kind) => {
@@ -50,27 +70,7 @@ it.each(["synthetic", "production"] as const)(
       assets: new Map([["/", { contentType: "text/html", body: "Synthetic" }]]),
     });
     try {
-      const auth = await workbenchLogin(server.origin);
-      const index = await fetch(server.origin, { headers: { Cookie: auth } });
-      const cookie =
-        auth +
-        "; " +
-        index.headers
-          .getSetCookie()
-          .map((v) => v.split(";")[0])
-          .join("; ");
-      const headers = {
-        Cookie: cookie,
-        Origin: server.origin,
-        "Content-Type": "application/json",
-        "X-Workbench-Init": "1",
-      };
-      const attach = () =>
-        fetch(server.origin + "/api/clients", {
-          method: "POST",
-          headers,
-          body: "{}",
-        });
+      const { headers, attach } = await browser(server.origin);
       const grants: { client_id: string; csrf: string }[] = [];
       for (let n = 0; n < 16; n++) {
         const response = await attach();
@@ -114,3 +114,62 @@ it.each(["synthetic", "production"] as const)(
     }
   },
 );
+
+it("gives the place of a page that is gone to a new one, and never one in use", async () => {
+  const session = new ProductionWorkbenchSession(null, async () => {
+    throw new Error("Acquisition must remain offline");
+  });
+  const server = await startWorkbenchHttp({
+    session,
+    access: workbenchTestAccess,
+    assets: new Map([["/", { contentType: "text/html", body: "Synthetic" }]]),
+  });
+  try {
+    const { headers, attach } = await browser(server.origin);
+    const register = async () => {
+      const response = await attach();
+      expect(response.status).toBe(201);
+      return ((await response.json()) as { client_id: string }).client_id;
+    };
+    /** A page: registered, with its event stream open until it leaves. */
+    const page = async () => {
+      const id = await register(),
+        gone = new AbortController();
+      const stream = await fetch(
+        `${server.origin}/api/events?client_id=${id}`,
+        { headers, signal: gone.signal },
+      );
+      expect(stream.status).toBe(200);
+      return { id, leave: () => gone.abort() };
+    };
+    const view = async (id: string) =>
+      (await fetch(`${server.origin}/api/view?client_id=${id}`, { headers }))
+        .status;
+    // The CLI and MCP open no event stream; theirs is the oldest request.
+    const machine = await register();
+    const pages = [];
+    for (let n = 0; n < 15; n++) pages.push(await page());
+    expect((await attach()).status).toBe(429);
+
+    // Two leave without a word; the one heard from last keeps its place.
+    pages[3]!.leave();
+    pages[7]!.leave();
+    await expect.poll(() => server.transportBusy?.().sseStreams).toBe(13);
+    expect(await view(pages[3]!.id)).toBe(200);
+    const next = await page();
+    expect(await view(pages[7]!.id)).toBe(401);
+    expect(await view(pages[3]!.id)).toBe(200);
+    await page();
+    expect(await view(pages[3]!.id)).toBe(401);
+
+    const refused = await attach();
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ code: "viewer-limit" });
+    for (const id of [machine, next.id, pages[0]!.id])
+      expect(await view(id)).toBe(200);
+    expect(session.view().control.viewers).toBe(16);
+  } finally {
+    await server.close();
+    await session.close();
+  }
+});

@@ -21,6 +21,7 @@
 - [web-key.ts](web-key.ts)：管理 `<home>/.sciretriever/web-key`（0600 原子写入）；设了 `SCIRETRIEVER_WEB_PASSWORD` 时以它为准并覆盖，未设时沿用已有文件或首次生成 256 位 Base64url 随机密钥，拒绝符号链接、非普通单硬链接文件、空或非法内容，权限过宽时收紧并记日志。
 - [machine-client.ts](machine-client.ts)：CLI/MCP 到显式 IPv4 runtime 的受控适配；所有连接采用同一登录边界，内部持有客户端授权材料，复用会话/epoch 和任务 owner。
 - [http.ts](http.ts)：工作台认证、任务与配置接口，以及正式工作台和独立阅读入口共享的查询/维护路由。
+- [client-grants.ts](client-grants.ts)：网页与 CLI/MCP 连接的登记，以及 16 个名额用完时让出哪一个。
 - [production-session.ts](production-session.ts)：正式 Browser 会话投影与人工协作；无初始文章时 `article_id` 为 `null`，选择和执行真实文章操作时仍验证 Literature ID。
 - [session.ts](session.ts)：单个文章页面的观看、接管、交还、指导与动作边界。
 - [assets.ts](assets.ts)：随 server 发布的 Web 静态资源清单。
@@ -66,7 +67,7 @@ HTTP 关闭先取消并排空正在处理的请求；生产组装随后停止 du
 
 [上级目录](../README.md)
 
-机器连接使用现有 HTTP 授权边界，`POST /api/clients/disconnect` 需要当前 Cookie、client_id 与 CSRF，显式撤销连接；仍控制页面时按既有 detach/pause 政策处理。该客户端的事件流随撤销结束。客户端达到 16 个上限时，注册返回 `429 / viewer-limit`，不代表工作台关闭；只有实际关闭才返回 `409 / session-closed`。意外断开仍保留原有的 grant 过期回收与事件流重连行为。
+机器连接使用现有 HTTP 授权边界，`POST /api/clients/disconnect` 需要当前 Cookie、client_id 与 CSRF，显式撤销连接；仍控制页面时按既有 detach/pause 政策处理。该客户端的事件流随撤销结束。客户端达到 16 个上限时，新的注册先占用已经不在的客户端的名额：打开过事件流而现在没有的网页，或从未打开事件流且 60 秒没有请求的客户端（CLI 与 MCP 每 30 秒请求一次），其中最久没有请求的一个被撤销；它若仍在，下一次请求得到 `401 / client-required` 后重新注册。16 个都在使用时注册返回 `429 / viewer-limit`，不代表工作台关闭；只有实际关闭才返回 `409 / session-closed`。意外断开仍保留原有的 grant 过期回收与事件流重连行为。
 
 会话摘要带获取 operation、冻结标题、排队/结束时间与结束结果；所选会话的 `actions` 保留最近 100 条动作。生产与合成会话复用 Browser 的内存投影，点击坐标绑定执行时画面，不把输入内容或 URL 查询参数送入动作记录。
 

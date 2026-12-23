@@ -173,6 +173,7 @@ import {
 } from "./access.js";
 import { ProductionWorkbenchSession } from "./production-session.js";
 import { WorkbenchSession, WorkbenchSessionError } from "./session.js";
+import { admitClient, type ClientGrant } from "./client-grants.js";
 import { staticAssetCacheControl } from "./assets.js";
 import { resolveMupdfRuntime } from "../proofread/mupdf.js";
 import {
@@ -394,11 +395,6 @@ export interface WorkbenchHttpOptions {
   };
   readonly assets: ReadonlyMap<string, WorkbenchStaticAsset>;
   readonly port?: number;
-}
-interface ClientGrant {
-  readonly csrf: string;
-  readonly authSessionId: string;
-  touched: number;
 }
 const CLIENT_TTL = 180000;
 const UI_SORTS = new Set<string>(["deleted-desc", ...LIBRARY_SORTS]);
@@ -1233,14 +1229,14 @@ export async function startWorkbenchHttp(
   let pdfReaderAvailable: Promise<boolean> | undefined;
   const streams = new Set<ServerResponse>();
   const streamsBySession = new Map<string, Set<ServerResponse>>();
+  const releaseClient = (id: string) => {
+    clients.delete(id);
+    screencast?.revoke(id);
+    session.detach(id);
+  };
   const revokeAuthSession = (id: string) => {
-    for (const [clientId, grant] of clients) {
-      if (grant.authSessionId === id) {
-        clients.delete(clientId);
-        screencast?.revoke(clientId);
-        session.detach(clientId);
-      }
-    }
+    for (const [clientId, grant] of clients)
+      if (grant.authSessionId === id) releaseClient(clientId);
     const sessionStreams = streamsBySession.get(id);
     if (sessionStreams) {
       streamsBySession.delete(id);
@@ -1654,13 +1650,12 @@ export async function startWorkbenchHttp(
           return;
         }
         object(await body(request), []);
-        const clientId = session.attach();
-        const grant = {
-          csrf: randomBytes(32).toString("hex"),
+        const [clientId, grant] = admitClient(
+          session,
+          clients,
           authSessionId,
-          touched: Date.now(),
-        };
-        clients.set(clientId, grant);
+          releaseClient,
+        );
         json(response, 201, {
           client_id: clientId,
           csrf: grant.csrf,
@@ -1947,7 +1942,8 @@ export async function startWorkbenchHttp(
         return;
       }
       if (request.method === "GET" && pathname === "/api/events") {
-        if (streams.size >= 16) {
+        // Per page: a page refused its stream takes a new grant and asks again.
+        if (grant.streams >= 4) {
           json(response, 429, { code: "viewer-limit" });
           return;
         }
@@ -1956,6 +1952,8 @@ export async function startWorkbenchHttp(
           "X-Accel-Buffering": "no",
         });
         streams.add(response);
+        grant.page = true;
+        grant.streams++;
         let sessionBucket = streamsBySession.get(grant.authSessionId);
         if (!sessionBucket) {
           sessionBucket = new Set();
@@ -2043,6 +2041,7 @@ export async function startWorkbenchHttp(
           clearInterval(archiveTimer);
           archiveStop.abort();
           streams.delete(response);
+          grant.streams--;
           const bucket = streamsBySession.get(grant.authSessionId);
           if (bucket) {
             bucket.delete(response);
@@ -2418,8 +2417,7 @@ export async function startWorkbenchHttp(
       }
       if (pathname === "/api/clients/disconnect") {
         object(value, []);
-        session.detach(clientId);
-        clients.delete(clientId);
+        releaseClient(clientId);
         json(response, 200, { disconnected: true });
         return;
       }
@@ -3113,11 +3111,7 @@ export async function startWorkbenchHttp(
   const refreshTimer = setInterval(() => {
     access?.sweep();
     for (const [id, grant] of clients)
-      if (Date.now() - grant.touched > CLIENT_TTL) {
-        clients.delete(id);
-        screencast?.revoke(id);
-        session.detach(id);
-      }
+      if (Date.now() - grant.touched > CLIENT_TTL) releaseClient(id);
   }, 10000);
   refreshTimer.unref();
   return {
