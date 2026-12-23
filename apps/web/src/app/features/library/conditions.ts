@@ -136,3 +136,23 @@ export function conditionWords(
       .map((c) => c.label),
   ].filter(Boolean);
 }
+/**
+ * A set of conditions by itself, away from the page: where it looks (“文献库”,
+ * or its folder in place of it), then the bar's words.
+ */
+export function scopeWords(
+  query: LibraryQuery,
+  folderName: (id: string) => string | null | undefined,
+  batchLabel: string,
+): string[] {
+  const where = query.folder
+    ? (folderName(query.folder.id) ?? "文件夹")
+    : query.recently_opened
+      ? "最近读过"
+      : query.deleted
+        ? "最近删除"
+        : query.collection_scope === "candidates"
+          ? "候选"
+          : "文献库";
+  return [where, ...conditionWords(query, batchLabel)];
+}

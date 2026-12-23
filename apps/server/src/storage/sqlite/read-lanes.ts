@@ -217,6 +217,7 @@ export const SQLITE_READ_LANES = {
       "tags.undo-preview",
       "tags.backfill-candidates",
       "snapshot.capture",
+      "snapshot.scope",
       "processor.comparison",
       "processor.query",
       "processor.search",

@@ -1,11 +1,16 @@
 import {
+  parseScopePreview,
   parseSnapshotHeader,
   parseSnapshotCreate,
   parseSnapshotRename,
   parseSnapshotMember,
+  SCOPE_PREVIEW_LIMIT,
+  type ScopePreview,
+  type ScopePreviewRequest,
 } from "@sciretriever/contracts";
 import type { ApiClient } from "./api.js";
 import { archiveQuery, archiveWrite } from "./archive.js";
+import { scanIncompleteReason } from "./library.js";
 import { record } from "./wire.js";
 
 function header(value: Record<string, unknown>) {
@@ -108,4 +113,37 @@ export async function renameSnapshot(
       signal,
     ),
   );
+}
+/**
+ * The papers an operator would run on, in one read (technical 05 7.3); a
+ * scope that cannot be run as a whole says why.
+ */
+export async function previewScope(
+  api: ApiClient,
+  request: ScopePreviewRequest,
+  signal?: AbortSignal,
+): Promise<ScopePreview> {
+  const check = (total: number) => {
+    if (!total) throw new Error("当前范围无文献，请在文献库中选择文献。");
+    if (total > SCOPE_PREVIEW_LIMIT)
+      throw new Error(
+        request.kind === "query"
+          ? "当前范围超过 1,000 篇，请缩小筛选范围或选择部分文献。"
+          : "当前范围超过 1,000 篇，请缩小范围。",
+      );
+  };
+  // A long selection would not fit in the request.
+  if (request.kind === "literatures") check(request.literature_ids.length);
+  const preview = parseScopePreview(
+    await archiveQuery(
+      api,
+      "snapshots",
+      { operation: "scope", request },
+      signal,
+    ),
+  );
+  if (preview.scan_incomplete)
+    throw new Error(scanIncompleteReason(preview.scan_side ?? null));
+  check(preview.total_count);
+  return preview;
 }

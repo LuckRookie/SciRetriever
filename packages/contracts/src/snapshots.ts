@@ -2,14 +2,19 @@ import {
   canonicalJsonBytes,
   ContractValidationError,
   parseAssetId,
+  MATERIAL_LEVELS,
+  parseAcquirePdfSelector,
   parseLibraryQuery,
+  parseLibrarySearchRequest,
   parseLiteratureId,
   parseLiteratureMetadata,
   parseProcessorMaterialLevel,
   parseUtcTimestamp,
   sha256,
   type LibraryQuery,
+  type LibrarySort,
   type LiteratureMetadata,
+  type MaterialLevel,
   type ProcessorMaterialLevel,
 } from "./index.js";
 import { tagRecord, tagText, tagInteger } from "./tags.js";
@@ -282,4 +287,91 @@ export async function snapshotHash(
       members: manifest,
     }),
   );
+}
+
+/** Most papers one scope preview names; a larger scope says only how many. */
+export const SCOPE_PREVIEW_LIMIT = 1000;
+export type ScopePreviewRequest =
+  | { readonly kind: "literatures"; readonly literature_ids: readonly string[] }
+  | {
+      readonly kind: "query";
+      readonly query: LibraryQuery;
+      readonly sort: LibrarySort;
+    }
+  | { readonly kind: "snapshot"; readonly snapshot_id: string };
+/** The papers an operator would run on, and what they can be used for. */
+export interface ScopePreview {
+  readonly total_count: number;
+  /** Counted only so far, as in a library search. */
+  readonly count_truncated?: true;
+  /** Older hits are unread, so not every paper of the scope is known. */
+  readonly scan_incomplete?: true;
+  readonly scan_side?: "hits" | "members";
+  /** In the scope's order; none when it is over the limit or incomplete. */
+  readonly literature_ids: readonly string[];
+  /** How many of `literature_ids` are at each level. */
+  readonly levels: Readonly<Record<MaterialLevel, number>>;
+  /** Those without a proofread text, lowest level first; the first 200. */
+  readonly below_proofread: readonly {
+    readonly title: string | null;
+    readonly material_level: MaterialLevel;
+  }[];
+}
+export function parseScopePreviewRequest(value: unknown): ScopePreviewRequest {
+  const kind = (value as { kind?: unknown } | null)?.kind;
+  if (kind === "query") {
+    const r = tagRecord(value, ["kind", "query", "sort"]);
+    const { query, sort } = parseLibrarySearchRequest({
+      query: r.query,
+      sort: r.sort,
+    });
+    return { kind, query, sort };
+  }
+  if (kind === "snapshot")
+    return {
+      kind,
+      snapshot_id: parseAssetId(
+        tagRecord(value, ["kind", "snapshot_id"]).snapshot_id,
+      ),
+    };
+  const selected = parseAcquirePdfSelector(value);
+  return selected.kind === "literatures" ? selected : fail();
+}
+export function parseScopePreview(value: unknown): ScopePreview {
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail();
+  const flags = ["count_truncated", "scan_incomplete", "scan_side"].filter(
+    (key) => Object.hasOwn(value, key),
+  );
+  const r = tagRecord(value, [
+    "total_count",
+    "literature_ids",
+    "levels",
+    "below_proofread",
+    ...flags,
+  ]);
+  const levels = tagRecord(r.levels, MATERIAL_LEVELS),
+    level = (v: unknown) =>
+      MATERIAL_LEVELS.find((known) => known === v) ?? fail();
+  if (!Array.isArray(r.literature_ids) || !Array.isArray(r.below_proofread))
+    fail();
+  return {
+    total_count: tagInteger(r.total_count),
+    ...(r.count_truncated === true ? { count_truncated: true } : {}),
+    ...(r.scan_incomplete === true ? { scan_incomplete: true } : {}),
+    ...(r.scan_side === "hits" || r.scan_side === "members"
+      ? { scan_side: r.scan_side }
+      : {}),
+    literature_ids: r.literature_ids.map(parseLiteratureId),
+    levels: Object.fromEntries(
+      MATERIAL_LEVELS.map((key) => [key, tagInteger(levels[key])]),
+    ) as Record<MaterialLevel, number>,
+    below_proofread: r.below_proofread.map((item) => {
+      const paper = tagRecord(item, ["title", "material_level"]);
+      if (paper.title !== null && typeof paper.title !== "string") fail();
+      return {
+        title: paper.title,
+        material_level: level(paper.material_level),
+      };
+    }),
+  };
 }

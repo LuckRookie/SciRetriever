@@ -1,12 +1,16 @@
 import type { ReactNode } from "react";
 import {
+  MATERIAL_LEVELS,
   materialLevelMeets,
   type LiteratureSearchItem,
   type MaterialLevel,
   type MinMaterialLevel,
   type ProcessorMaterialLevel,
+  type ScopePreview,
 } from "@sciretriever/contracts";
 import type { StatusTone } from "../../components/index.js";
+import { metadataTitleParts } from "../../data/library.js";
+import { titleText } from "../../../reading/title.js";
 import { statusLabels } from "../../strings.js";
 
 /**
@@ -71,21 +75,27 @@ export function operatorNeeds(
   if (declared === "text" || declared === "proofread") return declared;
   return operator === "records" || operator === "labels" ? "text" : "proofread";
 }
-/** A paper of an operator's scope, as its gaps are worded. */
-export interface ScopePaper {
-  readonly title: string;
-  readonly level: MaterialLevel;
-}
-/** The papers below a level, each with what the operator needs and holds. */
+/**
+ * The papers of a scope below a level: how many, and those named, each with
+ * what the operator needs and holds.
+ */
 export function scopeGaps(
-  data: { papers: readonly ScopePaper[] } | undefined,
+  scope: ScopePreview | undefined,
   needed: ProcessorMaterialLevel,
-): string[] {
-  return (data?.papers ?? [])
-    .filter((paper) => !materialLevelMeets(paper.level, needed))
-    .map(
-      (paper) => `${paper.title} · ${materialShortfall(needed, paper.level)}`,
-    );
+): { readonly total: number; readonly named: readonly string[] } {
+  const lacks = (level: MaterialLevel) => !materialLevelMeets(level, needed);
+  return {
+    total: MATERIAL_LEVELS.filter(lacks).reduce(
+      (sum, level) => sum + (scope?.levels[level] ?? 0),
+      0,
+    ),
+    named: (scope?.below_proofread ?? [])
+      .filter((paper) => lacks(paper.material_level))
+      .map(
+        (paper) =>
+          `${titleText(metadataTitleParts(paper.title))} · ${materialShortfall(needed, paper.material_level)}`,
+      ),
+  };
 }
 /**
  * How many papers a snapshot fixed and how many it left out for lacking the

@@ -62,7 +62,8 @@ export class FolderService {
         { operation: "list", request: {} },
         signal,
       )) as { readonly items: readonly FolderNode[] };
-    let offset = 0;
+    /** The last folder of the page before; its place may have moved since. */
+    let after: string | null = null;
     const expectedName = request.name ?? null;
     if (request.cursor !== undefined && request.cursor !== null) {
       let decoded: unknown;
@@ -76,13 +77,12 @@ export class FolderService {
       const row = decoded as Record<string, unknown>;
       const keys = Object.keys(row).sort().join();
       if (
-        keys !== "name,offset" ||
-        !Number.isSafeInteger(row.offset) ||
-        (row.offset as number) < 1 ||
+        keys !== "after,name" ||
+        typeof row.after !== "string" ||
         row.name !== expectedName
       )
         throw new FolderError("folder-list-cursor-invalid");
-      offset = row.offset as number;
+      after = row.after;
     }
     const raw = (await this.database.folders(
       { operation: "list", request: {} },
@@ -96,7 +96,9 @@ export class FolderService {
             item.name.toLocaleLowerCase().includes(needle),
           );
     const total = filtered.length;
-    if (offset > 0 && offset >= total)
+    const offset =
+      filtered.findIndex((folder) => folder.folder_id === after) + 1;
+    if (after !== null && offset === 0)
       throw new FolderError("folder-list-cursor-invalid");
     if (request.limit === undefined && request.cursor == null)
       return { items: filtered, total, next_cursor: null };
@@ -109,7 +111,7 @@ export class FolderService {
       next_cursor:
         nextOffset < total
           ? await encodeCursor("folder-list", {
-              offset: nextOffset,
+              after: items.at(-1)!.folder_id,
               name: expectedName,
             })
           : null,

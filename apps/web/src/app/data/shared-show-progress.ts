@@ -6,7 +6,7 @@ import {
   type SharedShowTarget,
 } from "@sciretriever/contracts";
 import { archiveQuery } from "./archive.js";
-import { conditionWords } from "../features/library/conditions.js";
+import { scopeWords } from "../features/library/conditions.js";
 import type { ApiClient } from "./api.js";
 import { emptyQuery, readLiterature } from "./library.js";
 import { readIntakeBatch } from "./intake-batches.js";
@@ -47,27 +47,11 @@ function firstName(target: SharedShowTarget, ctx: ShowContext): string {
     return ctx.folderName(target.folder_id) ?? "文件夹";
   if ("batch_id" in target) return "批次";
   if ("filter_id" in target) return "保存的筛选";
-  return scopeWords(target.query, ctx, "…");
+  return scopeName(target.query, ctx, "…");
 }
-/**
- * A set of conditions in the words of the library page's condition bar
- * (“文献库 · 有全文 · 起始年份：2020”); none: “文献库”. A folder in it is
- * named first, in place of “文献库”.
- */
-function scopeWords(
-  query: LibraryQuery,
-  ctx: ShowContext,
-  batch: string,
-): string {
-  const where = query.folder
-    ? (ctx.folderName(query.folder.id) ?? "文件夹")
-    : query.recently_opened
-      ? "最近读过"
-      : query.deleted
-        ? "最近删除"
-        : "文献库";
-  return [where, ...conditionWords(query, batch)].join(" · ");
-}
+/** A set of conditions in one line (“文献库 · 有全文 · 起始年份：2020”). */
+const scopeName = (query: LibraryQuery, ctx: ShowContext, batch: string) =>
+  scopeWords(query, ctx.folderName, batch).join(" · ");
 /** The page an address opens, by the workbench's own names. */
 function addressPage(address: string): string {
   const { literature, section } = parseUrl(new URL(address, BASE).search);
@@ -93,7 +77,7 @@ async function readName(
     );
   // One batch among the conditions: by its name, as the chip shows it.
   if ("query" in target && target.query.intake_batch_ids.length === 1)
-    return scopeWords(
+    return scopeName(
       target.query,
       ctx,
       (await readIntakeBatch(ctx.api, target.query.intake_batch_ids[0]!)).label,

@@ -2,12 +2,15 @@ import { activityContext } from "../logging/activity.js";
 import { randomUUID } from "node:crypto";
 import {
   parseAssetId,
+  parseScopePreviewRequest,
   parseSnapshotCreate,
   parseSnapshotRename,
   snapshotHash,
   tagRecord,
   tagInteger,
   canonicalJsonBytes,
+  SCOPE_PREVIEW_LIMIT,
+  type ScopePreview,
   type SnapshotMember,
   type SnapshotHeader,
   type SnapshotDifference,
@@ -184,11 +187,52 @@ export class SnapshotService {
         .map((m) => m.literature_id),
     };
   }
+  /**
+   * What an operator would run on, read once before it is confirmed
+   * (technical 05 7.3): at most 1,000 papers; a larger scope only says so.
+   */
+  private async scope(
+    value: unknown,
+    signal?: AbortSignal,
+  ): Promise<ScopePreview> {
+    const request = parseScopePreviewRequest(value);
+    const read = (args: object) =>
+      this.database.snapshot<ScopePreview>("scope", args, signal);
+    if (request.kind === "snapshot") return read(request);
+    if (request.kind === "literatures")
+      return read({
+        ids: request.literature_ids,
+        total_count: request.literature_ids.length,
+      });
+    const page = await this.library.search(
+      {
+        query: request.query,
+        // 最近删除 has one order, taken when no sort is sent.
+        ...(request.query.deleted ? {} : { sort: request.sort }),
+        limit: SCOPE_PREVIEW_LIMIT,
+        cursor: null,
+      },
+      signal,
+      "browse",
+    );
+    return {
+      ...(await read({
+        ids: page.scan_incomplete
+          ? []
+          : page.items.map((i) => i.literature.literature_id),
+        total_count: page.total_count,
+      })),
+      ...(page.count_truncated ? { count_truncated: true } : {}),
+      ...(page.scan_incomplete ? { scan_incomplete: true } : {}),
+      ...(page.scan_side ? { scan_side: page.scan_side } : {}),
+    };
+  }
   query(value: unknown, signal?: AbortSignal): Promise<unknown> {
     const r = tagRecord(value, ["operation", "request"]);
     if (r.operation === "read") return this.read(r.request, signal);
     if (r.operation === "list") return this.list(r.request, signal);
     if (r.operation === "diff") return this.diff(r.request, signal);
+    if (r.operation === "scope") return this.scope(r.request, signal);
     throw new SnapshotError("snapshot-operation-invalid");
   }
 }

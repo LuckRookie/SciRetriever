@@ -1,14 +1,25 @@
-const { literatureWithdrawn }: typeof import("./intake-visibility.js") =
+const {
+  literatureAbsentById,
+  literatureWithdrawn,
+}: typeof import("./intake-visibility.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./intake-visibility.ts"
+      : "./intake-visibility.js",
+    import.meta.url,
+  ).href
+);
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+const { storedLibraryState }: typeof import("./library-state.js") =
   await import(
     new URL(
       import.meta.url.endsWith(".ts")
-        ? "./intake-visibility.ts"
-        : "./intake-visibility.js",
+        ? "./library-state.ts"
+        : "./library-state.js",
       import.meta.url,
     ).href
   );
-import { createHash } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 const {
   beginCatalogWrite,
   commitCatalogWrite,
@@ -22,6 +33,7 @@ const {
 );
 import {
   canonicalJsonBytes,
+  MATERIAL_LEVELS,
   materialLevelMeets,
   missingMaterialReason,
   parseProcessorMaterialLevel,
@@ -29,7 +41,10 @@ import {
   snapshotDefinitionValue,
   parseSnapshotMember,
   parseSnapshotDefinition,
+  SCOPE_PREVIEW_LIMIT,
+  type MaterialLevel,
   type ProcessorMaterialLevel,
+  type ScopePreview,
   type SnapshotMember,
   type SnapshotHeader,
 } from "@sciretriever/contracts";
@@ -71,6 +86,7 @@ const { deriveCurrentState }: typeof State = await import(
 );
 export type SnapshotStorageAction =
   | "capture"
+  | "scope"
   | "publish"
   | "rename"
   | "read"
@@ -82,6 +98,60 @@ const json = (v: unknown) =>
   Buffer.from(canonicalJsonBytes(v)).toString("utf8");
 function fail(code: string): never {
   throw Object.assign(new Error("snapshot storage refused"), { code });
+}
+function snapshotRow(db: DatabaseSync, id: unknown) {
+  return (
+    db
+      .prepare(
+        "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level FROM snapshots WHERE snapshot_id=?",
+      )
+      .get(String(id)) ?? fail("snapshot-not-found")
+  );
+}
+/** Titles named in a scope preview; the levels' numbers say the rest. */
+const SCOPE_LISTED = 200;
+/** The papers given, or a snapshot's, with the level the library lists them at. */
+function scope(db: DatabaseSync, r: Record<string, unknown>): ScopePreview {
+  const total = Number(
+    r.snapshot_id ? snapshotRow(db, r.snapshot_id).member_count : r.total_count,
+  );
+  const ids =
+    total > SCOPE_PREVIEW_LIMIT
+      ? []
+      : r.snapshot_id
+        ? db
+            .prepare(
+              "SELECT literature_id FROM snapshot_members WHERE snapshot_id=? ORDER BY ordinal",
+            )
+            .all(String(r.snapshot_id))
+            .map((row) => String(row.literature_id))
+        : (r.ids as string[]);
+  const state = storedLibraryState(db),
+    papers = ids.map((id) => ({
+      id,
+      material_level:
+        (literatureAbsentById(db, id) ? null : state.get(id)?.material_level) ??
+        fail("literature-not-found"),
+    })),
+    at = (level: MaterialLevel) =>
+      papers.filter((paper) => paper.material_level === level);
+  const title = db.prepare(
+    "SELECT title FROM literature_metadata WHERE literature_id=?",
+  );
+  return {
+    total_count: total,
+    literature_ids: ids,
+    levels: Object.fromEntries(
+      MATERIAL_LEVELS.map((level) => [level, at(level).length]),
+    ) as Record<MaterialLevel, number>,
+    below_proofread: MATERIAL_LEVELS.filter((level) => level !== "proofread")
+      .flatMap(at)
+      .slice(0, SCOPE_LISTED)
+      .map(({ id, material_level }) => ({
+        title: title.get(id)!.title as string | null,
+        material_level,
+      })),
+  };
 }
 function capture(
   db: DatabaseSync,
@@ -275,14 +345,7 @@ function publishSnapshot(
       String(r.created_at),
       String(r.actor),
     );
-  return header(
-    db,
-    db
-      .prepare(
-        "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level FROM snapshots WHERE snapshot_id=?",
-      )
-      .get(String(r.snapshot_id))!,
-  );
+  return header(db, snapshotRow(db, r.snapshot_id));
 }
 export function runSnapshotStorage(
   db: DatabaseSync,
@@ -309,16 +372,13 @@ export function runSnapshotStorage(
         archiveProfile,
         minMaterialLevel,
       );
+    } else if (action === "scope") {
+      result = scope(db, r);
     } else if (action === "publish") {
       result = publishSnapshot(db, r, maxTags, archiveProfile);
     } else if (action === "rename") {
       const id = String(r.snapshot_id),
-        row = db
-          .prepare(
-            "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level FROM snapshots WHERE snapshot_id=?",
-          )
-          .get(id);
-      if (!row) fail("snapshot-not-found");
+        row = snapshotRow(db, id);
       if (r.name === null)
         db.prepare("DELETE FROM snapshot_labels WHERE snapshot_id=?").run(id);
       else
@@ -327,12 +387,7 @@ export function runSnapshotStorage(
         ).run(id, String(r.name), String(r.updated_at), String(r.actor));
       result = header(db, row);
     } else if (action === "member") {
-      const row = db
-        .prepare(
-          "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level FROM snapshots WHERE snapshot_id=?",
-        )
-        .get(String(r.snapshot_id));
-      if (!row) fail("snapshot-not-found");
+      const row = snapshotRow(db, r.snapshot_id);
       const manifest = db
         .prepare(
           "SELECT literature_id,member_sha256 FROM snapshot_members WHERE snapshot_id=? ORDER BY ordinal",
@@ -363,12 +418,7 @@ export function runSnapshotStorage(
       }
       result = { ...header(db, row), member };
     } else if (action === "read") {
-      const row = db
-        .prepare(
-          "SELECT snapshot_id,created_at,definition_json,content_sha256,member_count,excluded_count,min_material_level FROM snapshots WHERE snapshot_id=?",
-        )
-        .get(String(r.snapshot_id));
-      if (!row) fail("snapshot-not-found");
+      const row = snapshotRow(db, r.snapshot_id);
       const offset = Number(r.offset ?? 0),
         limit = Math.min(200, Number(r.limit ?? 100)),
         budget = Number(r.max_bytes ?? 262144);

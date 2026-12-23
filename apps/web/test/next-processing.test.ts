@@ -27,10 +27,13 @@ async function next(page: Page) {
 }
 async function nextReady(page: Page) {
   await expect
-    .poll(() =>
-      runner(page)
-        .getByRole("button", { name: "下一步", exact: true })
-        .isEnabled(),
+    .poll(
+      () =>
+        runner(page)
+          .getByRole("button", { name: "下一步", exact: true })
+          .isEnabled(),
+      // The scope is read first, which can outlast the 1 s default under load.
+      { timeout: 20_000 },
     )
     .toBe(true);
 }
@@ -810,6 +813,63 @@ it("retries a failed processor scope read without submitting or discarding draft
     ).toBe("A retained draft");
     expect(w.submissions).toHaveLength(0);
     expect(w.env.modelCalls).toBe(0);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60000);
+
+it("says what the filter carried here is, and reads its papers and levels in one request", async () => {
+  const w = await nextWorkspace({
+    path: `/?query=${encodeURIComponent('{"text":"source","match_in":"all","publication_year_from":1990}')}`,
+  });
+  try {
+    const listed = await w.page
+      .locator("[data-literature-id]")
+      .evaluateAll((rows) =>
+        rows.map((row) => row.getAttribute("data-literature-id")),
+      );
+    await openProcessingEntry(w.page.getByLabel("主导航"), "算子");
+    const reads: string[] = [];
+    w.page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (/\/query\/(?:search|read)$/u.test(pathname)) reads.push(pathname);
+      if (
+        pathname.endsWith("/query/snapshots") &&
+        request.postDataJSON().request.operation === "scope"
+      )
+        reads.push("scope");
+    });
+    await w.page
+      .getByRole("main")
+      .getByRole("button", { name: "运行算子", exact: true })
+      .click();
+    await nextReady(w.page);
+    const words = "文献库 · 检索 source · 起始年份：1990";
+    expect(
+      await runner(w.page).locator(".run-operator-body").innerText(),
+    ).toContain(`当前筛选：${words}`);
+    expect(await runner(w.page).getByRole("status").textContent()).toBe(
+      `${listed.length} 篇 · 提交时固定输入版本`,
+    );
+    expect(reads).toEqual(["scope"]);
+    await next(w.page);
+    expect(
+      await runner(w.page).locator(".run-operator-scope").textContent(),
+    ).toBe(`范围：当前筛选（${words}）`);
+    await chooseOperator(w.page, "全文总结");
+    await next(w.page);
+    await next(w.page);
+    await runner(w.page)
+      .getByRole("button", { name: /^运行 [\d,]+ 篇$/u })
+      .click();
+    await expect.poll(() => w.submissions.length).toBe(1);
+    expect(
+      w.submissions[0]!.inputs.map((input) =>
+        input.kind === "literature" ? input.literature_id : input.kind,
+      ),
+    ).toEqual(listed);
+    expect(reads).toEqual(["scope"]);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

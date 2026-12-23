@@ -657,6 +657,7 @@ ProcessorResult 保存稳定 ID、比较身份、内容、字段证据、覆盖�
   2. 只基于单篇结果汇总，输出带引用的报告或表格。
 - 版本事件会把相关结果标为过时，不会自动重算。
 - 按查询定义的快照超过 10000 个成员时拒绝创建（`snapshot-member-limit`）。
+- 运行前的范围由 `POST /api/v1/query/snapshots` 的 `scope` 一次读出，只读，不创建快照。`request` 是 `{kind:"literatures",literature_ids}`、`{kind:"query",query,sort}` 或 `{kind:"snapshot",snapshot_id}`；返回 `total_count`、按范围顺序的 `literature_ids`、各材料档的篇数 `levels`，以及没有已校对全文的文献 `below_proofread`（题名与材料档，档位低的在前，最多 200 篇）。材料档与文献列表同一来源。范围超过 1,000 篇，或检索没有查完（`scan_incomplete`）时，只给总数与标记，不给编号。
 
 <a id="8-草案知识加工平台与研究任务计划-16待-adr"></a>
 

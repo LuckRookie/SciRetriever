@@ -6,6 +6,7 @@ import { expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
+  encodeCursor,
   parseLiterature,
   parseLibrarySearchRequest,
   parseFolderNode,
@@ -264,3 +265,50 @@ it(
     }
   },
 );
+
+it("continues a folder list after its last folder, whatever changed before it", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-folder-pages-")),
+    app = await createApplication(home);
+  const create = async (name: string) =>
+    parseFolderNode(
+      await executeMaintenance(app, "folders", {
+        operation: "create",
+        request: { name },
+      }),
+    );
+  const remove = (folder_id: string) =>
+    executeMaintenance(app, "folders", {
+      operation: "delete",
+      request: { folder_id },
+    });
+  const page = async (cursor?: string | null) => {
+    const { items, next_cursor } = (await app.folders.query({
+      operation: "list",
+      request: { limit: 2, ...(cursor ? { cursor } : {}) },
+    })) as { items: { name: string }[]; next_cursor: string | null };
+    return { names: items.map((item) => item.name), next: next_cursor };
+  };
+  try {
+    const [a, b] = [await create("A"), await create("B")];
+    for (const name of ["C", "D", "E"]) await create(name);
+    const first = await page();
+    expect(first.names).toEqual(["A", "B"]);
+    // One before the page's end goes: nothing after it is passed over.
+    await remove(a.folder_id);
+    const second = await page(first.next);
+    expect(second.names).toEqual(["C", "D"]);
+    // One is added: the folders already listed do not come again.
+    await create("F");
+    expect((await page(second.next)).names).toEqual(["E", "F"]);
+    await remove(b.folder_id);
+    await expect(page(first.next)).rejects.toMatchObject({
+      code: "folder-list-cursor-invalid",
+    });
+    await expect(
+      page(await encodeCursor("folder-list", { offset: 2, name: null })),
+    ).rejects.toMatchObject({ code: "folder-list-cursor-invalid" });
+  } finally {
+    await app.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});

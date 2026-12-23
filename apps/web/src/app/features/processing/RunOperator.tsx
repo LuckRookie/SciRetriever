@@ -8,7 +8,9 @@ import {
 import {
   parseProcessorBatchRequest,
   parseProcessorReads,
+  type LibraryQuery,
   type ProcessorMaterialLevel,
+  type ScopePreview,
 } from "@sciretriever/contracts";
 import {
   Button,
@@ -26,13 +28,17 @@ import { archiveQuery, rows } from "../../data/archive.js";
 import { useApi } from "../../data/query.js";
 import { navigate, useUrlState } from "../../data/url.js";
 import { jobRecord, record } from "../../data/wire.js";
-import { paperTitle, readLiterature, scopeIds } from "../../data/library.js";
+import { pageQuery } from "../../data/library.js";
+import { previewScope } from "../../data/snapshots.js";
+import { useIntakeBatch } from "../../data/intake-batches.js";
 import {
   LACKING,
   operatorNeeds,
   scopeGaps,
-  type ScopePaper,
 } from "../bibliography/material-level.js";
+import { scopeWords } from "../library/conditions.js";
+import { folderPaths, useFolders } from "../library/Folders.js";
+import { matchPlaceLabel } from "../retrieval/MatchLocation.js";
 import { useShell } from "../../shell/context.js";
 import { processorName, sectionRoleNames, shortTime } from "../../strings.js";
 import { randomId } from "../../../browser-platform.js";
@@ -173,69 +179,27 @@ export function RunOperatorDialog({
       route.sort,
     ],
     retry: false,
-    queryFn: async ({ signal }) => {
-      let ids: string[] = [];
-      if (scope.kind === "snapshot") {
-        let offset = 0;
-        for (;;) {
-          const page = record(
-            await archiveQuery(
-              api,
-              "snapshots",
-              {
-                operation: "read",
-                request: {
-                  snapshot_id: scope.id,
-                  offset,
-                  limit: 200,
-                  max_bytes: 262144,
-                },
+    queryFn: ({ signal }) =>
+      previewScope(
+        api,
+        scope.kind === "snapshot"
+          ? { kind: "snapshot", snapshot_id: scope.id }
+          : scope.kind === "query"
+            ? { kind: "query", query: pageQuery(route.query), sort: route.sort }
+            : {
+                kind: "literatures",
+                literature_ids:
+                  scope.kind === "selection" ? selected : scope.ids,
               },
-              signal,
-            ),
-            "snapshot",
-          );
-          ids.push(
-            ...rows(page, "members").map((m) => String(m.literature_id)),
-          );
-          if (page.next_offset === null) break;
-          offset = Number(page.next_offset);
-        }
-      } else
-        ids =
-          scope.kind === "literatures"
-            ? [...scope.ids]
-            : scope.kind === "selection"
-              ? selected
-              : await scopeIds(api, route.query, route.sort, signal);
-      if (!ids.length)
-        throw new Error("当前范围无文献，请在文献库中选择文献。");
-      if (ids.length > 1000)
-        throw new Error("当前范围超过 1,000 篇，请缩小范围。");
-      // Each paper's material level: an operator admits the papers that
-      // reach the level it declares (ADR 0086 §2).
-      const papers: ScopePaper[] = [];
-      let index = 0;
-      await Promise.all(
-        Array.from({ length: Math.min(4, ids.length) }, async () => {
-          while (index < ids.length) {
-            signal.throwIfAborted();
-            const paper = await readLiterature(api, ids[index++]!, signal);
-            papers.push({
-              title: paperTitle(paper),
-              level: paper.material_level,
-            });
-          }
-        }),
-      );
-      return { ids, papers };
-    },
+        signal,
+      ),
   });
   const needed = operatorNeeds(operator, registry.data),
-    gaps = scopeGaps(resolved.data, needed);
+    gaps = scopeGaps(resolved.data, needed),
+    count = resolved.data?.literature_ids.length;
   /** The request the final press submits; the same content keeps the same idempotency key. */
   const request = (key = receipt.key): unknown => {
-    const ids = resolved.data?.ids ?? [];
+    const ids = resolved.data?.literature_ids ?? [];
     if (operator === "records" || operator === "labels")
       return prepareSubmission(draft, ids, snapshotId).request;
     const inputs = snapshotId
@@ -277,7 +241,11 @@ export function RunOperatorDialog({
       }
       if (at === "spec") {
         if (operator === "records" || operator === "labels")
-          prepareSubmission(draft, resolved.data?.ids ?? [], snapshotId);
+          prepareSubmission(
+            draft,
+            resolved.data?.literature_ids ?? [],
+            snapshotId,
+          );
         else if (
           operator === "knowledge-synthesis" &&
           !synthesisQuestion.trim()
@@ -318,7 +286,7 @@ export function RunOperatorDialog({
   ) => {
     const papers = scope.kind === "literatures" ? [...new Set(scope.ids)] : [];
     // Its object: the one paper, “n 篇”, or the snapshot by its name.
-    const inputs = [...new Set(resolved.data?.ids ?? papers)];
+    const inputs = [...new Set(resolved.data?.literature_ids ?? papers)];
     const name = `运行算子「${processorName(operator)}」`;
     const item = progress.start({
       ...(scope.kind === "snapshot" || !inputs.length
@@ -361,7 +329,7 @@ export function RunOperatorDialog({
         // Records and labels keep their two-phase receipt: save once, then start.
         const submission = prepareSubmission(
           draft,
-          resolved.data.ids,
+          resolved.data.literature_ids,
           snapshotId,
         );
         setDraft({ ...draft, submission });
@@ -422,6 +390,7 @@ export function RunOperatorDialog({
   };
   const error = (field: string) =>
     problem?.field === field ? problem.message : undefined;
+  const filter = useFilterWords(route.query);
   const scopeLabel = fixed
     ? fixed.label
     : scope.kind === "snapshot"
@@ -434,7 +403,7 @@ export function RunOperatorDialog({
         )}」`
       : scope.kind === "selection"
         ? `已选 ${selected.length} 篇`
-        : "文献库当前筛选";
+        : `当前筛选（${filter}）`;
   const busy = submit.isPending;
   return (
     <Dialog
@@ -487,9 +456,7 @@ export function RunOperatorDialog({
                 onPress={() => void submit.mutateAsync().catch(() => {})}
               >
                 {/* Design core rule 9: the action and how many. */}
-                {resolved.data
-                  ? `运行 ${resolved.data.ids.length.toLocaleString()} 篇`
-                  : "运行"}
+                {count ? `运行 ${count.toLocaleString()} 篇` : "运行"}
               </Button>
             ) : (
               <Button
@@ -550,6 +517,9 @@ export function RunOperatorDialog({
                 label: `${String(s.name ?? shortTime(s.created_at))} · ${Number(s.member_count)} 篇`,
               }))}
             />
+          ) : null}
+          {scope.kind === "query" ? (
+            <p className="run-operator-scope">当前筛选：{filter}</p>
           ) : null}
           <ScopeStatus resolved={resolved} />
         </div>
@@ -661,7 +631,7 @@ export function RunOperatorDialog({
               <dt>范围</dt>
               <dd>
                 {scopeLabel}
-                {resolved.data ? ` · ${resolved.data.ids.length} 篇` : ""}
+                {count ? ` · ${count} 篇` : ""}
               </dd>
             </div>
             <div>
@@ -687,17 +657,17 @@ export function RunOperatorDialog({
             <div>
               <dt>输入</dt>
               <dd>
-                {resolved.data
-                  ? `${resolved.data.ids.length} 篇 · 提交时固定输入版本`
+                {count
+                  ? `${count} 篇 · 提交时固定输入版本`
                   : resolved.isPending
                     ? "正在读取范围与已有材料…"
                     : "未能读取"}
               </dd>
             </div>
-            {gaps.length ? (
+            {gaps.total ? (
               <div>
                 <dt>缺口</dt>
-                <dd>{`${gaps.length} 篇${LACKING[needed]}，保留为缺口`}</dd>
+                <dd>{`${gaps.total} 篇${LACKING[needed]}，保留为缺口`}</dd>
               </div>
             ) : null}
           </dl>
@@ -733,13 +703,38 @@ function confirmRequest(build: () => unknown) {
     return null;
   }
 }
+/**
+ * The library's filter as the address carries it, in words: away from the
+ * library page nothing else shows what “当前筛选” is.
+ */
+function useFilterWords(query: LibraryQuery): string {
+  const folders = useFolders(),
+    batches = query.intake_batch_ids,
+    batch = useIntakeBatch(batches.length === 1 ? batches[0]! : null),
+    place = matchPlaceLabel(query);
+  const [where, ...conditions] = scopeWords(
+    query,
+    (id) =>
+      folderPaths(folders.data?.items ?? []).find((path) => path.id === id)
+        ?.label,
+    batch.data?.label ?? "…",
+  );
+  if (query.text)
+    conditions.unshift(
+      `检索 ${query.text}`,
+      ...(place ? [`命中位置：${place}`] : []),
+    );
+  return [where, ...(conditions.length ? conditions : ["无筛选条件"])].join(
+    " · ",
+  );
+}
 /** Before an operator is chosen, the gaps are those without any full text. */
 function ScopeStatus({
   resolved,
   needed = "text",
   listOnly = false,
 }: {
-  resolved: UseQueryResult<{ ids: string[]; papers: ScopePaper[] }>;
+  resolved: UseQueryResult<ScopePreview>;
   needed?: ProcessorMaterialLevel;
   /** The confirm step shows the counts in its summary table. */
   listOnly?: boolean;
@@ -760,21 +755,26 @@ function ScopeStatus({
   return (
     <>
       {listOnly ? null : (
-        <p role="status">{resolved.data.ids.length} 篇 · 提交时固定输入版本</p>
+        <p role="status">
+          {resolved.data.literature_ids.length} 篇 · 提交时固定输入版本
+        </p>
       )}
-      {gaps.length ? (
+      {gaps.total ? (
         <>
           {listOnly ? null : (
             <p>
-              {gaps.length} 篇{LACKING[needed]}，将保留为缺口。
+              {gaps.total} 篇{LACKING[needed]}，将保留为缺口。
             </p>
           )}
           <Disclosure title="查看缺少材料的文献">
             <ul>
-              {gaps.map((gap) => (
-                <li key={gap}>{gap}</li>
+              {gaps.named.map((gap, index) => (
+                <li key={index}>{gap}</li>
               ))}
             </ul>
+            {gaps.total > gaps.named.length ? (
+              <p>另有 {gaps.total - gaps.named.length} 篇未列出。</p>
+            ) : null}
           </Disclosure>
         </>
       ) : null}
