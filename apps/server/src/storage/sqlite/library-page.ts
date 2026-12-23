@@ -153,8 +153,12 @@ const {
 }: typeof import("./unified-search-scope.js") = await import(
   new URL("./unified-search-scope" + suffix, import.meta.url).href
 );
-const { rankLibraryMembers }: typeof import("./library-search-rank.js") =
-  await import(new URL("./library-search-rank" + suffix, import.meta.url).href);
+const {
+  evenWays,
+  rankLibraryMembers,
+}: typeof import("./library-search-rank.js") = await import(
+  new URL("./library-search-rank" + suffix, import.meta.url).href
+);
 const {
   libraryPagingReady,
   orderedMembersReady,
@@ -2155,7 +2159,11 @@ export function libraryPageIds(
   const workset = orderedWorkset(q);
   const plainIntakeAdded =
     sort === "added-desc" && !workset && q.collection_scope !== "collected";
-  const filter = queryFilter(db, q, ftsQuery, {
+  const { match, join, less } =
+    ftsQuery === null || searchesFullText(q)
+      ? { match: ftsQuery, join: "", less: "" }
+      : evenWays(db, FTS, ftsQuery);
+  const filter = queryFilter(db, q, match, {
     intakeOrder:
       (sort === "intake-desc" || plainIntakeAdded) &&
       ftsQuery === null &&
@@ -2218,8 +2226,8 @@ export function libraryPageIds(
       sort,
       after,
       limit,
-      filter,
-      filter.relevance,
+      { ...filter, from: filter.from + join },
+      filter.relevance + less,
       q,
       allowDeleted,
     ),

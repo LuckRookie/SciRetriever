@@ -55,7 +55,7 @@
 
 [phrase-match.ts](phrase-match.ts)：检索片段共用的纯函数，按 FTS5 的规则去掉变音符号，找出含检索词最多的一段。
 
-[query-words.ts](query-words.ts)：检索词切成词，并给出每个词在索引里可能的写法（`CO2`、`CO₂`、`CO<sub>2</sub>`、`$\mathrm{CO}_2$` 互相找得到）；`wordMatches` 写成 FTS5 表达式。书目、正文、加工结果的检索与片段高亮都用它。
+[query-words.ts](query-words.ts)：检索词切成词，并给出每个词在索引里可能的写法（`CO2`、`CO₂`、`CO<sub>2</sub>`、`$\mathrm{CO}_2$` 互相找得到，英文词的单数和复数也是）；`wordMatches` 写成 FTS5 表达式。书目、正文、加工结果的检索与片段高亮都用它。
 
 [possible-duplicates.ts](possible-duplicates.ts) 提供可能重复的纯判断与只读服务（配合 [possible-duplicate-query.ts](possible-duplicate-query.ts) 构造安全的 FTS5 标题检索表达式与候选上限常量）：复用认篇的标题规范化和码点相似度，结合第一作者和年份给出最多三个有序候选；标识、来源库编号及严格身份命中优先。服务通过按标题查 `literature_search_fts` 与有界未入索引兜底取候选并支持写锁外预取（按版本号校验并发写入），不扫全库、不写文献事实。入库预览只比较已在库文献，确认按顺序重判；同批已接纳的前序条目也参与比较。批次与网页收藏共用本判断，候选不自行触发合并或新增。
 

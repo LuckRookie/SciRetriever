@@ -50,7 +50,8 @@ function position(hit: RetrievalHit): Position {
 function fingerprint(request: MaterialContextRequest): string {
   return digest(
     JSON.stringify({
-      query: request.query,
+      // A build that reads the words in other ways ranks other papers.
+      query: ftsMatchQuery(request.query),
       scope: request.scope,
       kinds: request.kinds,
       versions: request.versions,

@@ -17,7 +17,7 @@ export const YEARS = {
 export const FIND_TOOL: Tool = {
   name: "find",
   description:
-    "Search the library: bibliographies, full texts and operator results. One entry per paper: title, authors, venue, year, id, what can be read, and where the words were found, quoted with a place. All words of query must occur, so use the papers' language, mostly English. Without query lists papers. Then read(paper: id).",
+    "Search the library: bibliographies, full texts and operator results. One entry per paper: title, authors, venue, year, id, what can be read, and where the words were found, quoted with a place. All words of query must occur, singular or plural alike, so use the papers' language, mostly English. Without query lists papers. Then read(paper: id).",
   inputSchema: {
     type: "object",
     properties: {

@@ -119,6 +119,58 @@ function notations(reading: string, word: string): readonly string[] {
   ];
 }
 
+/** Plurals no rule gives. A word here is found in its own forms alone. */
+const IRREGULAR = new Map(
+  "analysis analyses,synthesis syntheses,thesis theses,hypothesis hypotheses,axis axes,matrix matrices matrixes,vertex vertices vertexes,vortex vortices vortexes,index indices indexes,helix helices helixes,nucleus nuclei,radius radii,modulus moduli,spectrum spectra,medium media,maximum maxima,minimum minima,equilibrium equilibria,phenomenon phenomena,criterion criteria,polyhedron polyhedra,tetrahedron tetrahedra,octahedron octahedra,stimulus stimuli,plateau plateaus,bacterium bacteria,datum data,formula formulae formulas,epoch epochs,echo echoes"
+    .split(",")
+    .map((forms) => forms.split(" "))
+    .flatMap((forms) => forms.map((word) => [word, forms] as const)),
+);
+/** Singular though they end in one s; "ss", "us" and "is" need no telling. */
+const SINGULAR = /^(?:gas|bias|lens|atlas|canvas|alias|chaos)$/u;
+/** What without its s, or with one, would be another word: Han and Hans. */
+const ALONE =
+  /^(?:species|series|news|means|does|trans|cosmos|hertz|siemens|hans|adams|evans|davies|lucas|lukas|elias|tomas|gaas|inas|alas|feas|czts|cmos|pdms|sers|sims|pnas)$/u;
+/** No plurals: also names of subjects, as kinetics is not many kinetic. */
+const NO_PLURAL =
+  /[ui]s$|(?:phys|mechan|dynam|kinet|electron|tron|opt|photon|phonon|plasmon|exciton|acoust|electromagnet|genet|om|fluid|informat|cybernet|statist|mathemat|analyt|robot|energet|photovolta|pyrotechn|ballist|hydraul|logist|semant|linguist|eth|polit)ics$/u;
+/** In -ies there is a y but for these; "sses", "xes" and "shes" have no e. */
+const NO_SINGULAR = /(?<!calor|mov|cook|prair|zomb|^[dlpt])ie$|(?:ss|x|sh)e$/u;
+
+/** Null for a word that has no plural here. */
+function plural(word: string): string | null {
+  const alone = (one: string) => ALONE.test(one) || IRREGULAR.has(one);
+  if (word.length < 3 || alone(word) || NO_SINGULAR.test(word)) return null;
+  if (word.endsWith("s"))
+    return SINGULAR.test(word) || /ss$|..[^o]us$/u.test(word)
+      ? word + "es"
+      : null;
+  const many = /(?:[xz]|[cs]h)$/u.test(word)
+    ? word + "es"
+    : /[^aeiou]y$/u.test(word)
+      ? word.slice(0, -1) + "ies"
+      : word + "s";
+  const none = alone(many) || SINGULAR.test(many) || NO_PLURAL.test(many);
+  return none ? null : many;
+}
+
+/**
+ * The singular and the plural of a word in Latin letters, the same words for
+ * either: a plural brings every singular it may be of (caches: cache, cach),
+ * which costs nothing where there is no such word.
+ */
+function numbers(word: string): readonly string[] {
+  if (!/^(?:(?=\p{Ll})\p{Script=Latin}\p{M}*)+$/u.test(word)) return [];
+  const irregular = IRREGULAR.get(word);
+  if (irregular) return irregular;
+  const ones = (many: string) =>
+    [many.slice(0, -1), many.slice(0, -2), many.replace(/ies$/u, "y")].filter(
+      (one) => plural(one) === many,
+    );
+  const many = ones(word).length ? word : plural(word);
+  return many ? [many, ...ones(many)] : [];
+}
+
 /** A word with a sign that ends it: SO42-, but not T10-based. */
 const CHARGED = /(?<![\p{L}\p{N}])([\p{L}\p{N}]+)[+\-−⁺⁻](?![\p{L}\p{N}])/gu;
 /** A number or a unit and its exponent. */
@@ -126,11 +178,15 @@ const POWER =
   /(?<![\p{L}\p{N}])(\d+|[\p{Script=Latin}\p{Script=Greek}]+)\^?[-−⁻](\d{1,2}|[⁰¹²³⁴-⁹]{1,2})(?![\p{L}\p{N}])/gu;
 
 /**
- * The words of a query, all required. A word in which letters and digits meet
- * is found in every notation of a formula, and so is a power like 10⁻³, whose
- * exponent is a word of its own.
+ * The words of a query, all required. A word of letters is found in the
+ * singular and the plural. One in which letters and digits meet is found in
+ * every notation of a formula, and so is a power like 10⁻³, whose exponent is
+ * a word of its own. `asTyped` keeps the number of the words.
  */
-export function queryWords(query: string): readonly QueryWord[] {
+export function queryWords(
+  query: string,
+  asTyped = false,
+): readonly QueryWord[] {
   const typed = new Map<string, Set<string>>();
   const text = withoutMarkup(query, typed).normalize("NFC").toLowerCase();
   const charged = new Set([...text.matchAll(CHARGED)].map(([, word]) => word));
@@ -147,7 +203,13 @@ export function queryWords(query: string): readonly QueryWord[] {
       ];
       return [
         word,
-        [[...phrase], ...written.map((way) => ftsIndexText(way).split(" "))],
+        [
+          [...phrase],
+          ...written.map((way) => ftsIndexText(way).split(" ")),
+          ...(phrase.length === 1 && !asTyped
+            ? numbers(word).map((form) => [form])
+            : []),
+        ],
       ];
     }),
   );

@@ -11,8 +11,12 @@ import {
   type UnifiedSearchResponse,
 } from "@sciretriever/contracts";
 import { createHash, randomUUID } from "node:crypto";
-import { ftsMatchQuery, queryTerms } from "../literature/query.js";
-import { queryWords, wordMatches } from "../literature/query-words.js";
+import { queryTerms } from "../literature/query.js";
+import {
+  queryWords,
+  wordMatches,
+  type QueryWord,
+} from "../literature/query-words.js";
 import type {
   RankedUnifiedRef,
   UnifiedSearchLimits,
@@ -258,9 +262,15 @@ export class UnifiedSearchService {
     return cacheId;
   }
 
-  search(value: unknown, signal?: AbortSignal): Promise<UnifiedSearchResponse> {
+  /** `asTyped` does not take the singular and the plural for one word. */
+  search(
+    value: unknown,
+    signal?: AbortSignal,
+    asTyped = false,
+  ): Promise<UnifiedSearchResponse> {
     const request = parseUnifiedSearchRequest(value);
-    return this.searches.run(() => this.run(request, signal), signal);
+    const words = queryWords(request.query, asTyped);
+    return this.searches.run(() => this.run(request, words, signal), signal);
   }
 
   /** Hits that are gone or cannot be read are made up for from later ranks. */
@@ -269,10 +279,10 @@ export class UnifiedSearchService {
     { ranked, ranking }: SearchPlan,
     offset: number,
     baseRank: number,
+    words: readonly QueryWord[],
     signal?: AbortSignal,
   ) {
     const terms = queryTerms(request.query);
-    const words = queryWords(request.query);
     const passages = new PassageReader(
       this.repository,
       this.sources,
@@ -313,10 +323,13 @@ export class UnifiedSearchService {
 
   private async run(
     request: UnifiedSearchRequest,
+    words: readonly QueryWord[],
     signal?: AbortSignal,
   ): Promise<UnifiedSearchResponse> {
     const singleBranch = request.kinds.length === 1;
-    const fingerprint = requestFingerprint(request);
+    const ftsQuery = wordMatches(words).join(" AND ");
+    // A build that reads the words in other ways ranks other papers.
+    const fingerprint = requestFingerprint({ ...request, query: ftsQuery });
     const cursor = request.cursor
       ? decodeCursor(request.cursor, fingerprint, singleBranch)
       : null;
@@ -325,10 +338,7 @@ export class UnifiedSearchService {
     const windowBeforeRowid = cursor?.window_before_rowid ?? null;
     const windowOffset = cursor?.window_offset ?? 0;
     const terms = queryTerms(request.query);
-    const ftsQuery = ftsMatchQuery(request.query);
-    const resultFtsQuery = wordMatches(queryWords(request.query), true).join(
-      " AND ",
-    );
+    const resultFtsQuery = wordMatches(words, true).join(" AND ");
 
     let cacheId = cursor?.cache_id ?? "";
     let plan = cursor
@@ -380,6 +390,7 @@ export class UnifiedSearchService {
       plan,
       offset,
       baseRank,
+      words,
       signal,
     );
     const gaps: UnifiedSearchGap[] = [

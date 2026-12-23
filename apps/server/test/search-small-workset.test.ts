@@ -17,6 +17,7 @@ import {
   membersPlan,
   probeHits,
 } from "../src/storage/sqlite/library-search-window.js";
+import { evenWays } from "../src/storage/sqlite/library-search-rank.js";
 import { StoredLibraryState } from "../src/storage/sqlite/library-state.js";
 import { executeUnifiedSearchPlan } from "../src/storage/sqlite/unified-search-engine.js";
 import { headingUnitSql } from "../src/storage/sqlite/unified-search-scope.js";
@@ -147,18 +148,22 @@ describe("a search in a small workset reads the hits once", () => {
 
   it.each(QUERIES)("finds and orders what matching each row did: %s", (query) =>
     catalog((db) => {
-      const match = `body : (${ftsMatchQuery(query)})`;
+      const body = evenWays(
+        ...([db, FTS, ftsMatchQuery(query), undefined] as const),
+        (match) => `body : (${match})`,
+        `bm25(${FTS},4.0,1.0)`,
+      );
       const passages = db
         .prepare(
-          `SELECT e.entry_id,bm25(${FTS},4.0,1.0) AS score
+          `SELECT e.entry_id,bm25(${FTS},4.0,1.0)${body.less} AS score
            FROM library_collected w
            JOIN retrieval_entries e ON e.literature_id=w.literature_id AND e.kind='document' AND e.is_default=1
            JOIN ${FTS}_content t ON t.id=e.entry_id
-           CROSS JOIN ${FTS} ON ${FTS}.rowid=e.entry_id
+           CROSS JOIN ${FTS} ON ${FTS}.rowid=e.entry_id${body.join}
            WHERE ${FTS} MATCH ? AND NOT ${headingUnitSql("e", "t")}
            ORDER BY score,e.literature_id,e.document_version_id,e.unit_ordinal`,
         )
-        .all(match)
+        .all(body.match)
         .map((hit) => hit.entry_id);
       const plan = executeUnifiedSearchPlan(db, input(query, "passage"));
       const found = [...plan.ranked, ...plan.spare_passages].map(
@@ -174,25 +179,38 @@ describe("a search in a small workset reads the hits once", () => {
         passages.filter((id) => plan.ranked.some((ref) => ref.entry_id === id)),
       );
 
+      const table = "literature_search_fts";
+      const even = evenWays(db, table, ftsMatchQuery(query));
       const papers = db
         .prepare(
-          `SELECT f.literature_id,bm25(literature_search_fts) AS score
-           FROM library_collected w JOIN literature_search_fts_content d ON d.c0=w.literature_id
-           CROSS JOIN literature_search_fts f ON f.rowid=d.id
-           WHERE literature_search_fts MATCH ? ORDER BY score,f.literature_id`,
+          `SELECT ${table}.literature_id,bm25(${table})${even.less} AS score
+           FROM library_collected w JOIN ${table}_content d ON d.c0=w.literature_id
+           CROSS JOIN ${table} ON ${table}.rowid=d.id${even.join}
+           WHERE ${table} MATCH ? ORDER BY score,${table}.literature_id`,
         )
-        .all(ftsMatchQuery(query))
-        .map((hit) => hit.literature_id);
+        .all(even.match);
+      // Equal but for the last bit, two scores may come either way round.
+      const score = new Map(
+        papers.map((hit) => [
+          hit.literature_id,
+          Number(Number(hit.score).toFixed(10)),
+        ]),
+      );
       expect(papers.length).toBeGreaterThan(0);
-      expect(
-        executeUnifiedSearchPlan(db, input(query, "bibliography")).ranked.map(
-          (ref) => ref.literature_id,
-        ),
-      ).toEqual(papers);
+      const { ranked } = executeUnifiedSearchPlan(
+        db,
+        input(query, "bibliography"),
+      );
+      expect(ranked.map((ref) => score.get(ref.literature_id!))).toEqual(
+        papers.map((hit) => score.get(hit.literature_id!)),
+      );
+      expect(new Set(ranked.map((ref) => ref.literature_id)).size).toBe(
+        papers.length,
+      );
       const { counts, page } = library(db, query);
       expect(counts.total).toBe(papers.length);
       expect(page.rows.map((r) => r.literature_id).sort()).toEqual(
-        [...papers].sort(),
+        [...score.keys()].sort(),
       );
     }),
   );
@@ -257,7 +275,8 @@ describe("a search in a small workset reads the hits once", () => {
           );
         };
         expect(readsHits("H2")).toBe(true);
-        expect(readsHits("energy")).toBe(false);
+        // Two letters have no plural, so this is one way of writing.
+        expect(readsHits("co")).toBe(false);
       } finally {
         db.exec("ROLLBACK");
       }
@@ -270,7 +289,7 @@ describe("a search in a small workset reads the hits once", () => {
       // 350,000 papers: every hit costs about 1 µs, a member 77 or 200 µs.
       expect(plan(250_000, 3_600)).toBe(true);
       expect(plan(250_000, 10)).toBe(false);
-      expect(plan(210_000, 1_000, "energy")).toBe(false);
+      expect(plan(210_000, 1_000, "co")).toBe(false);
       const ftsQuery = ftsMatchQuery("energy");
       const all = probeHits(db, ftsQuery, 1_000);
       expect(all.about).toBe(all.hits);

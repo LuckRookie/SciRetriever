@@ -65,7 +65,7 @@ it("splits Han, kana and Hangul into one-character words, and matches a run as a
   expect(ftsIndexText("研究。光谱")).toBe(`研 究 ${FTS_CJK_BREAK} 光 谱`);
   expect(ftsIndexText("研究 光谱")).toBe("研 究 光 谱");
   expect(ftsMatchQuery("合成研究 spectra AND")).toBe(
-    '"合 成 研 究" AND "spectra"',
+    '"合 成 研 究" AND ("spectra" OR "spectrum")',
   );
   expect(ftsMatchQuery("研究，光谱")).toBe('"研 究" AND "光 谱"');
   // Latin text keeps its words.

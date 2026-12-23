@@ -62,7 +62,7 @@ function abstractEvidence(abstract: string | null, query: string) {
 /** Names the list a cursor belongs to; the last passage seen follows. */
 const cursorPrefix = (r: SearchEvidencePassagesRequest) =>
   `${createHash("sha256")
-    .update(JSON.stringify([r.query, r.literature_id, r.group]))
+    .update(JSON.stringify([ftsMatchQuery(r.query), r.literature_id, r.group]))
     .digest("hex")}\0`;
 /** How many of `matches` stand before the cursor. */
 function cursorOffset(

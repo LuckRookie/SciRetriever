@@ -220,6 +220,8 @@ class Checker {
       const { items, gaps } = await this.q.unifiedSearch!.search(
         { query, kinds: ["bibliography", "passage"], limit: HITS },
         this.signal,
+        // Other papers with the plural would crowd out the one quoted.
+        true,
       );
       if (gaps.some((g) => g.code.startsWith("passage-index")))
         this.notes.add("正文索引还没建好或没跟上最近的改动，可能有漏。");

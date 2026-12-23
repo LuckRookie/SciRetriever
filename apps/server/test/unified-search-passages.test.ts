@@ -28,7 +28,7 @@ describe("passage hits quote the paper", () => {
   const TEXT = [
     "# Abstract",
     "Fixture Author studies α-Fe₂O₃ catalysis (92.4% yield); the barrier obeys $E_{a}<k_{B}T$ in practice.",
-    "# Barriers",
+    "# Kinetics",
     "An ordinary paragraph about something else.",
     "# Results",
     `![](${IMAGE})`,
@@ -162,7 +162,7 @@ describe("passage hits quote the paper", () => {
   });
 
   it("takes neither a heading nor the title of its section for a passage", async () => {
-    expect(await passages("barriers")).toEqual([]);
+    expect(await passages("kinetics")).toEqual([]);
   });
 
   it("marks reference hits and puts them after the paper's other passages, across pages too", async () => {
@@ -277,7 +277,7 @@ describe("passage hits quote the paper", () => {
     } finally {
       db.close();
     }
-    for (const word of ["images", "barriers"])
+    for (const word of ["images", "kinetics"])
       expect(await passages(word)).toEqual([]);
     expect((await passages("zirconia"))[0]!.snippet).toBe(
       "Catalyst Loss Fe$_{2}$O$_{3}$ Zirconia < 5%",

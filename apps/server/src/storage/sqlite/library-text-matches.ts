@@ -35,6 +35,9 @@ const {
 }: typeof import("./processor-projection-dirty.js") = await import(
   new URL("./processor-projection-dirty" + suffix, import.meta.url).href
 );
+const { evenWays }: typeof import("./library-search-rank.js") = await import(
+  new URL("./library-search-rank" + suffix, import.meta.url).href
+);
 const { invalidWindow }: typeof import("./library-search-window.js") =
   await import(
     new URL("./library-search-window" + suffix, import.meta.url).href
@@ -120,6 +123,19 @@ const hitsSql = (table: string, score: string, extent: Extent, within = "") =>
    ${extent.before ? `AND ${table}.rowid<CAST(? AS INTEGER)` : ""}
    ${extent.window ? `ORDER BY ${table}.rowid DESC LIMIT ${extent.window + 1}` : ""}`;
 
+/** What evens the scores of hits that are to come best first. */
+const evenly = (
+  db: DatabaseSync,
+  table: string,
+  ftsQuery: string,
+  { window, within }: Extent,
+  wrap = (match: string) => match,
+  score?: string,
+) =>
+  window || within
+    ? evenWays(db, table, ftsQuery, "raw", wrap, score)
+    : { match: wrap(ftsQuery), join: "", less: "" };
+
 /** The earliest entry read; the next window begins before it. */
 const OLDEST = "(SELECT CAST(min(doc) AS TEXT) FROM raw) AS oldest";
 const cut = (
@@ -157,14 +173,15 @@ function bibliographyHits(
   before: string | undefined,
 ): Route {
   const extent = { window, before };
+  const { match, join, less } = evenly(db, FTS, ftsQuery, extent);
   const rows = db
     .prepare(
       `WITH raw AS MATERIALIZED (${hitsSql(FTS, `bm25(${FTS})`, extent)})
        SELECT document.c0 AS id,${OLDEST} FROM raw
-       CROSS JOIN ${FTS}_content document ON document.id=raw.doc
-       ORDER BY score,document.c0`,
+       CROSS JOIN ${FTS}_content document ON document.id=raw.doc${join}
+       ORDER BY score${less},document.c0`,
     )
-    .all(ftsQuery, ...(before ? [before] : []));
+    .all(match, ...(before ? [before] : []));
   return { ids: rows.map((row) => String(row.id)), ...cut(rows, extent) };
 }
 
@@ -190,8 +207,17 @@ function passageHits(
     : {};
   if (before === null) return { ...NOTHING, flags };
   if (before && passage_index !== generationId) invalidWindow();
-  const match = passageMatch(ftsQuery);
-  const extent = extentOf(db, table, match, window, before, members);
+  const body = passageMatch(ftsQuery);
+  const extent = extentOf(db, table, body, window, before, members);
+  const score = passageScoreSql(table);
+  const { match, join, less } = evenly(
+    db,
+    table,
+    ftsQuery,
+    extent,
+    passageMatch,
+    score,
+  );
   const entry = "generation_id=? AND kind='document' AND is_default=1";
   const args: SQLInputValue[] = [
     match,
@@ -201,7 +227,7 @@ function passageHits(
   ];
   const raw = `WITH raw AS MATERIALIZED (${hitsSql(
     table,
-    passageScoreSql(table),
+    score,
     extent,
     // Looking each entry up by rowid instead would start the MATCH anew.
     `+${table}.rowid IN (SELECT entry_id FROM retrieval_entries WHERE ${entry} AND literature_id IN (SELECT value FROM json_each(?)))`,
@@ -223,8 +249,8 @@ function passageHits(
     };
   const rows = db
     .prepare(
-      `${raw} SELECT e.literature_id,e.document_version_id,e.unit_ordinal,${OLDEST} ${from}
-       ORDER BY score,e.literature_id,e.document_version_id,e.unit_ordinal`,
+      `${raw} SELECT e.literature_id,e.document_version_id,e.unit_ordinal,${OLDEST} ${from}${join}
+       ORDER BY score${less},e.literature_id,e.document_version_id,e.unit_ordinal`,
     )
     .all(...args);
   const read = cut(rows, extent);
@@ -266,9 +292,10 @@ function resultHits(
   if (readShortProjectionStatus(db).stale)
     return { ids: [], flags: { match_index_unavailable: true } };
   const table = "processor_result_fts";
-  const match = wordMatches(queryWords(text), true).join(" AND ");
-  if (!match || before === null) return NOTHING;
-  const extent = extentOf(db, table, match, window, before, members);
+  const words = wordMatches(queryWords(text), true).join(" AND ");
+  if (!words || before === null) return NOTHING;
+  const extent = extentOf(db, table, words, window, before, members);
+  const { match, join, less } = evenly(db, table, words, extent);
   const own = "FROM processor_result_literatures p WHERE p.result_id=f.c0";
   const rows = db
     .prepare(
@@ -283,8 +310,8 @@ function resultHits(
          c.state='stale' AS stale,${OLDEST}
        FROM raw
        CROSS JOIN ${table}_content f ON f.id=raw.doc
-       LEFT JOIN processor_result_currentness c ON c.result_id=f.c0
-       ORDER BY stale,score,f.c0,f.c1`,
+       LEFT JOIN processor_result_currentness c ON c.result_id=f.c0${join}
+       ORDER BY stale,score${less},f.c0,f.c1`,
     )
     .all(
       match,

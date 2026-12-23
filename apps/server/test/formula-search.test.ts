@@ -269,17 +269,22 @@ describe("a formula is found however it is written", () => {
     expect(performance.now() - start).toBeLessThan(5_000);
   });
 
-  it("leaves words alone in which no letter meets a digit", async () => {
+  it("adds no notation to words in which no letter meets a digit", async () => {
     for (const [text, match] of [
-      ["Photocatalysis water 2024", '"photocatalysis" AND "water" AND "2024"'],
+      [
+        "Photocatalysis water 2024",
+        '"photocatalysis" AND ("water" OR "waters") AND "2024"',
+      ],
       ["发光材料，规划", '"发 光 材 料" AND "规 划"'],
-      ["2,4,6-TNT", '"2" AND "4" AND "6" AND "tnt"'],
-      ["COVID AND spin-orbit", '"covid" AND "spin" AND "orbit"'],
+      ["2,4,6-TNT", '"2" AND "4" AND "6" AND ("tnt" OR "tnts")'],
+      ["physics AND 5-kinetics", '"physics" AND "5" AND "kinetics"'],
       ["$5 or $9", '"5" AND "9"'],
     ] as const) {
       expect(ftsMatchQuery(text)).toBe(match);
       expect(queryTerms(text)).toEqual(
-        match.match(/[^" ]+(?=[" ])/gu)!.filter((t) => t !== "AND"),
+        match
+          .match(/[^"() ]+(?=[" ])/gu)!
+          .filter((t) => t !== "AND" && t !== "OR"),
       );
     }
     // An isotope is not "2 h", and a basis set not "31 g".

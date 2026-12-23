@@ -20,6 +20,7 @@ import {
   libraryCounts,
   libraryFacets,
 } from "../src/storage/sqlite/library-page.js";
+import { evenWays } from "../src/storage/sqlite/library-search-rank.js";
 import { StoredLibraryState } from "../src/storage/sqlite/library-state.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 
@@ -74,15 +75,27 @@ function add(
 }
 
 function allRanks(db: DatabaseSync, fts = '"ranked"') {
+  // For a query without OR, SQLite's own bm25().
+  const { match, join, less } = evenWays(db, "literature_search_fts", fts);
   return db
     .prepare(
-      `SELECT f.literature_id,bm25(literature_search_fts) AS relevance
-     FROM literature_search_fts f JOIN literature_metadata m USING(literature_id)
+      `SELECT literature_search_fts.literature_id,bm25(literature_search_fts)${less} AS relevance
+     FROM literature_search_fts JOIN literature_metadata m USING(literature_id)${join}
      WHERE literature_search_fts MATCH ? AND m.publication_year>=2020
-     ORDER BY relevance,literature_id`,
+     ORDER BY relevance,literature_search_fts.literature_id`,
     )
-    .all(fts);
+    .all(match);
 }
+
+/** Rows by relevance to ten places, equal ones by ID. */
+const rounded = (rows: readonly object[]) =>
+  (rows as { literature_id: string; relevance: number }[])
+    .map((row) => ({ ...row, relevance: Number(row.relevance.toFixed(10)) }))
+    .sort(
+      (a, b) =>
+        a.relevance - b.relevance ||
+        a.literature_id.localeCompare(b.literature_id),
+    );
 
 async function worksetService(db: DatabaseSync, cache: LibraryRelevanceCache) {
   const metadata_sha256 = await sha256(new Uint8Array());
@@ -625,7 +638,10 @@ it("preserves member BM25 scores for overlapping phrases and Unicode terms", () 
       ftsQuery,
     });
     expect(ranked.total_count, ftsQuery).toBe(exact.length);
-    expect(ranked.rows, ftsQuery).toEqual(exact);
+    // Several ways of writing are weighed in another order of steps.
+    const even = (rows: readonly object[]) =>
+      ftsQuery.includes(" OR ") ? rounded(rows) : rows;
+    expect(even(ranked.rows), ftsQuery).toEqual(even(exact));
   }
 });
 

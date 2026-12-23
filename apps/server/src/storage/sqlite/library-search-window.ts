@@ -27,7 +27,9 @@ const {
   new URL("./intake-visibility" + suffix, import.meta.url).href
 );
 const {
+  evenWays,
   LIBRARY_MEMBER_SCORE_BUDGET,
+  waysOf,
 }: typeof import("./library-search-rank.js") = await import(
   new URL("./library-search-rank" + suffix, import.meta.url).href
 );
@@ -327,14 +329,18 @@ export const membersPlan = (
 });
 
 export function indexedTitleMatch(ftsQuery: string): Sql | undefined {
-  const terms = ftsQuery.split(" AND ");
-  if (terms.length > 8 || terms.some((term) => !/^"[a-z0-9]+"$/u.test(term)))
+  const words = ftsQuery.split(" AND ").map(waysOf);
+  const terms = words.flat();
+  if (words.length > 8 || terms.some((term) => !/^"[a-z0-9]+"$/u.test(term)))
     return undefined;
   // Spaces delimit ASCII tokens in unicode61. A positive title check
   // proves the match. Other titles still need the complete FTS lookup.
   return {
-    sql: `CASE WHEN instr(document.c1,char(0))=0 AND ${terms
-      .map(() => "instr(' '||document.c1||' ',?)>0")
+    sql: `CASE WHEN instr(document.c1,char(0))=0 AND ${words
+      .map(
+        (any) =>
+          `(${any.map(() => "instr(' '||document.c1||' ',?)>0").join(" OR ")})`,
+      )
       .join(" AND ")}
       THEN 1 ELSE EXISTS(
         SELECT 1 FROM ${FTS} WHERE ${FTS_ROWID}=document.id AND ${FTS} MATCH ?
@@ -394,10 +400,13 @@ export function searchWindowRows(
   const nonRankedLimit = after?.total
     ? "(SELECT count(*) FROM raw_hits WHERE score IS NOT NULL)"
     : "total";
+  const { match, join, less } = canRank
+    ? evenWays(db, FTS, ftsQuery!, "raw_hits")
+    : { match: ftsQuery!, join: "", less: "" };
   // One-to-one LEFT JOINs retain every raw hit through LIMIT. A null score
   // marks an excluded hit, and BM25 runs only for matches in the FTS cursor.
   const bounded = rawSearchWindow(
-    ftsQuery!,
+    match,
     limit,
     {
       sql: `, l.literature_id,
@@ -419,7 +428,7 @@ export function searchWindowRows(
         SELECT count(*) AS total,count(DISTINCT literature_id) AS unique_count
         FROM (SELECT literature_id FROM raw_hits WHERE score IS NOT NULL LIMIT ${LIBRARY_COUNT_LIMIT + 1})
       ), ranked AS (
-        SELECT literature_id,score FROM raw_hits WHERE score IS NOT NULL
+        SELECT literature_id,score${less} AS score FROM raw_hits${join} WHERE raw_hits.score IS NOT NULL
         ORDER BY score,literature_id LIMIT (
           SELECT CASE WHEN ${sort === "relevance" ? "1" : "0"} THEN ${RELEVANCE_RESULT_LIMIT}
             WHEN incomplete OR ${tooManyMatches}

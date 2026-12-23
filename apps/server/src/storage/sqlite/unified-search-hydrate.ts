@@ -22,6 +22,9 @@ const {
 }: typeof import("./unified-search-scope.js") = await import(
   new URL("./unified-search-scope" + suffix, import.meta.url).href
 );
+const { evenWays }: typeof import("./library-search-rank.js") = await import(
+  new URL("./library-search-rank" + suffix, import.meta.url).href
+);
 const { visibleLiteratureSql }: typeof import("./intake-visibility.js") =
   await import(new URL("./intake-visibility" + suffix, import.meta.url).href);
 const {
@@ -448,10 +451,12 @@ export function runUnifiedResultBranch(
   const scopeSql = ` AND EXISTS(SELECT 1 FROM processor_result_literatures prl WHERE prl.result_id=f.result_id AND ${scopePred.sql})`;
   const scopeArgs = scopePred.args;
 
+  const table = "processor_result_fts";
+  const { match, join, less } = evenWays(db, table, resultFtsQuery, "win");
   const raw = db
     .prepare(
       `WITH win AS MATERIALIZED (
-         SELECT CASE WHEN c.state='current' THEN 0 ELSE 1 END AS freshness_rank,
+         SELECT f.rowid AS doc,CASE WHEN c.state='current' THEN 0 ELSE 1 END AS freshness_rank,
                 bm25(processor_result_fts) AS score,
                 f.result_id,
                 f.record_id
@@ -464,11 +469,11 @@ export function runUnifiedResultBranch(
          ORDER BY f.rowid DESC
          LIMIT ${UNIFIED_RESULT_BM25_WINDOW + 1}
        )
-       SELECT freshness_rank, score, result_id, record_id
-       FROM win
+       SELECT freshness_rank, score${less} AS score, result_id, record_id
+       FROM win${join}
        ORDER BY freshness_rank ASC, score ASC, result_id ASC, record_id ASC`,
     )
-    .all(resultFtsQuery, watermark, ...scopeArgs) as unknown as {
+    .all(match, watermark, ...scopeArgs) as unknown as {
     freshness_rank: number;
     score: number;
     result_id: string;

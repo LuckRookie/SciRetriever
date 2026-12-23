@@ -232,6 +232,98 @@ function countHighlights(
   }
 }
 
+/** The ways a word of an FTS5 query may be written. */
+export const waysOf = (word: string) =>
+  word.replace(/^\(|\)$/gu, "").split(" OR ");
+/** Singular and plural. Notations of formulas ask for many common words. */
+const NUMBERS = /^\(("\p{L}[\p{L}\p{M}]*"( OR |\)$)){2,}/u;
+
+/** Ways of writing whose rarity differs by less than this are left as they are. */
+const LIKE_RARITY = 0.2;
+/**
+ * The ways of each word, the commonest first, with how rare bm25() has them
+ * (`idf`) and what they weigh: a word is about as rare as its commonest way.
+ */
+function weighWays(
+  db: DatabaseSync,
+  table: string,
+  ftsQuery: string,
+  wrap = (match: string) => match,
+) {
+  const { block } = db
+    .prepare(`SELECT block FROM ${table}_data WHERE id=1`)
+    .get()!;
+  const documents = (block as Uint8Array).length && lengths(block)[0]!;
+  const frequency = db.prepare(
+    `SELECT count(*) AS hits,ln((? - count(*) + 0.5) / (count(*) + 0.5)) AS idf
+     FROM ${table} WHERE ${table} MATCH ?`,
+  );
+  let phrase = 0;
+  const words = ftsQuery.split(" AND ").flatMap((word) => {
+    const ways = waysOf(word);
+    return NUMBERS.test(word) ? [ways] : ways.map((way) => [way]);
+  });
+  return words.map((ways) => {
+    const all = ways
+      .map((term) => {
+        const { hits, idf } = frequency.get(documents, wrap(term))!;
+        const rarity = Math.max(Number(idf), 0.000001);
+        return { term, phrase: phrase++, hits: Number(hits), idf: rarity };
+      })
+      .sort((a, b) => b.hits - a.hits);
+    const { idf: common } = all[0]!;
+    // Where the left side of a NOT has no hit at all, bm25() counts the right.
+    return all
+      .filter(({ hits }, i) => !i || hits)
+      .map((way) => ({
+        ...way,
+        weight: way.idf - common > LIKE_RARITY * way.idf ? common : way.idf,
+      }));
+  });
+}
+
+/**
+ * The same query, but a text counts for a word only in the commonest way it
+ * has: "water" and "waters" once each would beat "water" twice. bm25() counts
+ * nothing for a NOT that does not hold. `join` and `less` take what rarer ways
+ * weigh too much from its result; `hits` has the rowids as `doc`, or `table`.
+ */
+export function evenWays(
+  db: DatabaseSync,
+  table: string,
+  ftsQuery: string,
+  hits?: string,
+  wrap = (match: string) => match,
+  score = `bm25(${table})`,
+) {
+  const inside = hits
+    ? `AND ${table}.rowid BETWEEN (SELECT min(doc) FROM ${hits}) AND (SELECT max(doc) FROM ${hits})
+       AND +${table}.rowid IN (SELECT doc FROM ${hits})`
+    : "";
+  const parts: string[] = [];
+  const match = ftsQuery.split(" AND ").map((word) => {
+    if (!NUMBERS.test(word)) return word;
+    const [ways] = weighWays(db, table, word, wrap);
+    const apart = ways!.map(({ term, idf, weight }, i) => {
+      const earlier = ways!.slice(0, i).map((way) => way.term);
+      const alone = i ? `(${term} NOT (${earlier.join(" OR ")}))` : term;
+      if (weight < idf)
+        parts.push(`SELECT ${table}.rowid AS doc,${score}*${1 - weight / idf} AS part
+          FROM ${table} WHERE ${table} MATCH '${wrap(alone).replaceAll("'", "''")}' AND sr_query_continue() ${inside}`);
+      return alone;
+    });
+    return `(${apart.join(" OR ")})`;
+  });
+  const uneven = `(WITH parts AS MATERIALIZED (${parts.join(" UNION ALL ")}) SELECT doc,sum(part) AS part FROM parts GROUP BY doc)`;
+  return {
+    match: wrap(match.join(" AND ")),
+    join: parts.length
+      ? ` LEFT JOIN ${uneven} uneven ON uneven.doc=${hits ? hits + ".doc" : table + ".rowid"}`
+      : "",
+    less: parts.length ? "-coalesce(uneven.part,0)" : "",
+  };
+}
+
 const orderScores = (a: Score, b: Score) =>
   a.relevance - b.relevance ||
   (a.literature_id < b.literature_id
@@ -247,7 +339,7 @@ export function rankLibraryMembers(
   budget = LIBRARY_MEMBER_SCORE_BUDGET,
   onMeta?: (row: Record<string, SQLOutputValue>) => void,
 ) {
-  // bm25() scores every phrase, and a word may be any one of several.
+  // A word may be any one of several phrases.
   const terms = ftsQuery.match(/"[^"]*"/gu) ?? [];
   let phrase = 0;
   const words = ftsQuery
@@ -258,7 +350,7 @@ export function rankLibraryMembers(
   const scores: Score[] = [];
   const tail: Unscored[] = [];
   let average = 0;
-  let weights: number[] | undefined;
+  let weights: ReturnType<typeof weighWays> | undefined;
   let total = 0;
   let scored = 0;
   try {
@@ -330,18 +422,14 @@ export function rankLibraryMembers(
           db.prepare(`SELECT block FROM ${FTS}_data WHERE id=1`).get()?.block,
         );
         average = columns.reduce((sum, value) => sum + value, 0) / documents!;
-        const frequency =
-          db.prepare(`SELECT ln((? - count(*) + 0.5) / (count(*) + 0.5)) AS idf
-          FROM ${FTS} WHERE ${FTS} MATCH ?`);
-        weights = terms.map((term) => {
-          const idf = Number(frequency.get(documents!, term)!.idf);
-          return idf > 0 ? idf : 0.000001;
-        });
+        weights = weighWays(db, FTS, ftsQuery);
       }
       let score = 0;
-      for (let index = 0; index < weights.length; index++) {
-        const weight = weights[index]!;
-        const frequency = frequencies[index]!;
+      for (const ways of weights) {
+        const way = ways.find(({ phrase }) => frequencies[phrase]);
+        if (!way) continue;
+        const { weight, phrase } = way;
+        const frequency = frequencies[phrase]!;
         score +=
           weight *
           ((frequency * (1.2 + 1)) /

@@ -24,8 +24,12 @@ const {
   new URL("./unified-search-scope" + suffix, import.meta.url).href
 );
 type PassageCandidate = import("./unified-search-scope.js").PassageCandidate;
-const { rankLibraryMembers }: typeof import("./library-search-rank.js") =
-  await import(new URL("./library-search-rank" + suffix, import.meta.url).href);
+const {
+  evenWays,
+  rankLibraryMembers,
+}: typeof import("./library-search-rank.js") = await import(
+  new URL("./library-search-rank" + suffix, import.meta.url).href
+);
 const {
   hydrateUnifiedSearchRefs,
   runUnifiedResultBranch,
@@ -184,6 +188,8 @@ function runBibliographyBranch(
   const beforeArgs: SQLInputValue[] =
     windowBeforeRowid !== null ? [BigInt(windowBeforeRowid)] : [];
 
+  const table = "literature_search_fts";
+  const { match, join, less } = evenWays(db, table, ftsQuery, "window_hits");
   const stmt = db.prepare(
     `WITH raw_hits AS MATERIALIZED (
        SELECT literature_search_fts.rowid AS doc,
@@ -203,9 +209,9 @@ function runBibliographyBranch(
        FROM window_hits
      ),
      filtered AS MATERIALIZED (
-       SELECT h.literature_id, h.score
-       FROM window_hits h
-       CROSS JOIN literatures l ON l.literature_id=h.literature_id
+       SELECT l.literature_id, score${less} AS score
+       FROM window_hits
+       CROSS JOIN literatures l ON l.literature_id=window_hits.literature_id${join}
        WHERE ${scopePred.sql}
      ),
      ranked AS (
@@ -223,7 +229,7 @@ function runBibliographyBranch(
   );
   stmt.setReadBigInts(true);
   const rows = stmt.all(
-    ftsQuery,
+    match,
     ...beforeArgs,
     windowLimit + 1,
     windowLimit,
@@ -313,11 +319,20 @@ function runPassageBranch(
          SELECT m.entry_id FROM json_each(?) w CROSS JOIN retrieval_entries m
            ON m.generation_id=? AND m.kind='document' AND m.literature_id=w.value AND m.is_default=1)`
     : "";
+  const score = passageScoreSql(ftsTable);
+  const { match, join, less } = evenWays(
+    db,
+    ftsTable,
+    ftsQuery,
+    "win",
+    passageMatch,
+    score,
+  );
   const raw = db
     .prepare(
       `WITH win AS MATERIALIZED (
-         SELECT f.rowid AS entry_id,
-                ${passageScoreSql(ftsTable)} AS score,
+         SELECT f.rowid AS doc, f.rowid AS entry_id,
+                ${score} AS score,
                 e.literature_id, e.document_version_id, e.unit_ordinal,
                 e.translation_sha256, e.translation_language
          FROM ${ftsTable} f
@@ -330,12 +345,12 @@ function runPassageBranch(
          LIMIT ${UNIFIED_PASSAGE_BM25_WINDOW + 1}
        )
        SELECT entry_id, literature_id, document_version_id, unit_ordinal,
-              score, translation_sha256, translation_language
-       FROM win
+              score${less} AS score, translation_sha256, translation_language
+       FROM win${join}
        ORDER BY score ASC, literature_id ASC, document_version_id ASC, unit_ordinal ASC`,
     )
     .all(
-      ftsQuery,
+      match,
       ...(small ? [JSON.stringify(small.ids), generationId] : []),
       generationId,
       ...scopePred.args,
@@ -433,13 +448,7 @@ export function executeUnifiedSearchPlan(
     }
 
     if (request.kinds.includes("passage")) {
-      const pass = runPassageBranch(
-        db,
-        request,
-        passageMatch(ftsQuery),
-        branchTopN,
-        gaps,
-      );
+      const pass = runPassageBranch(db, request, ftsQuery, branchTopN, gaps);
       branchSummary.passage = pass.summary;
       retrievalGeneration = pass.generationId;
       merged.push(...pass.refs.map((hit, i) => passageRef(hit, i + 1)));

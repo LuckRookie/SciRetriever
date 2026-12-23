@@ -362,7 +362,7 @@ class Finder {
       );
     const known = lines(ways);
     return lines([
-      `没有找到。查的是${scope}${words ? `的${LOOKED[look_in]}，“${clip(named(words), 200)}”里的词要全部出现` : ""}${given.length ? `，同时满足 ${given.map(([name]) => name).join("、")}` : ""}。`,
+      `没有找到。查的是${scope}${words ? `的${LOOKED[look_in]}，“${clip(named(words), 200)}”里的词要全部出现，单数和复数算同一个词` : ""}${given.length ? `，同时满足 ${given.map(([name]) => name).join("、")}` : ""}。`,
       known && `可以这样改：\n${known}`,
       words
         ? "- 少写几个词，或换个说法"
