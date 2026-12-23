@@ -4,7 +4,7 @@
 负责：Browser binary/Profile 完整生命周期；会话控制；technical 中早期形式化接口（Browser）
 状态：现行；目标接口单独成节
 
-[设计总览](../design.md) · [十模块技术导航](../technical.md)
+[设计总览](../design.md) · [模块技术导航](../technical.md)
 
 ## 现在是怎样
 

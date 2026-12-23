@@ -4,7 +4,7 @@
 负责：不可变材料、版本依赖与 catalog 持久化
 状态：现行
 
-[设计总览](../design.md) · [十模块技术导航](../technical.md)
+[设计总览](../design.md) · [模块技术导航](../technical.md)
 
 ## 现在是怎样
 

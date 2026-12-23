@@ -9,23 +9,35 @@
     "dev": "vite --config vite.config.mjs"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/legacy-modes": "6.5.5",
+    "@codemirror/lint": "6.9.8",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
     "@sciretriever/contracts": "workspace:*",
+    "@tanstack/react-query": "5.104.1",
+    "@tanstack/react-table": "9.2.6",
+    "@tanstack/react-virtual": "3.14.13",
     "fflate": "0.8.2",
     "katex": "0.19.0",
+    "lib0": "0.2.121",
     "marked": "18.1.1",
+    "motion": "13.5.1",
     "pdfjs-dist": "6.4.299",
     "react": "19.3.0",
-    "react-dom": "19.3.0",
     "react-aria-components": "1.21.1",
-    "motion": "13.5.1",
-    "@tanstack/react-query": "5.104.1",
-    "@tanstack/react-virtual": "3.14.13",
-    "@tanstack/react-table": "9.2.6"
+    "react-dom": "19.3.0",
+    "y-codemirror.next": "0.3.6",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33"
   },
   "devDependencies": {
-    "vite": "8.3.2",
-    "@vitejs/plugin-react": "6.1.1",
     "@types/react": "19.3.0",
-    "@types/react-dom": "19.3.0"
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.1",
+    "vite": "8.3.2"
   }
 }

@@ -16,6 +16,7 @@
 - [attachments.ts](attachments.ts)：文献文件附件与链接的合同（`AttachmentOperation`、上限常量、名称与 `http`/`https` 网址校验及列表/对调结果解析）。
 - [notes.ts](notes.ts)：文献 Markdown 笔记的合同（`NoteOperation`、正文与标题规范化、显示标题与摘要截取、作者种类、`sciretriever-notes` 版本 1 全库分页导出及 Markdown 渲染）。
 - [accounts.ts](accounts.ts)：多账号管理员看库响应与请求的严格合同（`AccountLibraryStats`、`AccountMonthlyUsageEntry`、`AccountUsageHistory`、`AccountMeasureDiskResult`、`AccountsDataRoot`、`AccountsDataRootUpdateRequest` 及数据根三个原因码常量）。
+- [writing.ts](writing.ts)：写作的合同（ADR 0088）：稿件、文件、引用与编译的请求和返回、路径规则与上限、共享文档的字段名、`sync` 的消息种类与关闭码、错误码。
 - [duplicates.ts](duplicates.ts)：疑似重复扫库与合并的公开合同（`DuplicatePair`、`DuplicateSide`、`DuplicatesScanResult`、`DuplicatesQueryRequest`/`Result`（含可选 `possible_duplicates_updating?: true`）、`DuplicatesMergeRequest`/`Result`、`DuplicateScanOperationRequest`、`PossibleDuplicateCandidate` 及 `LiteratureDetail` 共用的 `possible_duplicates` / `possible_duplicates_updating` 解析器）；同时在 [operations.ts](operations.ts) 纳入单操作 `duplicate-scan` 加工任务类型。
 - [import-sessions.ts](import-sessions.ts)：供现有纯适配器使用的内部类型别名；实际模型与 parser 归 intake.ts，不提供旧 wire 字段。
 - [capture.ts](capture.ts)：单篇网页入库的原始页面输入、预览（含 `matched_by: "identity" | null` 与可选 `possible_duplicates`，仅严格身份命中时 `found: true`）、请求 UUID 与文件声明、补全/接纳结果（含 `matched_by`、`library_title` 与可选 `possible_duplicates`，不接受 `duplicate_decision`）；PDF 页面在认篇之前返回 literature_id 为 null 的独立待交文件形状，有标题的网页立即保存；空条目由页面适配后的应用边界拒绝。web-capture 的用户 provenance 仍由 index 中的封闭 observation 合同校验。

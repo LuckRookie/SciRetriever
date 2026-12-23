@@ -4028,6 +4028,7 @@ export * from "./duplicates.js";
 export * from "./attachments.js";
 export * from "./notes.js";
 export * from "./accounts.js";
+export * from "./writing.js";
 export * from "./quote-locate.js";
 export {
   arr,
