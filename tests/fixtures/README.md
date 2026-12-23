@@ -11,6 +11,7 @@
 | [compat-v1/](compat-v1/README.md) | v1 规范编码兼容 fixture |
 | [metadata/](metadata/README.md) | 元数据 fixture |
 | [parsing/](parsing/README.md) | 解析服务 fixture |
+| [writing/](writing/README.md) | 写作稿件与成稿 fixture |
 
 ## 放置边界
 

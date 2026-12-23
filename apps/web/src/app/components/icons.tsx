@@ -38,7 +38,8 @@ export type IconName =
   | "pin"
   | "top"
   | "link"
-  | "webpage";
+  | "webpage"
+  | "image";
 const paths: Record<IconName, string> = {
   search: "m16 16 5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
   close: "m6 6 12 12 M18 6 6 18",
@@ -82,6 +83,7 @@ const paths: Record<IconName, string> = {
   top: "M5 5h14 M12 20V9 M7 14l5-5 5 5",
   // A page in a browser window: a web snapshot (ADR 0080), not a link.
   webpage: "M3 4h18v16H3z M3 8h18 M6 6h.01 M8.5 6h.01 M7 12h10 M7 15.5h7",
+  image: "M3 4h18v16H3z M3 16l5-5 5 5 3-3 5 4 M15.5 9h.01",
   link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
 };
 export function Icon({

@@ -14,6 +14,7 @@ export const sectionLabels = {
   dups: "疑似重复",
   tags: "标签词表",
   snapshots: "快照",
+  write: "写作",
   disc: "添加文献",
   syn: "综合",
   ext: "算子",

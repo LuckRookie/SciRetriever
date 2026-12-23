@@ -1,5 +1,6 @@
 const paths: Record<string, string> = {
   lib: "M4 4v16M8 4v16M13 5l4-1 4 15-4 1zM3 8h6M3 16h6",
+  write: "M4 20l1-5L16.5 3.5l4 4L9 19zM14 6l4 4",
   disc: "m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6Z",
   ins: "M4 20V4M4 20h17M8 16v-4M13 16V7M18 16v-7",
   search: "M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",

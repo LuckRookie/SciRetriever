@@ -21,7 +21,6 @@ import {
   ErrorNotice,
   EmptyState,
   IconButton,
-  Menu,
   PageHeader,
   SplitPane,
   ToastProvider,
@@ -83,6 +82,7 @@ import {
 } from "../features/library/Folders.js";
 import { taskViews } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
+import { manuscriptQuery } from "../data/writing.js";
 import { useIssueCount } from "../data/archive.js";
 import { pacedInterval } from "../data/polling.js";
 import { isCollecting, useOpenBatches } from "../data/intake-batches.js";
@@ -96,6 +96,7 @@ import { createReadingState, closeReadingState } from "../../reading/state.js";
 import { READER_PAINTED, ShellContext } from "./context.js";
 import { topBarLayout } from "../features/reader/geometry.js";
 import { Icon } from "./icon.js";
+import { TopBarTabs } from "./TopBarTabs.js";
 import { CommandPalette, refreshAfterOpen } from "./CommandPalette.js";
 import {
   currentAfterClose,
@@ -105,6 +106,8 @@ import {
   recordClose,
   reopenTabs,
   saveTabs,
+  tabAddress,
+  tabsNamed,
   tabsOwner,
   tabsToClose,
   unsavedPapers,
@@ -229,6 +232,7 @@ const Browser = page(() => import("../features/browser/Browser.js"));
 const Settings = page(() => import("../features/settings/Settings.js"));
 const Processing = page(() => import("../features/processing/Processing.js"));
 const Synthesis = page(() => import("../features/archive/Snapshots.js"));
+const Writing = page(() => import("../features/writing/Writing.js"));
 const Intake = page(() => import("../features/intake/Intake.js"));
 
 class PageBoundary extends Component<
@@ -276,11 +280,26 @@ export function Application() {
       ),
   );
   const queries = useQueryClient();
+  // Writing needs no library (technical 11, 1): while it is away or starting
+  // again, the writing page opens on the login alone, and the library is
+  // tried again behind it.
+  const writing = useUrlState().section === "write";
+  const identity = useQuery({
+    queryKey: ["workspace", "identity"],
+    queryFn: ({ signal }) => api.identify(signal).then(() => api.writing),
+    enabled: writing && api.kind === "workspace",
+    staleTime: Infinity,
+    retry: false,
+  });
+  const alone = writing && identity.data === true;
   const connection = useQuery({
     queryKey: ["workspace", "connection", api.kind],
     queryFn: ({ signal }) => api.connect(signal),
+    enabled: !identity.isLoading,
     staleTime: Infinity,
     retry: false,
+    refetchInterval: (query) =>
+      alone && query.state.status === "error" ? 10_000 : false,
   });
   useEffect(() => {
     const unsubscribe = subscribeInvalidation(api, queries);
@@ -293,6 +312,13 @@ export function Application() {
     () => (connection.isSuccess ? warmPages() : undefined),
     [connection.isSuccess],
   );
+  useEffect(() => {
+    // What was asked while the library was away is asked again.
+    if (connection.isSuccess)
+      void queries.refetchQueries({
+        predicate: (query) => query.state.status === "error",
+      });
+  }, [connection.isSuccess, queries]);
   return (
     <PageBoundary resetKey="application">
       <ApiContext.Provider value={api}>
@@ -306,19 +332,19 @@ export function Application() {
           }
         >
           <ToastProvider>
-            {connection.isPending ? (
+            {alone || connection.isSuccess ? (
+              <Workspace api={api} />
+            ) : connection.isPending ? (
               <div className="application-loading" role="status">
                 正在连接文献库…
               </div>
-            ) : connection.isError ? (
+            ) : (
               <div className="page-recovery">
                 <ErrorNotice
                   message={errorMessage(connection.error)}
                   onRetry={() => void connection.refetch()}
                 />
               </div>
-            ) : (
-              <Workspace api={api} />
             )}
           </ToastProvider>
         </MotionProvider>
@@ -385,6 +411,8 @@ function Workspace({ api }: { api: ApiClient }) {
       ? Math.max(200, Math.min(420, Number.parseInt(value)))
       : 244;
   });
+  /** The paper or manuscript on screen, whose tab is the current one. */
+  const openId = route.literature ?? route.manuscript;
   useEffect(() => bindTheme(themes), [themes]);
   const setTheme = (theme: Theme) => {
     setThemes((current) => ({ ...current, theme }));
@@ -428,6 +456,14 @@ function Workspace({ api }: { api: ApiClient }) {
         : [...current, tab];
     });
   }, [route, activePaper.data]);
+  const activeManuscript = useQuery({
+    ...manuscriptQuery(route.manuscript ?? ""),
+    enabled: !!route.manuscript,
+  });
+  const manuscriptTitle = activeManuscript.data?.title;
+  useEffect(() => {
+    if (route.manuscript) nameManuscript(route.manuscript, manuscriptTitle);
+  }, [route.manuscript, manuscriptTitle]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -584,6 +620,27 @@ function Workspace({ api }: { api: ApiClient }) {
     // Each read's answer once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailStamp]);
+  const nameManuscript = (id: string, title?: string) =>
+    setTabs((current) => {
+      const old = current.find((tab) => tab.id === id);
+      const tab: PaperTab = {
+        id,
+        title: title ?? old?.title ?? "稿件",
+        manuscript: true,
+        mode: undefined,
+        source: {},
+      };
+      return old
+        ? current.map((item) => (item.id === id ? tab : item))
+        : [...current, tab];
+    });
+  const openManuscript = (id: string, title: string) => {
+    nameManuscript(id, title);
+    navigate(
+      { view: "write", literature: null, manuscript: id },
+      { clearSource: true },
+    );
+  };
   /** Without a view the reader picks one: the remembered view, else what the paper has (spec 6.4). */
   const showPaper = (
     id: string,
@@ -604,6 +661,8 @@ function Workspace({ api }: { api: ApiClient }) {
       { clearSource: true },
     );
   };
+  const showTab = (tab: PaperTab) =>
+    navigate(tabAddress(tab), { clearSource: true });
   /** Intentional opens are recorded for "recently read"; tab switches are not. */
   const openPaper: typeof showPaper = (...args) => {
     showPaper(...args);
@@ -684,8 +743,10 @@ function Workspace({ api }: { api: ApiClient }) {
     setDrawer(false);
   };
   const available = (section: Section) =>
-    api.kind === "workspace" || ["lib", "syn", "ext"].includes(section);
-  const placeSections = (["disc", "task"] as const).filter(available),
+    section === "write"
+      ? api.writing
+      : api.kind === "workspace" || ["lib", "syn", "ext"].includes(section);
+  const placeSections = (["write", "disc", "task"] as const).filter(available),
     processingSections = (["ext", "snapshots"] as const).filter(available);
   const inProcessing =
     !route.literature &&
@@ -812,7 +873,8 @@ function Workspace({ api }: { api: ApiClient }) {
   const page =
     (api.kind !== "workspace" &&
       ["disc", "task", "web", "stats"].includes(route.section)) ||
-    (api.kind === "query" && route.section === "set") ? (
+    (api.kind === "query" && route.section === "set") ||
+    (route.section === "write" && !route.literature && !api.writing) ? (
       <EmptyState
         title="当前入口不提供这项操作"
         description="此入口用于查询已保存材料。发现、持久任务、浏览器操作和配置由完整工作台提供。"
@@ -848,13 +910,15 @@ function Workspace({ api }: { api: ApiClient }) {
       <Processing />
     ) : route.section === "syn" ? (
       <Synthesis />
+    ) : route.section === "write" ? (
+      <Writing />
     ) : (
       <Intake />
     );
   // Navigating closes the navigation drawer.
   useEffect(() => {
     setDrawer(false);
-  }, [route.section, route.literature]);
+  }, [route.section, openId]);
   // The reader page docks no sidebar: the top bar, and navigation in a drawer.
   const readerPage =
     !route.error &&
@@ -865,6 +929,8 @@ function Workspace({ api }: { api: ApiClient }) {
         ["disc", "task", "web", "stats"].includes(route.section)) ||
       (api.kind === "query" && route.section === "set")
     );
+  // Nor does a manuscript's page (page specs “稿件页”).
+  const bare = readerPage || (!!route.manuscript && api.writing);
   // Leaving the reader page leaves focus mode.
   useEffect(() => {
     if (!readerPage) setReaderFocus(false);
@@ -907,20 +973,15 @@ function Workspace({ api }: { api: ApiClient }) {
   // The order tabs were used in, for the one that follows a close (spec 1.8.3).
   const used = useRef<string[]>([]);
   useEffect(() => {
-    if (route.literature)
-      used.current = usedOrder(used.current, route.literature);
-  }, [route.literature]);
+    if (openId) used.current = usedOrder(used.current, openId);
+  }, [openId]);
   const tabsNow = useRef(tabs);
   tabsNow.current = tabs;
   /** Shows `next`, or the page the reader was entered from when none is left. */
   const showAfterClose = (next: string | null, force = false) => {
     const tab = tabsNow.current.find((item) => item.id === next);
-    if (tab) {
-      navigate(
-        { literature: tab.id, reader: tab.mode ?? null, ...tab.source },
-        { clearSource: true, force },
-      );
-    } else
+    if (tab) navigate(tabAddress(tab), { clearSource: true, force });
+    else
       navigate(
         { view: route.section, literature: null, results: null },
         { clearSource: true, force },
@@ -940,7 +1001,7 @@ function Workspace({ api }: { api: ApiClient }) {
     );
     if (!ids.length) return;
     const closing = new Set(ids),
-      current = route.literature ?? null;
+      current = openId;
     // A single unsaved tab asks the editor's own question first.
     let force = false;
     if (current && closing.has(current) && kind === "one") {
@@ -966,7 +1027,7 @@ function Workspace({ api }: { api: ApiClient }) {
     if (ids.length > 1 || kept.length)
       notify({
         message:
-          `已关闭 ${ids.length} 篇文献` +
+          `已关闭 ${tabsNamed(record.tabs.map(({ tab }) => tab))}` +
           (kept.length ? `；${kept.length} 篇有未保存的修改，未关闭` : ""),
         action: { label: "撤销", onPress: () => reopen(record) },
         replace: "reader-tabs-closed",
@@ -983,17 +1044,12 @@ function Workspace({ api }: { api: ApiClient }) {
         ? record.current
         : (record.tabs.at(-1)?.tab.id ?? null);
     const tab = record.tabs.find((item) => item.tab.id === back)?.tab;
-    if (tab)
-      navigate(
-        { literature: tab.id, reader: tab.mode ?? null, ...tab.source },
-        { clearSource: true },
-      );
+    if (tab) showTab(tab);
   };
   const cycle = (step: 1 | -1) => {
-    const next = cycleTab(tabsNow.current, route.literature ?? null, step);
+    const next = cycleTab(tabsNow.current, openId, step);
     const tab = tabs.find((item) => item.id === next);
-    if (tab && tab.id !== route.literature)
-      showPaper(tab.id, tab.mode, tab.source, tab.title);
+    if (tab && tab.id !== openId) showTab(tab);
   };
   /** The tab's own menu (spec 1.8.3), for the tab right-clicked. */
   const tabCommands = (on: string): ReaderCommand[] => {
@@ -1024,45 +1080,6 @@ function Workspace({ api }: { api: ApiClient }) {
         commandItem(command, index === 4 ? { divider: true } : {}),
       ),
     });
-  const paperTab = (tab: PaperTab) => (
-    <div
-      className="paper-tab"
-      key={tab.id}
-      title={tab.title}
-      data-selected={route.literature === tab.id || undefined}
-      data-paper-tab={tab.id}
-      // Spec 1.8.3: the middle button closes a tab, with no autoscroll.
-      onMouseDown={(event) => {
-        if (event.button === 1) event.preventDefault();
-      }}
-      onAuxClick={(event) => {
-        if (event.button !== 1) return;
-        event.preventDefault();
-        void closeTabs("one", tab.id);
-      }}
-      onContextMenu={(event) => {
-        if (event.shiftKey) return;
-        event.preventDefault();
-        openTabMenu(tab.id, event.clientX, event.clientY, false);
-      }}
-    >
-      <Button
-        variant="text"
-        aria-current={route.literature === tab.id ? "page" : false}
-        icon={<Icon name="file" />}
-        onPress={() => showPaper(tab.id, tab.mode, tab.source, tab.title)}
-      >
-        {tab.title}
-      </Button>
-      <IconButton
-        size="inline"
-        variant="text"
-        aria-label={`关闭文献 ${tab.title}`}
-        icon={<Icon name="close" />}
-        onPress={() => void closeTabs("one", tab.id)}
-      />
-    </div>
-  );
   const content_ = (
     <main className="workspace-content" ref={content}>
       <PageBoundary resetKey={`${route.section}:${route.literature ?? ""}`}>
@@ -1103,13 +1120,6 @@ function Workspace({ api }: { api: ApiClient }) {
       </PageBoundary>
     </main>
   );
-  // Below 1180 px only the current paper's tab shows, the others in a menu;
-  // below 640 px no tab shows (spec 1.3).
-  const current = tabs.find((tab) => tab.id === route.literature),
-    others = tabs.filter((tab) => tab.id !== route.literature),
-    barLayout = topBarLayout(readerBarWidth),
-    allTabs = barLayout.tabs === "all",
-    noTabs = barLayout.tabs === "none";
   useLayoutEffect(() => {
     const bar = topBar.current;
     if (!bar) return;
@@ -1120,9 +1130,9 @@ function Workspace({ api }: { api: ApiClient }) {
     return () => observer.disconnect();
   }, []);
   // The sidebar docks beside every page but the reader's, unless the window is narrow.
-  const docked = navigationOpen && !readerPage && !narrow;
+  const docked = navigationOpen && !bare && !narrow;
   const toggleNavigation = () => {
-    if (readerPage || narrow) return setDrawer(true);
+    if (bare || narrow) return setDrawer(true);
     setNavigationOpen(!navigationOpen);
     preferences.write(NAVIGATION_KEY, navigationOpen ? "closed" : "open");
   };
@@ -1148,59 +1158,25 @@ function Workspace({ api }: { api: ApiClient }) {
         icon={<Icon name="sidebar" />}
         onPress={toggleNavigation}
       />
-      <div className="workspace-tab" data-selected={!readerPage || undefined}>
+      <div className="workspace-tab" data-selected={!bare || undefined}>
         <Button
           variant="text"
-          aria-current={readerPage ? false : "page"}
+          aria-current={bare ? false : "page"}
           // From a paper: back to the page it was opened from, as it was left.
-          onPress={() => (readerPage ? showAfterClose(null) : undefined)}
+          onPress={() => (bare ? showAfterClose(null) : undefined)}
         >
           {workspaceName}
         </Button>
       </div>
-      {noTabs ? null : (
-        <div
-          className="workspace-tabs reader-topbar-tabs"
-          role="navigation"
-          aria-label="阅读标签"
-        >
-          {allTabs ? tabs.map(paperTab) : current ? paperTab(current) : null}
-          {!allTabs && others.length ? (
-            <Menu
-              label={
-                current
-                  ? `另 ${others.length} 篇`
-                  : `打开的 ${others.length} 篇`
-              }
-              variant="text"
-              className="reader-topbar-others"
-              items={[
-                ...others.map((tab) => ({
-                  id: tab.id,
-                  label: tab.title,
-                  onAction: () =>
-                    showPaper(tab.id, tab.mode, tab.source, tab.title),
-                })),
-                // Spec 1.3: the batch closes end the menu.
-                ...(current
-                  ? tabCommands(current.id)
-                      .filter(
-                        (command) =>
-                          command.id === "tab-close-others" ||
-                          command.id === "tab-close-all",
-                      )
-                      .map((command, index) =>
-                        commandItem(command, {
-                          id: `${command.id}-menu`,
-                          divider: index === 0,
-                        }),
-                      )
-                  : []),
-              ]}
-            />
-          ) : null}
-        </div>
-      )}
+      <TopBarTabs
+        tabs={tabs}
+        currentId={openId}
+        layout={topBarLayout(readerBarWidth).tabs}
+        commands={tabCommands}
+        onShow={showTab}
+        onClose={(id) => void closeTabs("one", id)}
+        onMenu={openTabMenu}
+      />
       <div className="reader-topbar-tools" ref={setReaderBar} />
       <ContextMenu
         request={tabMenu}
@@ -1221,6 +1197,7 @@ function Workspace({ api }: { api: ApiClient }) {
         setSelected,
         openPaper,
         openPapers,
+        openManuscript,
         notify,
         citationSeeds,
         expandCitations,
@@ -1228,20 +1205,19 @@ function Workspace({ api }: { api: ApiClient }) {
         lookupText,
         lookUp,
         takeLookupText,
-        readerBar: readerPage ? readerBar : null,
+        readerBar: bare ? readerBar : null,
         readerBarWidth: readerPage ? readerBarWidth : 0,
         readerFocus: readerPage && readerFocus,
         setReaderFocus,
         reading,
         tabs: {
           list: tabs,
-          current: route.literature ?? null,
+          current: openId,
           show: (id) => {
             const tab = tabs.find((item) => item.id === id);
-            if (tab) showPaper(tab.id, tab.mode, tab.source, tab.title);
+            if (tab) showTab(tab);
           },
-          close: (kind, on) =>
-            void closeTabs(kind, on ?? route.literature ?? ""),
+          close: (kind, on) => void closeTabs(kind, on ?? openId ?? ""),
           reopen: () => reopen(),
           canReopen: closed.length > 0,
           cycle,

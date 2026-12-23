@@ -1,0 +1,46 @@
+\documentclass[aps,prb,reprint,longbibliography]{revtex4-2}
+\usepackage{amsmath,pgfplots}\pgfplotsset{compat=1.18}
+\begin{document}
+\title{Edge states and energy gaps in graphene nanoribbons}
+\author{Ada Jia}\author{Lin Zhou}\author{Wei Chen}
+\affiliation{Sample Institute of Surface Science}
+\date{\today}
+\begin{abstract}
+This is a sample manuscript for the design of the writing page. It discusses how the width and the edge shape of a graphene nanoribbon set its energy gap, and how the edges carry magnetic correlations.
+\end{abstract}
+\maketitle
+
+\section{Introduction}
+Graphene nanoribbons inherit the high mobility of graphene, yet their electronic structure is decided at the edges. First-principles calculations show that ribbons with armchair and zigzag edges all have energy gaps, and that the gaps decrease as the ribbons become wider~\cite{Son2006}. The zigzag edge adds a second ingredient: localized states whose magnetic correlations leave dynamical signatures~\cite{Feldner2011}.
+
+These two effects are usually treated apart. Here we ask how they compete when two ribbons are brought into contact, a geometry that has been proposed as a spin-polarizing beam splitter~\cite{Sanz2022}.
+
+\section{Model}
+We describe the $\pi$ electrons with a Hubbard model on the honeycomb lattice,
+\begin{equation}
+H=-t\sum_{\langle i,j\rangle,\sigma}c^{\dagger}_{i\sigma}c_{j\sigma}+U\sum_i n_{i\uparrow}n_{i\downarrow},
+\label{eq:hubbard}
+\end{equation}
+where $t$ is the hopping between nearest neighbours and $U$ the on-site repulsion. For a ribbon of width $w$ the gap follows
+\begin{equation}
+E_g(w)=\frac{\alpha}{w+\delta},
+\label{eq:gap}
+\end{equation}
+with $\alpha$ and $\delta$ fitted for each edge shape.
+
+\begin{figure}[b]
+\begin{tikzpicture}\begin{axis}[width=\columnwidth,height=5cm,xlabel={Width $w$ (nm)},ylabel={$E_g$ (eV)},xmin=0.5,xmax=5,ymin=0,ymax=1.6,legend style={draw=none,font=\small}]
+\addplot[thick,domain=0.6:5,samples=60]{1.1/(x+0.2)};\addplot[thick,dashed,domain=0.6:5,samples=60]{0.7/(x+0.5)};\legend{armchair,zigzag}
+\end{axis}\end{tikzpicture}
+\caption{Illustrative curves of Eq.~(\ref{eq:gap}); not measured data.}
+\label{fig:gap}
+\end{figure}
+
+\section{Results}
+Figure~\ref{fig:gap} compares the two edge shapes. In both cases the gap closes slowly with width, so a ribbon a few nanometres wide is still a semiconductor. The mean-field solution of Eq.~(\ref{eq:hubbard}) places the edge moments antiparallel across the ribbon, and the splitting they cause decays with the same trend.
+
+\section{Conclusion}
+The edge decides both the gap and the magnetism of a narrow ribbon. A contact between two ribbons therefore offers a handle on spin that neither offers alone.
+
+\bibliography{refs}
+\end{document}

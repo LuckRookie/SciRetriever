@@ -3,74 +3,13 @@ import {
   parseWorkbenchView,
   type WorkbenchView,
 } from "@sciretriever/contracts";
+import {
+  isLibraryRestarting,
+  parseRetryAfterMs,
+  requestClientWithRetry,
+  waitForRetry,
+} from "./restart-retry.js";
 import { record, type JsonRecord } from "./wire.js";
-
-const RESTART_RETRY_DEFAULT_MS = 3000;
-const RESTART_RETRY_MAX_MS = 60_000;
-
-function parseRetryAfterMs(header: string | null): number {
-  const trimmed = header?.trim();
-  if (!trimmed) return RESTART_RETRY_DEFAULT_MS;
-  const raw = /^\d+(?:\.\d+)?$/u.test(trimmed)
-    ? Math.round(Number(trimmed) * 1000)
-    : Date.parse(trimmed) - Date.now();
-  return Number.isFinite(raw)
-    ? Math.min(RESTART_RETRY_MAX_MS, Math.max(0, raw))
-    : RESTART_RETRY_DEFAULT_MS;
-}
-
-function waitForRetry(ms: number, signal?: AbortSignal | null): Promise<void> {
-  const abortError = () =>
-    signal?.reason ?? new DOMException("Aborted", "AbortError");
-  if (signal?.aborted) return Promise.reject(abortError());
-  if (ms <= 0) return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => (clearTimeout(timer), reject(abortError()));
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-/**
- * Whether the restart alone refused this before any of it ran. Only a
- * configuration request is refused whole as the library is about to restart
- * for the save before it.
- */
-async function isLibraryRestarting(
-  response: Response,
-  pathname = "",
-): Promise<boolean> {
-  if (![409, 503].includes(response.status)) return false;
-  const body = (await response
-    .clone()
-    .json()
-    .catch(() => null)) as { code?: unknown } | null;
-  return (
-    body?.code === "library-restarting" ||
-    (body?.code === "configuration-apply-busy" &&
-      pathname.startsWith("/api/configuration/"))
-  );
-}
-
-async function requestClientWithRetry(signal: AbortSignal): Promise<Response> {
-  const send = () =>
-    fetch("/api/clients", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Workbench-Init": "1" },
-      body: "{}",
-      signal,
-    });
-  const first = await send();
-  if (!(await isLibraryRestarting(first))) return first;
-  await waitForRetry(
-    parseRetryAfterMs(first.headers.get("Retry-After")),
-    signal,
-  );
-  return send();
-}
 
 export type EntryKind = "workspace" | "query" | "maintenance";
 export interface Workspace {
@@ -104,6 +43,10 @@ export class ApiClient {
    * single library has no `/api/account`, so the page does not ask it.
    */
   accounts = false;
+  /** The service writes papers (technical 11); beside the libraries, not in one. */
+  writing = false;
+  /** Signed in, and no library yet: nothing is asked of it (`identify`). */
+  private unopened = false;
   view: WorkbenchView | null = null;
   workspace: Workspace = {
     catalog: null,
@@ -160,15 +103,7 @@ export class ApiClient {
       };
       return this.workspace;
     }
-    const auth = await fetch("/auth/status", { signal });
-    if (auth.ok) {
-      const identity = record(await auth.json(), "authentication");
-      if (identity.authenticated !== true) this.login();
-      // Accounts 4.2: a new password first, on the login page's own card.
-      if (identity.must_change_password === true) this.login();
-      this.actor = typeof identity.actor === "string" ? identity.actor : "";
-      this.accounts = identity.accounts === true;
-    }
+    await this.identify(signal);
     const response = await requestClientWithRetry(signal);
     if (
       response.status === 403 &&
@@ -184,6 +119,7 @@ export class ApiClient {
       throw new Error("工作台会话无效");
     this.clientId = grant.client_id;
     this.csrf = grant.csrf;
+    this.unopened = false;
     this.released = false;
     try {
       signal.throwIfAborted();
@@ -264,6 +200,22 @@ export class ApiClient {
       throw error;
     }
   }
+  /**
+   * Who is signed in, which the library need not be open to say: the writing
+   * page starts from this alone while the library is away.
+   */
+  async identify(signal: AbortSignal): Promise<void> {
+    const auth = await fetch("/auth/status", { signal });
+    if (!auth.ok) return;
+    const identity = record(await auth.json(), "authentication");
+    if (identity.authenticated !== true) this.login();
+    // Accounts 4.2: a new password first, on the login page's own card.
+    if (identity.must_change_password === true) this.login();
+    this.actor = typeof identity.actor === "string" ? identity.actor : "";
+    this.accounts = identity.accounts === true;
+    this.writing = identity.writing === true;
+    this.unopened = !this.clientId;
+  }
   private readonly onPageHide = () => this.close();
   private readonly onPageShow = (event: PageTransitionEvent) => {
     if (event.persisted && this.released) location.reload();
@@ -286,6 +238,12 @@ export class ApiClient {
   ): Promise<Response> => {
     if (this.released && !init.keepalive)
       throw new ApiError("工作台连接已关闭。", "client-closed", "business");
+    if (this.unopened)
+      throw new ApiError(
+        "library-unavailable",
+        "library-unavailable",
+        "retryable",
+      );
     const pathname = new URL(path, location.origin).pathname;
     if (this.kind === "query" && pathname.startsWith("/api/v1/maintenance/"))
       throw new ApiError("此入口只提供查询与阅读。", "read-only", "business");

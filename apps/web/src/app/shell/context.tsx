@@ -23,6 +23,8 @@ export interface ShellState {
     papers: readonly { id: string; title: string }[],
     show?: string,
   ): void;
+  /** Opens a manuscript in its tab (page specs “写作”). */
+  openManuscript(id: string, title: string): void;
   notify(message: string): void;
   /**
    * Page specs “入库 · 检索”: papers the library hands to citation expansion
@@ -43,7 +45,8 @@ export interface ShellState {
   takeLookupText(): void;
   /**
    * Spec 1.3: on the reader page the shell's top bar holds the navigation
-   * button and the paper tabs; the reader puts its controls into this slot.
+   * button and the tabs; the reader, or a manuscript's page, puts its
+   * controls into this slot.
    */
   readerBar: HTMLElement | null;
   /** The top bar's width, which decides what it folds away. */

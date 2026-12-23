@@ -1,0 +1,587 @@
+/* 写作 (page specs “写作”). The list is a page like the others; a manuscript
+   takes all below the top bar: files, the source as a page of words, and
+   the PDF on the reader's desk. The source's own look is in
+   `editor-theme.ts`, inside the editor. */
+@layer pages {
+  .writing-page {
+    position: relative;
+    box-sizing: border-box;
+    max-width: var(--page-max);
+    min-height: 100%;
+    padding: var(--space-6) var(--page-gutter) var(--space-7);
+  }
+  .writing-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .writing-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 190px 150px 26px;
+    align-items: center;
+    gap: var(--space-4);
+    padding: var(--space-3);
+    border-bottom: 1px solid var(--line);
+    font-size: var(--text-control);
+    transition: var(--feedback);
+  }
+  .writing-head {
+    padding-block: 10px;
+    color: var(--fg2);
+    font-size: var(--text-caption);
+    font-weight: 500;
+  }
+  .writing-row:not(.writing-head) {
+    min-height: 50px;
+  }
+  .writing-row:not(.writing-head):hover {
+    background: var(--hover-soft);
+    transition: var(--feedback-hot);
+  }
+  .writing-row > :nth-child(3) {
+    color: var(--fg2);
+    text-align: right;
+    white-space: nowrap;
+  }
+  .writing-row small {
+    display: block;
+    margin-top: 2px;
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .writing-title {
+    display: block;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--fg);
+    font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  /* The whole row opens the manuscript; its menu stays above. */
+  .writing-row .writing-title::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+  .writing-title:focus-visible {
+    outline: none;
+  }
+  .writing-title:focus-visible::after {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .writing-row > :last-child {
+    position: relative;
+    z-index: 1;
+  }
+  .writing-page[data-over]::before {
+    content: "";
+    position: absolute;
+    inset: var(--space-2);
+    border-radius: var(--radius-lg);
+    outline: 2px dashed var(--line3);
+    pointer-events: none;
+  }
+  .writing-drop {
+    position: absolute;
+    inset-inline: 0;
+    bottom: var(--space-6);
+    margin: 0;
+    color: var(--fg2);
+    text-align: center;
+    pointer-events: none;
+  }
+  .writing-deleted {
+    margin-top: var(--space-6);
+  }
+  .writing-deleted ul,
+  .writing-skipped,
+  .writing-record ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .writing-deleted li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--line);
+  }
+  .writing-deleted .writing-title {
+    flex: 1;
+    cursor: default;
+  }
+  .writing-deleted small {
+    color: var(--fg2);
+    font-size: var(--text-caption);
+    white-space: nowrap;
+  }
+  .writing-skipped {
+    max-height: 50vh;
+    overflow: auto;
+  }
+  .writing-skipped li {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-2) 0;
+    border-bottom: 1px solid var(--line);
+    overflow-wrap: anywhere;
+  }
+  .writing-skipped small {
+    flex: none;
+    color: var(--fg2);
+  }
+  .writing-new {
+    display: grid;
+    gap: var(--space-5);
+    min-width: min(440px, 80vw);
+  }
+
+  .writing-manuscript {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+  }
+  .writing-manuscript > .page-recovery {
+    display: grid;
+    flex: none;
+    justify-items: start;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-5);
+  }
+  .writing-opening,
+  .writing-note {
+    margin: 0;
+    padding: var(--space-5);
+    color: var(--fg2);
+    font-size: var(--text-control);
+  }
+  .writing-panes {
+    position: relative;
+    display: grid;
+    flex: 1;
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+  }
+  .writing-panes[data-files] {
+    grid-template-columns: 236px minmax(0, 1fr);
+  }
+  .writing-panes > .ui-split-pane {
+    height: 100%;
+    min-height: 0;
+  }
+  .writing-panes .ui-split-side,
+  .writing-panes .ui-split-main {
+    min-height: 0;
+    overflow: hidden;
+  }
+  .writing-bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--space-2);
+    height: 46px;
+    padding: 0 var(--space-5) 0 var(--space-4);
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+
+  .writing-files {
+    box-sizing: border-box;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--space-3);
+    background: var(--side);
+    color: var(--side-fg);
+    font-size: var(--text-control);
+  }
+  .writing-files[data-over],
+  .writing-file[data-over] {
+    box-shadow: inset 0 0 0 2px var(--line3);
+  }
+  .writing-files h2 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 30px;
+    margin: 0 0 2px;
+    padding-inline: 8px 4px;
+    color: var(--fg2);
+    font: 500 var(--text-caption) / 1.5 var(--sans);
+  }
+  .writing-files ul {
+    margin: 0 0 var(--space-4);
+    padding: 0;
+    list-style: none;
+  }
+  .writing-file {
+    display: flex;
+    align-items: center;
+    height: 30px;
+    border-radius: var(--radius-sm);
+    transition: var(--feedback);
+  }
+  .writing-file:hover {
+    background: var(--hover-soft);
+    transition: var(--feedback-hot);
+  }
+  .writing-file[data-current],
+  .writing-file[data-current]:hover {
+    background: var(--active);
+    color: var(--fg);
+  }
+  .writing-file > button:first-child {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: inherit;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .writing-file > button:first-child:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .writing-file > button:first-child > svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--side-icon);
+  }
+  .writing-file > button:first-child > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .writing-file[data-main] > button > span {
+    font-weight: 600;
+  }
+  .writing-file[data-current] > button > span {
+    font-weight: 500;
+  }
+  .writing-file[data-main][data-current] > button > span {
+    font-weight: 600;
+  }
+  .writing-file > .ui-icon-button {
+    flex: none;
+    margin-inline-end: 2px;
+    opacity: var(--untouched);
+  }
+  .writing-file:is(:hover, :focus-within) > .ui-icon-button,
+  .writing-file > .ui-icon-button[aria-expanded="true"] {
+    opacity: 1;
+  }
+
+  .writing-text,
+  .writing-output {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-width: 0;
+  }
+  .writing-text {
+    background: var(--bg);
+  }
+  .writing-text > .writing-bar > .ui-icon-button {
+    color: var(--fg3);
+  }
+  .writing-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .writing-save {
+    flex: none;
+  }
+  .writing-save:is([data-save="offline"], [data-save="stopped"]) {
+    color: var(--status-problem);
+  }
+  .writing-source {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+  }
+  .writing-editor {
+    height: 100%;
+  }
+  .writing-picture {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--space-5);
+    text-align: center;
+  }
+  .writing-picture img {
+    max-width: 100%;
+    background: white;
+  }
+
+  .writing-output {
+    background: var(--reader-desk);
+  }
+  .writing-output > .writing-bar {
+    padding-inline: var(--space-5) var(--space-3);
+  }
+  .writing-compile {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .writing-compile > .paper-status {
+    flex: 0 1 auto;
+    overflow: hidden;
+    border: 0;
+    font-family: inherit;
+    cursor: pointer;
+  }
+  .writing-older {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .writing-running {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .writing-running .ui-spinner {
+    width: 12px;
+    height: 12px;
+  }
+  .writing-bar .writing-link,
+  .writing-jump {
+    color: var(--blue);
+  }
+  .writing-pdf {
+    position: relative;
+    flex: 1;
+    height: auto;
+    background: var(--reader-desk);
+  }
+  .react-reader.writing-pdf > .reading-scroll[data-mode="pdf"] {
+    padding-top: 4px;
+  }
+  .writing-pdf > .reading-scroll:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  /* The place asked for from the source, lit once in the evidence yellow. */
+  .writing-pdf-light {
+    position: absolute;
+    z-index: 2;
+    border-radius: 2px;
+    background: var(--hl);
+    mix-blend-mode: multiply;
+    pointer-events: none;
+    animation: writing-light 1600ms var(--ease-out) forwards;
+  }
+  @keyframes writing-light {
+    0%,
+    60% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+  .writing-record ul {
+    max-height: 60vh;
+    overflow: auto;
+  }
+  .writing-record li {
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--line);
+    font-size: var(--text-control);
+  }
+  .writing-record li > span {
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .writing-record li[data-severity="error"] > span {
+    color: var(--status-problem);
+  }
+  .writing-record p {
+    margin: 2px 0;
+  }
+  .writing-record code {
+    display: block;
+    color: var(--fg2);
+    font: 12.5px / 1.6 var(--mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .writing-jump {
+    margin-inline-start: var(--space-2);
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    cursor: pointer;
+  }
+  .writing-jump:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .cite-place {
+    position: absolute;
+    z-index: 5;
+    width: min(560px, calc(100% - 24px));
+  }
+  .cite-list {
+    padding: 6px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-raised);
+    box-shadow:
+      var(--shadow-pop),
+      0 0 0 1px var(--line);
+    font-size: var(--text-caption);
+    line-height: 1.5;
+  }
+  .cite-list > [role="listbox"] {
+    max-height: min(340px, 40vh);
+    overflow: auto;
+  }
+  .cite-list p {
+    margin: 0;
+    padding: 6px 10px 2px;
+    color: var(--fg2);
+  }
+  .cite-list .cite-said {
+    padding-bottom: 6px;
+  }
+  .cite-list .cite-failure {
+    padding-block: 6px;
+    color: var(--status-problem);
+  }
+  .cite-option {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--space-3);
+    align-items: center;
+    padding: var(--space-2) 10px;
+    border-radius: var(--radius-md);
+    cursor: pointer;
+  }
+  .cite-option[aria-selected="true"] {
+    background: var(--sel);
+  }
+  .cite-title {
+    grid-column: 1 / -1;
+    font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
+  }
+  .cite-list mark {
+    border-radius: 2px;
+    background: var(--hl);
+    color: inherit;
+  }
+  .cite-source {
+    overflow: hidden;
+    color: var(--fg2);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cite-option code {
+    color: var(--fg2);
+    font: 12.5px / 1.5 var(--mono);
+  }
+  .cite-option .ui-spinner {
+    width: 14px;
+    height: 14px;
+  }
+  .cite-list footer {
+    display: flex;
+    gap: var(--space-4);
+    margin-top: 4px;
+    padding: 8px 10px 4px;
+    border-top: 1px solid var(--line);
+    color: var(--fg2);
+  }
+
+  /* One pane at a time, the switch above them; the files lie over the page. */
+  .writing-manuscript[data-narrow] .writing-panes {
+    grid-template: 46px minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .writing-manuscript[data-narrow] .writing-panes > .ui-split-pane {
+    grid-row: 2;
+    min-height: 0;
+  }
+  .writing-manuscript[data-narrow] .ui-split-handle {
+    display: none;
+  }
+  .writing-switch {
+    display: grid;
+    grid-row: 1;
+    grid-column: 1;
+    place-items: center;
+    border-bottom: 1px solid var(--line);
+  }
+  .writing-manuscript[data-narrow] .writing-files {
+    position: absolute;
+    z-index: 6;
+    inset: 46px auto 0 0;
+    width: min(280px, 80vw);
+    box-shadow: var(--shadow-modal);
+  }
+  /* What the files leave of the page: pressed, it puts them away. */
+  .writing-shade {
+    position: absolute;
+    z-index: 5;
+    inset: 46px 0 0;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  @media (max-width: 720px) {
+    .writing-page {
+      --page-gutter: var(--space-4);
+      padding-top: var(--space-5);
+    }
+    .writing-head {
+      display: none;
+    }
+    .writing-row {
+      grid-template-columns: minmax(0, 1fr) auto 26px;
+      gap: 2px var(--space-3);
+    }
+    .writing-row > :first-child {
+      grid-column: 1 / 3;
+    }
+    .writing-row > :nth-child(2) {
+      grid-row: 2;
+      grid-column: 1;
+      color: var(--fg2);
+      font-size: var(--text-caption);
+    }
+    .writing-row > :nth-child(3) {
+      grid-row: 2;
+      grid-column: 2 / 4;
+      font-size: var(--text-caption);
+    }
+    .writing-row > :last-child {
+      grid-row: 1;
+      grid-column: 3;
+    }
+    .writing-manuscript .writing-bar {
+      padding-inline: var(--space-3);
+    }
+  }
+}

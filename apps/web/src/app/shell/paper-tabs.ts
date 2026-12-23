@@ -1,7 +1,8 @@
 import type { ReaderMode } from "../data/url.js";
 
 /**
- * The reader's paper tabs (reading-experience 1.8.3): which tab is current
+ * The top bar's tabs, papers and manuscripts in one row (reading-experience
+ * 1.8.3; page specs “顶栏”): which tab is current
  * after a close, which a batch close leaves, the record of closed tabs and
  * the list kept in this browser tab's session storage. Pure, so the rules
  * can be checked without a browser (spec 8.1 “标签页”).
@@ -9,9 +10,34 @@ import type { ReaderMode } from "../data/url.js";
 export interface PaperTab {
   id: string;
   title: string;
+  /** Set for a manuscript being written; a paper being read otherwise. */
+  manuscript?: true;
   /** Unset until the reader has picked the view (spec 6.4). */
   mode: ReaderMode | undefined;
   source: Record<string, string>;
+}
+/** What the address says while this tab is the current one. */
+export function tabAddress(tab: PaperTab): Record<string, string | null> {
+  return tab.manuscript
+    ? { view: "write", manuscript: tab.id, literature: null, reader: null }
+    : {
+        literature: tab.id,
+        reader: tab.mode ?? null,
+        // Another paper opens in the full text's own layer.
+        layer: null,
+        ...tab.source,
+      };
+}
+/** “2 篇文献”, “3 篇文献和 1 份稿件”. */
+export function tabsNamed(tabs: readonly PaperTab[]): string {
+  const manuscripts = tabs.filter((tab) => tab.manuscript).length,
+    papers = tabs.length - manuscripts;
+  return [
+    papers ? `${papers} 篇文献` : "",
+    manuscripts ? `${manuscripts} 份稿件` : "",
+  ]
+    .filter(Boolean)
+    .join("和");
 }
 export type CloseKind = "one" | "others" | "right" | "all";
 /** The tabs a close takes, counted from the tab it was asked on. */
@@ -53,8 +79,9 @@ export function currentAfterClose(
   current: string | null,
 ): string | null {
   const left = tabs.filter((tab) => !closing.has(tab.id));
-  if (!left.length) return null;
-  if (current && !closing.has(current)) return current;
+  // Closed from a page that is not a tab's: that page stays.
+  if (!left.length || !current) return null;
+  if (!closing.has(current)) return current;
   for (let i = used.length - 1; i >= 0; i--)
     if (left.some((tab) => tab.id === used[i])) return used[i]!;
   const at = tabs.findIndex((tab) => tab.id === current);
@@ -170,7 +197,10 @@ export function loadTabs(
     if (!Array.isArray(value)) return [];
     return value.flatMap((item: unknown) => {
       if (!item || typeof item !== "object") return [];
-      const { id, title, mode, source } = item as Record<string, unknown>;
+      const { id, title, mode, source, manuscript } = item as Record<
+        string,
+        unknown
+      >;
       if (typeof id !== "string" || !id || typeof title !== "string") return [];
       const parameters =
         source && typeof source === "object"
@@ -187,6 +217,7 @@ export function loadTabs(
           title,
           mode: typeof mode === "string" ? (mode as ReaderMode) : undefined,
           source: parameters,
+          ...(manuscript === true ? { manuscript } : {}),
         },
       ];
     });

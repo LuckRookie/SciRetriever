@@ -15,6 +15,7 @@ export const sections = [
   "tags",
   "snapshots",
   "disc",
+  "write",
   "syn",
   "ext",
   "task",
@@ -108,10 +109,14 @@ export const sourceParameterKeys = [
   "side",
   "attachment",
   "leaf",
+  // The manuscript open on the writing page (page specs “写作”).
+  "manuscript",
 ] as const;
 export interface UrlState {
   section: Section;
   literature: string | null;
+  /** The manuscript the writing page shows; null on its list and elsewhere. */
+  manuscript: string | null;
   reader: ReaderMode;
   /** The full text's reading layer; 全文 unless the address names another. */
   layer: ReaderLayer;
@@ -139,7 +144,8 @@ export function parseUrl(search: string): UrlState {
   });
   let query = fallback.query,
     sort = fallback.sort,
-    literature: string | null = null;
+    literature: string | null = null,
+    manuscript: string | null = null;
   try {
     const raw: unknown = JSON.parse(parameters.get("query") ?? "{}");
     if (raw && typeof raw === "object" && !Array.isArray(raw))
@@ -164,6 +170,8 @@ export function parseUrl(search: string): UrlState {
     sort = request.sort;
     if (parameters.has("literature"))
       literature = parseLiteratureId(parameters.get("literature"));
+    if (section === "write" && !literature && parameters.has("manuscript"))
+      manuscript = parseManuscriptId(parameters.get("manuscript"));
     if (
       view &&
       !sections.includes(view as Section) &&
@@ -179,6 +187,7 @@ export function parseUrl(search: string): UrlState {
     section,
     warning,
     literature,
+    manuscript,
     reader:
       reader === "doc" ||
       reader === "know" ||
@@ -194,6 +203,11 @@ export function parseUrl(search: string): UrlState {
     parameters,
     error,
   };
+}
+const MANUSCRIPT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+function parseManuscriptId(value: string | null): string {
+  if (!value || !MANUSCRIPT_ID.test(value)) throw new Error("未知稿件");
+  return value;
 }
 type NavigationGuard = () => Promise<boolean>;
 const guards = new Set<NavigationGuard>();

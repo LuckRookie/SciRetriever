@@ -107,9 +107,13 @@ export function collectSharedView(href: string = location.href) {
   const parameters = new URL(href).searchParams;
   const view = parameters.get("view");
   // The page the address opens; a paper open is the reader (4.6 `page`).
-  const page: SharedViewPage = parameters.get("literature")
+  const section = sections.find((p) => p === view) ?? "lib";
+  // The writing page shows no object of the library: it has no name here.
+  const page: SharedViewPage | null = parameters.get("literature")
     ? "reader"
-    : (sections.find((p) => p === view) ?? "lib");
+    : section === "write"
+      ? null
+      : section;
   const read = <K extends SharedPartName>(name: K) => {
     try {
       return (parts.get(name)?.() ?? null) as Parts[K] | null;

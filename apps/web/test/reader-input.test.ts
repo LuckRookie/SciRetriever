@@ -488,6 +488,7 @@ describe("paper tabs (spec 1.8.3)", () => {
     expect(currentAfterClose(abc, [], new Set(["b"]), "b")).toBe("c");
     expect(currentAfterClose(abc, [], new Set(["c"]), "c")).toBe("b");
     expect(currentAfterClose(abc, ["b"], new Set(["a"]), "b")).toBe("b");
+    expect(currentAfterClose(abc, ["b"], new Set(["a"]), null)).toBeNull();
     expect(
       currentAfterClose(abc, [], new Set(["a", "b", "c"]), "a"),
     ).toBeNull();
