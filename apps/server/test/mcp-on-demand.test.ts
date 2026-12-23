@@ -313,7 +313,10 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
     const httpHost = createMcpServer({
       home,
       maintenance: true,
-      httpAccess: { actor: "mcp:web-key" },
+      httpAccess: {
+        actor: "mcp:web-key",
+        key: () => ({ tier: "network-process" }),
+      },
       sharedView,
       sharedApplications: true,
       applicationFactory: async () => app,
@@ -693,8 +696,8 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
 
       // Structural tier guard: every HTTP on-demand tool matches call_readonly_tool gating.
       for (const toolName of HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools)) {
-        const tier = classifyMcpToolCall(toolName, {})?.tier;
-        expect(tier, toolName).toBeDefined();
+        const tier = classifyMcpToolCall(toolName, {});
+        expect(tier, toolName).not.toBeNull();
         const res = await httpClient.callTool({
           name: "call_readonly_tool",
           arguments: { name: toolName, arguments: {} },
@@ -958,34 +961,34 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
   }, 30_000);
 
   it("classifies tool + sub-operation tiers consistently for 1-D4 and 1-D2 reuse", () => {
-    expect(classifyMcpToolCall("filters_query", { operation: "list" })).toEqual(
-      { tier: "read", effects: ["read"] },
+    expect(classifyMcpToolCall("filters_query", { operation: "list" })).toBe(
+      "read",
     );
-    expect(
-      classifyMcpToolCall("tags_manage", { operation: "assign" })?.tier,
-    ).toBe("organize-intake");
-    expect(
-      classifyMcpToolCall("tags_manage", { operation: "build" })?.tier,
-    ).toBe("network-process");
+    expect(classifyMcpToolCall("tags_manage", { operation: "assign" })).toBe(
+      "organize-intake",
+    );
+    expect(classifyMcpToolCall("tags_manage", { operation: "build" })).toBe(
+      "network-process",
+    );
     expect(
       classifyMcpToolCall("archive_manage", {
         operation: "resolve",
         request: { resolution: "acknowledge" },
-      })?.tier,
+      }),
     ).toBe("organize-intake");
     expect(
       classifyMcpToolCall("archive_manage", {
         operation: "resolve",
         request: { resolution: "redo" },
-      })?.tier,
+      }),
     ).toBe("network-process");
-    expect(classifyMcpToolCall("control_task", { action: "pause" })?.tier).toBe(
+    expect(classifyMcpToolCall("control_task", { action: "pause" })).toBe(
       "organize-intake",
     );
-    expect(classifyMcpToolCall("control_task", { action: "run" })?.tier).toBe(
+    expect(classifyMcpToolCall("control_task", { action: "run" })).toBe(
       "network-process",
     );
-    expect(classifyMcpToolCall("rebuild_index", {})?.tier).toBe("admin");
+    expect(classifyMcpToolCall("rebuild_index", {})).toBe("network-process");
     expect(classifyMcpToolCall("configuration_publish", {})).toBeNull();
   });
 

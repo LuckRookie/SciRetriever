@@ -77,7 +77,7 @@ const idsOf = (db: DatabaseSync, sql: string, id: string) =>
   (db.prepare(sql).all(id) as Record<string, string>[]).map(
     (r) => Object.values(r)[0]!,
   );
-const audit = (
+export const audit = (
   db: DatabaseSync,
   actor: string | null,
   action: string,

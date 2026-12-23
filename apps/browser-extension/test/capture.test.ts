@@ -416,6 +416,19 @@ it("sends the Web key as Bearer on every request, never a cookie, and says what 
       code: "login-rate-limited",
       message: "尝试次数过多，请 1 分钟后重试",
     });
+    // A key of too low a tier: what to leave out, or where to change it.
+    await expect(
+      new LibraryClient(library.address, "low", async () =>
+        Response.json(
+          { protocol_version: 1, code: "agent-key-tier" },
+          { status: 403 },
+        ),
+      ).lookup(page),
+    ).rejects.toMatchObject({
+      code: "agent-key-tier",
+      message:
+        "这把钥匙的档位不够：请取消“获取 PDF”与“解析全文”，或在“设置 → Agent 接入”里改档。",
+    });
     // An address nobody listens on reads as unreachable, naming the address.
     await expect(
       new LibraryClient("http://127.0.0.1:9", "synthetic-web-key").lookup(page),

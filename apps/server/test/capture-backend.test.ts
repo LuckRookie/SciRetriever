@@ -1312,6 +1312,7 @@ it("attributes portal-forwarded capture metadata jobs to the Agent key actor whi
               "Content-Length": String(Buffer.byteLength(payload)),
               "X-Sciretriever-Protocol-Version": "1",
               "x-sciretriever-bearer": "1",
+              "x-sciretriever-key-tier": "organize-intake",
               "x-sciretriever-account": "acct-42",
               "x-sciretriever-role": "member",
               "x-sciretriever-actor": encodePortalHeaderValue(portalActor),

@@ -19,6 +19,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
+  agentKeyTierCovers,
   ContractValidationError,
   DOCUMENT_READ_TOOL_SCHEMA,
   parseLiteratureId,
@@ -63,6 +64,12 @@ import {
   type WorkbenchOperation,
 } from "../workbench/machine-client.js";
 import { PdfUploads } from "./pdf-upload.js";
+import {
+  beyondKeyTier,
+  LOCAL_KEY,
+  type HeldKey,
+  type keyOfRequest,
+} from "./key-tier.js";
 import { AGENT_TOOL_WORK } from "./agent-tools.js";
 import { serverInfo } from "./server-info.js";
 import { isWholeArgumentError, parseWholeArguments } from "./envelope-parse.js";
@@ -92,10 +99,14 @@ import {
 } from "./tools.js";
 
 export interface McpOptions {
-  /** Internal HTTP Web-key admission (full access; fixed audit actor). */
+  /** Internal HTTP admission by key (fixed audit actor). */
   readonly httpAccess?: {
     readonly actor: string;
+    /** The key one request came with; over stdio there is none, and no limit. */
+    readonly key: typeof keyOfRequest;
   };
+  /** Told to the client on connecting. */
+  readonly instructions?: string;
   /** HTTP-only shared view coordinator owned by the Web workbench. */
   readonly sharedView?: SharedViewService;
   /** Borrowed Web owners are closed by Web, never by an MCP connection. */
@@ -426,13 +437,22 @@ function result(value: unknown): CallToolResult {
     });
   return { content: [{ type: "text", text }], structuredContent };
 }
+const hinted = (hint: string): CallToolResult => ({
+  isError: true,
+  ...result({
+    failure: { code: "mcp-input-invalid", data: { hint }, message: hint },
+  }),
+});
 /** Only protocol adaptation lives here. All operations go through the production Application. */
 export function createMcpServer(options: McpOptions = {}) {
   const browserOrigin = options.workbenchUrl
     ? workbenchOrigin(options.workbenchUrl)
     : null;
   let browser: MachineWorkbenchClient | undefined;
-  const server = new Server(serverInfo, { capabilities: { tools: {} } });
+  const server = new Server(serverInfo, {
+    capabilities: { tools: {} },
+    ...(options.instructions ? { instructions: options.instructions } : {}),
+  });
   const tools = [
     ...QUERY_TOOLS,
     ...(options.maintenance ? MAINTENANCE_TOOLS : []),
@@ -1002,13 +1022,19 @@ export function createMcpServer(options: McpOptions = {}) {
       throw new DocumentReadError("document-integrity", { cause: error });
     }
   };
+  /** Every call of a tool ends here, whatever it came through. */
   const invokeTool = async (
     name: string,
     args: Record<string, unknown>,
     signal: AbortSignal,
+    key: HeldKey,
   ): Promise<CallToolResult> => {
     try {
       if (stop.signal.aborted) unavailable();
+      const needs = classifyMcpToolCall(name, args);
+      if (!needs) throw new McpValidationError("unknown-tool");
+      if (!agentKeyTierCovers(key.tier, needs))
+        return beyondKeyTier(name, key, needs);
       if (
         name === "document_read" &&
         typeof args.operation === "string" &&
@@ -1104,34 +1130,14 @@ export function createMcpServer(options: McpOptions = {}) {
             },
           }),
         };
-      if (error instanceof McpInputInvalidError)
-        return {
-          isError: true,
-          ...result({
-            failure: {
-              code: error.code,
-              data: { hint: error.hint },
-              message: error.hint,
-            },
-          }),
-        };
+      if (error instanceof McpInputInvalidError) return hinted(error.hint);
       if (
         error instanceof DuplicateError &&
         error.code === "duplicate-keep-invalid"
-      ) {
-        const hint =
-          "Field 'keep' must match one of the two literature_ids in the specified duplicate pair.";
-        return {
-          isError: true,
-          ...result({
-            failure: {
-              code: "mcp-input-invalid",
-              data: { hint },
-              message: hint,
-            },
-          }),
-        };
-      }
+      )
+        return hinted(
+          "Field 'keep' must match one of the two literature_ids in the specified duplicate pair.",
+        );
       const code =
         error &&
         typeof error === "object" &&
@@ -1179,6 +1185,7 @@ export function createMcpServer(options: McpOptions = {}) {
     name: string,
     args: Record<string, unknown>,
     signal: AbortSignal,
+    key: HeldKey,
   ): Promise<CallToolResult> => {
     try {
       if (stop.signal.aborted) unavailable();
@@ -1227,12 +1234,14 @@ export function createMcpServer(options: McpOptions = {}) {
           `Field 'arguments' for '${targetName}' must be a JSON object.`,
         );
       const targetArgs = rawTargetArgs as Record<string, unknown>;
-      const classification = classifyMcpToolCall(targetName, targetArgs);
-      if (!classification)
-        throw new McpInputInvalidError(
-          `Unknown on-demand tool '${targetName}'. Call more_tools first to inspect available topics and tool names.`,
-        );
-      if (name === "call_readonly_tool" && classification.tier !== "read") {
+      const needs = classifyMcpToolCall(targetName, targetArgs);
+      // For a key that may not do it either way, invokeTool says so instead.
+      if (
+        name === "call_readonly_tool" &&
+        needs &&
+        needs !== "read" &&
+        agentKeyTierCovers(key.tier, needs)
+      ) {
         const op =
           typeof targetArgs.operation === "string"
             ? ` (operation '${targetArgs.operation}')`
@@ -1240,22 +1249,12 @@ export function createMcpServer(options: McpOptions = {}) {
               ? ` (action '${targetArgs.action}')`
               : "";
         throw new McpInputInvalidError(
-          `Tool '${targetName}'${op} is not read-only (tier: ${classification.tier}); call it via call_write_tool instead of call_readonly_tool.`,
+          `Tool '${targetName}'${op} is not read-only (tier: ${needs}); call it via call_write_tool instead of call_readonly_tool.`,
         );
       }
-      return await invokeTool(targetName, targetArgs, signal);
+      return await invokeTool(targetName, targetArgs, signal, key);
     } catch (error) {
-      if (error instanceof McpInputInvalidError)
-        return {
-          isError: true,
-          ...result({
-            failure: {
-              code: error.code,
-              data: { hint: error.hint },
-              message: error.hint,
-            },
-          }),
-        };
+      if (error instanceof McpInputInvalidError) return hinted(error.hint);
       if (error instanceof McpValidationError)
         return {
           isError: true,
@@ -1279,13 +1278,14 @@ export function createMcpServer(options: McpOptions = {}) {
     }
   };
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    const key = options.httpAccess?.key(extra) ?? LOCAL_KEY;
     const execute = async (): Promise<CallToolResult> => {
       const args = request.params.arguments ?? {};
       const name = request.params.name;
       const signal = AbortSignal.any([extra.signal, stop.signal]);
       if (options.httpAccess && HTTP_DISCOVERY_TOOL_SET.has(name))
-        return invokeDiscovery(name, args, signal);
-      return invokeTool(name, args, signal);
+        return invokeDiscovery(name, args, signal, key);
+      return invokeTool(name, args, signal, key);
     };
     const pending = withoutRestartAdmission(execute);
     active.add(pending);

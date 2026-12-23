@@ -180,6 +180,7 @@ it("shares the exact import handlers between authenticated Web and Web-key Beare
       result: {
         account: null,
         extension: { current: manifestVersion, update: "none" },
+        tier: "network-process",
       },
     });
     expect(

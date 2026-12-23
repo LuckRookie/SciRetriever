@@ -30,6 +30,7 @@ import {
   RequestContentTypeError,
   type MachineRoute,
 } from "./machine-http.js";
+import { intakeKeyTier } from "./key-tier.js";
 const endpoints = INTAKE_HTTP_ENDPOINTS.filter(
   (e) =>
     ![
@@ -101,9 +102,11 @@ export function importInterface(formats: readonly string[]) {
         operation,
         request,
         result,
+        key_tier: intakeKeyTier(operation) ?? null,
       }),
     ),
     semantics: [
+      "A key is of tier read, organize-intake or network-process, each including the ones before it; POST /account answers this key's, which may change later. key_tier of an endpoint is the least it needs (null: not for keys), and pages/save with a follow_up that asks for acquire_pdf or archive needs network-process. A key below that gets 403 agent-key-tier with {tier,needs} and nothing is done: ask the person to change the key in the Web under 设置 → Agent 接入, then send the same request again.",
       `Create: scope is required plain text, 1 to 8192 characters without control characters, that says what this batch brings in words a person reads on the batch page (for example the library and collections chosen, the folder of PDFs, or the export file's name); it is stored and shown, never interpreted, so there is no fixed set of values and null or an object is invalid. source is null for a one-off file, folder or pasted lines, or {system,library_id,identity,name} for a source library. Batches have no confirmation step or per-item decisions: after submitting data/files, calling /preview once starts server-side recognition and automatically transitions the batch to running and admits items as soon as recognition completes (even if the webpage closes); never-previewed batches stay collecting and do not auto-admit. Optional folder_ids lists up to ${IMPORT_LIMITS.folder_ids} existing folder UUIDs (missing IDs fail create with intake-folder-target-missing); admitted papers are added to those folders, and folders deleted before admission are skipped and recorded in summary.excluded. Optional path_folders (boolean, default false) builds folders from the directory segments of unpaired file-only items' X-Sciretriever-Relative-Path under the single folder_ids parent or top level (reusing existing same-name siblings, registering newly created folders for withdrawal, and reporting summary.path_folders {created,reused,placed}); passing more than one folder_ids with path_folders=true fails with intake-path-folders-parent (400). Examples of a complete request: ${INTAKE_CREATE_EXAMPLES.map((e) => JSON.stringify({ protocol_version: 1, request: e })).join(" ; ")}.`,
       "List batches (/batches/list): optional states filters by IntakeBatchState[], returned in descending (created_at, batch_id) order with cursor pagination.",
       'Usage estimates are a query operation, not part of intake: an Agent calls the HTTP MCP tool usage_estimate (the Web uses POST /api/v1/query/usage-estimate, the CLI usage estimate) with {"kind":"archive","request":{"selector":S}}. Select by search conditions with S = {"kind":"query","query":LibraryQuery}, for example {"kind":"query","query":{"intake_batch_ids":[batch_id]}} for this batch\'s papers (statuses may list only READY), or by IDs with {"kind":"literatures","literature_ids":[...]} (1 to 10000).',
@@ -476,28 +479,21 @@ export function importHttpRoutes(
         importHttpFailure(res, error);
       }
     };
-    const webOnly = [
-      "withdrawal-read",
-      "restore-preview",
-      "withdrawal-preview",
-      "withdraw",
-      "restore",
-    ].includes(operation);
+    const keyTier = intakeKeyTier(operation);
     return {
       method,
       path,
-      ...(webOnly
-        ? {}
-        : {
-            handleKey: (
-              req: IncomingMessage,
-              res: ServerResponse,
-              p: Readonly<Record<string, string>>,
-            ) =>
-              withActivity({ actor: keyActor() }, () =>
-                execute(req, res, p, { kind: "web-key" }),
-              ),
-          }),
+      ...(keyTier && {
+        keyTier,
+        handleKey: (
+          req: IncomingMessage,
+          res: ServerResponse,
+          p: Readonly<Record<string, string>>,
+        ) =>
+          withActivity({ actor: keyActor() }, () =>
+            execute(req, res, p, { kind: "web-key" }),
+          ),
+      }),
       handleWeb: (req, res, p) =>
         execute(req, res, p, { kind: "local", origin: "web" }),
     };

@@ -255,6 +255,8 @@ const version =
 const MESSAGES: Record<string, string> = {
   [KEY_REFUSED]: "连接已被收回，请重新连接",
   "login-rate-limited": "尝试次数过多，请 1 分钟后重试",
+  "agent-key-tier":
+    "这把钥匙的档位不够：请取消“获取 PDF”与“解析全文”，或在“设置 → Agent 接入”里改档。",
   "credential-in-url": "地址里不能带密钥，请只填写地址。",
   "intake-item-empty": "未在此页面读取到书目，无法收藏。",
   "intake-identity-conflict":

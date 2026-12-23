@@ -109,6 +109,7 @@ async function setupMultiAccountHome(
         accountId,
         name: "test-agent",
         nameKey: "test-agent",
+        tier: "organize-intake",
       });
       expect(keyRes.ok).toBe(true);
       if (spec.disabled) {

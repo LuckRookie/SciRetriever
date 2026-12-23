@@ -172,6 +172,7 @@ export function attachmentHttpRoutes(
       method: "POST",
       path: "/api/v1/intake/literatures/:literature_id/attachments",
       handleWeb: async (req, res, parameters) => handle(req, res, parameters),
+      keyTier: "organize-intake",
       handleKey: async (req, res, parameters) => handle(req, res, parameters),
     },
   ];

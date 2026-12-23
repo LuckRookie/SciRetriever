@@ -4,9 +4,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   ContractValidationError,
   INTAKE_HTTP_ENDPOINTS,
+  isAgentKeyTier,
+  type AgentKeyTier,
 } from "@sciretriever/contracts";
 import { withActivity } from "../logging/activity.js";
-import type { WorkbenchSecretCheck } from "./access.js";
+import { PORTAL_KEY_TIER_HEADER, type WorkbenchSecretCheck } from "./access.js";
+import { intakeKeyTier, refusedKeyTier } from "./key-tier.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 
 export type MachineHttpErrorCode =
@@ -53,11 +56,15 @@ export interface MachineRoute {
   readonly method: "GET" | "POST" | "DELETE";
   /** Anchored literal path, with optional :id segments. No wildcard/implicit subtree grants. */
   readonly path: string;
-  /** Explicit opt-in for Bearer Web-key authentication. Absent on Web-only routes. */
+  /** What `handleKey` needs of a key; the service does not start without it. */
+  readonly keyTier?: AgentKeyTier | undefined;
+  /** Explicit opt-in for Bearer key authentication. Absent on Web-only routes. */
   handleKey?(
     request: IncomingMessage,
     response: ServerResponse,
     parameters: Readonly<Record<string, string>>,
+    /** The key's own tier, for what depends on the request itself. */
+    tier: AgentKeyTier,
   ): Promise<void>;
   /** Explicit opt-in after the ordinary Web session/client/CSRF admission. */
   handleWeb?(
@@ -93,6 +100,7 @@ export class MachineRouteRegistry {
     for (const route of routes) {
       if (
         (!route.handleKey && !route.handleWeb) ||
+        (route.handleKey && !isAgentKeyTier(route.keyTier)) ||
         !/^(?:\/api\/v1\/intake\/[a-zA-Z0-9:/_-]+|\/mcp)$/u.test(route.path) ||
         this.routes.some(
           (v) => v.route.method === route.method && v.route.path === route.path,
@@ -303,7 +311,13 @@ export function intakeArtifactRoutes(
         machineFailure(res, error);
       }
     };
-    return { method, path, handleKey: handle, handleWeb: handle };
+    return {
+      method,
+      path,
+      keyTier: intakeKeyTier(operation),
+      handleKey: handle,
+      handleWeb: handle,
+    };
   });
 }
 
@@ -331,7 +345,8 @@ export async function handleMachineRequest(
   try {
     if (url.search) throw new MachineHttpError("credential-in-url");
     const registered = options?.routes?.find(request.method, url.pathname);
-    if (!registered?.route.handleKey) {
+    const { handleKey, keyTier } = registered?.route ?? {};
+    if (!registered || !handleKey || !keyTier) {
       if (trustedPortal || authorization !== undefined)
         throw new MachineHttpError("bearer-not-allowed");
       // Unauthenticated request to /mcp with an unsupported method (e.g. PUT)
@@ -348,6 +363,12 @@ export async function handleMachineRequest(
         throw new MachineHttpError("login-rate-limited");
       if (check !== "ok") throw new MachineHttpError("login-failed");
     }
+    // The portal found the tier with the key; a single library has only the Web key.
+    const tier = trustedPortal
+      ? request.headers[PORTAL_KEY_TIER_HEADER]
+      : "network-process";
+    if (!isAgentKeyTier(tier)) throw new MachineHttpError("bearer-not-allowed");
+    if (refusedKeyTier(response, tier, keyTier)) return true;
     if (request.method === "POST")
       assertRequestContentType(
         request,
@@ -355,17 +376,10 @@ export async function handleMachineRequest(
           ? "bytes"
           : "json",
       );
-    if (trustedPortal) {
-      await withActivity({ actor: trustedPortal.actor }, () =>
-        registered.route.handleKey!(request, response, registered.parameters),
-      );
-    } else {
-      await registered.route.handleKey(
-        request,
-        response,
-        registered.parameters,
-      );
-    }
+    const run = () => handleKey(request, response, registered.parameters, tier);
+    await (trustedPortal
+      ? withActivity({ actor: trustedPortal.actor }, run)
+      : run());
   } catch (error) {
     machineFailure(response, error);
   }

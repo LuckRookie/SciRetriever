@@ -5,6 +5,7 @@ import {
   canonicalJsonBytes,
   type LiteratureMetadata,
 } from "./index.js";
+import type { AgentKeyTier } from "./accounts.js";
 import {
   parseWebPageData,
   intakeSourceUrl,
@@ -35,11 +36,14 @@ export interface IntakeAccount {
 export interface IntakeAccountResult {
   readonly account: IntakeAccount | null;
   readonly extension: IntakeExtensionInfo;
+  /** What the key may do. */
+  readonly tier: AgentKeyTier;
 }
 /** The answer for one account (or none) plus extension version status. */
 export function intakeAccountResult(
   account: IntakeAccount | null,
   extension: IntakeExtensionInfo,
+  tier: AgentKeyTier,
 ): IntakeAccountResult {
   return {
     account: account && {
@@ -47,6 +51,7 @@ export function intakeAccountResult(
       username: account.username,
     },
     extension: { current: extension.current, update: extension.update },
+    tier,
   };
 }
 /** The request is `{}`. */

@@ -171,12 +171,13 @@
 
 ### 5.2 转发给库进程的身份
 
-- 门户转发前，删掉请求里下面这五个身份头（不论客户端是否带来），再按核实的身份加上。其他 `x-sciretriever-` 头是业务头（客户端 id、CSRF、协议版本、文件名等），照原样转发：
+- 门户转发前，删掉请求里下面这六个身份头（不论客户端是否带来），再按核实的身份加上。其他 `x-sciretriever-` 头是业务头（客户端 id、CSRF、协议版本、文件名等），照原样转发：
   - `x-sciretriever-account`：账号 id；
   - `x-sciretriever-role`：`admin` 或 `member`；
   - `x-sciretriever-actor`：`account:<id>/web-session:<会话 id>`，或 `account:<id>/agent:<钥匙名>`。钥匙名可以含中文，所以这个头的值按 UTF-8 百分号编码，库进程解码后使用；
   - `x-sciretriever-session`：会话 id，只在凭 Cookie 时出现；
-  - `x-sciretriever-bearer: 1`：只在凭钥匙时出现。
+  - `x-sciretriever-bearer: 1`：只在凭钥匙时出现；
+  - `x-sciretriever-key-tier`：这把钥匙的档位（9.1），只在凭钥匙时出现。
 - 原请求的 Cookie 头删掉会话 Cookie 后再转发。`Authorization` 不转发。
 - 库进程只在门户模式下读这些头。它的 socket 只有门户能连，所以信任它们。
 - 库进程用 `x-sciretriever-actor` 作为操作记录的 actor。
@@ -286,7 +287,7 @@ CREATE TABLE account_audit(
   - 账号库只存它的 SHA-256。钥匙本身是高熵随机数，所以不用 scrypt。
 - 账号停用时，它的钥匙一并失效；重新启用后恢复。吊销则是永久的。
 - 管理员的“原 web 钥匙”照旧按服务器上的密钥文件核对（第 7 节），列在管理员的钥匙表里，不能在网页上吊销。要换它，删掉密钥文件并重启。
-- 账号库升一个版本，只加不改：
+- 钥匙表随账号库版本 2 加入，只加不改：
 
 ```sql
 CREATE TABLE agent_keys(
@@ -303,6 +304,29 @@ CREATE UNIQUE INDEX agent_keys_active_name
   ON agent_keys(account_id, name_key) WHERE revoked_at IS NULL;
 ```
 
+- 档位是后来加的一列，不升版本，只在 `account_schema_additions` 记一行 `agent-key-tier`：
+
+```sql
+ALTER TABLE agent_keys ADD COLUMN tier TEXT NOT NULL DEFAULT 'network-process'
+  CHECK(tier IN ('read','organize-intake','network-process'));
+```
+
+- 没有档位的旧版本仍能打开这个库，此时不分档，它建的钥匙取默认值。
+- 加列与其他升级在同一个事务里，失败时整个撤回并拒绝启动。
+
+**档位**（[ADR 0085](../decisions/0085-agent-keys-by-tier.md)，Owner 2026-12-23 修订为三档）：每把钥匙属于一档，后一档包含前一档。
+
+| `tier`            | 网页上的名字 | 能做什么                                                                                                              |
+| ----------------- | ------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `read`            | 只读         | 搜索、阅读、核对引文、看任务进度；在网页上指一处给使用者看（只放一条提示，不改库）                                    |
+| `organize-intake` | 整理与导入   | 另可整理文件夹与标签、写批注、导入文献、移到最近删除；暂停或取消任务                                                  |
+| `network-process` | 联网与加工   | 另可到外面找文献、取 PDF、解析、翻译、运行算子，会联网或花钱；启动或重试任务，以及尚未移出 MCP 的索引与目录库维护工具 |
+
+- 导入归第二档，包括它自己会做的两件事：到书目来源查这一篇；对认不出的 PDF，用模型读一次前 3 页。
+- 导入时另外要求取 PDF 或解析全文（`/pages/save` 的 `follow_up` 任一项为真），要第三档。
+- 新钥匙默认只读；浏览器扩展连接时新建的钥匙是第三档，因为扩展有“取 PDF”“解析全文”两个选项。有档位之前建的钥匙保留全部权力，是第三档。原 web 钥匙固定第三档，不能改。
+- 分档防的是误操作。能在服务器上以同一用户运行命令的程序可以自己去读密钥文件，不归它管。
+
 ### 9.2 核对与转发
 
 - 带 `Authorization: Bearer` 的 `/mcp` 与 `/api/v1/intake/*`，按以下顺序核对：
@@ -310,21 +334,32 @@ CREATE UNIQUE INDEX agent_keys_active_name
   2. 以 `sra_` 开头的，按 SHA-256 查 `agent_keys`：未吊销，且账号启用。
 - 核对失败一律返回 401 `login-failed`；失败计数与锁定沿用原规则。
 - 通过后转发给钥匙所属账号的库进程，库进程没打开时按需启动。actor 为 `account:<id>/agent:<钥匙名>`。
+- 档位随这次查钥匙取到，经 `x-sciretriever-key-tier`（5.2）交给库进程，不另查一次库，也不记在 MCP 会话上：
+  - 同一个会话里换了钥匙，各按各的档；改档后的下一个请求就按新档，已经开始的调用与任务照常做完，打开的流不断开。
+  - 库进程收到凭钥匙的请求而没有这个头、或取值不认识时，返回 403 `bearer-not-allowed`。
+  - 单库服务只有原 web 钥匙，按第三档。本机 stdio 版 MCP 不凭钥匙，不分档。
+- 检查在库进程，每个请求一次：
+  - MCP 的每次工具调用按“工具 + 具体操作”的分类表（`mcp/access-classification.ts`），不论直接调用、经转调还是按旧名调用；表里没有的拒绝。
+  - 入库接口的每条路由声明自己要哪一档（`workbench/key-tier.ts`），接受钥匙而没有声明的路由使服务不能启动。
+  - 档位不够时什么都不做：MCP 与 HTTP 的回答见[产品接口 2.4.1](01-product-interface.md#241-机器接入web-密钥)。
 - 最后使用时间按会话的续期间隔写入，不在每个请求时写。
 - 钥匙被吊销或账号被停用时，门户立即断开以该钥匙打开的流，例如 MCP 的事件流。之后的请求按上面的规则被拒。
 
 ### 9.3 路由（门户处理，不转发）
 
-| 路由                                     | 谁能用   | 内容                                                                                                                              |
-| ---------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| GET `/api/account/keys`                  | 已登录者 | 本账号的钥匙：`key_id, name, created_at, last_used_at`；管理员另有一行原 web 钥匙，`kind: "key-file"`，带密钥文件的路径，不可吊销 |
-| POST `/api/account/keys`                 | 已登录者 | `{name}`，返回 `{key_id, name, key}`；`key` 只出现这一次                                                                          |
-| POST `/api/account/keys/<key_id>/revoke` | 已登录者 | 只能吊销本账号的钥匙                                                                                                              |
-| GET `/api/account/audit`                 | 已登录者 | 以本账号为对象的审计记录，最近的在前，分页；内容见 9.5                                                                            |
-| POST `/api/extension/grant`              | 已登录者 | `{request, browser}`，允许浏览器扩展连接；单库服务亦提供同路径；规则见 [9.6](#96-浏览器扩展在网页上允许连接)                      |
+| 路由                                     | 谁能用   | 内容                                                                                                                                                                                                      |
+| ---------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET `/api/account/keys`                  | 已登录者 | 本账号的钥匙：`key_id, name, tier, tier_editable, created_at, last_used_at`；管理员另有一行原 web 钥匙，`kind: "key-file"`，带密钥文件的路径，不可吊销，`tier: "network-process"`、`tier_editable: false` |
+| POST `/api/account/keys`                 | 已登录者 | `{name, tier?}`，不写 `tier` 为 `read`；返回 `{key_id, name, tier, key, created_at}`；`key` 只出现这一次                                                                                                  |
+| POST `/api/account/keys/<key_id>/tier`   | 已登录者 | `{tier}`，改本账号一把钥匙的档，返回 `{key_id, tier}`；不是本账号的、已吊销的、不存在的一律 404 `agent-key-not-found`                                                                                     |
+| POST `/api/account/keys/<key_id>/revoke` | 已登录者 | 只能吊销本账号的钥匙                                                                                                                                                                                      |
+| GET `/api/account/audit`                 | 已登录者 | 以本账号为对象的审计记录，最近的在前，分页；内容见 9.5                                                                                                                                                    |
+| POST `/api/extension/grant`              | 已登录者 | `{request, browser}`，允许浏览器扩展连接；单库服务亦提供同路径；规则见 [9.6](#96-浏览器扩展在网页上允许连接)                                                                                              |
 
 - CSRF 与客户端校验同 4.3。
-- 钥匙只能在网页上登录后建，不能凭钥匙再建钥匙。
+- 钥匙只能在网页上登录后建、改档，不能凭钥匙再建钥匙或改档。
+- 改档写一行审计：`action = "agent-key.tier"`，`detail` 为 `{key_id, key_name, from, to}`；改成原来的档不写。
+- `tier` 取值不对（含 null）返回 400 `agent-key-input-invalid`。
 - 钥匙列表每行带 `kind`（`agent-key` 或 `key-file`）与 `revocable`；原 web 钥匙一行的 `key_id`、时间为 null，另带 `key_file`。
 - 错误码：`agent-key-input-invalid`、`agent-key-name-exists`、`agent-key-limit`、`agent-key-not-found`、`audit-query-invalid`、`extension-grant-invalid`、`extension-request-used`、`extension-request-unknown`。
 - 审计读取用 `limit`（默认 20，上限 100）与不透明的 `cursor`，返回 `{items: [{audit_id, at, action, actor_name, actor_username, detail}], next_cursor}`。
@@ -340,7 +375,7 @@ CREATE UNIQUE INDEX agent_keys_active_name
   - 钥匙不经命令行参数或环境变量传递；
   - 收到 401 时请使用者在网页上新建一把，不能自行重试别的路径。
 - 原来的两种情况（同机引用服务的密钥文件；经 SSH 拷贝）只适用于管理员的原 web 钥匙，保持不变。
-- 钥匙所属的账号：`POST /api/v1/intake/account` 只接受钥匙，由门户回答这把钥匙所属账号的 `display_name` 与 `username`，不返回钥匙，也不含其他账号；单库服务答 `account: null`。浏览器扩展连接后据此写出所连账号（Owner 2026-12-12 决定）。
+- 钥匙所属的账号：`POST /api/v1/intake/account` 只接受钥匙，由门户回答这把钥匙所属账号的 `display_name` 与 `username`，以及这把钥匙的 `tier`，不返回钥匙，也不含其他账号；单库服务答 `account: null`、`tier: "network-process"`。浏览器扩展连接后据此写出所连账号（Owner 2026-12-12 决定）。
 
 ### 9.5 维护命令与维护记录
 
@@ -360,7 +395,8 @@ CREATE UNIQUE INDEX agent_keys_active_name
 - 除门户之外，只有上述两条 CLI 路径写入账号库：`--account` 启动时仅追加审计行，`accounts reset-password` 仅在停服并取得排他锁后重设密码与追加审计行。
 - 网页“设置 → 账号”给每个人一块“维护记录”，列出以本人为对象的审计行：
   - 管理员或服务器本机 CLI 的重置密码，以及停用、启用；
-  - 维护命令进入本人的库。
+  - 维护命令进入本人的库；
+  - 本人改了一把 Agent 钥匙的档（9.3）。
     只写时间、事项与操作者的名字。
 
 ### 9.6 浏览器扩展在网页上允许连接
@@ -369,7 +405,7 @@ Owner 2026-12-15：分了账号之后，扩展不该再让人找密钥、粘贴�
 
 - **发起**（扩展）：生成 32 字节随机数 S（Base64url），请求号 R = Base64url(SHA-256(S 的 Base64url 文本))，Base64url 都不带填充；S 只留在扩展的本地存储里。先取得访问文献库地址的权限，再在新标签页打开 `<地址>/connect/extension?request=<R>&browser=<浏览器名>`。浏览器名取 `navigator.userAgentData` 的品牌（Chrome、Edge 等），取不到写“浏览器”。
 - **允许**（网页，要登录；没登录先走登录页，登录后回到这一页）：POST `/api/extension/grant` `{request, browser}`，CSRF 与客户端校验同 4.3。
-  - 多账号服务：为本账号新建一把 Agent 钥匙（9.1），名字“浏览器扩展 · <浏览器名> · <M月D日>”，重名时后加“ (2)”“ (3)”；钥匙数到上限时返回 `agent-key-limit`。
+  - 多账号服务：为本账号新建一把第三档的 Agent 钥匙（9.1），名字“浏览器扩展 · <浏览器名> · <M月D日>”，重名时后加“ (2)”“ (3)”；钥匙数到上限时返回 `agent-key-limit`。
   - 单库服务：交出原 web 钥匙（第 7 节的密钥文件）。
   - 钥匙明文只放在门户（单库服务是服务本身）的内存里，按 R 记下，10 分钟后或取走后丢弃；不写盘。服务重启后未取走的作废，扩展照常可以重新连接。
   - 同一个 R 只能允许一次，再允许返回 `extension-request-used`。

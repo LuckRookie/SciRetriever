@@ -8,6 +8,7 @@ import { connect as netConnect } from "node:net";
 import type { Duplex } from "node:stream";
 import {
   PORTAL_IDENTITY_HEADER_SET,
+  PORTAL_KEY_TIER_HEADER,
   encodePortalHeaderValue,
   stripCookieByName,
   type PortalIdentity,
@@ -78,7 +79,10 @@ export function buildUpstreamHeaders(
     out["x-sciretriever-role"] = identity.role;
     out["x-sciretriever-actor"] = encodePortalHeaderValue(identity.actor);
     if (identity.sessionId) out["x-sciretriever-session"] = identity.sessionId;
-    if (identity.bearer) out["x-sciretriever-bearer"] = "1";
+    if (identity.keyTier) {
+      out["x-sciretriever-bearer"] = "1";
+      out[PORTAL_KEY_TIER_HEADER] = identity.keyTier;
+    }
   }
   return out;
 }

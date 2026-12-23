@@ -303,6 +303,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
         accountId: memberId,
         name: "My-Agent",
         nameKey: "my-agent",
+        tier: "read",
       });
       expect(created.ok).toBe(true);
       if (!created.ok) throw new Error("expected ok");
@@ -569,7 +570,10 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
     const alice = await attachClient(origin, aliceCookie);
 
     const key1Body = (await (
-      await alice.call("/api/account/keys", { name: "科研助手" })
+      await alice.call("/api/account/keys", {
+        name: "科研助手",
+        tier: "organize-intake",
+      })
     ).json()) as { key_id: string; key: string };
     const key2Body = (await (
       await alice.call("/api/account/keys", { name: "第二钥匙" })
@@ -889,6 +893,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
       result: {
         account: { display_name: "爱丽丝", username: "alice" },
         extension: { current: manifest.version, update: "none" },
+        tier: "read",
       },
     });
     // The operator's Web key belongs to the administrator.
@@ -902,6 +907,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
           username: "admin",
         },
         extension: { current: manifest.version, update: "none" },
+        tier: "network-process",
       },
     });
     expect((await whose(key.key, { username: "admin" })).status).toBe(400);

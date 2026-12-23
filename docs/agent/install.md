@@ -55,7 +55,7 @@
 
 ## 二、把已有文献库接到你这里
 
-只装 skill 与 MCP，支持 **Linux、macOS 与 Windows**（只用 Python 标准库；Windows 10 及以上系统自带 `ssh`、`scp` 与 `curl.exe`）。凭的是使用者账号的 Agent 钥匙（`sra_` 开头）或管理员的原 Web 密钥；凭它可以访问该账号的文献库。
+只装 skill 与 MCP，支持 **Linux、macOS 与 Windows**（只用 Python 标准库；Windows 10 及以上系统自带 `ssh`、`scp` 与 `curl.exe`）。凭的是使用者账号的 Agent 钥匙（`sra_` 开头）或管理员的原 Web 密钥；凭它可以访问该账号的文献库。Agent 钥匙能做什么由使用者在网页“设置 → Agent 接入”里选的档决定：只读（新钥匙默认）、整理与导入、联网与加工；原 Web 密钥是最高档。
 
 约定：
 
@@ -160,4 +160,5 @@
   - 若使用的是网页上新建的 Agent 钥匙（情况 C）：立即停止，**不要自行重试别的路径**；请使用者在网页上新建一把钥匙（或确认账号未停用），拿到新钥匙后再按情况 C 重新运行 `connection.py setup --key-stdin`。
   - 若 `connection.json` 记了 `ssh_host`（情况 B）：skill 脚本（`upload_files.py`、`import_files.py`、`zotero_import.py`、`connection.py`）会自动用 `scp -o BatchMode=yes` 重新拷一次密钥并重试一次；HTTP 版 MCP 返回 401 时，先运行 `python3 <SKILL_DIR>/scripts/connection.py refresh` 再重试一次。若 SSH 需要输密码导致自动拷贝失败或重试仍为 401，立即停止并把脚本给出的单条 `scp` 命令交给使用者运行一次。
   - 若与服务在同一台电脑且使用原 Web 密钥（情况 A）：立即停止，请使用者确认 `connection.json` 里的 `key_file` 指向正在运行的文献库的 `~/.sciretriever/web-key`，必要时重新运行 `connection.py setup`。
+- 返回 403 `agent-key-tier`，或工具回答“没有做。这把钥匙……是……档”：钥匙没有失效，只是档位不够。告诉使用者要哪一档，请他在网页“设置 → Agent 接入”里改；改完再做一次即可，不用重新安装或连接。不要改用别的密钥或别的路径绕过。
 - 返回 429 `login-rate-limited`：失败次数太多被锁定，等 1 分钟再试；不要反复重试。

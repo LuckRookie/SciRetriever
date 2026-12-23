@@ -7,6 +7,7 @@ import {
   parseExtensionConnectClaimRequest,
   parseIntakeAccountRequest,
   parseStrictJsonObject,
+  type AgentKeyTier,
   type ExtensionConnectClaimResult,
   type ExtensionGrantResponse,
   type IntakeAccount,
@@ -256,6 +257,8 @@ export function grantExtensionForAccount(input: {
       accountId: input.account.account_id,
       name,
       nameKey,
+      // It can also fetch the PDF and parse the text after a capture.
+      tier: "network-process",
     });
     if (!created.ok) {
       if (created.code === "agent-key-name-exists") continue;
@@ -432,6 +435,7 @@ export async function answerPortalIntakeAccount(
   request: IncomingMessage,
   response: ServerResponse,
   account: IntakeAccount,
+  tier: AgentKeyTier,
   sendJson: (res: ServerResponse, status: number, body: unknown) => void,
 ): Promise<void> {
   const refuse = (status: number, code: string) =>
@@ -475,6 +479,7 @@ export async function answerPortalIntakeAccount(
     result: intakeAccountResult(
       account,
       resolveExtensionVersionInfo(request.headers[EXTENSION_VERSION_HEADER]),
+      tier,
     ),
   });
 }

@@ -9,7 +9,9 @@ import {
   type AccountRole,
   type AccountStatus,
   type AccountUsageHistory,
+  type AgentKeyTier,
 } from "@sciretriever/contracts";
+import { addAgentKeyTier, setAgentKeyTierTx } from "./account-keys.js";
 import {
   deleteAccountTx,
   inImmediateTx,
@@ -75,6 +77,7 @@ export interface AgentKeyRecord {
   readonly key_id: string;
   readonly account_id: string;
   readonly name: string;
+  readonly tier: AgentKeyTier;
   readonly created_at: string;
   readonly last_used_at: string | null;
 }
@@ -592,7 +595,7 @@ export class AccountStore {
        VALUES(?, ?, ?, ?, ?, ?)`,
     );
     this.stmtListAgentKeys = db.prepare(
-      `SELECT key_id, account_id, name, created_at, last_used_at
+      `SELECT key_id, account_id, name, tier, created_at, last_used_at
        FROM agent_keys
        WHERE account_id = ? AND revoked_at IS NULL
        ORDER BY created_at ASC, key_id ASC`,
@@ -605,15 +608,15 @@ export class AccountStore {
     );
     this.stmtInsertAgentKey = db.prepare(
       `INSERT INTO agent_keys(
-         key_id, account_id, name, name_key, key_sha256, created_at, last_used_at, revoked_at
-       ) VALUES(?, ?, ?, ?, ?, ?, NULL, NULL)`,
+         key_id, account_id, name, name_key, key_sha256, created_at, tier, last_used_at, revoked_at
+       ) VALUES(?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
     );
     this.stmtRevokeAgentKey = db.prepare(
       `UPDATE agent_keys SET revoked_at = ?
        WHERE key_id = ? AND account_id = ? AND revoked_at IS NULL`,
     );
     this.stmtLookupAgentKey = db.prepare(
-      `SELECT k.key_id, k.account_id, k.name, k.created_at AS k_created_at,
+      `SELECT k.key_id, k.account_id, k.name, k.tier, k.created_at AS k_created_at,
               k.last_used_at AS k_last_used_at, k.revoked_at,
               a.username, a.username_key, a.display_name, a.role, a.status,
               a.library_home, a.password_salt, a.password_hash, a.must_change_password,
@@ -833,8 +836,8 @@ export class AccountStore {
           }),
         );
         migrated = true;
-        options.beforeMigrationCommit?.(db);
       }
+      if (addAgentKeyTier(db) || migrated) options.beforeMigrationCommit?.(db);
 
       db.exec("COMMIT");
       inTransaction = false;
@@ -1406,26 +1409,17 @@ export class AccountStore {
 
   listAgentKeysForAccount(accountId: string): readonly AgentKeyRecord[] {
     if (this.closed) return [];
-    const rows = this.stmtListAgentKeys.all(accountId) as {
-      key_id: string;
-      account_id: string;
-      name: string;
-      created_at: string;
-      last_used_at: string | null;
-    }[];
-    return rows.map((row) => ({
-      key_id: String(row.key_id),
-      account_id: String(row.account_id),
-      name: String(row.name),
-      created_at: String(row.created_at),
-      last_used_at: row.last_used_at === null ? null : String(row.last_used_at),
-    }));
+    const rows = this.stmtListAgentKeys.all(
+      accountId,
+    ) as unknown as AgentKeyRecord[];
+    return rows.map((row) => ({ ...row }));
   }
 
   createAgentKey(input: {
     readonly accountId: string;
     readonly name: string;
     readonly nameKey: string;
+    readonly tier: AgentKeyTier;
   }):
     | {
         readonly ok: true;
@@ -1460,6 +1454,7 @@ export class AccountStore {
           input.nameKey,
           keySha256,
           nowIso,
+          input.tier,
         );
         return {
           ok: true as const,
@@ -1472,6 +1467,10 @@ export class AccountStore {
     } finally {
       keySha256.fill(0);
     }
+  }
+
+  setAgentKeyTier(accountId: string, keyId: string, tier: AgentKeyTier) {
+    return setAgentKeyTierTx(this.db, accountId, keyId, tier);
   }
 
   revokeAgentKey(input: {
@@ -1508,6 +1507,7 @@ export class AccountStore {
         key_id: String(row.key_id),
         account_id: String(row.account_id),
         name: String(row.name),
+        tier: row.tier as AgentKeyTier,
         created_at: String(row.k_created_at),
         last_used_at:
           row.k_last_used_at === null ? null : String(row.k_last_used_at),

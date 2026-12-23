@@ -105,7 +105,10 @@ async function connect(q: QueryApplication, app?: Application) {
       ...(app
         ? {
             maintenance: true,
-            httpAccess: { actor: "mcp:web-key" },
+            httpAccess: {
+              actor: "mcp:web-key",
+              key: () => ({ tier: "network-process" }),
+            },
             applicationFactory: async () => app,
           }
         : {}),
@@ -735,7 +738,7 @@ describe("read: papers with only a PDF", () => {
     try {
       const listed = (await http.client.listTools()).tools.map((t) => t.name);
       expect(listed).toContain("read");
-      expect(classifyMcpToolCall("read", { paper: "x" })?.tier).toBe("read");
+      expect(classifyMcpToolCall("read", { paper: "x" })).toBe("read");
       for (const old of ["read_literature", "document_read", "read_references"])
         expect(listed).not.toContain(old);
       const direct = await http.call("read_literature", {

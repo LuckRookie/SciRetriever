@@ -1327,7 +1327,7 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
     const mcpHost = createMcpServer({
       home: f.home,
       maintenance: true,
-      httpAccess: { actor: "mcp:web-key" },
+      httpAccess: { actor: "mcp", key: () => ({ tier: "organize-intake" }) },
       sharedView,
       sharedApplications: true,
       applicationFactory: async () => f.app,

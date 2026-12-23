@@ -350,6 +350,7 @@ describe("browser extension web connect (technical 10 §9.6)", () => {
         result: {
           account: { display_name: "爱丽丝", username: "alice" },
           extension: { current: CURRENT, update: expectedUpdate },
+          tier: "network-process",
         },
       });
     }
@@ -548,6 +549,7 @@ describe("browser extension web connect (technical 10 §9.6)", () => {
       result: {
         account: null,
         extension: { current: CURRENT, update: "suggested" },
+        tier: "network-process",
       },
     });
     const legacyExt = await intakePost(
@@ -562,6 +564,7 @@ describe("browser extension web connect (technical 10 §9.6)", () => {
       result: {
         account: null,
         extension: { current: CURRENT, update: "none" },
+        tier: "network-process",
       },
     });
     expect(

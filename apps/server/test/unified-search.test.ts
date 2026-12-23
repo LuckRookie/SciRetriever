@@ -483,10 +483,7 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
         (t) => t.topic === "reading",
       );
       expect(readingTopic?.tools).toContain("search_unified");
-      expect(classifyMcpToolCall("search_unified", {})).toEqual({
-        tier: "read",
-        effects: ["read"],
-      });
+      expect(classifyMcpToolCall("search_unified", {})).toBe("read");
       const toolDef = QUERY_TOOLS.find((t) => t.name === "search_unified");
       expect(toolDef).toBeDefined();
       expect(toolDef!.description!.length).toBeLessThanOrEqual(400);
@@ -494,7 +491,10 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
 
       const mcp = createMcpServer({
         home: e.home,
-        httpAccess: { actor: "mcp:web-key" },
+        httpAccess: {
+          actor: "mcp:web-key",
+          key: () => ({ tier: "network-process" }),
+        },
         sharedApplications: true,
         queryFactory: async () => query!,
       });

@@ -6,10 +6,12 @@ import {
   IntakeItemEmptyError,
   intakeAccountResult,
   parseIntakeAccountRequest,
+  type AgentKeyTier,
 } from "@sciretriever/contracts";
 import { CaptureError, type CaptureService } from "../entry/capture.js";
 import { importHttpBody, importHttpFailure } from "./import-http.js";
 import { type MachineRoute } from "./machine-http.js";
+import { intakeKeyTier, pageSaveTier, refusedKeyTier } from "./key-tier.js";
 import { activityContext, withActivity } from "../logging/activity.js";
 import {
   EXTENSION_VERSION_HEADER,
@@ -23,10 +25,10 @@ export function captureHttpRoutes(service: CaptureService): MachineRoute[] {
     const execute = async (
       req: IncomingMessage,
       res: ServerResponse,
-      webKey: boolean,
+      tier: AgentKeyTier | null,
     ) => {
       try {
-        if (!webKey) {
+        if (!tier) {
           res.writeHead(403, {
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
@@ -56,6 +58,7 @@ export function captureHttpRoutes(service: CaptureService): MachineRoute[] {
                 resolveExtensionVersionInfo(
                   req.headers[EXTENSION_VERSION_HEADER],
                 ),
+                tier,
               ),
             }),
           );
@@ -65,6 +68,11 @@ export function captureHttpRoutes(service: CaptureService): MachineRoute[] {
           req,
           INTAKE_PAGE_MAX_REQUEST_BYTES,
         );
+        if (
+          operation === "page-save" &&
+          refusedKeyTier(res, tier, pageSaveTier(request))
+        )
+          return;
         const actor = activityContext().actor.startsWith("account:")
           ? activityContext().actor
           : "web-key";
@@ -104,8 +112,9 @@ export function captureHttpRoutes(service: CaptureService): MachineRoute[] {
     return {
       method,
       path,
-      handleKey: (req, res) => execute(req, res, true),
-      handleWeb: (req, res) => execute(req, res, false),
+      keyTier: intakeKeyTier(operation),
+      handleKey: (req, res, _parameters, tier) => execute(req, res, tier),
+      handleWeb: (req, res) => execute(req, res, null),
     };
   });
 }

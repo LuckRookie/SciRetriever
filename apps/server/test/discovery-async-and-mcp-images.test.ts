@@ -141,7 +141,10 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
     const host = createMcpServer({
       home,
       maintenance: true,
-      httpAccess: { actor: "mcp:web-key" },
+      httpAccess: {
+        actor: "mcp:web-key",
+        key: () => ({ tier: "network-process" }),
+      },
       sharedView: await SharedViewService.create(),
       sharedApplications: true,
       applicationFactory: async () => app,
@@ -560,7 +563,10 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
     const httpHost = createMcpServer({
       home,
       maintenance: true,
-      httpAccess: { actor: "mcp:web-key" },
+      httpAccess: {
+        actor: "mcp:web-key",
+        key: () => ({ tier: "network-process" }),
+      },
       sharedView: await SharedViewService.create(),
       sharedApplications: true,
       applicationFactory: async () => app,

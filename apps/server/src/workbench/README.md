@@ -7,6 +7,8 @@
 - [access.ts](access.ts)：单用户 IP 直连的地址准入、scrypt 密码验证、有界临时登录与撤销，以及与门户共用的限流、地址校验和身份头编解码工具；不持久化或拥有文献事实。
 - [account-store.ts](account-store.ts)：门户主控的 `<home>/.sciretriever/accounts.sqlite`（WAL、0600、版本化 STRICT 表，含 `agent_keys` v2 与 `account_quotas`/`usage_monthly`/`usage_entries` v3 增补）、单事务管理员迁移、账号管理（建号、停启用、改名、改身份、删除、重置密码、额度与历月用量读取、审计读取）、Agent 钥匙增删查、预编译会话读写，以及 CLI `--account` 维护入口的只追加 `maintenance-enter` 审计写入。
 - [account-lifecycle.ts](account-lifecycle.ts)：账号改名（`/api/account/profile`、`/api/accounts/:id/profile`）、改身份（`/api/accounts/:id/role`）与删除（`/api/accounts/:id/delete`）的 SQLite 事务与门户路由处理，以及 `AccountStore` 共用的 `BEGIN IMMEDIATE` 事务包装。
+- [account-keys.ts](account-keys.ts)：Agent 钥匙的档位列升级（`agent-key-tier`，不升版本号）、改档事务与审计，以及 `/api/account/keys*` 的列出、新建、改档与吊销。
+- [key-tier.ts](key-tier.ts)：每个入库操作要的钥匙档位（漏一个编译不过），`/pages/save` 带后续时的档位，以及 403 `agent-key-tier` 回答；路由由 `machine-http.ts` 统一核对，接受钥匙而没声明档位的路由使启动失败。
 - [extension-connect.ts](extension-connect.ts)：浏览器扩展网页允许连接（`POST /api/extension/grant` 与免认证限流 `POST /api/v1/intake/connect/claim`）的内存一次性暂存、多账号自动建钥匙与审计、单库交出原 Web 密钥，以及 `/api/v1/intake/account` 的扩展版本比较；所带扩展的版本读自构建写在安装包旁的 `browser-extension.version.json`，从源码运行时读扩展的清单。
 - [data-root-fs.ts](data-root-fs.ts)：检查成员库 `[accounts] data_root` 所在挂载点是否为白名单本机磁盘文件系统，提供 `statfs` 总量与可用量读取以及保存前的绝对路径/父目录可写/0700 创建校验（返回 `accounts-data-root-not-absolute`、`accounts-data-root-not-writable` 或 `accounts-data-root-unsupported`）。
 - [library-stats.ts](library-stats.ts)：门户侧的各库篇数与磁盘占用缓存（`<home>/.sciretriever/accounts-library-stats.json`，0600 原子替换，丢失或损坏自动恢复）与后台磁盘统计器（按 `st_blocks * 512` 计、硬链接去重、不跟符号链接、分批 `setImmediate` 让出事件循环、单库 6 小时自动最小间隔、全局单库串行队列）。

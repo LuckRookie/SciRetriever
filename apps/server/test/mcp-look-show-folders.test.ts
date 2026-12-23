@@ -161,7 +161,10 @@ describe("look, show and folders", () => {
     const host = createMcpServer({
       home: e.home,
       maintenance: true,
-      httpAccess: { actor: "mcp:web-key" },
+      httpAccess: {
+        actor: "mcp:web-key",
+        key: () => ({ tier: "network-process" }),
+      },
       sharedView: views,
       sharedApplications: true,
       applicationFactory: async () => e.app,
@@ -792,7 +795,7 @@ describe("look, show and folders", () => {
     }
     expect((await folders()).text).toContain("Kept");
     const tier = (args: Record<string, unknown>) =>
-      classifyMcpToolCall("folders", args)!.tier;
+      classifyMcpToolCall("folders", args);
     for (const args of [{}, { do: "" }, { do: null }, { do: "list" }])
       expect(tier(args), JSON.stringify(args)).toBe("read");
     for (const doing of ["create", "rename", "move", "delete", "LIST", ["x"]])

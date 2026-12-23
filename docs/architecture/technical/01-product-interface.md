@@ -147,6 +147,9 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 - Agent 的 MCP 与脚本、浏览器扩展都凭 Web 密钥：`Authorization: Bearer <Web 密钥>`。密钥是 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md) 的服务固定密码（`SCIRETRIEVER_WEB_PASSWORD`）或未设密码时自动生成的 API key，都在密钥文件里（下面“密钥文件”）。
 - 比对、失败计数与锁定与 Web 登录共用 `workbench/access.ts` 的同一实现（加盐 `scrypt` 与 `timingSafeEqual`；每 IP 60 秒内 10 次失败、全局 60 次失败后返回 429 `login-rate-limited` 与 `Retry-After: 60`，锁定期内正确密钥也拒绝；有效请求不消耗失败配额）。密钥不对返回 401 `login-failed`。
 - 接受 Bearer 的路径只有：`/mcp`、`/api/v1/intake/*`（入库 HTTP 与下面的下载）。其余 query、maintenance、配置与 Web 管理路径不接受 Bearer，照旧只认 Web 登录。 带 Authorization 访问这些路径时，不核对密钥（不消耗登录失败次数），直接返回 403 `bearer-not-allowed`。
+- 多账号服务里另认各账号的 Agent 钥匙，钥匙分三档（[账号与门户 9.1](10-accounts.md#91-钥匙)）；原 Web 密钥是最高档。档位不够时什么都不做：
+  - 入库 HTTP 返回 403 `{protocol_version:1, code:"agent-key-tier", tier, needs}`：`tier` 是这把钥匙的档，`needs` 是这件事要的档。
+  - MCP 作为工具结果返回（`isError: true`），用一句话说明没有做、是哪一把钥匙（单库服务没有名字）、是哪一档、要哪一档，请使用者在网页“设置 → Agent 接入”里改，改完再调用一次，不用重新连接。返回文字的工具只有这句话（“▌”开头）；其他工具沿用 `failure`，带 `code: "agent-key-tier"`、`tier`、`needs` 与 `message`。
 - 带 Authorization 时只按 Web 密钥核对，不回退同一请求的 Cookie；不签发 Web 登录 Cookie、client/CSRF，也不能观看 Browser WebSocket。
 - 认证材料只在请求头里。URL、路径或查询串里出现认证材料时在路由前拒绝，返回 400 `credential-in-url`。
 - Bearer 请求忽略 Origin/跨站提示，但保留 Host 地址检查，不信任转发头，也不宽开 CORS。
@@ -249,7 +252,7 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 | POST `/batches/:batch_id/cancel`                | `{}`                                                                                                                                                                                                | `{batch}`                                              |
 | POST `/batches/:batch_id/report`                | `{cursor?:"sequence:record_index"\|null,limit?:number}`                                                                                                                                             | `{batch,estimated:false,summary,items,next_cursor}`    |
 | POST `/folders`                                 | `{}`                                                                                                                                                                                                | `{items:[{folder_id,parent_id,name,position}]}`        |
-| POST `/account`                                 | `{}`；只接受钥匙，可选 `X-Sciretriever-Extension-Version`（[账号 9.4](10-accounts.md#94-agent-接入)、[9.6](10-accounts.md#96-浏览器扩展在网页上允许连接)）                                          | `{account,extension:{current,update}}`                 |
+| POST `/account`                                 | `{}`；只接受钥匙，可选 `X-Sciretriever-Extension-Version`（[账号 9.4](10-accounts.md#94-agent-接入)、[9.6](10-accounts.md#96-浏览器扩展在网页上允许连接)）                                          | `{account,extension:{current,update},tier}`            |
 | POST `/connect/claim`                           | `{secret}`；不带钥匙，按来源地址限流，一次性取走网页允许产生的钥匙（[账号 9.6](10-accounts.md#96-浏览器扩展在网页上允许连接)）                                                                      | `{key,account}`                                        |
 | POST `/pages/preview`                           | `{page:WebPageData}`                                                                                                                                                                                | `IntakePagePreview`                                    |
 | POST `/pages/save`                              | `{request_id,page:WebPageData,folder_ids?:UUID[],file?:IntakePageFile\|null,follow_up?:{acquire_pdf?,archive?}}`                                                                                    | `IntakePageResult`                                     |
@@ -357,7 +360,7 @@ IntakePageResult
 | HTTP | code                                                                                                                                                                                                                                                                                                                                                      |
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 400  | `intake-input-invalid`、`intake-item-empty`、`intake-format-unsupported`、`intake-local-identity-required`、`intake-data-conflict`、`intake-group-missing`、`intake-group-cycle`、`intake-group-depth`、`intake-folder-target-missing`、`intake-path-folders-parent`、`intake-file-hash-mismatch`、`intake-file-size-mismatch`、`intake-upload-cancelled` |
-| 403  | `intake-key-required`                                                                                                                                                                                                                                                                                                                                     |
+| 403  | `intake-key-required`、`agent-key-tier`                                                                                                                                                                                                                                                                                                                   |
 | 404  | `intake-batch-missing`、`intake-item-missing`、`intake-file-missing`、`intake-literature-missing`                                                                                                                                                                                                                                                         |
 | 409  | `intake-source-busy`、`intake-batch-state`、`intake-data-changed`、`intake-metadata-pending`、`intake-file-hash-required`、`intake-file-upload-required`、`intake-file-conflict`、`intake-source-stale`、`intake-request-conflict`、`intake-identity-conflict`、`intake-batch-busy`                                                                       |
 | 413  | `intake-request-too-large`、`intake-batch-limit`、`intake-lookup-too-many`                                                                                                                                                                                                                                                                                |
@@ -1476,7 +1479,7 @@ MCP 服务进程存续期间任务可在工具调用之间继续；关闭进程�
 
 SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥。`Mcp-Protocol-Version`、初始化与取消通知由 SDK 处理；不保存 event store，断线不承诺重放旧响应，应按稳定任务/结果 ID 查询事实。协议会话只在进程内，重启后重新初始化，不形成业务状态或 catalog 表。
 
-工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`（访问分类表在 `mcp/access-classification.ts`，公开配置快照投影在 `mcp/public-configuration.ts`）。按[产品需求 规 7](../requirements.md) 与 2026-12-20 Owner 定案（1-D3），MCP（含 HTTP 版与 stdio 版）不再暴露写配置、预览/发布/应用、改凭据与来源/服务探测工具（均保留在 Web 与 CLI），仅保留 `status`、`configuration_status` 与返回白名单公开快照（不含凭据、密钥、私有地址或服务器路径）的 `configuration_read`。HTTP 版 MCP 可调用其余全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（列出的只有核心工具，其余按需取用，见下面“核心工具与按需取用”）（读取、整理、导入、任务、维护，含 `import_bibliography`、`add_literatures`（含逐行 `text`/`lines`（可选 `folder_ids`，最多 100 个已有文件夹 UUID，重复或不存在时整个请求返回 `intake-folder-target-missing`）与单条参考文献 `from_reference`（不接受 `folder_ids`））与全套 PDF 上传工具）。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`。
+工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`（访问分类表在 `mcp/access-classification.ts`，按钥匙档位拒绝与连接时的说明在 `mcp/key-tier.ts`，公开配置快照投影在 `mcp/public-configuration.ts`）。按[产品需求 规 7](../requirements.md) 与 2026-12-20 Owner 定案（1-D3），MCP（含 HTTP 版与 stdio 版）不再暴露写配置、预览/发布/应用、改凭据与来源/服务探测工具（均保留在 Web 与 CLI），仅保留 `status`、`configuration_status` 与返回白名单公开快照（不含凭据、密钥、私有地址或服务器路径）的 `configuration_read`。HTTP 版 MCP 可调用其余全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（列出的只有核心工具，其余按需取用，见下面“核心工具与按需取用”）（读取、整理、导入、任务、维护，含 `import_bibliography`、`add_literatures`（含逐行 `text`/`lines`（可选 `folder_ids`，最多 100 个已有文件夹 UUID，重复或不存在时整个请求返回 `intake-folder-target-missing`）与单条参考文献 `from_reference`（不接受 `folder_ids`））与全套 PDF 上传工具）。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`。
 
 #### 核心工具与按需取用
 
@@ -1539,7 +1542,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 - **论文**：哪一篇、材料种类、在看 PDF 还是全文、原文还是译文。选中了文字就给原文，逐字对得上、那一页又只有一处时才给 `place`；在全文里选中、读的是原文时，用网页报来的字节区间，不再逐字核对。阅读器里打开的是补充材料等另一份 PDF 时写明，页码与读法都是那一份的。没有选中时，全文给屏幕上那一段（总是原文）和它的 `place`，PDF 没有段落坐标，只给页码和读那一页的写法。
 - 没有打开着的网页、开关关着，各自说明，并给出下一步。
 
-**`show`**：在使用者的网页上放一处，等他点开；只在 HTTP 上有，写操作（与 `shared_view_show` 同档）。
+**`show`**：在使用者的网页上放一处，等他点开；只在 HTTP 上有。它只在网页上放一条提示，不改库，所以与 `shared_view_show` 一样，只读钥匙也能用（可经 `call_readonly_tool` 调用后者）。
 
 - `paper`（可加 `place`）、`folder`、`query` 里写一个，`note` 必填，最多 200 字符。`folder` 接受名字、路径或 id。`query` 在文献库里到处查。
 - 全文的 `place` 指到那一段；PDF 自带文字的 `place` 只能指到整页，返回里写明。
@@ -1643,6 +1646,8 @@ ImageDescription
   resized: {width: int, height: int, bytes: int} | None   # 缩小前的尺寸与字节数
 ```
 
+**连接时的说明**：`initialize` 返回的 `instructions` 写明这把钥匙叫什么、现在是哪一档、能做什么；档位之后可能会改，以每次调用的结果为准。
+
 **`more_tools`**（只读）
 
 - 输入 `{topic?, tool?}`（`topic` 与 `tool` 不能同时传）。不给参数时返回 `{topics: [{topic, title, summary, tools: [name]}]}`，按上表顺序；`summary` 一句话说这一类做什么。
@@ -1652,9 +1657,9 @@ ImageDescription
 
 **`call_readonly_tool`、`call_write_tool` 与 `call_tool`**
 
-- 三个转调工具均接收 `{name, arguments}`，并在服务端按 `apps/server/src/mcp/access-classification.ts` 中的“工具 + 具体操作”分类表（`read` / `organize-intake` / `network-process` / `admin`，供 1-D2 钥匙分档复用）检查，不靠描述约束。
+- 三个转调工具均接收 `{name, arguments}`，并在服务端按 `apps/server/src/mcp/access-classification.ts` 中的“工具 + 具体操作”分类表（`read` / `organize-intake` / `network-process`）检查，不靠描述约束。同一张表也用来核对钥匙的档位：每次调用按目标工具与目标参数查一次，表里没有的拒绝；操作写得不完全一致（大小写、数组、缺省）时按该工具最高的一档。工具全部列出，不按档隐藏；`more_tools` 与列工具各档都能用。
 - `name` 必须是上表里的按需工具；是核心工具、取用工具本身或不存在/已撤掉的名称时返回 `mcp-input-invalid`，`data.hint` 说明核心工具直接调用、或先用 `more_tools` 查名称。
-- `call_readonly_tool`：服务端只放行分类为 `read` 的工具与操作，任何写入、联网、模型或维护操作一律返回 `mcp-input-invalid` 并提示改用 `call_write_tool`。标注：`readOnlyHint: true`、`idempotentHint: true`、`openWorldHint: false`。
+- `call_readonly_tool`：服务端只放行分类为 `read` 的工具与操作，任何写入、联网、模型或维护操作一律返回 `mcp-input-invalid` 并提示改用 `call_write_tool`；钥匙的档不够时直接按缺档回答，不提示换工具。标注：`readOnlyHint: true`、`idempotentHint: true`、`openWorldHint: false`。
 - `call_write_tool`（旧名 `call_tool` 保留为其兼容别名）：用于写入、联网、模型或维护类按需工具（也兼容调用只读按需工具）。标注：`readOnlyHint: false`、`destructiveHint: true`、`openWorldHint: true`。
 - 照被调工具自己的定义校验 `arguments`，执行与返回都与直接调用该工具相同（含错误码、`structuredContent` 与 `isError`）。操作记录、审计与共同视野的读取记录记下被调工具的名称。
 

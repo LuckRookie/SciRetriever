@@ -1,5 +1,18 @@
 import { ContractValidationError, parseUtcTimestamp } from "./index.js";
 
+/** What an Agent key may do; each tier includes those before it (technical 10-accounts.md §9.1). */
+export const AGENT_KEY_TIERS = [
+  "read",
+  "organize-intake",
+  "network-process",
+] as const;
+export type AgentKeyTier = (typeof AGENT_KEY_TIERS)[number];
+export const isAgentKeyTier = (value: unknown): value is AgentKeyTier =>
+  (AGENT_KEY_TIERS as readonly unknown[]).includes(value);
+/** Whether a key of tier `held` may do what needs `needs`. */
+export const agentKeyTierCovers = (held: AgentKeyTier, needs: AgentKeyTier) =>
+  AGENT_KEY_TIERS.indexOf(held) >= AGENT_KEY_TIERS.indexOf(needs);
+
 /** Maximum months returned by `GET /api/accounts/<id>/usage-history` (technical 10-accounts.md §12.2). */
 export const ACCOUNT_USAGE_HISTORY_MAX_MONTHS = 12;
 

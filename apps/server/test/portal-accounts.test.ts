@@ -611,6 +611,7 @@ describe("Portal account store, auth, and streaming proxy (ADR 0081)", () => {
               : null,
           session: req.headers["x-sciretriever-session"] ?? null,
           bearer: req.headers["x-sciretriever-bearer"] ?? null,
+          tier: req.headers["x-sciretriever-key-tier"] ?? null,
           authorization: req.headers.authorization ?? null,
           cookie: req.headers.cookie ?? null,
           clientIdHeader: req.headers["x-sciretriever-client-id"] ?? null,
@@ -665,6 +666,7 @@ describe("Portal account store, auth, and streaming proxy (ADR 0081)", () => {
           "X-Sciretriever-Account": "spoofed-account",
           "X-Sciretriever-Role": "member",
           "X-Sciretriever-Actor": "spoofed-actor",
+          "X-Sciretriever-Key-Tier": "read",
         },
         body: "{}",
       });
@@ -676,6 +678,7 @@ describe("Portal account store, auth, and streaming proxy (ADR 0081)", () => {
         actor: `account:${admin.account_id}/agent:${ADMIN_LEGACY_KEY_NAME}`,
         session: null,
         bearer: "1",
+        tier: "network-process",
         authorization: null,
         cookie: null,
         clientIdHeader: null,

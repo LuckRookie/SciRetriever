@@ -1729,6 +1729,7 @@ export const INTAKE_ERROR_STATUSES = {
   "intake-file-size-mismatch": 400,
   "intake-upload-cancelled": 400,
   "intake-key-required": 403,
+  "agent-key-tier": 403,
   "intake-batch-missing": 404,
   "intake-item-missing": 404,
   "intake-file-missing": 404,

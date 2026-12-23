@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
   CallToolRequestSchema,
@@ -23,6 +24,7 @@ import { createLogger } from "../logging/index.js";
 import type { MachineRoute } from "../workbench/machine-http.js";
 import type { SharedViewService } from "../workbench/shared-view.js";
 import { classifyMcpToolCall } from "./access-classification.js";
+import { authOfKey, keyInstructions, keyOfRequest } from "./key-tier.js";
 import { createMcpServer } from "./server.js";
 
 import { SdkTransportAdapter } from "./transport.js";
@@ -58,7 +60,7 @@ function readingCall(payload: unknown) {
   if (!call.success || !isJSONRPCRequest(payload)) return undefined;
   const { name, arguments: args } = call.data.params;
   return name === "call_readonly_tool" ||
-    classifyMcpToolCall(name, args)?.tier === "read"
+    classifyMcpToolCall(name, args) === "read"
     ? payload.id
     : undefined;
 }
@@ -233,10 +235,22 @@ export class McpHttpService {
     return (["GET", "POST", "DELETE"] as const).map((method) => ({
       method,
       path: "/mcp",
-      handleKey: (req, res) => this.handle(req, res),
+      // Any key may connect: what a call needs is checked with the call.
+      keyTier: "read",
+      // A session outlives its first key, so the key goes with the request.
+      handleKey: (req, res, _parameters, tier) =>
+        this.handle(
+          Object.assign(req, {
+            auth: authOfKey(tier, activityContext().actor),
+          }),
+          res,
+        ),
     }));
   }
-  async handle(req: IncomingMessage, res: ServerResponse) {
+  async handle(
+    req: IncomingMessage & { readonly auth: AuthInfo },
+    res: ServerResponse,
+  ) {
     if (this.closed) {
       failure(res, 503, "mcp-unavailable");
       return;
@@ -305,7 +319,9 @@ export class McpHttpService {
           actor: activityContext().actor.startsWith("account:")
             ? activityContext().actor
             : "mcp:web-key",
+          key: keyOfRequest,
         },
+        instructions: keyInstructions(req.auth),
         applicationFactory: async () => this.app,
         queryFactory: () => this.reading(),
       });

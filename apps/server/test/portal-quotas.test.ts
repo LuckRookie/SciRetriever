@@ -235,21 +235,21 @@ describe("AccountStore v2 -> v3 upgrade, conversion & warning math (spec §11.3)
         .prepare(
           "SELECT value FROM account_schema_meta WHERE key = 'schema_version'",
         )
-        .get() as { value: string };
-      expect(version.value).toBe("3");
-      const additions = (
-        verify
-          .prepare("SELECT name FROM account_schema_additions ORDER BY name")
-          .all() as Array<{ name: string }>
-      ).map((r) => r.name);
-      expect(additions).toEqual(["agent-keys-v2", "quotas-usage-v3"]);
-      const tables = (
-        verify
-          .prepare(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('account_quotas','usage_monthly','usage_entries') ORDER BY name",
-          )
-          .all() as Array<{ name: string }>
-      ).map((r) => r.name);
+        .get();
+      expect(version?.value).toBe("3");
+      const additions = verify
+        .prepare("SELECT name FROM account_schema_additions ORDER BY name")
+        .all()
+        .map((r) => r.name);
+      expect(additions.join(" ")).toBe(
+        "agent-key-tier agent-keys-v2 quotas-usage-v3",
+      );
+      const tables = verify
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('account_quotas','usage_monthly','usage_entries') ORDER BY name",
+        )
+        .all()
+        .map((r) => r.name);
       expect(tables).toEqual([
         "account_quotas",
         "usage_entries",

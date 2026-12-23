@@ -308,7 +308,7 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
         },
         end: () => undefined,
       } as unknown as ServerResponse;
-      await listRoute.handleKey!(req, res, {});
+      await listRoute.handleKey!(req, res, {}, "read");
       return status;
     };
 
@@ -478,7 +478,12 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
         body = chunk ?? "";
       },
     } as unknown as ServerResponse;
-    await instrRoute.handleKey!({ headers: {} } as IncomingMessage, res, {});
+    await instrRoute.handleKey!(
+      { headers: {} } as IncomingMessage,
+      res,
+      {},
+      "read",
+    );
     const parsed = JSON.parse(body) as { result: { semantics: string[] } };
     const instructions = parsed.result.semantics.join("\n");
     expect(instructions).not.toContain("Recognition never calls a model");

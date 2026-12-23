@@ -46,7 +46,6 @@ import {
   AGENT_KEY_PREFIX,
   AccountStore,
   localYearMonth,
-  normalizeAgentKeyName,
   normalizeDisplayName,
   normalizeUsername,
   validateNewPassword,
@@ -56,6 +55,7 @@ import {
   type AccountRole,
   type AccountUsageSummary,
 } from "./account-store.js";
+import { changeAccountKeys, listAccountKeys } from "./account-keys.js";
 import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
 import type { WorkbenchStaticAsset } from "./http.js";
 import { credentialInUrl } from "./machine-http.js";
@@ -711,14 +711,20 @@ export async function startPortalHttp(
           return;
         }
         if (accountRequest) {
-          await answerPortalIntakeAccount(request, response, admin, json);
+          await answerPortalIntakeAccount(
+            request,
+            response,
+            admin,
+            "network-process",
+            json,
+          );
           return;
         }
         await forwardToLibrary(request, response, admin.account_id, {
           accountId: admin.account_id,
           role: admin.role,
           actor: legacyKeyActor(admin.account_id),
-          bearer: true,
+          keyTier: "network-process",
         });
         return;
       }
@@ -728,14 +734,20 @@ export async function startPortalHttp(
           const { key, account } = keyLookup.authenticated;
           options.store.touchAgentKeyIfDue(key.key_id);
           if (accountRequest) {
-            await answerPortalIntakeAccount(request, response, account, json);
+            await answerPortalIntakeAccount(
+              request,
+              response,
+              account,
+              key.tier,
+              json,
+            );
             return;
           }
           await forwardToLibrary(request, response, account.account_id, {
             accountId: account.account_id,
             role: account.role,
             actor: agentKeyActor(account.account_id, key.name),
-            bearer: true,
+            keyTier: key.tier,
             agentKeyId: key.key_id,
           });
           return;
@@ -1234,35 +1246,12 @@ export async function startPortalHttp(
       }
       if (pathname === "/api/account/keys" && request.method === "GET") {
         if (!(await requireSessionClient(response, auth, clientId))) return;
-        const primaryAdmin = options.store.findAdminAccount();
-        const isPrimaryAdmin =
-          primaryAdmin !== null &&
-          primaryAdmin.account_id === auth.account.account_id;
-        const agentKeys = options.store
-          .listAgentKeysForAccount(auth.account.account_id)
-          .map((item) => ({
-            key_id: item.key_id,
-            kind: "agent-key" as const,
-            name: item.name,
-            revocable: true,
-            created_at: item.created_at,
-            last_used_at: item.last_used_at,
-          }));
-        const keys = isPrimaryAdmin
-          ? [
-              {
-                key_id: null,
-                kind: "key-file" as const,
-                name: ADMIN_LEGACY_KEY_NAME,
-                key_file: adminKeyFile,
-                revocable: false,
-                created_at: null,
-                last_used_at: null,
-              },
-              ...agentKeys,
-            ]
-          : agentKeys;
-        json(response, 200, { keys });
+        const reply = listAccountKeys(
+          options.store,
+          auth.account.account_id,
+          adminKeyFile,
+        );
+        json(response, reply.status, reply.body);
         return;
       }
       if (request.method !== "POST") {
@@ -1281,54 +1270,14 @@ export async function startPortalHttp(
         clientId,
       );
       if (!body) return;
-      const parsedBody = { value: body };
-      if (pathname === "/api/account/keys") {
-        const bodyKeys = Object.keys(parsedBody.value);
-        const rawName = parsedBody.value.name;
-        const normalized =
-          typeof rawName === "string" ? normalizeAgentKeyName(rawName) : null;
-        if (bodyKeys.length !== 1 || !normalized) {
-          json(response, 400, { code: "agent-key-input-invalid" });
-          return;
-        }
-        const created = options.store.createAgentKey({
-          accountId: auth.account.account_id,
-          name: normalized.name,
-          nameKey: normalized.nameKey,
-        });
-        if (!created.ok) {
-          json(response, 409, { code: created.code });
-          return;
-        }
-        json(response, 201, {
-          key_id: created.key_id,
-          name: created.name,
-          key: created.key,
-          created_at: created.created_at,
-        });
-        return;
-      }
-      const revokeMatch =
-        /^\/api\/account\/keys\/([0-9a-f-]{36})\/revoke$/iu.exec(pathname);
-      if (!revokeMatch) {
-        json(response, 404, { code: "endpoint-not-found" });
-        return;
-      }
-      if (Object.keys(parsedBody.value).length !== 0) {
-        json(response, 400, { code: "invalid-command" });
-        return;
-      }
-      const keyId = revokeMatch[1]!;
-      const revoked = options.store.revokeAgentKey({
-        accountId: auth.account.account_id,
-        keyId,
-      });
-      if (!revoked.found) {
-        json(response, 404, { code: "agent-key-not-found" });
-        return;
-      }
-      revokeAgentKey(keyId);
-      json(response, 200, { revoked: true, key_id: keyId });
+      const reply = changeAccountKeys(
+        options.store,
+        auth.account.account_id,
+        pathname,
+        body,
+        revokeAgentKey,
+      );
+      json(response, reply.status, reply.body);
       return;
     }
 

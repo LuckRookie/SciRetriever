@@ -12,7 +12,10 @@ import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parseStrictJsonObject } from "@sciretriever/contracts";
+import {
+  parseStrictJsonObject,
+  type AgentKeyTier,
+} from "@sciretriever/contracts";
 import { createLogger } from "../logging/index.js";
 import type { WorkbenchStaticAsset } from "./http.js";
 import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
@@ -384,12 +387,14 @@ export function parseBrowserRequestAddress(
   return { ...address, url };
 }
 
+export const PORTAL_KEY_TIER_HEADER = "x-sciretriever-key-tier";
 export const PORTAL_IDENTITY_HEADERS = [
   "x-sciretriever-account",
   "x-sciretriever-role",
   "x-sciretriever-actor",
   "x-sciretriever-session",
   "x-sciretriever-bearer",
+  PORTAL_KEY_TIER_HEADER,
 ] as const;
 
 export const PORTAL_IDENTITY_HEADER_SET: ReadonlySet<string> = new Set(
@@ -419,7 +424,8 @@ export interface PortalIdentity {
   readonly role: "admin" | "member";
   readonly actor: string;
   readonly sessionId?: string;
-  readonly bearer?: boolean;
+  /** Set for a request that came with a key, and what the key may do. */
+  readonly keyTier?: AgentKeyTier;
   /** Portal-internal tracking id for active streams opened with an agent key; never forwarded upstream. */
   readonly agentKeyId?: string;
 }
