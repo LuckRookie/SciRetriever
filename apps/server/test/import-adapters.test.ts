@@ -357,8 +357,9 @@ it("aligns every intake pathway across Web, Agent (MCP or skill script) and skil
     citation: ["search", "discover_citations", "use.md:discover_citations"],
     from_reference: [
       "file:reader/pdf-link-services.ts:/api/library/add-from-reference",
-      "add_literatures.from_reference",
-      "import.md:from_reference",
+      // An Agent lists the references, then adds them by their DOIs.
+      "read.part,add.lines",
+      "import.md:参考文献里加",
     ],
     supplement: [
       "file:library/OperationDialog.tsx:supplementPdf",
