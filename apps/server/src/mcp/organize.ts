@@ -67,7 +67,7 @@ export const ORGANIZE_TOOL: Tool = {
         type: "string",
         enum: ["keep", "drop", "trash", "restore"],
         description:
-          "keep: into the library. drop: back to candidates and out of all folders, which keeping it again does not undo. trash: can be restored for 30 days.",
+          "keep: into the library. drop: back to candidates and out of all folders, which keeping it again does not undo. trash: can be restored.",
       },
       bibliography: {
         ...BIBLIOGRAPHY,
@@ -242,7 +242,7 @@ class Organizer {
       body,
       next:
         gone.length > 0
-          ? `30 天内可以恢复：加 status: "restore"，papers ${gone.length === this.papers.length ? "照这次写" : `只写这次删掉的 ${gone.length} 篇：${JSON.stringify(gone.map(idOf))}`}；使用者也可以在网页的“最近删除”里恢复。`
+          ? `可以恢复：加 status: "restore"，papers ${gone.length === this.papers.length ? "照这次写" : `只写这次删掉的 ${gone.length} 篇：${JSON.stringify(gone.map(idOf))}`}；使用者也可以在网页的“最近删除”里恢复。`
           : "",
     };
   }
@@ -491,7 +491,7 @@ class Organizer {
     if (going.length <= UNASKED || confirm === code) return;
     return {
       head: lines([
-        `还没有做，什么都没有改。${confirm ? "确认码对不上：抄错了，或者上次说明之后有变化。现在" : ""}会把 ${going.length} 篇${trash ? `（文献库里的 ${kept} 篇，候选 ${going.length - kept} 篇）移到“最近删除”，30 天内可以恢复` : `移出文献库，回到候选${going.length < this.papers.length ? `（另外 ${this.papers.length - going.length} 篇本来就是候选）` : ""}`}。`,
+        `还没有做，什么都没有改。${confirm ? "确认码对不上：抄错了，或者上次说明之后有变化。现在" : ""}会把 ${going.length} 篇${trash ? `（文献库里的 ${kept} 篇，候选 ${going.length - kept} 篇）移到“最近删除”，可以恢复` : `移出文献库，回到候选${going.length < this.papers.length ? `（另外 ${this.papers.length - going.length} 篇本来就是候选）` : ""}`}。`,
         others.length > 0 &&
           `同时对写的 ${this.papers.length} 篇：${others.join("；")}。`,
         !trash &&

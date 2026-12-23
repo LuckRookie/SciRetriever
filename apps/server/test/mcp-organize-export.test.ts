@@ -512,7 +512,7 @@ describe("organize and export", () => {
     });
     expect(gone.text).toContain("移到“最近删除”：11 篇。");
     expect(gone.text).toContain(
-      '30 天内可以恢复：加 status: "restore"，papers 照这次写；',
+      '可以恢复：加 status: "restore"，papers 照这次写；',
     );
     expect(trashed()).toEqual([...before, ...ids].sort());
     expect(tagged("With the rest")).toHaveLength(11);
