@@ -189,3 +189,4 @@
 - 2026-12-23：部署 fb2a386f（沙箱 34/34 passed）：MCP 新增 `look`、`show`、`folders`，不再列出 `shared_view_query`、`shared_view_show`、`folders_query`。真实库只读核对：57 个文件夹一次列清，按名字 edge-GNR 找到 44 篇；没有网页打开时 `look` 如实说明。没有在真实库上做写操作。
 - 2026-12-23：部署 737b2b84（沙箱 44/44 passed，新增 10 项钥匙档位检查）：Agent 钥匙分三档，设置页可改；账号库 `agent_keys` 加 `tier` 一列，不升版本号，旧版本仍能打开。真实库只读核对：原 Web 密钥照常可用，连接时说明是“联网与加工”档。没有在真实库上建钥匙或改档。
 - 2026-12-23：部署 044ecae2（沙箱 52/52 passed，新增 8 项“连接 Agent”检查）：`connection.py setup --approve` 给出网址与核对码，使用者在网页上起名、选档、允许后，同一条命令把钥匙写进 Agent 自己的连接目录；设置页的入口改为“连接 Agent”。已有自己钥匙的连接重跑 `setup` 时沿用原钥匙。
+- 2026-12-23：部署 f88dee3c（沙箱 61/61 passed，新增“整理、导出、批注”检查）：给 Agent 的 `organize`、`export`、`annotate`；同一标签一次写给一批文献；只有 PDF 的文献也能按原文划线；直接列出的工具减为 16 个。
