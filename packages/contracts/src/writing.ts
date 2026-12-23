@@ -245,15 +245,22 @@ export const WRITING_DOC = {
 } as const;
 
 /**
- * Message kinds on `…/sync` (WebSocket, binary, first byte): the first two
- * are y-protocols' own.
+ * Message kinds on `…/sync` (WebSocket, binary, lib0 encoding, the kind
+ * first as a varUint): the first two are y-protocols' own. Each side sends
+ * its SyncStep1 on opening and answers the other's with a SyncStep2.
  */
 export const WRITING_SYNC = {
   sync: 0,
   awareness: 1,
-  /** Server to page: the state vector that is on disk. */
+  /**
+   * Server to page: varUint `n`, varUint8Array state vector. `n` counts the
+   * changes received on this connection that are on disk: every SyncStep2
+   * (an empty one too) and Update, from 0. The page has all it wrote on disk
+   * when `n` is the number it sent; the state vector alone cannot tell,
+   * since a deletion does not advance it.
+   */
   saved: 2,
-  /** Server to page: a `WritingCompileStatus` as JSON. */
+  /** Server to page: varString, a `WritingCompileStatus` as JSON. */
   compile: 3,
 } as const;
 
