@@ -69,7 +69,10 @@ async function prepareReaderAssets(outdir) {
     dependency("pdfjs-dist/legacy/build/pdf.worker.mjs"),
     resolve(outdir, "reader/pdf.worker.mjs"),
   );
-  await copyFile(dependency("pdfjs-dist/legacy/build/pdf.mjs"), resolve(outdir, "reader/pdf.mjs"));
+  await copyFile(
+    dependency("pdfjs-dist/legacy/build/pdf.mjs"),
+    resolve(outdir, "reader/pdf.mjs"),
+  );
   for (const dir of ["cmaps", "standard_fonts", "wasm"])
     await cp(dependency(`pdfjs-dist/${dir}`), resolve(outdir, "reader", dir), {
       recursive: true,
@@ -88,13 +91,16 @@ async function prepareReaderAssets(outdir) {
     "utf8",
   );
   const start = css.indexOf(".textLayer {"),
-    end = css.indexOf(".annotationLayer", start);
-  if (start < 0 || end < 0)
+    end = css.indexOf(".annotationLayer", start),
+    // How a layer lies on a page turned by /Rotate stands apart from the rest.
+    turned = css.match(/^\[data-main-rotation="\d+"\] \{[^}]*\}/gmu);
+  if (start < 0 || end < 0 || turned?.length !== 3)
     throw new Error("PDF.js text layer CSS was not found");
   await writeFile(
     resolve(outdir, "reader/text-layer.css"),
     "/* PDF.js text layer — Copyright Mozilla Foundation; Apache-2.0. See third-party-notices.txt. */\n" +
-      css.slice(start, end),
+      css.slice(start, end) +
+      `${turned.join("\n")}\n`,
   );
   const licenses = await Promise.all(
     ["pdfjs-dist", "marked", "katex", "fflate"].map(

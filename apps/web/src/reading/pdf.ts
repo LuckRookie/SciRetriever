@@ -577,7 +577,7 @@ export async function renderPdf(
       entry.drawn = true;
       entry.canvas.style.width = `${base.width * scale}px`;
       entry.canvas.style.height = `${base.height * scale}px`;
-      placeholder.style.setProperty("--total-scale-factor", String(scale));
+      placeholder.style.setProperty("--user-unit", String(p.userUnit));
       if (old?.canvas.isConnected) {
         old.canvas.replaceWith(entry.canvas);
         if (old.text.isConnected) old.text.replaceWith(entry.text);
@@ -752,7 +752,7 @@ export async function renderPdf(
         p = placeholders[i]!;
       p.style.width = `${size.width * scale}px`;
       p.style.height = `${size.height * scale}px`;
-      p.style.setProperty("--total-scale-factor", String(scale));
+      p.style.setProperty("--scale-factor", String(scale));
     }
     for (const [n, r] of rendered) {
       const size = sizeOf(n);

@@ -566,6 +566,8 @@
     box-shadow: var(--shadow-1);
     isolation: isolate;
     flex-shrink: 0;
+    /* PDF.js's text layer is sized in the file's own units (/UserUnit). */
+    --total-scale-factor: calc(var(--scale-factor) * var(--user-unit, 1));
   }
   /* Spec 5.3: a page with neither its picture nor a bitmap shows a placeholder and its number. */
   .react-reader .reading-pdf-page:not([data-picture], [data-error]) {
@@ -589,10 +591,17 @@
     width: 100%;
     height: 100%;
   }
+  /* PDF.js lays the words out before the page is turned (/Rotate): on its
+     side the layer's width and height are exchanged, so there it takes
+     PDF.js's own size, which needs a rounding step. */
   .react-reader .reading-pdf-page .textLayer {
     position: absolute;
     inset: 0;
     z-index: 1;
+    &:is([data-main-rotation="90"], [data-main-rotation="270"]) {
+      --scale-round-x: 0.01px;
+      --scale-round-y: 0.01px;
+    }
   }
   /* Spec 3.5 “链接”: the file's own links, transparent areas over the
      words. They take no pointer (pdf-links.ts reads the point), so words

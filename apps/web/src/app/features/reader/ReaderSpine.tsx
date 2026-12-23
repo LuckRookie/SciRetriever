@@ -294,9 +294,7 @@ export function ReaderSpine({
       const page = body?.querySelector<HTMLElement>(
         `${VIEW} [data-pdf-page="${m.pdf.page}"]`,
       );
-      const scale = Number(
-        page?.style.getPropertyValue("--total-scale-factor"),
-      );
+      const scale = Number(page?.style.getPropertyValue("--scale-factor"));
       const height = page && scale > 0 ? page.offsetHeight / scale : 0;
       const ratio = height ? (m.pdf.rects[0]?.[1] ?? 0) / height : 0;
       return [

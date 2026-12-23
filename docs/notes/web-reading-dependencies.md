@@ -18,7 +18,7 @@
 
 PDF.js 的主模块与 worker 必须同版本、从本地静态白名单提供；cMaps、standard_fonts、wasm 与 KaTeX CSS/字体也需随正式构建交付。不以 CDN 或原始 Markdown 中的远程 URL 补缺少资产。生产使用 6.4.299 的官方 `legacy/build` 主模块和 worker，以支持项目 Playwright 1.55 所带的 Chromium 140；默认 `build` 依赖其尚未实现的 `Map.getOrInsertComputed`，会出现文件读入成功但页面无法绘制。兼容构建内含 core-js 3.50.0（MIT），其[上游许可证](https://github.com/zloirock/core-js/blob/v3.50.0/LICENSE)随第三方声明一起打包，无需新增运行时依赖。仍使用受控 Worker、`enableXfa:false` 与固定字节；该版本类型已不提供旧 `isEvalSupported` 选项，CSP 不开放 unsafe-eval；解析产物中的 HTML/脚本按文本处理，图片需经固定文档资源 owner 读取，不能直接把任意解析 HTML 交给 DOM。
 
-6.4.299 的文字层样式使用 `--total-scale-factor`、`--font-height` 和缩放变量。只复制旧版 TextLayer 的绝对定位样式会导致选择区域与可见字形不一致。可从同版本 `web/pdf_viewer.css` 提取必要样式，保留 Apache 许可标注；正式控件继续使用 SciRetriever 设计，不整页照搬 PDF.js viewer。
+6.4.299 的文字层样式使用 `--total-scale-factor`、`--font-height` 和缩放变量。只复制旧版 TextLayer 的绝对定位样式会导致选择区域与可见字形不一致。文字层按页面旋转之前的宽高排字，旋转由同一文件末尾单独的 `[data-main-rotation]` 三条规则完成，构建时一并提取；`--total-scale-factor` 要乘上页面的 `/UserUnit`。可从同版本 `web/pdf_viewer.css` 提取必要样式，保留 Apache 许可标注；正式控件继续使用 SciRetriever 设计，不整页照搬 PDF.js viewer。
 
 2026-10-19 最终兼容构建的阅读主模块约 1.72 MB、worker 约 2.42 MB，reader 支持资源目录合计约 7.05 MB（已含 worker）；均为未压缩体积，支持资源按需请求。生产实现按阅读路径加载独立模块，常规文献列表不提前解析阅读代码。PDF.js/Marked/KaTeX/fflate 及兼容构建内含 core-js 的许可证作为 third-party-notices.txt 随静态资源一起交付。
 
