@@ -693,6 +693,7 @@ describe("where the words are looked for is the search's own", () => {
         });
       const release = await hold(page, PASSAGES);
       await page.goto(`${w.origin}${collected("facade Fe2O3")}`);
+      await abstract.waitFor();
       await expect.poll(() => asked.length).toBe(1);
       // Its words are only in the abstract: not a section of no passages.
       await abstract.locator(".katex").nth(3).waitFor();
@@ -799,7 +800,7 @@ describe("where the words are looked for is the search's own", () => {
         // This window's own number: a paper comes again, none is added up.
         await expect
           .poll(() => text(count))
-          .toBe(`本页结果 ${second.length} 篇符合`);
+          .toBe(`此批 ${second.length} 篇符合`);
         expect(await text(line)).toBe("只查了更早的第 2 批结果 · 回到最近的");
         await line.getByRole("button", { name: "回到最近的" }).click();
         await expect.poll(listed).toEqual(titles(first));
