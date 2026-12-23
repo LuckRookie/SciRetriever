@@ -97,6 +97,14 @@ export class WritingService {
   private holdSaved = false;
   /** Nothing gets through: requests fail and lines close. */
   down = false;
+  /** The login has ended: requests get 401 and lines close. */
+  signedOut = false;
+  /** Lines stay open and nothing is answered on them. */
+  silent = false;
+  /** Lines open and break at the first word, as when the disk is full. */
+  breaks = false;
+  /** When each line was opened. */
+  readonly opened: number[] = [];
   /** What the next papers cited are refused with. */
   refuseCite: WritingErrorCode | null = null;
   place: readonly WritingPdfBox[] = [];
@@ -274,17 +282,25 @@ export class WritingService {
         }
   }
 
+  /** The process refuses what these pages sent. */
+  async refuse(item: Manuscript) {
+    for (const line of [...item.lines])
+      await line.socket.close({ code: WRITING_CLOSE.invalid });
+  }
+
   private connect(socket: WebSocketRoute) {
+    this.opened.push(Date.now());
     const id = /manuscripts\/([^/]+)\/sync/u.exec(socket.url())![1]!,
       item = this.manuscripts.get(id);
-    if (this.down) return void socket.close({ code: 1011 });
+    if (this.down || this.signedOut) return void socket.close({ code: 1011 });
     if (!item || item.deleted)
       return void socket.close({ code: WRITING_CLOSE.gone });
     const line: Line = { socket, received: 0, stored: 0 };
     item.lines.add(line);
     socket.onClose(() => void item.lines.delete(line));
     socket.onMessage((data) => {
-      if (this.down || !item.lines.has(line)) return;
+      if (this.down || this.silent || !item.lines.has(line)) return;
+      if (this.breaks) return void socket.close({ code: 1011 });
       const decoder = decoding.createDecoder(new Uint8Array(Buffer.from(data)));
       if (decoding.readVarUint(decoder) !== WRITING_SYNC.sync) return;
       const reply = encoding.createEncoder();
@@ -292,6 +308,12 @@ export class WritingService {
       const type = readSyncMessage(decoder, reply, item.doc, line);
       if (type === messageYjsSyncStep1)
         return socket.send(Buffer.from(encoding.toUint8Array(reply)));
+      const { store } = item.doc;
+      if (store.pendingStructs || store.pendingDs) {
+        // Built on changes that never came, as the process judges it.
+        store.pendingStructs = store.pendingDs = null;
+        return void socket.close({ code: WRITING_CLOSE.invalid });
+      }
       line.received++;
       this.saved(line, item);
     });
@@ -380,6 +402,7 @@ export class WritingService {
     if (this.down) return route.abort("connectionrefused");
     const json = (body: unknown, status = 200) =>
       route.fulfill({ status, json: body });
+    if (this.signedOut) return json({ code: "login-required" }, 401);
     const bytes = (body: Buffer, contentType: string) =>
       route.fulfill({ body, contentType });
     if (path === "/status") return json(this.status);
@@ -474,6 +497,8 @@ export class WritingService {
       );
     switch (operation.operation) {
       case "create":
+        if (!isText(operation.path))
+          throw new Refused("writing-path-invalid", 400);
         if (taken(operation.path)) throw new Refused("writing-path-taken", 409);
         this.put(item, operation.path, "");
         return;

@@ -309,7 +309,7 @@
   .writing-save {
     flex: none;
   }
-  .writing-save:is([data-save="offline"], [data-save="stopped"]) {
+  .writing-save:not([data-save="saved"], [data-save="saving"]) {
     color: var(--status-problem);
   }
   .writing-source {

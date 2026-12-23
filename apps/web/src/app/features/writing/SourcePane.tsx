@@ -44,7 +44,12 @@ const OUTLINE_MS = 300,
   /** 已保存 is said once writing has paused, not between two keys. */
   CALM_MS = 500;
 
-/** 已保存, 正在保存, “离线，改动保存在本机” (technical 11, 3.2). */
+const SAID = {
+  stopped: "已停止保存",
+  offline: "离线，改动保存在本机",
+  "only-here": "离线，改动只在这一页，请勿关闭",
+} as const;
+/** Whether what was written is safe, and where (technical 11, 3.2). */
 export function SaveLabel({ session }: { session: WritingSession }) {
   const save = useSession(session, (state) =>
     state.ended ? "stopped" : state.save,
@@ -57,13 +62,11 @@ export function SaveLabel({ session }: { session: WritingSession }) {
   }, [save]);
   return (
     <span className="writing-save" data-save={save} role="status">
-      {save === "stopped"
-        ? "已停止保存"
-        : save === "offline"
-          ? "离线，改动保存在本机"
-          : save === "saved" && calm
-            ? "已保存"
-            : "正在保存"}
+      {save === "saved" || save === "saving"
+        ? save === "saved" && calm
+          ? "已保存"
+          : "正在保存"
+        : SAID[save]}
     </span>
   );
 }
@@ -285,6 +288,7 @@ function placeKeeper(keep: () => void) {
 export function SourcePane({
   session,
   file,
+  text,
   mainText,
   readOnly,
   mono,
@@ -295,6 +299,8 @@ export function SourcePane({
 }: {
   session: WritingSession;
   file: DocFile;
+  /** Another object once the file was something else meanwhile: bound anew. */
+  text: Y.Text;
   /** The main file's text, which says where the references are. */
   mainText: () => string;
   readOnly: boolean;
@@ -324,7 +330,6 @@ export function SourcePane({
   useLayoutEffect(() => {
     let shut = -1,
       open = false;
-    const text = session.text(file.id)!;
     const outline = outlining(tex, (list, section) =>
       latest.current.onOutline(list, section),
     );
@@ -354,7 +359,7 @@ export function SourcePane({
     };
     made.mono(mono);
     made.show(
-      { path: file.path, text, undo: session.undoFor(file.id, text) },
+      { path: file.path, text, undo: session.undoFor(text) },
       lastPlace(session.id, file.id),
     );
     outline.read(made.view);
@@ -373,12 +378,11 @@ export function SourcePane({
     };
     // A file by its id and kind of look; the rest is read when it is used.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, file.id, tex, readOnly]);
+  }, [session, file.id, text, tex, readOnly]);
   useEffect(() => editor.current?.mono(mono), [mono]);
   useEffect(() => {
-    const text = session.text(file.id);
-    if (text) editor.current?.problems(errorsIn(problems, file.id, text));
-  }, [session, file.id, tex, readOnly, problems]);
+    editor.current?.problems(errorsIn(problems, file.id, text));
+  }, [file.id, text, tex, readOnly, problems]);
   useImperativeHandle(
     handle,
     () => ({

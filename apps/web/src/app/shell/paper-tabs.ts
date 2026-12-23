@@ -138,6 +138,9 @@ export function cycleTab(
 /** Papers whose proofread text has unsaved edits: a batch close leaves them open. */
 export const unsavedPapers = new Set<string>();
 
+/** Told of each tab that closes, whichever shell it was in. */
+export const tabClosed = new Set<(id: string) => void>();
+
 /** Before tabs were kept per account: read by no one, removed on sight. */
 const LEGACY_KEY = "sciretriever:reader:tabs:v1";
 const SESSION_PREFIX = "sciretriever:reader:tabs:v2:";

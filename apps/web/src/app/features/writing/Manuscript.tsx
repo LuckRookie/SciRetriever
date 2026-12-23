@@ -19,7 +19,6 @@ import {
   updateManuscript,
   writingKeys,
 } from "../../data/writing.js";
-import { useShell } from "../../shell/context.js";
 import { tabsOwner } from "../../shell/paper-tabs.js";
 import { errorMessage } from "../../strings.js";
 import { AssetPane } from "./AssetPane.js";
@@ -91,6 +90,7 @@ export default function Manuscript({ id }: { id: string }) {
         />
       ) : null}
       {over ? <Over why={over} error={failure} onReload={restart} /> : null}
+      <SignedOut session={session} />
       {over && over !== "refused" ? null : !ready ? (
         <p className="writing-opening" role="status">
           {offline ? "连不上写作服务，正在重试…" : "正在打开…"}
@@ -147,6 +147,7 @@ export default function Manuscript({ id }: { id: string }) {
                 <SourcePane
                   session={session}
                   file={file}
+                  text={text}
                   mainText={() =>
                     (mainId && session.text(mainId)?.toString()) || ""
                   }
@@ -184,16 +185,10 @@ export default function Manuscript({ id }: { id: string }) {
 /** The manuscript, over its line to the server and as the service tells of it. */
 function useOpen(id: string) {
   const api = useApi(),
-    shell = useShell(),
     toast = useToast(),
     queries = useQueryClient();
   const open = () =>
-    sessionOf(
-      id,
-      tabsOwner(api.actor, api.accounts) ?? api.actor,
-      shell.reading,
-      queries,
-    );
+    sessionOf(id, tabsOwner(api.actor, api.accounts) ?? api.actor, queries);
   const [session, setSession] = useState(open);
   const manuscript = useQuery(manuscriptQuery(id));
   return {
@@ -212,7 +207,10 @@ function useOpen(id: string) {
         .catch((error: unknown) => toast(errorMessage(error))),
     ready: useSession(session, (state) => state.ready),
     ended: useSession(session, (state) => state.ended),
-    offline: useSession(session, (state) => state.save === "offline"),
+    offline: useSession(
+      session,
+      ({ save }) => save === "offline" || save === "only-here",
+    ),
   };
 }
 
@@ -313,6 +311,22 @@ function Over({
       >
         返回写作
       </Button>
+    </div>
+  );
+}
+
+/** The login ended, and leaving for its page would lose what was written. */
+function SignedOut({ session }: { session: WritingSession }) {
+  if (!useSession(session, (state) => state.signedOut)) return null;
+  return (
+    <div className="page-recovery">
+      <ErrorNotice
+        message="登录已过期，刚写的改动只在这一页。"
+        retained="请不要关闭这一页。在新标签页登录后，这里会自动接着保存。"
+      />
+      <a href="/auth" target="_blank" rel="noreferrer">
+        在新标签页登录
+      </a>
     </div>
   );
 }

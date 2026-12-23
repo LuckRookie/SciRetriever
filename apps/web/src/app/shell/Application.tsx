@@ -107,6 +107,7 @@ import {
   reopenTabs,
   saveTabs,
   tabAddress,
+  tabClosed,
   tabsNamed,
   tabsOwner,
   tabsToClose,
@@ -1021,7 +1022,10 @@ function Workspace({ api }: { api: ApiClient }) {
     setClosed((records) => recordClose(records, record));
     setTabs((items) => items.filter((item) => !closing.has(item.id)));
     used.current = used.current.filter((id) => !closing.has(id));
-    for (const id of ids) closeReadingState(reading, id);
+    for (const id of ids) {
+      closeReadingState(reading, id);
+      for (const told of tabClosed) told(id);
+    }
     if (current !== next || (current && closing.has(current)))
       showAfterClose(next, force);
     if (ids.length > 1 || kept.length)

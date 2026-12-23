@@ -1,5 +1,6 @@
 import { useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import {
+  WRITING_TEXT_EXTENSIONS,
   writingPath,
   type WritingFileOperation,
 } from "@sciretriever/contracts";
@@ -377,6 +378,17 @@ const wrongPath = (path: string) =>
     ? null
     : "名字不能以点开头，不能含反斜杠，每一级都要有名字。";
 
+/** `.tex` when no ending is given. */
+const newPath = (path: string) =>
+  /\.[^./]+$/u.test(path) ? path : `${path}.tex`;
+const wrongNew = (path: string) =>
+  wrongPath(path) ??
+  ((WRITING_TEXT_EXTENSIONS as readonly string[]).includes(
+    /[^.]*$/u.exec(newPath(path))![0].toLowerCase(),
+  )
+    ? null
+    : `这里只能新建 ${WRITING_TEXT_EXTENSIONS.map((one) => `.${one}`).join("、")} 文件；别的文件请上传。`);
+
 function FileDialog({
   asking,
   files,
@@ -440,10 +452,8 @@ function FileDialog({
           hint="写上后缀，例如 methods.tex。用 / 放进文件夹。"
           value={asking.folder}
           action="新建"
-          check={wrongPath}
-          onSubmit={(path) =>
-            create(/\.[^./]+$/u.test(path) ? path : `${path}.tex`)
-          }
+          check={wrongNew}
+          onSubmit={(path) => create(newPath(path))}
           onClose={onClose}
         />
       );
@@ -455,10 +465,8 @@ function FileDialog({
           hint="文件夹随里面的文件存在，例如 sections/intro.tex。"
           value={`${asking.folder}新文件夹/`}
           action="新建"
-          check={wrongPath}
-          onSubmit={(path) =>
-            create(/\.[^./]+$/u.test(path) ? path : `${path}.tex`)
-          }
+          check={wrongNew}
+          onSubmit={(path) => create(newPath(path))}
           onClose={onClose}
         />
       );

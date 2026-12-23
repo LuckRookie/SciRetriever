@@ -167,7 +167,7 @@ function CompileState({
           {latest.state === "timed-out"
             ? "编译超过时限，已停下"
             : place
-              ? `${place}有错`
+              ? `${place}${first.problem.line === null ? " " : ""}有错`
               : "编译没有成功"}
         </button>
         {pdf ? (

@@ -51,6 +51,12 @@ it("reads the outline, without what is commented out", () => {
     ["One big step", 0],
     ["Two", 1],
   ]);
+  // As the sample of the American Physical Society has them.
+  const sample =
+    "\\verb+\\section{#1}+ sets\n\\begin{verbatim}\n\\section{}\n\\end{verbatim}\n\\section{\\label{sec:a}First:\\protect\\\\ The line}\n";
+  expect(headings(sample)).toEqual([
+    { title: "First: The line", level: 0, at: sample.lastIndexOf("\\section") },
+  ]);
 });
 
 it("reads the references a manuscript has, by surname", () => {

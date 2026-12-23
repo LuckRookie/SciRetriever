@@ -1,15 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { writingKeys } from "../../data/writing.js";
-import type { ReadingState } from "../../../reading/state.js";
+import { tabClosed } from "../../shell/paper-tabs.js";
 import { WritingSession, useSession, type DocFile } from "./session.js";
 
 /** The manuscripts whose tabs are open; each ends when its tab closes. */
 const sessions = new Map<string, WritingSession>();
+tabClosed.add((id) => {
+  const session = sessions.get(id);
+  if (!session) return;
+  sessions.delete(id);
+  // Nowhere but in this page: it stays until the server has it.
+  void session.whenSafe().then(() => session.close());
+});
 export function sessionOf(
   id: string,
   account: string,
-  reading: ReadingState,
   queries: QueryClient,
 ): WritingSession {
   const kept = sessions.get(id);
@@ -22,13 +28,6 @@ export function sessionOf(
     failed: refresh,
   });
   sessions.set(id, session);
-  const closed = (tab: string) => {
-    if (tab !== id) return;
-    reading.closed.delete(closed);
-    if (sessions.get(id) === session) sessions.delete(id);
-    session.close();
-  };
-  reading.closed.add(closed);
   return session;
 }
 

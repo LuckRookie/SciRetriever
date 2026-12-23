@@ -97,6 +97,20 @@ it("lists, creates, imports, deletes and restores manuscripts", () =>
     );
   }));
 
+it("says which files can be made here", () =>
+  withWriting(w, async ({ page, service }) => {
+    const item = service.add("Files", { "main.tex": "Words.\n" });
+    await page.goto(manuscriptPath(w, item.id));
+    await page.getByRole("button", { name: "新建或上传文件" }).click();
+    await page.getByRole("menuitem", { name: "新建文本文件…" }).click();
+    await page.getByRole("textbox", { name: "文件名" }).fill("latex.cfg");
+    await page.keyboard.press("Enter");
+    await page
+      .getByRole("dialog")
+      .getByText("这里只能新建 .tex、.bib")
+      .waitFor();
+  }));
+
 it("has no 写作 where the service does not write", async () => {
   expect(
     await w.page.getByRole("button", { name: "写作", exact: true }).count(),
@@ -160,7 +174,7 @@ it("writes an error under its line and goes to it, from another file too", () =>
       ],
     });
     await page.getByText(/下面是 .+ 编译的/u).waitFor();
-    await page.getByRole("button", { name: "第 26 行有错" }).click();
+    await page.getByRole("button", { name: /第 26 行 ?有错/u }).click();
     const note = page.locator(".tex-problem");
     await note.getByText("! Missing } inserted.").waitFor();
     const line = (await page

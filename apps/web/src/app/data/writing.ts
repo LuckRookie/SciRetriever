@@ -16,6 +16,7 @@ import type {
   WritingUpdateRequest,
 } from "@sciretriever/contracts";
 import { ApiError, type ApiClient } from "./api.js";
+import { toLogin } from "./login.js";
 
 /**
  * Manuscripts (technical 11 section 6), asked of the writing process
@@ -29,7 +30,7 @@ const failures: Record<WritingErrorCode, string> = {
   "writing-forbidden": "你只能看这份稿件，不能修改。",
   "writing-input-invalid": "填写的内容无效，请检查后重试。",
   "writing-path-invalid":
-    "文件名无效：不能以点开头，不能含反斜杠，每一级都要有名字。",
+    "这个文件名不能用：不能以点开头，不能含反斜杠，每一级都要有名字；新建的只能是文本文件。",
   "writing-path-taken": "这个位置已有同名文件，请换一个名字。",
   "writing-too-large": "超出大小上限，没有保存。",
   "writing-archive-invalid":
@@ -54,10 +55,7 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
     .then((value: { code?: unknown }) => String(value?.code ?? ""))
     .catch(() => "");
   if (response.status === 401) {
-    // The login ended: back to its page, and here again after it.
-    location.replace(
-      `/auth?next=${encodeURIComponent(location.pathname + location.search)}`,
-    );
+    void toLogin();
     throw new ApiError("登录已过期，请重新登录。", "login-required", "login");
   }
   throw new ApiError(

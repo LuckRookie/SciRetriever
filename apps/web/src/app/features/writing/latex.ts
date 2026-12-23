@@ -29,6 +29,8 @@ function untilClosed(text: string, from: number, limit = 2000): string | null {
 /** LaTeX as a line of words: commands and braces gone, what they hold kept. */
 function plain(text: string): string {
   return text
+    .replace(/\\label\s*\{[^{}]*\}/gu, "")
+    .replace(/(?:\\protect\s*)?\\\\/gu, " ")
     .replace(/\\["'`^~=.cHkruv]\s*\{?(\p{L})\}?/gu, "$1")
     .replace(/\\([&%$#_])/gu, "$1")
     .replace(/\\[A-Za-z]+\*?\s*/gu, "")
@@ -38,8 +40,16 @@ function plain(text: string): string {
     .trim();
 }
 
-/** The sections of one file, in order; those in a comment are not. */
-export function headings(text: string): Heading[] {
+/** With what LaTeX sets as it is written blanked out, every place kept. */
+const withoutVerbatim = (text: string) =>
+  text.replace(
+    /\\verb\*?([^\sA-Za-z*]).*?\1|\\begin\{(verbatim\*?|lstlisting|minted)\}[\s\S]*?\\end\{\2\}/gu,
+    (shown) => shown.replace(/[^\n]/gu, " "),
+  );
+
+/** The sections of one file, in order; those in a comment or shown as code are not. */
+export function headings(source: string): Heading[] {
+  const text = withoutVerbatim(source);
   const found: { title: string; rank: number; at: number }[] = [];
   const command =
     /^([^%\n]*?)\\(part|chapter|(?:sub){0,2}section)\*?\s*(?:\[[^\]\n]*\]\s*)?\{/gmu;

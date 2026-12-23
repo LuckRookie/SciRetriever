@@ -181,6 +181,26 @@ I suspect you have forgotten a \`}'
       },
     );
     expect(places(reading)).toEqual([["main.tex", 3]]);
+    // Its second argument, over the end of the line.
+    expect(
+      places(
+        read(
+          `)
+Runaway argument?
+{2 outside This sample document demonstrates proper use of REV\\TeX \\ETC.
+! File ended while scanning use of \\frac .
+<inserted text>
+                \\par
+<*> ./main.tex
+
+`,
+          {
+            "main.tex":
+              "It is {2 outside of it.\n% {2 outside\nA \\frac{1}{2 outside\nThis sample document demonstrates\n",
+          },
+        ),
+      ),
+    ).toEqual([["main.tex", 3]]);
   });
 
   it("says each problem once, and undefined citations only without errors", () => {

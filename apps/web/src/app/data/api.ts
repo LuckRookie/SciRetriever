@@ -9,6 +9,7 @@ import {
   requestClientWithRetry,
   waitForRetry,
 } from "./restart-retry.js";
+import { toLogin } from "./login.js";
 import { record, type JsonRecord } from "./wire.js";
 
 export type EntryKind = "workspace" | "query" | "maintenance";
@@ -366,10 +367,10 @@ export class ApiClient {
   private login(): never {
     if (!this.loginRedirected) {
       this.loginRedirected = true;
-      this.stream?.close();
-      location.replace(
-        `/auth?next=${encodeURIComponent(`${location.pathname}${location.search}`)}`,
-      );
+      void toLogin().then((left) => {
+        if (left) this.stream?.close();
+        else this.loginRedirected = false;
+      });
     }
     throw new ApiError("登录已过期，请重新登录。", "login-required", "login");
   }

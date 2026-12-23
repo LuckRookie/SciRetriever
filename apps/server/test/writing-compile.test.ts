@@ -19,6 +19,7 @@ import {
   type WritingCompiler,
 } from "../src/writing/compile/index.js";
 import { runInSandbox } from "../src/writing/compile/sandbox.js";
+import { templateFiles } from "../src/writing/templates.js";
 
 // Real LaTeX in the real isolated environment, on small manuscripts written
 // here. Skipped where either is missing, as on CI, which has no TeX Live.
@@ -149,6 +150,19 @@ describe.skipIf(!status.available)(
       ).resolves.toEqual([]);
     }, 60_000);
 
+    it.each(["article-en", "article-zh"] as const)(
+      "makes a PDF of a new %s, which cites nothing yet",
+      async (template) => {
+        const files = templateFiles(template, "Edges & 100% {new}");
+        const { state, problems, pdf } = await compile(
+          Object.fromEntries(files.map(({ path, text }) => [path, text])),
+        );
+        expect(problems.filter((p) => p.severity === "error")).toEqual([]);
+        expect([state, pdf?.pages]).toEqual(["succeeded", 1]);
+      },
+      60_000,
+    );
+
     it("sets Chinese with XeLaTeX", async () => {
       const made = await compile({
         "main.tex":
@@ -162,6 +176,26 @@ describe.skipIf(!status.available)(
       // Which fonts it warns about depends on those installed.
       expect(made.problems.filter((p) => p.severity === "error")).toEqual([]);
     }, 60_000);
+
+    it.each(["pdflatex", "xelatex", "lualatex"] as const)(
+      "puts an EPS figure in with %s, as journals ask for them",
+      async (engine) => {
+        await expect(
+          compile(
+            {
+              "main.tex": article(
+                "\\includegraphics{figures/one}",
+                "\\usepackage{graphicx}",
+              ),
+              "figures/one.eps":
+                "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 40 20\n0 0 moveto 40 20 lineto stroke\nshowpage\n%%EOF\n",
+            },
+            { engine },
+          ),
+        ).resolves.toMatchObject({ state: "succeeded", problems: [] });
+      },
+      60_000,
+    );
 
     it("writes long names in the log on one line", async () => {
       const name = `${"很长的文件夹名".repeat(6)}/${"long name ".repeat(9)}x.tex`,
@@ -247,7 +281,7 @@ describe.skipIf(!status.available)(
         await expect(
           compile({
             "main.tex": article(
-              `\\immediate\\write18{touch ran}${unseen("ran")}\\ifnum\\pdfshellescape>0 \\errmessage{ON}\\fi`,
+              `\\immediate\\write18{touch ran}\\immediate\\write18{bibtex -version > ran}${unseen("ran")}\\ifnum\\pdfshellescape=1 \\errmessage{ON}\\fi`,
             ),
             latexmkrc: rc,
           }),

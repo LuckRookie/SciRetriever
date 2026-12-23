@@ -242,6 +242,8 @@ class LogReader {
       failed: { at: Place; text: string; consequence: boolean }[] = [];
     let database: string | null = null;
     for (const [i, line] of lines.entries()) {
+      // A manuscript that cites nothing yet; latexmk goes on as well.
+      if (line.startsWith("I found no \\citation commands")) continue;
       database = /data source '(.+)'/u.exec(line)?.[1] ?? database;
       const bibtex = /^(.*)---(line (\d+) of|while reading) file (.+)$/u.exec(
           line,
@@ -305,12 +307,27 @@ class LogReader {
         text = runaway
           .split(/\\par|\\ETC\./u)[0]!
           .trim()
-          .slice(0, 30),
-        begun = this.search(command + text);
-      if (text && begun.file) return begun;
+          .slice(0, 30);
+      if (text) {
+        const begun = this.begun(command, text);
+        if (begun.file) return begun;
+      }
     }
     if (named) return { file: named, line };
     return this.cause();
+  }
+
+  /** Where an argument that was never closed begins, as TeX quotes it. */
+  private begun(command: string, text: string): Place {
+    const first = this.search(command + text);
+    if (first.file) return first;
+    // A later argument of the command; TeX joins the lines it runs over.
+    for (let part = text; part.length > 3; ) {
+      const place = this.search(part, 0, part !== text);
+      if (place.file) return place;
+      part = part.slice(0, Math.max(0, part.lastIndexOf(" "))).trimEnd();
+    }
+    return NOWHERE;
   }
 
   /** The line that loads the package or generated file TeX is in. */
@@ -340,7 +357,7 @@ class LogReader {
   }
 
   /** Where the manuscript says `text`, outside comments; `skip` earlier ones. */
-  private search(text: string, skip = 0): Place {
+  private search(text: string, skip = 0, endsLine = false): Place {
     for (const [file, content] of this.manuscript.files) {
       if (content === null || !/\.(?:tex|cls|sty)$/u.test(file)) continue;
       for (const [index, line] of content.split("\n").entries())
@@ -349,7 +366,11 @@ class LogReader {
           at >= 0;
           at = line.indexOf(text, at + 1)
         )
-          if (!/(?:^|[^\\])%/u.test(line.slice(0, at)) && skip-- === 0)
+          if (
+            !/(?:^|[^\\])%/u.test(line.slice(0, at)) &&
+            (!endsLine || !line.slice(at + text.length).trim()) &&
+            skip-- === 0
+          )
             return { file, line: index + 1 };
     }
     return NOWHERE;

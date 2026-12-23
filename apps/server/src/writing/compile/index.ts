@@ -91,6 +91,8 @@ const ENVIRONMENT = {
   // Kept in the state: LuaLaTeX needs many seconds to prepare its fonts.
   TEXMFVAR: "/w/.texmf-var",
   openout_any: "p",
+  // All that a manuscript may start: EPS figures are turned into PDF.
+  shell_escape_commands: "repstopdf",
   // Unwrapped logs; BibTeX refuses to start with a much larger number.
   max_print_line: "10000",
   error_line: "254",
@@ -101,7 +103,7 @@ const COMPILE = `cp -r /src/. /w 2>&1 || exit 97
 [ -f /${STATE} ] && tar -xf /${STATE} --skip-old-files 2>/dev/null
 cd "/w/$1" || exit 97
 rm -f -- "$3.pdf" "$3.synctex.gz" "$3.log" "$3.blg"
-latexmk -norc "$4" -interaction=nonstopmode -file-line-error -synctex=1 -no-shell-escape "./$2" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&-
+latexmk -norc "$4" -interaction=nonstopmode -file-line-error -synctex=1 -shell-restricted "./$2" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&-
 code=$?
 cat -- "$3.log" >&3 2>/dev/null
 cat -- "$3.blg" >&4 2>/dev/null
