@@ -678,7 +678,7 @@ describe("where the words are looked for is the search's own", () => {
         abstract.locator("p").evaluate((p) => {
           const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT),
             range = document.createRange(),
-            all: string[] = [];
+            all: { char: string; x: number; y: number }[] = [];
           while (walk.nextNode()) {
             const { data } = walk.currentNode as Text;
             for (let i = 0; i < data.length; i++) {
@@ -686,7 +686,7 @@ describe("where the words are looked for is the search's own", () => {
               range.setStart(walk.currentNode, i);
               range.setEnd(walk.currentNode, i + 1);
               const { x, y } = range.getBoundingClientRect();
-              all.push(`${data[i]!} ${Math.round(x)} ${Math.round(y)}`);
+              all.push({ char: data[i]!, x, y });
             }
           }
           return all;
@@ -697,8 +697,6 @@ describe("where the words are looked for is the search's own", () => {
       await expect.poll(() => asked.length).toBe(1);
       // Its words are only in the abstract: not a section of no passages.
       await abstract.locator(".katex").nth(3).waitFor();
-      // A font that arrives later moves the text by itself.
-      await page.evaluate(() => document.fonts.ready);
       const before = await set();
       expect(await marks()).toEqual([]);
       release();
@@ -712,7 +710,17 @@ describe("where the words are looked for is the search's own", () => {
         "Fe2O3",
         "façade",
       ]);
-      expect(await set()).toEqual(before);
+      // A mark splits the run it is in, which places what follows a fraction
+      // of a pixel off; nothing moves by a whole one.
+      const after = await set();
+      expect(after.map((c) => c.char)).toEqual(before.map((c) => c.char));
+      expect(
+        after.filter(
+          (c, i) =>
+            Math.abs(c.x - before[i]!.x) >= 1 ||
+            Math.abs(c.y - before[i]!.y) >= 1,
+        ),
+      ).toEqual([]);
       expect(await column(page).locator(".paper-hits").count()).toBe(0);
       expect(asked).toHaveLength(1);
 
