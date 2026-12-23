@@ -18,6 +18,8 @@ PDF 页码输入保留尚未提交的编辑值，滚动通知不回写覆盖；�
 
 全文的三种读法（ADR 0068）：`document.ts` 在原文的块上挂库里的译文，`setTextMode` 切换读法并在同一帧保持锚点；`transport.ts` 的 `readDocumentTranslation` 逐页读 `document-translation`，不进会话缓存（译文在版本之后发布），带 `text` 的 `slice` 同样不缓存。`block-text.ts` 取块里作者写的文字，引用、翻译本段与位置核对都用它。
 
+`pdf-locator.ts` 画 PDF 上的定位线，并把批注的矩形换成那一页（按它自己的大小）0–1000 的区域；页的大小只在 `pdf.ts` 的 `sized` 一处记下。
+
 `mark-rects.ts` 把 PDF 文字层上的一段换成批注的矩形（显示出来的页面、缩放为 1），按行合并，是这一换算唯一的地方。
 
 `marks.ts` 的全文标记面画在屏幕上显示的作者文字上：全文的块，或概览与脉络里带 `data-copy` 的副本（阅读体验 3.3.6），`onText` 报出每条批注画在哪里（没有画出的为 null）。

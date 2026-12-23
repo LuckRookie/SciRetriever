@@ -22,6 +22,7 @@ import {
   readingLine,
 } from "./anchor.js";
 import { canon, indexText, locate, PLACE, rangeOf } from "./mark-locate.js";
+import { createLocator, regionOf, resting } from "./pdf-locator.js";
 import { PDF_BLOCK, pdfProblem, type PdfSource } from "./pdf-bytes.js";
 import type { ReadingAnchor } from "./contract.js";
 
@@ -378,7 +379,7 @@ export async function renderPdf(
     clearTimeout(sharpTimer);
     resize.disconnect();
     frame.body.removeEventListener("scroll", onScroll);
-    marker?.off();
+    marker.off();
     for (const n of new Set([...rendered.keys(), ...drawing.keys()]))
       clearPage(n, false);
     for (const n of [...bitmaps.keys()]) dropBitmap(n);
@@ -516,6 +517,21 @@ export async function renderPdf(
       count++;
     return count;
   };
+  /** Page `n` takes its own size, and its placeholder with it. */
+  const sized = (n: number, p: PDFPageProxy) => {
+    const { width, height } = p.getViewport({ scale: 1 }),
+      known = sizeOf(n),
+      own = { width, height };
+    sizes.set(n, own);
+    if (known.width !== width || known.height !== height) {
+      const { style } = placeholders[n - 1]!;
+      style.width = `${width * scale}px`;
+      style.height = `${height * scale}px`;
+      // A page of another size: the anchor stays where it was.
+      keep();
+    }
+    return own;
+  };
   /**
    * Draws page `n` at the current scale off the page, then puts it in place of
    * its stretched picture, bitmap or placeholder in one step (spec 5.3).
@@ -543,15 +559,7 @@ export async function renderPdf(
       const p = await pdf.getPage(n);
       entry.page = p;
       if (stale()) return;
-      const base = p.getViewport({ scale: 1 }),
-        known = sizeOf(n);
-      sizes.set(n, { width: base.width, height: base.height });
-      if (known.width !== base.width || known.height !== base.height) {
-        placeholder.style.width = `${base.width * scale}px`;
-        placeholder.style.height = `${base.height * scale}px`;
-        // A page of another size: the anchor stays where it was.
-        keep();
-      }
+      const base = sized(n, p);
       const viewport = p.getViewport({ scale: entry.scale });
       const ratio = Math.min(devicePixelRatio || 1, 2);
       entry.canvas.width = Math.ceil(viewport.width * ratio);
@@ -862,74 +870,37 @@ export async function renderPdf(
     frame.body.scrollTop += box.top - line();
     capture();
   }
+  const marker = createLocator(frame.body);
+  let asked = 0;
   /**
-   * Spec 3.5: from the full text, a 2 px line left of the paragraph's region
-   * on its page; it fades after 3 s or at the reader's next scroll.
+   * Runs `show` once page `n` has its own size: at once when it is known.
+   * While it is read, the reader's scroll, a newer place or the end of the
+   * view drops it.
    */
-  let marker: { el: HTMLElement; off: () => void } | null = null;
-  const locator = (
-    page: number,
-    region: readonly [number, number, number, number],
-  ) => {
-    marker?.off();
-    const host = placeholders[page - 1];
-    if (!host) return;
-    const el = document.createElement("div");
-    el.className = "reading-pdf-locator";
-    el.setAttribute("aria-hidden", "true");
-    el.style.top = `${region[1] / 10}%`;
-    el.style.height = `${Math.max(0, region[3] - region[1]) / 10}%`;
-    el.style.left = `calc(${region[0] / 10}% - 8px)`;
-    host.append(el);
-    let armed = false;
-    const fade = () => {
-      if (marker?.el !== el) return;
-      marker.off();
-    };
-    const onScroll = () => {
-      if (armed) fade();
-    };
-    const timer = setTimeout(fade, 3000);
-    // The next scroll by the reader, not the one that brought the page here.
-    const arm = requestAnimationFrame(() =>
-      requestAnimationFrame(() => (armed = true)),
-    );
-    frame.body.addEventListener("scroll", onScroll, { passive: true });
-    marker = {
-      el,
-      off: () => {
-        clearTimeout(timer);
-        cancelAnimationFrame(arm);
-        frame.body.removeEventListener("scroll", onScroll);
-        marker = null;
-        el.dataset.fading = "true";
-        // Gone once faded; at once where no transition runs.
-        const remove = () => el.remove();
-        el.addEventListener("transitionend", remove, { once: true });
-        setTimeout(remove, 400);
-      },
-    };
+  const onceSized = async (n: number, show: () => void) => {
+    const turn = ++asked;
+    if (pdf && !sizes.has(n)) {
+      const rests = resting(frame.body, kept?.el ?? placeholders[n - 1]!);
+      // Unreadable: near the place, by the first page's size.
+      const p = await pdf.getPage(n).catch(() => null);
+      if (closed || turn !== asked || !rests()) return;
+      if (p) sized(n, p);
+    }
+    show();
   };
   frame.showPdfRegion = (page, region) => {
-    if (!placeholders[page - 1]) return;
-    place(page, Math.max(0, region[1]) / 1000);
-    locator(page, region);
+    const host = placeholders[page - 1];
+    if (!host) return;
+    void onceSized(page, () => {
+      place(page, Math.max(0, region[1]) / 1000);
+      marker.show(host, region);
+    });
   };
   frame.showPdfRects = (page, rects) => {
-    if (!placeholders[page - 1] || !baseWidth || !baseHeight || !rects.length)
-      return false;
-    const x0 = Math.min(...rects.map((r) => r[0])),
-      y0 = Math.min(...rects.map((r) => r[1])),
-      x1 = Math.max(...rects.map((r) => r[0] + r[2])),
-      y1 = Math.max(...rects.map((r) => r[1] + r[3]));
-    const share = (value: number, of: number) =>
-      Math.min(1000, Math.max(0, (value / of) * 1000));
-    frame.showPdfRegion?.(page, [
-      share(x0, baseWidth),
-      share(y0, baseHeight),
-      share(x1, baseWidth),
-      share(y1, baseHeight),
-    ]);
+    if (!placeholders[page - 1] || !rects.length) return false;
+    void onceSized(page, () =>
+      frame.showPdfRegion?.(page, regionOf(rects, sizeOf(page))),
+    );
     return true;
   };
   // Spec 3.5 “链接”: the file's own links over the original pages.
@@ -978,8 +949,9 @@ export async function renderPdf(
       return;
     }
     place(anchor.pdf.page, anchor.pdf.ratio);
-    if (anchor.pdf.exact && anchor.region)
-      locator(anchor.pdf.page, anchor.region);
+    const host = placeholders[anchor.pdf.page - 1];
+    if (anchor.pdf.exact && anchor.region && host)
+      marker.show(host, anchor.region);
     frame.onNote?.(
       anchor.pdf.exact
         ? null
