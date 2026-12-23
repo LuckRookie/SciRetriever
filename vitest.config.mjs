@@ -30,6 +30,8 @@ export default defineConfig({
     // vi.waitFor defaults to the same 20 s (scripts/test-wait-defaults.mjs).
     setupFiles: ["./scripts/test-wait-defaults.mjs"],
     hookTimeout: 20_000,
+    // So does expect.poll: its own default of 1 s failed a busy machine again and again.
+    expect: { poll: { timeout: 20_000 } },
     // Reset worker lazy modules after each command so missing registrations
     // fail in tests instead of only on a cold worker in production.
     env: { SCIRETRIEVER_WORKER_COLD_COMMANDS: "1" },
