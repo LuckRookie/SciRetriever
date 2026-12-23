@@ -292,6 +292,55 @@
     color: var(--fg);
     font-weight: 500;
   }
+  /* Agent 钥匙: the tier in ink, the last use small and quiet. */
+  .settings-keys [data-tier] {
+    min-width: 5em;
+    color: var(--fg);
+    text-align: left;
+  }
+  .settings-key-time {
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    white-space: nowrap;
+  }
+  /* The rows share the block's columns, so the tiers stand in one: names
+     as wide as the longest, cut only when the rest has no more to give. */
+  @media (min-width: 641px) {
+    .settings-keys {
+      display: grid;
+      grid-template-columns:
+        minmax(0, max-content) minmax(min-content, 1fr)
+        /* The last column holds the row's own padding too. */
+        calc(var(--row-mark) + 14px);
+    }
+    .settings-keys :is(.ui-item, .ui-item-clip, .ui-row) {
+      display: grid;
+      grid-template-columns: subgrid;
+      grid-column: 1 / -1;
+    }
+    .settings-keys .ui-row:not([data-add]) > .ui-row-name {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .settings-keys .ui-row:not([data-press]) > .ui-row-value {
+      grid-column: 2;
+    }
+    /* What opens under a row never widens a column. */
+    .settings-keys .ui-reveal {
+      grid-column: 1 / -1;
+      contain: inline-size;
+    }
+    /* “已保存” between the tier and the last use, in room of its own. */
+    .settings-keys .ui-save-note {
+      order: 1;
+      width: auto;
+    }
+    .ui-row-value > .settings-key-time {
+      order: 2;
+      margin-left: auto;
+    }
+  }
   /* The key, shown this once, to hand over whole. */
   .settings-key-handover {
     grid-column: 1 / -1;

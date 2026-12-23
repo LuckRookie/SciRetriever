@@ -149,7 +149,11 @@ it("allows the extension on a single library: the key file's key, a workbench cl
         "让 Microsoft Edge 上的 SciRetriever 扩展把网页收进这个文献库？",
       )
       .waitFor();
-    await card(page).getByText("扩展会得到这个文献库的密钥。").waitFor();
+    await card(page)
+      .getByText(
+        "扩展会得到这个文献库的密钥，能整理与导入文献、取 PDF、解析和加工，会联网或花钱。",
+      )
+      .waitFor();
     expect(await page.title()).toBe("允许浏览器扩展 · SciRetriever");
     if (shots) {
       await mkdir(shots, { recursive: true });
@@ -193,7 +197,7 @@ it("names the account on a service with accounts, and 不允许 sends nothing", 
       .waitFor();
     await card(page)
       .getByText(
-        "扩展会得到一把钥匙，列在“设置 → Agent 接入”里，可以随时收回。",
+        "扩展会得到一把“联网与加工”的钥匙，能整理与导入文献、取 PDF、解析和加工，会联网或花钱；它列在“设置 → Agent 接入”里，可以随时收回。",
       )
       .waitFor();
     if (shots)

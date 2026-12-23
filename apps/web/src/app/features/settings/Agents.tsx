@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Button,
   copyToClipboard,
@@ -8,6 +8,8 @@ import {
   FormLine,
   FormNote,
   Icon,
+  Radio,
+  RadioGroup,
   Row,
   RowForm,
   RowSection,
@@ -23,37 +25,83 @@ import {
   createAgentKey,
   listAgentKeys,
   revokeAgentKey,
+  setAgentKeyTier,
+  tierFailure,
+  tierOf,
+  TIERS,
   type AgentKey,
-} from "../../data/accounts.js";
+  type KeyTier,
+} from "../../data/agent-keys.js";
 import { useApi } from "../../data/query.js";
 import {
   readSharedViewSettings,
   writeSharedViewSettings,
 } from "../../data/shared-view.js";
-import { usePresenceList } from "../../motion/templates.js";
+import { usePresenceList, type PresenceState } from "../../motion/templates.js";
 import { errorMessage, localTime, shortTime } from "../../strings.js";
 
 const keysKey = ["account", "agent-keys"] as const;
-const failureText = (error: unknown) =>
-  (error instanceof ApiError && agentKeyFailure(error.code)) ||
-  errorMessage(error);
+const failureText = (error: unknown, words = agentKeyFailure) =>
+  (error instanceof ApiError && words(error.code)) || errorMessage(error);
+
+/** 档位: the three side by side, and what the chosen one may do. */
+function TierLine({
+  value,
+  onChange,
+}: {
+  value: KeyTier;
+  onChange: (tier: KeyTier) => void;
+}) {
+  return (
+    <FormLine label="档位">
+      <RadioGroup
+        label="档位"
+        segmented
+        description={TIERS[value].does}
+        value={value}
+        onChange={(next) => {
+          const tier = tierOf(next);
+          if (tier) onChange(tier);
+        }}
+      >
+        {Object.entries(TIERS).map(([tier, { name }]) => (
+          <Radio key={tier} value={tier}>
+            {name}
+          </Radio>
+        ))}
+      </RadioGroup>
+    </FormLine>
+  );
+}
+const TierName = ({ tier }: { tier: KeyTier | null }) =>
+  tier ? <span data-tier={tier}>{TIERS[tier].name}</span> : null;
 
 /**
- * “＋ 新建钥匙”, opened in place: a name and 新建; then, in the same place,
- * the paragraph with the key in it, shown this once, to hand over whole.
+ * “＋ 新建钥匙”, opened in place: a name, its 档位 and 新建; then, in the
+ * same place, the paragraph with the key in it, shown this once, to hand
+ * over whole.
  */
-function NewKey({ onClose }: { onClose: () => void }) {
+function NewKey({
+  tiered,
+  onClose,
+}: {
+  /** False on a service older than the tiers. */
+  tiered: boolean;
+  onClose: () => void;
+}) {
   const api = useApi(),
     queries = useQueryClient();
   const [name, setName] = useState(""),
+    [tier, setTier] = useState<KeyTier>("read"),
     [handover, setHandover] = useState(""),
     [copied, setCopied] = useState<"" | "done" | "failed">("");
   const create = useMutation({
-    mutationFn: () => createAgentKey(api, name.trim()),
+    mutationFn: () => createAgentKey(api, name.trim(), tier),
     onSuccess: (created) => {
       void queries.invalidateQueries({ queryKey: keysKey });
       setHandover(agentHandover(window.location.origin, created.key));
       setName("");
+      setTier("read");
     },
   });
   if (handover)
@@ -121,6 +169,7 @@ function NewKey({ onClose }: { onClose: () => void }) {
           onChange={setName}
         />
       </FormLine>
+      {tiered ? <TierLine value={tier} onChange={setTier} /> : null}
       {create.isError ? (
         <FormNote tone="problem" role="alert">
           {failureText(create.error)}
@@ -130,25 +179,130 @@ function NewKey({ onClose }: { onClose: () => void }) {
   );
 }
 
-const used = (key: AgentKey) =>
-  key.lastUsedAt ? `最近使用 ${shortTime(key.lastUsedAt)}` : "未用过";
+const used = (key: AgentKey, time: typeof shortTime) =>
+  key.lastUsedAt ? `最近使用 ${time(key.lastUsedAt)}` : "未用过";
+
+/**
+ * One key of the account's, opening to its 档位 and 吊销. A tier chosen is
+ * saved at once; refused, the one in effect is back and the row says why.
+ */
+function KeyRow({
+  item,
+  id,
+  presence,
+  open,
+  onOpenChange,
+}: {
+  item: AgentKey;
+  id: string;
+  presence: PresenceState;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const api = useApi(),
+    queries = useQueryClient();
+  const save = useRowSave();
+  const revoke = useMutation({
+    mutationFn: () => revokeAgentKey(api, id),
+    onSettled: () => void queries.invalidateQueries({ queryKey: keysKey }),
+  });
+  const [choice, setChoice] = useState<KeyTier | null>(null);
+  const wanted = useRef<KeyTier | null>(null);
+  const tier = choice ?? item.tier;
+  const choose = (next: KeyTier) => {
+    const saving = wanted.current !== null;
+    wanted.current = next;
+    setChoice(next);
+    // Arrow keys pass through a tier on the way to another: the save under
+    // way goes on to the last one, so two never race.
+    if (saving) return;
+    void save
+      .run(async () => {
+        let sent: KeyTier | null = null;
+        while (wanted.current && wanted.current !== sent) {
+          const tier: KeyTier = (sent = wanted.current);
+          await setAgentKeyTier(api, id, tier).catch((cause: unknown) => {
+            throw new Error(failureText(cause, tierFailure), { cause });
+          });
+          queries.setQueryData<AgentKey[]>(keysKey, (list) =>
+            list?.map((key) => (key.id === id ? { ...key, tier } : key)),
+          );
+        }
+      })
+      .then(() => {
+        wanted.current = null;
+        setChoice(null);
+        void queries.invalidateQueries({ queryKey: ["account", "audit"] });
+      });
+  };
+  return (
+    <ExpandRow
+      presence={presence}
+      item={`key:${item.name}`}
+      name={item.name}
+      title={`${item.name}\n${used(item, localTime)}`}
+      save={save.state}
+      error={save.error}
+      open={open}
+      onOpenChange={onOpenChange}
+      body={
+        <RowForm
+          label={`钥匙：${item.name}`}
+          start={
+            <Button
+              variant="text"
+              className="ui-button-danger"
+              aria-label={`吊销：${item.name}`}
+              isPending={revoke.isPending}
+              confirm={{
+                title: `吊销「${item.name}」？`,
+                description: "吊销后用这把钥匙的 Agent 立即断开。",
+                confirmLabel: "吊销",
+              }}
+              onPress={() => revoke.mutate()}
+            >
+              吊销
+            </Button>
+          }
+          end={
+            item.createdAt ? (
+              <span
+                className="settings-key-time"
+                title={localTime(item.createdAt)}
+              >
+                创建于 {shortTime(item.createdAt)}
+              </span>
+            ) : null
+          }
+        >
+          {tier && item.tierEditable ? (
+            <TierLine value={tier} onChange={choose} />
+          ) : null}
+          {revoke.isError ? (
+            <FormNote tone="problem" role="alert">
+              {failureText(revoke.error)}
+            </FormNote>
+          ) : null}
+        </RowForm>
+      }
+    >
+      <TierName tier={tier} />
+      <span className="settings-key-time">{used(item, shortTime)}</span>
+    </ExpandRow>
+  );
+}
 
 /**
  * Agent 钥匙 (page specs “设置 → Agent 接入”; technical 10, 9): the keys this
- * account made, one row each, opening to 吊销; an administrator's key file
- * is a row of its own that is not revoked here.
+ * account made, one row each; an administrator's key file is a row of its
+ * own that is neither revoked nor given another tier here.
  */
 function AgentKeys() {
-  const api = useApi(),
-    queries = useQueryClient();
+  const api = useApi();
   const [open, setOpen] = useState<string | null>(null);
   const keys = useQuery({
     queryKey: keysKey,
     queryFn: ({ signal }) => listAgentKeys(api, signal),
-  });
-  const revoke = useMutation({
-    mutationFn: (id: string) => revokeAgentKey(api, id),
-    onSettled: () => void queries.invalidateQueries({ queryKey: keysKey }),
   });
   const rows = usePresenceList(
     keys.data ?? [],
@@ -166,7 +320,7 @@ function AgentKeys() {
           正在读取钥匙…
         </p>
       ) : (
-        <Rows label="Agent 钥匙">
+        <Rows label="Agent 钥匙" className="settings-keys">
           {rows.map(({ key: id, item: key, state }) =>
             key.kind === "key-file" || !key.revocable || !key.id ? (
               <Row
@@ -175,53 +329,22 @@ function AgentKeys() {
                 item={`key:${key.name}`}
                 name={key.kind === "key-file" ? "原 Web 密钥" : key.name}
               >
-                {key.kind === "key-file" ? "在服务器的密钥文件中" : used(key)}
+                <TierName tier={key.tier} />
+                <span className="settings-key-time">
+                  {key.kind === "key-file"
+                    ? "在服务器的密钥文件中"
+                    : used(key, shortTime)}
+                </span>
               </Row>
             ) : (
-              <ExpandRow
+              <KeyRow
                 key={id}
+                id={key.id}
+                item={key}
                 presence={state}
-                item={`key:${key.name}`}
-                name={key.name}
                 open={open === key.id}
-                onOpenChange={(value) => setOpen(value ? key.id! : null)}
-                body={
-                  <RowForm
-                    label={`钥匙：${key.name}`}
-                    start={
-                      <Button
-                        variant="text"
-                        className="ui-button-danger"
-                        aria-label={`吊销：${key.name}`}
-                        isPending={
-                          revoke.isPending && revoke.variables === key.id
-                        }
-                        confirm={{
-                          title: `吊销「${key.name}」？`,
-                          description: "吊销后用这把钥匙的 Agent 立即断开。",
-                          confirmLabel: "吊销",
-                        }}
-                        onPress={() => revoke.mutate(key.id!)}
-                      >
-                        吊销
-                      </Button>
-                    }
-                  >
-                    {revoke.isError && revoke.variables === key.id ? (
-                      <FormNote tone="problem" role="alert">
-                        {failureText(revoke.error)}
-                      </FormNote>
-                    ) : null}
-                  </RowForm>
-                }
-              >
-                <span
-                  title={key.createdAt ? localTime(key.createdAt) : undefined}
-                >
-                  {key.createdAt ? `创建于 ${shortTime(key.createdAt)}` : null}
-                </span>
-                <span className="settings-quiet">{used(key)}</span>
-              </ExpandRow>
+                onOpenChange={(value) => setOpen(value ? key.id : null)}
+              />
             ),
           )}
           <ExpandRow
@@ -229,7 +352,12 @@ function AgentKeys() {
             name="新建钥匙"
             open={open === "new"}
             onOpenChange={(value) => setOpen(value ? "new" : null)}
-            body={<NewKey onClose={() => setOpen(null)} />}
+            body={
+              <NewKey
+                tiered={keys.data.every((key) => key.tier)}
+                onClose={() => setOpen(null)}
+              />
+            }
           />
         </Rows>
       )}

@@ -217,6 +217,7 @@ export function ExpandRow({
   body,
   add = false,
   disabled = false,
+  title,
   ...props
 }: RowShared & {
   open: boolean;
@@ -226,6 +227,8 @@ export function ExpandRow({
   /** The list's last row, “＋ 添加……”. */
   add?: boolean;
   disabled?: boolean;
+  /** On hover, what the row had no room for. */
+  title?: string;
 }) {
   const panel = useId();
   return (
@@ -241,6 +244,7 @@ export function ExpandRow({
           type="button"
           className="ui-row-hit"
           aria-label={textOf(props.name, props.label)}
+          title={title}
           aria-expanded={open}
           aria-controls={panel}
           disabled={disabled}

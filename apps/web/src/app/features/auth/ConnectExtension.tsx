@@ -28,6 +28,9 @@ const said = (who: SignedIn) =>
     ? who.username
     : `${who.displayName}（${who.username}）`;
 
+/** What the extension's key may do: always the highest tier. */
+const MAY = "能整理与导入文献、取 PDF、解析和加工，会联网或花钱";
+
 export function ConnectExtension() {
   const parameters = new URLSearchParams(location.search);
   const request = parameters.get("request") ?? "";
@@ -104,8 +107,8 @@ export function ConnectExtension() {
           </p>
           <p className="auth-rule">
             {card.accounts
-              ? "扩展会得到一把钥匙，列在“设置 → Agent 接入”里，可以随时收回。"
-              : "扩展会得到这个文献库的密钥。"}
+              ? `扩展会得到一把“联网与加工”的钥匙，${MAY}；它列在“设置 → Agent 接入”里，可以随时收回。`
+              : `扩展会得到这个文献库的密钥，${MAY}。`}
           </p>
           <p className="auth-error" role="alert" aria-live="polite">
             {error}
