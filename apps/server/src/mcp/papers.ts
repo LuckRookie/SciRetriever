@@ -58,3 +58,19 @@ export async function papersNamed(
     );
   return [...ids].map((id) => known.get(id)!);
 }
+
+/** Those of these ids that are still there, read together. */
+export async function papersHere(
+  q: QueryApplication,
+  ids: readonly string[],
+): Promise<ReadonlyMap<string, LiteratureSearchItem>> {
+  const literature_ids = [...new Set(ids)] as LiteratureId[];
+  return new Map(
+    literature_ids.length
+      ? (await q.query!.targetedSnapshot({ literature_ids })).items.map((p) => [
+          idOf(p),
+          p,
+        ])
+      : [],
+  );
+}

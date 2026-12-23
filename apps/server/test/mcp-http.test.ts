@@ -987,7 +987,7 @@ it.each(["password", "api-key"] as const)(
         "status",
         "organize",
         "export",
-        "add_literatures",
+        "add",
         "more_tools",
         "call_readonly_tool",
         "call_write_tool",

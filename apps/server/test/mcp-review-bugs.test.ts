@@ -22,6 +22,7 @@ import {
 } from "../src/mcp/tools.js";
 
 const EXPECTED_DESTRUCTIVE_TOOLS = new Set([
+  "jobs",
   "filters_manage",
   "organize",
   "annotate",
@@ -85,7 +86,8 @@ describe("MCP and task review bug regressions (Task 25)", () => {
     // C-1: all QUERY_TOOLS are read-only, omit destructiveHint, and have openWorldHint: false.
     // Only these also write; a server started to read refuses that itself.
     for (const t of QUERY_TOOLS.filter(
-      (t) => !["annotate", "folders", "organize"].includes(t.name),
+      (t) =>
+        !["add", "annotate", "folders", "jobs", "organize"].includes(t.name),
     )) {
       expect(t.annotations?.readOnlyHint, t.name).toBe(true);
       expect("destructiveHint" in (t.annotations ?? {}), t.name).toBe(false);

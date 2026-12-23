@@ -26,6 +26,9 @@ const READ = "read";
 const LOCAL = "organize-intake";
 const HIGHEST = "network-process";
 
+/** Done when nothing else is said, and only reads. */
+const unsaid = ({ do: doing }: Readonly<Record<string, unknown>>) =>
+  [undefined, null, ""].includes(doing as string) ? READ : undefined;
 const controlTask: McpToolAccessRule = Object.freeze({
   default: HIGHEST,
   operationField: "action",
@@ -109,6 +112,7 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<
 
   // Local organization, offline draft/proofread/extraction writes, and local intake.
   organize: LOCAL,
+  add: LOCAL,
   annotate: LOCAL,
   folders_manage: LOCAL,
   filters_manage: LOCAL,
@@ -148,13 +152,17 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<
   cleanup_extractions: LOCAL,
 
   // Operation-sensitive write/network/model tools.
-  // Listing only reads, and is what is done when nothing else is said.
   folders: Object.freeze({
     default: LOCAL,
     operationField: "do",
     byOperation: Object.freeze({ list: READ }),
-    resolve: ({ do: doing }: Readonly<Record<string, unknown>>) =>
-      [undefined, null, ""].includes(doing as string) ? READ : undefined,
+    resolve: unsaid,
+  }),
+  jobs: Object.freeze({
+    default: HIGHEST,
+    operationField: "do",
+    byOperation: Object.freeze({ show: READ, pause: LOCAL, cancel: LOCAL }),
+    resolve: unsaid,
   }),
   tags_manage: Object.freeze({
     default: HIGHEST,

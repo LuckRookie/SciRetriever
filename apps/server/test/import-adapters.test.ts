@@ -333,7 +333,7 @@ it("aligns every intake pathway across Web, Agent (MCP or skill script) and skil
   );
   const importMd = skillDoc("import.md");
   expect(webTabs.has("files")).toBe(true);
-  expect(importMd).toContain("import_bibliography");
+  expect(importMd).toContain("`file_text`");
   for (const f of INTAKE_BIBLIOGRAPHY_FORMATS) {
     expect(adapters.has(f), `adapter:${f}`).toBe(true);
     expect(webFormats.has(f), `web:${f}`).toBe(true);
@@ -344,7 +344,7 @@ it("aligns every intake pathway across Web, Agent (MCP or skill script) and skil
   // 2. Remaining adapter/service formats + the 4 non-adapter pathways.
   // [web (tab id or file:<rel>:<tok>), agent (py:<script> or <tool[.field],...>), skill (<md>:<tok>)]
   const rows: Record<string, [string | null, string | null, string]> = {
-    lookup: ["lookup", "add_literatures.lines", "import.md:add_literatures"],
+    lookup: ["lookup", "add.lines", "import.md:`add`"],
     file: ["files", "py:import_files.py", "import.md:import_files.py"],
     "zotero-api": [
       null,

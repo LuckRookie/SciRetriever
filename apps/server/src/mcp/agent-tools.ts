@@ -1,9 +1,11 @@
+import { ADD_TOOL, addPapers } from "./add.js";
 import { annotate, ANNOTATE_TOOL } from "./annotate/annotate.js";
 import { FIND_TOOL } from "./find/arguments.js";
 import { findPapers } from "./find/finder.js";
 import type { AgentWork } from "./agent-tool.js";
 import { EXPORT_TOOL, exportPapers } from "./export.js";
 import { FOLDERS_TOOL, manageFolders } from "./folders.js";
+import { JOBS_TOOL, manageJobs } from "./jobs/jobs.js";
 import { LOOK_TOOL, lookAtPages } from "./look/look.js";
 import { SHOW_TOOL, showToPerson } from "./look/show.js";
 import { ORGANIZE_TOOL, organizePapers } from "./organize.js";
@@ -20,6 +22,8 @@ export const AGENT_TOOLS = [
   FOLDERS_TOOL,
   ORGANIZE_TOOL,
   EXPORT_TOOL,
+  ADD_TOOL,
+  JOBS_TOOL,
 ];
 /** Those about the open Web pages, which only HTTP has. */
 export const PAGE_TOOLS = [LOOK_TOOL, SHOW_TOOL];
@@ -34,6 +38,8 @@ export const AGENT_TOOL_WORK: ReadonlyMap<string, AgentWork> = new Map<
   [FOLDERS_TOOL.name, manageFolders],
   [ORGANIZE_TOOL.name, organizePapers],
   [EXPORT_TOOL.name, exportPapers],
+  [ADD_TOOL.name, addPapers],
+  [JOBS_TOOL.name, manageJobs],
   [LOOK_TOOL.name, lookAtPages],
   [SHOW_TOOL.name, showToPerson],
 ]);

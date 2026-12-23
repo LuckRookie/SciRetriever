@@ -1235,7 +1235,7 @@ MaterialRef 的目标设计将已接纳 Asset/关系和 hash 作为最小材料�
 
 入库批次的过程（实现中为 `ImportSessionService`）由 Entry 编排，Literature 拥有身份和书目接纳。中性 `ImportRecord` 组合外部编号、现有 `LiteratureMetadata`、原始 source_type、组引用、用户标签、文件、批注，以及链接与笔记（[6.4.10](#6410-条目文件与报告的字段)）；`ImportGroup` 表达来源分组树，`ImportFile` 表达附件编号、文件名、媒体类型、首选状态及可选大小/SHA-256。首选的文件是主 PDF 的候选，其余文件是附件（[5.6](#56-附件)）。外部编号和本系统的稳定文献标识分开。精确类型在 `packages/contracts/src/import-sessions.ts`，HTTP、上限及错误见[入库 HTTP](01-product-interface.md#242-入库-http)。
 
-`literature/import-adapters.ts` 统一登记 `records`、BibTeX/BibLaTeX、RIS、CSL JSON；适配器为纯函数，原始数据进，中性记录与不导入的内容计数出，不联网、不读文件、不写库。书目格式沿用原 decoder；单条解析/最小身份不合格计 rejected，其它记录继续。外部工具原始对象、同步状态、插件字段和笔记不扩展 LiteratureMetadata；一般书目文件中的批注只分类计数，supported 进入 deferred，不写入阅读批注；从 Zotero 导入的批注见 [6.4.13](#6413-从-zotero-导入批注)。网页、文件与 Zotero 的适配器，以及条目的最低条件，见 [6.4.1](#641-条目与格式)。
+`literature/import-adapters.ts` 统一登记 `records`、BibTeX/BibLaTeX、RIS、CSL JSON；适配器为纯函数，原始数据进，中性记录与不导入的内容计数出，不联网、不读文件、不写库。书目格式沿用原 decoder；单条解析/最小身份不合格计 rejected，其它记录继续。书目文件里两条用了同一个引用键（BibTeX 的键、RIS 的 `ID`、CSL 的 `id`）时，后一条另起一个外部编号，两条都照身份规则认：内容相同的认成同一篇，不同的各自入库；`records` 格式里外部编号重复仍拒绝（`intake-data-conflict`）。外部工具原始对象、同步状态、插件字段和笔记不扩展 LiteratureMetadata；一般书目文件中的批注只分类计数，supported 进入 deferred，不写入阅读批注；从 Zotero 导入的批注见 [6.4.13](#6413-从-zotero-导入批注)。网页、文件与 Zotero 的适配器，以及条目的最低条件，见 [6.4.1](#641-条目与格式)。
 
 书目会话从 BibTeX/BibLaTeX 的 `file` 和 RIS 的各条 `L1` 读取附件。`file` 按未转义的分号分附件，支持 `说明:路径:媒体类型`、`:路径:PDF` 与单独路径；冒号、分号、反斜杠的转义在拆分后还原，Windows 盘符属于路径。`L1` 每条为完整路径，不按冒号或分号拆分；CSL JSON 没有标准附件字段，不推断 files。媒体类型为 application/pdf、类型名为 PDF，或文件名扩展名为 .pdf（均忽略大小写）时视作 PDF；每条记录的第一个有效 PDF 输出 `preferred:true`、media_type=application/pdf，大小和哈希为空。
 

@@ -45,6 +45,10 @@ export const EXPORT_TOOL: Tool = {
         enum: Object.keys(FORMATS),
         default: "bibtex",
       },
+      no_abstracts: {
+        type: "boolean",
+        description: "Leave them out; a reference list has no use for them.",
+      },
       more: text(40, "From the last answer, with everything else unchanged."),
     },
     additionalProperties: false,
@@ -74,6 +78,14 @@ function lacks(paper: NamedPaper): string {
     .join("、");
 }
 
+const withoutAbstract = (paper: NamedPaper): NamedPaper => ({
+  ...paper,
+  literature: {
+    ...paper.literature,
+    metadata: { ...paper.literature.metadata, abstract: null },
+  },
+});
+
 /** The `export` tool. */
 export const exportPapers: AgentWork = (q, input, signal) =>
   inWords(q, signal, async () => {
@@ -81,11 +93,13 @@ export const exportPapers: AgentWork = (q, input, signal) =>
       papers,
       folder,
       format = "bibtex",
+      no_abstracts: bare,
       more,
     } = takeArguments(EXPORT_TOOL, input) as {
       readonly papers?: readonly string[];
       readonly folder?: string;
       readonly format?: BibliographyFormat;
+      readonly no_abstracts?: true;
       readonly more?: string;
     };
     if (!papers === !folder)
@@ -116,7 +130,7 @@ export const exportPapers: AgentWork = (q, input, signal) =>
         );
     } else all = [...(await papersNamed(q, papers))];
     // The order is the same each time, and so is the code while nothing moved.
-    const code = codeOf([format, ...all.map(idOf)]),
+    const code = codeOf([format, String(bare), ...all.map(idOf)]),
       [, from = "0", known] =
         /^(\d{1,9})\.([\da-f]{8})$/u.exec(more ?? "") ?? [],
       start = Number(from);
@@ -129,7 +143,9 @@ export const exportPapers: AgentWork = (q, input, signal) =>
     let size = 0,
       end = start;
     while (end < all.length && end - start < MOST) {
-      const part = encoder.encode([all[end]!]);
+      const part = encoder.encode([
+        bare ? withoutAbstract(all[end]!) : all[end]!,
+      ]);
       if (size && size + part.length > ANSWER_BYTES) break;
       parts.push(part);
       size += part.length;
@@ -155,7 +171,7 @@ export const exportPapers: AgentWork = (q, input, signal) =>
       ].join("\n"),
       next: lines([
         left > 0 &&
-          `还没有完。${place ? "" : "papers 照原样再写一遍，"}接着取：${args({ folder: place?.folder_id, format, more: `${end}.${code}` })}。各段按次序接起来就是完整的一份，每一段都从新的一行开始。`,
+          `还没有完。${place ? "" : "papers 照原样再写一遍，"}接着取：${args({ folder: place?.folder_id, format, more: `${end}.${code}` })}${bare ? ", no_abstracts: true" : ""}。各段按次序接起来就是完整的一份，每一段都从新的一行开始。`,
         gone > 0 && `其中 ${gone} 篇在“最近删除”里。`,
         file !== written && "有的字段里有方块字符，已换成“|”。",
         wanting.length > 0 &&

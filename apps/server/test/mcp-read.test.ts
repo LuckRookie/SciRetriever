@@ -477,12 +477,12 @@ describe("read: papers with only a PDF", () => {
     expect(huge.error).toBe(true);
     expect(huge.text.length).toBeLessThan(500);
     const flood = await mcp.read({ paper, section: "a".repeat(2_000_000) });
-    expect(flood.text).toContain("payload exceeds size limit");
+    expect(flood.text).toContain("section 太长");
     await said({ paper, pages: ["3"] }, "pages 要写成一个字符串");
     await said({}, "缺少 paper", "先用 find");
     await said({ paper: "Film growth" }, "先用 find");
     await said({ paper: randomUUID() }, "用 find 按标题");
-    await said({ paper: "10.1000/none" }, "add_literatures");
+    await said({ paper: "10.1000/none" }, "用 add 加进来");
     await said({ paper, pages: "1", as: "translation" }, "没有译文");
     await said({ paper, part: "overview" }, "没有概览");
     await said({ paper, file: "SI.pdf" }, "没有附件");

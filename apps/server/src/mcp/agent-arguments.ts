@@ -21,15 +21,18 @@ export const listField = (
   maxItems: number,
   maxLength: number,
   description?: string,
+  /** 0 when blank ones are to be passed over. */
+  minLength = 1,
 ) => ({
-  ...{ type: "array", items: { ...textField(maxLength), minLength: 1 } },
+  ...{ type: "array", items: { ...textField(maxLength), minLength } },
   maxItems,
   ...(description ? { description } : {}),
 });
 
-type Given = Readonly<Record<string, string | number | readonly string[]>>;
+type Value = string | number | true | readonly string[];
+type Given = Readonly<Record<string, Value>>;
 interface Field {
-  readonly type: "string" | "integer" | "array";
+  readonly type: "string" | "integer" | "array" | "boolean";
   readonly items?: Pick<Field, "minLength" | "maxLength">;
   readonly enum?: readonly string[];
   readonly minLength?: number;
@@ -49,7 +52,7 @@ export function takeArguments(
   lines = false,
 ): Given {
   const fields = inputSchema.properties as unknown as Record<string, Field>,
-    given: Record<string, string | number | readonly string[]> = {};
+    given: Record<string, Value> = {};
   for (const [name, raw] of Object.entries(args)) {
     if (!Object.hasOwn(fields, name))
       throw new ReadProblem(
@@ -57,12 +60,21 @@ export function takeArguments(
       );
     const field = fields[name]!,
       list = Array.isArray(raw) ? (raw as unknown[]) : [raw];
+    // Not set and set to false are the same.
+    if (field.type === "boolean") {
+      const set = String(raw ?? "").toLowerCase();
+      if (!["", "true", "false"].includes(set))
+        throw new ReadProblem(`${name} 要写成 true 或 false。`);
+      if (set === "true") given[name] = true;
+      continue;
+    }
     const filled = Array.isArray(raw) && !!field.items?.minLength;
     if (!list.length || (!filled && list.every((v) => v === null || v === "")))
       continue;
     const values = list.map((v) =>
       typeof v === "string" || typeof v === "number"
         ? String(v)
+            .replace(/\r\n?/gu, "\n")
             .replace(lines ? /\p{Cs}|[^\P{Cc}\n]/gu : /\p{Cs}|\p{Cc}/gu, " ")
             .trim()
         : v === null

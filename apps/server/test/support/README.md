@@ -8,6 +8,7 @@
 
 - [fake-provider-server.ts](fake-provider-server.ts)：本地回环假模型服务、合成 TLS 探测 seam 与最小结构化 Agent 调用构造器。
 - [mcp-bugfix-harness.ts](mcp-bugfix-harness.ts)：离线文献库应用、内存 MCP 客户端连接与合成文献构造辅助。
+- [synthetic-work.ts](synthetic-work.ts)：假书目来源对一篇文献的回答。
 
 ## 放置边界
 

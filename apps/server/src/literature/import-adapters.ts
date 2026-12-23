@@ -94,6 +94,33 @@ export function bibliographyAdapter(
     },
   };
 }
+/**
+ * One part of a bibliography file, its repeats told apart across the parts of
+ * its batch (6.4.14): an entry whose key was used before gets a name of its
+ * own, so that both are looked at; an attachment named before stays with the
+ * first. Parts come in sequence order.
+ */
+export function tellRepeatsApart(
+  data: ImportAdapterResult,
+  sequence: number,
+  seen: { readonly records: Set<string>; readonly files: Set<string> },
+): ImportAdapterResult {
+  return {
+    ...data,
+    items: data.items.map((item) => {
+      if (!item.record) return item;
+      let { external_id } = item.record;
+      if (seen.records.has(external_id))
+        external_id = `${external_id.slice(0, 200)}#${sequence}:${item.record_index}`;
+      seen.records.add(external_id);
+      const files = item.record.files.filter(
+        (f) => !seen.files.has(f.external_id),
+      );
+      for (const f of files) seen.files.add(f.external_id);
+      return { ...item, record: { ...item.record, external_id, files } };
+    }),
+  };
+}
 /** New formats register pure adapters here; session and authentication remain unchanged. */
 export function importAdapters(
   additional: readonly ImportAdapter[] = [],

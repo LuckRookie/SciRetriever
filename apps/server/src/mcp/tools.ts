@@ -1497,11 +1497,9 @@ export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "organize",
   "export",
   "tags_query",
-  "add_literatures",
+  "add",
   "acquire_pdf",
-  "list_tasks",
-  "inspect_task",
-  "task_run",
+  "jobs",
 ] as const;
 
 /** Single source of truth for HTTP MCP on-demand topics (ADR 0078, revised 2026-12-21). */
@@ -1573,8 +1571,9 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "intake",
     title: "入库",
     summary:
-      "Import bibliography, list/inspect/rename/withdraw/restore intake batches, discover metadata or citations, look up missing bibliography, preview PDF acquisition, and upload PDFs over MCP.",
+      "Add from a parsed reference (add_literatures; for the rest use add), import bibliography, list/inspect/rename/withdraw/restore intake batches, discover metadata or citations, look up missing bibliography, preview PDF acquisition, and upload PDFs over MCP.",
     tools: [
+      "add_literatures",
       "import_bibliography",
       "intake_batches",
       "intake_batch_status",
@@ -1598,8 +1597,16 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "tasks",
     title: "任务",
     summary:
-      "Read task alias (read_task), create or control durable jobs, and estimate token/model usage.",
-    tools: ["read_task", "control_task", "create_task", "usage_estimate"],
+      "Read or control durable jobs by older tools (jobs does both), create them, and estimate token/model usage.",
+    tools: [
+      "list_tasks",
+      "inspect_task",
+      "read_task",
+      "task_run",
+      "control_task",
+      "create_task",
+      "usage_estimate",
+    ],
   },
   {
     topic: "processing",

@@ -7,8 +7,6 @@ import { expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
-  EMPTY_METADATA,
-  parseMetadataObservation,
   type Identifier,
   type IntakeLookupResult,
 } from "@sciretriever/contracts";
@@ -19,51 +17,8 @@ import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { IntakeRecognitionService } from "../src/literature/intake-recognition.js";
 import { lookupLines } from "../src/literature/lookup-adapter.js";
+import { syntheticWork as work } from "./support/synthetic-work.js";
 
-function work(
-  title: string,
-  doi: string,
-  source = "crossref",
-  family = "Tester",
-) {
-  return parseMetadataObservation({
-    observation_id: randomUUID(),
-    metadata: {
-      ...EMPTY_METADATA,
-      title,
-      publication_year: 2026,
-      authors: [
-        {
-          kind: "person",
-          display_name: `Ada ${family}`,
-          given_name: "Ada",
-          family_name: family,
-          orcid: null,
-          affiliations: [],
-        },
-      ],
-      identifiers: [{ namespace: "doi", value: doi }],
-    },
-    provenance: {
-      provenance_id: randomUUID(),
-      source_kind: "metadata-provider",
-      source_name: source,
-      source_record_id: doi,
-      observed_at: "2026-11-25T00:00:00Z",
-      input_sha256: "a".repeat(64),
-      parameters_sha256: null,
-    },
-    source_type: null,
-    source_type_mapping_version: null,
-    version_role: null,
-    version_links: [],
-    declared_keywords: [],
-    reference_texts: [],
-    reference_count: null,
-    cited_by_count: null,
-    asset_hints: [],
-  });
-}
 const KNOWN = work("Nitrogen rich heterocycles by design", "10.5555/known"),
   UNIQUE = work("A uniquely titled synthetic survey", "10.5555/unique"),
   TWIN_A = work("Twin titled synthetic article", "10.5555/twin-a"),

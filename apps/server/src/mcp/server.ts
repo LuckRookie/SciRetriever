@@ -123,6 +123,8 @@ export interface McpOptions {
   readonly applicationFactory?: () => Promise<Application>;
   readonly queryFactory?: () => Promise<QueryApplication>;
   readonly now?: () => number;
+  /** How long `add` waits; tests give less. */
+  readonly patience?: number;
 }
 function unavailable(): never {
   throw Object.assign(new Error("capability unavailable"), {
@@ -1086,14 +1088,15 @@ export function createMcpServer(options: McpOptions = {}) {
         name === "proofread_save"
           ? MCP_PROOFREAD_SAVE_MAX_BYTES
           : MCP_TOOL_PAYLOAD_MAX_BYTES;
-      if (payloadBytes > payloadLimit)
+      // Those of `work` hold each of their arguments to its own length.
+      const work = AGENT_TOOL_WORK.get(name);
+      if (!work && payloadBytes > payloadLimit)
         throw new McpValidationError("invalid-request", [
           {
             path: "$",
             reason: `payload exceeds size limit (${payloadBytes} bytes > ${payloadLimit} bytes); split large inputs across calls`,
           },
         ]);
-      const work = AGENT_TOOL_WORK.get(name);
       if (!work && validator && !validator(args))
         throw new McpValidationError(
           "invalid-request",
@@ -1102,13 +1105,11 @@ export function createMcpServer(options: McpOptions = {}) {
       const isImageTool =
         name === "proofread_page" ||
         (name === "document_inspect" && args.operation === "resource");
+      const client = server.getClientVersion()?.name;
       const actor =
         options.httpAccess?.actor ??
-        (server.getClientVersion()?.name
-          ? `mcp:${server
-              .getClientVersion()!
-              .name.replace(/[\p{Cc}\p{Cf}]/gu, "")
-              .slice(0, 80)}`
+        (client
+          ? `mcp:${client.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 80)}`
           : machineActor("mcp"));
       return await withActivity({ actor }, async () =>
         work

@@ -194,6 +194,7 @@ describe("what each tool needs", () => {
       "verify_projections",
     ]);
     for (const name of [
+      "add",
       "add_literatures",
       "import_bibliography",
       "supplement_pdf_upload",
@@ -497,7 +498,7 @@ describe("keys of three tiers through the portal", () => {
         `这把钥匙“${tier}”现在是“${["只读", "整理与导入", "联网与加工"][held]}”档`,
       );
       const listed = await rpc(key, "tools/list", {}, opened.session);
-      expect(listed.body.result.tools).toHaveLength(20);
+      expect(listed.body.result.tools).toHaveLength(18);
       for (const [needed, needs] of AGENT_KEY_TIERS.entries())
         for (const [name, args] of calls[needs]) {
           const answer = await call(key, opened.session, name, args),

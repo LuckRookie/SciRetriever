@@ -4,7 +4,7 @@
 
 ## 内容入口
 
-- [server.ts](server.ts)：共用 MCP 服务、工具调用与对象生命周期；HTTP 连接借用 Web owner、每次调用按它自己那把钥匙的档位核对，固定审计身份 `mcp:web-key`，`tools/list` 只列出核心工具（`HTTP_CORE_TOOL_NAMES`，16 个）与 `more_tools`、`call_readonly_tool`、`call_write_tool`、`call_tool`（`call_write_tool` 的别名）；其余 105 个工具按 `HTTP_ON_DEMAND_TOPICS` 的 9 个类别按需取用（`more_tools` 支持 `{}`、`{topic}` 与单工具完整定义 `{tool}`），服务端按“工具 + 具体操作”的访问分类表校验（`call_readonly_tool` 只放行只读，`call_write_tool`/`call_tool` 放行已登记的写入/联网/加工及只读按需工具），复用与直接调用相同的校验、执行、错误、审计与操作记录路径，关闭连接不关闭共享 owner；stdio 照旧列出全部工具且不提供 `more_tools`/`call_*_tool`。`discover_metadata`（`providers` 可省略，省略时用配置默认来源；回执含 `{job_id, scan_limit?, providers}` 标明生效上限）、`discover_citations`（支持单个 `seed_literature_id` 或 1–1,000 个 `seed_literature_ids`，`direction` 默认 `both`，`result_limit` 省略时默认 `200`、显式传 `null` 不限；回执含 `{job_id, result_limit, scan_limit}`）与 `lookup_metadata` 准入后保存并在服务进程启动元数据任务，立即返回。
+- [server.ts](server.ts)：共用 MCP 服务、工具调用与对象生命周期；HTTP 连接借用 Web owner、每次调用按它自己那把钥匙的档位核对，固定审计身份 `mcp:web-key`，`tools/list` 只列出核心工具（`HTTP_CORE_TOOL_NAMES`）与 `more_tools`、`call_readonly_tool`、`call_write_tool`、`call_tool`（`call_write_tool` 的别名）；其余工具按 `HTTP_ON_DEMAND_TOPICS` 的 9 个类别按需取用（`more_tools` 支持 `{}`、`{topic}` 与单工具完整定义 `{tool}`），服务端按“工具 + 具体操作”的访问分类表校验（`call_readonly_tool` 只放行只读，`call_write_tool`/`call_tool` 放行已登记的写入/联网/加工及只读按需工具），复用与直接调用相同的校验、执行、错误、审计与操作记录路径，关闭连接不关闭共享 owner；stdio 照旧列出全部工具且不提供 `more_tools`/`call_*_tool`。`discover_metadata`（`providers` 可省略，省略时用配置默认来源；回执含 `{job_id, scan_limit?, providers}` 标明生效上限）、`discover_citations`（支持单个 `seed_literature_id` 或 1–1,000 个 `seed_literature_ids`，`direction` 默认 `both`，`result_limit` 省略时默认 `200`、显式传 `null` 不限；回执含 `{job_id, result_limit, scan_limit}`）与 `lookup_metadata` 准入后保存并在服务进程启动元数据任务，立即返回。
 - [access-classification.ts](access-classification.ts)：MCP 工具 + 具体操作的访问分类表（`MCP_TOOL_ACCESS_TABLE`、`classifyMcpToolCall`、`assertMcpAccessTableComplete`），每项直接写档位（`read` / `organize-intake` / `network-process`），供钥匙分档检查（`server.ts` 的 `invokeTool`，所有调用的唯一入口）与 `call_readonly_tool` 共用，启动时校验与已声明工具集合一致。
 - [key-tier.ts](key-tier.ts)：钥匙档位在 MCP 里的三件事：把请求的钥匙（档位与名字）随 SDK 的 `authInfo` 交给它带来的调用，连接时的说明，档位不够时的回答（文字工具一句话，其他工具 `failure`）。
 - [public-configuration.ts](public-configuration.ts)：`configuration_read` 专用的公开配置快照投影（`readMcpPublicConfigurationSnapshot`），多账号复用 `LayeredConfigurationOwner.readPublicSnapshot()`、单库读取后再经字段白名单裁剪，不输出凭据、密钥、私有服务/代理地址或服务器路径。
@@ -16,6 +16,8 @@
 - [quote/](quote/README.md)：`check_quote` 工具：核对一句引文是不是原话、出自哪里。
 - [look/](look/README.md)：`look` 与 `show` 工具：使用者打开着的网页在看什么，和放一处给他看。
 - [annotate/](annotate/README.md)：`annotate` 工具：划线、写笔记，改、去掉、放回；只有 PDF 的也能划。
+- [add.ts](add.ts)：`add` 工具：把几行标识、标题或一个书目文件交给入库批次，等几秒，再用 `jobs/` 的说法给出结果。
+- [jobs/](jobs/README.md)：`jobs` 工具：入库批次与后台任务合成一种“任务”，看结果，暂停、继续、重做、取消。
 - [folders.ts](folders.ts)：`folders` 工具：列出、新建、改名、移动、删除文件夹；写操作经 `executeMaintenance`，与 `folders_manage` 同一条路。
 - [organize.ts](organize.ts)：`organize` 工具：先把文献、文件夹、标签和书目全部核对，排成一串改动，再逐项经 `executeMaintenance` 写；只因某一篇而整批被拒时改为逐篇，说明哪几篇没成。
 - [export.ts](export.ts)：`export` 工具：书目按次给出，`more` 只记位置和范围的校验码。
@@ -30,7 +32,7 @@
 - [task-read-schema.ts](task-read-schema.ts)：`inspect_task`/`read_task` 共用的任务分页参数 schema 与参数/合同校验错误文案辅助。
 - [pdf-upload.ts](pdf-upload.ts)：当前连接的 PDF 磁盘暂存，按块增量 hash，无整文件内存分配或 16 MiB 上限；最多四个在途句柄、每块 192 KiB、十分钟过期，关闭/丢弃/提交后回收自身暂存。
 
-查询、任务投影、书目导入与提取交付复用 `entry/*-operations.ts`；MCP 不再暴露配置写入、预览、发布、应用、凭据变更与来源/服务探测工具（保留在 Web 与 CLI），只保留 `status`、`configuration_status` 与返回脱敏公开快照的 `configuration_read`。`prepare_extraction`、`read_extraction`、`read_extraction_receipt` 及上述只读配置工具属于只读工具组（`QUERY_TOOLS`），只读模式与维护模式均可用；其余写入/维护工具要求 `--maintenance`。PDF 提交以受控流交给入库公共文件通道：`commit_pdf_upload`（stdio 与 HTTP 会话均提供）保留 receipt 格式，`supplement_pdf_upload`（stdio 与 HTTP 均提供）返回 `{batch_id, file}` 并归入各自当天的补充文件开放批次。文件读取使用固定 hash 与有界块；`--workbench-url` 显式连接活 Web owner，提供 Browser 协作与服务任务调用。书目导入（`import_bibliography`）与指定文献（`add_literatures`，接受 `text`/`lines`（可选 `folder_ids`，最多 100 个已有文件夹 UUID）或单条参考文献 `from_reference: {literature_id, reference_id, doi?}`（不接受 `folder_ids`）三选一）同步完成，不启动其它批次的恢复/过期维护；在 stdio 与 HTTP 版均开放。
+查询、任务投影、书目导入与提取交付复用 `entry/*-operations.ts`；MCP 不再暴露配置写入、预览、发布、应用、凭据变更与来源/服务探测工具（保留在 Web 与 CLI），只保留 `status`、`configuration_status` 与返回脱敏公开快照的 `configuration_read`。`prepare_extraction`、`read_extraction`、`read_extraction_receipt` 及上述只读配置工具属于只读工具组（`QUERY_TOOLS`），只读模式与维护模式均可用；其余写入/维护工具要求 `--maintenance`。PDF 提交以受控流交给入库公共文件通道：`commit_pdf_upload`（stdio 与 HTTP 会话均提供）保留 receipt 格式，`supplement_pdf_upload`（stdio 与 HTTP 均提供）返回 `{batch_id, file}` 并归入各自当天的补充文件开放批次。文件读取使用固定 hash 与有界块；`--workbench-url` 显式连接活 Web owner，提供 Browser 协作与服务任务调用。书目导入（`import_bibliography`）与指定文献（`add_literatures`）同步完成，不启动其它批次的恢复/过期维护；在 stdio 与 HTTP 版均开放。
 
 `search_library` 接受完整的 LibraryQuery，包括主 PDF 默认文本的等级和初稿事实筛选、四种事实降序及分页，且每条结果直接携带默认可读正文的 `document_version_id`（无可读正文时为 `null`）；`read_literature` 默认省略原始 `metadata_observations`（返回 `metadata_observations_count`），传 `include: ["observations"]` 显式包含，并返回主 PDF 事实与各 PDF 的 `default_text`；`archive_query` 在各部分返回同一默认版本的事实。读取这些计数只查 catalog，不形成初稿或启动校订。
 
@@ -38,7 +40,7 @@
 
 `library_counts` 的 full_text 按论文统计取得、未取得与其中已试完的数量；statuses、with_primary_pdf 按版本。它忽略 statuses、needs_manual_pdf 的当前选择，保留其它条件；has_primary_pdf 按版本筛选。全部数字来自同一只读快照。筛选计数超过一万个版本时带 `count_truncated`。用 `library_exact_count` 在长请求道计算精确聚合、分面或列表总数，响应带 `snapshot_at`。
 
-HTTP `/mcp` 每次请求经 `workbench/machine-http.ts` 与 `workbench/access.ts` 核验 `Authorization: Bearer <Web 密钥>`（拒绝查询串返回 400 `credential-in-url`，拒绝仅 Cookie 认证，不签发 Web Cookie），与 Web 登录共用常数时间比对（`scrypt` + `timingSafeEqual`）、失败计数与 60 秒锁定。每个请求按它自己那把钥匙的档位核对（不记在会话上），最高档可调用全部 `QUERY_TOOLS`、`MAINTENANCE_TOOLS` 以及 HTTP 专属的共同视野工具 `SHARED_VIEW_TOOLS`（`look`、`show` 与不再列出的 `shared_view_query`、`shared_view_show`，由工作台传入共享的 `SharedViewService`，stdio 模式不提供），但 `tools/list` 仅返回 16 个核心工具与 `more_tools`、`call_readonly_tool`、`call_write_tool`、`call_tool`（控制上下文占用），其余 105 个工具经 `more_tools` 按 9 个类别或单工具名 `{tool}` 查询定义、经 `call_readonly_tool`（仅放行只读，含 `reading` 下的 `search_unified` 统一检索）或 `call_write_tool`/`call_tool` 调用；审计身份固定为 `mcp:web-key`（或对应账号钥匙身份），受全库 64 会话上限约束；HTTP 请求上下文在交 SDK 前移除认证与非协议头。
+HTTP `/mcp` 每次请求经 `workbench/machine-http.ts` 与 `workbench/access.ts` 核验 `Authorization: Bearer <Web 密钥>`（拒绝查询串返回 400 `credential-in-url`，拒绝仅 Cookie 认证，不签发 Web Cookie），与 Web 登录共用常数时间比对（`scrypt` + `timingSafeEqual`）、失败计数与 60 秒锁定。每个请求按它自己那把钥匙的档位核对（不记在会话上），最高档可调用全部 `QUERY_TOOLS`、`MAINTENANCE_TOOLS` 以及 HTTP 专属的共同视野工具 `SHARED_VIEW_TOOLS`（`look`、`show` 与不再列出的 `shared_view_query`、`shared_view_show`，由工作台传入共享的 `SharedViewService`，stdio 模式不提供），但 `tools/list` 仅返回核心工具与 `more_tools`、`call_readonly_tool`、`call_write_tool`、`call_tool`（控制上下文占用），其余工具经 `more_tools` 按 9 个类别或单工具名 `{tool}` 查询定义、经 `call_readonly_tool`（仅放行只读，含 `reading` 下的 `search_unified` 统一检索）或 `call_write_tool`/`call_tool` 调用；审计身份固定为 `mcp:web-key`（或对应账号钥匙身份），受全库 64 会话上限约束；HTTP 请求上下文在交 SDK 前移除认证与非协议头。
 
 会话有数量与空闲上限，工作台关闭先排空 MCP，再关闭共享查询和业务服务；已提交任务仍由原 owner 管理。
 

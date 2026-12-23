@@ -17,6 +17,8 @@ export interface AgentHost {
   /** Whether anything may be written. */
   readonly maintenance?: boolean;
   readonly application: () => Promise<Application>;
+  /** How long `add` stands and waits; tests give less. */
+  readonly patience?: number;
   /** The open Web pages; none over stdio. */
   readonly sharedView?: SharedViewService;
 }

@@ -97,7 +97,10 @@ import type {
 import { FolderError, type FolderService } from "../literature/folders.js";
 import { activityContext } from "../logging/activity.js";
 import { IntakeWithdrawalService } from "../literature/intake-withdrawal.js";
-import { importAdapters } from "../literature/import-adapters.js";
+import {
+  importAdapters,
+  tellRepeatsApart,
+} from "../literature/import-adapters.js";
 import { SOURCE_TYPE_MAPPING_VERSION } from "../literature/metadata-types.js";
 import {
   type BibliographyInputFormat,
@@ -951,12 +954,12 @@ export class ImportSessionService extends ImportSessionReadService {
         kind: "group",
         id: g.external_id,
       }));
+      // A bibliography file may use one key or name one attachment twice;
+      // prepare tells them apart, so it is no staging conflict (6.4.14).
       for (const item of decoded.items)
-        if (item.record) {
+        if (item.record && !bibliography) {
           keys.push({ kind: "record", id: item.record.external_id });
-          // A bibliography file may name one attachment twice; the first
-          // record keeps it (prepare), so it is no staging conflict (6.4.14).
-          if (!s.metadata_only && !bibliography)
+          if (!s.metadata_only)
             for (const f of item.record.files)
               keys.push({ kind: "file", id: f.external_id });
         }
@@ -1032,24 +1035,11 @@ export class ImportSessionService extends ImportSessionReadService {
       }[] = [],
       annotationReasons = emptyIntakeAnnotationReasons(),
       notesTooLong: IntakeNoteTooLongItem[] = [];
-    const seenFiles = new Set<string>();
+    const seen = { records: new Set<string>(), files: new Set<string>() };
     for (const part of parts) {
       let data = await this.decodePart(s.format, part);
-      // Bibliography files: a later record naming an attachment reference
-      // already named loses it; the first keeps it (6.4.14). Parts come in
-      // sequence order.
       if ((INTAKE_BIBLIOGRAPHY_FORMATS as readonly string[]).includes(s.format))
-        data = {
-          ...data,
-          items: data.items.map((item) => {
-            const files = item.record?.files ?? [];
-            const kept = files.filter((f) => !seenFiles.has(f.external_id));
-            for (const f of kept) seenFiles.add(f.external_id);
-            return kept.length === files.length
-              ? item
-              : { ...item, record: { ...item.record!, files: kept } };
-          }),
-        };
+        data = tellRepeatsApart(data, part.sequence, seen);
       decoded.set(part.sequence, data);
       if (data.notes_too_long?.length) {
         for (const entry of data.notes_too_long) {

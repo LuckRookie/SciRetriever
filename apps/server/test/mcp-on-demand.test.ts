@@ -59,14 +59,16 @@ const SPEC_CORE_TOOLS = [
   "organize",
   "export",
   "tags_query",
-  "add_literatures",
+  "add",
   "acquire_pdf",
-  "list_tasks",
-  "inspect_task",
-  "task_run",
+  "jobs",
 ] as const;
 
 const MOVED_TO_ON_DEMAND = [
+  "add_literatures",
+  "list_tasks",
+  "inspect_task",
+  "task_run",
   "search_library",
   "search_context",
   "library_counts",
@@ -146,6 +148,7 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "notes_manage",
   ],
   intake: [
+    "add_literatures",
     "import_bibliography",
     "intake_batches",
     "intake_batch_status",
@@ -164,7 +167,15 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "discard_pdf_upload",
     "commit_pdf_upload",
   ],
-  tasks: ["read_task", "control_task", "create_task", "usage_estimate"],
+  tasks: [
+    "list_tasks",
+    "inspect_task",
+    "read_task",
+    "task_run",
+    "control_task",
+    "create_task",
+    "usage_estimate",
+  ],
   processing: [
     "processor_query",
     "submit_processor",
@@ -253,9 +264,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(123);
+    expect(catalogNames.length).toBe(125);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
-    for (const promoted of ["find", "check_quote", "task_run", "annotate"])
+    for (const promoted of ["find", "check_quote", "jobs", "annotate"])
       expect(HTTP_CORE_TOOL_NAMES).toContain(promoted);
     for (const removed of REMOVED_CONFIG_TOOLS)
       expect(declared.has(removed)).toBe(false);
@@ -302,7 +313,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_CORE_TOOL_NAMES.map((name) => declared.get(name)!),
       ...HTTP_DISCOVERY_TOOLS,
     ];
-    expect(listed).toHaveLength(20);
+    expect(listed).toHaveLength(18);
     for (const item of listed) {
       expect(
         (item.description ?? "").length,
@@ -349,9 +360,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         stdioClient.connect(sClientTr),
       ]);
 
-      // HTTP tools/list: exactly 20 tools (16 core + 4 discovery) and <= 28,000 chars serialized.
+      // HTTP tools/list: exactly 18 tools (14 core + 4 discovery) and <= 28,000 chars serialized.
       const httpList = await httpClient.listTools();
-      expect(httpList.tools).toHaveLength(20);
+      expect(httpList.tools).toHaveLength(18);
       expect(httpList.tools.map((t) => t.name)).toEqual([
         ...SPEC_CORE_TOOLS,
         "more_tools",
@@ -864,7 +875,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         ["status", "core tool"],
         ["find", "core tool"],
         ["check_quote", "core tool"],
-        ["task_run", "core tool"],
+        ["jobs", "core tool"],
         ["annotate", "core tool"],
         ["more_tools", "discovery tool"],
         ["call_readonly_tool", "discovery tool"],

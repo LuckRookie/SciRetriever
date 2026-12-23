@@ -1,6 +1,6 @@
 # 使用文献库：HTTP 版 MCP
 
-同一文献库地址的 `/mcp` 提供 Streamable HTTP，凭 Web 密钥连接，读取、整理、批注、任务与只读配置状态都有对应的工具（修改配置、凭据与来源探测只在网页或本机命令行进行）。批量入库要交 PDF 或大书目文件时用 [import.md](import.md) 的入库接口与程序（交完数据调一次 `/preview` 即开始认篇并自动入库，没有单独确认步骤）；小的书目文件、DOI 列表也可以用 MCP 的 `import_bibliography`（`intake` 按需，经 `call_write_tool`）或核心工具 `add_literatures`（见 import.md）。
+同一文献库地址的 `/mcp` 提供 Streamable HTTP，凭 Web 密钥连接，读取、整理、批注、任务与只读配置状态都有对应的工具（修改配置、凭据与来源探测只在网页或本机命令行进行）。批量入库要交 PDF 或大书目文件时用 [import.md](import.md) 的入库接口与程序（交完数据调一次 `/preview` 即开始认篇并自动入库，没有单独确认步骤）；小的书目文件、DOI 列表用 `add`。
 
 接 MCP 见安装说明第 3 步；实际的工具与字段以服务端返回的定义为准。客户端在会话中途接不上 MCP 时，用 skill 自带的脚本直接调用（参数写进 JSON 文件再传；配置了 SSH 时，收到 401 会自动重拷一次密钥并重试）：
 
@@ -57,7 +57,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json
 
 1. 问清范围：主题词或起点文献、要多少、引用扩展往外几层。范围越大带回的越多，一层引用扩展就可能是几千篇。
 2. 主题搜索用 `discover_metadata`，引用扩展用 `discover_citations`（均在 `intake` 一类，经 `call_write_tool` 调用；一次 1–1,000 篇起点 `seed_literature_ids`，`direction` 取参考文献、被引或两个方向 `both`，`result_limit` 省略时默认 200，显式传 `null` 表示不限）。主题搜索要写明用哪些书目来源：先读 `status`，它的 `metadata_sources.topic_search` 列出当前可用的来源名；列表为空时告诉使用者先在设置里配置书目来源，不要自己猜一个名字。两者只存书目和引用关系，不下载 PDF。它们会访问外部的书目来源，使用者没有同意联网时先问。
-3. 提交后立即返回任务编号 `{job_id}` 与本次实际生效的上限（`discover_metadata` 带 `scan_limit` / `providers`，`discover_citations` 带 `result_limit` 与 `scan_limit`），按编号用核心工具 `inspect_task`（默认分页返回目标、不带全部事件，需要事件时传 `event_limit` / `event_cursor`；目标分页传 `target_limit` / `target_cursor`）或 `task_run` 查进度与结果，不因等待而重复提交。结果是一份操作报告，不保证相关。带回来的文献是**候选**，不在文献库里：告诉使用者带回了多少篇、怎样看（网页“文献库”页顶部的候选篇数，或 `find` 加 `which: "candidates"`）。
+3. 提交后立即返回任务编号 `{job_id}` 与本次实际生效的上限（`discover_metadata` 带 `scan_limit` / `providers`，`discover_citations` 带 `result_limit` 与 `scan_limit`），按编号用 `jobs` 查进度与结果，不因等待而重复提交。结果是一份操作报告，不保证相关。带回来的文献是**候选**，不在文献库里：告诉使用者带回了多少篇、怎样看（网页“文献库”页顶部的候选篇数，或 `find` 加 `which: "candidates"`）。
 4. 不要替使用者把候选整批加入文献库。他挑出要的，再按下一节加入。
 
 ## 整理文献库
@@ -79,7 +79,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json
 
 1. 先确定范围：按编号预览时，已经有 PDF 的文献也算在要处理的篇数里，所以先用检索或文献详情把还没有 PDF 的挑出来，再用 `acquire_pdf_preview`（`intake` 一类，经 `call_readonly_tool` 调用）看这一批有多少篇；软件条目（`software: true`，例如 Zotero 导入的无出版形式、无标识且无主 PDF 的代码仓库）进入任务后会在渠道之前直接跳过（`software-item`），不会找 PDF。提交只接受文献编号，一次最多 100 篇，多的分几次。
 2. 把范围告诉使用者，得到同意后用 `acquire_pdf` 提交。
-3. 返回的是一个任务，不代表拿到了 PDF。按任务编号用核心工具 `inspect_task` 或 `task_run`（看逐篇明细）查进度；结束后报告拿到几篇、没拿到的原因分别是什么。没拿到的不要反复重试，按 [tasks.md](tasks.md) 里“取不到 PDF 之后”给使用者几条路，由他决定。
+3. 返回的是一个任务，不代表拿到了 PDF。按任务编号用 `jobs` 查进度；结束后报告拿到几篇、没拿到的原因分别是什么。没拿到的不要反复重试，按 [tasks.md](tasks.md) 里“取不到 PDF 之后”给使用者几条路，由他决定。
 
 **解析全文。** 解析全文把 PDF 变成可检索、可引用的全文，依次做解析、整理、逐页校订、分层、书目、标签、翻译和译文对齐等步骤。翻译和对齐失败不影响全文可用，会留一条“需处理”。
 

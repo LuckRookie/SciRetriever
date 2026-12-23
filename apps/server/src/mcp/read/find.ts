@@ -65,7 +65,7 @@ export async function findPaper(
     }
   if (known.length)
     throw new ReadProblem(
-      `库里没有 ${known[0]![0]!.namespace.toUpperCase()} 为 ${known.at(-1)![0]!.value} 的文献。可以用 find 按标题再找一次，或用 add_literatures 加进来（会联网，先问使用者）。`,
+      `库里没有 ${known[0]![0]!.namespace.toUpperCase()} 为 ${known.at(-1)![0]!.value} 的文献。可以用 find 按标题再找一次，或用 add 加进来（会联网查书目，先问使用者）。`,
     );
   let id;
   try {

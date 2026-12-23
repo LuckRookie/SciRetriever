@@ -1,28 +1,21 @@
 # 任务、加工与翻译
 
-获取 PDF、解析全文、加工、翻译、识别书目都在后台以任务运行。提交只返回任务编号，不代表完成。按编号跟进，不因等待而重复提交。请求与返回的完整字段以工具定义为准。`list_tasks`、`inspect_task`、`task_run` 是核心工具；`read_task`（`inspect_task` 别名）、`control_task`、`create_task`、`usage_estimate` 在按需取用的 `tasks` 一类，加工与翻译的工具在 `processing` 一类（只读用 `call_readonly_tool`，写入/联网用 `call_write_tool`，见 [SKILL.md](SKILL.md) 的约定）。
+加文献、获取 PDF、解析全文、加工、翻译、识别书目都在后台以任务运行。提交只返回任务编号，不代表完成。按编号跟进，不因等待而重复提交。`usage_estimate` 与 `create_task` 在按需取用的 `tasks` 一类，加工与翻译的工具在 `processing` 一类（只读用 `call_readonly_tool`，写入/联网用 `call_write_tool`，见 [SKILL.md](SKILL.md) 的约定）。
 
-## 看任务
+## 看任务与控制任务
 
-- **列出**：`list_tasks {status_group?, limit?, cursor?}`。`status_group` 取 `active`（排队、运行中）、`attention`（暂停、中断、失败）或 `ended`（完成、取消、失败）。每项带进度 `{total, done}`，`done` 把完成、失败、跳过的都算在内，所以要说清完成了几篇、失败几篇、跳过几篇，不要只报 `done`。
-- **跟进一个任务**：`task_run {job_id}` 给按步骤排好的进度、每篇的文献标题、发起人、用量和结果链接，是给人看的视图；篇目多时用 `member_offset` / `member_limit` 翻页。列表看不出是哪类任务、涉及哪些文献时，也用它读出来再告诉使用者。
-- **查原因**：`inspect_task {job_id}` 给每个目标、结果、失败、事件、获取记录（`acquisition_traces`）、策略与预算。`read_task` 读任务状态、失败与获取记录，跟进进度时用它也可以。
-- **读失败**：每条失败有 `code`、`reason`、`action`、`retryable`。顶层的失败只写了笼统的代码时，往下找同一篇更具体的停止原因，以具体的为准；两处的 `retryable` 不一致时不要自行重试，照实告诉使用者。
-- **向人说明**：用文献标题，不用编号；每篇说清卡在哪一步、为什么、建议怎么办（取自 `action`）。不要把代码原样转给他。
-- **给人看**：按需的 `shared_view_show({target: {kind: "address", address: "/?view=task&task=<job_id>"}, note})` 打开网页的任务页。
+用 `jobs`。不带参数列出正在进行的和最近的；`job` 写编号，给出进度、每篇的结果，没成的按原因合在一起并写明下一步；没列完时照它给的 `more` 接着看。
 
-## 控制任务
-
-- `control_task {job_id, action}`，`action` 取 `run`、`pause`、`cancel`、`resume`、`retry`。
-- `resume` 接着做中断的部分；`retry` 重做失败的篇目，已完成的保留。两者都会再次联网或调用模型，先问使用者。已经试完所有自动来源、仍没有 PDF 的篇目，`retry` 不会再试。
-- `cancel` 之后不能再继续或重试。取消前先问，并说明这一点。
-- 任务运行中不会停下等人：取不到的篇目记为没取到，解析全文出问题的步骤跳过并记进“需处理”，任务接着做下一篇。“需处理”的条目按 [use.md](use.md#获取-pdf-与解析全文) 用 `archive_manage`（`reading` 一类，经 `call_write_tool` 调用）的 `resolve` 重做或忽略。
+- **向人说明**：用文献标题，不用编号；每篇说清为什么没成、建议怎么办。说清做成几篇、没成几篇，不要只报“做了几篇”。
+- **给人看**：按需的 `shared_view_show({target: {kind: "address", address: "/?view=task&task=<任务编号>"}, note})` 打开网页的任务页。
+- **控制**：`do` 写 `pause`、`cancel`、`resume` 或 `retry`，返回的是做完之后的状态。`resume` 接着做没做完的，`retry` 重做没成的；两者都会再次联网或调用模型，先问使用者。`cancel` 之后不能再继续或重试，取消前先问并说明这一点。加文献的任务只能取消，已经加进来的留着。
+- 解析全文出问题的步骤跳过并记进“需处理”，任务接着做下一篇。“需处理”的条目按 [use.md](use.md#获取-pdf-与解析全文) 用 `archive_manage`（`reading` 一类，经 `call_write_tool` 调用）的 `resolve` 重做或忽略。
 
 ## 取不到 PDF 之后
 
 获取 PDF 的任务结束后有篇目没拿到时，不要反复提交，按下面几条交给使用者决定：
 
-1. **说明原因**：`inspect_task` 的 `acquisition_traces` 按篇列出试过的来源。每次尝试有 `source` 和 `result`：`hit` 拿到，`miss` 来源那里没有，`not-enabled` / `not-applicable` 没用这个来源，`failed` / `unavailable` / `rejected` 出错或被拒，`cooldown` 来源暂时限流。带 `problem` 时看它的 `display`：`not-configured`、`credential-invalid`、`no-fulltext-permission` 要使用者到设置里配置来源、更新凭据或确认订阅。`acquisition_traces_truncated` 为 `true` 时说明记录不全。
+1. **说明原因**：`jobs` 写明每篇为什么没拿到，以及哪个来源没有配置、凭据无效或没有全文权限；后几种要使用者到设置里处理。要逐个来源细看时，用按需的 `inspect_task` 读 `acquisition_traces`。
 2. **列出还缺 PDF 的篇目**：`search_library`（`reading` 一类，经 `call_readonly_tool` 调用）的 `query.has_primary_pdf: false` 列出没有主 PDF 的；`query.needs_manual_pdf: true` 只列自动来源都试过、仍没拿到的。把篇数和标题告诉使用者，需要时用按需的 `shared_view_show` 把这个查询指给他看。
 3. **使用者手里有 PDF**：按 [import.md](import.md#给库里已有的文献补-pdf) 补交。
 4. **来源要登录或验证**：获取记录里写着要登录、二次验证或人机验证时，请使用者先在网页的受控浏览器里登录好，再对这几篇发起一次获取 PDF（`acquire_pdf` 按 `literature_id` 点名这几篇；点名即重试，已试完的也会再试）。
@@ -45,5 +38,5 @@
 - 只对有校订过全文的文献有效。`target_language` 取 `zh-Hans`、`zh-Hant`、`en`、`ja`、`ko`、`de`、`fr`、`es`、`ru`。
 - **估算**：先用 `usage_estimate {kind: "document-translate", request: {literature_id, target_language}}`。翻译会调用模型、产生费用，把估算告诉使用者，同意后再提交。
 - **提交**：`translate_document {literature_id, target_language}`，返回 `outcome`：`queued` 已排入任务，`skipped` 表示这份全文已经有这种语言的完整译文，或原文就是这种语言。每次提交都会新建任务，排队中的不要再提交。被拒时：`translation-needs-proofread` 表示还没有校订过的全文，要先解析全文；`archive-busy` 表示这篇正在解析，等结束再提交。
-- **跟进**：用返回的任务和 `task_run` 查进度。不是文献库默认语言的译文记成单独的步骤 `translate-<小写语言代码>`（如 `translate-ja`），它出问题不影响全文可用。
+- **跟进**：用返回的任务编号和 `jobs` 查进度。不是文献库默认语言的译文记成单独的步骤 `translate-<小写语言代码>`（如 `translate-ja`），它出问题不影响全文可用。
 - 完成后告诉使用者可以读了，并说明是机器翻译；要他看时用 `show` 指到这篇文献。

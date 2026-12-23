@@ -34,15 +34,15 @@ python3 "$SKILL_DIR/scripts/import_files.py" <文件或文件夹>
 
 ## 书目导出文件，不带 PDF
 
-文件不大（`content` 最多 786,432 个字符）、不带 PDF 时，也可以用 MCP 的 `import_bibliography`（`intake` 一类，经 `call_write_tool` 调用）：可以不给 `format`，由文献库按文件名与内容认，同步导入。文件更大或要连同 PDF 时用上面的程序。
+文件不大（最多 786,432 个字符）、不带 PDF 时，也可以把全文交给 MCP 的 `add` 的 `file_text`，格式由它认；坏的条目按第几条列出，其余照加。文件更大或要连同 PDF 时用上面的程序。
 
 支持的格式：`bibtex`、`biblatex`、`ris`、`csl-json`、`endnote-tagged`（EndNote 的 `.enw`，知网、万方、维普的“EndNote”导出 `.txt`）、`endnote-xml`（EndNote 的 `.xml`）、`noteexpress`（`.net`，知网的“NoteExpress”导出 `.txt`）。对不上的告诉使用者不支持，不要改写成别的格式。文件里的附件路径只用来配对同时交来的 PDF，不要去读或上传路径所指的文件。
 
 ## 使用者点名要某几篇
 
-使用者给出的是 DOI、文献的网址或标题，而不是文件时，用 MCP 的 `add_literatures`：`text` 或 `lines` 每行一篇，最多 200 行；需要直接放进文件夹时同时传可选的 `folder_ids`（最多 100 个已有文件夹 UUID，重复或不存在的文件夹会使整个请求返回 `intake-folder-target-missing`、不认篇也不入库）。认出的文献（含新增、已在库与恢复的）同步加入文献库并放入这些文件夹；一个标题对上几篇或没认出的不加入也不放文件夹，列在 `not_added` 里，带原因与候选。把这些交给使用者，请他给出 DOI 或更完整的标题，不要替他选。不支持的网址、太短或太长的标题、重复的行按行号原样告诉他。
+使用者给出的是 DOI、文献的网址或标题，而不是文件时，用 MCP 的 `add`：`lines` 每行一篇，最多 200 行；要放进文件夹时用 `folder` 写它的名字，写错时一篇都不加。已经在库里的不会加第二份。一个标题对上几篇或没认出的不加入：把原因与候选交给使用者，请他选或给出 DOI，不要替他选。标明“不能当作确定”的先核对。几秒内做不完时返回任务编号，用 `jobs` 接着看，不要重新加。
 
-`add_literatures` 也支持传入 `from_reference: { literature_id, reference_id, doi? }`，一次一篇。`reference_id` 是这篇文献参考文献表里那一条的序号 `reference_index`，写成字符串；用按需取用的 `document_inspect` 的 `reference-texts` 读这篇的参考文献就能看到。多篇时逐条调用，或把它们的 DOI 一起交给逐行的 `add_literatures`。它与 `text`、`lines` 互斥，从一篇文献已解析的参考文献里同步入库单篇：优先使用该条参考文献已解析出的 DOI（此时忽略可选的 `doi`）；若参考文献本身没有解析出 DOI，可使用请求里可选的 `doi`（须为合法 DOI 写法，按规范写法比较；不合法时拒绝），两样都没有时返回 `reference-without-doi`，归属不符返回 `reference-not-found`。结果返回 `{ outcome, literature_id, batch_id, title }`：已在文献库为 `in-library`，原为候选则直接收入库为 `collected`（两者都不建批次），库内没有则建单条 `lookup` 批次同步查书目入库为 `added`（来源均无书目时以参考文献解析出的题名、作者、年份、期刊与 DOI 入库并标为书目待补）；不会自动获取 PDF 或加入文件夹；`from_reference` 不接受 `folder_ids`（同时传会按参数错误拒绝）。
+从一篇文献已解析的参考文献里加一篇，用按需的 `add_literatures`（`intake` 一类，经 `call_write_tool` 调用）的 `from_reference: { literature_id, reference_id, doi? }`，`reference_id` 是那一条的序号 `reference_index`，写成字符串，用按需的 `document_inspect` 的 `reference-texts` 就能看到。已解析出 DOI 时优先用它；没有时可以自己写 `doi`，两样都没有返回 `reference-without-doi`。它不获取 PDF，也不放进文件夹。有几篇时，把它们的 DOI 一起交给 `add`。
 
 ## 给库里已有的文献补 PDF
 
