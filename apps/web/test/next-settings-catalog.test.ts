@@ -201,8 +201,10 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     expect(registered.configuration.sources.metadata.limit).toBe(777);
     // The browser's model is chosen with the others under 模型分配; the
     // menu shows the model by its name, and the row says where it is from.
+    // It is off here, so its row is under 各项工作 with the others.
+    await page.getByRole("button", { name: "各项工作", exact: true }).click();
     const browserRow = page.locator('[data-item="assign:browser"]');
-    expect(await browserRow.textContent()).toContain("未设置");
+    expect(await browserRow.textContent()).toContain("未启用");
     saved = published();
     await page
       .getByRole("button", { name: "浏览器获取 PDF", exact: true })
@@ -377,6 +379,12 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     await page.getByRole("menuitemradio", { name: "不指定" }).click();
     expect((await saved).status()).toBe(200);
     expect((await owner!.read()).configuration.browser.model).toBeNull();
+    // The browser is on and has no default to fall back to: its row stays
+    // in sight after coming back, the others under their one line.
+    await tab("获取 PDF");
+    await tab("模型");
+    await page.getByRole("button", { name: "其他工作", exact: true }).waitFor();
+    expect(await browserRow.textContent()).toContain("未设置");
     await page
       .getByRole("button", { name: "remote-vision-v2", exact: true })
       .click();

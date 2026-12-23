@@ -15,20 +15,21 @@ import {
   useRowSave,
   type RowOption,
 } from "../../components/index.js";
-import { Reveal, usePresenceList } from "../../motion/templates.js";
+import {
+  Reveal,
+  usePresenceList,
+  type PresenceState,
+} from "../../motion/templates.js";
 import { errorMessage, localTime, shortTime } from "../../strings.js";
 import { MODEL_APIS, MODEL_SERVICE_PRESETS } from "./configuration-data.js";
-import {
-  field,
-  useSettingsConfiguration,
-  type FieldChange,
-} from "./configuration.js";
+import { useSettingsConfiguration, type FieldChange } from "./configuration.js";
 import {
   address,
   assignmentValue,
   modelName,
   modelPage,
   namedBy,
+  ordinary,
   reasoningText,
   remoteOnly,
   testState,
@@ -37,6 +38,7 @@ import {
   type ModelEntry,
   type ModelPage,
   type ProviderEntry,
+  type Work,
   type WorkSpec,
 } from "./models.js";
 import { ModelForm } from "./ModelForm.js";
@@ -53,7 +55,17 @@ const INHERIT = "inherit";
  * default first, then the models by source, those that cannot do the work
  * greyed with the reason. Choosing saves at once.
  */
-function AssignmentRow({ page, spec }: { page: ModelPage; spec: WorkSpec }) {
+function AssignmentRow({
+  page,
+  spec,
+  presence,
+  onChoose,
+}: {
+  page: ModelPage;
+  spec: WorkSpec;
+  presence?: PresenceState;
+  onChoose?: () => void;
+}) {
   const configuration = useSettingsConfiguration();
   const save = useRowSave();
   const a = page.assignments.get(spec.work);
@@ -124,24 +136,24 @@ function AssignmentRow({ page, spec }: { page: ModelPage; spec: WorkSpec }) {
   const selected =
     a?.selected ??
     (spec.work === "default" && !page.member ? (a?.model ?? "") : INHERIT);
-  const browserOff =
-    spec.work === "browser" &&
-    field(configuration.saved, "browser", "enabled") !== true;
+  const off = value.kind === "unset" && ordinary(page, spec) === "off";
   return (
     <MenuRow
       name={spec.name}
       item={`assign:${spec.work}`}
+      presence={presence}
       options={options}
       selected={selected}
       save={save.state}
       error={save.error}
-      onSelect={(id) =>
+      onSelect={(id) => {
+        onChoose?.();
         void save.run(() =>
           configuration.saveFields([
             [spec.field[0], spec.field[1], id === INHERIT ? null : id],
           ]),
-        )
-      }
+        );
+      }}
     >
       {value.kind === "chosen" ? (
         <span className="settings-assignment" data-kind="chosen">
@@ -151,25 +163,92 @@ function AssignmentRow({ page, spec }: { page: ModelPage; spec: WorkSpec }) {
       ) : (
         <span
           className="settings-assignment"
-          data-kind={
-            value.kind === "unset" && browserOff ? "quiet" : value.kind
-          }
+          data-kind={off ? "quiet" : value.kind}
         >
-          {value.text}
+          {off ? "未启用" : value.text}
         </span>
       )}
     </MenuRow>
   );
 }
 
-/** 模型分配: the default first and a little apart, then each work. */
+/**
+ * 模型分配: the default first and a little apart, then a line for each work
+ * with a model of its own or without one it needs; the rest are one line
+ * that opens to theirs.
+ */
 function Assignments({ page }: { page: ModelPage }) {
+  const [open, setOpen] = useState(false);
+  // A work whose model was just chosen stays where it is, folded or not,
+  // until the fold is opened or closed.
+  const [held, setHeld] = useState<ReadonlyMap<Work, boolean>>(new Map());
+  const [first, ...works] = WORKS.filter((spec) => !spec.admin || !page.member);
+  const isFolded = (spec: WorkSpec) =>
+    held.get(spec.work) ?? ordinary(page, spec) !== null;
+  const folded = works.filter(isFolded),
+    apart = works.filter((spec) => !isFolded(spec));
+  const lines = usePresenceList<WorkSpec | null>(
+    folded.length ? [...apart, null] : apart,
+    (spec) => spec?.work ?? "fold",
+  );
+  const count = (why: "default" | "off") =>
+    folded.filter((spec) => ordinary(page, spec) === why).length;
+  const row = (spec: WorkSpec, presence?: PresenceState) => (
+    <AssignmentRow
+      key={spec.work}
+      page={page}
+      spec={spec}
+      {...(presence ? { presence } : {})}
+      onChoose={() =>
+        setHeld((now) => new Map(now).set(spec.work, isFolded(spec)))
+      }
+    />
+  );
+  const toggle = (next: boolean) => {
+    setOpen(next);
+    setHeld(new Map());
+    // Every work has a line of its own now and the fold goes: the keyboard
+    // moves on to the last of them.
+    const last = works.at(-1)?.work;
+    if (works.every((spec) => ordinary(page, spec) === null))
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLElement>(
+            `[data-item="assign:${last}"] .ui-row-hit`,
+          )
+          ?.focus(),
+      );
+  };
   return (
     <RowSection title="模型分配">
       <Rows label="模型分配" className="settings-assignments">
-        {WORKS.filter((spec) => !spec.admin || !page.member).map((spec) => (
-          <AssignmentRow key={spec.work} page={page} spec={spec} />
-        ))}
+        {first ? <AssignmentRow page={page} spec={first} /> : null}
+        {lines.map(({ item, state }) =>
+          item ? (
+            row(item, state)
+          ) : (
+            <ExpandRow
+              key="fold"
+              name={apart.length ? "其他工作" : "各项工作"}
+              item="assign-others"
+              presence={state}
+              open={open}
+              onOpenChange={toggle}
+              body={
+                <div className="settings-assignments-folded">
+                  {folded.map((spec) => row(spec))}
+                </div>
+              }
+            >
+              {[
+                count("default") ? `${count("default")} 项使用默认模型` : "",
+                count("off") ? `${count("off")} 项未启用` : "",
+              ]
+                .filter(Boolean)
+                .join("，")}
+            </ExpandRow>
+          ),
+        )}
       </Rows>
     </RowSection>
   );

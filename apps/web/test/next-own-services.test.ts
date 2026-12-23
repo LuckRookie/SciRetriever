@@ -28,12 +28,26 @@ async function signIn(page: Page, username: string, password: string) {
 }
 const settings = (page: Page, origin: string, section: string) =>
   page.goto(`${origin}/?view=set&setting=${section}`);
-/** A work's row in 模型分配, by its name. */
+const assignments = (page: Page) =>
+  page.getByRole("group", { name: "模型分配", exact: true });
+/** A work's row in 模型分配, by its name; the innermost, not the fold it may be in. */
 const work = (page: Page, name: string) =>
-  page
-    .getByRole("group", { name: "模型分配", exact: true })
+  assignments(page)
     .locator(".ui-item")
-    .filter({ has: page.getByRole("button", { name, exact: true }) });
+    .filter({ has: page.getByRole("button", { name, exact: true }) })
+    .last();
+/** The line the works without a model of their own share. */
+const others = (page: Page) =>
+  assignments(page).locator('[data-item="assign-others"]');
+const foldOthers = (page: Page) =>
+  others(page).getByRole("button", { name: /^(其他|各项)工作$/u });
+/** The works with a line of their own, top to bottom. */
+const apart = (page: Page) =>
+  assignments(page).evaluate((group) =>
+    [...group.children].map(
+      (item) => item.querySelector(".ui-row-name")?.textContent,
+    ),
+  );
 /**
  * Chooses an entry of a setting row's menu and waits for its save; a save
  * over a revision saved meanwhile goes again over the newer one.
@@ -120,6 +134,14 @@ it("lets the administrator provide models and parsing, and a member choose them 
         .isChecked(),
     ).toBe(true);
     expect(await work(admin, "默认模型").textContent()).toContain("textsys");
+    // A work with a model of its own has a line; the rest share one, which
+    // counts those on the default and the browser, off here, apart.
+    expect(await apart(admin)).toEqual(["默认模型", "全文校订", "其他工作"]);
+    expect(await others(admin).textContent()).toContain(
+      "4 项使用默认模型，1 项未启用",
+    );
+    expect(await work(admin, "摘要与分析").count()).toBe(0);
+    await foldOthers(admin).click();
     expect(await work(admin, "摘要与分析").textContent()).toContain(
       "默认（text）",
     );
@@ -150,6 +172,9 @@ it("lets the administrator provide models and parsing, and a member choose them 
     expect(await work(member, "全文校订").textContent()).toContain(
       "管理员设定（vision）",
     );
+    expect(await apart(member)).toEqual(["默认模型", "全文校订", "其他工作"]);
+    expect(await others(member).textContent()).toContain("4 项使用默认模型");
+    await foldOthers(member).click();
     expect(await work(member, "摘要与分析").textContent()).toContain(
       "默认（text）",
     );
@@ -188,6 +213,25 @@ it("lets the administrator provide models and parsing, and a member choose them 
       .poll(() => work(member, "文献标注").textContent())
       .toContain("vision管理员提供");
     expect(await readFile(layer, "utf8")).toContain("shared:sys/vision");
+    // It stays where it was chosen, the keyboard on it; closing the fold
+    // gives it a line of its own.
+    expect(await apart(member)).toEqual(["默认模型", "全文校订", "其他工作"]);
+    expect(await others(member).textContent()).toContain("3 项使用默认模型");
+    await expect
+      .poll(() =>
+        member.evaluate(() =>
+          document.activeElement?.getAttribute("aria-label"),
+        ),
+      )
+      .toBe("文献标注");
+    await foldOthers(member).focus();
+    await member.keyboard.press("Enter");
+    await expect
+      .poll(() => apart(member))
+      .toEqual(["默认模型", "全文校订", "文献标注", "其他工作"]);
+    await expect.poll(() => work(member, "摘要与分析").count()).toBe(0);
+    await member.keyboard.press("Enter");
+    await work(member, "摘要与分析").waitFor();
 
     // Their own service: remote only; added, its key beside it.
     await member
@@ -308,6 +352,15 @@ it("lets the administrator provide models and parsing, and a member choose them 
         { timeout: 30_000, interval: 1000 },
       )
       .toContain("管理员已停止提供，已改用默认（m1）");
+    // 全文校订 chose nothing, but its default cannot read images: that is
+    // not “使用默认模型”, so it keeps its line.
+    expect(await work(member, "全文校订").textContent()).toContain("未设置");
+    expect(await apart(member)).toEqual([
+      "默认模型",
+      "全文校订",
+      "文献标注",
+      "其他工作",
+    ]);
 
     // Their own service goes once no work chooses its model, after asking.
     await member

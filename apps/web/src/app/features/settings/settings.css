@@ -427,6 +427,11 @@
     + .ui-item::before {
     display: none;
   }
+  /* The works under the fold: a step in from its line, their values on the
+     same edge. */
+  .settings-assignments-folded {
+    padding: 0 0 6px 18px;
+  }
   /* The value says where the model comes from: a model chosen here in
      ink with its source beside it; one taken from the default quiet; a
      choice that no longer holds in the warning ink. */

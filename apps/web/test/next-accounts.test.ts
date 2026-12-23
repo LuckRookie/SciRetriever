@@ -182,6 +182,8 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     expect(
       await member.locator('[data-item="assign:default"]').textContent(),
     ).toContain("未设置");
+    await member.getByRole("button", { name: "各项工作", exact: true }).click();
+    await member.locator('[data-item="assign:analyze"]').waitFor();
     expect(
       await member
         .getByRole("button", { name: "浏览器获取 PDF", exact: true })

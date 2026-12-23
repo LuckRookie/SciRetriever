@@ -112,6 +112,8 @@ export interface ModelPage {
   offered: readonly ModelEntry[];
   /** The administrator's default, when it is offered to members. */
   adminDefault: string | null;
+  /** The controlled browser is turned on, so it needs a model. */
+  browserOn: boolean;
 }
 
 const object = (value: unknown): JsonRecord =>
@@ -257,7 +259,15 @@ export function modelPage(
     });
   }
   const adminDefault = text(object(runtime.admin_default).model) || null;
-  return { member, assignments, choices, providers, offered, adminDefault };
+  return {
+    member,
+    assignments,
+    choices,
+    providers,
+    offered,
+    adminDefault,
+    browserOn: field(saved, "browser", "enabled") === true,
+  };
 }
 
 const REASONING: Readonly<Record<string, string>> = {
@@ -361,6 +371,24 @@ export function assignmentValue(
       origin: originOf(page, a.model),
     };
   return { kind: "inherited", text: inherited(page, a) };
+}
+
+/**
+ * Why a work needs no line of its own: it uses the default model, or it is
+ * the browser's and the browser is off. Null for one that has a model of its
+ * own, or whose model someone should look at.
+ */
+export function ordinary(
+  page: ModelPage,
+  spec: WorkSpec,
+): "default" | "off" | null {
+  const a = page.assignments.get(spec.work);
+  if (a?.selected || a?.via === "own-work" || a?.via === "admin-work")
+    return null;
+  if (spec.work === "browser") return page.browserOn ? null : "off";
+  // The default may be one this work cannot use; it then has another or none.
+  const fallback = page.assignments.get("default")?.model ?? null;
+  return (a?.model ?? null) === fallback ? "default" : null;
 }
 
 /** The works a model does now: “默认模型、摘要与分析”. */
