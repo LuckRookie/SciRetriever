@@ -351,7 +351,11 @@ it("aligns every intake pathway across Web, Agent (MCP or skill script) and skil
       "py:zotero_import.py",
       "source-zotero.md:zotero_import.py",
     ],
-    "web-page": ["web", null, "SKILL.md:浏览器扩展"],
+    "web-page": [
+      "file:settings/Extension.tsx:/api/v1/intake/extension",
+      null,
+      "SKILL.md:浏览器扩展",
+    ],
     records: [null, null, "import.md:/api/v1/intake/instructions"],
     topic: ["search", "discover_metadata", "use.md:discover_metadata"],
     citation: ["search", "discover_citations", "use.md:discover_citations"],

@@ -40,7 +40,7 @@ it(
       // 入库 is in the sidebar (page specs “整体信息架构”).
       await page
         .getByRole("complementary", { name: "主导航" })
-        .getByRole("button", { name: "找文献", exact: true })
+        .getByRole("button", { name: "添加文献", exact: true })
         .click();
       await page.locator(".intake-form").waitFor();
       await capture("intake");
@@ -163,9 +163,12 @@ it(
       await conversation.waitFor();
       await conversation.locator('[data-role="user"]').first().waitFor();
       const system = conversation
-        .getByRole("button", { name: /^系统提示词 ·/ })
+        .locator('[data-role="system"] details')
         .first();
-      expect(await system.getAttribute("aria-expanded")).toBe("false");
+      expect(await system.locator("summary").innerText()).toMatch(
+        /^系统提示词\s[\s\S]*· [\d,]+ 字$/u,
+      );
+      expect(await system.getAttribute("open")).toBe(null);
       await capture("agent-running");
       release();
       await expect

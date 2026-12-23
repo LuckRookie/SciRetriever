@@ -21,7 +21,7 @@ const EXAMPLE = [
 const TOO_MANY = `一次最多 ${LOOKUP_LINE_LIMIT} 行，请分批`;
 
 /**
- * “指定文献” (page specs “找文献”): papers named one a line, by DOI, address
+ * “指定文献” (page specs “添加文献”): papers named one a line, by DOI, address
  * or full title. Looking them up forms a batch and opens its page, where the
  * lines are recognized and then taken in by the service (ADR 0079). A
  * folder chosen here (none by default, not kept when the page is left)

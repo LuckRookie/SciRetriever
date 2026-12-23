@@ -126,7 +126,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
         .poll(() => page.getByRole("status").allTextContents())
         .toContainEqual(expect.stringContaining(text));
     // A number in a row saves as it is left (page specs “设置 → 保存”).
-    await tab("获取 PDF");
+    await tab("文献来源与 PDF");
     const limitSaved = page.waitForResponse((r) =>
       r.url().includes("/api/configuration/publish-json"),
     );
@@ -214,7 +214,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     await expect
       .poll(() => browserRow.textContent())
       .toContain("remote-visionvision-fixture");
-    await tab("获取 PDF");
+    await tab("文献来源与 PDF");
     expect(
       await page
         .getByRole("textbox", { name: "书目结果上限", exact: true })
@@ -361,7 +361,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     expect(renamed.configuration.browser.model).toBe(
       "vision-fixture/remote-vision-v2",
     );
-    await tab("获取 PDF");
+    await tab("文献来源与 PDF");
     beforeProbe = 1;
     await probe();
     expect(calls[1]).toEqual({
@@ -381,7 +381,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     expect((await owner!.read()).configuration.browser.model).toBeNull();
     // The browser is on and has no default to fall back to: its row stays
     // in sight after coming back, the others under their one line.
-    await tab("获取 PDF");
+    await tab("文献来源与 PDF");
     await tab("模型");
     await page.getByRole("button", { name: "其他工作", exact: true }).waitFor();
     expect(await browserRow.textContent()).toContain("未设置");

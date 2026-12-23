@@ -165,7 +165,7 @@ sciretriever maintenance refresh-index --full-text
 
 5. **重建检索。** 中文、日文、韩文改为按字检索，已有的索引要重建一次：执行 `sciretriever maintenance rebuild-index` 与 `sciretriever maintenance rebuild-library-search`。重建期间不能有写入，见上文[正文索引改写](#正文索引改写)；百万篇以上的库要以小时到天计，耗时见上文[结构追加](#结构追加)。
 
-6. **重新接上 Agent 与浏览器扩展。** 0.1.0 的设备连接已经取消，原来接好的 Agent 与扩展会被拒绝。Agent 按[安装说明](../agent/install.md)重新接入；扩展从“找文献 → 网页”下载新的安装包，按“连接”后在打开的网页里允许（[浏览器扩展指南](browser-extension.md#连接)）。调用过 CLI 业务命令（如 `literature`、`folders`、`tags`）的脚本改用 MCP，见[更新记录](../../CHANGELOG.md)。
+6. **重新接上 Agent 与浏览器扩展。** 0.1.0 的设备连接已经取消，原来接好的 Agent 与扩展会被拒绝。Agent 按[安装说明](../agent/install.md)重新接入；扩展从“设置 → Agent 与扩展”下载新的安装包，按“连接”后在打开的网页里允许（[浏览器扩展指南](browser-extension.md#连接)）。调用过 CLI 业务命令（如 `literature`、`folders`、`tags`）的脚本改用 MCP，见[更新记录](../../CHANGELOG.md)。
 
 7. **预热任务详情**，见下一节。
 

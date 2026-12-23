@@ -36,7 +36,7 @@ import { batchKey } from "./batch-reads.js";
 
 /**
  * “放进文件夹「合成路径 › new」” under a lookup batch's title (page specs
- * “找文献 · 指定文献”), each name opening its folder. When the service found
+ * “添加文献 · 指定文献”), each name opening its folder. When the service found
  * the folder gone as it took the papers in, “文件夹已删除，没有放入”: its
  * name went with it, and the tree read here may not know it yet. Nothing
  * for a batch without folders.
@@ -375,7 +375,7 @@ function TakenInLine({ paper }: { paper: TakenIn | undefined }) {
 const byLine = (a: BatchItemResult, b: BatchItemResult) =>
   (a.line?.number ?? a.record_index) - (b.line?.number ?? b.record_index);
 /**
- * A `lookup` batch's report (page specs “找文献 · 指定文献”): recognized and
+ * A `lookup` batch's report (page specs “添加文献 · 指定文献”): recognized and
  * already in the library each in a part; the lines not taken in line by
  * line with no buttons — possible works with their candidates (a DOI is
  * asked for), lines not recognized with why, and what could not be handled.

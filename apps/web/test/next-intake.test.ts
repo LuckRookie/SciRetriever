@@ -13,14 +13,14 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
   });
   try {
     await captureFeature(w.page, "react-intake");
-    // Four ways in, by where papers come from; Zotero is an Agent's work
-    // (page specs “找文献”).
+    // Three ways in, by where papers come from; a web page is the browser
+    // extension's work and Zotero an Agent's (page specs “添加文献”).
     expect(
       await w.page
-        .getByRole("tablist", { name: "找文献的方式" })
+        .getByRole("tablist", { name: "添加文献的方式" })
         .getByRole("tab")
         .allTextContents(),
-    ).toEqual(["检索", "指定文献", "文件", "网页"]);
+    ).toEqual(["检索", "指定文献", "文件"]);
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -101,7 +101,7 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
       content: "@article{fixture,title={Synthetic bibliography}}",
     });
     await imported.getByText("新增 1").waitFor();
-    await imported.getByRole("button", { name: "返回找文献" }).click();
+    await imported.getByRole("button", { name: "返回添加文献" }).click();
     // The intake page has no upload tab; a PDF is added from the paper's reader.
     expect(
       await w.page.getByRole("tab", { name: "上传 PDF", exact: true }).count(),
@@ -150,7 +150,7 @@ it("records each import as a batch, narrows it by its keywords and gets PDFs for
         "@article{c,title={Halide electrolyte three},year={2023},doi={10.5555/batch-c},keywords={Halide}}",
       ].join("\n"),
     });
-    await imported.getByRole("button", { name: "返回找文献" }).click();
+    await imported.getByRole("button", { name: "返回添加文献" }).click();
     // The import is a persistent record, not a session receipt.
     const record = page.locator(".intake-record", {
       hasText: "batch-fixture.bib",
@@ -232,40 +232,16 @@ it("gives the extension's three steps on 网页 without a connection state or a 
         return zone.nextElementSibling?.textContent ?? null;
       }),
     ).toBe(intakeStrings.zoteroExport);
-    // 网页: three steps, each with its button; the library does not register
-    // extensions, so no state is shown.
-    await page.getByRole("tab", { name: "网页", exact: true }).click();
-    await panel
-      .getByText(
-        "在出版社或预印本的文献页面，点击浏览器工具栏中的扩展按钮即可收藏。",
-      )
-      .waitFor();
-    const steps = panel.locator(".intake-extension-steps > li");
-    expect(await steps.count()).toBe(3);
-    await steps
-      .nth(0)
-      .getByRole("button", { name: "下载扩展安装包", exact: true })
+    // Saving a web page: a way to where the extension is set up, once.
+    await page
+      .locator(".ui-page-header")
+      .getByRole("button", { name: "安装浏览器扩展", exact: true })
       .click();
-    await steps.nth(0).getByText("扩展安装包尚未构建").waitFor();
-    await steps
-      .nth(1)
-      .getByRole("button", { name: "复制扩展页面地址", exact: true })
+    const setup = page.getByRole("region", { name: "浏览器扩展", exact: true });
+    await setup
+      .getByRole("button", { name: "下载安装包", exact: true })
       .waitFor();
-    const address = new URL(w.origin);
-    const shown = `${address.protocol}//${address.hostname}:${address.port}`;
-    expect(await steps.nth(2).textContent()).toContain(
-      `在扩展里填文献库地址 ${shown} 后按“连接”，在打开的网页里允许。`,
-    );
-    await steps
-      .nth(2)
-      .getByRole("button", { name: "复制文献库地址", exact: true })
-      .waitFor();
-    // No key to find (technical 10, 9.6): the extension is allowed in the
-    // library's own page.
-    expect(await panel.textContent()).not.toMatch(/密钥|钥匙|web-key/u);
-    expect(await panel.getByText(/已连接|没有连接|连接码|设备/u).count()).toBe(
-      0,
-    );
+    expect(new URL(page.url()).searchParams.get("setting")).toBe("agents");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

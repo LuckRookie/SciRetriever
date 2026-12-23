@@ -112,7 +112,7 @@ it("hands the service the page's view: the library's chosen papers, the paper re
     // Settings: the section's id only.
     await page.goto(`${w.origin}/?view=set`);
     await page.locator(".settings-content").waitFor();
-    await sectionTab(page, "Agent 接入").click();
+    await sectionTab(page, "Agent 与扩展").click();
     await expect.poll(() => last(sent)?.settings).toBe("agents");
     expect(last(sent)!.reading).toBeNull();
     // The switch row, on by default, and when an Agent last read.
@@ -153,14 +153,14 @@ it("hands the service the page's view: the library's chosen papers, the paper re
     expect(sent.filter((s) => s.enabled === true).length).toBe(taken);
     expect((await w.sharedView.queryViews({}, AGENT)).views).toEqual([]);
     // On again: sent at once.
-    await sectionTab(page, "Agent 接入").click();
+    await sectionTab(page, "Agent 与扩展").click();
     await toggle.click({ force: true });
     await expect
       .poll(() => sent.filter((s) => s.enabled === true).length)
       .toBeGreaterThan(taken);
     // Read by an Agent: when, by rule 6.
     await page.reload();
-    await sectionTab(page, "Agent 接入").click();
+    await sectionTab(page, "Agent 与扩展").click();
     await expect.poll(() => reads.textContent()).toMatch(/^最近 \d\d:\d\d$/u);
     expect(sent.filter((s) => s.status !== 200)).toEqual([]);
     expect(w.errors).toEqual([]);

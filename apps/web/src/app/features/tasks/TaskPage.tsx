@@ -1,6 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Icon, IconButton, PageHeader, Tabs } from "../../components/index.js";
+import {
+  BackButton,
+  Icon,
+  IconButton,
+  Menu,
+  PageHeader,
+  Tabs,
+} from "../../components/index.js";
 import {
   accountUsage,
   openQuotaWarnings,
@@ -15,6 +22,7 @@ import { navigate } from "../../data/url.js";
 import { runningTaskCount } from "../../data/tasks.js";
 import { useOpenBatches } from "../../data/intake-batches.js";
 import { runningBatchCount } from "../../data/intake-progress.js";
+import { sectionLabels } from "../../strings.js";
 import "./tasks.css";
 
 /**
@@ -39,19 +47,43 @@ export function useActiveTaskCount() {
 
 /**
  * The task page's tabs (page specs “整体信息架构”). Each is its own `view`,
- * so the old addresses `view=archive`, `view=web` and `view=agent` open their
- * tab, and every switch is a history entry the back button returns through.
+ * so an old address opens its tab, and every switch is a history entry the
+ * back button returns through.
  */
 export const TASK_TABS = [
   { id: "task", label: "全部任务" },
   { id: "archive", label: "解析待补" },
   { id: "dups", label: "疑似重复" },
-  { id: "web", label: "浏览器" },
-  { id: "agent", label: "Agent 会话" },
-  { id: "stats", label: "来源统计" },
 ] as const;
-export type TaskTab = (typeof TASK_TABS)[number]["id"];
-export const taskTabs: readonly string[] = TASK_TABS.map((tab) => tab.id);
+/**
+ * What tasks leave behind beyond themselves: opened from the header's “⋯”
+ * or from a task, each a page with its way back to 任务.
+ */
+const TASK_PAGES = [
+  { id: "web", label: sectionLabels.web },
+  { id: "agent", label: `全部 ${sectionLabels.agent}` },
+  { id: "stats", label: sectionLabels.stats },
+] as const;
+type TaskTab = (typeof TASK_TABS)[number]["id"];
+type TaskSubpage = (typeof TASK_PAGES)[number]["id"];
+/** Every `view` under 任务, tabs and pages. */
+export const taskViews: readonly string[] = [...TASK_TABS, ...TASK_PAGES].map(
+  (view) => view.id,
+);
+/** A tab or a page of 任务 at its top: nothing narrowed, no session open. */
+export function openTaskPage(view: TaskTab | TaskSubpage) {
+  navigate(
+    {
+      view,
+      literature: null,
+      session: null,
+      article: null,
+      // “全部 Agent 会话” is every one, not the running ones alone.
+      agentStatus: view === "agent" ? "all" : null,
+    },
+    { clearSource: true },
+  );
+}
 
 /**
  * 本月某类额度已用 80% (page specs “任务与 Agent 会话”; technical 10, 11.5):
@@ -109,42 +141,73 @@ function QuotaWarnings() {
 }
 
 /**
- * “任务” with its running count, the five tabs and the current tab's content
- * as their panel; the tabs' content is what each page showed on its own.
+ * “任务” with its running count, its tabs and the current tab's content as
+ * their panel; 浏览器, Agent 会话 and 来源统计 have their own title under
+ * the way back to 任务.
  */
 export function TaskPage({
   tab,
   className,
   action,
   panel,
+  from,
   children,
 }: {
-  tab: TaskTab;
+  tab: TaskTab | TaskSubpage;
   className: string;
   /** The tab's own action, such as “刷新任务”, at the header's right. */
   action?: ReactNode;
   /** Marks the section while the task detail panel is open. */
   panel?: "open";
+  /** The task a page was opened from: the way back opens it again. */
+  from?: string | null;
   children: ReactNode;
 }) {
   const running = useActiveTaskCount();
+  const own = TASK_TABS.find((item) => item.id === tab);
+  if (!own)
+    return (
+      <section className={`task-page ${className}`}>
+        <BackButton
+          onPress={() =>
+            from
+              ? navigate(
+                  { view: "task", task: from, session: null, article: null },
+                  { clearSource: true },
+                )
+              : openTaskPage("task")
+          }
+        >
+          返回任务
+        </BackButton>
+        <PageHeader title={sectionLabels[tab]} action={action} />
+        <div className="task-subpage">{children}</div>
+      </section>
+    );
   return (
     <section className={`task-page ${className}`} data-panel={panel}>
       <PageHeader
         title="任务"
         count={running ? `${running} 个进行中` : undefined}
-        action={action}
+        action={
+          <span className="task-page-tools">
+            {action}
+            <Menu
+              label="更多页面"
+              iconOnly
+              items={TASK_PAGES.map((page) => ({
+                ...page,
+                onAction: () => openTaskPage(page.id),
+              }))}
+            />
+          </span>
+        }
       />
       <QuotaWarnings />
       <Tabs
         label="任务视图"
-        value={tab}
-        onChange={(next) =>
-          navigate(
-            { view: next, literature: null, session: null, article: null },
-            { clearSource: true },
-          )
-        }
+        value={own.id}
+        onChange={(next) => openTaskPage(next as TaskTab)}
         items={TASK_TABS}
       >
         {children}

@@ -108,6 +108,7 @@ import {
 } from "./LibraryHead.js";
 import { TableCells } from "./table-cells.js";
 import { TagFilterField } from "./TagFilterField.js";
+import { VocabularyLink } from "../tags/VocabularyLink.js";
 import {
   CandidatesHead,
   CountFigure,
@@ -2567,7 +2568,7 @@ export default function Library() {
                           )
                         }
                       >
-                        前往找文献
+                        前往添加文献
                       </Button>
                     ) : undefined
                   }
@@ -2902,7 +2903,7 @@ export default function Library() {
         />
       ) : null}
       <Drawer
-        title="文献库操作"
+        title="文件夹操作：文献库"
         isOpen={mobileTools}
         onOpenChange={setMobileTools}
       >
@@ -4163,6 +4164,7 @@ function Filters({
         >
           更多条件
         </Button>
+        <VocabularyLink />
       </div>
     </form>
   );

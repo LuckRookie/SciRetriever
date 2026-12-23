@@ -31,7 +31,7 @@ export function ConnectExtension() {
           </p>
           <p className="auth-rule">
             {accounts
-              ? `扩展会得到一把“联网与加工”的钥匙，${MAY}；它列在“设置 → Agent 接入”里，可以随时收回。`
+              ? `扩展会得到一把“联网与加工”的钥匙，${MAY}；它列在“设置 → Agent 与扩展”里，可以随时收回。`
               : `扩展会得到这个文献库的密钥，${MAY}。`}
           </p>
         </>

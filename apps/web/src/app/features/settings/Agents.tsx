@@ -38,6 +38,7 @@ import {
 } from "../../data/shared-view.js";
 import { usePresenceList, type PresenceState } from "../../motion/templates.js";
 import { errorMessage, localTime, shortTime } from "../../strings.js";
+import { ExtensionSetup } from "./Extension.js";
 import { TierChoice } from "./TierChoice.js";
 
 const keysKey = ["account", "agent-keys"] as const;
@@ -301,7 +302,7 @@ function KeyRow({
 }
 
 /**
- * Agent 钥匙 (page specs “设置 → Agent 接入”; technical 10, 9): the keys this
+ * Agent 钥匙 (page specs “设置 → Agent 与扩展”; technical 10, 9): the keys this
  * account made, one row each; an administrator's key file is a row of its
  * own that is neither revoked nor given another tier here.
  */
@@ -382,7 +383,7 @@ function AgentKeys() {
 }
 
 /**
- * 共同视野 (page specs “设置 → Agent 接入”; product interface 4.6): one
+ * 共同视野 (page specs “设置 → Agent 与扩展”; product interface 4.6): one
  * switch, on by default, saved as it flips; and when an Agent last read
  * what this page shows.
  */
@@ -439,10 +440,10 @@ function SharedViewSetting() {
 }
 
 /**
- * “设置 → Agent 接入” (page specs): on a service with accounts, this
+ * “设置 → Agent 与扩展” (page specs): on a service with accounts, this
  * account's Agent 钥匙, 连接 Agent at their end; a single library has no
- * keys to list, so the words to connect an Agent stand alone. Then 共同视野.
- * The extension's package is on “找文献 → 网页”.
+ * keys to list, so the words to connect an Agent stand alone. Then the
+ * browser extension and 共同视野.
  */
 export function AgentAccess() {
   const me = useAccount().data;
@@ -457,6 +458,7 @@ export function AgentAccess() {
           </Rows>
         </RowSection>
       ) : null}
+      <ExtensionSetup />
       <SharedViewSetting />
     </>
   );

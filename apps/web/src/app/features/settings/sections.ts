@@ -24,9 +24,9 @@ export const SECTION_LABELS: Readonly<Record<SettingsSection, string>> = {
   appearance: "外观与阅读",
   models: "模型",
   fulltext: "全文处理",
-  agents: "Agent 接入",
+  agents: "Agent 与扩展",
   members: "成员",
-  acquire: "获取 PDF",
+  acquire: "文献来源与 PDF",
   network: "网络",
   system: "系统",
 };
@@ -74,7 +74,7 @@ export function settingsGroups({
 /**
  * Where an address of an earlier section lands: sources into 获取 PDF,
  * parsing and the tag parameters into 全文处理, credentials beside their
- * services, the retired device connections into Agent 接入, and the old
+ * services, the retired device connections into Agent 与扩展, and the old
  * 文献库文件, 运行状态 and 高级 into 系统.
  */
 const FORMER: Readonly<Record<string, SettingsSection>> = {

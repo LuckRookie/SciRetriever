@@ -157,10 +157,10 @@ describe("formal Web launch and database binding", () => {
           )
           // A new library has nothing collected yet (page specs “文献库”).
           .toContain("文献库中尚无文献");
-        // 找文献 is in the sidebar; the library header has no button for it.
+        // 添加文献 is in the sidebar; the library header has no button for it.
         await page
           .getByRole("complementary", { name: "主导航" })
-          .getByRole("button", { name: "找文献", exact: true })
+          .getByRole("button", { name: "添加文献", exact: true })
           .click();
         const imported = await importExport(page, {
           name: "fixture.bib",

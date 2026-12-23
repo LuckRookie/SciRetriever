@@ -501,11 +501,14 @@ it("keeps cross-page selections and fixed evidence while exporting every origina
     });
     await select(w.page, "每页记录数", "10 条 / 页");
     await expect
-      .poll(() =>
-        w.page
-          .getByRole("table", { name: "提取结果" })
-          .getByRole("row")
-          .count(),
+      .poll(
+        () =>
+          w.page
+            .getByRole("table", { name: "提取结果" })
+            .getByRole("row")
+            .count(),
+        // The page is read first, which can outlast the 1 s default under load.
+        { timeout: 20_000 },
       )
       .toBe(11);
     await w.page
@@ -845,7 +848,7 @@ it("says what the filter carried here is, and reads its papers and levels in one
       .getByRole("button", { name: "运行算子", exact: true })
       .click();
     await nextReady(w.page);
-    const words = "文献库 · 检索 source · 起始年份：1990";
+    const words = "全部文献 · 检索 source · 起始年份：1990";
     expect(
       await runner(w.page).locator(".run-operator-body").innerText(),
     ).toContain(`当前筛选：${words}`);

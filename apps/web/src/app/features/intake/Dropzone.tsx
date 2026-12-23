@@ -37,7 +37,7 @@ interface Held {
 }
 
 /**
- * “文件” (page specs “找文献 → 文件”): one place for PDFs, folders and
+ * “文件” (page specs “添加文献 → 文件”): one place for PDFs, folders and
  * exports. A drop is sorted into batches here (technical 03 6.4.19). With no
  * export to use it goes in at once, as the window's drop does; with exports
  * it waits for their formats, then 继续 makes every batch: one batch opens

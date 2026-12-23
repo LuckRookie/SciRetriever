@@ -177,7 +177,7 @@ it("edits the proxy in its row, saves each requester as its switch flips, tests 
     // The source directory is in “获取 PDF” (page specs “设置”).
     await page
       .getByRole("navigation", { name: "设置分区" })
-      .getByRole("link", { name: "获取 PDF", exact: true })
+      .getByRole("link", { name: "文献来源与 PDF", exact: true })
       .click();
     const row = page
       .getByRole("region", { name: "文献来源", exact: true })

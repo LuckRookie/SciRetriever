@@ -8,6 +8,7 @@ import {
   TagChip,
   useManualTags,
 } from "../tags/manual-tags.js";
+import { VocabularyLink } from "../tags/VocabularyLink.js";
 import { errorMessage } from "../../strings.js";
 
 type Tags = NonNullable<LiteratureSearchItem["tags"]>;
@@ -106,6 +107,7 @@ function TagsEditor({ id, tags }: { id: string; tags: Tags }) {
           autoFocus
         />
       ) : null}
+      <VocabularyLink />
     </>
   );
 }

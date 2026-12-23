@@ -4,6 +4,8 @@ React Aria 提供按下、键盘、焦点和弹层行为；`index.tsx` 是页面
 
 加工按钮通过 `confirm` 给出范围和服务后才调用 `onPress`；取消没有回调。`disabledReason` 同时禁用动作并提供键盘可读原因。`DataTable` 采用 TanStack Table v9，排序仅针对传入行，不声称重新查询全部结果。`SplitPane` 的受控宽度由外壳保存为本机偏好。
 
+标题上方的返回用 `BackButton`（左箭头加去处）。
+
 “复制诊断信息”（设计内核规则 8）：对象有菜单时用 `useCopyDiagnostics()` 作菜单项，没有菜单时用文字按钮 `CopyDiagnostics`，复制后提示“已复制诊断信息”。界面上不设“技术详情”折叠块。
 
 共享控件的交互、焦点与主题由测试专用宿主 `apps/web/test/component-harness.tsx` 在生产 CSP 下验证。[应用源码](../README.md)

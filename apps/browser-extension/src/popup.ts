@@ -115,7 +115,7 @@ function setFooter(
       : []),
   );
 }
-const NEWER = "有新版扩展，可在文献库“找文献 → 网页”下载";
+const NEWER = "有新版扩展，可在文献库“设置 → Agent 与扩展”下载";
 /**
  * Asks whose key it is and adds the account to the footer, with a line when
  * a newer extension is worth having; one this version cannot do without
@@ -235,7 +235,7 @@ function settings(connection: Connection) {
         await dropCaptures();
         await connect(
           accountKnown
-            ? "已断开。这把钥匙仍列在文献库“设置 → Agent 接入”里，可以在那里吊销。"
+            ? "已断开。这把钥匙仍列在文献库“设置 → Agent 与扩展”里，可以在那里吊销。"
             : "已断开。",
         );
       }),

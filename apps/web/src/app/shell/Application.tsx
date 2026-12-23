@@ -81,7 +81,7 @@ import {
   useFolders,
   withoutScope,
 } from "../features/library/Folders.js";
-import { taskTabs } from "../features/tasks/TaskPage.js";
+import { taskViews } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
 import { useIssueCount } from "../data/archive.js";
 import { pacedInterval } from "../data/polling.js";
@@ -686,9 +686,7 @@ function Workspace({ api }: { api: ApiClient }) {
   const available = (section: Section) =>
     api.kind === "workspace" || ["lib", "syn", "ext"].includes(section);
   const placeSections = (["disc", "task"] as const).filter(available),
-    processingSections = (["ext", "snapshots", "tags"] as const).filter(
-      available,
-    );
+    processingSections = (["ext", "snapshots"] as const).filter(available);
   const inProcessing =
     !route.literature &&
     (processingSections as readonly Section[]).includes(route.section);
@@ -696,20 +694,23 @@ function Workspace({ api }: { api: ApiClient }) {
   const taskCount = taskCountText(running, issues.data ?? 0);
   const isCurrent = (section: Section) =>
     section === "task"
-      ? // Its five tabs; the browser tab names the paper it watches.
-        taskTabs.includes(route.section) &&
+      ? // Its tabs and pages; the browser page names the paper it watches.
+        taskViews.includes(route.section) &&
         (!route.literature || route.section === "web")
-      : route.section === section &&
-        !route.literature &&
-        // A folder, “recently read” or a batch is marked in its own entry.
-        !(
-          section === "lib" &&
-          (route.query.folder ||
-            route.query.recently_opened ||
-            route.query.deleted ||
-            route.query.intake_batch_ids.length ||
-            route.query.collection_scope === "candidates")
-        );
+      : section === "lib" && route.section === "tags"
+        ? // The vocabulary is the library's (page specs “词表”).
+          !route.literature
+        : route.section === section &&
+          !route.literature &&
+          // A folder, “recently read” or a batch is marked in its own entry.
+          !(
+            section === "lib" &&
+            (route.query.folder ||
+              route.query.recently_opened ||
+              route.query.deleted ||
+              route.query.intake_batch_ids.length ||
+              route.query.collection_scope === "candidates")
+          );
   // The collected papers, not the whole library (page specs “整体信息架构”).
   const libraryCount = count.isPending
     ? "…"
@@ -1126,11 +1127,13 @@ function Workspace({ api }: { api: ApiClient }) {
     preferences.write(NAVIGATION_KEY, navigationOpen ? "closed" : "open");
   };
   /** The page outside the reader, named in the top bar's first tab (page specs “顶栏”). */
-  const workspaceName = taskTabs.includes(route.section)
+  const workspaceName = taskViews.includes(route.section)
     ? sectionLabels.task
-    : (processingSections as readonly Section[]).includes(route.section)
-      ? processingLabel
-      : sectionLabels[route.section];
+    : route.section === "tags"
+      ? sectionLabels.lib
+      : (processingSections as readonly Section[]).includes(route.section)
+        ? processingLabel
+        : sectionLabels[route.section];
   const topBarElement = (
     <header
       className={`workspace-header top-bar${readerPage ? " reader-topbar" : ""}`}

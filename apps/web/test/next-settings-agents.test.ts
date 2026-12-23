@@ -24,7 +24,7 @@ it("says how to connect an Agent on a single library, with no key on the page, a
     );
     await page
       .getByRole("navigation", { name: "设置分区" })
-      .getByRole("link", { name: "Agent 接入", exact: true })
+      .getByRole("link", { name: "Agent 与扩展", exact: true })
       .click();
     const content = page.locator(".settings-content");
     await content.locator(".settings-shared-view").waitFor();
@@ -42,9 +42,9 @@ it("says how to connect an Agent on a single library, with no key on the page, a
       };
     });
     expect(section).toMatchObject({
-      headings: ["连接 Agent", "共同视野"],
-      sections: 2,
-      buttons: ["复制"],
+      headings: ["连接 Agent", "浏览器扩展", "共同视野"],
+      sections: 3,
+      buttons: ["复制", "下载安装包", "复制扩展页面地址", "复制文献库地址"],
       said: invitation(w.origin),
     });
     for (const gone of [
@@ -52,7 +52,6 @@ it("says how to connect an Agent on a single library, with no key on the page, a
       "命令",
       "skill",
       "钥匙",
-      "扩展安装包",
       "web-key",
       "api_key",
       "密钥",
@@ -69,7 +68,7 @@ it("says how to connect an Agent on a single library, with no key on the page, a
   }
 }, 90000);
 
-it("lands the address of the retired 设备连接 on “Agent 接入”", async () => {
+it("lands the address of the retired 设备连接 on “Agent 与扩展”", async () => {
   const w = await nextWorkspace({
     path: "/?view=set&setting=devices",
     ready: ".settings-shared-view",
@@ -78,7 +77,7 @@ it("lands the address of the retired 设备连接 on “Agent 接入”", async 
     expect(
       await w.page
         .getByRole("navigation", { name: "设置分区" })
-        .getByRole("link", { name: "Agent 接入", exact: true })
+        .getByRole("link", { name: "Agent 与扩展", exact: true })
         .getAttribute("aria-current"),
     ).toBe("page");
     const asked: string[] = [];

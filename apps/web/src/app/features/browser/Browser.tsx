@@ -9,7 +9,6 @@ import {
   type WorkbenchView,
 } from "@sciretriever/contracts";
 import {
-  Badge,
   Button,
   Card,
   CopyDiagnostics,
@@ -17,13 +16,13 @@ import {
   Disclosure,
   EmptyState,
   ErrorNotice,
-  Icon,
   PageNote,
   Skeleton,
   TextArea,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
+import { useBrowserView } from "../../data/task-browser.js";
 import { TaskPage } from "../tasks/TaskPage.js";
 import { registerNavigationGuard, useUrlState } from "../../data/url.js";
 import {
@@ -45,11 +44,11 @@ import {
   type ScreencastStageHandle,
 } from "./ScreencastStage.js";
 import type { ScreencastState } from "./screencast-client.js";
-import { readLiterature } from "../../data/library.js";
 import {
   attemptsDetail,
   attemptsLine,
 } from "../../data/acquisition-wording.js";
+import { phases, PhaseBadge, plain, useSessionTitle } from "./session-parts.js";
 import "./browser.css";
 
 const states: Readonly<Record<string, string>> = {
@@ -61,26 +60,12 @@ const states: Readonly<Record<string, string>> = {
   finished: "已结束",
   failed: "未能继续",
 };
-const phases: Readonly<Record<string, string>> = {
-  queued: statusLabels.queued!,
-  ready: "等待观察",
-  deciding: "Agent 推理中",
-  waiting: "等待页面或控制权",
-  downloading: "下载中",
-  validating: "正在校验文件",
-  "candidate-ready": "等待入库",
-  closing: "正在清理资源",
-  closed: "已结束",
-};
 const IDLE_RETURN_MS = 10_000;
 const actors: Readonly<Record<WorkbenchActionRecord["actor"], string>> = {
   agent: "Agent",
   human: "人工",
   platform: "系统",
 };
-/** Publisher titles may carry inline markup such as <sub>; show it as text. */
-const plain = (text: string) =>
-  text.replace(/<\/?(?:sub|sup|i|b|em|strong|span)\b[^>]*>/giu, "");
 /** One line for an action that actually happened; no guessed intent. */
 function actionText(action: WorkbenchActionRecord) {
   const label = plain(action.label ?? "");
@@ -174,28 +159,6 @@ function viewerDiagnostics(
     .join("\n");
 }
 /**
- * Phase badge (rule 5): work in progress is grey with a ring, waiting is grey,
- * a paper taken in is green, a failed fetch is red.
- */
-function PhaseBadge({ session }: { session: Session }) {
-  if (session.phase === "closed")
-    return session.outcome?.kind === "published" ? (
-      <span className="browser-badge-icon">
-        <Badge status="completed">
-          <Icon name="check" />
-          已入库
-        </Badge>
-      </span>
-    ) : (
-      <Badge status="failed">未获取</Badge>
-    );
-  if (session.phase === "queued")
-    return <Badge status="metadata">{statusLabels.queued}</Badge>;
-  return (
-    <Badge status="running">{phases[session.phase] ?? session.phase}</Badge>
-  );
-}
-/**
  * Platform failures read “错误”; only the three problems a person can act on get a
  * name, and the code itself is only copied by “复制诊断信息”. Non-failure reasons
  * (a person stopped the session, say) keep their own words.
@@ -268,13 +231,7 @@ export default function Browser() {
     session: string;
     article: string | null;
   } | null>(null);
-  const view = useQuery({
-    queryKey: ["browser", "view"],
-    queryFn: ({ signal }) => api.refreshView(signal),
-    initialData: api.view ?? undefined,
-    refetchInterval: (query) => pacedInterval(query, 5000),
-    enabled: api.kind === "workspace",
-  });
+  const view = useBrowserView();
   const select = useCallback(
     async (session: string) => {
       if (api.view?.mode === "production")
@@ -329,6 +286,7 @@ export default function Browser() {
     <TaskPage
       tab="web"
       className="browser-page"
+      from={route.parameters.get("task")}
       action={
         <Button
           onPress={async () => {
@@ -490,21 +448,6 @@ function PriorAttempts({ session }: { session: Session }) {
     <p className="browser-prior" title={attemptsDetail(attempts)}>
       已尝试：{attemptsLine(attempts)} → 转交 Agent
     </p>
-  );
-}
-/** Title from the session itself; older servers omit it, so read the literature. */
-function useSessionTitle(session: Session) {
-  const api = useApi();
-  const detail = useQuery({
-    queryKey: ["literature", session.article_id],
-    queryFn: ({ signal }) => readLiterature(api, session.article_id, signal),
-    enabled:
-      !session.title &&
-      (api.workspace.capabilities.library === true ||
-        api.workspace.capabilities.query === true),
-  });
-  return plain(
-    session.title ?? detail.data?.literature.metadata.title ?? "文献获取会话",
   );
 }
 function Viewer({

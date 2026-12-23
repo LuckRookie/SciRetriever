@@ -401,14 +401,12 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         .dblclick();
       await readerPanel(ui);
       await ui.locator(".reader-information .reader-fields").first().waitFor();
-      // 浏览器 is a tab of the task page (page specs “整体信息架构”).
+      // 浏览器 opens from the task page's “⋯” (page specs “任务与 Agent 会话”).
       await (await readerNavigation(ui))
         .getByRole("button", { name: /^任务/u })
         .click();
-      await ui
-        .getByRole("tablist", { name: "任务视图" })
-        .getByRole("tab", { name: "浏览器", exact: true })
-        .click();
+      await ui.getByRole("button", { name: "更多页面", exact: true }).click();
+      await ui.getByRole("menuitem", { name: "浏览器", exact: true }).click();
       expect(completionRun).not.toHaveBeenCalled();
       completionRun.mockRestore();
       expect(
@@ -500,7 +498,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       await expect
         .poll(() => runtimeState.getAttribute("data-state"))
         .toBe("current");
-      await section("获取 PDF");
+      await section("文献来源与 PDF");
       const browserEnabled = ui.getByRole("switch", {
         name: "启用浏览器",
         exact: true,

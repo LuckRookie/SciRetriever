@@ -22,7 +22,7 @@ const UNIQUE = work(
     "Other",
   );
 
-it("finds named papers line by line and takes them in: recognized, in the library with what they were taken in as, possible works left out with their candidates, refused (page specs “找文献 · 指定文献”)", async () => {
+it("finds named papers line by line and takes them in: recognized, in the library with what they were taken in as, possible works left out with their candidates, refused (page specs “添加文献 · 指定文献”)", async () => {
   const sources = lookupSources([UNIQUE, TWIN_A, TWIN_B]);
   const w = await nextWorkspace({
     path: "/?view=disc",
@@ -216,7 +216,7 @@ it("finds named papers line by line and takes them in: recognized, in the librar
   }
 }, 180000);
 
-it("puts the papers named into the folder chosen beside 查找文献: new and already in the library alike; the batch page says where under its title and opens the folder; a folder deleted before the papers came in is said so (page specs “找文献 · 指定文献”)", async () => {
+it("puts the papers named into the folder chosen beside 查找文献: new and already in the library alike; the batch page says where under its title and opens the folder; a folder deleted before the papers came in is said so (page specs “添加文献 · 指定文献”)", async () => {
   const OTHER = work("Another synthetic paper", "10.5555/lookup-other");
   // Recognition can be held, to delete the folder meanwhile.
   let hold: Promise<void> | null = null;

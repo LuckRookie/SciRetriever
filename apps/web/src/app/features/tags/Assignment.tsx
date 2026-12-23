@@ -10,7 +10,6 @@ import { archiveQuery, useArchiveAction } from "../../data/archive.js";
 import { useApi } from "../../data/query.js";
 import { ApiError } from "../../data/api.js";
 import { record } from "../../data/wire.js";
-import { navigate } from "../../data/url.js";
 import { useTagEvidence } from "./tag-evidence.js";
 import {
   TAGS_PER_PAPER,
@@ -18,6 +17,7 @@ import {
   TagChip,
   useManualTags,
 } from "./manual-tags.js";
+import { VocabularyLink } from "./VocabularyLink.js";
 import { errorMessage } from "../../strings.js";
 
 /**
@@ -153,12 +153,7 @@ export function Assignment({ id }: { id: string }) {
           onAdd={edits.add}
         />
       ) : null}
-      <Button
-        variant="text"
-        onPress={() => navigate({ view: "tags", literature: null })}
-      >
-        到词表管理标签
-      </Button>
+      <VocabularyLink />
     </section>
   );
 }

@@ -102,12 +102,12 @@ export async function independentNextAssets(kind: "query" | "maintenance") {
 }
 
 /**
- * Opens a page of the sidebar's folding “加工” group (算子, 快照, 词表),
+ * Opens a page of the sidebar's folding “加工” group (算子, 快照),
  * unfolding the group first when it is closed (plan 25 block 27).
  */
 export async function openProcessingEntry(scope: Locator, name: string) {
   await scope.getByRole("button", { name: "加工", exact: true }).click();
-  // The three pages are tabs of the one page “加工”.
+  // The pages are tabs of the one page “加工”.
   const tab = scope
     .page()
     .getByRole("tablist", { name: "加工视图" })

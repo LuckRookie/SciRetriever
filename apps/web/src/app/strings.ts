@@ -14,7 +14,7 @@ export const sectionLabels = {
   dups: "疑似重复",
   tags: "标签词表",
   snapshots: "快照",
-  disc: "找文献",
+  disc: "添加文献",
   syn: "综合",
   ext: "算子",
   task: "任务",
@@ -247,12 +247,12 @@ export const retrievalStrings = {
     `书目检索已按新规则重写，共 ${count.toLocaleString("zh-CN")} 篇。`,
   libraryFailed: "书目检索重写未完成，请重试。",
 } as const;
-/** 找文献 (page specs “找文献”): the words its tabs share. */
+/** 添加文献 (page specs “添加文献”): the words its tabs share. */
 export const intakeStrings = {
-  /** 找文献 → 文件: a Zotero export is dropped here too (page specs “找文献 · 文件”). */
+  /** 添加文献 → 文件: a Zotero export is dropped here too (page specs “添加文献 · 文件”). */
   zoteroExport:
     "从 Zotero 导出的 BibTeX、RIS（须勾选导出文件）及附件文件夹也可拖入此处；分类层级与批注无法随之导入，如需导入，请让 Agent 从 Zotero 导入。",
-  /** 找文献 → 文件: what a drop may hold (literature materials 6.4.14). */
+  /** 添加文献 → 文件: what a drop may hold (literature materials 6.4.14). */
   supported:
     "支持 PDF；BibTeX、BibLaTeX、RIS、CSL JSON、EndNote（.enw、.xml）、NoteExpress（.net）导出文件，以及知网、万方、维普导出的 EndNote 与 NoteExpress 文本",
   supportedAttachments:
@@ -273,7 +273,7 @@ export const intakeStrings = {
   undecodable: "此文件既不是 UTF-8 也不是 GB18030 编码，无法读取文字。",
   /** How a drop is sorted into batches (technical 03 6.4.19). */
   overLimit: "导出文件超过 7 MiB，请拆分为多个文件分别放入。",
-  formatUnknownInWindow: "格式无法识别，请在“找文献 → 文件”中放入并选择格式",
+  formatUnknownInWindow: "格式无法识别，请在“添加文献 → 文件”中放入并选择格式",
   unusedExports: "书目导出文件，未使用",
   ambiguousExports:
     "几个导出文件都写到了本次的文件，均未配对；要按导出文件配对，请分别放入",

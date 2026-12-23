@@ -170,7 +170,7 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 - 接受 Bearer 的路径只有：`/mcp`、`/api/v1/intake/*`（入库 HTTP 与下面的下载）。其余 query、maintenance、配置与 Web 管理路径不接受 Bearer，照旧只认 Web 登录。 带 Authorization 访问这些路径时，不核对密钥（不消耗登录失败次数），直接返回 403 `bearer-not-allowed`。
 - 多账号服务里另认各账号的 Agent 钥匙，钥匙分三档（[账号与门户 9.1](10-accounts.md#91-钥匙)）；原 Web 密钥是最高档。档位不够时什么都不做：
   - 入库 HTTP 返回 403 `{protocol_version:1, code:"agent-key-tier", tier, needs}`：`tier` 是这把钥匙的档，`needs` 是这件事要的档。
-  - MCP 作为工具结果返回（`isError: true`），用一句话说明没有做、是哪一把钥匙（单库服务没有名字）、是哪一档、要哪一档，请使用者在网页“设置 → Agent 接入”里改，改完再调用一次，不用重新连接。返回文字的工具只有这句话（“▌”开头）；其他工具沿用 `failure`，带 `code: "agent-key-tier"`、`tier`、`needs` 与 `message`。
+  - MCP 作为工具结果返回（`isError: true`），用一句话说明没有做、是哪一把钥匙（单库服务没有名字）、是哪一档、要哪一档，请使用者在网页“设置 → Agent 与扩展”里改，改完再调用一次，不用重新连接。返回文字的工具只有这句话（“▌”开头）；其他工具沿用 `failure`，带 `code: "agent-key-tier"`、`tier`、`needs` 与 `message`。
 - 带 Authorization 时只按 Web 密钥核对，不回退同一请求的 Cookie；不签发 Web 登录 Cookie、client/CSRF，也不能观看 Browser WebSocket。
 - 认证材料只在请求头里。URL、路径或查询串里出现认证材料时在路由前拒绝，返回 400 `credential-in-url`。
 - Bearer 请求忽略 Origin/跨站提示，但保留 Host 地址检查，不信任转发头，也不宽开 CORS。
@@ -1643,7 +1643,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 - **正在做的不再付一次**：排着队、正在做、暂停着的同一件事分出来，写明在哪个任务里、怎样接着做，不管是谁发起的。`knowledge-synthesis` 遇到同一问题、同一批文献就指向那个任务；问题不同而总结正在别处做时先不开始，等做完可以直接用。
 - **用量**来自 `usage_estimate`；估算里写明用哪个模型。没解析过的不知道有几页，只按以往平均一篇粗估；没有记录、没有单价、说不出多久时照实说估不出。没有配置模型、解析服务或来源，或本月额度用完，第一次调用就说明并指出在网页哪里改。
 - **档位**：不带确认码的调用“只读”档也能用，看得到估算；真正开始要“联网与加工”档，在开始的地方核对。没有 `--maintenance` 的 stdio 同样只能看。
-- 取 PDF 不停下等人（[ADR 0079](../decisions/0079-runs-do-not-stop-for-people.md)）：要登录或过验证码时使用者可以在网页“任务 → 浏览器”接手，没人接手就记为没取到。
+- 取 PDF 不停下等人（[ADR 0079](../decisions/0079-runs-do-not-stop-for-people.md)）：要登录或过验证码时使用者可以在网页“任务”里点这个任务旁的“观看 Agent”接手，没人接手就记为没取到。
 
 **`annotate`**：划线、写笔记，改、去掉、放回；stdio 与 HTTP 都直接列出，归“整理与导入”档。一次调用只做一件，参数凑不到一起时什么都不做并说明。
 

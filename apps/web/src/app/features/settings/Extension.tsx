@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button } from "../../components/index.js";
+import { Button, Row, RowSection, Rows } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { ApiError, type ApiClient } from "../../data/api.js";
 import { copyText } from "../../../browser-platform.js";
@@ -67,50 +67,53 @@ function CopyButton({
 }
 
 /**
- * “网页” (page specs “找文献 · 网页”): a paper's page is saved from the
- * extension's toolbar button, and three steps set the extension up, each
- * with its own button. This is the one place the page offers the package;
- * the library does not register extensions, so no connection state is
- * shown. No key is asked for: the extension opens this library's page to
- * be allowed there (technical 10, 9.6).
+ * 浏览器扩展 (page specs “设置 → Agent 与扩展”): three steps set the
+ * extension up, each with its own button. This is the one place the Web
+ * offers the package; the library does not register extensions, so no
+ * connection state is shown. No key is asked for: the extension opens this
+ * library's page to be allowed there (technical 10, 9.6).
  */
-export function WebIntake() {
+export function ExtensionSetup() {
   const api = useApi();
   const [note, setNote] = useState("");
   const address = libraryAddress();
   return (
-    <div className="intake-extension">
-      <p>在出版社或预印本的文献页面，点击浏览器工具栏中的扩展按钮即可收藏。</p>
-      <ol className="intake-extension-steps">
-        <li>
-          <span>下载扩展安装包。</span>
+    <RowSection
+      title="浏览器扩展"
+      aside="在文献的网页上点工具栏中的扩展按钮即可收藏"
+    >
+      <Rows label="安装浏览器扩展" className="settings-extension">
+        <Row plain name="1. 下载安装包，解压到固定的文件夹" error={note}>
           <Button
             size="compact"
             onPress={async () => setNote(await downloadExtension(api))}
           >
-            下载扩展安装包
+            下载安装包
           </Button>
-          {note ? <span className="ui-description">{note}</span> : null}
-        </li>
-        <li>
-          <span>在浏览器的扩展页面以开发者模式加载。</span>
+        </Row>
+        <Row plain name="2. 在浏览器的扩展页面打开“开发者模式”，加载此文件夹">
           <CopyButton
             text="chrome://extensions"
             label="复制扩展页面地址"
             done="已复制扩展页面地址"
           />
-        </li>
-        <li>
-          <span>
-            在扩展里填文献库地址 {address} 后按“连接”，在打开的网页里允许。
-          </span>
+        </Row>
+        <Row
+          plain
+          name={
+            <span>
+              3. 在扩展中填写文献库地址 <code>{address}</code>
+              ，按“连接”，在打开的网页中允许
+            </span>
+          }
+        >
           <CopyButton
             text={address}
             label="复制文献库地址"
             done="已复制文献库地址"
           />
-        </li>
-      </ol>
-    </div>
+        </Row>
+      </Rows>
+    </RowSection>
   );
 }

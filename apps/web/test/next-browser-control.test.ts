@@ -83,8 +83,9 @@ it.each(["no-preference", "reduce"] as const)(
       });
       await loginWorkbenchPage(page, server.origin);
       await page.goto(`${server.origin}/?view=task`);
-      // 浏览器 is a tab of the task page (page specs “整体信息架构”).
-      await page.getByRole("tab", { name: "浏览器", exact: true }).click();
+      // 浏览器 opens from the task page's “⋯” (page specs “任务与 Agent 会话”).
+      await page.getByRole("button", { name: "更多页面", exact: true }).click();
+      await page.getByRole("menuitem", { name: "浏览器", exact: true }).click();
       await page
         .getByRole("button", { name: "观看 Agent", exact: true })
         .click();

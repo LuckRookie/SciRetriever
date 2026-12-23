@@ -502,7 +502,7 @@ describe("get, discover and process", () => {
       few = await get({ what: "pdf", folder: "edge-GNR" });
     expect(few.text).toContain("开始了：给 1 篇取 PDF");
     expect(few.text).toContain("共 3 篇：要做的 1 篇，已经有了、不用做的 2 篇");
-    expect(few.text).toContain("任务 → 浏览器");
+    expect(few.text).toContain("“任务”里点这个任务旁的“观看 Agent”");
     await over(jobIn(few));
     expect(
       rows(

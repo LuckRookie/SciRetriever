@@ -104,11 +104,11 @@ it(
       };
       const first = await importExport(page, file);
       await first.getByText("新增 1").waitFor();
-      await first.getByRole("button", { name: "返回找文献" }).click();
+      await first.getByRole("button", { name: "返回添加文献" }).click();
       const again = await importExport(page, file);
       await again.getByText(/^(已在库|补全) 1$/u).waitFor();
       expect(await again.getByText("新增 0").count()).toBe(1);
-      await again.getByRole("button", { name: "返回找文献" }).click();
+      await again.getByRole("button", { name: "返回添加文献" }).click();
       // Discovery batches, named by the query, newest first.
       const found = page
         .locator(".intake-record")

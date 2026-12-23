@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import type { IntakeBatch, IntakeBatchItem } from "@sciretriever/contracts";
 import {
+  BackButton,
   Button,
   DataTable,
   Definition,
@@ -572,7 +573,7 @@ export function BatchPage({ id }: { id: string }) {
   const { status, since } = useBatchStatus(id);
   const batch = status.data;
   const imported = batch?.kind === "import";
-  // Named lines (page specs “找文献 · 指定文献”) show line by line.
+  // Named lines (page specs “添加文献 · 指定文献”) show line by line.
   const named = imported && batch?.request.format === "lookup";
   // Still collecting: files being sent, or papers being recognized.
   const collecting =
@@ -680,9 +681,9 @@ export function BatchPage({ id }: { id: string }) {
   }, [batch?.state, folder, upload, start]);
 
   const back = (
-    <Button variant="text" onPress={() => navigate({ session: null })}>
-      返回找文献
-    </Button>
+    <BackButton onPress={() => navigate({ session: null })}>
+      返回添加文献
+    </BackButton>
   );
   if (status.isError)
     return (

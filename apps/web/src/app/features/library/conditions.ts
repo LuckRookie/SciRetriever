@@ -3,6 +3,7 @@ import {
   MATERIAL_STATES,
   queryMaterialState,
 } from "../../data/material-states.js";
+import { pageQuery } from "../../data/library.js";
 import { statusLabels } from "../../strings.js";
 import { LEVEL_FILTER_LABELS } from "../bibliography/material-level.js";
 
@@ -137,22 +138,26 @@ export function conditionWords(
   ].filter(Boolean);
 }
 /**
- * A set of conditions by itself, away from the page: where it looks (“文献库”,
- * or its folder in place of it), then the bar's words.
+ * A set of conditions by itself, away from the page: where the page would
+ * look for them (its folder, “文献库”, or “全部文献” with the candidates),
+ * then the bar's words.
  */
 export function scopeWords(
   query: LibraryQuery,
   folderName: (id: string) => string | null | undefined,
   batchLabel: string,
 ): string[] {
+  const { collection_scope } = pageQuery(query);
   const where = query.folder
-    ? (folderName(query.folder.id) ?? "文件夹")
+    ? `${folderName(query.folder.id) ?? "文件夹"}${query.folder.include_descendants ? "" : "（只看本层）"}`
     : query.recently_opened
       ? "最近读过"
       : query.deleted
         ? "最近删除"
-        : query.collection_scope === "candidates"
+        : collection_scope === "candidates"
           ? "候选"
-          : "文献库";
+          : collection_scope === "collected"
+            ? "文献库"
+            : "全部文献";
   return [where, ...conditionWords(query, batchLabel)];
 }

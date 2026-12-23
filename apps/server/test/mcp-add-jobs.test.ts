@@ -38,7 +38,7 @@ const INTERNALS =
   /[0-9a-f]{40}|lookup-|-pending|-missing|-unavailable|not-found|revision|undefined|\[object/u;
 /** The key is too little for what is advised, and who can change that. */
 const BEYOND =
-  /是“整理与导入”档，上面让做的要“联网与加工”档。请使用者在网页“设置 → Agent 接入”/u;
+  /是“整理与导入”档，上面让做的要“联网与加工”档。请使用者在网页“设置 → Agent 与扩展”/u;
 const UUID = /id ([0-9a-f]{8}-[0-9a-f-]{27})/gu;
 
 describe("add and jobs", () => {
@@ -745,7 +745,7 @@ describe("add and jobs", () => {
         expect(told).toMatch(
           /^▌没有可查的书目来源，有 2 行没有去查，不说明写错了。/u,
         );
-        expect(told).toContain("设置 → 获取 PDF");
+        expect(told).toContain("设置 → 文献来源与 PDF");
         expect(told).toContain("file_text");
         expect(row(told, 2)).toContain("没有去查");
         for (const wrong of ["没有查到", "写错；", "先核对"])

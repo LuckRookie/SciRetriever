@@ -58,6 +58,16 @@
     color: var(--fg3);
     font-size: var(--text-caption);
   }
+  /* 标签词表 at the foot: its word starts where the tags do. */
+  .vocabulary-link {
+    justify-self: start;
+  }
+  .tag-edit-panel > .vocabulary-link {
+    margin-inline-start: calc(-1 * var(--space-3));
+  }
+  .tag-assignment-editor > .vocabulary-link {
+    margin-inline-start: calc(-1 * var(--space-2));
+  }
   /* A table cell's tags, and the button that edits them on touch. */
   .tags-cell {
     display: flex;

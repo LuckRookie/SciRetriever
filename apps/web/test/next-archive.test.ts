@@ -11,7 +11,6 @@ import type { Page } from "playwright";
 import {
   libraryStatus,
   nextWorkspace,
-  openProcessingEntry,
   runFromSnapshot,
   selectAllLoaded,
 } from "./next-workspace-fixture.js";
@@ -319,14 +318,16 @@ it("previews undo dependencies before reverting a vocabulary change", async () =
           )?.locked,
       )
       .toBe(true);
-    // The reader page's navigation is in its drawer (spec 1.3).
+    // The reader page's navigation is in its drawer (spec 1.3); the
+    // vocabulary is in the library's own menu (page specs “词表”).
     await p.getByRole("button", { name: "打开导航", exact: true }).click();
-    await openProcessingEntry(
-      p.getByRole("dialog", { name: "导航" }),
-      "标签词表",
-    );
     await p
-      .getByRole("tab", { name: "标签词表", exact: true, selected: true })
+      .getByRole("dialog", { name: "导航" })
+      .getByRole("button", { name: "文件夹操作：文献库", exact: true })
+      .click();
+    await p.getByRole("menuitem", { name: "标签词表", exact: true }).click();
+    await p
+      .getByRole("heading", { level: 1, name: "标签词表", exact: true })
       .waitFor();
     await p.getByRole("button", { name: "词表变更日志", exact: true }).click();
     await p
@@ -751,12 +752,14 @@ it("preserves summary reading position and presents evidence on demand across sc
     await editor.getByRole("tab", { name: "预览", exact: true }).click();
     await editor.locator(".katex").first().waitFor();
     await p.setViewportSize({ width: 1440, height: 1000 });
-    // The reader page's navigation is in its drawer (spec 1.3).
+    // The reader page's navigation is in its drawer (spec 1.3); the
+    // vocabulary is in the library's own menu (page specs “词表”).
     await p.getByRole("button", { name: "打开导航", exact: true }).click();
-    await openProcessingEntry(
-      p.getByRole("dialog", { name: "导航" }),
-      "标签词表",
-    );
+    await p
+      .getByRole("dialog", { name: "导航" })
+      .getByRole("button", { name: "文件夹操作：文献库", exact: true })
+      .click();
+    await p.getByRole("menuitem", { name: "标签词表", exact: true }).click();
     await p.getByRole("button", { name: "Spectroscopy", exact: true }).click();
     await p
       .getByRole("heading", { name: "Spectroscopy", exact: true })

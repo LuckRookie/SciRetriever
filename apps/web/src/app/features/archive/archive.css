@@ -114,12 +114,6 @@
 .archive-empty {
   color: var(--fg2);
 }
-.snapshot-back {
-  margin-bottom: var(--space-2);
-}
-.snapshot-back svg {
-  transform: scaleX(-1);
-}
 .snapshot-list {
   display: grid;
 }

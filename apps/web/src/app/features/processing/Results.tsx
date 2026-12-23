@@ -20,6 +20,7 @@ import {
   type ProcessorResultRef,
 } from "@sciretriever/contracts";
 import {
+  BackButton,
   Badge,
   Button,
   DataTable,
@@ -28,7 +29,6 @@ import {
   Drawer,
   EmptyState,
   ErrorNotice,
-  Icon,
   SearchField,
   Select,
   Skeleton,
@@ -849,10 +849,7 @@ function Detail({
   ];
   return (
     <>
-      <Button
-        variant="text"
-        className="result-back"
-        icon={<Icon name="arrow" />}
+      <BackButton
         onPress={() =>
           navigate({
             view: "ext",
@@ -864,7 +861,7 @@ function Detail({
         }
       >
         全部结果
-      </Button>
+      </BackButton>
       <ResultHead collection={collection} standalone={standalone} />
       <p className="result-meta">
         {collection

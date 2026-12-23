@@ -79,9 +79,9 @@ it("signs in by user name, lets the administrator make a member who sets a new p
       "外观与阅读",
       "模型",
       "全文处理",
-      "Agent 接入",
+      "Agent 与扩展",
       "成员",
-      "获取 PDF",
+      "文献来源与 PDF",
       "网络",
       "系统",
     ]);
@@ -167,7 +167,7 @@ it("signs in by user name, lets the administrator make a member who sets a new p
         .getByRole("navigation", { name: "设置分区" })
         .getByRole("link")
         .allTextContents(),
-    ).toEqual(["账号", "外观与阅读", "模型", "全文处理", "Agent 接入"]);
+    ).toEqual(["账号", "外观与阅读", "模型", "全文处理", "Agent 与扩展"]);
     expect(await member.getByRole("heading", { name: "成员" }).count()).toBe(0);
     expect(await member.locator(".settings-content").textContent()).toContain(
       "成员",

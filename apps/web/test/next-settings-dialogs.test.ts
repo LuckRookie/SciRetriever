@@ -61,8 +61,8 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
       "外观与阅读",
       "模型",
       "全文处理",
-      "Agent 接入",
-      "获取 PDF",
+      "Agent 与扩展",
+      "文献来源与 PDF",
       "网络",
       "系统",
     ]);
@@ -83,7 +83,7 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
 
     // Addresses of the earlier sections land on their new homes.
     for (const [old, label] of [
-      ["sources", "获取 PDF"],
+      ["sources", "文献来源与 PDF"],
       ["parser", "全文处理"],
       ["archive", "全文处理"],
       ["cred", "模型"],

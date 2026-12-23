@@ -162,7 +162,7 @@ function Outcome({
     granted,
     refused: "已拒绝，可以关闭这一页。",
     expired,
-    full: "你的 Agent 钥匙已满 20 把，请先在“设置 → Agent 接入”吊销不用的。",
+    full: "你的 Agent 钥匙已满 20 把，请先在“设置 → Agent 与扩展”吊销不用的。",
   };
   return (
     <>
@@ -175,7 +175,7 @@ function Outcome({
             variant="primary"
             onPress={() => location.assign("/?view=set&setting=agents")}
           >
-            打开 Agent 接入
+            打开“Agent 与扩展”
           </Button>
         </div>
       ) : null}

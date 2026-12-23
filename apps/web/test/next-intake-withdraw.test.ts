@@ -37,7 +37,7 @@ it("withdraws a batch only after its estimate, keeps what came before it, report
       name: "first.bib",
       content: record("a", "Argyrodite electrolyte one"),
     });
-    await first.getByRole("button", { name: "返回找文献" }).click();
+    await first.getByRole("button", { name: "返回添加文献" }).click();
     const view = await importExport(page, {
       name: "second.bib",
       content: [
@@ -125,7 +125,7 @@ it("withdraws a batch only after its estimate, keeps what came before it, report
     ).toBe("文献 1文件 0文件夹 0文件夹成员 0批注 0");
 
     // A later batch brings the withdrawn paper back on its own.
-    await view.getByRole("button", { name: "返回找文献" }).click();
+    await view.getByRole("button", { name: "返回添加文献" }).click();
     const later = await importExport(page, {
       name: "third.bib",
       content: record("b", "Argyrodite electrolyte two"),
@@ -282,7 +282,7 @@ it("shows the estimate, the withdrawal report and a withdrawn batch (plan 25 blo
       name: "first.bib",
       content: record("a", "Argyrodite electrolyte one"),
     });
-    await first.getByRole("button", { name: "返回找文献" }).click();
+    await first.getByRole("button", { name: "返回添加文献" }).click();
     const view = await importExport(page, {
       name: "second.bib",
       content: [

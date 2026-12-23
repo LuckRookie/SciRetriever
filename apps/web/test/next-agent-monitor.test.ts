@@ -128,9 +128,9 @@ it(
         (j) => j.status === "running",
       )!;
       await w.page.goto(`${w.origin}/?view=agent`);
-      // Agent sessions live under 任务 since plan 14 (4.1).
+      // A page of 任务, with its way back (page specs “任务与 Agent 会话”).
       await w.page
-        .getByRole("tab", { name: "Agent 会话", selected: true })
+        .getByRole("heading", { level: 1, name: "Agent 会话" })
         .waitFor();
       const selected = w.page
         .locator(".agent-session-list")
@@ -162,6 +162,21 @@ it(
           { timeout: 20_000 },
         )
         .toContain("Observed result.");
+      // Prompts and a tool's arguments are each one line until opened.
+      const record = w.page.getByRole("list", {
+        name: "会话记录",
+        exact: true,
+      });
+      expect(await record.locator("details[open]").count()).toBe(0);
+      expect(
+        await record.locator('[data-role="user"] summary').first().innerText(),
+      ).toMatch(/^输入\s[\s\S]*· [\d,]+ 字$/u);
+      const call = record
+        .locator("summary")
+        .filter({ hasText: /^调用 .+ · 参数 · [\d,]+ 字$/u })
+        .last();
+      await call.click();
+      await record.getByText("Observed result.").last().waitFor();
       await w.page
         .getByRole("button", { name: "所属任务", exact: true })
         .click();

@@ -78,7 +78,7 @@ const WHY: Readonly<Record<string, string>> = {
   "credential-invalid": "密钥无效",
   "no-fulltext-permission": "没有权限",
 };
-const SETTINGS = "请使用者在网页“设置 → 获取 PDF”的来源里";
+const SETTINGS = "请使用者在网页“设置 → 文献来源与 PDF”的来源里";
 
 /** What a job that is over by now has found, and which sources failed. */
 async function outcome(

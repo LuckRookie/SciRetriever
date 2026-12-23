@@ -393,7 +393,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     // 6. The batch records say the same words, only what applies.
     await page
       .locator(".navigation")
-      .getByRole("button", { name: /^找文献/u })
+      .getByRole("button", { name: /^添加文献/u })
       .first()
       .click();
     const records = page.locator(".intake-record-list");

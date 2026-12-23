@@ -73,7 +73,7 @@ export function ConnectAgent() {
           ) : null}
           <p className="auth-rule">
             {accounts
-              ? "它会得到一把自己的钥匙，列在“设置 → Agent 接入”里，可以随时改档或收回。"
+              ? "它会得到一把自己的钥匙，列在“设置 → Agent 与扩展”里，可以随时改档或收回。"
               : "它会得到这个文献库的密钥，能做全部操作。"}
           </p>
         </>

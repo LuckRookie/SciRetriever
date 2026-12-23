@@ -437,10 +437,10 @@ Owner 2026-12-15：分了账号之后，扩展不该再让人找密钥、粘贴�
   - 同一个 R 只能允许一次，再允许返回 `extension-request-used`。
 - **取走**（扩展）：POST `/api/v1/intake/connect/claim` `{secret: S}`，不带钥匙。服务算 SHA-256(S) 找到这次允许，返回 `{key, account}` 并丢弃；`account` 同 9.4 的 `/api/v1/intake/account`（单库服务为 null）。找不到、已过期或已取走一律 404 `extension-request-unknown`。这条路由按来源地址限流，沿用登录的失败计数。
   - 扩展在允许页的标签页里看到地址变为 `…/connect/extension?request=<R>&done=1` 时立即取走，关掉这个标签页，回到原来的页面；扩展错过了这一刻时（例如浏览器先关了），下次打开弹窗时再取一次。
-- **收回**：扩展的钥匙就是一把普通的 Agent 钥匙，列在“设置 → Agent 接入”里，在那里吊销；扩展之后收到 401，回到未连接，写“连接已被收回，请重新连接”。
+- **收回**：扩展的钥匙就是一把普通的 Agent 钥匙，列在“设置 → Agent 与扩展”里，在那里吊销；扩展之后收到 401，回到未连接，写“连接已被收回，请重新连接”。
 - **扩展不再改**：扩展只做三件事：在网页上允许（本节）、读当前页的标签原样交给文献库（产品接口 2.4.2）、把文献库的回答显示出来。显示什么、怎样判断已在库、PDF 怎样取，都由文献库回答，改动只发生在服务端与网页上。
   - 扩展的每个请求带 `X-Sciretriever-Protocol-Version: 1`。服务端对协议 1 保持兼容；要改不兼容的协议时另起版本号，旧版本照常服务。
-  - 扩展另带 `X-Sciretriever-Extension-Version: <版本>`。`/api/v1/intake/account` 的回答多一个 `extension: {current, update: "none" | "suggested" | "required"}`（`current` 是这次服务带的扩展版本）。`suggested` 时弹窗底部一行“有新版扩展，可在文献库“找文献 → 网页”下载”；`required` 只在旧扩展确实不能再用时才给，弹窗只显示这一句。
+  - 扩展另带 `X-Sciretriever-Extension-Version: <版本>`。`/api/v1/intake/account` 的回答多一个 `extension: {current, update: "none" | "suggested" | "required"}`（`current` 是这次服务带的扩展版本）。`suggested` 时弹窗底部一行“有新版扩展，可在文献库“设置 → Agent 与扩展”下载”；`required` 只在旧扩展确实不能再用时才给，弹窗只显示这一句。
   - 已用密钥连接的扩展照常可用，不要求重新连接。
 
 #### Agent 用同一套

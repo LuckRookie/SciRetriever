@@ -1138,10 +1138,10 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
     batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch, safe='')}"
     batch_state = (preview.get("batch") or {}).get("state")
     if batch_state == "running":
-        print(f"已开始入库，进度与报告见：{batch_url}（找文献 → 批次记录，批次 {batch}）。", file=output)
+        print(f"已开始入库，进度与报告见：{batch_url}（添加文献 → 批次记录，批次 {batch}）。", file=output)
         print("接着运行上传待交文件：zotero_import.py files", file=output)
     else:
-        print(f"认篇结束后服务端会自动入库，进度与报告见：{batch_url}（找文献 → 批次记录，批次 {batch}）。",
+        print(f"认篇结束后服务端会自动入库，进度与报告见：{batch_url}（添加文献 → 批次记录，批次 {batch}）。",
               file=output)
         print("接着运行上传待交文件：zotero_import.py files", file=output)
     return 0

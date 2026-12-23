@@ -68,7 +68,7 @@ export function pdfLinkServices(options: {
   /** The prompt after a reference was added, with its actions (spec 3.5). */
   readonly added: (added: ReferenceAdded, undone: () => void) => void;
   readonly notify: (message: string) => void;
-  /** Opens 找文献 → 指定文献 filled with these words. */
+  /** Opens 添加文献 → 指定文献 filled with these words. */
   readonly lookUp: (text: string) => void;
   /** After a jump in the PDF: the prompt with its way back. */
   readonly jumped: (page: number) => void;

@@ -47,7 +47,7 @@ it("keeps the library and its folders above and the other pages fixed below, wit
     expect(await entryNames(nav, topLevel)).toEqual([
       "最近读过",
       "文献库",
-      "找文献",
+      "添加文献",
       "任务",
       "加工",
       "设置",
@@ -69,14 +69,14 @@ it("keeps the library and its folders above and the other pages fixed below, wit
         await nav.getByRole("button", { name, exact: true }).count(),
         name,
       ).toBe(0);
-    // 找文献 is in the sidebar, not in the library's header.
+    // 添加文献 is in the sidebar, not in the library's header.
     expect(
       await page
         .locator(".ui-page-header")
-        .getByRole("button", { name: "找文献" })
+        .getByRole("button", { name: "添加文献" })
         .count(),
     ).toBe(0);
-    // “加工” is one entrance: 算子 opens, and the three pages are its tabs.
+    // “加工” is one entrance: 算子 opens, and the two pages are its tabs.
     const entrance = nav.getByRole("button", { name: "加工", exact: true });
     expect(await nav.getByRole("button", { name: "算子" }).count()).toBe(0);
     await entrance.click();
@@ -85,30 +85,18 @@ it("keeps the library and its folders above and the other pages fixed below, wit
     expect(await tabs.getByRole("tab").allTextContents()).toEqual([
       "算子",
       "快照",
-      "标签词表",
     ]);
     expect(new URL(page.url()).searchParams.get("view")).toBe("ext");
     expect(await entrance.getAttribute("aria-current")).toBe("page");
-    // Each tab is its own address; the entrance stays current on all three.
-    for (const [name, view] of [
-      ["快照", "snapshots"],
-      ["标签词表", "tags"],
-    ] as const) {
-      await tabs.getByRole("tab", { name, exact: true }).click();
-      await expect
-        .poll(() => new URL(page.url()).searchParams.get("view"))
-        .toBe(view);
-      expect(
-        await tabs
-          .getByRole("tab", { name, exact: true })
-          .getAttribute("aria-selected"),
-      ).toBe("true");
-      expect(await entrance.getAttribute("aria-current")).toBe("page");
-    }
+    // Each tab is its own address; the entrance stays current on both.
+    const view = () => new URL(page.url()).searchParams.get("view");
+    const snapshots = tabs.getByRole("tab", { name: "快照", exact: true });
+    await snapshots.click();
+    await expect.poll(view).toBe("snapshots");
+    expect(await snapshots.getAttribute("aria-selected")).toBe("true");
+    expect(await entrance.getAttribute("aria-current")).toBe("page");
     await page.goBack();
-    await expect
-      .poll(() => new URL(page.url()).searchParams.get("view"))
-      .toBe("snapshots");
+    await expect.poll(view).toBe("ext");
     // The reader's drawer and the narrow drawer hold the same sidebar.
     await page.goto(`${w.origin}/?literature=${missingId}&reader=pdf`);
     await page.getByRole("button", { name: "打开导航", exact: true }).click();
@@ -117,7 +105,7 @@ it("keeps the library and its folders above and the other pages fixed below, wit
     expect(await entryNames(readerDrawer, topLevel)).toEqual([
       "最近读过",
       "文献库",
-      "找文献",
+      "添加文献",
       "任务",
       "加工",
       "设置",
@@ -132,7 +120,7 @@ it("keeps the library and its folders above and the other pages fixed below, wit
     expect(await entryNames(drawer, topLevel)).toEqual([
       "最近读过",
       "文献库",
-      "找文献",
+      "添加文献",
       "任务",
       "加工",
       "设置",
@@ -148,7 +136,44 @@ it("keeps the library and its folders above and the other pages fixed below, wit
   }
 }, 90000);
 
-it("puts 解析待补, 浏览器 and Agent 会话 in the task page's tabs; old addresses open them and Back returns through them", async () => {
+it("keeps 标签词表 with the library: in its menu, at the foot of the filters and of a paper's tags; the old address opens it and the sidebar stays on 文献库 (page specs “词表”)", async () => {
+  const w = await nextWorkspace();
+  try {
+    const page = w.page;
+    const nav = page.getByRole("complementary", { name: "主导航" });
+    const library = nav.locator(".folder-root > .folder-open");
+    const title = page.getByRole("heading", { level: 1, name: "标签词表" });
+    const onVocabulary = async () => {
+      await title.waitFor();
+      expect(new URL(page.url()).searchParams.get("view")).toBe("tags");
+      expect(await library.getAttribute("aria-current")).toBe("page");
+      expect(await page.locator(".workspace-tab").innerText()).toBe("文献库");
+      await page.getByRole("button", { name: "返回文献库" }).click();
+      await page.locator(".paper-row").first().waitFor();
+    };
+    // Reached and used by keyboard, as every menu is.
+    await nav
+      .getByRole("button", { name: "文件夹操作：文献库", exact: true })
+      .focus();
+    await page.keyboard.press("Enter");
+    expect(await menuContent(page)).toEqual(["标签词表", "导出分组"]);
+    await page.keyboard.press("Enter");
+    await onVocabulary();
+    await page.getByRole("button", { name: /^筛选/u }).first().click();
+    await page
+      .getByRole("form", { name: "筛选条件" })
+      .getByRole("button", { name: "标签词表", exact: true })
+      .click();
+    await onVocabulary();
+    await page.goto(`${w.origin}/?view=tags`);
+    await onVocabulary();
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60000);
+
+it("keeps 全部任务, 解析待补 and 疑似重复 as the task page's tabs, and 浏览器, Agent 会话 and 来源统计 as pages in its “⋯” with a way back; old addresses open them all", async () => {
   const w = await nextWorkspace();
   try {
     const page = w.page;
@@ -162,9 +187,6 @@ it("puts 解析待补, 浏览器 and Agent 会话 in the task page's tabs; old a
       "全部任务",
       "解析待补",
       "疑似重复",
-      "浏览器",
-      "Agent 会话",
-      "来源统计",
     ]);
     // Underlined tabs, not a segmented control (design core “组件外观”).
     expect(
@@ -179,35 +201,46 @@ it("puts 解析待补, 浏览器 and Agent 会话 in the task page's tabs; old a
     const selected = () =>
       tablist.getByRole("tab", { selected: true }).textContent();
     const view = () => new URL(page.url()).searchParams.get("view");
-    for (const [old, tab] of [
-      ["archive", "解析待补"],
-      ["web", "浏览器"],
-      ["agent", "Agent 会话"],
-    ] as const) {
-      await page.goto(`${w.origin}/?view=${old}`);
-      await expect.poll(selected).toBe(tab);
-      expect(
-        await page.getByRole("heading", { level: 1 }).allTextContents(),
-      ).toEqual(["任务"]);
-      expect(await tasks.getAttribute("aria-current")).toBe("page");
-    }
-    await page.goto(`${w.origin}/?view=task`);
-    await expect.poll(selected).toBe("全部任务");
-    await tablist.getByRole("tab", { name: "解析待补" }).click();
-    await expect.poll(view).toBe("archive");
-    await page
-      .getByLabel("需处理的问题列表")
-      .or(page.locator(".archive-empty"))
-      .waitFor();
-    await tablist.getByRole("tab", { name: "浏览器" }).click();
-    await expect.poll(view).toBe("web");
-    await page.getByRole("button", { name: "刷新会话", exact: true }).waitFor();
-    await page.goBack();
-    await expect.poll(view).toBe("archive");
+    const heading = () =>
+      page.getByRole("heading", { level: 1 }).allTextContents();
+    await page.goto(`${w.origin}/?view=archive`);
     await expect.poll(selected).toBe("解析待补");
+    expect(await heading()).toEqual(["任务"]);
+    expect(await tasks.getAttribute("aria-current")).toBe("page");
+    const more = page.getByRole("button", { name: "更多页面", exact: true });
+    for (const [item, id, name] of [
+      ["浏览器", "web", "浏览器"],
+      ["全部 Agent 会话", "agent", "Agent 会话"],
+      ["来源统计", "stats", "来源统计"],
+    ] as const) {
+      await page.goto(`${w.origin}/?view=${id}`);
+      await expect.poll(heading).toEqual([name]);
+      expect(await tasks.getAttribute("aria-current")).toBe("page");
+      expect(await tablist.count()).toBe(0);
+      await page.getByRole("button", { name: "返回任务", exact: true }).click();
+      await expect.poll(selected).toBe("全部任务");
+      await more.click();
+      expect(await menuContent(page)).toEqual([
+        "浏览器",
+        "全部 Agent 会话",
+        "来源统计",
+      ]);
+      await page.getByRole("menuitem", { name: item, exact: true }).click();
+      await expect.poll(view).toBe(id);
+      await expect.poll(heading).toEqual([name]);
+    }
     await page.goBack();
     await expect.poll(view).toBe("task");
+    await tablist.getByRole("tab", { name: "解析待补" }).click();
+    await expect.poll(view).toBe("archive");
+    await page.goBack();
     await expect.poll(selected).toBe("全部任务");
+    // “全部 Agent 会话” lists the ended ones too.
+    await more.click();
+    await page.getByRole("menuitem", { name: "全部 Agent 会话" }).click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("agentStatus"))
+      .toBe("all");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

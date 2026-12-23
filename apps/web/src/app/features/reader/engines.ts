@@ -199,7 +199,7 @@ export interface ReaderBindings {
   notify(message: string): void;
   /** A reference added from the PDF's preview: the prompt with its actions (spec 3.5). */
   referenceAdded(added: ReferenceAdded, undone: () => void): void;
-  /** Opens 找文献 → 指定文献 filled with these words. */
+  /** Opens 添加文献 → 指定文献 filled with these words. */
   lookUp(text: string): void;
   /** A link in the PDF jumped: “已跳到第 n 页” with “返回” (spec 3.5 “反馈”). */
   jumped(page: number): void;

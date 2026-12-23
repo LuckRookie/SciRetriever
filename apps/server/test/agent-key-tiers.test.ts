@@ -527,7 +527,7 @@ describe("keys of three tiers through the portal", () => {
     expect(told).toMatchObject({
       error: true,
       failure: undefined,
-      text: "▌没有做。这把钥匙“read”是“只读”档，这件事要“整理与导入”档。请使用者在网页“设置 → Agent 接入”里改这把钥匙的档，改完再调用一次就行，不用重新连接。",
+      text: "▌没有做。这把钥匙“read”是“只读”档，这件事要“整理与导入”档。请使用者在网页“设置 → Agent 与扩展”里改这把钥匙的档，改完再调用一次就行，不用重新连接。",
     });
     // In capitals, in a list and next to a field of its own it is no reading either.
     for (const args of [

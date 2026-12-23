@@ -30,7 +30,7 @@ export class LookupFailure extends Error {
 }
 
 /**
- * “指定文献” (page specs “找文献”): the pasted text becomes one batch, sent
+ * “指定文献” (page specs “添加文献”): the pasted text becomes one batch, sent
  * whole as its one data part; the one preview then starts recognition, and
  * the service takes the batch in by itself once it is done (ADR 0079).
  *
@@ -101,7 +101,7 @@ export async function lookupItems(
   return all.sort((a, b) => a.lookup.line - b.lookup.line);
 }
 
-/** The parts of a lookup batch's page (page specs “找文献 · 指定文献”). */
+/** The parts of a lookup batch's page (page specs “添加文献 · 指定文献”). */
 export interface LookupParts {
   /** Several possible works: not taken in; a DOI is asked for. */
   candidates: LookupItem[];

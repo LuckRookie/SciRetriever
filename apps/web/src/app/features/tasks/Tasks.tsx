@@ -39,6 +39,7 @@ import { TaskPage } from "./TaskPage.js";
 import { SourceResults } from "./SourceResults.js";
 import { TaskSummary } from "./TaskSummary.js";
 import { TaskProblems } from "./TaskProblems.js";
+import { TaskBrowser, WatchTask } from "./TaskBrowser.js";
 import { errorMessage } from "../../strings.js";
 import { jobRecord, record, type JsonRecord } from "../../data/wire.js";
 import {
@@ -189,10 +190,9 @@ export default function Tasks() {
     matching = filtered.length + shownBatches.length;
   // “发起方” only says something when the shown tasks differ in who started
   // them; a batch's “—” does not make it differ.
-  const actors = new Set(
-    filtered.map((job) => String(job.actor_label ?? job.actor ?? "")),
-  );
-  const showActor = actors.size > 1;
+  const showActor =
+    new Set(filtered.map((job) => String(job.actor_label ?? job.actor ?? "")))
+      .size > 1;
   const selected = route.parameters.get("task");
   if (api.kind !== "workspace")
     return (
@@ -299,6 +299,7 @@ export default function Tasks() {
                     >
                       <TaskName job={job} />
                     </button>
+                    <WatchTask job={job} />
                   </td>
                   {showActor ? (
                     <td className="task-col-actor">
@@ -738,6 +739,7 @@ export function TaskDetails({ id }: { id: string }) {
       {task.runtime_failure ? (
         <ErrorNotice message={task.runtime_failure} />
       ) : null}
+      <TaskBrowser job={task.job} />
       <TaskSummary task={task} />
       {/* “该任务无逐来源记录” only when the page has nothing by source: under
           a “来源” group with rows it would contradict them. */}

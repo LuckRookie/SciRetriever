@@ -21,7 +21,7 @@ describe("a paper readable before its run ends", () => {
   });
 });
 
-/** Page specs “找文献 · 指定文献”: the first seconds read every half second. */
+/** Page specs “添加文献 · 指定文献”: the first seconds read every half second. */
 describe("a batch page's reads", () => {
   const batch = (
     state: IntakeBatch["state"],

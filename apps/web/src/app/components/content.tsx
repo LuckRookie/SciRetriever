@@ -47,6 +47,25 @@ export function PageHeader({
     </header>
   );
 }
+/** The way back above a page's title: an arrow and where it goes. */
+export function BackButton({
+  children,
+  onPress,
+}: {
+  children: ReactNode;
+  onPress: () => void;
+}) {
+  return (
+    <Button
+      variant="text"
+      className="ui-back"
+      icon={<Icon name="arrow" />}
+      onPress={onPress}
+    >
+      {children}
+    </Button>
+  );
+}
 /** One sentence about what is missing, plus at most one action. */
 export function EmptyState({
   title,

@@ -512,7 +512,7 @@ it("runs to its end without anyone confirming, follows the progress by polling, 
     const { view, id } = await exportBatch(page);
     await view.getByText(/^书目入库 · 已处理 [12] \/ 2$/u).waitFor();
     await view.getByText(/^书目入库 · 已处理 2 \/ 2$/u).waitFor();
-    await view.getByRole("button", { name: "返回找文献" }).waitFor();
+    await view.getByRole("button", { name: "返回添加文献" }).waitFor();
     // Then it finishes: the result, the report and what can follow.
     await view.getByText("已完成").first().waitFor();
     await view.getByText(/^全文已取得 0 \/ 总数 2，未取得 2/u).waitFor();
@@ -696,7 +696,7 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
       0,
     );
     // In the records, the same row whatever the state.
-    await view.getByRole("button", { name: "返回找文献" }).click();
+    await view.getByRole("button", { name: "返回添加文献" }).click();
     await page
       .locator(".intake-record", { hasText: "library.bib" })
       .getByText("网页")
@@ -725,13 +725,10 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
     };
     const tab = (name: string) =>
       page.getByRole("tab", { name, exact: true }).click();
-    // The four parts.
+    // The three parts.
     await shot("intake-search");
     await tab("文件");
     await shot("intake-files");
-    await tab("网页");
-    await page.locator(".intake-extension-steps").waitFor();
-    await shot("intake-web");
     // The drop zone holding an export, a PDF and a file it cannot tell.
     await tab("文件");
     await page.getByLabel("选择文件", { exact: true }).setInputFiles([
@@ -828,7 +825,7 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
     await shot("batch-withdrawn");
     // The records, one kind of row.
     await page.unroute(batchRead);
-    await view.getByRole("button", { name: "返回找文献" }).click();
+    await view.getByRole("button", { name: "返回添加文献" }).click();
     await page.locator(".intake-record").first().waitFor();
     await shot("intake-records");
     // The two dialogs of what can follow.

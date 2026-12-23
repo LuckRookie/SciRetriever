@@ -342,7 +342,7 @@ export async function batchAnswer(
     next: lines([
       missed > 0 &&
         (sourceless
-          ? "请使用者在网页“设置 → 获取 PDF”里配置书目来源，再加一次；或者用 file_text 给 BibTeX、RIS 文件的全文。"
+          ? "请使用者在网页“设置 → 文献来源与 PDF”里配置书目来源，再加一次；或者用 file_text 给 BibTeX、RIS 文件的全文。"
           : !counts.hits &&
             missed > 1 &&
             "一篇都没有查到，也可能是书目来源这次没有连上，过一会儿再加一次。"),

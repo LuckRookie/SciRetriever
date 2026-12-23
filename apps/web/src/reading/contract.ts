@@ -199,7 +199,7 @@ export interface PdfLinkServices {
    * not added. `undone` runs when the addition is withdrawn.
    */
   add(entry: ReferenceEntry, undone: () => void): Promise<() => void>;
-  /** An entry without a DOI: 找文献 → 指定文献, filled with it. */
+  /** An entry without a DOI: 添加文献 → 指定文献, filled with it. */
   check(entry: ReferenceEntry): void;
 }
 export interface ReaderFrame {

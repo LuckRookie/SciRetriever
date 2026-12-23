@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   parsePageRegion,
@@ -6,7 +6,6 @@ import {
 } from "@sciretriever/contracts";
 import {
   Button,
-  Disclosure,
   EmptyState,
   ErrorNotice,
   Icon,
@@ -79,7 +78,7 @@ export default function Agents() {
   const open = (s: JsonRecord) =>
     navigate({ agentSession: String(s.session_id), agentStatus: filter });
   return (
-    <TaskPage tab="agent" className="agent-monitor">
+    <TaskPage tab="agent" className="agent-monitor" from={task}>
       {narrowed ? <FilterLine task={task} paper={paper} /> : null}
       <MasterDetail
         label="Agent 会话"
@@ -472,25 +471,30 @@ const TOOL_STATUS: Record<string, string> = {
   rejected: "被拒绝",
   cancelled: "已取消",
 };
-/** One DSH message, shown verbatim: no Markdown, no summary. */
+/**
+ * One DSH message, shown verbatim: no Markdown, no summary. What was handed
+ * to the model is folded under its own header; what it said stays open.
+ */
 function Message({ message }: { message: AgentConversationEvent }) {
+  const heading = (
+    <>
+      <strong>{ROLE_NAMES[message.role]}</strong>
+      <LocalTime className="ui-description" value={message.timestamp} />
+      {message.truncated ? (
+        <span className="ui-description">内容过长，已截断</span>
+      ) : null}
+    </>
+  );
+  // A tool message repeats its results' text: shown once, under the result.
+  const text = message.tool_results.some((r) => r.text === message.text)
+    ? ""
+    : message.text;
+  const folded = !!text && message.role !== "assistant";
   return (
     <li className="agent-message" data-role={message.role}>
-      <header>
-        <strong>{ROLE_NAMES[message.role]}</strong>
-        <LocalTime className="ui-description" value={message.timestamp} />
-        {message.truncated ? (
-          <span className="ui-description">内容过长，已截断</span>
-        ) : null}
-      </header>
-      {message.text ? (
-        message.role === "system" ? (
-          <Disclosure title={`系统提示词 · ${message.text.length} 字`}>
-            <pre className="agent-text">{message.text}</pre>
-          </Disclosure>
-        ) : (
-          <Raw text={message.text} />
-        )
+      {folded ? null : <header>{heading}</header>}
+      {text ? (
+        <Raw text={text} {...(folded ? { title: heading } : {})} />
       ) : null}
       {message.images_omitted ? (
         <p className="agent-image-omitted">
@@ -498,7 +502,11 @@ function Message({ message }: { message: AgentConversationEvent }) {
         </p>
       ) : null}
       {message.tool_calls.map((call) => (
-        <Raw key={call.id} title={`调用 ${call.name}`} text={call.arguments} />
+        <Raw
+          key={call.id}
+          title={`调用 ${call.name} · 参数`}
+          text={call.arguments}
+        />
       ))}
       {message.tool_results.map((result) => (
         <Raw
@@ -510,15 +518,17 @@ function Message({ message }: { message: AgentConversationEvent }) {
     </li>
   );
 }
-/** Long raw content folds; short content stays open. */
-function Raw({ text, title }: { text: string; title?: string }) {
-  const long = text.length > 1200 || text.split("\n").length > 24;
-  if (!title && !long) return <pre className="agent-text">{text}</pre>;
+/**
+ * Prompts and a tool's arguments and return fold under one line that names
+ * them and their length; what the model said folds only when it is long.
+ */
+function Raw({ text, title }: { text: string; title?: ReactNode }) {
+  if (!title && text.length <= 1200 && text.split("\n").length <= 24)
+    return <pre className="agent-text">{text}</pre>;
   return (
-    <details className="agent-raw" open={!long}>
+    <details className="agent-raw">
       <summary>
-        {title ?? "完整内容"}
-        {long ? ` · ${text.length.toLocaleString()} 字` : ""}
+        {title ?? "完整内容"} <span>· {text.length.toLocaleString()} 字</span>
       </summary>
       <pre className="agent-text">{text}</pre>
     </details>

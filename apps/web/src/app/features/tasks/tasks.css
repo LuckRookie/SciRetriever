@@ -35,12 +35,18 @@
   .mapped-paper strong {
     overflow-wrap: anywhere;
   }
-  /* The header and tabs sit where the other tabs have them; inside, the
-     browser tab keeps its sections apart as the page did on its own. */
+  /* The page's own action, then “⋯” with 浏览器, 全部 Agent 会话 and 来源统计. */
+  .task-page-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  /* The title sits where the other pages have it; under it, 浏览器 keeps
+     its sections apart. */
   .task-page.browser-page {
     gap: 0;
   }
-  .browser-page > .ui-tabs > .ui-tab-panel {
+  .browser-page > .task-subpage {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-5);

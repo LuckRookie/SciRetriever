@@ -6,20 +6,19 @@ import "./processing.css";
 
 /**
  * The tabs of “加工” (page specs “整体信息架构”): what is made from the
- * papers and what it is made with. Each is its own `view`, so the old
+ * papers and the sets it is made from. Each is its own `view`, so the old
  * addresses open their tab and every switch is a history entry.
  */
 export const PROCESSING_TABS = [
   { id: "ext", label: "算子" },
   { id: "snapshots", label: "快照" },
-  { id: "tags", label: "标签词表" },
 ] as const;
 export type ProcessingTab = (typeof PROCESSING_TABS)[number]["id"];
 export const processingTabs: readonly string[] = PROCESSING_TABS.map(
   (tab) => tab.id,
 );
 /**
- * Leaves whatever was drilled into (one result, one snapshot, one tag): the
+ * Leaves whatever was drilled into (one result, one snapshot): the
  * entrance and every tab open the tab's own top level.
  */
 export const PROCESSING_TOP = {
@@ -32,8 +31,8 @@ export const PROCESSING_TOP = {
   scope: null,
   results: null,
   tab: null,
-  tools: null,
   tag: null,
+  tools: null,
   rerun: null,
   rerunHash: null,
 } as const;
@@ -41,7 +40,7 @@ export const PROCESSING_TOP = {
 const READ_ONLY: readonly string[] = ["ext"];
 
 /**
- * “加工” and its three tabs, the same on each of them; the tab's own action
+ * “加工” and its tabs, the same on each of them; the tab's own action
  * sits at the header's right. A page drilled into (one snapshot, one result)
  * keeps its own header instead.
  */

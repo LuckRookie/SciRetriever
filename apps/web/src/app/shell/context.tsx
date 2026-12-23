@@ -34,11 +34,11 @@ export interface ShellState {
   expandCitations(seeds: readonly LiteratureChoice[]): void;
   takeCitationSeeds(): void;
   /**
-   * Words handed to 找文献 → 指定文献 (reading-experience 3.5: a reference
+   * Words handed to 添加文献 → 指定文献 (reading-experience 3.5: a reference
    * without a DOI, to check there). Page state only; that tab takes them once.
    */
   lookupText: string | null;
-  /** Opens 找文献 → 指定文献 filled with these words. */
+  /** Opens 添加文献 → 指定文献 filled with these words. */
   lookUp(text: string): void;
   takeLookupText(): void;
   /**

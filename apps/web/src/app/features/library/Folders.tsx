@@ -39,7 +39,8 @@ import {
 } from "../../data/folders.js";
 import { download } from "../../data/download.js";
 import { useShell } from "../../shell/context.js";
-import { errorMessage } from "../../strings.js";
+import { errorMessage, sectionLabels } from "../../strings.js";
+import { openVocabulary } from "../tags/VocabularyLink.js";
 import { useTrashCount } from "../../data/library-trash.js";
 
 /** Drag payloads between library rows and the folder tree. */
@@ -151,6 +152,41 @@ export function openBatch(id: string) {
       sort: null,
     },
     { clearSource: true },
+  );
+}
+/** The library row's “⋯”: 标签词表, and the folders written to a file. */
+function LibraryMenu({ onNavigate }: { onNavigate: () => void }) {
+  const api = useApi(),
+    shell = useShell();
+  // User organization 9.5: the whole tree and its members, written by the
+  // service; a failure says so and nothing is saved.
+  const exporting = useMutation({
+    mutationFn: () => exportFolders(api),
+    onSuccess: (blob) => download(blob, "sciretriever-folders.json"),
+    onError: (error) => shell.notify(`导出分组失败：${errorMessage(error)}`),
+  });
+  return (
+    <Menu
+      iconOnly
+      className="folder-menu"
+      label="文件夹操作：文献库"
+      items={[
+        {
+          id: "tags",
+          label: sectionLabels.tags,
+          onAction: () => {
+            openVocabulary();
+            onNavigate();
+          },
+        },
+        {
+          id: "export",
+          label: exporting.isPending ? "正在导出分组…" : "导出分组",
+          disabled: exporting.isPending,
+          onAction: () => exporting.mutate(),
+        },
+      ]}
+    />
   );
 }
 /**
@@ -547,13 +583,6 @@ export function LibraryFolders({
       })}
     </ul>
   );
-  // User organization 9.5: the whole tree and its members, written by the
-  // service; a failure says so and nothing is saved.
-  const exporting = useMutation({
-    mutationFn: () => exportFolders(api),
-    onSuccess: (blob) => download(blob, "sciretriever-folders.json"),
-    onError: (error) => shell.notify(`导出分组失败：${errorMessage(error)}`),
-  });
   const recent = route.section === "lib" && route.query.recently_opened;
   const topLevel = tree.get(null) ?? [];
   return (
@@ -626,19 +655,7 @@ export function LibraryFolders({
             setEditing({ parent: null });
           }}
         />
-        <Menu
-          iconOnly
-          className="folder-menu"
-          label="文件夹操作：文献库"
-          items={[
-            {
-              id: "export",
-              label: exporting.isPending ? "正在导出分组…" : "导出分组",
-              disabled: exporting.isPending,
-              onAction: () => exporting.mutate(),
-            },
-          ]}
-        />
+        <LibraryMenu onNavigate={onNavigate} />
       </div>
       {folded ? null : folders.isError ? (
         <Button

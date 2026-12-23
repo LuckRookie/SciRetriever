@@ -128,7 +128,7 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
     expect(await runtime.textContent()).toContain("重启服务后生效");
     expect(await runtime.textContent()).not.toContain("core");
     expect(await runtime.getAttribute("data-state")).toBe("restart-required");
-    await tab("获取 PDF");
+    await tab("文献来源与 PDF");
     publication = published();
     await page
       .getByRole("textbox", { name: "书目结果上限", exact: true })
@@ -189,7 +189,7 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
       .getByRole("button", { name: "重新读取配置", exact: true })
       .click();
     expect(await page.getByRole("dialog").count()).toBe(0);
-    await tab("获取 PDF");
+    await tab("文献来源与 PDF");
     await expect
       .poll(() =>
         page
@@ -206,7 +206,7 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
       r.url().includes("/api/configuration/sources"),
     );
     await tab("系统");
-    await tab("获取 PDF");
+    await tab("文献来源与 PDF");
     await reread;
     const directory = page.getByRole("region", {
       name: "文献来源",

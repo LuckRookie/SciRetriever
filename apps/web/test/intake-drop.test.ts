@@ -453,7 +453,7 @@ it("counts skipped files by their three commonest extensions and the rest as 其
     summary: "已跳过 1 个非 PDF 文件 · xml 1",
     groups: [
       {
-        title: "格式无法识别，请在“找文献 → 文件”中放入并选择格式",
+        title: "格式无法识别，请在“添加文献 → 文件”中放入并选择格式",
         lines: ["catalog.xml"],
       },
     ],

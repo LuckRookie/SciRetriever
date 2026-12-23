@@ -70,7 +70,7 @@ it("asks in the account's name with the code, the name and 只读, and sends wha
       .waitFor();
     await card(page)
       .getByText(
-        "它会得到一把自己的钥匙，列在“设置 → Agent 接入”里，可以随时改档或收回。",
+        "它会得到一把自己的钥匙，列在“设置 → Agent 与扩展”里，可以随时改档或收回。",
       )
       .waitFor();
     const name = page.getByLabel("名字");
@@ -212,10 +212,10 @@ it("says how it ended when it is not allowed: refused, no longer good, or 20 key
     await allow(full.page).click();
     await card(full.page)
       .getByText(
-        "你的 Agent 钥匙已满 20 把，请先在“设置 → Agent 接入”吊销不用的。",
+        "你的 Agent 钥匙已满 20 把，请先在“设置 → Agent 与扩展”吊销不用的。",
       )
       .waitFor();
-    await full.page.getByRole("button", { name: "打开 Agent 接入" }).click();
+    await full.page.getByRole("button", { name: "打开“Agent 与扩展”" }).click();
     await full.page.waitForURL(
       (url) => url.searchParams.get("setting") === "agents",
     );

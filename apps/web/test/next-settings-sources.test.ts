@@ -225,7 +225,7 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
     );
     // Changed elsewhere meanwhile: the save is refused, the row says why,
     // and what was typed stays.
-    await tab("获取 PDF");
+    await tab("文献来源与 PDF");
     const conflicted = await editProfile("draft-after-conflict");
     await expect
       .poll(() => conflicted.getByRole("alert").allTextContents())
@@ -254,7 +254,7 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
     const results: string[] = [];
     for (const [section, name] of [
       ["全文处理", "测试 解析服务"],
-      ["获取 PDF", "测试 浏览器模型"],
+      ["文献来源与 PDF", "测试 浏览器模型"],
     ] as const) {
       await tab(section);
       if (section === "全文处理")
@@ -287,7 +287,7 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
     await page
       .getByRole("button", { name: "重新读取配置", exact: true })
       .click();
-    await tab("获取 PDF");
+    await tab("文献来源与 PDF");
     await expect
       .poll(() => profileRow.locator(".ui-row-value").textContent())
       .toContain("external-change");

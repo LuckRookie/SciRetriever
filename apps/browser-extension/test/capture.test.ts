@@ -427,7 +427,7 @@ it("sends the Web key as Bearer on every request, never a cookie, and says what 
     ).rejects.toMatchObject({
       code: "agent-key-tier",
       message:
-        "这把钥匙的档位不够：请取消“获取 PDF”与“解析全文”，或在“设置 → Agent 接入”里改档。",
+        "这把钥匙的档位不够：请取消“获取 PDF”与“解析全文”，或在“设置 → Agent 与扩展”里改档。",
     });
     // An address nobody listens on reads as unreachable, naming the address.
     await expect(

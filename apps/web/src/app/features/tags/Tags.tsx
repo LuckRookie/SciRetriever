@@ -4,6 +4,7 @@ import { Fragment, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { parseTag, parseTagListItem, type Tag } from "@sciretriever/contracts";
 import {
+  BackButton,
   Button,
   ChipGroup,
   Dialog,
@@ -12,6 +13,7 @@ import {
   ErrorNotice,
   FilterChip,
   Icon,
+  PageHeader,
   SearchField,
   Select,
   Skeleton,
@@ -27,11 +29,10 @@ import { FREE_TAGS, groups, ordered, TagCard } from "./vocabulary-rows.js";
 import { VocabularyChanges } from "./VocabularyChanges.js";
 import { FreeTag } from "./FreeTag.js";
 import { useParentTags } from "./manual-tags.js";
-import { useUrlState } from "../../data/url.js";
+import { navigate, useUrlState } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
-import { errorMessage } from "../../strings.js";
+import { errorMessage, sectionLabels } from "../../strings.js";
 import { randomId } from "../../../browser-platform.js";
-import { ProcessingHeader } from "../processing/ProcessingPage.js";
 import "../archive/archive.css";
 const tagName = (t: Tag) => t.name_zh || t.name_en;
 export default function Tags() {
@@ -288,7 +289,10 @@ export default function Tags() {
   );
   return (
     <div className="feature-page archive-page">
-      <ProcessingHeader tab="tags" />
+      <BackButton onPress={() => navigate({ view: "lib", tag: null })}>
+        返回文献库
+      </BackButton>
+      <PageHeader title={sectionLabels.tags} />
       <div className="archive-toolbar vocabulary-toolbar">
         <SearchField
           label="搜索名称与同义词"
@@ -344,7 +348,7 @@ export default function Tags() {
           message={failure || errorMessage(action.error ?? query.error)}
         />
       ) : null}
-      <section aria-label="两层标签词表" className="vocabulary">
+      <section aria-label="标签词表" className="vocabulary">
         {query.isPending ? (
           <Skeleton label="正在读取词表" />
         ) : !vocabulary.length ? (

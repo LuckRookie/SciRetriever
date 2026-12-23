@@ -17,7 +17,7 @@ export const batchKey = (id: string) => [
 const BATCH_READ_MS = 3000;
 /**
  * A batch of named lines is read every half second in the first seconds
- * after its page opens (page specs “找文献 · 指定文献”): one line is usually
+ * after its page opens (page specs “添加文献 · 指定文献”): one line is usually
  * found within a second or two, and a read every 3 seconds left the result
  * waiting about 2.4 seconds more (latency review 2026-12-15, §2.2).
  */

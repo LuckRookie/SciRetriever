@@ -204,7 +204,7 @@ export function MoveToFolderDialog({
 /** The choice that is no folder; folder ids are UUIDs, so never this. */
 const NONE = "none";
 /**
- * Where papers about to be added go (page specs “文献库的小球”, “找文献 ·
+ * Where papers about to be added go (page specs “文献库的小球”, “添加文献 ·
  * 指定文献”): the same choice as “放入文件夹…”, with `none` (“只放进文献库”,
  * “不放入文件夹”) first. Nothing is put anywhere here; a folder typed in is
  * made at once, and `onChoose` gets its id, or null for `none`.

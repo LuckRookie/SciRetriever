@@ -5,7 +5,7 @@ import { executeConfiguration } from "../../server/src/entry/configuration-opera
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
 /**
- * 找文献 with no bibliographic source in use (page specs “找文献 · 检索”):
+ * 添加文献 with no bibliographic source in use (page specs “添加文献 · 检索”):
  * “开始发现” stops and the way to the sources stands beside it; while the
  * sources are not read yet, it does not stop.
  */

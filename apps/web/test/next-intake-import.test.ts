@@ -155,7 +155,7 @@ it("shows an Agent's intake batch as an intake record, takes it in once recogniz
   }
 }, 120000);
 
-it("takes PDFs alone in once recognized, each a file-only item, while you stay on 找文献 (page specs “找文献 → 文件”)", async () => {
+it("takes PDFs alone in once recognized, each a file-only item, while you stay on 添加文献 (page specs “添加文献 → 文件”)", async () => {
   // No metadata sources: the files are recognized from themselves at once.
   const w = await nextWorkspace({
     path: "/?view=disc",
@@ -319,8 +319,8 @@ it("pairs an export with the PDFs of the folder put in with it by the path it gi
     expect(sent.some((r) => r.path.endsWith("/confirm"))).toBe(false);
 
     // A PDF the export does not name goes in a file batch of its own, with
-    // the folder layout; two batches, so you stay on 找文献 (6.4.19).
-    await view.getByRole("button", { name: "返回找文献" }).click();
+    // the folder layout; two batches, so you stay on 添加文献 (6.4.19).
+    await view.getByRole("button", { name: "返回添加文献" }).click();
     const second = join(root, "Second");
     await mkdir(join(second, "files", "8"), { recursive: true });
     await writeFile(

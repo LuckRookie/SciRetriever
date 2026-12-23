@@ -12,10 +12,10 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  BackButton,
   Button,
   Disclosure,
   ErrorNotice,
-  Icon,
   PageHeader,
   Dialog,
   RichTitle,
@@ -276,14 +276,7 @@ export default function Snapshots() {
     <div className="feature-page archive-page">
       {selected ? (
         <>
-          <Button
-            variant="text"
-            className="snapshot-back"
-            icon={<Icon name="arrow" />}
-            onPress={() => open("")}
-          >
-            返回快照列表
-          </Button>
+          <BackButton onPress={() => open("")}>返回快照列表</BackButton>
           <PageHeader
             title={definition ? name(definition) : archiveStrings.snapshot}
             {...(definition

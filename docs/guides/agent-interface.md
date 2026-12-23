@@ -118,7 +118,7 @@ PDF 上传按以下顺序调用（stdio 版只在 `--maintenance` 下提供）�
 
 认证支持两类 Bearer 钥匙（入库接口、skill 下载与 HTTP MCP 都凭其认证）：各账号自己的 **Agent 钥匙**（`sra_` 开头，可按名称单独吊销，不波及其他客户端），首选由 Agent 发起、使用者在网页上选档并允许，钥匙直接写进 Agent 本机的连接目录，不经过对话；单库或管理员本机/SSH 接入仍可使用服务首次启动时写入 `~/.sciretriever/web-key`（权限 0600，或设了固定密码时的固定密码）的 **Web 密钥**。Agent 只引用连接设置里的密钥文件路径，不读出内容；远端 SSH 端口转发使用 Web 密钥时可用同一条 SSH 拷到本机配置目录，避免密钥进对话。决定见 [ADR 0075](../architecture/decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订）、[ADR 0077](../architecture/decisions/0077-web-key-file-written-at-startup.md) 与 [账号与门户 9.4](../architecture/technical/10-accounts.md#94-agent-接入)。
 
-- Agent 钥匙分三档，后一档包含前一档：只读（搜索、阅读、核对引文、看任务进度）；整理与导入（另可整理文件夹与标签、写批注、导入文献、移到最近删除）；联网与加工（另可到外面找文献、取 PDF、解析、翻译、运行算子）。新钥匙默认只读，由使用者在网页“设置 → Agent 接入”里改，下一次调用就生效，不用重新连接；原 Web 密钥固定最高档。档位不够的调用不会执行，返回里写明缺哪一档。规则见[账号与门户 9.1](../architecture/technical/10-accounts.md#91-钥匙)。
+- Agent 钥匙分三档，后一档包含前一档：只读（搜索、阅读、核对引文、看任务进度）；整理与导入（另可整理文件夹与标签、写批注、导入文献、移到最近删除）；联网与加工（另可到外面找文献、取 PDF、解析、翻译、运行算子）。新钥匙默认只读，由使用者在网页“设置 → Agent 与扩展”里改，下一次调用就生效，不用重新连接；原 Web 密钥固定最高档。档位不够的调用不会执行，返回里写明缺哪一档。规则见[账号与门户 9.1](../architecture/technical/10-accounts.md#91-钥匙)。
 - 凭密钥/钥匙的会话只用于 MCP 与入库接口，不签发 Web 登录 Cookie。
 - 重启不换密钥。网页上单独吊销某把 `sra_` Agent 钥匙后，只有该钥匙立即失效，Agent 重新运行 `connection.py setup --approve`，由使用者在网页上再允许一次；若使用管理员 Web 密钥，删掉 `~/.sciretriever/web-key` 重新生成或换了固定密码后旧密钥立即失效，经 SSH 拷贝的 Agent 收到 401 时可自动再拷一次（需输密码时请使用者运行拷贝命令）。
 - 装好之后，导入（含 Zotero）、检索、阅读与发起任务都按 skill（源文件在 [`skills/sciretriever/`](../../skills/sciretriever/SKILL.md)）与 MCP 的工具去做。HTTP 是明文，只在可信局域网、VPN 或 SSH 端口转发中使用。下面“连接正在运行的 Web 服务”是在服务器上用 CLI 与 stdio 版 MCP 的方式，两者并存。

@@ -15,6 +15,7 @@ import {
 } from "../../components/index.js";
 import { record } from "../../data/wire.js";
 import { errorMessage } from "../../strings.js";
+import { openTaskPage } from "../tasks/TaskPage.js";
 import { SourceDirectoryPanel } from "../sources/SourceDirectory.js";
 import { ConfigSwitchRow } from "./ConfigRows.js";
 import { field, text, useSettingsConfiguration } from "./configuration.js";
@@ -114,14 +115,26 @@ function BrowserProfile() {
 }
 
 /**
- * “设置 → 获取 PDF” (page specs): the source directory, then 主题检索 and
+ * “设置 → 文献来源与 PDF” (page specs): the source directory, then 主题检索 and
  * 受控浏览器 as setting rows. The browser's model is chosen under “模型”.
  */
 export function AcquireSettings() {
   const configuration = useSettingsConfiguration();
   return (
     <>
-      <RowSection title="文献来源" label="文献来源设置">
+      <RowSection
+        title="文献来源"
+        label="文献来源设置"
+        aside={
+          <Button
+            variant="text"
+            size="compact"
+            onPress={() => openTaskPage("stats")}
+          >
+            来源统计
+          </Button>
+        }
+      >
         <SourceDirectoryPanel />
       </RowSection>
       <RowSection title="主题检索">

@@ -88,7 +88,7 @@ Metadata/Acquisition 默认使用当前版本维护的 Auto 集合；可以在 `
 `Limit` 分别应用到每个有效 Metadata Source。通过 `sciretriever config status` 检查本地
 readiness；只有在确实需要验证外部服务时，才运行可能联网或消耗额度的显式 `config test`。
 
-发现与 PDF 补全在 Web 的“找文献”页发起，或由 Agent 经 MCP 的 `discover_metadata` 与
+发现与 PDF 补全在 Web 的“添加文献”页发起，或由 Agent 经 MCP 的 `discover_metadata` 与
 `acquire_pdf` 发起。发现只接纳元数据，不顺带下载 PDF。PDF Completion 固定按 Public → Authorized Provider API
 → Controlled Browser-last 逐层升级；当前内置 9 条 production Browser route，但只有配置启用、
 Profile/runtime/controller 就绪且当前文章适用时才会访问对应出版社页面。详细支持矩阵、限速、

@@ -1172,6 +1172,15 @@
   .ui-toast > span {
     flex: 1;
   }
+  /* The way back above a title; its arrow points left and starts on the
+     page's own edge. */
+  .ui-back {
+    justify-self: start;
+    margin: 0 0 var(--space-2) calc(-1 * var(--space-3));
+  }
+  .ui-back svg {
+    transform: scaleX(-1);
+  }
   .ui-page-header {
     display: flex;
     align-items: flex-start;

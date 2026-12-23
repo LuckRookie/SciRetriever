@@ -90,7 +90,7 @@ it("names the account on a service with accounts, and 不允许 sends nothing", 
       .waitFor();
     await card(page)
       .getByText(
-        "扩展会得到一把“联网与加工”的钥匙，能整理与导入文献、取 PDF、解析和加工，会联网或花钱；它列在“设置 → Agent 接入”里，可以随时收回。",
+        "扩展会得到一把“联网与加工”的钥匙，能整理与导入文献、取 PDF、解析和加工，会联网或花钱；它列在“设置 → Agent 与扩展”里，可以随时收回。",
       )
       .waitFor();
     if (shots)
@@ -134,7 +134,7 @@ it("says the request has expired when it was used already, or when the address h
   }
 }, 60_000);
 
-it("says the account's 20 Agent keys are all in use, with a way to Agent 接入", async () => {
+it("says the account's 20 Agent keys are all in use, with a way to Agent 与扩展", async () => {
   const { page, errors } = await open({
     accounts: true,
     grant: { status: 409, code: "agent-key-limit" },
@@ -143,11 +143,11 @@ it("says the account's 20 Agent keys are all in use, with a way to Agent 接入"
     await page.getByRole("button", { name: "允许", exact: true }).click();
     await card(page)
       .getByText(
-        "你的 Agent 钥匙已满 20 把，请先在“设置 → Agent 接入”吊销不用的。",
+        "你的 Agent 钥匙已满 20 把，请先在“设置 → Agent 与扩展”吊销不用的。",
       )
       .waitFor();
     if (shots) await page.screenshot({ path: join(shots, "allow-full.png") });
-    await page.getByRole("button", { name: "打开 Agent 接入" }).click();
+    await page.getByRole("button", { name: "打开“Agent 与扩展”" }).click();
     await page.waitForURL(
       (url) =>
         url.pathname === "/" &&

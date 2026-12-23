@@ -20,7 +20,7 @@ const TIERS: Readonly<Record<AgentKeyTier, readonly [string, string]>> = {
     "到外面找文献、取 PDF、解析、翻译、运行算子（会联网或花钱）",
   ],
 };
-const WHERE = "请使用者在网页“设置 → Agent 接入”里改这把钥匙的档";
+const WHERE = "请使用者在网页“设置 → Agent 与扩展”里改这把钥匙的档";
 
 /** The key a request came with; the Web key of a single library has no name. */
 export interface HeldKey {

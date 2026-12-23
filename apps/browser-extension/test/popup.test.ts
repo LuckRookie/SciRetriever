@@ -239,7 +239,7 @@ it("forgets the key on “断开连接” and keeps the address; on a service wi
     [null, "已断开。"],
     [
       { display_name: "张三", username: "zhangsan" },
-      "已断开。这把钥匙仍列在文献库“设置 → Agent 接入”里，可以在那里吊销。",
+      "已断开。这把钥匙仍列在文献库“设置 → Agent 与扩展”里，可以在那里吊销。",
     ],
   ] as const) {
     const { tab } = await popup({
@@ -340,7 +340,7 @@ it("says a newer extension can be downloaded under “已连接” when the libr
           extension: { current: "0.3.0", update },
         }
       : library(lookup())(path);
-  const NEWER = "有新版扩展，可在文献库“找文献 → 网页”下载";
+  const NEWER = "有新版扩展，可在文献库“设置 → Agent 与扩展”下载";
   const suggested = await popup({ library: answering("suggested") });
   try {
     const { tab } = suggested;

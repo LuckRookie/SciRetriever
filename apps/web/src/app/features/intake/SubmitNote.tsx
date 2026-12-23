@@ -3,7 +3,7 @@ import { useAccount } from "../../data/accounts.js";
 import { navigate } from "../../data/url.js";
 
 /**
- * Beside a stopped “开始发现” or “开始扩展” (page specs “找文献 · 检索”), why
+ * Beside a stopped “开始发现” or “开始扩展” (page specs “添加文献 · 检索”), why
  * it is stopped: no seeds; or, the sources read, none in use. An
  * administrator is taken to the sources; a member, who has no 管理 section,
  * is told whom to ask.

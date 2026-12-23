@@ -231,7 +231,7 @@ async function openSettings(p: Page, name: string) {
 export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "intake",
-    name: "找文献 · 发现与导入",
+    name: "添加文献 · 发现与导入",
     route: route("disc"),
     ready: ".intake-form",
   },
@@ -972,7 +972,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "vocabulary",
     name: "标签词表",
     route: route("tags"),
-    ready: '[aria-label="两层标签词表"]',
+    ready: '[aria-label="标签词表"]',
   },
   // Page specs “搜索结果”: the line that says why each paper is found, over
   // every place, then where the full texts alone are searched.
@@ -1174,7 +1174,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "browser",
     name: "任务 · 浏览器（离线未启动）",
     route: route("web"),
-    ready: ".task-page.browser-page .ui-tab-panel",
+    ready: ".task-page.browser-page .task-subpage",
   },
   {
     id: "browser-sessions",
@@ -1236,8 +1236,8 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     "外观与阅读",
     "模型",
     "全文处理",
-    "Agent 接入",
-    "获取 PDF",
+    "Agent 与扩展",
+    "文献来源与 PDF",
     "网络",
     "系统",
   ].map(
@@ -1248,7 +1248,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
       interaction: `切换到${name}`,
       prepare: (p) => openSettings(p, name),
       ready:
-        name === "获取 PDF"
+        name === "文献来源与 PDF"
           ? ".source-table"
           : ".settings-content .ui-row-section",
     }),
@@ -1259,7 +1259,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     route: route("set"),
     interaction: "在“获取 PDF”里展开缺联系邮箱的 Unpaywall",
     prepare: async (p) => {
-      await openSettings(p, "获取 PDF");
+      await openSettings(p, "文献来源与 PDF");
       await p
         .locator(".source-row", { hasText: "Unpaywall" })
         .locator(".source-config-toggle")
@@ -1313,7 +1313,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   ),
   {
     id: "discovery-confirm",
-    name: "找文献 · 确认发现文献",
+    name: "添加文献 · 确认发现文献",
     route: route("disc"),
     interaction: "填写主题后点“开始发现”（在用的来源为模拟）",
     // The sample's service has no source in use, which stops “开始发现”;

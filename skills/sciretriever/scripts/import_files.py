@@ -45,7 +45,7 @@ STATE_FILE = "import-files.json"
 MAX_FILES = 50_000
 #: Maximum target folders on batch create (INTAKE_LIMITS.folder_ids).
 MAX_FOLDERS = 100
-#: Export file byte ceiling, matching Web "找文献 -> 文件" (IMPORT_FILE_LIMIT).
+#: Export file byte ceiling, matching Web "添加文献 -> 文件" (IMPORT_FILE_LIMIT).
 IMPORT_FILE_LIMIT = 7 * 1024 * 1024
 DEFAULT_WAIT = 600
 
