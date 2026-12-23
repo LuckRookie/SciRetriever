@@ -54,12 +54,10 @@ const SPEC_CORE_TOOLS = [
   "check_quote",
   "look",
   "show",
+  "annotate",
   "folders",
   "organize",
   "export",
-  "marks_query",
-  "marks_manage",
-  "notes_query",
   "tags_query",
   "add_literatures",
   "acquire_pdf",
@@ -90,6 +88,9 @@ const MOVED_TO_ON_DEMAND = [
   "collect_literatures",
   "shared_view_query",
   "shared_view_show",
+  "marks_query",
+  "marks_manage",
+  "notes_query",
 ] as const;
 
 const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
@@ -139,6 +140,9 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "duplicates_merge",
     "attachments_query",
     "attachments_manage",
+    "marks_query",
+    "marks_manage",
+    "notes_query",
     "notes_manage",
   ],
   intake: [
@@ -249,9 +253,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(122);
+    expect(catalogNames.length).toBe(123);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
-    for (const promoted of ["find", "check_quote", "task_run", "notes_query"])
+    for (const promoted of ["find", "check_quote", "task_run", "annotate"])
       expect(HTTP_CORE_TOOL_NAMES).toContain(promoted);
     for (const removed of REMOVED_CONFIG_TOOLS)
       expect(declared.has(removed)).toBe(false);
@@ -298,7 +302,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_CORE_TOOL_NAMES.map((name) => declared.get(name)!),
       ...HTTP_DISCOVERY_TOOLS,
     ];
-    expect(listed).toHaveLength(22);
+    expect(listed).toHaveLength(20);
     for (const item of listed) {
       expect(
         (item.description ?? "").length,
@@ -345,9 +349,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         stdioClient.connect(sClientTr),
       ]);
 
-      // HTTP tools/list: exactly 22 tools (18 core + 4 discovery) and <= 28,000 chars serialized.
+      // HTTP tools/list: exactly 20 tools (16 core + 4 discovery) and <= 28,000 chars serialized.
       const httpList = await httpClient.listTools();
-      expect(httpList.tools).toHaveLength(22);
+      expect(httpList.tools).toHaveLength(20);
       expect(httpList.tools.map((t) => t.name)).toEqual([
         ...SPEC_CORE_TOOLS,
         "more_tools",
@@ -508,8 +512,15 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       expect(tagsWire.properties.request.description).not.toContain(
         "Per-op schema:",
       );
-      const marksWire = httpList.tools.find((t) => t.name === "marks_manage")!
-        .inputSchema as unknown as {
+      const organizeReply = await httpClient.callTool({
+        name: "more_tools",
+        arguments: { topic: "organize" },
+      });
+      const marksWire = (
+        organizeReply.structuredContent as {
+          result: { tools: { name: string; inputSchema: unknown }[] };
+        }
+      ).result.tools.find((t) => t.name === "marks_manage")!.inputSchema as {
         properties: { request: { description?: string } };
       };
       expect(marksWire.properties.request.description).toContain("create{");
@@ -854,7 +865,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         ["find", "core tool"],
         ["check_quote", "core tool"],
         ["task_run", "core tool"],
-        ["notes_query", "core tool"],
+        ["annotate", "core tool"],
         ["more_tools", "discovery tool"],
         ["call_readonly_tool", "discovery tool"],
         ["call_write_tool", "discovery tool"],

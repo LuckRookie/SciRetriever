@@ -433,12 +433,12 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 | 删除与恢复文献         | —                                                      | `library_trash_manage`                    | `POST /api/v1/maintenance/library-trash`                         |
 | 读最近删除             | —                                                      | `library_trash_query`                     | `POST /api/v1/query/library-trash`                               |
 | 按文件夹或最近阅读筛选 | 文献库                                                 | 文献库查询工具的 `LibraryQuery`           | 文献库查询                                                       |
-| 读批注                 | 阅读器与批注栏                                         | `marks_query`                             | `POST /api/v1/query/marks`                                       |
-| 写批注                 | 阅读器中高亮、框选、改色、写笔记、删除与撤销           | `marks_manage`                            | `POST /api/v1/maintenance/marks`                                 |
+| 读批注                 | 阅读器与批注栏                                         | `read`、`marks_query`                     | `POST /api/v1/query/marks`                                       |
+| 写批注                 | 阅读器中高亮、框选、改色、写笔记、删除与撤销           | `annotate`、`marks_manage`                | `POST /api/v1/maintenance/marks`                                 |
 | 保存的筛选             | 文献库“筛选”菜单                                       | `filters_query`、`filters_manage`         | `POST /api/v1/query/filters`、`POST /api/v1/maintenance/filters` |
 | 导出分组               | 侧栏“文件夹”一组的菜单                                 | `folders_query` 的 `export`               | `POST /api/v1/query/folders-export`                              |
-| 读文献笔记             | 阅读页的附件标签页                                     | `notes_query`                             | `POST /api/v1/query/notes`                                       |
-| 写文献笔记             | 阅读页的笔记：新建、编辑、移除；最近删除里恢复         | `notes_manage`                            | `POST /api/v1/maintenance/notes`                                 |
+| 读文献笔记             | 阅读页的附件标签页                                     | `read`、`notes_query`                     | `POST /api/v1/query/notes`                                       |
+| 写文献笔记             | 阅读页的笔记：新建、编辑、移除；最近删除里恢复         | `annotate`、`notes_manage`                | `POST /api/v1/maintenance/notes`                                 |
 | 附件                   | 阅读页的附件标签页                                     | `attachments_query`、`attachments_manage` | 见[产品接口](01-product-interface.md#附件与笔记)                 |
 
 - HTTP 的 request 就是 `FolderOperation` / `MarkOperation` 的 `request`；MCP 工具参数为 `{operation, request}`。HTTP 封套与认证见[产品接口 2.4](01-product-interface.md#24-当前只读-api)。

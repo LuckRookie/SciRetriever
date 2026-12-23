@@ -4,14 +4,13 @@ import {
   type LiteratureSearchItem,
 } from "@sciretriever/contracts";
 import type { QueryApplication } from "../../bootstrap/application.js";
-import { PDF_TEXT_MAX_PAGES, PdfTextError } from "../../proofread/pdf-text.js";
+import { PdfTextError } from "../../proofread/pdf-text.js";
 import { ReadProblem, takeArguments } from "../agent-arguments.js";
 import { inWords, lines, paperLines } from "../agent-tool.js";
 import { placeOf } from "../place.js";
 import { NO_PDF, pdfProblem } from "../read/card.js";
 import { findPaper } from "../read/find.js";
 import { LEVELS, Materials, type Source } from "../read/material.js";
-import { pdfPageText } from "../read/passages.js";
 import { args, named, quoted, said, type Answer } from "../read/voice.js";
 import { compareQuote, type Comparison, type QuoteUnit } from "./compare.js";
 
@@ -45,7 +44,7 @@ const HITS = 20;
 const PAPERS = 8;
 const LIBRARY_MS = 10_000;
 /** Limits of a check in one paper. */
-const PAGES = 600;
+export const PAGES = 600;
 const PAPER_MS = 45_000;
 /** Paragraphs compared at once, and how many of them once more. */
 const BATCH = 200;
@@ -152,18 +151,13 @@ class Checker {
     source: Source,
   ): AsyncGenerator<QuoteUnit[]> {
     const blank: number[] = [];
-    let from = 1,
-      count = 1;
-    while (from <= count && from <= PAGES) {
-      const to = from + PDF_TEXT_MAX_PAGES - 1,
-        pdf = await materials.pdf(source, { from, to });
-      count = pdf.page_count;
-      yield pdf.pages.flatMap((page) => {
-        const { source: bytes, units, readable } = pdfPageText(page);
-        if (!readable || page.cut) blank.push(page.page);
-        return units.map((unit) => ({ ...unit, source: bytes }));
+    let count = 0;
+    for await (const read of materials.sheets(source, 1, PAGES)) {
+      count = read.count;
+      yield read.sheets.flatMap(({ page, cut, source: bytes, ...sheet }) => {
+        if (!sheet.readable || cut) blank.push(page);
+        return sheet.units.map((unit) => ({ ...unit, source: bytes }));
       });
-      from = (pdf.pages.at(-1)?.page ?? count) + 1;
     }
     this.notes.add(
       `主 PDF 查了，共 ${count} 页${count > PAGES ? `，只查了前 ${PAGES} 页` : ""}（${LEVELS.pdf}）。`,

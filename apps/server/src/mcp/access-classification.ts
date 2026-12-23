@@ -109,6 +109,7 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<
 
   // Local organization, offline draft/proofread/extraction writes, and local intake.
   organize: LOCAL,
+  annotate: LOCAL,
   folders_manage: LOCAL,
   filters_manage: LOCAL,
   marks_manage: LOCAL,

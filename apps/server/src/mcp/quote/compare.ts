@@ -207,6 +207,43 @@ function excess(words: readonly string[], others: readonly string[]) {
   });
 }
 
+/** Where a quote stands sign by sign in a text, and whether nothing was cut off. */
+function* standing(quote: string, text: string) {
+  for (const broken of text.includes(BREAK) || quote.includes(BREAK)
+    ? BREAKS
+    : BREAKS.slice(0, 1)) {
+    const { out: wanted } = levelled(quote, broken),
+      { out, at } = levelled(text, broken);
+    for (
+      let from = out.indexOf(wanted);
+      wanted && from >= 0;
+      from = out.indexOf(wanted, from + 1)
+    ) {
+      const to = from + wanted.length,
+        span: Span = [at[from]!, at[to - 1]! + 1];
+      yield {
+        span,
+        whole: !cutOff(
+          out.slice(Math.max(0, from - BESIDE), from),
+          wanted,
+          out.slice(to, to + BESIDE),
+        ),
+      };
+    }
+  }
+}
+/** Every place an exact quote has in a text, as characters of that text. */
+export function placesOf(quote: string, text: string): readonly Span[] {
+  const found = new Map<number, Span>(),
+    // Sign for sign as long as before, so that places need no translation.
+    even = text
+      .replace(LINE_END, (all) => BREAK.repeat(all.length))
+      .replace(/\s/gu, " ");
+  for (const { span, whole } of standing(line(quote), even))
+    if (whole) found.set(span[0], span);
+  return [...found.values()].sort(([a], [b]) => a - b);
+}
+
 /**
  * The quote in these units of one source: as it is, or the nearest there is.
  * What is exact lies within the units from `inner` up to `outer`; those around
@@ -234,28 +271,13 @@ export function compareQuote(
   }
   let span: Span | null = null,
     exact = false;
-  for (const broken of text.includes(BREAK) || quote.includes(BREAK)
-    ? BREAKS
-    : BREAKS.slice(0, 1)) {
-    const { out: wanted } = levelled(quote, broken),
-      { out, at } = levelled(text, broken);
-    if (!WORD.test(wanted)) return null;
-    for (
-      let from = out.indexOf(wanted);
-      from >= 0 && !exact;
-      from = out.indexOf(wanted, from + 1)
-    ) {
-      const to = from + wanted.length,
-        found: Span = [at[from]!, at[to - 1]! + 1];
-      if (found[0] < (bounds[unitOf.indexOf(inner)]?.[0] ?? Infinity)) continue;
-      if (found[1] > (bounds[unitOf.lastIndexOf(outer - 1)]?.[1] ?? -1)) break;
-      exact = !cutOff(
-        out.slice(Math.max(0, from - BESIDE), from),
-        wanted,
-        out.slice(to, to + BESIDE),
-      );
-      if (exact || !span) span = found;
-    }
+  if (!WORD.test(levelled(quote, "").out)) return null;
+  for (const hit of standing(quote, text)) {
+    const [from, to] = hit.span;
+    if (from < (bounds[unitOf.indexOf(inner)]?.[0] ?? Infinity)) continue;
+    if (to > (bounds[unitOf.lastIndexOf(outer - 1)]?.[1] ?? -1)) continue;
+    if (hit.whole || !span) span = hit.span;
+    exact = hit.whole;
     if (exact) break;
   }
   const cut = !!span && !exact,

@@ -1,10 +1,13 @@
-import type {
-  AttachmentLinkItem,
-  AttachmentListResult,
-  DocumentReferenceTextsPageResult,
-  LiteratureDefaultText,
-  LiteratureDetail,
-  ReadingMark,
+import {
+  MARK_COLOR_LABELS,
+  type AttachmentLinkItem,
+  type AttachmentListResult,
+  type DocumentReferenceTextsPageResult,
+  type LiteratureDefaultText,
+  type LiteratureDetail,
+  type LiteratureNote,
+  type MarkColor,
+  type ReadingMark,
 } from "@sciretriever/contracts";
 import type { QueryApplication } from "../../bootstrap/application.js";
 import { AnnotationError } from "../../document/annotations.js";
@@ -12,7 +15,7 @@ import { DocumentReadError } from "../../document/read.js";
 import { extractStructuredFields } from "../../storage/processor-context-projection.js";
 import { ReadProblem } from "../agent-arguments.js";
 import type { Source } from "./material.js";
-import { args, named, quoted, type Answer } from "./voice.js";
+import { args, named, quoted, said, type Answer } from "./voice.js";
 
 const RESULTS_MAX = 10;
 const oneLine = (text: string) => quoted(text).replace(/\s+/gu, " ").trim();
@@ -218,36 +221,61 @@ export async function listMarks(
   );
   return "items" in listed ? listed.items : [];
 }
+const HUES = { yellow: "黄", blue: "蓝", green: "绿", red: "红", purple: "紫" };
+export const colorName = (color: MarkColor) =>
+  `${HUES[color]}色（${MARK_COLOR_LABELS[color]}）`;
+/** A mark with its id, which is what changes or removes it. */
+export const markLines = ({ mark_id, color, pdf, quote, note }: ReadingMark) =>
+  [
+    said(
+      `划线 id ${mark_id}${pdf ? `，第 ${pdf.page} 页` : ""}，${colorName(color)}${quote ? "" : "，框选的一块区域"}${note ? "，有笔记" : ""}：`,
+    ),
+    quote && `“${oneLine(quote)}”`,
+    note && `—— ${quoted(note.trim())}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+export const noteLines = (note: LiteratureNote) =>
+  `${said(`笔记 id ${note.note_id}（${day(note.updated_at)}）：`)}\n${note.title ? `## ${named(note.title)}\n\n` : ""}${quoted(note.body.trim())}`;
+/** The notes on the paper as a whole; or the one of that id, removed or not. */
+export async function paperNotes(
+  q: QueryApplication,
+  literature_id: string,
+  signal: AbortSignal,
+  only?: string,
+): Promise<readonly LiteratureNote[]> {
+  const listed = await q.notes!.query(
+      {
+        operation: "list",
+        request: { literature_id, include_removed: only !== undefined },
+      },
+      signal,
+    ),
+    notes: LiteratureNote[] = [];
+  for (const { note_id } of "items" in listed ? listed.items : []) {
+    if (only !== undefined && note_id !== only) continue;
+    const note = await q.notes!.query(
+      { operation: "read", request: { note_id } },
+      signal,
+    );
+    if ("body" in note) notes.push(note);
+  }
+  return notes;
+}
 export async function notesText(
   q: QueryApplication,
   literature_id: string,
   signal: AbortSignal,
 ): Promise<Answer> {
-  const listed = await q.notes!.query(
-      { operation: "list", request: { literature_id } },
-      signal,
-    ),
-    out: string[] = [];
-  for (const item of "items" in listed ? listed.items : []) {
-    const note = await q.notes!.query(
-      { operation: "read", request: { note_id: item.note_id } },
-      signal,
-    );
-    if ("body" in note)
-      out.push(
-        `## ${named(note.display_title ?? "笔记")}（${day(note.updated_at)}）\n\n${quoted(note.body.trim())}`,
-      );
-  }
-  const marks = await listMarks(q, literature_id, signal),
-    head = `笔记 ${out.length} 条，划线 ${marks.length} 处。`;
-  if (marks.length) out.push(`## 划线`);
-  for (const { pdf, quote, note } of marks)
-    out.push(
-      `- ${pdf ? `第 ${pdf.page} 页：` : ""}${quote ? `“${oneLine(quote)}”` : "框选的一块区域"}${note ? ` —— ${oneLine(note)}` : ""}`,
-    );
-  return out.length
-    ? { head, body: out.join("\n\n") }
-    : { head: "这篇还没有笔记，也没有划线。" };
+  const notes = await paperNotes(q, literature_id, signal),
+    marks = await listMarks(q, literature_id, signal);
+  if (!notes.length && !marks.length)
+    return { head: "这篇还没有笔记，也没有划线。" };
+  return {
+    head: `笔记 ${notes.length} 条，划线 ${marks.length} 处。`,
+    body: [...notes.map(noteLines), ...marks.map(markLines)].join("\n\n"),
+    next: "改或去掉其中一条：annotate 的 change 或 remove 写它的 id。",
+  };
 }
 
 export async function listResults(

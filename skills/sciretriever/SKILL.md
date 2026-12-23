@@ -28,9 +28,9 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 | “这篇”“这段”“我正在看的”，或要把对象指给人看    | [use.md](use.md#共同视野)               |
 | 主题搜索、引用扩展                              | [use.md](use.md#搜索与扩展)             |
 | 加入、移出、删除、识别书目                      | [use.md](use.md#整理文献库)             |
-| 读写批注（划线、笔记）                          | [use.md](use.md#批注)                   |
+| 划线与笔记                                      | [use.md](use.md#批注)                   |
 | 文件夹、标签、保存的筛选、导出书目              | [organize.md](organize.md)              |
-| 附件与笔记                                      | [organize.md](organize.md#附件与笔记)   |
+| 附件                                            | [organize.md](organize.md#附件与笔记)   |
 | 找出并合并疑似重复的文献                        | [organize.md](organize.md#疑似重复)     |
 | 获取 PDF、解析全文                              | [use.md](use.md#获取-pdf-与解析全文)    |
 | 任务进度与失败原因、取不到 PDF 之后、加工、翻译 | [tasks.md](tasks.md)                    |

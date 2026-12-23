@@ -121,6 +121,19 @@ export class Materials {
     if (!this.q.pdfText) throw new PdfTextError("reader-missing");
     return this.q.pdfText.read(source, request, this.signal);
   }
+  /** Pages as texts of their own, some at a time, with how many there are. */
+  async *sheets(source: Source, first: number, last: number) {
+    for (let from = first, count = last; from <= Math.min(count, last); ) {
+      const to = Math.min(last, from + PDF_TEXT_MAX_PAGES - 1),
+        pdf = await this.pdf(source, { from, to });
+      count = pdf.page_count;
+      yield {
+        count,
+        sheets: pdf.pages.map((page) => ({ ...page, ...pdfPageText(page) })),
+      };
+      from = (pdf.pages.at(-1)?.page ?? count) + 1;
+    }
+  }
   async parsed({ text }: Source): Promise<Parsed | null> {
     if (!text || !this.q.documentRead || this.damaged) return null;
     try {

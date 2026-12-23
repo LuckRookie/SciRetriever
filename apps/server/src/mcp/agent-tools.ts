@@ -1,3 +1,4 @@
+import { annotate, ANNOTATE_TOOL } from "./annotate/annotate.js";
 import { FIND_TOOL } from "./find/arguments.js";
 import { findPapers } from "./find/finder.js";
 import type { AgentWork } from "./agent-tool.js";
@@ -15,6 +16,7 @@ export const AGENT_TOOLS = [
   FIND_TOOL,
   READ_TOOL,
   CHECK_QUOTE_TOOL,
+  ANNOTATE_TOOL,
   FOLDERS_TOOL,
   ORGANIZE_TOOL,
   EXPORT_TOOL,
@@ -28,6 +30,7 @@ export const AGENT_TOOL_WORK: ReadonlyMap<string, AgentWork> = new Map<
   [FIND_TOOL.name, findPapers],
   [READ_TOOL.name, readPaper],
   [CHECK_QUOTE_TOOL.name, checkQuote],
+  [ANNOTATE_TOOL.name, annotate],
   [FOLDERS_TOOL.name, manageFolders],
   [ORGANIZE_TOOL.name, organizePapers],
   [EXPORT_TOOL.name, exportPapers],
