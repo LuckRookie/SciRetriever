@@ -324,6 +324,20 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         `${item.name} description length ${(item.description ?? "").length}`,
       ).toBeLessThanOrEqual(400);
     }
+    // What a listed tool names is listed too: an agent sees no other. Were one
+    // needed that is not, it is let through here with the reason.
+    const unlisted: Readonly<Record<string, readonly string[]>> = {},
+      hidden = new RegExp(
+        `\\b(?:${[...declared.keys()].filter((name) => !listed.some((t) => t.name === name)).join("|")})\\b`,
+        "gu",
+      );
+    for (const item of listed)
+      expect(
+        [...(JSON.stringify(item).match(hidden) ?? [])].filter(
+          (name) => !unlisted[item.name]?.includes(name),
+        ),
+        item.name,
+      ).toEqual([]);
     const serialized = JSON.stringify({ tools: listed });
     expect(serialized.length).toBeLessThanOrEqual(28_000);
   });

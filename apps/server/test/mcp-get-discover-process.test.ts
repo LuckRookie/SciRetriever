@@ -87,6 +87,43 @@ describe("get, discover and process", () => {
     }
   });
 
+  it("says that the key is too little for what it advises to do first", async () => {
+    const summary = { operator: "summary", inputs: {} },
+      beyond = "是“整理与导入”档，上面让做的要“联网与加工”档。请使用者在网页",
+      start = vi
+        .spyOn(e.app.processingTasks!, "start")
+        .mockResolvedValue(undefined as never),
+      waiting = await w.paper(),
+      job = jobIn(await get({ what: "pdf", papers: [waiting] }));
+    start.mockRestore();
+    await e.app.jobs!.updateJob(job, "paused", new Date().toISOString());
+    const advice = [
+      [() => get({ what: "full_text", papers: [bare] }), 'what: "pdf"'],
+      [
+        () => get({ what: "translation", papers: [a, bare] }),
+        'what: "full_text"',
+      ],
+      [() => run({ ...summary, papers: [bare] }), 'what: "pdf"'],
+      [() => run({}), 'what: "full_text"'],
+      [() => get({ what: "pdf", papers: [waiting] }), 'do: "resume"'],
+    ] as const;
+    try {
+      for (const [ask, told] of advice) {
+        const enough = await nothing(ask);
+        expect(enough.text).toContain(told);
+        expect(enough.text).not.toContain("档");
+        w.tier = "organize-intake";
+        const short = await nothing(ask);
+        w.tier = "network-process";
+        expect(short.text).toContain(told);
+        expect(short.text.split(beyond)).toHaveLength(2);
+      }
+    } finally {
+      w.tier = "network-process";
+      await e.app.processingTasks!.control(job, "cancel");
+    }
+  });
+
   it("says before anything is agreed to what is not set up or used up, and where that is changed", async () => {
     const without = async (told: readonly string[]) => {
       const reply = await nothing(() => get(all));

@@ -23,9 +23,11 @@ import {
   type AgentWork,
 } from "../agent-tool.js";
 import type { UnfinishedWork } from "../../storage/sqlite/capture-queries.js";
+import { tierNote } from "../key-tier.js";
 import { idOf, type NamedPaper } from "../papers.js";
 import type { Answer } from "../read/voice.js";
 import {
+  ADVISES,
   begin,
   begunWith,
   CONFIRM,
@@ -198,6 +200,7 @@ class Getter {
       return {
         head: lines([`没有要${name}的，什么都没有开始。`, head]),
         body: left,
+        next: tierNote(this.host.key, ADVISES.test(left)) || "",
       };
     return begin(
       {

@@ -175,7 +175,7 @@ async function control(
 ): Promise<Answer> {
   const id = task.job.job_id,
     tell = async (now: Task, first: string) => {
-      const answer = await taskAnswer(q, now, 0, LISTED);
+      const answer = await taskAnswer(q, host.key, now, 0, LISTED);
       return { ...answer, head: `${first}\n${answer.head}` };
     },
     no = await refusal(q, doing, task);
@@ -269,7 +269,7 @@ export const manageJobs: AgentWork = (q, input, signal, host) =>
         const task = await q.tasks!.read(job).catch(none);
         if (task)
           return doing === "show"
-            ? taskAnswer(q, task, ...page)
+            ? taskAnswer(q, host.key, task, ...page)
             : control(q, host, task, doing);
       }
       throw new ReadProblem(

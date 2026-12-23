@@ -1623,7 +1623,7 @@ def main(argv=None, output=sys.stdout, err_output=sys.stderr, in_stream=None) ->
 
     mcp = sub.add_parser("mcp", help="经 Streamable HTTP 调用一次 MCP（tools/list 或工具名）")
     _add_config_dir_arg(mcp, "sub_config_dir")
-    mcp.add_argument("action", help="tools/list 或 MCP 工具名（如 search_library）")
+    mcp.add_argument("action", help="tools/list 或 MCP 工具名（如 find）")
     mcp.add_argument("--args", default=None, help="工具参数 JSON 或 @文件路径")
     mcp.add_argument(
         "--args-file",

@@ -21,7 +21,7 @@ import {
 import { codeOf, lines, paperLines, type AgentHost } from "../agent-tool.js";
 import { folderNamed } from "../find/names.js";
 import { quote } from "../folders.js";
-import { shortOfTier, type HeldKey } from "../key-tier.js";
+import { shortOfTier, tierNote, type HeldKey } from "../key-tier.js";
 import { idOf, papersIn, papersNamed, type NamedPaper } from "../papers.js";
 import { args, named, said, type Answer } from "../read/voice.js";
 
@@ -259,14 +259,20 @@ const jobOf = async (app: Application, code: string) =>
 const follow = (job: string, status?: ExecutionJobStatus) =>
   `看进度、每篇的结果和没成的原因：jobs 的 ${args({ job })}。${status === "paused" || status === "interrupted" ? `接着做：再加 ${args({ do: "resume" })}，先问使用者。` : ""}`;
 
+/** Text that says to use another tool, or go on with a job, which a key may be too little for. */
+export const ADVISES = /(?:what|do): "/u;
 /** Nothing is begun again: there is this job. */
 export const sameAs = (
   { job_id, status }: Pick<UnfinishedWork, "job_id" | "status">,
+  key: HeldKey,
   why = "同样的事已经有",
-) => ({
-  head: `没有再开一次。${why}任务 ${job_id}，${STATUS[status]}。`,
-  next: follow(job_id, status),
-});
+) => {
+  const next = follow(job_id, status);
+  return {
+    head: `没有再开一次。${why}任务 ${job_id}，${STATUS[status]}。`,
+    next: lines([next, tierNote(key, ADVISES.test(next))]),
+  };
+};
 /** A stop between saving a job and starting it leaves it waiting: it was agreed to. */
 async function wake(app: Application, key: HeldKey, job_id: string) {
   if (!shortOfTier(key, "network-process"))
@@ -281,7 +287,7 @@ export async function begunWith(
     job = app && (await jobOf(app, confirm!));
   if (!job) return null;
   if (job.status === "queued") await wake(app, key, job.job_id);
-  const { head, next } = sameAs(job, "这个确认码用过了，开的是");
+  const { head, next } = sameAs(job, key, "这个确认码用过了，开的是");
   return {
     head,
     next: `${next}要重新做一次，去掉 confirm 重新来，先问使用者。`,
@@ -358,7 +364,7 @@ export async function begin(
       if (!job) break;
       if (!OVER.includes(job.status)) {
         if (job.status === "queued") await wake(app, key, job.job_id);
-        return sameAs(job);
+        return sameAs(job, key);
       }
     }
   }

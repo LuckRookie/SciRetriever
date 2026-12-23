@@ -15,9 +15,11 @@ import {
   type AgentHost,
   type AgentWork,
 } from "../agent-tool.js";
+import { tierNote, type HeldKey } from "../key-tier.js";
 import { idOf } from "../papers.js";
 import { args, named, type Answer } from "../read/voice.js";
 import {
+  ADVISES,
   begin,
   begunWith,
   CONFIRM,
@@ -207,7 +209,9 @@ const inputLines = (id: string) =>
   );
 const LEVELS = { text: "有全文就行", proofread: "要校对过的全文" } as const;
 
-function listed(): Answer {
+function listed(key: HeldKey): Answer {
+  const next =
+    '写上 operator、papers（或 folder）和 inputs 再调用，先得到估算，不会马上开始。没有全文的先用 get 的 what: "full_text"。';
   return {
     head: lines([
       "现有的算子，都用模型、要花钱：",
@@ -217,7 +221,7 @@ function listed(): Answer {
         `  例如 ${JSON.stringify(GUIDE[id]!.example)}`,
       ]),
     ]),
-    next: '写上 operator、papers（或 folder）和 inputs 再调用，先得到估算，不会马上开始。没有全文的先用 get 的 what: "full_text"。',
+    next: lines([next, tierNote(key, true)]),
   };
 }
 
@@ -344,7 +348,7 @@ export const processPapers: AgentWork = (q, input, signal, host) =>
           throw new ReadProblem(
             `缺少 operator：写 ${Object.keys(GUIDE).join("、")} 之一，什么都没有做。都不写就列出它们和要写的 inputs。`,
           );
-        return listed();
+        return listed(host.key);
       }
       const begun = await begunWith(confirm, host);
       if (begun) return begun;
@@ -396,8 +400,14 @@ export const processPapers: AgentWork = (q, input, signal, host) =>
         }),
         found = `结果：一篇一篇看用 read 的 ${args({ part: "results" })}，在结果里找用 find 的 ${args({ look_in: "results" })}。`,
         counts = `${from}共 ${all.length} 篇：能做的 ${ids.length} 篇${busy.length ? `，已经在做、不重复开的 ${busy.length} 篇` : ""}${all.length > able.length ? `，做不了的 ${all.length - able.length} 篇` : ""}。`;
-      if (twin) return sameAs(twin);
-      if (!ids.length) return { head: `${counts}什么都没有开始。`, body: left };
+      if (twin) return sameAs(twin, host.key);
+      const beyond = tierNote(host.key, ADVISES.test(left));
+      if (!ids.length)
+        return {
+          head: `${counts}什么都没有开始。`,
+          body: left,
+          next: beyond || "",
+        };
       const basis: EstimateBasis = { facts: [] },
         cost = together
           ? await estimate(q, "synthesis", { selector, spec }, signal, basis)
@@ -407,7 +417,7 @@ export const processPapers: AgentWork = (q, input, signal, host) =>
         return {
           head: `${counts}这 ${reused} 篇都已经有同样的结果了，什么都没有开始，不用再花钱。`,
           body: left,
-          next: found,
+          next: lines([beyond, found]),
         };
       const app = host.maintenance ? await host.application() : null,
         models = modelsFor(app, { analysis: "加工" }),

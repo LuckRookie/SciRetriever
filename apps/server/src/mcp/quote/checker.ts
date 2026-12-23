@@ -64,6 +64,9 @@ class Checker {
   /** The nearest passage so far, or every paper that has the very words. */
   found: readonly Found[] = [];
   private readonly looked = new Set<string>();
+  /** How many of those are done with, and how far the PDF was read. */
+  private compared = 0;
+  private read = "";
   constructor(
     private readonly q: QueryApplication,
     private readonly quote: string,
@@ -72,6 +75,17 @@ class Checker {
 
   get exact(): boolean {
     return this.found[0]?.exact === true;
+  }
+  /** How far it came when the time was over, as far as that is known. */
+  get reached(): string {
+    const { size } = this.looked,
+      left = size - this.compared;
+    return (
+      this.read ||
+      (size
+        ? `：先比对最像的 ${size} 篇，比对完 ${this.compared} 篇，${left ? `至少还剩 ${left} 篇` : "别的还没有找"}`
+        : "")
+    );
   }
   /** Compares some paragraphs; whether they have the quote itself. */
   private compare(
@@ -158,6 +172,7 @@ class Checker {
         if (!sheet.readable || cut) blank.push(page);
         return sheet.units.map((unit) => ({ ...unit, source: bytes }));
       });
+      this.read = `：PDF 查到第 ${read.sheets.at(-1)?.page ?? 0} 页，共 ${count} 页`;
     }
     this.notes.add(
       `主 PDF 查了，共 ${count} 页${count > PAGES ? `，只查了前 ${PAGES} 页` : ""}（${LEVELS.pdf}）。`,
@@ -173,12 +188,16 @@ class Checker {
     const [whole = this.quote, ...parts] = fragments(this.quote);
     for (const round of [[whole], parts]) {
       for (const id of await this.candidates(round)) {
+        this.signal.throwIfAborted();
         const { items } = await this.q.query!.targetedSnapshot({
             literature_ids: [parseLiteratureId(id)],
           }),
           [paper] = items,
           version = paper?.document_version_id;
-        if (!paper) continue;
+        if (!paper) {
+          this.compared++;
+          continue;
+        }
         const text = version && {
           document_version_id: version,
           text_level: paper.text_level ?? ("draft" as const),
@@ -188,6 +207,7 @@ class Checker {
           paper,
           text ? { asset_id: "", sha256: "", text } : null,
         );
+        this.compared++;
       }
       if (this.exact) return;
     }
@@ -323,6 +343,7 @@ export const checkQuote = (
       checker = new Checker(q, quote, AbortSignal.any([signal, late])),
       paper = asked ? await findPaper(q, asked) : undefined,
       main = paper?.primary_pdf;
+    let narrower = "";
     try {
       if (paper) {
         if (!main) checker.notes.add(`这篇${NO_PDF}`);
@@ -335,9 +356,10 @@ export const checkQuote = (
       } else await checker.inLibrary();
     } catch (error) {
       if (!late.aborted || signal.aborted) throw error;
-      checker.notes.add(
-        `时间到了，没有查完。${paper ? "过一会儿再试" : "知道是哪篇就写上 paper 再查"}。`,
-      );
+      checker.notes.add(`时间到了，没有查完${checker.reached}。`);
+      narrower = paper
+        ? "下一步：知道大约在哪几页，就用 read 的 pages 读那几页来比对；不知道就过一会儿再试。"
+        : "下一步：知道是哪篇就写上 paper 再查；不知道就把引文写得更完整，写一整句，要比对的就少了。";
     }
     const answer = verdict(checker);
     if (checker.exact) return answer;
@@ -347,7 +369,9 @@ export const checkQuote = (
         answer.next,
         ...checker.notes,
         "附件和补充材料没有查。",
-        !answer.body &&
+        narrower,
+        !narrower &&
+          !answer.body &&
           `下一步：换这句里更短、更有特点的一段再查；${paper ? "或去掉 paper，在全库里核对" : "知道是哪篇就写上 paper"}。引文里有省略号时，前后分开查。`,
       ]),
     };

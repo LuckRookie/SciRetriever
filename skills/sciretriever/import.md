@@ -1,6 +1,6 @@
 # 代使用者入库
 
-入库按批次进行：交数据与文件，文献库认完篇目就入库，然后读报告。发起之后一路跑完，中间没有“确认”，也没有要人逐条决定的条目；使用者要先看再导，在发起之前问他。批次在网页“找文献”的批次记录里，进行中时也出现在右下角“进行中”。单篇网页收藏交给扩展；Zotero 见 [source-zotero.md](source-zotero.md)。本篇的 `intake_batch_report` 与补交 PDF 的几个工具在按需取用的 `intake` 一类。
+入库按批次进行：交数据与文件，文献库认完篇目就入库，然后读报告。发起之后一路跑完，中间没有“确认”，也没有要人逐条决定的条目；使用者要先看再导，在发起之前问他。批次在网页“找文献”的批次记录里，进行中时也出现在右下角“进行中”。单篇网页收藏交给扩展；Zotero 见 [source-zotero.md](source-zotero.md)。本篇补交 PDF 的几个工具在按需取用的 `intake` 一类。
 
 ## 使用者给的是文件
 
@@ -42,7 +42,7 @@ python3 "$SKILL_DIR/scripts/import_files.py" <文件或文件夹>
 
 使用者给出的是 DOI、文献的网址或标题，而不是文件时，用 MCP 的 `add`：`lines` 每行一篇，最多 200 行；要放进文件夹时用 `folder` 写它的名字，写错时一篇都不加。已经在库里的不会加第二份。一个标题对上几篇或没认出的不加入：把原因与候选交给使用者，请他选或给出 DOI，不要替他选。标明“不能当作确定”的先核对。几秒内做不完时返回任务编号，用 `jobs` 接着看，不要重新加。
 
-从一篇文献已解析的参考文献里加一篇，用按需的 `add_literatures`（`intake` 一类，经 `call_write_tool` 调用）的 `from_reference: { literature_id, reference_id, doi? }`，`reference_id` 是那一条的序号 `reference_index`，写成字符串，用按需的 `document_inspect` 的 `reference-texts` 就能看到。已解析出 DOI 时优先用它；没有时可以自己写 `doi`，两样都没有返回 `reference-without-doi`。它不获取 PDF，也不放进文件夹。有几篇时，把它们的 DOI 一起交给 `add`。
+从一篇文献的参考文献里加：`read` 的 `part: "references"` 列出它们，把使用者要的几条的 DOI（没有 DOI 就用完整标题）交给 `add`。
 
 ## 给库里已有的文献补 PDF
 

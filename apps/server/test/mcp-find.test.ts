@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { parseLiterature } from "@sciretriever/contracts";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
+import { checkQuote } from "../src/mcp/quote/checker.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { archiveFixture, syntheticTextPagesPdf } from "./archive-fixture.js";
 import { connectOfflineMcp } from "./support/mcp-bugfix-harness.js";
@@ -442,5 +444,81 @@ describe("find and check_quote", () => {
     }
     const tags = await find({ tags: Array.from({ length: 65 }, () => "x") });
     expect(tags.text).toContain("tags 一次最多写 64 个");
+  });
+
+  it("says how far it came when the time is over, and how to narrow it", async () => {
+    const q = await createQueryApplication(e.home),
+      late = async (
+        args: Record<string, string>,
+        spied: object,
+        on: string,
+      ) => {
+        const over = new AbortController(),
+          timeout = vi.spyOn(AbortSignal, "timeout"),
+          read = spied[on as never] as (...a: unknown[]) => unknown;
+        let calls = 0;
+        timeout.mockReturnValue(over.signal);
+        const spy = vi.spyOn(spied as never, on).mockImplementation(((
+          ...given: unknown[]
+        ) => {
+          if (++calls === 3) over.abort();
+          return read.apply(spied, given);
+        }) as never);
+        try {
+          const { content } = await checkQuote(
+            q,
+            args,
+            new AbortController().signal,
+          );
+          return (content as { text: string }[])[0]!.text;
+        } finally {
+          spy.mockRestore();
+          timeout.mockRestore();
+        }
+      };
+    try {
+      const long = parseLiterature({
+          ...FIXTURE_LITERATURE,
+          literature_id: randomUUID(),
+          meta_literature_id: randomUUID(),
+          metadata: { ...FIXTURE_LITERATURE.metadata, identifiers: [] },
+        }),
+        { literature_id } = long;
+      await e.app.database.putLiterature(long);
+      await e.app.maintenance!.ingestPdf({
+        literature_id,
+        bytes: syntheticTextPagesPdf(
+          Array.from({ length: 130 }, (_, i) => `Page ${i + 1} of it.`),
+        ),
+      });
+      const text = await late(
+          { quote: "Zeolite sample" },
+          q.query!,
+          "targetedSnapshot",
+        ),
+        [, chosen, done, left] =
+          /时间到了，没有查完：先比对最像的 (\d) 篇，比对完 (\d) 篇，至少还剩 (\d) 篇。/u.exec(
+            text,
+          )!;
+      expect([Number(chosen), Number(done), Number(left)]).toEqual([8, 3, 5]);
+      expect(text).toContain("知道是哪篇就写上 paper");
+      expect(text).toContain("把引文写得更完整");
+      expect(text).not.toContain("更短");
+      const pages = await late(
+        {
+          quote: "No page of it has these words",
+          paper: String(literature_id),
+        },
+        q.pdfText!,
+        "read",
+      );
+      expect(pages).toContain(
+        "时间到了，没有查完：PDF 查到第 120 页，共 130 页。",
+      );
+      expect(pages).toContain("用 read 的 pages 读");
+      expect(pages).not.toContain("更短");
+    } finally {
+      await q.close();
+    }
   });
 });

@@ -524,6 +524,7 @@ describe("organize and export", () => {
       into_folders: ["Partly"],
     });
     expect(back.text).toContain("从“最近删除”恢复：11 篇。");
+    expect(back.text).toContain("恢复的 11 篇没有回到任何文件夹。");
     expect(back.text).toContain("去掉标签“With the rest”：11 篇。");
     expect(trashed()).toEqual(before);
     expect(tagged("With the rest")).toEqual([]);
@@ -544,6 +545,24 @@ describe("organize and export", () => {
     await organize({ papers: JSON.parse(hint![1]!), status: "restore" });
     expect(trashed()).toContain(old);
     for (const id of now) expect(trashed()).not.toContain(id);
+  });
+
+  it("says which folders the restored are back in", async () => {
+    const above = await folder("Kept above");
+    await folder("Kept below", above);
+    const ids = await papers(4);
+    await organize({ papers: ids.slice(0, 3), into_folders: ["Kept above"] });
+    await organize({ papers: ids.slice(2, 3), into_folders: ["Kept below"] });
+    await organize({ papers: ids.slice(1), status: "trash" });
+    const read = vi.spyOn(q.query!, "targetedSnapshot"),
+      { text } = await organize({ papers: ids, status: "restore" });
+    // Once to look them up, once to see where they are now.
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockRestore();
+    expect(text).toContain("恢复：3 篇，原来就是这样的 1 篇。");
+    expect(text).toContain(
+      "恢复的 3 篇回到了文件夹：“Kept above” 2 篇，“Kept above / Kept below” 1 篇；1 篇没有回到任何文件夹。",
+    );
   });
 
   it("asks before many leave the library, with the folders they would lose", async () => {
@@ -839,6 +858,24 @@ describe("organize and export", () => {
       new RegExp(`▌有 1 篇字段不全.*\\n▌- id ${bare}：作者、年份.*刊名`, "u"),
     );
     expect(alone.text).toContain("@");
+    expect(alone.text).not.toContain("都齐");
+    const complete = await papers(2, () => ({
+        authors: [
+          {
+            ...{ kind: "person", display_name: "Li, Na" },
+            ...{ family_name: "Li", given_name: "Na", orcid: null },
+            affiliations: [],
+          },
+        ],
+        ...{ venue: "Carbon", publication_year: 2020 },
+        publication_form: "journal-article",
+        abstract: "A long abstract. ".repeat(1_200),
+      })),
+      one = await call("export", { papers: complete.slice(1) }),
+      part = await call("export", { papers: complete });
+    expect(one.text).toContain("▌引用要用的信息都齐。");
+    // Nothing is said of what this part has not.
+    expect(part.text).toContain("▌这一段的 1 篇，引用要用的信息都齐。");
     for (const args of [{}, { papers: [bare], folder: "Exported" }])
       expect((await call("export", args)).text).toContain("写一个");
     await folder("Nothing in it");

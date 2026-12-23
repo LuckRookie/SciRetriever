@@ -160,6 +160,8 @@ export const exportPapers: AgentWork = (q, input, signal) =>
           `还没有完。${place ? "" : "papers 照原样再写一遍，"}接着取：${args({ folder: place?.folder_id, format, more: `${end}.${code}` })}${bare ? ", no_abstracts: true" : ""}。各段按次序接起来就是完整的一份，每一段都从新的一行开始。`,
         gone > 0 && `其中 ${gone} 篇在“最近删除”里。`,
         file !== written && "有的字段里有方块字符，已换成“|”。",
+        !wanting.length &&
+          `${end - start < all.length ? `这一段的 ${end - start} 篇，` : ""}引用要用的信息都齐。`,
         wanting.length > 0 &&
           `有 ${wanting.length} 篇字段不全，可能不能直接引用，缺的是：`,
         ...wanting.slice(0, LISTED),

@@ -31,7 +31,7 @@ import {
 } from "./agent-tool.js";
 import { foldersOf, knownTag, pickFolder, tagNamed } from "./find/names.js";
 import { FOLDERS_TOOL, quote } from "./folders.js";
-import { idOf, papersNamed, type NamedPaper } from "./papers.js";
+import { idOf, papersHere, papersNamed, type NamedPaper } from "./papers.js";
 import { findPaper, identifiersIn } from "./read/find.js";
 import { args, named, quoted, said, type Answer } from "./read/voice.js";
 
@@ -216,9 +216,12 @@ class Organizer {
       const done = await this.run(step);
       if (step === STATUS.trash) gone = done.filter((p) => !p.deleted_at);
       // What is known of a paper in the trash says nothing of its tags.
-      if (step === STATUS.restore && steps.length > 1) {
-        const back = await papersNamed(this.q, this.papers.map(idOf));
-        this.papers = back.filter((paper) => !paper.deleted_at);
+      if (step === STATUS.restore) {
+        const here = await papersHere(this.q, this.papers.map(idOf)),
+          now = (papers: readonly NamedPaper[]) =>
+            papers.flatMap((paper) => here.get(idOf(paper)) ?? []);
+        this.tellPlaces(now(done.filter((paper) => paper.deleted_at)));
+        this.papers = now(this.papers).filter((paper) => !paper.deleted_at);
         fresh = candidates();
       }
     }
@@ -436,6 +439,27 @@ class Organizer {
         this.list(gone),
       );
   }
+  /** The folders these are in, with how many of them. */
+  private foldersWith(papers: readonly NamedPaper[]) {
+    return this.places.flatMap(({ folder_id: id, path }) => {
+      const n = papers.filter((p) => p.folder_ids?.includes(id)).length;
+      return n ? [{ id, name: quote(path), n }] : [];
+    });
+  }
+  /** Where papers are that came back from the trash. */
+  private tellPlaces(papers: readonly NamedPaper[]): void {
+    const places = this.foldersWith(papers),
+      none = papers.filter((p) => !p.folder_ids?.length).length,
+      listed = places.slice(0, LISTED).map(({ name, n }) => `${name} ${n} 篇`);
+    if (papers.length)
+      this.told.push(
+        `恢复的 ${papers.length} 篇${
+          places.length
+            ? `回到了文件夹：${listed.join("，")}${places.length > LISTED ? `，等 ${places.length} 个` : ""}${none ? `；${none} 篇没有回到任何文件夹` : ""}`
+            : "没有回到任何文件夹"
+        }。`,
+      );
+  }
   private list(papers: readonly NamedPaper[]): string {
     return lines([
       ...papers
@@ -459,10 +483,9 @@ class Organizer {
       kept = going.filter((paper) => paper.collected !== false).length,
       left = trash
         ? []
-        : this.places.flatMap(({ folder_id: id, path }) => {
-            const n = going.filter((p) => p.folder_ids?.includes(id)).length;
-            return n ? [`${id} ${quote(path)}：${n} 篇`] : [];
-          }),
+        : this.foldersWith(going).map(
+            ({ id, name, n }) => `${id} ${name}：${n} 篇`,
+          ),
       others = steps.slice(0, -1).map(({ what }) => what),
       code = codeOf([status, ...others, ...left, ...going.map(idOf).sort()]);
     if (going.length <= UNASKED || confirm === code) return;

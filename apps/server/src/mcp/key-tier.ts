@@ -57,10 +57,18 @@ export function keyInstructions(auth: AuthInfo): string {
 }
 
 /** What a key has too little for, and who can change that; nothing if it is enough. */
-export const shortOfTier = (key: HeldKey, needs: AgentKeyTier) =>
+export const shortOfTier = (
+  key: HeldKey,
+  needs: AgentKeyTier,
+  what = "这件事",
+) =>
   agentKeyTierCovers(key.tier, needs)
     ? undefined
-    : `${which(key)}是“${TIERS[key.tier][0]}”档，这件事要“${TIERS[needs][0]}”档。${WHERE}，改完再调用一次就行，不用重新连接。`;
+    : `${which(key)}是“${TIERS[key.tier][0]}”档，${what}要“${TIERS[needs][0]}”档。${WHERE}，改完再调用一次就行，不用重新连接。`;
+
+/** Told beside advice to get, parse or go on with something, when the key is too little for that. */
+export const tierNote = (key: HeldKey, advised: boolean) =>
+  advised && shortOfTier(key, "network-process", "上面让做的");
 
 /** The refusal of a call that needs more than the key has, in the tool's own form. */
 export function beyondKeyTier(

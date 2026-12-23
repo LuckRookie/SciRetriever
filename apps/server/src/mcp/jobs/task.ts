@@ -5,6 +5,7 @@ import {
 import type { QueryApplication } from "../../bootstrap/application.js";
 import { actorLabel } from "../../logging/actor-label.js";
 import { clip, lines, paperLines } from "../agent-tool.js";
+import { tierNote, type HeldKey } from "../key-tier.js";
 import { papersHere } from "../papers.js";
 import { args, named, type Answer } from "../read/voice.js";
 import { alike, codeWords, kinds, listRows, reasonWords } from "./words.js";
@@ -203,6 +204,7 @@ const PROBLEMS: Readonly<Record<string, string>> = {
 /** What a task did, those that went wrong first and together. */
 export async function taskAnswer(
   q: QueryApplication,
+  key: HeldKey,
   task: Task,
   from: number,
   most: number,
@@ -271,11 +273,8 @@ export async function taskAnswer(
       })),
       head,
     ),
-    left = listed.length - from - end;
-  return {
-    head,
-    body,
-    next: lines([
+    left = listed.length - from - end,
+    next = lines([
       left > 0 &&
         `还有 ${left} 篇没有列出，接着看：${go({ more: String(from + end) })}`,
       ["queued", "running"].includes(job.status) &&
@@ -288,6 +287,19 @@ export async function taskAnswer(
         `把没有做成的再做一次：${go({ do: "retry" })}。会联网或花钱，先问使用者。`,
       !!found?.new_literatures &&
         `带回来的是候选，看它们用 find，${args({ which: "candidates" })}`,
+    ]);
+  return {
+    head,
+    body,
+    next: lines([
+      next,
+      tierNote(
+        key,
+        /do: "/u.test(next) ||
+          outcomes.some((o) =>
+            /retry|resume|重新|取到 PDF/u.test(o.next ?? ""),
+          ),
+      ),
     ]),
   };
 }

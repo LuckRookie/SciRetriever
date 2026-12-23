@@ -18,10 +18,15 @@ import { kinds, listRows, reasonWords, type Row, type Why } from "./words.js";
 
 /** A larger import is told by its counts and its first records. */
 const READ = 5_000;
+const MISSED = "lookup-unrecognized";
 const NOT_ADDED: Why = [
   "标识和库里已有的对不上，没有加",
   "请使用者在网页上看这一条",
 ];
+/** There was no source to ask, which says nothing of how a line is written. */
+const UNASKED: Why = ["没有可查的书目来源，没有去查"];
+/** Formats whose entries are cited by a key. */
+const KEYED = ["bibtex", "biblatex", "csl-json"];
 const STATES: Readonly<Record<string, string>> = {
   running: "正在加进文献库",
   completed: "已完成",
@@ -96,6 +101,7 @@ async function cameIn(q: QueryApplication, batch: IntakeBatchSummary) {
 }
 /** What telling of one line takes. */
 interface Known {
+  readonly why: (r: IntakeItemResult) => Why;
   readonly label: (r: IntakeItemResult) => string;
   readonly more: (r: IntakeItemResult) => IntakeBatchItem | undefined;
   readonly papers: Awaited<ReturnType<typeof papersHere>>;
@@ -104,8 +110,6 @@ interface Known {
   /** Papers that surely were candidates until this import. */
   readonly came: ReadonlySet<string>;
 }
-const whyNot = ({ reason }: IntakeItemResult) =>
-  reasonWords(reason ?? "", "", NOT_ADDED);
 const byTitle = ({ line }: IntakeItemResult) =>
   !!line && lookupLines(line.text)[0]?.kind === "title";
 /** What a person should look at, in the order it is told in. */
@@ -139,12 +143,12 @@ function doubtOf(
 }
 /** One line or record, and what became of it. */
 function rowOf(r: IntakeItemResult, known: Known): Row {
-  const { label, more, papers, first, came } = known,
+  const { why, label, more, papers, first, came } = known,
     { title, file_name, possible_duplicates: like } = more(r) ?? {},
     shown = clip(quoted(r.line?.text || file_name || title || ""), 300);
   if (!r.literature_id)
     return {
-      said: `${label(r)}，没有加：${whyNot(r)[0]}${r.candidates?.length ? "，有：" : "。"}`,
+      said: `${label(r)}，没有加：${why(r)[0]}${r.candidates?.length ? "，有：" : "。"}`,
       text: lines([
         ...(r.candidates ?? []).map(
           (c) =>
@@ -182,6 +186,25 @@ function rowOf(r: IntakeItemResult, known: Known): Row {
       doubt && doubt !== "like" && `${said("写的是：")}\n${shown}`,
     ]),
   };
+}
+
+/** Entries of different papers under one key: kept here, but not to cite from. */
+function sharedKeys(taken: readonly IntakeItemResult[]): readonly string[] {
+  const keys = new Map<string, Map<string, IntakeItemResult>>();
+  for (const r of taken) {
+    // A key that was used before has been given an end of its own.
+    const key = r.external_id.replace(`#${r.sequence}:${r.record_index}`, ""),
+      papers = keys.get(key) ?? keys.set(key, new Map()).get(key)!;
+    if (!papers.has(r.literature_id!)) papers.set(r.literature_id!, r);
+  }
+  return [...keys]
+    .filter(([, papers]) => papers.size > 1)
+    .slice(0, 20)
+    .map(([key, papers]) => {
+      const all = [...papers.values()],
+        rows = all.slice(0, 20).map((r) => r.record_index + 1);
+      return `第 ${rows.join("、")} 条${all.length > 20 ? `等 ${all.length} 条` : ""}是不同的文献，引用键都是“${clip(named(key), 80)}”：${all.every((r) => r.disposition === "created") ? "都加了" : "都在库里"}；这个文件直接拿去写论文会冲突。`;
+    });
 }
 
 /** What became of one import, line by line, those not added first. */
@@ -228,14 +251,20 @@ export async function batchAnswer(
     ),
     had = counts.matched + counts.enriched,
     came = had ? await cameIn(q, batch) : new Set<string>(),
+    sourceless = sessions?.fileItems.recognition.sourcesConfigured() === false,
     known: Known = {
       ...{ papers, first, came },
+      why: ({ reason }) =>
+        sourceless && reason === MISSED
+          ? UNASKED
+          : reasonWords(reason ?? "", "", NOT_ADDED),
       label: (r) => `第 ${r.line?.number ?? r.record_index + 1} ${unit}`,
       more: (r) =>
         itemOf.get(`${r.sequence}:${r.record_index}`) ??
         itemOf.get(r.external_id),
     },
     refused = results.filter((r) => !r.literature_id),
+    missed = refused.filter((r) => r.reason === MISSED).length,
     unsure = new Map(
       taken.flatMap((r) => {
         const doubt = doubtOf(r, known);
@@ -258,6 +287,9 @@ export async function batchAnswer(
         ?.count ?? 0,
     seen = items.filter((i) => i.lookup && i.lookup.outcome !== "pending"),
     head = lines([
+      sourceless &&
+        missed > 0 &&
+        `没有可查的书目来源，有 ${missed} ${unit}没有去查，不说明写错了。`,
       `${batchName(batch)}：${batchState(batch)}。任务编号 ${id}。`,
       !ended &&
         (progress
@@ -278,7 +310,7 @@ export async function batchAnswer(
           .filter(Boolean)
           .join("，")}。`,
       ...kinds(
-        refused.map((r) => whyNot(r).filter(Boolean).join("。")),
+        refused.map((r) => known.why(r).filter(Boolean).join("。")),
         (n, words) => `- ${n} ${unit}：${words}。`,
       ),
       unsure.size > 0 &&
@@ -296,23 +328,23 @@ export async function batchAnswer(
             : `有 ${lost || counts.hits} 篇没有放进文件夹：它已经被删掉了。`)
         );
       }),
+      ...(KEYED.includes(request.format ?? "") ? sharedKeys(taken) : []),
       results.length >= READ && `太多了，只看了前 ${READ} ${unit}。`,
     ]),
     { body, end } = listRows(
       all.slice(from, from + Math.min(most, 200)).map((r) => rowOf(r, known)),
       head,
     ),
-    left = all.length - from - end,
-    missed = refused.filter((r) => r.reason === "lookup-unrecognized");
+    left = all.length - from - end;
   return {
     head,
     body,
     next: lines([
-      missed.length > 0 &&
-        (sessions?.fileItems.recognition.sourcesConfigured() === false
-          ? "没有配置书目来源，只认得出库里已有的。请使用者在设置里配置。"
+      missed > 0 &&
+        (sourceless
+          ? "请使用者在网页“设置 → 获取 PDF”里配置书目来源，再加一次；或者用 file_text 给 BibTeX、RIS 文件的全文。"
           : !counts.hits &&
-            missed.length > 1 &&
+            missed > 1 &&
             "一篇都没有查到，也可能是书目来源这次没有连上，过一会儿再加一次。"),
       left > 0 &&
         `还有 ${left} ${unit}没有列出，接着看：jobs，${args({ job: id, more: String(from + end) })}`,

@@ -36,6 +36,9 @@ import { syntheticWork as work } from "./support/synthetic-work.js";
 /** What an answer never holds: error codes, revisions, whole hashes. */
 const INTERNALS =
   /[0-9a-f]{40}|lookup-|-pending|-missing|-unavailable|not-found|revision|undefined|\[object/u;
+/** The key is too little for what is advised, and who can change that. */
+const BEYOND =
+  /是“整理与导入”档，上面让做的要“联网与加工”档。请使用者在网页“设置 → Agent 接入”/u;
 const UUID = /id ([0-9a-f]{8}-[0-9a-f-]{27})/gu;
 
 describe("add and jobs", () => {
@@ -563,6 +566,13 @@ describe("add and jobs", () => {
         "暂停了，做完的都留着。",
       );
       expect(await status()).toBe("paused");
+      const shown = (await call("jobs", { job: id })).text;
+      expect(shown).toContain('do: "resume"');
+      expect(shown).toMatch(BEYOND);
+      const broken = await task("failed", ["failed", "pdf-network-failed"]),
+        again = (await call("jobs", { job: broken })).text;
+      expect(again).toContain('do: "retry"');
+      expect(again).toMatch(BEYOND);
       expect((await call("jobs", { job: id, do: "resume" })).error).toBe(true);
       expect(await status()).toBe("paused");
       expect((await call("jobs", { job: id, do: "cancel" })).error).toBe(false);
@@ -721,6 +731,53 @@ describe("add and jobs", () => {
     );
   });
 
+  it("says first that nothing was looked up when there is no source to ask", async () => {
+    const none = vi
+      .spyOn(recognition, "sourcesConfigured")
+      .mockReturnValue(false);
+    try {
+      const { text } = await call("add", {
+          lines: ["10.5555/n-kept", "10.5555/unasked", "An unasked long title"],
+        }),
+        later = await call("jobs", { job: jobOf(text) });
+      expect(byDoi("10.5555/unasked")).toEqual([]);
+      for (const told of [text, later.text]) {
+        expect(told).toMatch(
+          /^▌没有可查的书目来源，有 2 行没有去查，不说明写错了。/u,
+        );
+        expect(told).toContain("设置 → 获取 PDF");
+        expect(told).toContain("file_text");
+        expect(row(told, 2)).toContain("没有去查");
+        for (const wrong of ["没有查到", "写错；", "先核对"])
+          expect(told).not.toContain(wrong);
+      }
+    } finally {
+      none.mockRestore();
+    }
+    const asked = await call("add", { lines: ["10.5555/unasked"] });
+    expect(asked.text).toContain("书目来源里没有查到");
+    expect(asked.text).not.toContain("没有去查");
+  });
+
+  it("tells which different entries of a file have one key", async () => {
+    const entry = (key: string, n: number) =>
+        `@article{${key}, title={Keyed synthetic entry ${n}}, doi={10.5555/key${n}}}`,
+      { text } = await call("add", {
+        file_text: [
+          entry("li2020", 1),
+          entry("wu2021", 2),
+          entry("li2020", 3),
+          // The same paper once more is no other paper.
+          entry("wu2021", 2),
+        ].join("\n"),
+      }),
+      said =
+        "第 1、3 条是不同的文献，引用键都是“li2020”：都加了；这个文件直接拿去写论文会冲突。";
+    expect(text).toContain(said);
+    expect(text.match(/引用键/gu)).toHaveLength(1);
+    expect((await call("jobs", { job: jobOf(text) })).text).toContain(said);
+  });
+
   it("adds each DOI of a line that has several", async () => {
     const { text } = await call("add", {
       lines: [
@@ -812,6 +869,7 @@ describe("add and jobs", () => {
     const now = await call("jobs", { job: some });
     expect(now.text).toContain("当时没有取到，现在已经有了");
     expect(now.text).not.toContain("retry");
+    expect(now.text).not.toContain("档");
   });
 
   it("keeps an answer short, however many reasons there are", async () => {
