@@ -35,6 +35,7 @@ const SAFE_FIELD_NAMES = new Set([
   "bytes",
   "attempt",
   "article_id",
+  "manuscript_id",
   "transfer_id",
   "transfer_mode",
   "phase",

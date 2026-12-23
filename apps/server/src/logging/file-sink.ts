@@ -16,7 +16,7 @@ import { addLogSink } from "./index.js";
 const DEFAULT_MAX_LOG_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_LOG_FILES = 5;
 
-type ServerLogRole = "supervisor" | "library";
+type ServerLogRole = "supervisor" | "library" | "writing";
 
 interface ServerFileLogOptions {
   readonly role?: ServerLogRole;
@@ -33,7 +33,7 @@ export function serverLogFilePath(
   home: string,
   role: ServerLogRole = "supervisor",
 ): string {
-  const filename = role === "library" ? "library.log" : "server.log";
+  const filename = role === "supervisor" ? "server.log" : `${role}.log`;
   return join(resolve(home), ".sciretriever", "logs", filename);
 }
 
@@ -100,7 +100,8 @@ function tagProcessRole(stampedLine: string, role: ServerLogRole): string {
 /**
  * Installs a rotating 0600 server log file sink alongside stderr.
  * Each process writes to its own file (`server.log` for supervisor, `library.log`
- * for library workers) through a single persistent fd with in-memory size tracking.
+ * for library workers, `writing.log` for the writing process) through a single
+ * persistent fd with in-memory size tracking.
  */
 export function installServerFileLog(
   home: string,

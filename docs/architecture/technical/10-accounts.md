@@ -46,13 +46,13 @@
 
 ## 2. 目录与文件
 
-| 路径                              | 内容                                                                                                                                                                                                                                                | 谁写                             |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| `~/.sciretriever/`                | 系统配置目录。`config.toml`、`credentials.toml` 是系统层配置；`web-key` 是管理员的钥匙                                                                                                                                                              | 管理员（经配置中心）             |
-| `~/.sciretriever/accounts.sqlite` | 账号库（第 8 节）                                                                                                                                                                                                                                   | 门户                             |
-| `~/.sciretriever/run/`            | 各库进程的 socket，`<账号 id>.sock`。目录 0700。路径超过 100 字节（Unix socket 上限 107）时改放 `$XDG_RUNTIME_DIR/sciretriever/`，没有它时放 `/tmp/sciretriever-<uid>/`：须是本用户的真实目录、0700，否则拒绝启动；文件名仍过长时用账号 id 的短哈希 | 门户建目录，库进程建 socket      |
-| 管理员的库目录                    | 就是 `~/.sciretriever/`。catalog 与文件位置照 `config.toml [paths]`，与现在相同                                                                                                                                                                     | —                                |
-| `<数据根>/<账号 id>/`             | 成员的库目录，以及后来新建的管理员的库目录（迁移出的第一个管理员除外）。下设 `.sciretriever/`，放 `catalog.sqlite`、`artifacts/`、缓存与运行文件                                                                                                    | 门户建目录（0700），库进程写内容 |
+| 路径                              | 内容                                                                                                                                                                                                                                                                             | 谁写                             |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `~/.sciretriever/`                | 系统配置目录。`config.toml`、`credentials.toml` 是系统层配置；`web-key` 是管理员的钥匙                                                                                                                                                                                           | 管理员（经配置中心）             |
+| `~/.sciretriever/accounts.sqlite` | 账号库（第 8 节）                                                                                                                                                                                                                                                                | 门户                             |
+| `~/.sciretriever/run/`            | 各库进程的 socket，`<账号 id>.sock`；写作进程的是 `writing.sock`。目录 0700。路径超过 100 字节（Unix socket 上限 107）时改放 `$XDG_RUNTIME_DIR/sciretriever/`，没有它时放 `/tmp/sciretriever-<uid>/`：须是本用户的真实目录、0700，否则拒绝启动；文件名仍过长时用账号 id 的短哈希 | 门户建目录，库进程建 socket      |
+| 管理员的库目录                    | 就是 `~/.sciretriever/`。catalog 与文件位置照 `config.toml [paths]`，与现在相同                                                                                                                                                                                                  | —                                |
+| `<数据根>/<账号 id>/`             | 成员的库目录，以及后来新建的管理员的库目录（迁移出的第一个管理员除外）。下设 `.sciretriever/`，放 `catalog.sqlite`、`artifacts/`、缓存与运行文件                                                                                                                                 | 门户建目录（0700），库进程写内容 |
 
 - 数据根来自系统配置 `[accounts] data_root`，须是绝对路径；没设时，默认为 `~/.sciretriever/accounts`。
 - 数据根所在的文件系统必须是本机磁盘，用白名单判断（`workbench/data-root-fs.ts`，读 `/proc/self/mountinfo`，先解析符号链接）。NFS、SMB、FUSE 等网络或用户态文件系统，以及重启即丢的 tmpfs，都不在白名单内。门户启动时检查一次，建成员前再检查一次；不通过时拒绝创建成员库，返回 `accounts-data-root-unsupported`。
@@ -147,7 +147,7 @@
 - 登录成功后，签发会话 Cookie，属性与原来相同。会话的 TTL 与续期写入间隔沿用 `WEB_SESSION_TTL_MS` 与 `WEB_SESSION_TOUCH_WRITE_INTERVAL_MS`。
 - 每个账号最多 20 个会话，超出时返回 429 `login-session-limit`。
 - POST `/auth/logout`：删除当前会话。
-- GET `/auth/status`：与原来相同。
+- GET `/auth/status`：与原来相同，另有 `writing: true`，表示有写作（[11 · 写作](11-writing.md#1-边界与连接)）。
 
 ### 4.2 必须改密码
 
@@ -188,6 +188,7 @@
 | `/agent/install.md`、`/agent/connection.py`      | 原样转发给管理员的库进程，不需要认证                                            |
 | 带 `Authorization` 的 `/mcp`、`/api/v1/intake/*` | 按钥匙核对。第一期只有管理员的 Web 密钥。核对通过后，转发给钥匙所属账号的库进程 |
 | 带 `Authorization` 的其他路径                    | 403 `bearer-not-allowed`，同原规则                                              |
+| 有有效会话 Cookie 的 `/api/writing/*`            | 转发给写作进程，不经过库进程（[11 · 写作](11-writing.md#1-边界与连接)）         |
 | 有有效会话 Cookie 的请求                         | 转发给会话所属账号的库进程                                                      |
 | 其余                                             | 照原规则：GET `/` 重定向到登录页，其他返回 401                                  |
 
@@ -203,6 +204,7 @@
   - `x-sciretriever-session`：会话 id，只在凭 Cookie 时出现；
   - `x-sciretriever-bearer: 1`：只在凭钥匙时出现；
   - `x-sciretriever-key-tier`：这把钥匙的档位（9.1），只在凭钥匙时出现。
+- 客户端带来的 `x-sciretriever-display-name` 也一律删掉；门户只在转给写作进程时加上它（[11 · 写作](11-writing.md#1-边界与连接)）。
 - 原请求的 Cookie 头删掉会话 Cookie 后再转发。`Authorization` 不转发。
 - 库进程只在门户模式下读这些头。它的 socket 只有门户能连，所以信任它们。
 - 库进程用 `x-sciretriever-actor` 作为操作记录的 actor。

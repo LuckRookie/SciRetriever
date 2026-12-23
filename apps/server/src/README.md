@@ -31,6 +31,7 @@
 | [storage/](storage/README.md)             | 持久化实现                               |
 | [translation/](translation/README.md)     | 阅读页划词翻译与翻译缓存                 |
 | [workbench/](workbench/README.md)         | 工作台服务端适配                         |
+| [writing/](writing/README.md)             | 写作：稿件、同时编辑、编译与引用         |
 
 ## 内容入口
 

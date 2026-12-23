@@ -391,6 +391,7 @@ export function parseBrowserRequestAddress(
 }
 
 export const PORTAL_KEY_TIER_HEADER = "x-sciretriever-key-tier";
+export const PORTAL_DISPLAY_NAME_HEADER = "x-sciretriever-display-name";
 export const PORTAL_IDENTITY_HEADERS = [
   "x-sciretriever-account",
   "x-sciretriever-role",
@@ -398,6 +399,7 @@ export const PORTAL_IDENTITY_HEADERS = [
   "x-sciretriever-session",
   "x-sciretriever-bearer",
   PORTAL_KEY_TIER_HEADER,
+  PORTAL_DISPLAY_NAME_HEADER,
 ] as const;
 
 export const PORTAL_IDENTITY_HEADER_SET: ReadonlySet<string> = new Set(
@@ -427,6 +429,7 @@ export interface PortalIdentity {
   readonly role: "admin" | "member";
   readonly actor: string;
   readonly sessionId?: string;
+  readonly displayName?: string;
   /** Set for a request that came with a key, and what the key may do. */
   readonly keyTier?: AgentKeyTier;
   /** Portal-internal tracking id for active streams opened with an agent key; never forwarded upstream. */

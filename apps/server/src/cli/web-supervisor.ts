@@ -50,7 +50,12 @@ import {
   waitForLibrarySocket,
   type LibraryAdmissionStepResult,
 } from "./library-ready-wait.js";
+import { drainTail } from "./drain-tail.js";
 import { handleWorkerStartupFailure } from "./upgrade-libraries.js";
+import {
+  WritingProcess,
+  type WritingProcessOptions,
+} from "./writing-process.js";
 import {
   validateWorkbenchAccess,
   type WorkbenchAccessOptions,
@@ -161,6 +166,8 @@ export interface WebSupervisorOptions {
   }) => void;
   /** Internal package/isolated-process seam; the public CLI never accepts a worker path. */
   readonly workerEntry?: string;
+  /** Internal test seam: the writing process's entry and least time between two starts. */
+  readonly writing?: WritingProcessOptions;
   /** Optional auth page static assets override (defaults to bundled frontend assets). */
   readonly authAssets?: ReadonlyMap<string, WorkbenchStaticAsset>;
   /** Internal test seam: hook inside the initial admin migration transaction before COMMIT. */
@@ -2404,31 +2411,11 @@ export async function startWebSupervisor(
     });
   }
 
-  async function drainQuotaTail(timeoutMs: number): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const current = quotaTail;
-      const remaining = Math.max(0, deadline - Date.now());
-      let timedOut = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        current,
-        new Promise<void>((done) => {
-          timer = setTimeout(() => {
-            timedOut = true;
-            done();
-          }, remaining);
-          timer.unref();
-        }),
-      ]);
-      if (timer) clearTimeout(timer);
-      if (timedOut) {
-        log.warn("usage-drain-timeout", { timeout_ms: timeoutMs });
-        return;
-      }
-      if (quotaTail === current) return;
-    }
-  }
+  const writing = new WritingProcess(
+    systemHome,
+    () => resolveSocketPathForAccount("writing"),
+    options.writing,
+  );
 
   function stop(): Promise<void> {
     if (stopPromise) return stopPromise;
@@ -2438,10 +2425,11 @@ export async function startWebSupervisor(
         if (timer) clearInterval(timer);
       // Spec §3.4: stop accepting new requests first, then close all library workers in parallel.
       await portal?.stopAccepting().catch(() => undefined);
+      await writing.stop();
       await Promise.allSettled(
         [...libraries.values()].map((lib) => lib.stop(protocolFailed)),
       );
-      await drainQuotaTail(options.usageDrainTimeoutMs ?? 5000);
+      await drainTail(() => quotaTail, options.usageDrainTimeoutMs ?? 5000);
       resources.close();
       await libraryStats.close().catch(() => undefined);
       await portal?.close().catch(() => undefined);
@@ -2485,6 +2473,7 @@ export async function startWebSupervisor(
       adminKeyFile: resolvedKey.keyFile,
       authAssets,
       resolveLibrarySocket: ensureLibrarySocket,
+      writing,
       isLibraryRestarting: (accountId) => {
         const lib = libraries.get(accountId);
         return Boolean(

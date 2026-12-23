@@ -1,0 +1,198 @@
+import { chmodSync, lstatSync, rmSync } from "node:fs";
+import {
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+} from "node:http";
+import { join, resolve } from "node:path";
+import { WRITING_CLOSE } from "@sciretriever/contracts";
+import { WebSocketServer, type WebSocket } from "ws";
+import {
+  PORTAL_DISPLAY_NAME_HEADER,
+  decodePortalHeaderValue,
+} from "../workbench/access.js";
+import { AssetFiles } from "./assets.js";
+import { Compiling } from "./compiling.js";
+import type { WritingCompiler } from "./compile/index.js";
+import { WritingError } from "./errors.js";
+import { handleWriting, sendError, type WritingServices } from "./http.js";
+import { Manuscripts } from "./manuscripts.js";
+import { FileMirror } from "./mirror.js";
+import {
+  MAX_MESSAGE_BYTES,
+  Rooms,
+  compileMessage,
+  type Peer,
+} from "./rooms.js";
+import { WritingStore } from "./store.js";
+
+const PING_MS = 30_000;
+
+interface WritingServerOptions {
+  readonly home: string;
+  readonly socketPath: string;
+  readonly compiler: WritingCompiler;
+  /** Test seams. */
+  readonly quietMs?: number;
+  readonly idleMs?: number;
+}
+
+/** Who asks, as the portal says; it lets no key through, and neither does this. */
+function accountOf(headers: IncomingHttpHeaders, store: WritingStore): string {
+  const account = headers["x-sciretriever-account"];
+  if (typeof account !== "string" || headers["x-sciretriever-bearer"])
+    throw new WritingError("writing-forbidden");
+  const name = headers[PORTAL_DISPLAY_NAME_HEADER];
+  store.remember(
+    account,
+    typeof name === "string" ? decodePortalHeaderValue(name) : account,
+  );
+  return account;
+}
+
+/** The writing process: its database, its private socket, its pages. */
+export async function startWritingServer(
+  options: WritingServerOptions,
+): Promise<{ close(): Promise<void> }> {
+  const root = join(resolve(options.home), ".sciretriever", "writing");
+  // First, since it waits for a predecessor to be gone.
+  const store = WritingStore.open(root);
+  const assets = new AssetFiles(root);
+  const rooms = new Rooms(
+    store,
+    new FileMirror(join(root, "files"), assets.path),
+    options.idleMs,
+  );
+  const compiling = new Compiling(
+    root,
+    store,
+    rooms,
+    assets,
+    options.compiler,
+    options.quietMs,
+  );
+  rooms.onChange = (id) => compiling.soon(id);
+  const services: WritingServices = {
+    manuscripts: new Manuscripts(store, rooms, assets, compiling),
+    compiling,
+    assets,
+  };
+
+  const requests = new Set<Promise<void>>();
+  const server = createServer(
+    { requestTimeout: 0, maxHeaderSize: 32 * 1024 },
+    (request, response) => {
+      let account: string;
+      try {
+        account = accountOf(request.headers, store);
+      } catch (error) {
+        request.resume();
+        sendError(response, error);
+        return;
+      }
+      const work = handleWriting(services, request, response, account)
+        .catch(() => void response.destroy())
+        .finally(() => requests.delete(work));
+      requests.add(work);
+    },
+  );
+  const sockets = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_MESSAGE_BYTES,
+    perMessageDeflate: false,
+  });
+  server.on("upgrade", (request: IncomingMessage, socket, head) => {
+    const id = /^\/api\/writing\/manuscripts\/([^/?]+)\/sync(?:\?|$)/u.exec(
+      request.url ?? "",
+    )?.[1];
+    let account: string;
+    socket.on("error", () => socket.destroy());
+    try {
+      if (!id) throw new WritingError("writing-not-found");
+      account = accountOf(request.headers, store);
+    } catch {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    sockets.handleUpgrade(request, socket, head, (page) =>
+      openPage(services, rooms, page, account, id),
+    );
+  });
+  const pings = setInterval(() => {
+    for (const page of sockets.clients) {
+      if (silent.has(page)) page.terminate();
+      else {
+        silent.add(page);
+        page.ping();
+      }
+    }
+  }, PING_MS);
+  pings.unref();
+
+  try {
+    if (lstatSync(options.socketPath, { throwIfNoEntry: false })?.isSocket())
+      rmSync(options.socketPath);
+    await new Promise<void>((done, fail) => {
+      server.once("error", fail);
+      server.listen(options.socketPath, done);
+    });
+    chmodSync(options.socketPath, 0o600);
+  } catch (error) {
+    clearInterval(pings);
+    server.close();
+    store.close();
+    throw error;
+  }
+
+  let closing: Promise<void> | undefined;
+  return {
+    close: () =>
+      (closing ??= (async () => {
+        clearInterval(pings);
+        const stopped = new Promise<void>((done) => server.close(() => done()));
+        // First, since a compile that ends reads the documents once more.
+        await compiling.close();
+        await rooms.close();
+        server.closeAllConnections();
+        await Promise.allSettled([...requests]);
+        for (const page of sockets.clients) page.terminate();
+        await stopped;
+        store.close();
+      })()),
+  };
+}
+
+/** Pages that have not answered the last ping. */
+const silent = new WeakSet<WebSocket>();
+
+function openPage(
+  { manuscripts, compiling }: WritingServices,
+  rooms: Rooms,
+  page: WebSocket,
+  accountId: string,
+  id: string,
+): void {
+  page.on("error", () => page.terminate());
+  let peer: Peer;
+  try {
+    // A browser cannot read why a handshake failed, but it can read this.
+    peer = {
+      accountId,
+      canWrite: manuscripts.canWrite(accountId, id),
+      send: (message) => page.send(message),
+      close: (code) => page.close(code),
+    };
+    rooms.join(id, peer);
+  } catch (error) {
+    page.close(error instanceof WritingError ? WRITING_CLOSE.gone : 1011);
+    return;
+  }
+  page.on("message", (data: Buffer, binary) => {
+    silent.delete(page);
+    rooms.receive(id, peer, binary ? data : new Uint8Array(0));
+  });
+  page.on("pong", () => silent.delete(page));
+  page.on("close", () => rooms.leave(id, peer));
+  peer.send(compileMessage(compiling.status(id)));
+  compiling.soon(id);
+}

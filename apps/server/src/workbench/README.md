@@ -15,6 +15,7 @@
 - [portal-http.ts](portal-http.ts)：门户 HTTP/WS 入口，处理用户名密码登录、必须改密码、账号与会话管理路由（含 `/api/accounts/*`、`/api/accounts/:id/usage-history`、`/api/accounts/:id/measure-disk`、`/api/accounts/data-root`、`/api/account/keys*`、`/api/account/audit`、不经库进程的 `/api/account/services/reset` 与管理员 `/api/accounts/:id/reset-services`）、管理员原 Web 密钥与 `sra_` Agent 钥匙 Bearer 核对、容量 503 提示与身份转发分发。
 - [portal-proxy.ts](portal-proxy.ts)：门户到库进程私有 Unix socket 的 HTTP/SSE 双向流式转发、WebSocket 升级直通、身份头清洗注入，以及会话撤销、钥匙吊销与账号停用时的活动连接断开联动。
 - [portal-library-forward.ts](portal-library-forward.ts)：门户 HTTP 与 WebSocket 转发到库进程的解析错误处理（含 `library-restarting` 与 `Retry-After`）及连接前失败的一次重解析重试。连上后、还没收到响应头就断开，只对 `GET`/`HEAD`/`OPTIONS` 自动重试；这几种方法下的接口不能有副作用。
+- [writing-forward.ts](writing-forward.ts)：门户把 `/api/writing/*` 转给写作进程：改数据的请求核对同源 `Origin`，附上显示名，写作进程刚退出时再连一次，起不来返回 503 `writing-unavailable`。
 - [portal-resources.ts](portal-resources.ts)：门户资源总闸协调器，统一管理 `model`、`parsing`、`browser`、`lane1`、`lane2` 跨库名额池（同池内按账号轮转、同账号内先来先得）与唯一的 `NetworkBudgetCoordinator`（`network:<AccessScope>`），并在库进程断开或退出时自动收回其全部名额与等待项。
 - [socket-path.ts](socket-path.ts)：解析账号库进程私有 Unix socket 路径；默认使用 `<home>/.sciretriever/run/<account_id>.sock`，超过 100 字节时切换到 `$XDG_RUNTIME_DIR/sciretriever/` 或 `/tmp/sciretriever-<uid>/`，严格校验目录归属、非符号链接与 `0700` 权限，必要时采用短 hash 文件名。
 - [web-key.ts](web-key.ts)：管理 `<home>/.sciretriever/web-key`（0600 原子写入）；设了 `SCIRETRIEVER_WEB_PASSWORD` 时以它为准并覆盖，未设时沿用已有文件或首次生成 256 位 Base64url 随机密钥，拒绝符号链接、非普通单硬链接文件、空或非法内容，权限过宽时收紧并记日志。
@@ -23,6 +24,7 @@
 - [production-session.ts](production-session.ts)：正式 Browser 会话投影与人工协作；无初始文章时 `article_id` 为 `null`，选择和执行真实文章操作时仍验证 Literature ID。
 - [session.ts](session.ts)：单个文章页面的观看、接管、交还、指导与动作边界。
 - [assets.ts](assets.ts)：随 server 发布的 Web 静态资源清单。
+- [content-disposition.ts](content-disposition.ts)：下载时的文件名响应头，附件与写作共用。
 - [attachment-bytes.ts](attachment-bytes.ts)：`GET /api/v1/query/attachment-bytes/:attachment_id/:asset_sha256` 的安全响应头（PDF 内联与单段 Range、位图 `nosniff`+CSP、HTML 快照 `sandbox` CSP、其余含 SVG/XML 一律 `attachment` 下载）与完整性校验流式送出。
 - [conditional-bytes.ts](conditional-bytes.ts)：附件与材料字节读取共用的 HTTP `If-None-Match` 弱比较与单区间 `Range` 解析助手。
 - [attachment-http.ts](attachment-http.ts)：`POST /api/v1/intake/literatures/:literature_id/attachments` 的原始字节直传路由（接受网页登录与 Bearer Web 密钥，不建入库批次）与附件/笔记错误码 HTTP 状态映射。

@@ -79,6 +79,12 @@ import {
   INTAKE_ACCOUNT_PATH,
 } from "./extension-connect.js";
 import { webKeyPath } from "./web-key.js";
+import {
+  forwardWritingHttp,
+  forwardWritingWebSocket,
+  isWritingPath,
+  type PortalWriting,
+} from "./writing-forward.js";
 
 const CSP_HEADER =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; font-src 'self' blob:; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-src blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
@@ -202,6 +208,8 @@ export interface PortalHttpOptions {
   ) => Promise<PortalClientVerification>;
   readonly onSessionRevoked: (accountId: string, sessionId: string) => void;
   readonly accounts?: PortalAccountManager;
+  /** Absent: this service has no writing. */
+  readonly writing?: PortalWriting;
   readonly getAccountUsage?: (
     accountId: string,
   ) => Promise<PortalAccountUsagePayload | null>;
@@ -795,6 +803,7 @@ export async function startPortalHttp(
         required: true,
         accounts: true,
         authenticated: auth !== null,
+        ...(options.writing ? { writing: true } : {}),
         ...(auth
           ? {
               actor: sessionActor(
@@ -1894,13 +1903,33 @@ export async function startPortalHttp(
       return;
     }
 
-    // 10. Forward authenticated session request to the account's library process (spec §5).
-    await forwardToLibrary(request, response, auth.account.account_id, {
+    const identity: PortalIdentity = {
       accountId: auth.account.account_id,
       role: auth.account.role,
       actor: sessionActor(auth.account.account_id, auth.session.session_id),
       sessionId: auth.session.session_id,
-    });
+    };
+    // Writing has a process of its own (technical 11 §1).
+    if (options.writing && isWritingPath(url.pathname)) {
+      await forwardWritingHttp({
+        writing: options.writing,
+        proxy,
+        request,
+        response,
+        origin: address.origin,
+        identity: { ...identity, displayName: auth.account.display_name },
+        allowed: () => options.store.lookupSession(rawToken!).state === "ok",
+      });
+      return;
+    }
+
+    // 10. Forward authenticated session request to the account's library process (spec §5).
+    await forwardToLibrary(
+      request,
+      response,
+      auth.account.account_id,
+      identity,
+    );
   }
 
   const server = createServer(
@@ -1977,6 +2006,19 @@ export async function startPortalHttp(
         actor: sessionActor(auth.account.account_id, auth.session.session_id),
         sessionId: auth.session.session_id,
       };
+      if (options.writing && isWritingPath(request.url ?? "")) {
+        forwardWritingWebSocket({
+          writing: options.writing,
+          proxy,
+          request,
+          socket,
+          head,
+          identity: { ...identity, displayName: auth.account.display_name },
+          allowed: () =>
+            accepting && options.store.lookupSession(rawToken!).state === "ok",
+        });
+        return;
+      }
       forwardLibraryWebSocketWithRetry({
         proxy,
         request,

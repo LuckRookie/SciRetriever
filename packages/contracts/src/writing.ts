@@ -116,6 +116,7 @@ export interface WritingCiteResult {
   readonly key: string;
   /** False when the manuscript had this paper already. */
   readonly added: boolean;
+  /** Its path. */
   readonly bib_file: string;
 }
 
@@ -141,6 +142,7 @@ export interface WritingManuscriptSummary {
   readonly members: readonly WritingMember[];
   readonly created_at: string;
   readonly updated_at: string;
+  /** The display name of who changed it last. */
   readonly updated_by: string | null;
   /** Of the last successful compile; null before the first. */
   readonly pages: number | null;
@@ -151,8 +153,15 @@ export interface WritingManuscriptSummary {
   readonly deleted_at: string | null;
 }
 
+/** `GET manuscripts`. */
+export interface WritingManuscriptList {
+  readonly manuscripts: readonly WritingManuscriptSummary[];
+}
+
 export interface WritingManuscript extends WritingManuscriptSummary {
+  /** The file compiled: the one chosen, else the one found; a file id. */
   readonly main_file: string | null;
+  /** The engine chosen; null leaves it to the manuscript. */
   readonly engine: WritingEngine | null;
   readonly files: readonly WritingFile[];
 }
@@ -227,6 +236,13 @@ export interface WritingPdfBox {
 export interface WritingSourcePlace {
   readonly file_id: string;
   readonly line: number;
+}
+/** `GET …/place` and `GET …/source`. */
+export interface WritingPdfPlace {
+  readonly boxes: readonly WritingPdfBox[];
+}
+export interface WritingSourceAnswer {
+  readonly place: WritingSourcePlace | null;
 }
 
 /**
