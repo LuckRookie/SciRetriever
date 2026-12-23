@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -184,26 +185,20 @@ it("persists per-article attempts and reads the same safe projection through HTT
     expect(trace.literature_id).toBe(FIXTURE_LITERATURE.literature_id);
     expect(first.job.status).toBe("completed");
     // An unrelated technical-event tail must not hide already persisted source evidence.
-    const appendStarted = performance.now();
-    await Promise.all(
-      Array.from({ length: 1001 }, (_, n) =>
-        server.application.jobs!.appendEvent({
-          event_id: `fixture-${n}`,
-          job_id: job.job_id,
-          sequence: -1,
-          kind: "fixture-progress",
-          payload: { n },
-          created_at: new Date().toISOString(),
-        }),
-      ),
-    );
-    console.info(
-      "acquisition-trace-event-appends",
-      JSON.stringify({
-        events: 1001,
-        elapsed_ms: performance.now() - appendStarted,
-      }),
-    );
+    // Written in one transaction: a thousand commits took most of the test.
+    const db = new DatabaseSync(join(home, ".sciretriever", "catalog.sqlite"));
+    try {
+      const last = db
+        .prepare("SELECT max(sequence) n FROM execution_events WHERE job_id=?")
+        .get(job.job_id) as { n: number };
+      db.prepare(
+        `WITH RECURSIVE tail(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM tail WHERE n<1001)
+         INSERT INTO execution_events(event_id,job_id,sequence,kind,payload_json,created_at)
+         SELECT 'fixture-'||n,?,?+n,'fixture-progress',json_object('n',n),? FROM tail`,
+      ).run(job.job_id, last.n, new Date().toISOString());
+    } finally {
+      db.close();
+    }
     const http = parseTaskDetail(await read("/api/tasks/" + job.job_id));
     expect(http.events_truncated).toBe(true);
     expect(http.acquisition_traces).toEqual(first.acquisition_traces);
