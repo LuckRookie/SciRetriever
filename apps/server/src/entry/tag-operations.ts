@@ -105,6 +105,13 @@ export async function manageTags(
       signal,
     );
   }
+  if (
+    (r.operation === "add" || r.operation === "remove") &&
+    r.request &&
+    typeof r.request === "object" &&
+    "literature_ids" in r.request
+  )
+    return tags.manualMany(r.operation, r.request, signal);
   if (r.operation === "add") return tags.addManual(r.request, signal);
   if (r.operation === "remove") return tags.removeManual(r.request, signal);
   if (r.operation === "assign") {

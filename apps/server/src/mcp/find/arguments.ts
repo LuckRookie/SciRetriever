@@ -155,8 +155,6 @@ export function parseFindArguments(
     query.text = words;
     if (which !== "deleted") query.match_in = PLACES[look_in];
   }
-  if (tags && tags.length > 64)
-    throw new ReadProblem("tags 一次最多写 64 个。分几次找。");
   if (author) query.author = author;
   if (venue) query.venue = venue;
   if (given.years) {

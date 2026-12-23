@@ -55,6 +55,7 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<
   search_context: READ,
   search_unified: READ,
   prepare_analysis_inputs: READ,
+  export: READ,
   export_bibliography: READ,
   library_counts: READ,
   library_facets: READ,
@@ -107,6 +108,7 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<
   browser_tabs: READ,
 
   // Local organization, offline draft/proofread/extraction writes, and local intake.
+  organize: LOCAL,
   folders_manage: LOCAL,
   filters_manage: LOCAL,
   marks_manage: LOCAL,

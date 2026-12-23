@@ -985,8 +985,8 @@ it.each(["password", "api-key"] as const)(
       expect(tools.map((t) => t.name)).toEqual(expectedHttpNames);
       for (const expected of [
         "status",
-        "folders_manage",
-        "collect_literatures",
+        "organize",
+        "export",
         "add_literatures",
         "more_tools",
         "call_readonly_tool",

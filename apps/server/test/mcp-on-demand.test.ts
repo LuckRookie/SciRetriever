@@ -55,12 +55,12 @@ const SPEC_CORE_TOOLS = [
   "look",
   "show",
   "folders",
+  "organize",
+  "export",
   "marks_query",
   "marks_manage",
   "notes_query",
-  "folders_manage",
   "tags_query",
-  "collect_literatures",
   "add_literatures",
   "acquire_pdf",
   "list_tasks",
@@ -86,6 +86,8 @@ const MOVED_TO_ON_DEMAND = [
   "discover_metadata",
   "discover_citations",
   "folders_query",
+  "folders_manage",
+  "collect_literatures",
   "shared_view_query",
   "shared_view_show",
 ] as const;
@@ -115,6 +117,8 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
   ],
   organize: [
     "folders_query",
+    "folders_manage",
+    "collect_literatures",
     "tags_manage",
     "filters_query",
     "filters_manage",
@@ -245,7 +249,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(120);
+    expect(catalogNames.length).toBe(122);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
     for (const promoted of ["find", "check_quote", "task_run", "notes_query"])
       expect(HTTP_CORE_TOOL_NAMES).toContain(promoted);
@@ -626,11 +630,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       expect(searchWire.anyOf[1]?.properties?.query).toHaveProperty(
         "properties",
       );
-      for (const stubbed of [
-        "library_counts",
-        "collect_literatures",
-        "shared_view_show",
-      ]) {
+      for (const stubbed of ["library_counts", "shared_view_show"]) {
         const schema = [...httpList.tools, ...readingTools.tools].find(
           (t) => t.name === stubbed,
         )!.inputSchema;
@@ -640,6 +640,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         expect(JSON.stringify(schema), stubbed).toContain("more_tools({tool})");
       }
       for (const [topic, toolName] of [
+        ["organize", "collect_literatures"],
         ["organize", "uncollect_literatures"],
         ["intake", "acquire_pdf_preview"],
       ] as const) {

@@ -11,18 +11,30 @@ export class ReadProblem extends Error {
   }
 }
 
-/** A text argument in a tool's definition. */
+/** A text argument in a tool's definition, and a list of such texts. */
 export const textField = (maxLength: number, description?: string) => ({
   ...{ type: "string", maxLength },
+  ...(description ? { description } : {}),
+});
+
+export const listField = (
+  maxItems: number,
+  maxLength: number,
+  description?: string,
+) => ({
+  ...{ type: "array", items: { ...textField(maxLength), minLength: 1 } },
+  maxItems,
   ...(description ? { description } : {}),
 });
 
 type Given = Readonly<Record<string, string | number | readonly string[]>>;
 interface Field {
   readonly type: "string" | "integer" | "array";
-  readonly items?: Pick<Field, "maxLength">;
+  readonly items?: Pick<Field, "minLength" | "maxLength">;
   readonly enum?: readonly string[];
+  readonly minLength?: number;
   readonly maxLength?: number;
+  readonly maxItems?: number;
   readonly minimum?: number;
   readonly maximum?: number;
 }
@@ -32,7 +44,7 @@ interface Field {
  * is on one line, unless the tool wants its `lines`.
  */
 export function takeArguments(
-  { inputSchema }: Tool,
+  { inputSchema }: Pick<Tool, "inputSchema">,
   args: Record<string, unknown>,
   lines = false,
 ): Given {
@@ -45,7 +57,9 @@ export function takeArguments(
       );
     const field = fields[name]!,
       list = Array.isArray(raw) ? (raw as unknown[]) : [raw];
-    if (list.every((v) => v === null || v === "")) continue;
+    const filled = Array.isArray(raw) && !!field.items?.minLength;
+    if (!list.length || (!filled && list.every((v) => v === null || v === "")))
+      continue;
     const values = list.map((v) =>
       typeof v === "string" || typeof v === "number"
         ? String(v)
@@ -63,8 +77,16 @@ export function takeArguments(
       throw new ReadProblem(
         `${name} 要写成${{ string: "一个字符串", integer: "一个整数", array: "一个列表" }[field.type]}。`,
       );
+    if (filled && values.includes(""))
+      throw new ReadProblem(
+        `${name} 里有一个是空的，什么都没有做。去掉它再写。`,
+      );
     const [first] = values as string[],
       most = field.maxLength ?? field.items?.maxLength ?? 40;
+    if (field.maxItems && list.length > field.maxItems)
+      throw new ReadProblem(
+        `${name} 一次最多写 ${field.maxItems} 个，收到 ${list.length} 个。`,
+      );
     if (list.some((v) => String(v).length > most))
       throw new ReadProblem(`${name} 太长，最多 ${most} 个字符。`);
     if (!first && field.type !== "array") continue;

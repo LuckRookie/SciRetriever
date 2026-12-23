@@ -190,13 +190,14 @@ export interface BibliographyStreamEncoder {
 }
 
 /** Incrementally encodes pages of bibliography records, producing bytes
- * identical to `exportBibliographyBatch` without buffering the whole batch. */
+ * identical to `exportBibliographyBatch` without buffering the whole batch.
+ * `count` records of the same file were written before, by another encoder. */
 export function createBibliographyStreamEncoder(
   format: BibliographyFormat,
+  count = 0,
 ): BibliographyStreamEncoder {
   if (!["bibtex", "biblatex", "ris", "csl-json"].includes(format))
     throw new Error("unsupported bibliography format");
-  let count = 0;
   return {
     encode(records: readonly BibliographySource[]): Uint8Array {
       if (!records.length) return new Uint8Array(0);

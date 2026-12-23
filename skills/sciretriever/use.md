@@ -9,7 +9,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp tools/list
 python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json"
 ```
 
-本篇用到的按需取用工具在 `reading`（`search_library`、`document_read`、`document_inspect`、`document_annotation`、`archive_query`、`archive_manage`、`shared_view_show`）、`organize`（`uncollect_literatures`、`library_trash_manage`、`library_facets`、`library_exact_count`、`library_trash_query`、`recognize_literatures`）、`intake`（`import_bibliography`、`intake_batches`、`intake_batch_status`、`intake_batch_report`、`discover_metadata`、`discover_citations`、`acquire_pdf_preview`）与 `tasks`（`usage_estimate`）几类；只读按需工具用 `call_readonly_tool` 调用，写入/联网工具用 `call_write_tool`（旧名 `call_tool` 为别名）。
+本篇用到的按需取用工具在 `reading`（`search_library`、`document_read`、`document_inspect`、`document_annotation`、`archive_query`、`archive_manage`、`shared_view_show`）、`organize`（`library_facets`、`library_exact_count`、`library_trash_query`、`recognize_literatures`）、`intake`（`import_bibliography`、`intake_batches`、`intake_batch_status`、`intake_batch_report`、`discover_metadata`、`discover_citations`、`acquire_pdf_preview`）与 `tasks`（`usage_estimate`）几类；只读按需工具用 `call_readonly_tool` 调用，写入/联网工具用 `call_write_tool`（旧名 `call_tool` 为别名）。
 
 其中 `find.json` 例如 `{"query":"<检索词>","limit":20}`。脚本每次调用都打开会话、执行、再关闭；输出是一个 JSON-RPC 对象，`find`、`read`、`check_quote`、`look`、`show`、`folders` 的结果是 `result.content` 里的文字，其余工具的在 `result.structuredContent` 里。
 
@@ -64,11 +64,11 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json
 
 ## 整理文献库
 
-每项操作都只对使用者指定的文献做。
+每项操作都只对使用者指定的文献做，用 `organize`。
 
-- **加入文献库**：`collect_literatures`。此外，对一篇候选做下列事情也会让它进入文献库：手动加标签、放进文件夹、提供或获取 PDF、解析全文、发起加工。只是检索到或打开阅读不算。
-- **移出文献库**：`uncollect_literatures`（`organize` 一类，经 `call_write_tool` 调用）。文献回到候选，同时离开所有文件夹；书目、PDF、全文、批注、标签和阅读记录都保留。以后再加入时，原来的文件夹归属不恢复。使用者说“这篇不算我的”“从库里拿掉”而不是“删掉”时，用移出。
-- **删除与恢复**：`library_trash_manage`（`organize` 一类，经 `call_write_tool` 调用），查看用 `library_trash_query`（`organize` 一类，经 `call_readonly_tool` 调用）。删除的文献进入“最近删除”，不再出现在检索、列表和引用关系里；恢复后回到删除前所在的一边。搜索与扩展再次找到已删除的文献时不会恢复它，使用者再次点名导入时才恢复。
+- **加入文献库**：`status: "keep"`。此外，对一篇候选做下列事情也会让它进入文献库：手动加标签、放进文件夹、提供或获取 PDF、解析全文、发起加工。只是检索到或打开阅读不算。
+- **移出文献库**：`status: "drop"`。书目、PDF、全文、批注、标签和阅读记录都保留；以后再加入时，原来的文件夹归属不恢复，所以超过 10 篇时它会先给确认码，与删除相同：把会失去的文件夹告诉使用者，他同意后再带上确认码，不要为了不问而拆成几次。使用者说“这篇不算我的”“从库里拿掉”而不是“删掉”时，用移出。
+- **删除与恢复**：`status: "trash"` 与 `"restore"`；看删掉了哪些用 `find` 的 `which: "deleted"`。搜索与扩展再次找到已删除的文献时不会恢复它，使用者再次点名导入时才恢复。
 - **识别书目**：只导入 PDF 而没认出是哪一篇的文献标为“书目待补”。`recognize_literatures` 用保存的 PDF 经入库规则和已配置书目来源重新认一遍；仍未认出且配置了分析模型时会把 PDF 前几页文字交给模型；不下载 PDF。它返回一个任务，按任务编号查结果。
 
 整批操作前先用检索数一遍会影响多少篇，把数字告诉使用者；数字与他预期的不符时停下来问。

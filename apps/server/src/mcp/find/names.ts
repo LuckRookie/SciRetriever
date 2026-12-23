@@ -16,6 +16,8 @@ interface Named {
   readonly names: readonly string[];
   readonly papers: number;
 }
+const plain = (name: string) =>
+  normalizedTagName(name.replace(/\s*\/\s*/gu, " / "));
 /** The one thing of that id or name; else says which there are, or are like it. */
 function only(
   what: string,
@@ -23,9 +25,7 @@ function only(
   value: string,
   all: readonly Named[],
 ): string {
-  const plain = (name: string) =>
-      normalizedTagName(name.replace(/\s*\/\s*/gu, " / ")),
-    wanted = plain(value),
+  const wanted = plain(value),
     // An id is never taken for a name, whatever others are called.
     found = all.some(({ id }) => id === value.toLowerCase())
       ? all.filter(({ id }) => id === value.toLowerCase())
@@ -60,6 +60,8 @@ function only(
 export interface FolderPlace extends FolderNode {
   /** Its name after those above it: `上级 / 下级`. */
   readonly path: string;
+  /** The path, then what is left of it without the topmost names. */
+  readonly ends: readonly string[];
 }
 /** All folders, each with its path. */
 export async function foldersOf(
@@ -71,25 +73,29 @@ export async function foldersOf(
       signal,
     )) as { readonly items: readonly FolderNode[] },
     byId = new Map(items.map((f) => [f.folder_id, f])),
-    path = (f: FolderNode): string => {
-      const above = f.parent_id && byId.get(f.parent_id);
-      return above ? `${path(above)} / ${f.name}` : f.name;
+    ends = ({ parent_id, name }: FolderNode): readonly string[] => {
+      const above = parent_id && byId.get(parent_id);
+      return [
+        ...(above ? ends(above).map((path) => `${path} / ${name}`) : []),
+        name,
+      ];
     };
-  return items.map((f) => ({ ...f, path: path(f) }));
+  return items.map((f) => ({ ...f, path: ends(f)[0]!, ends: ends(f) }));
 }
-/** The one of these folders with that id, name or path. */
+/** The one of these folders with that id or path, or the end of its path. */
 export function pickFolder(
   all: readonly FolderPlace[],
   value: string,
   argument = "folder",
 ): FolderPlace {
-  const known = all.map(
-      ({ folder_id: id, path, name, total_count: papers }) => ({
-        id,
-        names: [path, name],
-        papers,
-      }),
-    ),
+  // A path written in full is that one, even if others end the same way, but
+  // not when it is just what another folder is called.
+  const is = (name: string) => plain(name) === plain(value),
+    [full, other] = all.filter((f) => is(f.path) || is(f.name));
+  if (value.includes("/") && full && !other && is(full.path)) return full;
+  const known = all.map(({ folder_id: id, ends: names, total_count }) => ({
+      ...{ id, names, papers: total_count },
+    })),
     id = only("文件夹", argument, value, known);
   return all.find((f) => f.folder_id === id)!;
 }
@@ -98,11 +104,26 @@ export const folderNamed = async (
   value: string,
   signal: AbortSignal,
 ) => pickFolder(await foldersOf(q, signal), value);
+/** The vocabulary knows its names, synonyms and what was merged into what. */
+export async function knownTag(
+  q: QueryApplication,
+  value: string,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  try {
+    return (await q.tags!.resolve([value], false, signal))[0];
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === "tag-unavailable")
+      return;
+    throw error;
+  }
+}
 /** A tag by id, or by name or synonym in either language. */
 export async function tagNamed(
   q: QueryApplication,
   value: string,
   signal: AbortSignal,
+  argument = "tags",
 ): Promise<string> {
   const named = (t: TagListItem): Named => ({
       id: t.tag_id,
@@ -116,14 +137,8 @@ export async function tagNamed(
           signal,
         )
       ).items.map(named);
-  // The vocabulary knows its names, synonyms and what was merged into what.
-  try {
-    const [id] = await q.tags!.resolve([value], false, signal);
-    if (id) return id;
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code !== "tag-unavailable")
-      throw error;
-  }
+  const known = await knownTag(q, value, signal);
+  if (known) return known;
   const like = await list(value);
-  return only("标签", "tags", value, like.length ? like : await list());
+  return only("标签", argument, value, like.length ? like : await list());
 }

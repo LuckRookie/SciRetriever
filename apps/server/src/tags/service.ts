@@ -26,10 +26,10 @@ import {
   addTagUsage,
   attachTagFailureOutput,
   mergeBuildWithManualItems,
-  parseManualAddRequest,
-  parseManualRemoveRequest,
+  parseManualTagRequest,
   prepareBackfillDecision,
   resolveOrCreateControlledTag,
+  type ManualTagOutcome,
   type TagUsageTotal,
 } from "./manual.js";
 export interface TagConfiguration {
@@ -189,18 +189,45 @@ export class TagService {
     );
   }
   addManual(value: unknown, signal?: AbortSignal) {
-    return this.database.tags<TagAssignment>(
-      "add-manual",
-      parseManualAddRequest(value),
+    return this.manualOne("add-manual", value, signal);
+  }
+  removeManual(value: unknown, signal?: AbortSignal) {
+    return this.manualOne("remove-manual", value, signal);
+  }
+  private async manualOne(
+    action: "add-manual" | "remove-manual",
+    value: unknown,
+    signal?: AbortSignal,
+  ): Promise<TagAssignment> {
+    const [one] = await this.manual(action, value, signal);
+    if (!one?.assignment) throw new TagError(one?.code ?? "tags-invalid");
+    return one.assignment;
+  }
+  private manual(
+    action: "add-manual" | "remove-manual",
+    value: unknown,
+    signal?: AbortSignal,
+  ) {
+    return this.database.tags<readonly ManualTagOutcome[]>(
+      action,
+      parseManualTagRequest(value, action === "add-manual"),
       signal,
     );
   }
-  removeManual(value: unknown, signal?: AbortSignal) {
-    return this.database.tags<TagAssignment>(
-      "remove-manual",
-      parseManualRemoveRequest(value),
-      signal,
-    );
+  /** One tag for many papers in one transaction; those refused stop no other. */
+  async manualMany(
+    operation: "add" | "remove",
+    value: unknown,
+    signal?: AbortSignal,
+  ) {
+    const all = await this.manual(`${operation}-manual`, value, signal);
+    return {
+      tag_id: all.find((o) => o.tag_id)?.tag_id,
+      literature_ids: all.flatMap((o) => (o.changed ? o.literature_id : [])),
+      failed: all.flatMap(({ literature_id, code }) =>
+        code ? { literature_id, code } : [],
+      ),
+    };
   }
   async assign(
     value: unknown,

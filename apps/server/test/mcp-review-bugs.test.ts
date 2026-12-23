@@ -23,6 +23,7 @@ import {
 
 const EXPECTED_DESTRUCTIVE_TOOLS = new Set([
   "filters_manage",
+  "organize",
   "folders",
   "folders_manage",
   "marks_manage",
@@ -81,8 +82,10 @@ describe("MCP and task review bug regressions (Task 25)", () => {
     }
 
     // C-1: all QUERY_TOOLS are read-only, omit destructiveHint, and have openWorldHint: false.
-    // Only `folders` also writes; a server started to read refuses that itself.
-    for (const t of QUERY_TOOLS.filter((t) => t.name !== "folders")) {
+    // Only these also write; a server started to read refuses that itself.
+    for (const t of QUERY_TOOLS.filter(
+      (t) => !["folders", "organize"].includes(t.name),
+    )) {
       expect(t.annotations?.readOnlyHint, t.name).toBe(true);
       expect("destructiveHint" in (t.annotations ?? {}), t.name).toBe(false);
       expect(t.annotations?.openWorldHint, t.name).toBe(false);
@@ -110,6 +113,7 @@ describe("MCP and task review bug regressions (Task 25)", () => {
       "form_drafts",
       "filters_manage",
       "folders",
+      "organize",
       "folders_manage",
       "marks_manage",
       "metadata_edit",

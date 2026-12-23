@@ -4,6 +4,7 @@ import {
   tagInteger,
   tagRecord,
   tagText,
+  type LiteratureId,
   type Tag,
   type TagAssignment,
   type TagAssignmentItem,
@@ -156,20 +157,25 @@ export async function resolveOrCreateControlledTag(
   throw new TagError("tag-vocabulary-busy");
 }
 
-interface ManualAddRequest {
-  readonly literature_id: string;
+/** One tag for one paper or for many; a revision is that of one paper. */
+export interface ManualTagRequest {
+  readonly literature_ids: readonly LiteratureId[];
   readonly tag_id?: string;
   readonly name?: string;
   readonly expected_revision?: number;
   readonly reason: string;
 }
-
-interface ManualRemoveRequest {
-  readonly literature_id: string;
-  readonly tag_id: string;
-  readonly expected_revision?: number;
-  readonly reason: string;
+/** What came of each paper: how it stands now, or why it was refused. */
+export interface ManualTagOutcome {
+  readonly literature_id: LiteratureId;
+  readonly changed: boolean;
+  /** The tag, which a name may just have made. */
+  readonly tag_id?: string;
+  readonly assignment?: TagAssignment;
+  readonly code?: string;
 }
+/** At most this many papers in one transaction. */
+const MANUAL_TAG_PAPERS = 200;
 
 function objectRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -177,57 +183,39 @@ function objectRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export function parseManualAddRequest(value: unknown): ManualAddRequest {
-  const r = objectRecord(value);
-  for (const key of Object.keys(r)) {
-    if (
-      ![
-        "literature_id",
-        "tag_id",
-        "name",
-        "expected_revision",
-        "reason",
-      ].includes(key)
-    )
-      throw new TagError("tags-invalid");
-  }
-  const hasId = Object.hasOwn(r, "tag_id") && r.tag_id !== undefined;
-  const hasName = Object.hasOwn(r, "name") && r.name !== undefined;
-  if (hasId === hasName) throw new TagError("tags-invalid");
+export function parseManualTagRequest(
+  value: unknown,
+  byName: boolean,
+): ManualTagRequest {
+  const r = objectRecord(value),
+    has = (key: string) => Object.hasOwn(r, key) && r[key] !== undefined,
+    many = has("literature_ids"),
+    ids = many ? r.literature_ids : [r.literature_id];
+  if (
+    Object.keys(r).some(
+      (key) =>
+        ![
+          many ? "literature_ids" : "literature_id",
+          "tag_id",
+          "reason",
+          ...(byName ? ["name"] : []),
+          ...(many ? [] : ["expected_revision"]),
+        ].includes(key),
+    ) ||
+    has("tag_id") === has("name") ||
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.length > MANUAL_TAG_PAPERS
+  )
+    throw new TagError("tags-invalid");
   return {
-    literature_id: parseLiteratureId(r.literature_id),
-    ...(hasId ? { tag_id: parseAssetId(r.tag_id) } : {}),
-    ...(hasName ? { name: tagText(r.name, false, 256) } : {}),
-    ...(Object.hasOwn(r, "expected_revision") &&
-    r.expected_revision !== undefined
+    literature_ids: [...new Set(ids.map(parseLiteratureId))],
+    ...(has("tag_id") ? { tag_id: parseAssetId(r.tag_id) } : {}),
+    ...(has("name") ? { name: tagText(r.name, false, 256) } : {}),
+    ...(has("expected_revision")
       ? { expected_revision: tagInteger(r.expected_revision, 0) }
       : {}),
-    reason:
-      Object.hasOwn(r, "reason") && r.reason !== undefined
-        ? tagText(r.reason, true, 1024)
-        : "",
-  };
-}
-
-export function parseManualRemoveRequest(value: unknown): ManualRemoveRequest {
-  const r = objectRecord(value);
-  for (const key of Object.keys(r)) {
-    if (
-      !["literature_id", "tag_id", "expected_revision", "reason"].includes(key)
-    )
-      throw new TagError("tags-invalid");
-  }
-  return {
-    literature_id: parseLiteratureId(r.literature_id),
-    tag_id: parseAssetId(r.tag_id),
-    ...(Object.hasOwn(r, "expected_revision") &&
-    r.expected_revision !== undefined
-      ? { expected_revision: tagInteger(r.expected_revision, 0) }
-      : {}),
-    reason:
-      Object.hasOwn(r, "reason") && r.reason !== undefined
-        ? tagText(r.reason, true, 1024)
-        : "",
+    reason: has("reason") ? tagText(r.reason, true, 1024) : "",
   };
 }
 

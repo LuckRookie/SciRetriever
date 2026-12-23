@@ -23,7 +23,7 @@ MCP `tags_query` 只读浏览词表、查询文献分配和预览回溯，参数
 
 按标签找文献用 `search_library` 的 `query.tags: {ids, mode}`，`mode` 为 `any` 或 `primary`。`ids` 可以填写名称或同义词；合并标签解析到存续 ID，上级包含下级。`mode: "primary"` 只匹配第一标签。筛选回执的 `tag_backfill_pending` 提示创建该标签前已打标、尚未对照过它且位于结果集外的文献数，不代表确定漏检数。
 
-写操作须显式经 `tags_manage` 发起，需要维护权限：`change`（词表编辑与撤销）、`assign`（设置一篇文献的标签）、`lock`（锁定单项）、`build`、`consolidate`（`{}`）与 `backfill`（`{tag_ids, dry_run:false}`，执行前先用 `backfill-preview`）。
+给文献手动增减标签用 `organize`，一次最多 200 篇，写名字即可。其余写操作须显式经 `tags_manage` 发起，需要维护权限：`change`（词表编辑与撤销）、`assign`（设置一篇文献的标签）、`lock`（锁定单项）、`build`、`consolidate`（`{}`）与 `backfill`（`{tag_ids, dry_run:false}`，执行前先用 `backfill-preview`）。
 
 词表编辑请求为 `{mutation, expected_version, reason}`。`mutation.op` 支持 `create`、`merge`、`set-parent`、`set-category`、`edit-definition`、`rename`、`set-lock`、`undo`。撤销使用 `{op:"undo", change_version, cascade:false}`；存在后续依赖时先返回依赖版本列表，再由用户选择是否 `cascade:true`。后续人工修改过的分配不能被旧撤销覆盖。
 

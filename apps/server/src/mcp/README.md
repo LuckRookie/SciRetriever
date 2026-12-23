@@ -16,6 +16,9 @@
 - [quote/](quote/README.md)：`check_quote` 工具：核对一句引文是不是原话、出自哪里。
 - [look/](look/README.md)：`look` 与 `show` 工具：使用者打开着的网页在看什么，和放一处给他看。
 - [folders.ts](folders.ts)：`folders` 工具：列出、新建、改名、移动、删除文件夹；写操作经 `executeMaintenance`，与 `folders_manage` 同一条路。
+- [organize.ts](organize.ts)：`organize` 工具：先把文献、文件夹、标签和书目全部核对，排成一串改动，再逐项经 `executeMaintenance` 写；只因某一篇而整批被拒时改为逐篇，说明哪几篇没成。
+- [export.ts](export.ts)：`export` 工具：书目按次给出，`more` 只记位置和范围的校验码。
+- [papers.ts](papers.ts)：一批 id 和 DOI 认成文献，一次读完，写错的全部说出来。
 - [agent-tools.ts](agent-tools.ts)：上面几个工具的登记表；`tools.ts` 取定义，`server.ts` 按名字转交。
 - [agent-arguments.ts](agent-arguments.ts)：这些工具共用的参数检查；`ReadProblem` 的文字就是给 Agent 的说明。
 - [agent-tool.ts](agent-tool.ts)：`read` 以外几个工具共用的返回拼法、错误说明、截短与署名行，以及服务交给工具的写入口和打开着的网页（`AgentHost`）。

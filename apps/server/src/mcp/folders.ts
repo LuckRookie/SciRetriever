@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
   ContractValidationError,
@@ -13,6 +12,7 @@ import {
   textField as text,
 } from "./agent-arguments.js";
 import {
+  codeOf,
   inWords,
   lines,
   type AgentHost,
@@ -27,7 +27,7 @@ const TOP = "/";
 export const FOLDERS_TOOL: Tool = {
   name: "folders",
   description:
-    "List folders with paper counts, or create, rename, move or delete one. Deleting a folder keeps its papers but cannot be undone: the first call only says what would go; ask the person, then repeat it with the code it gave. To put papers in or take them out use folders_manage.",
+    "List folders with paper counts, or create, rename, move or delete one. Deleting a folder keeps its papers but cannot be undone: the first call only says what would go; ask the person, then repeat it with the code it gave. To put papers in or take them out use organize.",
   inputSchema: {
     type: "object",
     properties: {
@@ -66,7 +66,8 @@ const PROBLEMS: Readonly<Record<string, string>> = {
     "那里已经有同名的文件夹。换个名字，或直接用已有的那个。",
   "folder-not-found": "这个文件夹刚刚被删掉了。用 folders 重新列一次。",
 };
-const quote = (path: string) => `“${path.split(" / ").map(named).join(" / ")}”`;
+export const quote = (path: string) =>
+  `“${path.split(" / ").map(named).join(" / ")}”`;
 
 /** What each of them has a use for; anything else would be ignored unseen. */
 const USED: Readonly<Record<string, string>> = {
@@ -209,10 +210,7 @@ class Folders {
       scope = this.below([now]).map(
         ([f]) => `${f.folder_id} ${f.path} ${f.own_count} ${f.total_count}`,
       ),
-      code = createHash("sha256")
-        .update(scope.sort().join("\n"))
-        .digest("hex")
-        .slice(0, 8),
+      code = codeOf(scope.sort()),
       agreed = confirm === code,
       command = {
         operation: agreed ? "delete" : "delete-preview",

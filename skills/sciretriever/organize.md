@@ -1,13 +1,13 @@
 # 整理与导出
 
-文件夹、标签、保存的筛选、附件与笔记、疑似重复和导出书目。每项操作只对使用者指定的文献或对象做。使用者明确说了“放进哪个文件夹”“改成什么名字”就照做；范围要你自己按检索结果定的，先报篇数再做。删除前先问，并说清能否恢复。请求与返回的完整字段以工具定义为准。`folders_query`、`tags_manage`、`filters_query`、`filters_manage`、`uncollect_literatures`、`library_trash_manage`、`export_bibliography`、`attachments_*`、`notes_manage` 与 `duplicates_*` 是按需取用的工具（`organize` 一类；只读用 `call_readonly_tool`，写入用 `call_write_tool`），见 [SKILL.md](SKILL.md) 的约定。
+文件夹、标签、保存的筛选、附件与笔记、疑似重复和导出书目。每项操作只对使用者指定的文献或对象做。使用者明确说了“放进哪个文件夹”“改成什么名字”就照做；范围要你自己按检索结果定的，先报篇数再做。删除前先问，并说清能否恢复。
+
+- **对文献做的整理都用 `organize`**：放进、移出文件夹，加、减标签，收进或移出文献库，删除、恢复，改一篇的书目。几样可以写在一次里。它说有的没成时，把没成的几篇和原因告诉使用者。
+- 下面的 `folders_query`、`tags_manage`、`filters_*`、`attachments_*`、`notes_manage` 与 `duplicates_*` 按需取用（`organize` 一类；只读用 `call_readonly_tool`，写入用 `call_write_tool`），见 [SKILL.md](SKILL.md) 的约定。
 
 ## 文件夹
 
-- **列出、新建、改名、移动、删除**：`folders`，写名字、`上级 / 下级` 或 id。同名有几个时它会列出来，让使用者选，不替他选。
-- **删除**：第一次调用只说明会删掉几个文件夹、里面有几篇。告诉使用者，他同意后再带上返回里的确认码调用。说确认码对不上，就是范围变了：把新的说明再告诉他，重新问。文献都保留，文件夹不能恢复。
-- **看里面有哪些文献**：`find` 的 `folder`，连下级一起列。
-- **放入、拿出**：`folders_manage` 的 `add` / `remove`，请求 `{folder_id, literature_ids}`，一次最多 1000 篇，多的分几次。把候选放进文件夹会让它进入文献库（见 [use.md](use.md#整理文献库)）。`remove` 只让文献离开这个文件夹，不移出文献库。
+- **列出、新建、改名、移动、删除文件夹**：`folders`。它列出几个同名的，就让使用者选，不替他选；它给确认码时，先把会删什么告诉使用者，他同意后再带上确认码。
 - **导出分组**：按需的 `folders_query` 的 `export {cursor: null, limit}`（`limit` 1–1000），沿 `next_cursor` 读到 `null`。
 
 ## 标签
@@ -17,9 +17,9 @@
 - **读词表**：`tags_query` 的 `list` / `search`，请求可带 `query`、`limit`、`offset`、`status`、`parent_id`、`category`、`controlled`（布尔，按受控/自由筛选），返回 `{items, total, next_offset}`。每项带 `controlled` 和直接打在文献上的 `uses`（不含子标签）。`show {tag_id}` 读一个标签，`changes {since, limit}` 读词表的修改记录。
 - **读一篇的标签**：`assignment {literature_id}`，含这组标签的 `revision`；要理由与全文依据用 `assignment-detail {literature_id}`。
 - **按标签找文献**：`find` 的 `tags` 写名字，带其中任一个的都算。
-- **写操作都要带当前版本号**：改词表带 `expected_version`（取 `tags_query` 的 `state {}` 返回的 `version`）；整组改一篇的标签或锁定时带 `expected_revision`（取 `assignment` 的 `revision`，这篇还没有标签时为 0）；`add` / `remove` 可选带 `expected_revision`。返回 `tag-vocabulary-stale` 或 `tag-assignment-stale` 表示别人刚改过：重新读一遍，按新内容再确认，不要直接重发。
+- **写操作都要带当前版本号**：改词表带 `expected_version`（取 `tags_query` 的 `state {}` 返回的 `version`）；整组改一篇的标签或锁定时带 `expected_revision`（取 `assignment` 的 `revision`，这篇还没有标签时为 0）。返回 `tag-vocabulary-stale` 或 `tag-assignment-stale` 表示别人刚改过：重新读一遍，按新内容再确认，不要直接重发。
 - **改词表**：`tags_manage` 的 `change {mutation, expected_version, reason}`。`mutation.op` 可以是新建、升格（`promote`，把自由标签收入受控词表）、合并（支持把自由标签并入受控标签）、改上级、改类别、改定义、改名、锁定或撤销；也可用快捷操作 `promote {tag_id, definition, ..., expected_version, reason}`。没有删除，合并到另一个标签是最接近的做法。撤销一次修改前，先用 `tags_query` 的 `undo-preview {change_version}` 看会影响什么，告诉使用者再做。
-- **给一篇手动增删标签（不需要全文依据）**：优先用 `tags_manage` 的 `add {literature_id, tag_id | name, reason?, expected_revision?}`（按名称加时，命中已有标签则复用，否则自动建自由标签，未解析全文也能打）与 `remove {literature_id, tag_id, reason?, expected_revision?}`（允许把一篇的标签全部删空；删掉的模型标签会被记录为抑制，后续自动打标不会加回）。整组保存用 `assign`（允许 `items: []`），锁定或解锁用 `lock {literature_id, tag_id, locked, expected_revision}`；两者都会保留已有模型标签的来源与全文依据，不会改写成手动。
+- **整组保存或锁定一篇的标签**：`tags_manage` 的 `assign`（允许 `items: []`）与 `lock {literature_id, tag_id, locked, expected_revision}`；都保留模型标签的来源与全文依据。使用者删掉的模型标签，以后自动打标不会加回。
 - **用模型生成或整理标签**：`build`（按一篇的全文生成，不覆盖人工标签）、`consolidate`（整理受控词表）、`backfill`（给已模型打标过的旧文献补打受控标签）都要调用模型、产生费用，模型标签仍强制要求证据。`backfill` 前必须先用 `tags_query` 的 `backfill-preview {tag_ids}`，它返回 `candidate_count`（涉及篇数）和 `estimated_calls`（模型调用次数）；也可以用 `usage_estimate`（`kind: tags`）估算用量。把这两项告诉使用者，同意后再执行，结束后报告检查了多少篇、改了多少篇。
 
 ## 保存的筛选
@@ -57,8 +57,4 @@
 
 ## 导出书目
 
-- `export_bibliography {literature_ids, format}`（`organize` 一类，经 `call_readonly_tool` 调用），`format` 是 `bibtex`、`biblatex`、`ris` 或 `csl-json`。只读，不改库。
-- 一次最多 100 篇。先用 `find`（或保存的筛选）取得文献编号，多的分几批；返回 `response-budget` 时把每批改小。
-- 返回 `{format, literature_ids, text, sha256, byte_size}`。把 `text` 写进使用者指定的文件；BibTeX、BibLaTeX、RIS 分批导出时按批次顺序首尾相接。
-- 告诉使用者导出了多少篇、写到了哪个文件。请求的篇数与返回的 `literature_ids` 对不上时照实说明。
-- 导出批注（划线与笔记）见 [use.md](use.md#批注)。
+用 `export`，写文献或文件夹。它说还没有完时，接着取到完，把各次“文件内容”之间的文字按次序写进使用者指定的文件，每一段从新的一行开始，不要自己改写。告诉使用者导出了多少篇、写到了哪个文件、哪几篇字段不全。导出批注见 [use.md](use.md#批注)。

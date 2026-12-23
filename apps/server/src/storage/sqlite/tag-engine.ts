@@ -48,10 +48,9 @@ const { TagError, tagNames }: typeof Rules = await import(
   ).href
 );
 const {
-  runAddManualTag,
   runAssignTag,
   runImportManualTags,
-  runRemoveManualTag,
+  runManualTag,
 }: typeof import("./tag-manual-ops.js") = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -518,8 +517,8 @@ export function runTagStorage(
         .all(since, limit)
         .map((v) => store.change(Number(v.version)));
     }
-    if (action === "add-manual") return runAddManualTag(db, store, r);
-    if (action === "remove-manual") return runRemoveManualTag(db, store, r);
+    if (action === "add-manual" || action === "remove-manual")
+      return runManualTag(db, store, action === "add-manual", args);
     if (action === "import-manual-tags")
       return runImportManualTags(db, store, r);
     if (action === "assign") return runAssignTag(db, store, r);

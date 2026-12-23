@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { LiteratureSearchItem } from "@sciretriever/contracts";
 import type {
@@ -68,6 +69,10 @@ export async function inWords(
 /** What there is to say, one line each. */
 export const lines = (all: readonly (string | false | null | undefined)[]) =>
   all.filter(Boolean).join("\n");
+
+/** Stands for just this and no more: what a person agreed to, or read half of. */
+export const codeOf = (scope: readonly string[]) =>
+  createHash("sha256").update(scope.join("\n")).digest("hex").slice(0, 8);
 
 /** A stretch of `text` of at most `bytes`, cut between words, with `at` in it. */
 export function clip(text: string, bytes: number, at = 0): string {

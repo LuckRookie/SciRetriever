@@ -48,6 +48,13 @@ export function operationScope(value: unknown): Record<string, unknown> {
           (typeof item === "number" && Number.isSafeInteger(item)))
       )
         out[key] = item;
+      else if (
+        key === "literature_ids" &&
+        Array.isArray(item) &&
+        item.length <= 1_000 &&
+        item.every((id) => typeof id === "string" && id.length <= 64)
+      )
+        out[key] = item;
       else if (key === "items" && Array.isArray(item)) {
         const filters = item.flatMap((entry: unknown) => {
           if (!entry || typeof entry !== "object" || !("filter" in entry))

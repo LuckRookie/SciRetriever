@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  parseAssetId,
   parseLiteratureId,
   parseTagAssignmentItem,
   tagInteger,
   tagText,
+  type LiteratureId,
   type Tag,
   type TagAssignment,
 } from "@sciretriever/contracts";
+import type { ManualTagOutcome, ManualTagRequest } from "../../tags/manual.js";
 import type { VocabularyStore } from "../../tags/vocabulary.js";
 
 const { TagError, orderedTagItems }: typeof import("../../tags/rules.js") =
@@ -81,118 +82,133 @@ function requireLiterature(db: DatabaseSync, literatureId: string) {
     throw new TagError("tag-unavailable");
 }
 
-/** Add one manual tag (by `tag_id` or `name`) without evidence or altering other tags. */
-export function runAddManualTag(
+/** The paper's tags before a manual change, unless they are not those expected. */
+function manualBefore(
   db: DatabaseSync,
   store: VocabularyStore,
-  r: Record<string, unknown>,
-): TagAssignment {
-  const id = parseLiteratureId(r.literature_id);
+  id: string,
+  { expected_revision: expected }: ManualTagRequest,
+): TagAssignment | null {
   requireLiterature(db, id);
   const before = store.assignment(id);
-  if (
-    r.expected_revision !== undefined &&
-    (before?.revision ?? 0) !== tagInteger(r.expected_revision, 0)
-  )
+  if (expected !== undefined && (before?.revision ?? 0) !== expected)
     throw new TagError("tag-assignment-stale");
-  const tag =
-    typeof r.tag_id === "string"
-      ? followActiveTag(store, parseAssetId(r.tag_id))
-      : ensureTagByName(store, tagText(r.name, false, 256));
-  const prevItems = before?.items ?? [];
-  const prevSuppressed = before?.suppressed_tag_ids ?? [];
-  const nextSuppressed = prevSuppressed.filter((s) => s !== tag.tag_id);
-  if (prevItems.some((i) => i.tag_id === tag.tag_id)) {
-    if (nextSuppressed.length === prevSuppressed.length && before)
-      return before;
-    return store.saveAssignment(
-      {
-        literature_id: id,
-        items: prevItems,
-        vocab_version: before?.vocab_version ?? 0,
-        revision: 1,
-        assignment_sha256: "0".repeat(64),
-        model: before?.model ?? null,
-        ...(nextSuppressed.length
-          ? { suppressed_tag_ids: nextSuppressed }
-          : {}),
-      },
-      "manual",
-      tagText(r.reason ?? "", true, 1024) || "Manual add tag",
-    );
-  }
-  if (prevItems.length >= 64) throw new TagError("tag-limit");
-  const itemReason =
-    typeof r.reason === "string" ? tagText(r.reason, true, 1024) : "";
-  const nextItems = [
-    ...prevItems,
-    {
-      tag_id: tag.tag_id,
-      rank: prevItems.length + 1,
-      reason: itemReason,
-      evidence: [],
-      origin: "manual" as const,
-      locked: true,
-    },
-  ];
-  const saved = store.saveAssignment(
+  return before;
+}
+function saveManual(
+  store: VocabularyStore,
+  id: LiteratureId,
+  before: TagAssignment | null,
+  items: TagAssignment["items"],
+  suppressed: readonly string[],
+  reason: string,
+): TagAssignment {
+  return store.saveAssignment(
     {
       literature_id: id,
-      items: nextItems,
+      items,
       vocab_version: before?.vocab_version ?? 0,
       revision: 1,
       assignment_sha256: "0".repeat(64),
       model: before?.model ?? null,
-      ...(nextSuppressed.length ? { suppressed_tag_ids: nextSuppressed } : {}),
+      ...(suppressed.length ? { suppressed_tag_ids: suppressed } : {}),
     },
     "manual",
-    itemReason || "Manual add tag",
+    reason,
   );
+}
+
+/** Add one manual tag (by `tag_id` or `name`) without evidence or altering other tags. */
+function addManualTag(
+  db: DatabaseSync,
+  store: VocabularyStore,
+  id: LiteratureId,
+  r: ManualTagRequest,
+): readonly [tag_id: string, saved: TagAssignment | null] {
+  const before = manualBefore(db, store, id, r),
+    tag = r.tag_id
+      ? followActiveTag(store, r.tag_id)
+      : ensureTagByName(store, r.name!),
+    items = before?.items ?? [],
+    suppressed = before?.suppressed_tag_ids ?? [],
+    next = suppressed.filter((s) => s !== tag.tag_id),
+    reason = r.reason || "Manual add tag";
+  if (items.some((i) => i.tag_id === tag.tag_id))
+    return [
+      tag.tag_id,
+      next.length === suppressed.length
+        ? null
+        : saveManual(store, id, before, items, next, reason),
+    ];
+  if (items.length >= 64) throw new TagError("tag-limit");
+  const added = {
+      tag_id: tag.tag_id,
+      rank: items.length + 1,
+      reason: r.reason,
+      evidence: [],
+      origin: "manual" as const,
+      locked: true,
+    },
+    saved = saveManual(store, id, before, [...items, added], next, reason);
   collectLiteratureIfNeeded(db, id);
-  return saved;
+  return [tag.tag_id, saved];
 }
 
 /** Remove one tag from a literature; allows emptying `items: []` and records suppression. */
-export function runRemoveManualTag(
+function removeManualTag(
   db: DatabaseSync,
   store: VocabularyStore,
-  r: Record<string, unknown>,
+  id: LiteratureId,
+  r: ManualTagRequest,
 ): TagAssignment {
-  const id = parseLiteratureId(r.literature_id);
-  requireLiterature(db, id);
-  const tagId = parseAssetId(r.tag_id);
-  const before = store.assignment(id);
-  if (
-    r.expected_revision !== undefined &&
-    (before?.revision ?? 0) !== tagInteger(r.expected_revision, 0)
-  )
-    throw new TagError("tag-assignment-stale");
-  if (!before || !before.items.some((i) => i.tag_id === tagId))
-    throw new TagError("tag-unavailable");
-  const removed = before.items.find((i) => i.tag_id === tagId)!;
-  const removedTag = store.tag(tagId);
-  const nextItems = before.items
-    .filter((i) => i.tag_id !== tagId)
-    .map((i, idx) => ({ ...i, rank: idx + 1 }));
+  const before = manualBefore(db, store, id, r),
+    removed = before?.items.find((i) => i.tag_id === r.tag_id);
+  if (!before || !removed) throw new TagError("tag-unavailable");
   const suppressed = new Set(before.suppressed_tag_ids ?? []);
-  if (removed.origin !== "manual" || removedTag?.controlled !== false)
-    suppressed.add(tagId);
-  const nextSuppressed = [...suppressed].slice(0, 128);
-  const reasonText =
-    typeof r.reason === "string" ? tagText(r.reason, true, 1024) : "";
-  return store.saveAssignment(
-    {
-      literature_id: id,
-      items: nextItems,
-      vocab_version: before.vocab_version,
-      revision: 1,
-      assignment_sha256: "0".repeat(64),
-      model: before.model,
-      ...(nextSuppressed.length ? { suppressed_tag_ids: nextSuppressed } : {}),
-    },
-    "manual",
-    reasonText || "Manual remove tag",
+  if (
+    removed.origin !== "manual" ||
+    store.tag(removed.tag_id)?.controlled !== false
+  )
+    suppressed.add(removed.tag_id);
+  return saveManual(
+    store,
+    id,
+    before,
+    before.items
+      .filter((i) => i !== removed)
+      .map((i, index) => ({ ...i, rank: index + 1 })),
+    [...suppressed].slice(0, 128),
+    r.reason || "Manual remove tag",
   );
+}
+
+/**
+ * One tag added to or removed from one paper or many, in the caller's
+ * transaction. A paper that is refused leaves nothing behind, not even a tag
+ * made for it, and stops no other.
+ */
+export function runManualTag(
+  db: DatabaseSync,
+  store: VocabularyStore,
+  adding: boolean,
+  value: unknown,
+): readonly ManualTagOutcome[] {
+  const r = value as ManualTagRequest;
+  return r.literature_ids.map((literature_id) => {
+    db.exec("SAVEPOINT manual_tag");
+    try {
+      const [tag_id, saved] = adding
+          ? addManualTag(db, store, literature_id, r)
+          : [r.tag_id!, removeManualTag(db, store, literature_id, r)],
+        assignment = saved ?? store.assignment(literature_id)!;
+      db.exec("RELEASE manual_tag");
+      return { literature_id, changed: saved !== null, tag_id, assignment };
+    } catch (error) {
+      if (!(error instanceof TagError)) throw error;
+      db.exec("ROLLBACK TO manual_tag; RELEASE manual_tag");
+      return { literature_id, changed: false, code: error.code };
+    }
+  });
 }
 
 function importManualTagsOne(
