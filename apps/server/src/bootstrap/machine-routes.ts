@@ -1,4 +1,5 @@
 import {
+  ARTIFACT_DIRECTORY,
   MachineRouteRegistry,
   intakeArtifactRoutes,
   type MachineRoute,
@@ -8,6 +9,7 @@ import type { Application, QueryApplication } from "./application.js";
 import { importHttpRoutes } from "../workbench/import-http.js";
 import { captureHttpRoutes } from "../workbench/capture-http.js";
 import { attachmentHttpRoutes } from "../workbench/attachment-http.js";
+import { versionIn } from "../workbench/extension-connect.js";
 
 /**
  * Single registration table for intake HTTP and HTTP MCP.
@@ -17,10 +19,14 @@ import { attachmentHttpRoutes } from "../workbench/attachment-http.js";
 export function machineBusinessRoutes(
   application: Application,
   query?: QueryApplication,
-  artifactDirectory?: URL,
+  artifactDirectory = ARTIFACT_DIRECTORY,
   mcpOptions?: McpHttpOptions,
 ): MachineRouteRegistry {
-  const mcp = new McpHttpService(application, query, mcpOptions);
+  const mcp = new McpHttpService(application, query, {
+    skillVersion: () =>
+      versionIn(new URL("skill.version.json", artifactDirectory)),
+    ...mcpOptions,
+  });
   const routes: MachineRoute[] = [
     ...importHttpRoutes(application.importSessions),
     ...attachmentHttpRoutes(application.attachments, application.database),

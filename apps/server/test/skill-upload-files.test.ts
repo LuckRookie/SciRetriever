@@ -12,6 +12,7 @@ const FILES = [
   "test_connection.py",
   "test_import_files.py",
   "test_mcp_stdio.py",
+  "test_update.py",
   "test_upload_files.py",
   "test_zotero_import.py",
 ];

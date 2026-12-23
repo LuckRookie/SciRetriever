@@ -52,7 +52,7 @@ interface PendingGrant {
 let cachedBundledVersion: string | undefined;
 
 /** `{"version": …}` of a JSON file, or null when it cannot be read. */
-function versionIn(url: URL): string | null {
+export function versionIn(url: URL): string | null {
   try {
     const parsed = JSON.parse(readFileSync(url, "utf8")) as {
       version?: unknown;

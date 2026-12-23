@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
+  cp,
   mkdtemp,
   mkdir,
   readFile,
@@ -12,6 +13,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, it, vi } from "vitest";
 import {
@@ -39,14 +41,15 @@ async function bashBlocks(filePath: string): Promise<string[]> {
   );
 }
 
+const { buildAgentAccess } = (await import(
+  new URL("../../../scripts/build-agent-access.mjs", import.meta.url).href
+)) as {
+  buildAgentAccess(source: string, target: string): Promise<string>;
+};
+
 async function startSyntheticLibrary() {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-skill-commands-"));
   const artifact = join(home, "artifacts-download");
-  const { buildAgentAccess } = (await import(
-    new URL("../../../scripts/build-agent-access.mjs", import.meta.url).href
-  )) as {
-    buildAgentAccess(source: string, target: string): Promise<string>;
-  };
   await buildAgentAccess(skill, artifact);
   const app = await createApplication(home, {
     indexRefreshIntervalMs: null,
@@ -564,6 +567,131 @@ it("executes every import.md skill command against a synthetic production HTTP l
     ).not.toBe(true);
   } finally {
     await client.close();
+    await env.close();
+  }
+}, 60_000);
+
+it("gives the skill a version made from its contents", async () => {
+  const work = await mkdtemp(join(tmpdir(), "sciretriever-skill-version-"));
+  try {
+    const source = join(work, "source");
+    await cp(skill, source, { recursive: true });
+    const build = async () => {
+      const target = await buildAgentAccess(source, join(work, "package"));
+      const { version } = JSON.parse(
+        await readFile(join(target, "skill.version.json"), "utf8"),
+      ) as { version: string };
+      expect(version).toMatch(/^[0-9a-f]{8}$/u);
+      expect(await readFile(join(target, "skill.zip"), "utf8")).toContain(
+        `\n# SciRetriever 文献库\n\nskill 版本：\`${version}\`\n`,
+      );
+      return version;
+    };
+    const first = await build();
+    expect(await build()).toBe(first);
+    const script = join(source, "scripts/upload_files.py");
+    const text = await readFile(script, "utf8");
+    await writeFile(script, text.replace("a", "b"));
+    expect(await build()).not.toBe(first);
+    await writeFile(script, text);
+    expect(await build()).toBe(first);
+    expect(await readFile(join(skill, "SKILL.md"), "utf8")).not.toMatch(
+      /^skill 版本：/mu,
+    );
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+it("tells a new session which skill is current, and `update` installs that one", async () => {
+  const env = await startSyntheticLibrary();
+  try {
+    const HOME = join(env.home, "agent-home");
+    const keyFile = join(env.home, "service-web-key");
+    await mkdir(HOME);
+    await writeFile(keyFile, `${WORKBENCH_TEST_PASSWORD}\n`, { mode: 0o600 });
+    const installed = join(HOME, ".agents/skills/sciretriever");
+    const agent = { HOME, PATH: process.env.PATH ?? "/usr/bin:/bin" };
+    const connection = async (from: string, ...args: string[]) =>
+      (
+        await execute(
+          "python3",
+          ["-I", join(from, "scripts/connection.py"), ...args],
+          { env: agent, timeout: 30_000 },
+        )
+      ).stdout;
+    const inSkill = async () =>
+      /^skill 版本：`(.+)`$/mu.exec(
+        await readFile(join(installed, "SKILL.md"), "utf8"),
+      )?.[1];
+    /** What an Agent is told on connecting, over HTTP or through mcp_stdio.py. */
+    const told = async (stdio = false) => {
+      const client = new Client({ name: "synthetic-agent", version: "1" });
+      await client.connect(
+        stdio
+          ? new StdioClientTransport({
+              command: "python3",
+              args: ["-I", join(installed, "scripts/mcp_stdio.py")],
+              env: agent,
+            })
+          : new SdkTransportAdapter(
+              new StreamableHTTPClientTransport(
+                new URL("/mcp", env.server.origin),
+                {
+                  requestInit: {
+                    headers: {
+                      Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+                    },
+                  },
+                },
+              ),
+            ),
+      );
+      const instructions = client.getInstructions() ?? "";
+      expect(instructions).toContain("“联网与加工”档");
+      await client.close();
+      return /现在的 skill 版本是 ([0-9a-f]{8})。/u.exec(instructions)?.[1];
+    };
+
+    await connection(
+      skill,
+      "setup",
+      "--address",
+      env.server.origin,
+      "--key-file",
+      keyFile,
+      "--skill-dir",
+      installed,
+    );
+    const first = await inSkill();
+    expect(first).toBeTruthy();
+    expect(await told()).toBe(first);
+
+    const source = join(env.home, "next-skill");
+    await cp(skill, source, { recursive: true });
+    await writeFile(join(source, "use.md"), "# 检索与阅读\n\n换了一版。\n");
+    await buildAgentAccess(source, env.artifact);
+    const next = await told();
+    expect(next).toBeTruthy();
+    expect(next).not.toBe(first);
+    expect(await told(true)).toBe(next);
+    expect(await inSkill()).toBe(first);
+
+    expect(await connection(installed, "update")).toContain(
+      `从 ${first} 更新到 ${next}`,
+    );
+    expect(await inSkill()).toBe(next);
+    expect(await readFile(join(installed, "use.md"), "utf8")).toContain(
+      "换了一版",
+    );
+    expect(await connection(installed, "update")).toContain(
+      `已是最新（${next}）`,
+    );
+
+    // Without a package there is nothing to compare with, and nothing is said.
+    await rm(env.artifact, { recursive: true });
+    expect(await told()).toBeUndefined();
+  } finally {
     await env.close();
   }
 }, 60_000);

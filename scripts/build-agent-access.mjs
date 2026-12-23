@@ -1,7 +1,9 @@
 // Builds the Agent access artifacts served by the workbench (ADR 0077):
-// - skill.zip: the skill directory (skills/sciretriever/)
+// - skill.zip: the skill directory (skills/sciretriever/), its SKILL.md stamped
+//   with a version made from the contents; skill.version.json names the same one
 // - agent-guide.md: a single-document guide for Agents that read instructions directly
 // - install.md & connection.py: unauthenticated setup instructions and helper script.
+import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { zip } from "./build-browser-extension.mjs";
@@ -67,6 +69,15 @@ async function files(directory) {
   return found.flat();
 }
 
+/** The version as a line under the title of SKILL.md; connection.py reads it back. */
+function stamped(entry, version) {
+  if (entry.path !== "SKILL.md") return entry;
+  const text = entry.bytes.toString("utf8");
+  const marked = text.replace(/^# .+$/mu, `$&\n\nskill 版本：\`${version}\``);
+  if (marked === text) throw new Error("SKILL.md has no title to stamp");
+  return { ...entry, bytes: Buffer.from(marked, "utf8") };
+}
+
 export async function buildAgentAccess(source = skill, target = output) {
   const paths = (await files(source))
     .map((path) => relative(source, path).split("\\").join("/"))
@@ -119,7 +130,18 @@ export async function buildAgentAccess(source = skill, target = output) {
   ].join("\n\n---\n\n");
   await mkdir(target, { recursive: true });
   await writeFile(join(target, "agent-guide.md"), `${instructions}\n`);
-  await writeFile(join(target, "skill.zip"), zip(entries));
+  const version = createHash("sha256")
+    .update(zip(entries))
+    .digest("hex")
+    .slice(0, 8);
+  await writeFile(
+    join(target, "skill.zip"),
+    zip(entries.map((entry) => stamped(entry, version))),
+  );
+  await writeFile(
+    join(target, "skill.version.json"),
+    `${JSON.stringify({ version })}\n`,
+  );
   // The one install page for Agents (docs/agent/install.md) and the standalone
   // connection helper (skills/sciretriever/scripts/connection.py), served
   // without authentication at /agent/install.md and /agent/connection.py.

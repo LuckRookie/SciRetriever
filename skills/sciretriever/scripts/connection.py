@@ -33,6 +33,7 @@ Usage:
   connection.py setup --address URL --skill-dir DIR [--ssh-host HOST]
                       [--remote-key-file PATH] [--key-file PATH] [--key-stdin]
                       [--config-dir DIR]
+  connection.py update [--config-dir DIR]
   connection.py claude-code [--skill-dir DIR] [--config-dir DIR] [--name sciretriever]
   connection.py refresh [--config-dir DIR]
   connection.py request [--config-dir DIR] METHOD PATH [--data FILE|-]
@@ -96,6 +97,8 @@ _PROXY_ENV_NAMES = (
 # Written by `setup --config-dir` into the installed skill, so the skill's own
 # programs find that connection without being told (one skill per client).
 SKILL_CONNECTION_POINTER = "connection-dir"
+# The line scripts/build-agent-access.mjs writes into the packaged SKILL.md.
+_SKILL_VERSION_RE = re.compile(r"^skill 版本：`([0-9a-f]+)`$", re.MULTILINE)
 
 
 def home_config_dir() -> Path:
@@ -706,6 +709,85 @@ def _verify_installed_skill(skill_dir: Path, config_dir: Path) -> None:
         )
 
 
+def skill_version(skill_dir: Path) -> str | None:
+    """The version its SKILL.md gives; None for a copy of the sources or an old package."""
+    text = (skill_dir / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+    match = _SKILL_VERSION_RE.search(text)
+    return match[1] if match else None
+
+
+def _install_skill(
+    config: ConnectionConfig,
+    key: str,
+    skill_dir: Path,
+    err_output,
+    *,
+    installed: str | None = None,
+) -> bool:
+    """Put the library's skill in place of the one in `skill_dir`, which stays as it
+    was when anything fails or the library's version is the `installed` one."""
+    try:
+        status, _, zip_bytes, _ = authenticated_request(
+            config,
+            key,
+            "GET",
+            "/api/v1/intake/skill",
+            allow_ssh_refresh=False,
+            max_bytes=MAX_SKILL_ZIP_BYTES,
+        )
+    except ConnectionConfigError as err:
+        if not _print_request_failure(config, err, err_output):
+            print(f"下载 skill 失败（{err.code}）：{err.message}", file=err_output)
+        return False
+    if status != 200:
+        code = _extract_error_code(zip_bytes, status)
+        print(f"下载 skill 失败（HTTP {status}，{code}）。", file=err_output)
+        return False
+
+    config_dir = config.config_dir.resolve()
+    backup = skill_dir.with_name(skill_dir.name + ".old")
+    moved_backup = False
+    try:
+        with tempfile.TemporaryDirectory(prefix="sciretriever-skill-") as work:
+            work_dir = Path(work)
+            zip_path = work_dir / "skill.zip"
+            zip_path.write_bytes(zip_bytes)
+            extracted = safe_extract_skill_zip(zip_path, work_dir / "extracted")
+            if installed is not None and skill_version(extracted) == installed:
+                return True
+            skill_dir.parent.mkdir(parents=True, exist_ok=True)
+            if skill_dir.exists() or skill_dir.is_symlink():
+                _remove_path(backup)
+                # Also when this very program runs from there: Python has read it
+                # whole and closed it, so Windows lets the directory go too.
+                skill_dir.rename(backup)
+                moved_backup = True
+            shutil.copytree(extracted, skill_dir, symlinks=False)
+            if config_dir != home_config_dir().resolve():
+                _atomic_write_text(
+                    skill_dir / SKILL_CONNECTION_POINTER,
+                    str(config_dir) + "\n",
+                    mode=0o644,
+                )
+            _verify_installed_skill(skill_dir, config_dir)
+    except (ConnectionConfigError, OSError, subprocess.SubprocessError) as err:
+        if moved_backup:
+            try:
+                _remove_path(skill_dir)
+                backup.rename(skill_dir)
+            except OSError:
+                print(f"原来的 skill 没能放回，它在 {backup}。", file=err_output)
+        msg = err.message if isinstance(err, ConnectionConfigError) else str(err)
+        print(f"安装 skill 失败：{msg}", file=err_output)
+        return False
+    try:
+        if moved_backup:
+            _remove_path(backup)
+    except OSError:
+        print(f"新的 skill 已装好，但旧的没能删掉，请手动删除 {backup}。", file=err_output)
+    return True
+
+
 def approval_request(secret: str) -> str:
     """What the page is asked to allow; only the holder of the secret can take the key."""
     digest = hashlib.sha256(secret.encode("ascii")).digest()
@@ -1065,60 +1147,7 @@ def _cmd_setup(
         return 1
 
     # 2. Download skill.zip and install safely into --skill-dir.
-    try:
-        status, _, zip_bytes, key = authenticated_request(
-            config,
-            key,
-            "GET",
-            "/api/v1/intake/skill",
-            runner=runner,
-            allow_ssh_refresh=False,
-            max_bytes=MAX_SKILL_ZIP_BYTES,
-        )
-    except ConnectionConfigError as err:
-        print(f"下载 skill 失败（{err.code}）：{err.message}", file=err_output)
-        return 1
-    if status != 200:
-        code = _extract_error_code(zip_bytes, status)
-        print(f"下载 skill 失败（HTTP {status}，{code}）。", file=err_output)
-        return 1
-
-    backup = skill_dir.with_name(skill_dir.name + ".old")
-    had_existing = skill_dir.exists() or skill_dir.is_symlink()
-    moved_backup = False
-    try:
-        with tempfile.TemporaryDirectory(prefix="sciretriever-skill-") as work:
-            work_dir = Path(work)
-            zip_path = work_dir / "skill.zip"
-            zip_path.write_bytes(zip_bytes)
-            extracted = safe_extract_skill_zip(zip_path, work_dir / "extracted")
-            skill_dir.parent.mkdir(parents=True, exist_ok=True)
-            if had_existing:
-                if backup.exists() or backup.is_symlink():
-                    _remove_path(backup)
-                skill_dir.rename(backup)
-                moved_backup = True
-            shutil.copytree(extracted, skill_dir, symlinks=False)
-            if config_dir.resolve() != home_config_dir().resolve():
-                _atomic_write_text(
-                    skill_dir / SKILL_CONNECTION_POINTER,
-                    str(config_dir.resolve()) + "\n",
-                    mode=0o644,
-                )
-            _verify_installed_skill(skill_dir, config_dir)
-            if moved_backup and (backup.exists() or backup.is_symlink()):
-                _remove_path(backup)
-    except (ConnectionConfigError, OSError) as err:
-        if moved_backup:
-            try:
-                if skill_dir.exists() or skill_dir.is_symlink():
-                    _remove_path(skill_dir)
-                if backup.exists() or backup.is_symlink():
-                    backup.rename(skill_dir)
-            except OSError:
-                pass
-        msg = err.message if isinstance(err, ConnectionConfigError) else str(err)
-        print(f"安装 skill 失败：{msg}", file=err_output)
+    if not _install_skill(config, key, skill_dir, err_output):
         return 1
 
     (config_dir / APPROVAL_FILE).unlink(missing_ok=True)
@@ -1251,6 +1280,38 @@ def _cmd_claude_code(
         "settings_file": str(settings_path) if no_proxy_updated else None,
     }
     print(json.dumps(summary, ensure_ascii=False), file=output)
+    return 0
+
+
+def _cmd_update(config_dir: Path, output, err_output) -> int:
+    """Bring the skill this program belongs to up to the library's; nothing else changes."""
+    skill_dir = Path(__file__).resolve().parent.parent
+    sources = skill_dir.parent.parent / "scripts" / "build-agent-access.mjs"
+    if sources.exists() or not (skill_dir / "SKILL.md").is_file():
+        print(
+            "这份 connection.py 不在装好的 skill 里，没有改动；请运行要更新的那份 skill 里的 scripts/connection.py。",
+            file=err_output,
+        )
+        return 2
+    config = None
+    try:
+        config = load_config(config_dir)
+        key = read_key_file(config.key_file)
+    except ConnectionConfigError as err:
+        print(auth_failure_hint(config, err.code), file=err_output)
+        return 2
+    before = skill_version(skill_dir)
+    if not _install_skill(config, key, skill_dir, err_output, installed=before):
+        return 1
+    after = skill_version(skill_dir)
+    if before is not None and after == before:
+        print(f"skill 已是最新（{after}），没有改动：{skill_dir}", file=output)
+        return 0
+    print(
+        f"skill 已从 {before or '没有版本号的旧版'} 更新到 {after or '没有版本号的一版'}：{skill_dir}\n"
+        "请重新读一遍 SKILL.md，再按新的说明做。",
+        file=output,
+    )
     return 0
 
 
@@ -1596,6 +1657,11 @@ def main(argv=None, output=sys.stdout, err_output=sys.stderr, in_stream=None) ->
         help="允许通过环境代理访问文献库（默认绕过代理）",
     )
 
+    update_p = sub.add_parser(
+        "update", help="把这份 skill 更新到文献库现在的版本；先问使用者，不改钥匙与 MCP 登记"
+    )
+    _add_config_dir_arg(update_p, "sub_config_dir")
+
     claude_p = sub.add_parser(
         "claude-code", help="为 Claude Code 登记 HTTP 版 MCP，并在设了代理时写入 NO_PROXY"
     )
@@ -1637,6 +1703,8 @@ def main(argv=None, output=sys.stdout, err_output=sys.stderr, in_stream=None) ->
 
     if args.command == "setup":
         return _cmd_setup(args, config_dir, output, err_output, in_stream=in_stream)
+    if args.command == "update":
+        return _cmd_update(config_dir, output, err_output)
     if args.command == "claude-code":
         return _cmd_claude_code(args, config_dir, output, err_output)
     if args.command == "refresh":

@@ -212,6 +212,7 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 - 有 Authorization 时只按 Web 密钥核对，不回退 Cookie。
 - 后三项读取固定的构建产物 `apps/server/dist/agent-access/<文件名>`。产物不存在、空文件、符号链接、不是普通单硬链接文件、超限或读取中变化时，返回 `artifact-unavailable`（503），不读取个人文件。
 - 成功响应带 no-store/nosniff；Markdown 与 ZIP 都以附件交付，附件名加 `sciretriever-` 前缀。
+- skill 的版本号由构建按包内全部文件的路径与内容算出（SHA-256 的前 8 位十六进制），写在包里 `SKILL.md` 标题下的“skill 版本”一行，并写进同目录的 `skill.version.json` 供服务读取。源目录的 `SKILL.md` 不写版本号；没有版本号的 skill 按旧的处理。
 
 **安装说明**
 
@@ -225,6 +226,7 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 - 认证、失败计数与产物检查与 `/agent/install.md` 相同：不需要认证，内容与公开仓库相同，不含任何库内信息。
 - 以 `text/x-python; charset=utf-8` 作为附件 `connection.py` 交付，带 no-store/nosniff。
 - 它的 `setup` 子命令完成接入：首选 `--approve`，请使用者在网页上允许，钥匙直接写进连接目录（[账号 9.6](10-accounts.md#agent-用同一套)，等待允许时退出码为 3）；也可以在同一台电脑上把连接设置指向服务的密钥文件，或经 SSH 端口转发用 `scp -o BatchMode=yes` 把密钥文件拷到本机；然后用密钥校验一次连接、下载并装好 skill，输出一行不含密钥的 JSON。只用 Python 标准库，Windows、macOS、Linux 用同一条命令；SSH 要输密码时停下，给出请使用者运行一次的拷贝命令。步骤见[安装说明](../../agent/install.md)。
+- 它的 `update` 子命令把所在的那份 skill 更新到文献库现在的版本：沿用 skill 记着的连接目录及其中的地址与钥匙，只从这个地址下载；版本相同时不动文件，失败时原来的 skill 不变；不写钥匙文件，也不经 SSH 重拷，不改 MCP 登记。只在使用者同意后由 Agent 运行，没有自动更新；在源码仓库里运行时拒绝。
 - 产物缺失或不合格的规则与上面三项相同，返回 503 `artifact-unavailable`。
 
 #### 2.4.2 入库 HTTP
@@ -1748,7 +1750,7 @@ ImageDescription
   resized: {width: int, height: int, bytes: int} | None   # 缩小前的尺寸与字节数
 ```
 
-**连接时的说明**：`initialize` 返回的 `instructions` 写明这把钥匙叫什么、现在是哪一档、能做什么；档位之后可能会改，以每次调用的结果为准。
+**连接时的说明**：`initialize` 返回的 `instructions` 写明这把钥匙叫什么、现在是哪一档、能做什么；档位之后可能会改，以每次调用的结果为准。随后写明文献库现在的 skill 版本（每次新会话读 `skill.version.json`），并让装了旧 skill 的 Agent 先问使用者再运行 `connection.py update`；读不到版本时不写这一句，连接照常。
 
 **`more_tools`**（只读）
 

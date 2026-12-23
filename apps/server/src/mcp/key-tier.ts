@@ -49,12 +49,17 @@ export function keyOfRequest({
 const which = ({ name }: HeldKey) =>
   `这把钥匙${name ? `“${named(name)}”` : ""}`;
 
-/** Told on connecting. */
-export function keyInstructions(auth: AuthInfo): string {
+/** Told on connecting; the skill on the Agent's computer does not renew itself. */
+export function keyInstructions(
+  auth: AuthInfo,
+  skillVersion: string | null = null,
+): string {
   const key = keyOfRequest({ authInfo: auth }),
     may = AGENT_KEY_TIERS.filter((t) => agentKeyTierCovers(key.tier, t));
-  return `${which(key)}现在是“${TIERS[key.tier][0]}”档，可以：${may.map((t) => TIERS[t][1]).join("；")}。${key.tier === "network-process" ? "" : `要做别的，${WHERE}。`}档位之后可能会改，以每次调用的结果为准。`;
+  return `${which(key)}现在是“${TIERS[key.tier][0]}”档，可以：${may.map((t) => TIERS[t][1]).join("；")}。${key.tier === "network-process" ? "" : `要做别的，${WHERE}。`}档位之后可能会改，以每次调用的结果为准。${skillVersion ? skillNotice(skillVersion) : ""}`;
 }
+const skillNotice = (version: string) =>
+  `\n文献库现在的 skill 版本是 ${version}。装了 sciretriever skill 而 SKILL.md 里写的不是这个版本（或没有版本）时，先问使用者要不要更新，他同意后运行 skill 里的 \`scripts/connection.py update\`；旧 skill 没有这个命令，按 \`<地址>/agent/install.md\` 的“只更新 skill”做。`;
 
 /** What a key has too little for, and who can change that; nothing if it is enough. */
 export const shortOfTier = (

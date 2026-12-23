@@ -49,6 +49,8 @@ export interface McpHttpOptions {
   readonly configurationOwner?: TypeScriptConfigurationOwner;
   readonly probeSeams?: ConfigurationProbeSeams;
   readonly sharedView?: SharedViewService;
+  /** The version of the skill this library hands out now; null when it has none to give. */
+  readonly skillVersion?: () => string | null;
   readonly limits?: {
     readonly sessions?: number;
     readonly idle_ms?: number;
@@ -150,6 +152,7 @@ export class McpHttpService {
   private readonly configurationOwner: TypeScriptConfigurationOwner | undefined;
   private readonly probeSeams: ConfigurationProbeSeams | undefined;
   private readonly sharedView: SharedViewService | undefined;
+  private readonly skillVersion: () => string | null;
   private readonly logger = createLogger("mcp-http");
   private ownQuery: Promise<QueryApplication> | undefined;
   private closed = false;
@@ -164,6 +167,7 @@ export class McpHttpService {
     this.configurationOwner = options.configurationOwner;
     this.probeSeams = options.probeSeams;
     this.sharedView = options.sharedView;
+    this.skillVersion = options.skillVersion ?? (() => null);
   }
   private reading() {
     if (this.query) return Promise.resolve(this.query);
@@ -321,7 +325,7 @@ export class McpHttpService {
             : "mcp:web-key",
           key: keyOfRequest,
         },
-        instructions: keyInstructions(req.auth),
+        instructions: keyInstructions(req.auth, this.skillVersion()),
         applicationFactory: async () => this.app,
         queryFactory: () => this.reading(),
       });

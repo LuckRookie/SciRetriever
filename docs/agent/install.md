@@ -143,13 +143,21 @@ python3 <临时文件> setup --address <文献库地址> --approve --name "Antig
 
 #### 只更新 skill
 
-地址不变，`setup` 不带任何钥匙参数，两个目录照旧写：
+先问使用者，他同意后运行装好的那份 skill 自己的 `update`，不带参数：
+
+```bash
+python3 <SKILL_DIR>/scripts/connection.py update
+```
+
+它沿用这份 skill 记着的连接目录、地址与钥匙，只替换 skill，说明从哪一版更新到哪一版；已是最新或中途失败时，原来的 skill 不变。钥匙与 MCP 登记都不动。Windows 上不要先 `cd` 进 skill 目录再运行，正被占用的目录换不掉。
+
+装着的 skill 还没有 `update`（报 `invalid choice: 'update'`）时，先按第 1 步下载连接程序，再用 `setup`：地址不变，不带任何钥匙参数，两个目录照旧写：
 
 ```bash
 python3 <临时文件> setup --address <文献库地址> --skill-dir <SKILL_DIR> --config-dir <连接目录>
 ```
 
-它沿用这个连接目录里现有的钥匙，不用再允许一次，也不会换成服务的原 Web 密钥。要换回原 Web 密钥，必须明确写 `--key-file`（情况 A）。
+`setup` 沿用这个连接目录里现有的钥匙，不用再允许一次，也不会换成服务的原 Web 密钥。要换回原 Web 密钥，必须明确写 `--key-file`（情况 A）。
 
 #### 其他三种情况
 
