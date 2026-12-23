@@ -697,6 +697,8 @@ describe("where the words are looked for is the search's own", () => {
       await expect.poll(() => asked.length).toBe(1);
       // Its words are only in the abstract: not a section of no passages.
       await abstract.locator(".katex").nth(3).waitFor();
+      // A font that arrives later moves the text by itself.
+      await page.evaluate(() => document.fonts.ready);
       const before = await set();
       expect(await marks()).toEqual([]);
       release();

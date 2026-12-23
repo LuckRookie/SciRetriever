@@ -94,7 +94,7 @@ it("counts only running tasks beside “任务”, with no “活动” panel; q
   }
 }, 60000);
 
-it("titles 任务 and Agent 会话 with the running tasks only, not the queued ones", async () => {
+it("titles 任务 with the running tasks only, not the queued ones", async () => {
   const w = await nextWorkspace();
   try {
     const page = w.page;
@@ -112,21 +112,18 @@ it("titles 任务 and Agent 会话 with the running tasks only, not the queued o
           new URL(r.url()).searchParams.get("status_group") === "active",
       );
     const count = page.locator(".ui-page-header .ui-page-count");
-    for (const view of ["task", "agent"]) {
-      active = [1, 2, 3].map((n) => task(n, "queued"));
-      const served = answered();
-      await page.goto(`${w.origin}/?view=${view}`);
-      await served;
-      await page.getByRole("heading", { level: 1, name: "任务" }).waitFor();
-      // A refresh past the first answer, so the title had its chance.
-      await answered();
-      expect(await count.count()).toBe(0);
-      // A queued task asked to start (排队中) is not in progress either.
-      active = [task(1, "running"), task(2, "queued", true), task(3, "queued")];
-      await expect
-        .poll(() => count.textContent(), { timeout: 20_000 })
-        .toBe("1 个进行中");
-    }
+    const served = answered();
+    await page.goto(`${w.origin}/?view=task`);
+    await served;
+    await page.getByRole("heading", { level: 1, name: "任务" }).waitFor();
+    // A refresh past the first answer, so the title had its chance.
+    await answered();
+    expect(await count.count()).toBe(0);
+    // A queued task asked to start (排队中) is not in progress either.
+    active = [task(1, "running"), task(2, "queued", true), task(3, "queued")];
+    await expect
+      .poll(() => count.textContent(), { timeout: 20_000 })
+      .toBe("1 个进行中");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

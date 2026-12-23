@@ -1108,8 +1108,8 @@ describe("durable product processing tasks", () => {
         } as never,
         {
           directory: async () => ({ binding_revision: "rev-b03" }),
-          owner: {
-            home: dir,
+          owner: { home: dir },
+          library: {
             read: async () => ({
               configuration: { paths: { catalog_path: catalogPath } },
             }),
