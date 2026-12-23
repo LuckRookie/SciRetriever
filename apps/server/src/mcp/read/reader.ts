@@ -398,7 +398,7 @@ class PaperReader {
           error.code === "translation-unavailable"
         )
           throw new ReadProblem(
-            "这篇还没有译文，或译文和现在的正文对不上。去掉 as 读原文；要译文可以由使用者发起翻译（translate_document，会用模型、有费用）。",
+            '这篇还没有译文，或译文和现在的正文对不上。去掉 as 读原文；要译文用 get 的 what: "translation"（会用模型、要花钱，先问使用者）。',
           );
         throw error;
       });

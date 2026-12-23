@@ -470,6 +470,8 @@ describe("keys of three tiers through the portal", () => {
         ["call_readonly_tool", { name: "shared_view_show" }],
         ["more_tools", {}],
         ["more_tools", { tool: "acquire_pdf" }],
+        ["process", {}],
+        ["get", { what: "translation" }],
       ],
       "organize-intake": [
         ["folders", { do: "rename" }],
@@ -481,6 +483,7 @@ describe("keys of three tiers through the portal", () => {
       ],
       "network-process": [
         ["acquire_pdf", {}],
+        ["get", { confirm: "00000000" }],
         ["discover_metadata", {}],
         ["control_task", { action: "run" }],
         ["call_write_tool", { name: "translate_document" }],
@@ -498,7 +501,7 @@ describe("keys of three tiers through the portal", () => {
         `这把钥匙“${tier}”现在是“${["只读", "整理与导入", "联网与加工"][held]}”档`,
       );
       const listed = await rpc(key, "tools/list", {}, opened.session);
-      expect(listed.body.result.tools).toHaveLength(18);
+      expect(listed.body.result.tools).toHaveLength(20);
       for (const [needed, needs] of AGENT_KEY_TIERS.entries())
         for (const [name, args] of calls[needs]) {
           const answer = await call(key, opened.session, name, args),

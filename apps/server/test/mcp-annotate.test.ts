@@ -16,6 +16,7 @@ import {
 } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { annotate } from "../src/mcp/annotate/annotate.js";
+import { LOCAL_KEY } from "../src/mcp/key-tier.js";
 import { lineBoxes } from "../src/mcp/annotate/stretch.js";
 import { placesOf } from "../src/mcp/quote/compare.js";
 import { createMcpServer } from "../src/mcp/server.js";
@@ -381,7 +382,7 @@ describe("annotate", () => {
         other,
         { paper: id.plain, words: "Rate 103 per second" },
         AbortSignal.timeout(30_000),
-        { maintenance: true, application: async () => e.app },
+        { maintenance: true, key: LOCAL_KEY, application: async () => e.app },
       );
     expect(reply.isError).toBe(true);
     expect(words(reply)).toContain("对不上");
@@ -629,7 +630,7 @@ describe("annotate", () => {
         long,
         { paper: id.plain, words: "the" },
         AbortSignal.timeout(120_000),
-        { maintenance: true, application: async () => e.app },
+        { maintenance: true, key: LOCAL_KEY, application: async () => e.app },
       );
     expect(words(reply)).toMatch(/有 \d{5} 处，列出前 10 处/u);
     expect(performance.now() - began).toBeLessThan(10_000);

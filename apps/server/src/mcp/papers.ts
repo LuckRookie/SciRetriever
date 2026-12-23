@@ -1,4 +1,5 @@
 import {
+  parseLibrarySearchRequest,
   parseLiteratureId,
   type LiteratureDetail,
   type LiteratureId,
@@ -73,4 +74,25 @@ export async function papersHere(
         ])
       : [],
   );
+}
+
+/** The papers in a folder and below it, candidates too. */
+export async function papersIn(
+  q: QueryApplication,
+  folder_id: string,
+  signal: AbortSignal,
+): Promise<readonly NamedPaper[]> {
+  const all: NamedPaper[] = [],
+    { query } = parseLibrarySearchRequest({
+      query: {
+        folder: { id: folder_id, include_descendants: true },
+        collection_scope: "all",
+      },
+    });
+  await q.query!.forEachSelectionPage(
+    query,
+    (items) => void all.push(...items),
+    { signal },
+  );
+  return all;
 }

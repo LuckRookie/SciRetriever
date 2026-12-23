@@ -4,7 +4,7 @@
 
 - [look.ts](look.ts)：入口 `lookAtPages`；以最近操作的网页为准，写出列表或论文，另外几个各一行。位置取自网页报来的区间，或逐字对得上时才给，给不出就说给不出。打开的是另一份 PDF 时，页码是那一份的。
 - [conditions.ts](conditions.ts)：列表的范围与筛选条件，用网页上的叫法；没有收进来的条件只写有几个。
-- [show.ts](show.ts)：入口 `showToPerson`；参数到 `SharedShowTarget` 的对应。PDF 自带文字没有坐标，只能指到整页。
+- [show.ts](show.ts)：入口 `showToPerson`；参数到 `SharedShowTarget` 的对应。PDF 自带文字指到那几行，坐标由 `annotate/stretch.ts` 算；对不上时指整页。
 - [source.ts](source.ts)：位置所在的那份文字：解析过的全文，或 PDF 的一页。
 
 视野本身、开关和“给你看”的保存都在 `workbench/shared-view.ts`，这里不另存。

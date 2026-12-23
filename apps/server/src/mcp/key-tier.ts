@@ -6,7 +6,6 @@ import {
   isAgentKeyTier,
   type AgentKeyTier,
 } from "@sciretriever/contracts";
-import { AGENT_TOOL_WORK } from "./agent-tools.js";
 import { named, said } from "./read/voice.js";
 
 /** As the settings page names them, with what each adds to the one before. */
@@ -57,19 +56,26 @@ export function keyInstructions(auth: AuthInfo): string {
   return `${which(key)}现在是“${TIERS[key.tier][0]}”档，可以：${may.map((t) => TIERS[t][1]).join("；")}。${key.tier === "network-process" ? "" : `要做别的，${WHERE}。`}档位之后可能会改，以每次调用的结果为准。`;
 }
 
+/** What a key has too little for, and who can change that; nothing if it is enough. */
+export const shortOfTier = (key: HeldKey, needs: AgentKeyTier) =>
+  agentKeyTierCovers(key.tier, needs)
+    ? undefined
+    : `${which(key)}是“${TIERS[key.tier][0]}”档，这件事要“${TIERS[needs][0]}”档。${WHERE}，改完再调用一次就行，不用重新连接。`;
+
 /** The refusal of a call that needs more than the key has, in the tool's own form. */
 export function beyondKeyTier(
-  tool: string,
+  inWords: boolean,
   key: HeldKey,
   needs: AgentKeyTier,
 ): CallToolResult {
-  const { tier } = key,
-    message = `没有做。${which(key)}是“${TIERS[tier][0]}”档，这件事要“${TIERS[needs][0]}”档。${WHERE}，改完再调用一次就行，不用重新连接。`;
-  if (AGENT_TOOL_WORK.has(tool))
+  const message = `没有做。${shortOfTier(key, needs)}`;
+  if (inWords)
     return { isError: true, content: [{ type: "text", text: said(message) }] };
   const structuredContent = {
     protocol_version: 1,
-    result: { failure: { code: "agent-key-tier", tier, needs, message } },
+    result: {
+      failure: { code: "agent-key-tier", tier: key.tier, needs, message },
+    },
   };
   return {
     isError: true,

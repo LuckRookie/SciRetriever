@@ -1,6 +1,6 @@
 # 任务、加工与翻译
 
-加文献、获取 PDF、解析全文、加工、翻译、识别书目都在后台以任务运行。提交只返回任务编号，不代表完成。按编号跟进，不因等待而重复提交。`usage_estimate` 与 `create_task` 在按需取用的 `tasks` 一类，加工与翻译的工具在 `processing` 一类（只读用 `call_readonly_tool`，写入/联网用 `call_write_tool`，见 [SKILL.md](SKILL.md) 的约定）。
+加文献、获取 PDF、解析全文、加工、翻译、识别书目都在后台以任务运行。发起用 `add`、`get`、`process`、`discover`，它们只返回任务编号，不代表完成。按编号跟进，不因等待而重复提交。`create_task` 在按需取用的 `tasks` 一类，加工与翻译的工具在 `processing` 一类（只读用 `call_readonly_tool`，写入/联网用 `call_write_tool`，见 [SKILL.md](SKILL.md) 的约定）。
 
 ## 看任务与控制任务
 
@@ -18,25 +18,17 @@
 1. **说明原因**：`jobs` 写明每篇为什么没拿到，以及哪个来源没有配置、凭据无效或没有全文权限；后几种要使用者到设置里处理。要逐个来源细看时，用按需的 `inspect_task` 读 `acquisition_traces`。
 2. **列出还缺 PDF 的篇目**：`search_library`（`reading` 一类，经 `call_readonly_tool` 调用）的 `query.has_primary_pdf: false` 列出没有主 PDF 的；`query.needs_manual_pdf: true` 只列自动来源都试过、仍没拿到的。把篇数和标题告诉使用者，需要时用按需的 `shared_view_show` 把这个查询指给他看。
 3. **使用者手里有 PDF**：按 [import.md](import.md#给库里已有的文献补-pdf) 补交。
-4. **来源要登录或验证**：获取记录里写着要登录、二次验证或人机验证时，请使用者先在网页的受控浏览器里登录好，再对这几篇发起一次获取 PDF（`acquire_pdf` 按 `literature_id` 点名这几篇；点名即重试，已试完的也会再试）。
+4. **来源要登录或验证**：获取记录里写着要登录、二次验证或人机验证时，请使用者先在网页的受控浏览器里登录好，再对这几篇用一次 `get`（点名即重试，已试完的也会再试）。
 
 ## 加工
 
-加工是在解析好全文的文献上运行一个加工器（调用模型），得到带依据的结果。
+加工是在解析好全文的文献上运行一个算子（调用模型），得到带依据的结果。用 `process`：不写 `operator` 就列出有哪些算子、`inputs` 怎样写；写了先给估算和确认码，使用者同意后带上确认码再调用。
 
-- **有哪些加工器**：`processor_query {action: "list", request: {}}` 列出每个加工器的 `id`、`version`、`scope`、`accepts`、`spec_schema`。`spec` 按 `spec_schema` 写。`scope` 为 `document` 的逐篇处理；`collection` 的把多篇合起来处理，`accepts` 为 `snapshot` 时输入用快照（`snapshot_create` 冻结一批已解析好的文献）。
-- **先查已有结果**：`literature_results {literature_id}` 列出一篇文献参与过的全部结果；`processor_runs` 按加工器、快照、文献或 `stale` 筛选运行记录；`processor_query` 的 `results` 带 `stale: true` 列出过期的结果。已有可用结果就直接用，过期的告诉使用者，由他决定要不要重跑。
-- **范围**：只对解析好全文的文献有效。没有全文的先按 [use.md](use.md#获取-pdf-与解析全文) 解析。
-- **估算**：`usage_estimate {kind: "processor", request}`，`request` 与提交时相同。返回按历史算的用量（中位数到 P90），没有历史时是未知，照实说；它不设预算上限。
-- **提交**：使用者同意后用 `submit_processor {request}`。`request` 有 `schema_version: 1`、`idempotency_key`、`name`、`processor: {id, version}`、`spec`、`inputs`；`inputs` 每项是 `{kind: "literature", literature_id}` 或 `{kind: "snapshot", snapshot_id}`。同一个 `idempotency_key` 再提交会返回原来的任务，内容不同则被拒。返回任务后按上文跟进。
-- **读结果**：`processor_query` 的 `read {result_id}`；结果很大或要导出时用 `transfer`，沿 `next` 读完。向使用者转述时说明是模型生成的；引用原话用结果依据里的原文，可以用 `evidence` 核对。
+- **先看有没有**：`read` 的 `part: "results"` 列出一篇已有的结果。同样的要求已经做过的，`process` 会直接用，不再花钱。
+- **记录提取的字段**先和使用者商量好再估算：字段变了就是另一次加工。
+- 向使用者转述时说明是模型生成的；引用用原文，不引用结果里的话。
+- 过期的结果、快照、导出与核对依据用 `processing` 一类的按需工具（`processor_query`、`processor_runs`、`snapshot_create`）。
 
 ## 翻译
 
-读已有译文见 [use.md](use.md#查找与阅读)。这里讲为一篇文献发起翻译。
-
-- 只对有校订过全文的文献有效。`target_language` 取 `zh-Hans`、`zh-Hant`、`en`、`ja`、`ko`、`de`、`fr`、`es`、`ru`。
-- **估算**：先用 `usage_estimate {kind: "document-translate", request: {literature_id, target_language}}`。翻译会调用模型、产生费用，把估算告诉使用者，同意后再提交。
-- **提交**：`translate_document {literature_id, target_language}`，返回 `outcome`：`queued` 已排入任务，`skipped` 表示这份全文已经有这种语言的完整译文，或原文就是这种语言。每次提交都会新建任务，排队中的不要再提交。被拒时：`translation-needs-proofread` 表示还没有校订过的全文，要先解析全文；`archive-busy` 表示这篇正在解析，等结束再提交。
-- **跟进**：用返回的任务编号和 `jobs` 查进度。不是文献库默认语言的译文记成单独的步骤 `translate-<小写语言代码>`（如 `translate-ja`），它出问题不影响全文可用。
-- 完成后告诉使用者可以读了，并说明是机器翻译；要他看时用 `show` 指到这篇文献。
+用 `get` 的 `what: "translation"`，`language` 不写就是文献库设的译文语言；要先有校对过的全文。做完后用 `read` 的 `as: "translation"` 读，说明是机器翻译；要使用者看时用 `show` 指到这篇文献。

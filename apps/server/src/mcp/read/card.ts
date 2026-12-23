@@ -17,7 +17,7 @@ import { pdfPageText } from "./passages.js";
 import { named, quoted, said, type Answer } from "./voice.js";
 
 export const NO_PDF =
-  "只有书目，没有 PDF。可以用 acquire_pdf 去获取（会联网），或请使用者在网页上传。";
+  '只有书目，没有 PDF。可以用 get 的 what: "pdf" 去取（会联网），或请使用者在网页上传。';
 export function pdfProblem(error: PdfTextError): string {
   return {
     "reader-missing":

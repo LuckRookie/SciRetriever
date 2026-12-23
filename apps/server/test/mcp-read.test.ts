@@ -486,8 +486,16 @@ describe("read: papers with only a PDF", () => {
     await said({ paper, pages: "1", as: "translation" }, "没有译文");
     await said({ paper, part: "overview" }, "没有概览");
     await said({ paper, file: "SI.pdf" }, "没有附件");
-    await said({ paper: id.bare, pages: "1" }, "没有 PDF", "acquire_pdf");
-    await said({ paper: id.bare, as: "image" }, "没有 PDF", "acquire_pdf");
+    await said(
+      { paper: id.bare, pages: "1" },
+      "没有 PDF",
+      'get 的 what: "pdf"',
+    );
+    await said(
+      { paper: id.bare, as: "image" },
+      "没有 PDF",
+      'get 的 what: "pdf"',
+    );
 
     const bare = await mcp.read({ paper: id.bare });
     expect(bare.error).toBe(false);

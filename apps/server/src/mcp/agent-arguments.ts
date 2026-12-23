@@ -29,6 +29,13 @@ export const listField = (
   ...(description ? { description } : {}),
 });
 
+/** Nothing was written: an argument left empty is one left out. */
+export const blank = (value: unknown) =>
+  value === null ||
+  value === undefined ||
+  (typeof value === "string" && !value.trim()) ||
+  (Array.isArray(value) && !value.length);
+
 type Value = string | number | true | readonly string[];
 type Given = Readonly<Record<string, Value>>;
 interface Field {

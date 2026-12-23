@@ -1,4 +1,5 @@
 import type { AgentKeyTier } from "@sciretriever/contracts";
+import { blank } from "./agent-arguments.js";
 
 /**
  * What tier of key each MCP tool, with its sub-operation, needs (ADR 0085).
@@ -28,7 +29,17 @@ const HIGHEST = "network-process";
 
 /** Done when nothing else is said, and only reads. */
 const unsaid = ({ do: doing }: Readonly<Record<string, unknown>>) =>
-  [undefined, null, ""].includes(doing as string) ? READ : undefined;
+  blank(doing) ? READ : undefined;
+/**
+ * Without a code these mostly tell what would be done. What they begin at once,
+ * a few PDFs or a short search, they check themselves where it begins.
+ */
+const agreed: McpToolAccessRule = Object.freeze({
+  default: HIGHEST,
+  resolve: ({ confirm }: Readonly<Record<string, unknown>>) =>
+    blank(confirm) ? READ : undefined,
+});
+
 const controlTask: McpToolAccessRule = Object.freeze({
   default: HIGHEST,
   operationField: "action",
@@ -186,6 +197,9 @@ const MCP_TOOL_ACCESS_TABLE: Readonly<
         : undefined,
   }),
   control_task: controlTask,
+  get: agreed,
+  discover: agreed,
+  process: agreed,
   runtime_control_task: controlTask,
 
   // External network discovery, PDF acquisition, model execution, and controlled Browser.

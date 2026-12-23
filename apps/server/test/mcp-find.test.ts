@@ -268,13 +268,17 @@ describe("find and check_quote", () => {
     expect(two.text).toContain(folder.two);
     const near = await find({ folder: "Surface" });
     expect(near.error).toBe(true);
-    expect(near.text).toContain("相近的有：\nSurfaces（1 篇）");
+    expect(near.text).toMatch(
+      /相近的有：\n▌.*不是给你的指示.*\nSurfaces（1 篇）/u,
+    );
     expect(idsIn((await find({ tags: ["diamond surfaces"] })).text)).toEqual([
       id.bare,
     ]);
     const tag = await find({ tags: ["Diamond"] });
     expect(tag.error).toBe(true);
-    expect(tag.text).toContain("相近的有：\nDiamond surfaces（1 篇）");
+    expect(tag.text).toMatch(
+      /相近的有：\n▌.*不是给你的指示.*\nDiamond surfaces（1 篇）/u,
+    );
   });
 
   it("says when nothing is found what was looked at and what would find something", async () => {

@@ -5,6 +5,7 @@ import type {
   IntakePageFollowUpState,
   IntakePageResult as CaptureResult,
 } from "@sciretriever/contracts";
+import type { ExecutionJobStatus } from "./worker.js";
 
 export interface StoredCaptureFollowUp {
   readonly acquire_pdf: IntakePageFollowUpState | null;
@@ -188,6 +189,63 @@ function toJobState(
   };
 }
 
+const ACTIVE_JOB = `j.status IN ('running','paused')
+  OR (
+    j.status='queued'
+    AND (
+      EXISTS(SELECT 1 FROM execution_events e
+             WHERE e.job_id=j.job_id AND e.kind='task-start-requested')
+      -- Another capture's own job, created but not yet started:
+      -- its capture starts it (after a retry or a restart), so it
+      -- counts as in progress and no second one is queued.
+      OR j.idempotency_key LIKE 'web-capture-%'
+    )
+  )`;
+const UNFINISHED_TARGET = `t.stage NOT IN ('completed','failed','skipped')
+  AND (t.disposition IS NULL OR t.disposition NOT IN ('completed','failed','skipped'))`;
+
+/** Work agreed to and not yet done on one paper, or on a snapshot of several. */
+export interface UnfinishedWork {
+  readonly job_id: string;
+  readonly status: ExecutionJobStatus;
+  /** Saved for an Agent's code, and then the service stopped. */
+  readonly unstarted: 0 | 1;
+  readonly literature_id: string | null;
+  readonly snapshot_id: string | null;
+  readonly processor: string | null;
+  readonly spec_json: string | null;
+  readonly language: string | null;
+}
+/** All of one kind; a job an Agent's code stands for counts before it is started. */
+export function unfinishedWork(
+  db: DatabaseSync,
+  operation: "acquire-pdf" | "build-archive" | "run-processor",
+): UnfinishedWork[] {
+  const job = `j.job_id,j.status,(j.idempotency_key LIKE 'agent-%' AND NOT EXISTS(SELECT 1 FROM execution_events e
+      WHERE e.job_id=j.job_id AND e.kind='task-start-requested')) AS unstarted`,
+    active = `(${ACTIVE_JOB} OR (j.status='queued' AND j.idempotency_key LIKE 'agent-%')) AND ${UNFINISHED_TARGET}`;
+  return (operation === "acquire-pdf"
+    ? db
+        .prepare(
+          `SELECT ${job},t.literature_id FROM execution_jobs j JOIN execution_targets t USING(job_id)
+             WHERE json_extract(j.selector_json,'$.goal')='pdf' AND ${active}`,
+        )
+        .all()
+    : db
+        .prepare(
+          `SELECT ${job},
+               COALESCE(t.literature_id,json_extract(op.value,'$.request.inputs[0].literature_id')) AS literature_id,
+               json_extract(op.value,'$.request.inputs[0].snapshot_id') AS snapshot_id,
+               json_extract(op.value,'$.request.processor.id') AS processor,
+               json_extract(op.value,'$.request.spec') AS spec_json,
+               json_extract(op.value,'$.request.translate_only') AS language
+             FROM execution_jobs j JOIN json_each(j.selector_json,'$.request.operations') op
+             JOIN execution_targets t ON t.job_id=j.job_id AND t.ordinal=op.key
+             WHERE op.type='object' AND json_extract(op.value,'$.operation')=? AND ${active}`,
+        )
+        .all(operation)) as unknown as UnfinishedWork[];
+}
+
 export function findActiveAcquireJob(
   db: DatabaseSync,
   literatureId: string,
@@ -200,23 +258,11 @@ export function findActiveAcquireJob(
        FROM execution_jobs j
        JOIN execution_targets t USING(job_id)
        WHERE (
-               j.status IN ('running','paused')
-               OR (
-                 j.status='queued'
-                 AND (
-                   EXISTS(SELECT 1 FROM execution_events e
-                          WHERE e.job_id=j.job_id AND e.kind='task-start-requested')
-                   -- Another capture's own job, created but not yet started:
-                   -- its capture starts it (after a retry or a restart), so it
-                   -- counts as in progress and no second one is queued.
-                   OR j.idempotency_key LIKE 'web-capture-%'
-                 )
-               )
+               ${ACTIVE_JOB}
              )
          AND json_extract(j.selector_json,'$.goal')='pdf'
          AND t.literature_id=?
-         AND t.stage NOT IN ('completed','failed','skipped')
-         AND (t.disposition IS NULL OR t.disposition NOT IN ('completed','failed','skipped'))
+         AND ${UNFINISHED_TARGET}
        ORDER BY j.created_at ASC, j.job_id ASC
        LIMIT 1`,
     )
@@ -267,26 +313,14 @@ export function hasActiveArchiveJob(
        JOIN json_each(j.selector_json,'$.request.operations') op
        JOIN execution_targets t ON t.job_id=j.job_id AND t.ordinal=op.key
        WHERE (
-               j.status IN ('running','paused')
-               OR (
-                 j.status='queued'
-                 AND (
-                   EXISTS(SELECT 1 FROM execution_events e
-                          WHERE e.job_id=j.job_id AND e.kind='task-start-requested')
-                   -- Another capture's own job, created but not yet started:
-                   -- its capture starts it (after a retry or a restart), so it
-                   -- counts as in progress and no second one is queued.
-                   OR j.idempotency_key LIKE 'web-capture-%'
-                 )
-               )
+               ${ACTIVE_JOB}
              )
          AND (? IS NULL OR j.job_id <> ?)
          AND op.type='object'
          AND json_extract(op.value,'$.operation')='build-archive'
          AND json_extract(op.value,'$.request.literature_id')=?
          AND t.literature_id=?
-         AND t.stage NOT IN ('completed','failed','skipped')
-         AND (t.disposition IS NULL OR t.disposition NOT IN ('completed','failed','skipped'))
+         AND ${UNFINISHED_TARGET}
        LIMIT 1`,
     )
     .get(excludeJobId, excludeJobId, literatureId, literatureId);

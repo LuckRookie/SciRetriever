@@ -35,6 +35,29 @@ interface Usage {
   input_tokens: number;
   output_tokens: number;
 }
+type ArchiveUsage = Usage & { step: string; stats: Record<string, unknown> };
+/** What several estimates of one caller share. */
+export interface EstimateBasis {
+  history?: Promise<ArchiveUsage[]>;
+  /** What the cost rests on: versions, models, what is there already. */
+  readonly facts: unknown[];
+}
+function totals(components: readonly ArchiveEstimateComponent[]) {
+  const total = (
+    key: "calls" | "input_tokens" | "output_tokens",
+  ): EstimateRange | null =>
+    components.some((c) => c[key] === null)
+      ? null
+      : {
+          median: components.reduce((n, c) => n + c[key]!.median, 0),
+          p90: components.reduce((n, c) => n + c[key]!.p90, 0),
+        };
+  return {
+    calls: total("calls"),
+    input_tokens: total("input_tokens"),
+    output_tokens: total("output_tokens"),
+  };
+}
 function range(samples: readonly Usage[], units: number) {
   if (units === 0)
     return {
@@ -110,10 +133,7 @@ export class UsageEstimator {
     step: (typeof ARCHIVE_STEPS)[number],
     unit: ArchiveEstimateComponent["unit"],
     units: number | null,
-    history: readonly (Usage & {
-      step: string;
-      stats: Record<string, unknown>;
-    })[],
+    history: readonly ArchiveUsage[],
   ): ArchiveEstimateComponent & { kind: string } {
     const deterministic = step === "render" || step === "references";
     const samples = history
@@ -188,9 +208,14 @@ export class UsageEstimator {
               : "no-matching-history",
     };
   }
+  private archiveHistory(basis: EstimateBasis = { facts: [] }) {
+    const kind = "archive";
+    return (basis.history ??= this.db.review("usage-history", { kind }));
+  }
   async estimate(
     value: unknown,
     signal?: AbortSignal,
+    basis?: EstimateBasis,
   ): Promise<{
     count: number | null;
     reused_count: number | null;
@@ -213,11 +238,10 @@ export class UsageEstimator {
           members: { literature_id: string }[];
         }>("capture", { ids }, stop),
         ready = captured.members.map((m) => m.literature_id);
-      const spec = this.planner.spec(
+      this.planner.spec(
         this.planner.registry.get("knowledge-synthesis", "2"),
         processorJson(request.spec),
       );
-      void spec;
       if (!ready.length)
         return {
           count: 0,
@@ -243,6 +267,7 @@ export class UsageEstimator {
           },
         },
         stop,
+        basis,
       );
       const summary = range(
         await this.db.review<Usage[]>("usage-history", {
@@ -311,14 +336,13 @@ export class UsageEstimator {
           existing === "same-language" ||
           (existing === "complete" && row?.alignment_state === "complete"),
         skipped = translateSkipped && alignSkipped,
-        work =
-          main && this.archiveTextWork
-            ? await this.archiveTextWork(main, stop)
-            : null,
-        pdfPages = work?.total_pdf_pages ?? null;
-      const history = await this.db.review<
-        (Usage & { step: string; stats: Record<string, unknown> })[]
-      >("usage-history", { kind: "archive" });
+        raw = main ? await this.raw.current(main.asset_id, stop) : [],
+        pdfPages =
+          [this.profile, "vlm-engine-markdown-only"]
+            .map((p) => raw.find((r) => r.profile === p)?.result)
+            .find((result) => result)?.page_count ?? null;
+      basis?.facts.push([state.parts, existing, alignSkipped, pdfPages]);
+      const history = await this.archiveHistory(basis);
       const translateComponent = this.archiveComponent(
         "translate",
         "page",
@@ -332,15 +356,6 @@ export class UsageEstimator {
         history,
       );
       const components = [translateComponent, alignComponent];
-      const total = (
-        key: "calls" | "input_tokens" | "output_tokens",
-      ): EstimateRange | null =>
-        components.some((c) => c[key] === null)
-          ? null
-          : {
-              median: components.reduce((n, c) => n + c[key]!.median, 0),
-              p90: components.reduce((n, c) => n + c[key]!.p90, 0),
-            };
       return {
         schema_version: 2,
         kind: "document-translate",
@@ -352,11 +367,7 @@ export class UsageEstimator {
         reused_count: skipped ? 1 : 0,
         total_pdf_pages: pdfPages,
         components,
-        total: {
-          calls: total("calls"),
-          input_tokens: total("input_tokens"),
-          output_tokens: total("output_tokens"),
-        },
+        total: totals(components),
         estimate_method: "archive-v2-matched-success-per-unit-v1",
         available: components.every((c) => c.input_tokens !== null),
         no_hard_limit: true,
@@ -443,7 +454,7 @@ export class UsageEstimator {
     }
     if (r.kind === "processor") {
       const plan = await this.planner.prepare(r.request, stop);
-      return this.processor(plan.invocations, stop);
+      return this.processor(plan.invocations, stop, basis);
     }
     if (r.kind === "archive") {
       const request = operationRecord(r.request, ["selector"]),
@@ -469,6 +480,7 @@ export class UsageEstimator {
         const state = await this.planner.archiveSource.archive.status(id, stop);
         const fullyReusable = await this.archiveReuse(state, stop);
         if (fullyReusable) reused++;
+        basis?.facts.push([state.parts, fullyReusable]);
         for (const part of state.parts) {
           if (this.archiveTextWork) {
             const work = await this.archiveTextWork(part, stop);
@@ -506,9 +518,7 @@ export class UsageEstimator {
           else unknown++;
         }
       }
-      const history = await this.db.review<
-        (Usage & { step: string; stats: Record<string, unknown> })[]
-      >("usage-history", { kind: "archive" });
+      const history = await this.archiveHistory(basis);
       const components = ARCHIVE_STEPS.map(
         (step): ArchiveEstimateComponent & { kind: string } => {
           const unit =
@@ -538,15 +548,7 @@ export class UsageEstimator {
           return this.archiveComponent(step, unit, units, history);
         },
       );
-      const total = (
-        key: "calls" | "input_tokens" | "output_tokens",
-      ): EstimateRange | null =>
-        components.some((c) => c[key] === null)
-          ? null
-          : {
-              median: components.reduce((n, c) => n + c[key]!.median, 0),
-              p90: components.reduce((n, c) => n + c[key]!.p90, 0),
-            };
+      basis?.facts.push(components.map((c) => c.units));
       return {
         schema_version: 2,
         kind: "archive",
@@ -560,11 +562,7 @@ export class UsageEstimator {
             ? "accepted-arrangement"
             : "all-pdf-pages",
         components,
-        total: {
-          calls: total("calls"),
-          input_tokens: total("input_tokens"),
-          output_tokens: total("output_tokens"),
-        },
+        total: totals(components),
         estimate_method: "archive-v2-matched-success-per-unit-v1",
         available: components.every((c) => c.input_tokens !== null),
         no_hard_limit: true,
@@ -645,6 +643,7 @@ export class UsageEstimator {
   private async processor(
     invocations: readonly ProcessorInvocation[],
     signal: AbortSignal,
+    basis?: EstimateBasis,
   ) {
     const first = invocations[0];
     if (!first)
@@ -660,7 +659,7 @@ export class UsageEstimator {
       first.processor.version,
     );
     const checks = await Promise.all(
-      invocations.map((i) => this.reuse(i, signal)),
+      invocations.map((i) => this.reuse(i, signal, basis)),
     );
     const count = checks.reduce((n, c) => n + c.count, 0),
       reused = checks.reduce((n, c) => n + c.reused, 0);
@@ -717,6 +716,7 @@ export class UsageEstimator {
   private async reuse(
     invocation: ProcessorInvocation,
     signal: AbortSignal,
+    basis?: EstimateBasis,
   ): Promise<{
     count: number;
     reused: number;
@@ -769,10 +769,10 @@ export class UsageEstimator {
         });
       }
     }
-    const old = await this.store.byComparison(
-      await processorComparison(invocation),
-      signal,
-    );
+    const comparison = await processorComparison(invocation),
+      old = await this.store.byComparison(comparison, signal);
+    if (input?.kind === "archive-document")
+      basis?.facts.push([input.literature_id, comparison, !!old]);
     return {
       count,
       reused: input?.kind === "snapshot" ? reused : old ? 1 : 0,

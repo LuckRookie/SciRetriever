@@ -955,7 +955,7 @@ credential 和原始异常不会显示。
 “readiness 不通过所以跳过”的路径，不会调用真实 Provider；受控 fake 的 `passed`
 证据也不能解释成生产在线服务当前成功。
 
-需要验证真实产品能力时使用正式业务入口（Web 或 MCP）：Search 用 `discover_metadata`，PDF 获取用 `acquire_pdf`，
+需要验证真实产品能力时使用正式业务入口（Web 或 MCP）：Search 用 `discover`，PDF 获取用 `get`，
 Parse 用 CLI `document parse` 或 MCP `submit_processing` 的 `parse-documents`（均要求已有 PDF），分析用 `submit_processor` 单独提交加工任务。补全不再触发分析或建档。这些操作会按正常合同创建或更新业务事实，
 与不持久化的配置 Probe 不是同一类操作。
 

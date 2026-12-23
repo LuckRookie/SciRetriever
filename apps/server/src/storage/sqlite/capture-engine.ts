@@ -26,6 +26,7 @@ import type {
   RecentCaptureCompletion,
   StoredCaptureAccepted,
   StoredCaptureFollowUp,
+  UnfinishedWork,
 } from "./capture-queries.js";
 export type { CaptureJobState, RecentCaptureCompletion, StoredCaptureFollowUp };
 const {
@@ -39,6 +40,7 @@ const {
   serializeResultJson,
   skipPendingFollowUp,
   splitResultJson,
+  unfinishedWork,
 }: typeof import("./capture-queries.js") = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -84,6 +86,10 @@ export type CaptureRead =
       op: "active-archive-job";
       literature_id: string;
       exclude_job_id?: string | null;
+    }
+  | {
+      op: "unfinished-work";
+      operation: Parameters<typeof unfinishedWork>[1];
     }
   | { op: "job-by-key"; idempotency_key: string }
   | { op: "job-state"; job_id: string }
@@ -229,6 +235,7 @@ export function readCapture(
   | StoredCapture[]
   | RecentCaptureCompletion
   | CaptureJobState
+  | UnfinishedWork[]
   | boolean
   | null {
   if (r.op === "recent-completion") return readRecentCompletion(db, r);
@@ -243,6 +250,7 @@ export function readCapture(
     return findActiveAcquireJob(db, r.literature_id);
   if (r.op === "active-archive-job")
     return hasActiveArchiveJob(db, r.literature_id, r.exclude_job_id ?? null);
+  if (r.op === "unfinished-work") return unfinishedWork(db, r.operation);
   if (r.op === "job-by-key")
     return readJobByIdempotencyKey(db, r.idempotency_key);
   if (r.op === "job-state") return readJobState(db, r.job_id);

@@ -319,6 +319,10 @@ export async function coreProcessingFixture(
     homeParent?: string;
     configurationText?: string;
     offline?: boolean;
+    /** What a DOI leads to; without it, offline is still asked of doi.org. */
+    doiLandingSource?: NonNullable<
+      ApplicationOptions["acquisitionAssembly"]
+    >["doiLandingSource"];
     sourcePdf?: Uint8Array;
     pageCount?: number;
     pageText?: (page: number, text: string) => string;
@@ -468,6 +472,9 @@ export async function coreProcessingFixture(
             resolver: async () => {
               throw new Error("Synthetic external acquisition request blocked");
             },
+            ...(optionsInput.doiLandingSource
+              ? { doiLandingSource: optionsInput.doiLandingSource }
+              : {}),
           },
         }
       : {}),

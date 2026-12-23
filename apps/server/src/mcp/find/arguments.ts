@@ -7,6 +7,13 @@ import {
   textField as text,
 } from "../agent-arguments.js";
 
+export const YEARS = {
+  type: "array",
+  items: { type: ["integer", "null"], maxLength: 40 },
+  minItems: 2,
+  maxItems: 2,
+  description: "First and last year; null leaves that end open.",
+};
 export const FIND_TOOL: Tool = {
   name: "find",
   description:
@@ -29,13 +36,7 @@ export const FIND_TOOL: Tool = {
       },
       author: text(200),
       venue: text(200),
-      years: {
-        type: "array",
-        items: { type: ["integer", "null"], maxLength: 40 },
-        minItems: 2,
-        maxItems: 2,
-        description: "First and last year; null leaves that end open.",
-      },
+      years: YEARS,
       material: {
         type: "string",
         enum: ["any", "pdf", "text", "proofread"],
@@ -134,6 +135,21 @@ const PLACES = {
   results: "result",
 } as const;
 
+/** The first and last year as one may write them, earlier one first. */
+export function yearsOf(
+  years: readonly string[],
+): readonly [number | null, number | null] {
+  const ends = years.length > 1 ? years : years[0]!.split(/\s*[-–~至到]\s*/u),
+    [from, to] = [ends[0], ends.at(-1)].map((y) =>
+      /^\d{4}$/u.test(y!) ? Number(y) : null,
+    ) as [number | null, number | null];
+  if (!from && !to)
+    throw new ReadProblem(
+      "years 写起止两个年份，例如 [2015, 2020]；一头不限就写 null，例如 [2015, null]。",
+    );
+  return from && to && from > to ? [to, from] : [from, to];
+}
+
 /** The list to begin, or where to go on in one. */
 export function parseFindArguments(
   args: Record<string, unknown>,
@@ -157,22 +173,10 @@ export function parseFindArguments(
   }
   if (author) query.author = author;
   if (venue) query.venue = venue;
-  if (given.years) {
-    const ends =
-        given.years.length > 1
-          ? given.years
-          : given.years[0]!.split(/\s*[-–~至到]\s*/u),
-      [from, to] = [ends[0], ends.at(-1)].map((y) =>
-        /^\d{4}$/u.test(y!) ? Number(y) : null,
-      ) as [number | null, number | null];
-    if (!from && !to)
-      throw new ReadProblem(
-        "years 写起止两个年份，例如 [2015, 2020]；一头不限就写 null，例如 [2015, null]。",
-      );
-    const turned = from && to && from > to;
-    query.publication_year_from = turned ? to : from;
-    query.publication_year_to = turned ? from : to;
-  }
+  if (given.years)
+    [query.publication_year_from, query.publication_year_to] = yearsOf(
+      given.years,
+    );
   if (material && material !== "any")
     query.min_material_level =
       material === "pdf" ? "original" : (material as "text" | "proofread");

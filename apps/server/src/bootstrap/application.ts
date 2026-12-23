@@ -474,10 +474,7 @@ export interface QueryApplication {
   ) => Promise<import("@sciretriever/contracts").FormDraftsCounts>;
   readonly importSessions?: ImportSessionReadService;
   readonly archiveArrangement?: ArchiveArrangementAccess;
-  readonly usageEstimate?: (
-    request: unknown,
-    signal?: AbortSignal,
-  ) => Promise<unknown>;
+  readonly usageEstimate?: UsageEstimator["estimate"];
   readonly reviewRead?: (
     action:
       | "audit-list"
@@ -3295,7 +3292,7 @@ export async function createQueryApplication(
           inListOrder(database, files),
           configuration.parsing.archive_profile,
         ).preview(value, signal),
-      usageEstimate: (value, signal) => estimating.estimate(value, signal),
+      usageEstimate: (...asked) => estimating.estimate(...asked),
       metadataSources: () => {
         const chosen = configuredMetadataSelections(configuration);
         return { topic_search: [...chosen.topic], lookup: [...chosen.lookup] };

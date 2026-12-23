@@ -2,6 +2,7 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
   MARK_LIMITS,
   parseLibrarySearchRequest,
+  type LiteratureDetail,
   type SharedShowLiteratureLocation,
   type SharedShowTarget,
 } from "@sciretriever/contracts";
@@ -13,6 +14,7 @@ import {
   textField as text,
 } from "../agent-arguments.js";
 import { inWords, type AgentWork } from "../agent-tool.js";
+import { Finder } from "../annotate/stretch.js";
 import { folderNamed } from "../find/names.js";
 import { holdsPlace, parsePlace } from "../place.js";
 import { findPaper } from "../read/find.js";
@@ -44,9 +46,11 @@ export const SHOW_TOOL: Tool = {
   },
 };
 
-/** Where a place is on the page; a PDF's own text only knows the page. */
+const whole = MARK_LIMITS.coordinate;
+/** Where a place is on the page; for some text of a PDF only the page is known. */
 async function locate(
   q: QueryApplication,
+  paper: LiteratureDetail,
   source: Source | null,
   value: string,
   signal: AbortSignal,
@@ -62,16 +66,28 @@ async function locate(
     throw new ReadProblem(
       "这个位置认不出、已经失效、不是这一篇的，或者 PDF 现在读不了。place 要原样照抄；用 read 重新读可以拿到新的，只指到这一篇就去掉 place。",
     );
-  const whole = MARK_LIMITS.coordinate;
-  return page
-    ? { pdf: { sha256: source.sha256, page, rects: [[0, 0, whole, whole]] } }
-    : {
-        document: {
-          document_version_id: text.version!,
-          start_utf8: place.start,
-          end_utf8: place.end,
-        },
-      };
+  if (page) {
+    // The very lines `annotate` would mark; it refuses text it cannot place.
+    const found = await new Finder(q, paper, signal)
+      .passage(value, "")
+      .catch((error: unknown) => {
+        if (error instanceof ReadProblem) return null;
+        throw error;
+      });
+    return {
+      pdf: found?.pdf ?? {
+        ...{ sha256: source.sha256, page },
+        rects: [[0, 0, whole, whole]],
+      },
+    };
+  }
+  return {
+    document: {
+      document_version_id: text.version!,
+      start_utf8: place.start,
+      end_utf8: place.end,
+    },
+  };
 }
 
 async function chosen(
@@ -101,7 +117,8 @@ async function chosen(
       `在文献库里检索“${named(query)}”的结果`,
     ];
   }
-  const { literature, primary_pdf, deleted_at } = await findPaper(q, paper!),
+  const detail = await findPaper(q, paper!),
+    { literature, primary_pdf, deleted_at } = detail,
     { literature_id, metadata } = literature,
     name = `“${named(metadata.title ?? "（没有标题）")}”`;
   if (deleted_at)
@@ -111,11 +128,11 @@ async function chosen(
       ...primary_pdf.asset,
       text: primary_pdf.default_text ?? null,
     },
-    location = await locate(q, source, place, signal);
+    location = await locate(q, detail, source, place, signal);
   return [
     { kind: "literature", literature_id, location },
     "pdf" in location
-      ? `${name}。PDF 自带的文字没有坐标，只能指到第 ${location.pdf.page} 页这一整页；是哪一句，在对话里告诉使用者`
+      ? `${name}，第 ${location.pdf.page} 页${location.pdf.rects[0]?.[2] === whole ? "这一整页。这几行在页面上的位置对不准；是哪一句，在对话里告诉使用者" : "上的那几行"}`
       : `${name}里的那一段`,
   ];
 }

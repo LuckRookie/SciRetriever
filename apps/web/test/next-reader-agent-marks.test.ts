@@ -5,6 +5,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { createQueryApplication } from "../../server/src/bootstrap/application.js";
 import { annotate } from "../../server/src/mcp/annotate/annotate.js";
+import { LOCAL_KEY } from "../../server/src/mcp/key-tier.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
 
@@ -175,7 +176,11 @@ it("marks the words of a PDF where a person's own mark would lie", async () => {
               query,
               { paper: missingId, ...named },
               AbortSignal.timeout(60_000),
-              { maintenance: true, application: async () => app },
+              {
+                maintenance: true,
+                key: LOCAL_KEY,
+                application: async () => app,
+              },
             )
           ).content
             .map((c) => ("text" in c ? c.text : ""))

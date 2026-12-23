@@ -71,6 +71,7 @@ import {
   type keyOfRequest,
 } from "./key-tier.js";
 import { AGENT_TOOL_WORK } from "./agent-tools.js";
+import { submitPdfs } from "./work/get.js";
 import { serverInfo } from "./server-info.js";
 import { isWholeArgumentError, parseWholeArguments } from "./envelope-parse.js";
 import { createIntakeWithdrawal } from "./intake-withdrawal.js";
@@ -747,19 +748,11 @@ export function createMcpServer(options: McpOptions = {}) {
     if (name === "acquire_pdf") {
       const a = await application();
       if (!a.jobService || !a.processingTasks) unavailable();
-      const job = await a.jobService.create({
-        target_kind: "selector",
-        selector: {
-          kind: "literatures",
-          literature_ids: (args.literature_ids as string[]).map(
-            parseLiteratureId,
-          ),
-        },
-        goal: "pdf",
-        policy_version: "mcp-pdf-v2",
-        policy: { max_retries: 0 },
-        idempotency_key: args.idempotency_key as string,
-      });
+      const job = await submitPdfs(
+        a,
+        (args.literature_ids as string[]).map(parseLiteratureId),
+        args.idempotency_key as string,
+      );
       await a.processingTasks.start(job.job_id);
       return { job_id: job.job_id, status: job.status };
     }
@@ -1036,7 +1029,7 @@ export function createMcpServer(options: McpOptions = {}) {
       const needs = classifyMcpToolCall(name, args);
       if (!needs) throw new McpValidationError("unknown-tool");
       if (!agentKeyTierCovers(key.tier, needs))
-        return beyondKeyTier(name, key, needs);
+        return beyondKeyTier(AGENT_TOOL_WORK.has(name), key, needs);
       if (
         name === "document_read" &&
         typeof args.operation === "string" &&
@@ -1113,7 +1106,11 @@ export function createMcpServer(options: McpOptions = {}) {
           : machineActor("mcp"));
       return await withActivity({ actor }, async () =>
         work
-          ? work(await reading(), args, signal, { ...options, application })
+          ? work(await reading(), args, signal, {
+              ...options,
+              application,
+              key,
+            })
           : isImageTool
             ? callImageTool(name, args, signal)
             : result(await call(name, args, signal)),

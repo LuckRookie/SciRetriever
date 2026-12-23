@@ -1,9 +1,5 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
-  parseLibrarySearchRequest,
-  type LiteratureSearchItem,
-} from "@sciretriever/contracts";
-import {
   createBibliographyStreamEncoder,
   type BibliographyFormat,
 } from "../literature/bibliography.js";
@@ -16,7 +12,7 @@ import {
 import { codeOf, inWords, lines, type AgentWork } from "./agent-tool.js";
 import { folderNamed } from "./find/names.js";
 import { quote } from "./folders.js";
-import { idOf, papersNamed, type NamedPaper } from "./papers.js";
+import { idOf, papersIn, papersNamed, type NamedPaper } from "./papers.js";
 import { args, quoted, said } from "./read/voice.js";
 
 const MOST = 500;
@@ -107,28 +103,18 @@ export const exportPapers: AgentWork = (q, input, signal) =>
         `papers 和 folder 写一个，${papers ? "不能都写" : more ? "接着取时也要照上次写" : "现在都没有写"}。`,
       );
     const place = folder ? await folderNamed(q, folder, signal) : null;
-    let all: NamedPaper[] = [];
+    let all: readonly NamedPaper[] = [];
     if (place && place.total_count > FOLDER_MOST)
       throw new ReadProblem(
         `文件夹${quote(place.path)}和它下面共 ${place.total_count} 篇，超过 ${FOLDER_MOST} 篇，没有导出。网页一次最多 1,000 篇，也导不了整个。folder 写它的下级文件夹，分开导；没有下级的，请使用者先分成几个。`,
       );
     if (place) {
-      const { query } = parseLibrarySearchRequest({
-        query: {
-          folder: { id: place.folder_id, include_descendants: true },
-          collection_scope: "all",
-        },
-      });
-      await q.query!.forEachSelectionPage(
-        query,
-        (items: readonly LiteratureSearchItem[]) => void all.push(...items),
-        { signal },
-      );
+      all = await papersIn(q, place.folder_id, signal);
       if (!all.length)
         throw new ReadProblem(
           `文件夹${quote(place.path)}和它下面都没有文献，没有可以导出的。`,
         );
-    } else all = [...(await papersNamed(q, papers))];
+    } else all = await papersNamed(q, papers);
     // The order is the same each time, and so is the code while nothing moved.
     const code = codeOf([format, String(bare), ...all.map(idOf)]),
       [, from = "0", known] =

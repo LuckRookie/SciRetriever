@@ -12,6 +12,9 @@ import { ORGANIZE_TOOL, organizePapers } from "./organize.js";
 import { CHECK_QUOTE_TOOL, checkQuote } from "./quote/checker.js";
 import { READ_TOOL } from "./read/arguments.js";
 import { readPaper } from "./read/reader.js";
+import { DISCOVER_TOOL, discoverPapers } from "./work/discover.js";
+import { GET_TOOL, getMaterial } from "./work/get.js";
+import { PROCESS_TOOL, processPapers } from "./work/process.js";
 
 /** The tools made for what agents have to get done (ADR 0087). */
 export const AGENT_TOOLS = [
@@ -24,6 +27,9 @@ export const AGENT_TOOLS = [
   EXPORT_TOOL,
   ADD_TOOL,
   JOBS_TOOL,
+  GET_TOOL,
+  DISCOVER_TOOL,
+  PROCESS_TOOL,
 ];
 /** Those about the open Web pages, which only HTTP has. */
 export const PAGE_TOOLS = [LOOK_TOOL, SHOW_TOOL];
@@ -40,6 +46,9 @@ export const AGENT_TOOL_WORK: ReadonlyMap<string, AgentWork> = new Map<
   [EXPORT_TOOL.name, exportPapers],
   [ADD_TOOL.name, addPapers],
   [JOBS_TOOL.name, manageJobs],
+  [GET_TOOL.name, getMaterial],
+  [DISCOVER_TOOL.name, discoverPapers],
+  [PROCESS_TOOL.name, processPapers],
   [LOOK_TOOL.name, lookAtPages],
   [SHOW_TOOL.name, showToPerson],
 ]);

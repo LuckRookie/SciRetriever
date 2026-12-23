@@ -19,7 +19,7 @@ import { placesOf } from "../quote/compare.js";
 import { NO_PDF, pdfProblem } from "../read/card.js";
 import { Materials, type Parsed, type Source } from "../read/material.js";
 import { textOf } from "../read/passages.js";
-import { NOTICE, quoted, said } from "../read/voice.js";
+import { quoted, said } from "../read/voice.js";
 
 const LISTED = 10;
 const AROUND = 80;
@@ -173,7 +173,7 @@ export class Finder {
     if (count > 1)
       throw refuse(
         `这几个字在这篇里有 ${count} 处${count > LISTED ? `，列出前 ${places.length} 处` : ""}。看前后文选一处，把方括号里的写成 place 再调用一次；分不清是哪一处就问使用者。`,
-        lines([said(NOTICE), ...places.map((s) => this.shown(s))]),
+        lines(places.map((s) => this.shown(s))),
       );
     return places[0] ?? this.nearest(words);
   }

@@ -341,7 +341,7 @@ Chrome 可更新该 Profile 的站点状态，`persisted=false` 只表示没有�
 只有全部适用自动路线都正常结束，且不存在 deferred、action-required、配置、Network、权限或清理
 错误时，系统才提交 `NoPrimaryPdf`。后续 Parser/LLM 失败不会撤销已经发布的 PDF。
 
-常用入口：MCP `acquire_pdf {literature_ids}`（1–100 篇）为明确的文献提交获取；按筛选或批次的范围用 `create_task` 的 `{kind:"acquire-pdf",idempotency_key,selector,policy?}` 保存，核对范围后用 `control_task` 的 run 启动。进度、来源结果与获取轨迹用 `read_task` / `inspect_task` 读取。图片、prompt、页面正文、完整 URL、Cookie、Profile 路径和 PDF 字节不会进入 Catalog、仓库或普通日志。
+常用入口：MCP `get` 的 `what: "pdf"`（最多 200 篇或一个文件夹）；按筛选或批次的范围用 `create_task` 的 `{kind:"acquire-pdf",idempotency_key,selector,policy?}` 保存，核对范围后用 `control_task` 的 run 启动。进度、来源结果与获取轨迹用 `read_task` / `inspect_task` 读取。图片、prompt、页面正文、完整 URL、Cookie、Profile 路径和 PDF 字节不会进入 Catalog、仓库或普通日志。
 
 ### 失败诊断
 

@@ -1218,13 +1218,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     "acquire_pdf",
     "Submit USER-REQUESTED PDF acquisition for explicit literature IDs using configured public/API/Browser routes. Software items (software: true) are settled immediately as skipped (software-item) before any channel. Returns a durable job reference, not a PDF-success claim.",
     object({
-      literature_ids: {
-        type: "array",
-        items: id,
-        minItems: 1,
-        maxItems: 100,
-        uniqueItems: true,
-      },
+      literature_ids: { ...idList1000, maxItems: 100 },
       idempotency_key: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,128}$" },
     }),
     WRITE_EXTERNAL,
@@ -1498,7 +1492,9 @@ export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "export",
   "tags_query",
   "add",
-  "acquire_pdf",
+  "get",
+  "discover",
+  "process",
   "jobs",
 ] as const;
 
@@ -1585,6 +1581,7 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
       "discover_metadata",
       "discover_citations",
       "lookup_metadata",
+      "acquire_pdf",
       "acquire_pdf_preview",
       "begin_pdf_upload",
       "append_pdf_upload",

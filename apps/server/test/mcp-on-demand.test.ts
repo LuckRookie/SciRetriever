@@ -60,7 +60,9 @@ const SPEC_CORE_TOOLS = [
   "export",
   "tags_query",
   "add",
-  "acquire_pdf",
+  "get",
+  "discover",
+  "process",
   "jobs",
 ] as const;
 
@@ -82,6 +84,7 @@ const MOVED_TO_ON_DEMAND = [
   "library_trash_manage",
   "archive_manage",
   "uncollect_literatures",
+  "acquire_pdf",
   "acquire_pdf_preview",
   "discover_metadata",
   "discover_citations",
@@ -160,6 +163,7 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "discover_metadata",
     "discover_citations",
     "lookup_metadata",
+    "acquire_pdf",
     "acquire_pdf_preview",
     "begin_pdf_upload",
     "append_pdf_upload",
@@ -264,7 +268,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(125);
+    expect(catalogNames.length).toBe(128);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
     for (const promoted of ["find", "check_quote", "jobs", "annotate"])
       expect(HTTP_CORE_TOOL_NAMES).toContain(promoted);
@@ -313,7 +317,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_CORE_TOOL_NAMES.map((name) => declared.get(name)!),
       ...HTTP_DISCOVERY_TOOLS,
     ];
-    expect(listed).toHaveLength(18);
+    expect(listed).toHaveLength(20);
     for (const item of listed) {
       expect(
         (item.description ?? "").length,
@@ -360,9 +364,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         stdioClient.connect(sClientTr),
       ]);
 
-      // HTTP tools/list: exactly 18 tools (14 core + 4 discovery) and <= 28,000 chars serialized.
+      // HTTP tools/list: exactly 20 tools (16 core + 4 discovery) and <= 28,000 chars serialized.
       const httpList = await httpClient.listTools();
-      expect(httpList.tools).toHaveLength(18);
+      expect(httpList.tools).toHaveLength(20);
       expect(httpList.tools.map((t) => t.name)).toEqual([
         ...SPEC_CORE_TOOLS,
         "more_tools",

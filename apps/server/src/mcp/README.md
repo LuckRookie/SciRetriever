@@ -4,7 +4,7 @@
 
 ## 内容入口
 
-- [server.ts](server.ts)：共用 MCP 服务、工具调用与对象生命周期；HTTP 连接借用 Web owner、每次调用按它自己那把钥匙的档位核对，固定审计身份 `mcp:web-key`，`tools/list` 只列出核心工具（`HTTP_CORE_TOOL_NAMES`）与 `more_tools`、`call_readonly_tool`、`call_write_tool`、`call_tool`（`call_write_tool` 的别名）；其余工具按 `HTTP_ON_DEMAND_TOPICS` 的 9 个类别按需取用（`more_tools` 支持 `{}`、`{topic}` 与单工具完整定义 `{tool}`），服务端按“工具 + 具体操作”的访问分类表校验（`call_readonly_tool` 只放行只读，`call_write_tool`/`call_tool` 放行已登记的写入/联网/加工及只读按需工具），复用与直接调用相同的校验、执行、错误、审计与操作记录路径，关闭连接不关闭共享 owner；stdio 照旧列出全部工具且不提供 `more_tools`/`call_*_tool`。`discover_metadata`（`providers` 可省略，省略时用配置默认来源；回执含 `{job_id, scan_limit?, providers}` 标明生效上限）、`discover_citations`（支持单个 `seed_literature_id` 或 1–1,000 个 `seed_literature_ids`，`direction` 默认 `both`，`result_limit` 省略时默认 `200`、显式传 `null` 不限；回执含 `{job_id, result_limit, scan_limit}`）与 `lookup_metadata` 准入后保存并在服务进程启动元数据任务，立即返回。
+- [server.ts](server.ts)：共用 MCP 服务、工具调用与对象生命周期；HTTP 连接借用 Web owner、每次调用按它自己那把钥匙的档位核对，固定审计身份 `mcp:web-key`，`tools/list` 只列出核心工具（`HTTP_CORE_TOOL_NAMES`）与 `more_tools`、`call_readonly_tool`、`call_write_tool`、`call_tool`（`call_write_tool` 的别名）；其余工具按 `HTTP_ON_DEMAND_TOPICS` 的 9 个类别按需取用（`more_tools` 支持 `{}`、`{topic}` 与单工具完整定义 `{tool}`），服务端按“工具 + 具体操作”的访问分类表校验（`call_readonly_tool` 只放行只读，`call_write_tool`/`call_tool` 放行已登记的写入/联网/加工及只读按需工具），复用与直接调用相同的校验、执行、错误、审计与操作记录路径，关闭连接不关闭共享 owner；stdio 照旧列出全部工具且不提供 `more_tools`/`call_*_tool`。`discover_metadata`、`discover_citations` 与 `lookup_metadata` 准入后保存并在服务进程启动元数据任务，立即返回。
 - [access-classification.ts](access-classification.ts)：MCP 工具 + 具体操作的访问分类表（`MCP_TOOL_ACCESS_TABLE`、`classifyMcpToolCall`、`assertMcpAccessTableComplete`），每项直接写档位（`read` / `organize-intake` / `network-process`），供钥匙分档检查（`server.ts` 的 `invokeTool`，所有调用的唯一入口）与 `call_readonly_tool` 共用，启动时校验与已声明工具集合一致。
 - [key-tier.ts](key-tier.ts)：钥匙档位在 MCP 里的三件事：把请求的钥匙（档位与名字）随 SDK 的 `authInfo` 交给它带来的调用，连接时的说明，档位不够时的回答（文字工具一句话，其他工具 `failure`）。
 - [public-configuration.ts](public-configuration.ts)：`configuration_read` 专用的公开配置快照投影（`readMcpPublicConfigurationSnapshot`），多账号复用 `LayeredConfigurationOwner.readPublicSnapshot()`、单库读取后再经字段白名单裁剪，不输出凭据、密钥、私有服务/代理地址或服务器路径。
@@ -21,7 +21,8 @@
 - [folders.ts](folders.ts)：`folders` 工具：列出、新建、改名、移动、删除文件夹；写操作经 `executeMaintenance`，与 `folders_manage` 同一条路。
 - [organize.ts](organize.ts)：`organize` 工具：先把文献、文件夹、标签和书目全部核对，排成一串改动，再逐项经 `executeMaintenance` 写；只因某一篇而整批被拒时改为逐篇，说明哪几篇没成。
 - [export.ts](export.ts)：`export` 工具：书目按次给出，`more` 只记位置和范围的校验码。
-- [papers.ts](papers.ts)：一批 id 和 DOI 认成文献，一次读完，写错的全部说出来。
+- [work/](work/README.md)：`get`、`discover`、`process` 工具：取 PDF、解析、翻译，到外面找，运行算子。
+- [papers.ts](papers.ts)：一批 id 和 DOI 认成文献，一次读完，写错的全部说出来；一个文件夹里的文献。
 - [agent-tools.ts](agent-tools.ts)：上面几个工具的登记表；`tools.ts` 取定义，`server.ts` 按名字转交。
 - [agent-arguments.ts](agent-arguments.ts)：这些工具共用的参数检查；`ReadProblem` 的文字就是给 Agent 的说明。
 - [agent-tool.ts](agent-tool.ts)：`read` 以外几个工具共用的返回拼法、错误说明、截短与署名行，以及服务交给工具的写入口和打开着的网页（`AgentHost`）。

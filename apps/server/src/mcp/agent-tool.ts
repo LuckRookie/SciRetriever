@@ -9,6 +9,7 @@ import { createLogger } from "../logging/index.js";
 import { plainText } from "../retrieval/readable-text.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import { ReadProblem } from "./agent-arguments.js";
+import type { HeldKey } from "./key-tier.js";
 import type { SharedViewService } from "../workbench/shared-view.js";
 import { named, NOTICE, quoted, said, type Answer } from "./read/voice.js";
 
@@ -19,6 +20,8 @@ export interface AgentHost {
   readonly application: () => Promise<Application>;
   /** How long `add` stands and waits; tests give less. */
   readonly patience?: number;
+  /** The key of this very call, which may be too little for what it leads to. */
+  readonly key: HeldKey;
   /** The open Web pages; none over stdio. */
   readonly sharedView?: SharedViewService;
 }
@@ -56,16 +59,20 @@ export async function inWords(
     );
   } catch (error) {
     // The server reports a damaged catalog with its own maintenance advice.
-    if (catalogCorruption(error)) throw error;
+    const cause = (error instanceof ReadProblem && error.cause) || error;
+    if (catalogCorruption(cause)) throw cause;
     let text = failed,
       list = "";
     if (error instanceof ReadProblem) ({ message: text, list = "" } = error);
     else if (signal.aborted) text = "这次查找被取消了。";
-    else
+    if (!(cause instanceof ReadProblem) && !signal.aborted)
       logger.warn("agent tool failed", {
-        code: error instanceof Error ? error.message.slice(0, 120) : "unknown",
+        code: cause instanceof Error ? cause.message.slice(0, 120) : "unknown",
       });
-    return say(said(quoted(text)) + (list && `\n${list}`), true);
+    return say(
+      [said(quoted(text)), ...(list ? [said(NOTICE), list] : [])].join("\n"),
+      true,
+    );
   }
 }
 /** What there is to say, one line each. */

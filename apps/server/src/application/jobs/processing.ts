@@ -638,7 +638,7 @@ export class ProcessingTaskService {
         ).some((w) => q.isWorkShared?.(w)))
     );
   }
-  private async assertQuota(
+  async assertQuota(
     category: QuotaCategory,
     signal?: AbortSignal,
     work?: import("../../configuration/owner.js").ModelWork,

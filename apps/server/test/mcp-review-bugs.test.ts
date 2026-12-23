@@ -87,7 +87,10 @@ describe("MCP and task review bug regressions (Task 25)", () => {
     // Only these also write; a server started to read refuses that itself.
     for (const t of QUERY_TOOLS.filter(
       (t) =>
-        !["add", "annotate", "folders", "jobs", "organize"].includes(t.name),
+        ![
+          ...["add", "annotate", "folders", "jobs", "organize"],
+          ...["get", "discover", "process"],
+        ].includes(t.name),
     )) {
       expect(t.annotations?.readOnlyHint, t.name).toBe(true);
       expect("destructiveHint" in (t.annotations ?? {}), t.name).toBe(false);
@@ -134,6 +137,9 @@ describe("MCP and task review bug regressions (Task 25)", () => {
       ).toBe(false);
     }
     for (const externalWrite of [
+      "get",
+      "discover",
+      "process",
       "acquire_pdf",
       "discover_metadata",
       "add_literatures",

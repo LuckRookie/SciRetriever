@@ -9,9 +9,9 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp tools/list
 python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json"
 ```
 
-本篇用到的按需取用工具在 `reading`（`search_library`、`document_read`、`document_inspect`、`document_annotation`、`archive_query`、`archive_manage`、`shared_view_show`）、`organize`（`library_facets`、`library_exact_count`、`library_trash_query`、`recognize_literatures`）、`intake`（`import_bibliography`、`intake_batches`、`intake_batch_status`、`intake_batch_report`、`discover_metadata`、`discover_citations`、`acquire_pdf_preview`）与 `tasks`（`usage_estimate`）几类；只读按需工具用 `call_readonly_tool` 调用，写入/联网工具用 `call_write_tool`（旧名 `call_tool` 为别名）。
+本篇用到的按需取用工具在 `reading`（`search_library`、`document_read`、`document_inspect`、`document_annotation`、`archive_query`、`archive_manage`、`shared_view_show`）、`organize`（`library_facets`、`library_exact_count`、`library_trash_query`、`recognize_literatures`）、`intake`（`import_bibliography`、`intake_batches`、`intake_batch_status`、`intake_batch_report`）几类；只读按需工具用 `call_readonly_tool` 调用，写入/联网工具用 `call_write_tool`（旧名 `call_tool` 为别名）。
 
-其中 `find.json` 例如 `{"query":"<检索词>","limit":20}`。脚本每次调用都打开会话、执行、再关闭；输出是一个 JSON-RPC 对象，`find`、`read`、`check_quote`、`annotate`、`look`、`show`、`folders` 的结果是 `result.content` 里的文字，其余工具的在 `result.structuredContent` 里。
+其中 `find.json` 例如 `{"query":"<检索词>","limit":20}`。脚本每次调用都打开会话、执行、再关闭；输出是一个 JSON-RPC 对象，`find`、`read`、`check_quote`、`annotate`、`look`、`show`、`folders`、`organize`、`export`、`get`、`discover`、`process` 的结果是 `result.content` 里的文字，其余工具的在 `result.structuredContent` 里。
 
 ## 文献库与候选
 
@@ -55,9 +55,9 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json
 
 使用者要“找某个主题的文献”或“把这几篇的参考文献、被引文献找出来”时：
 
-1. 问清范围：主题词或起点文献、要多少、引用扩展往外几层。范围越大带回的越多，一层引用扩展就可能是几千篇。
-2. 主题搜索用 `discover_metadata`，引用扩展用 `discover_citations`（均在 `intake` 一类，经 `call_write_tool` 调用；一次 1–1,000 篇起点 `seed_literature_ids`，`direction` 取参考文献、被引或两个方向 `both`，`result_limit` 省略时默认 200，显式传 `null` 表示不限）。主题搜索要写明用哪些书目来源：先读 `status`，它的 `metadata_sources.topic_search` 列出当前可用的来源名；列表为空时告诉使用者先在设置里配置书目来源，不要自己猜一个名字。两者只存书目和引用关系，不下载 PDF。它们会访问外部的书目来源，使用者没有同意联网时先问。
-3. 提交后立即返回任务编号 `{job_id}` 与本次实际生效的上限（`discover_metadata` 带 `scan_limit` / `providers`，`discover_citations` 带 `result_limit` 与 `scan_limit`），按编号用 `jobs` 查进度与结果，不因等待而重复提交。结果是一份操作报告，不保证相关。带回来的文献是**候选**，不在文献库里：告诉使用者带回了多少篇、怎样看（网页“文献库”页顶部的候选篇数，或 `find` 加 `which: "candidates"`）。
+1. 问清范围：主题词或起点文献、要多少。使用者没有同意联网时先问。
+2. 用 `discover`：`topic`（可加 `years`）按主题，`from_papers` 加 `direction` 按引用关系，只查一层。返回写明用了哪些来源、哪个没成；没有可用的来源时，它会说在网页哪里配置。
+3. 找到的不保证相关，都是**候选**，不在文献库里：告诉使用者带回了多少篇、怎样看（网页“文献库”页顶部的候选篇数，或 `find` 加 `which: "candidates"`）。要指定来源或往外多查几层，用 `intake` 一类的 `discover_metadata`、`discover_citations`。
 4. 不要替使用者把候选整批加入文献库。他挑出要的，再按下一节加入。
 
 ## 整理文献库
@@ -75,18 +75,13 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json
 
 这两件事要联网、可能用到使用者的机构订阅，解析全文还要调用解析服务和模型并产生费用。每一件都要使用者明确同意，同意只对他说的那批文献有效。
 
-**获取 PDF。**
+都用 `get`：`what` 写 `pdf`、`full_text` 或 `translation`，范围写 `papers` 或 `folder`，已经有的它不会重做。要花钱的，和超过 10 篇的 PDF，第一次调用只说明要做几篇、大约多少用量，并给确认码；把这些告诉使用者，他同意后带上确认码再调用。只是要读一篇有 PDF 的文献，直接 `read`，不用先解析。
 
-1. 先确定范围：按编号预览时，已经有 PDF 的文献也算在要处理的篇数里，所以先用检索或文献详情把还没有 PDF 的挑出来，再用 `acquire_pdf_preview`（`intake` 一类，经 `call_readonly_tool` 调用）看这一批有多少篇；软件条目（`software: true`，例如 Zotero 导入的无出版形式、无标识且无主 PDF 的代码仓库）进入任务后会在渠道之前直接跳过（`software-item`），不会找 PDF。提交只接受文献编号，一次最多 100 篇，多的分几次。
-2. 把范围告诉使用者，得到同意后用 `acquire_pdf` 提交。
-3. 返回的是一个任务，不代表拿到了 PDF。按任务编号用 `jobs` 查进度；结束后报告拿到几篇、没拿到的原因分别是什么。没拿到的不要反复重试，按 [tasks.md](tasks.md) 里“取不到 PDF 之后”给使用者几条路，由他决定。
+**获取 PDF。** 返回的是任务，不代表拿到了 PDF。结束后报告拿到几篇、没拿到的原因分别是什么；没拿到的按 [tasks.md](tasks.md) 里“取不到 PDF 之后”给使用者几条路，不要反复重试。
 
 **解析全文。** 解析全文把 PDF 变成可检索、可引用的全文，依次做解析、整理、逐页校订、分层、书目、标签、翻译和译文对齐等步骤。翻译和对齐失败不影响全文可用，会留一条“需处理”。
 
-1. 先用 `usage_estimate`（`kind: archive`）估算这一批的用量。没有历史数据时会返回未知，照实告诉使用者。
-2. 把篇数和估算交给使用者，得到同意后用 `archive_manage`（`reading` 一类，经 `call_write_tool` 调用）的 `build` 发起。只对有 PDF 的文献有效。
-3. 用 `archive_query` 或任务编号查进度，不因等待而重复提交。建档不会停下等人：某一步出问题时，跳过这一步和依赖它的步骤，其余照做，跳过的记进“需处理”。结束后读出“需处理”的条目，告诉使用者哪篇、哪一步、为什么；他改好条件（例如配置好模型）后用 `archive_manage`（`reading` 一类，经 `call_write_tool` 调用）的 `resolve {issue_ids, resolution: "redo"}` 重做这几步，已做完的不重做；他不打算处理的用 `resolution: "acknowledge"` 忽略。重做会再调用模型，先问。
-4. 中断的用 `resume` 接着做，不重新 `build`。
+某一步出问题时，跳过这一步和依赖它的步骤，其余照做，跳过的记进“需处理”。结束后用 `archive_query` 读出这些条目，告诉使用者哪篇、哪一步、为什么；他改好条件（例如配置好模型）后用 `archive_manage`（`reading` 一类）的 `resolve {issue_ids, resolution: "redo"}` 重做这几步，已做完的不重做；不打算处理的用 `resolution: "acknowledge"` 忽略。重做会再调用模型，先问。
 
 ## 提交其他任务
 

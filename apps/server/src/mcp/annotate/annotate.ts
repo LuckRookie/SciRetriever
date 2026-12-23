@@ -32,7 +32,7 @@ import {
   noteLines,
   paperNotes,
 } from "../read/parts.js";
-import { args, NOTICE, quoted, said, type Answer } from "../read/voice.js";
+import { args, quoted, said, type Answer } from "../read/voice.js";
 import { Finder } from "./stretch.js";
 
 /** What the Web page marks with until another is chosen. */
@@ -162,7 +162,7 @@ class Annotator {
       if (codeOf(error) !== "note-revision-conflict") throw error;
       throw new ReadProblem(
         "没有改。刚才有人改过这条笔记，照写会盖掉他的内容。现在的内容在下面：和要写的合在一起，再调用一次。",
-        lines([said(NOTICE), noteLines((await this.held(id)).note!)]),
+        noteLines((await this.held(id)).note!),
       );
     }
     return { head: `改好了：笔记 id ${id}。`, body: before(body) };

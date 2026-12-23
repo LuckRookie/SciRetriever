@@ -16,6 +16,7 @@ import {
 } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { classifyMcpToolCall } from "../src/mcp/access-classification.js";
+import { LOCAL_KEY } from "../src/mcp/key-tier.js";
 import { manageFolders } from "../src/mcp/folders.js";
 import { contentsList } from "../src/mcp/read/material.js";
 import { createMcpServer } from "../src/mcp/server.js";
@@ -561,7 +562,20 @@ describe("look, show and folders", () => {
     )![1]!;
     expect(
       (await ask("show", { paper: id.pdf, place: inPdf, note })).text,
-    ).toContain("只能指到第 2 页这一整页");
+    ).toContain("第 2 页上的那几行");
+    const lines = (
+      (await http.callTool({ name: "shared_view_query", arguments: {} }))
+        .structuredContent as { result: SharedViewQueryResult }
+    ).result.shows[0]!.target as unknown as {
+      location: { pdf: { page: number; rects: number[][] } };
+    };
+    // A line of text in the upper part of an A4 page, not the whole of it.
+    expect(lines.location.pdf.page).toBe(2);
+    for (const [, y, width, height] of lines.location.pdf.rects) {
+      expect(y! + height!).toBeLessThan(200);
+      expect(width).toBeLessThan(560);
+      expect(height).toBeLessThan(30);
+    }
     await make("给人看的");
     expect((await ask("show", { folder: "给人看的", note })).text).toContain(
       "文件夹“给人看的”",
@@ -757,7 +771,7 @@ describe("look, show and folders", () => {
         blind,
         { do: "create", name: "Told", parent: "Shelf" },
         stop.signal,
-        { maintenance: true, application: async () => app },
+        { maintenance: true, key: LOCAL_KEY, application: async () => app },
       );
       expect(done.isError).not.toBe(true);
       expect(text(done)).toContain("建好了：“Shelf / Told”");
@@ -768,6 +782,7 @@ describe("look, show and folders", () => {
         new AbortController().signal,
         {
           maintenance: true,
+          key: LOCAL_KEY,
           application: async () => {
             throw new Error("synthetic loss");
           },
