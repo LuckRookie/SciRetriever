@@ -327,6 +327,8 @@ export interface WorkbenchHttpOptions {
     ): Promise<unknown>;
     /** Ordinary configuration revision captured by the owning Application at startup. */
     readonly runtime_revision?: string;
+    /** The same of what is saved, when `read` gives only the layer this account edits. */
+    savedRevision?(): Promise<string>;
     /** Active layer source for parsing and agents captured at startup (spec §10.2). */
     readonly runtime_services?: ConfigurationServicesSource;
     /** Resolved per-work model assignments captured at startup (ADR 0082 / spec §10.3). */
@@ -657,7 +659,7 @@ function configurationServiceFields(
       : {}),
   };
 }
-function runtimeConfigurationState(
+async function runtimeConfigurationState(
   configuration: WorkbenchConfigurationOptions,
   snapshot: TypeScriptConfigurationSnapshot,
   routes?: AcquisitionRouteState,
@@ -666,7 +668,8 @@ function runtimeConfigurationState(
   const current =
     configuration.runtime_revision === undefined
       ? null
-      : snapshot.revision === configuration.runtime_revision;
+      : ((await configuration.savedRevision?.()) ?? snapshot.revision) ===
+        configuration.runtime_revision;
   const capabilities = configuration.runtime_capabilities ?? null;
   const capabilityRestartRequired =
     capabilities === null
@@ -737,7 +740,12 @@ async function configurationSnapshotPayload(
   ]);
   return {
     snapshot,
-    ...runtimeConfigurationState(configuration, snapshot, routes, projection),
+    ...(await runtimeConfigurationState(
+      configuration,
+      snapshot,
+      routes,
+      projection,
+    )),
   };
 }
 function object(
@@ -2782,11 +2790,11 @@ export async function startWorkbenchHttp(
         json(response, 200, {
           snapshot,
           status,
-          ...runtimeConfigurationState(
+          ...(await runtimeConfigurationState(
             options.configuration,
             snapshot,
             status.acquisition_routes,
-          ),
+          )),
         });
         return;
       }
@@ -2868,7 +2876,7 @@ export async function startWorkbenchHttp(
           credential_effective_at: "next-external-request",
           in_flight_credential_action: "may-complete",
           ...(snapshot
-            ? runtimeConfigurationState(
+            ? await runtimeConfigurationState(
                 options.configuration,
                 snapshot,
                 status.acquisition_routes,

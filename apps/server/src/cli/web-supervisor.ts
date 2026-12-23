@@ -763,23 +763,14 @@ class ManagedLibraryProcess {
     return this.childExited;
   }
 
-  sendSessionRevoked(sessionId: string): void {
+  /** To the library's process, when it is open. */
+  tell(command: string, fields: object = {}): void {
     if (!this.isOpen || !this.child) return;
     this.post(this.child, {
-      command: "session-revoked",
+      command,
       version: 1,
       generation: this.generation,
-      session_id: sessionId,
-    });
-  }
-
-  sendQuotaAvailable(category: QuotaCategory): void {
-    if (!this.isOpen || !this.child) return;
-    this.post(this.child, {
-      command: "quota-available",
-      version: 1,
-      generation: this.generation,
-      category,
+      ...fields,
     });
   }
 
@@ -1347,18 +1338,16 @@ class ManagedLibraryProcess {
         const sections = Array.isArray(message.sections)
           ? message.sections.filter((s): s is string => typeof s === "string")
           : [];
-        void (
-          this.alwaysOn && this.ctx.onAdminConfigPublished
-            ? this.ctx.onAdminConfigPublished(sections).catch(() => undefined)
-            : Promise.resolve()
-        ).finally(() => {
-          this.post(worker, {
-            command: "system-config-published-ack",
-            version: 1,
-            generation,
-            nonce,
+        void Promise.resolve(this.ctx.onAdminConfigPublished?.(sections))
+          .catch(() => undefined)
+          .finally(() => {
+            this.post(worker, {
+              command: "system-config-published-ack",
+              version: 1,
+              generation,
+              nonce,
+            });
           });
-        });
       } else if (message.event === "cancel") {
         const request = message.request as { request_id?: unknown };
         const accepted =
@@ -2032,7 +2021,7 @@ export async function startWebSupervisor(
         defaults[category],
       );
       if (check.allowed) {
-        lib.sendQuotaAvailable(category);
+        lib.tell("quota-available", { category });
       }
     }
   }
@@ -2063,7 +2052,7 @@ export async function startWebSupervisor(
           defaults[category],
         );
         if (check.allowed) {
-          lib.sendQuotaAvailable(category);
+          lib.tell("quota-available", { category });
         }
       }
     }
@@ -2243,6 +2232,8 @@ export async function startWebSupervisor(
         ...(account.role === "admin"
           ? {
               onAdminConfigPublished: async (sections: readonly string[]) => {
+                // Its own save it applies by itself; another's it hears of here.
+                if (!alwaysOn) libraries.get(adminAccountId)?.tell("saved");
                 if (sections.includes("accounts")) await refreshAllOpenQuotas();
                 const isOther = (o: ManagedLibraryProcess) =>
                   !o.alwaysOn && o.accountId !== account.account_id;
@@ -2520,7 +2511,9 @@ export async function startWebSupervisor(
         return lib.verifyClient(sessionId, clientId, csrf);
       },
       onSessionRevoked: (accountId, sessionId) => {
-        libraries.get(accountId)?.sendSessionRevoked(sessionId);
+        libraries.get(accountId)?.tell("session-revoked", {
+          session_id: sessionId,
+        });
       },
       getAccountUsage: async (accountId) => {
         const account = store.findAccountById(accountId);

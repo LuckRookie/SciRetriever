@@ -146,8 +146,8 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
    * by itself; for a member their layer alone, whatever the system layer does.
    */
   private async due(binding: string): Promise<string | null> {
-    const { owner, runtime } = this.sources!,
-      { paths } = (await owner.read()).configuration;
+    const { owner, library, runtime } = this.sources!,
+      { paths } = (await library.read()).configuration;
     if (
       binding === this.current.current_binding_revision ||
       JSON.stringify(paths) !== JSON.stringify(runtime!.configuration.paths)
@@ -161,7 +161,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
   private async settle(): Promise<void> {
     const pending = this.current;
     try {
-      await preflightConfigurationBeforeApply(this.sources!.owner);
+      await preflightConfigurationBeforeApply(this.sources!.library);
       const { binding_revision, blockers } = await this.inspect(),
         due = await this.due(binding_revision);
       if (
@@ -206,7 +206,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
     // Check the target before anything waits on it; then look again for a
     // request that started meanwhile, so concurrent requests still coalesce.
     try {
-      await preflightConfigurationBeforeApply(this.sources.owner);
+      await preflightConfigurationBeforeApply(this.sources.library);
     } catch (error) {
       if (!HANDING_OVER.includes(this.current.state)) this.refuse(error);
       throw error;
@@ -297,7 +297,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
         ),
       },
       binding_revision: directory.binding_revision,
-      catalog: (await this.sources.owner.read()).configuration.paths
+      catalog: (await this.sources.library.read()).configuration.paths
         .catalog_path!,
     };
   }

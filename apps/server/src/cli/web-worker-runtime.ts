@@ -497,13 +497,12 @@ export function runWebWorker(
         return;
       }
       if (m.command === "system-config-published-ack") {
-        const ack = publishAcks.get(String(m.nonce));
-        if (ack) {
-          publishAcks.delete(String(m.nonce));
-          ack();
-        }
+        const nonce = String(m.nonce);
+        publishAcks.get(nonce)?.();
+        publishAcks.delete(nonce);
         return;
       }
+      if (m.command === "saved") return void lifecycle?.saved();
       if (m.command === "session-revoked") {
         if (typeof m.session_id === "string" && m.session_id.length) {
           running?.revokeAuthSession?.(m.session_id);

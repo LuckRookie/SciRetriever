@@ -8,6 +8,7 @@ import { RestartAdmission } from "../src/application/restart-admission.js";
 import type { WebSupervisor } from "../src/cli/web-supervisor.js";
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
 import {
+  apply,
   client,
   createParsing,
   start,
@@ -46,6 +47,42 @@ async function save(c: Client, changes: Configuration) {
     sections: Object.keys(changes),
   });
   expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+}
+/** A new account that has set its own password. */
+async function account(
+  server: WebSupervisor,
+  admin: Client,
+  username: string,
+  role: "admin" | "member",
+) {
+  const initial = `${username}-initial-1`,
+    password = `${username}-password-2`;
+  const created = (await (
+    await admin.call("/api/accounts", {
+      username,
+      display_name: username,
+      role,
+      initial_password: initial,
+    })
+  ).json()) as { account: { id: string } };
+  const changed = await fetch(`${admin.origin}/api/account/password`, {
+    method: "POST",
+    headers: {
+      Origin: admin.origin,
+      Cookie: await portalLogin(admin.origin, username, initial),
+      "X-Workbench-Init": "1",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      current_password: initial,
+      new_password: password,
+    }),
+  });
+  expect(changed.status).toBe(200);
+  return {
+    id: created.account.id,
+    signIn: () => client(server, username, password),
+  };
 }
 const generation = (server: WebSupervisor) =>
   expect.poll(() => server.ready.generation, WORK);
@@ -262,30 +299,7 @@ it("keeps a member's save waiting through the administrator's, and starts a libr
     },
   });
   const admin = await client(server);
-  const created = (await (
-    await admin.call("/api/accounts", {
-      username: "alice",
-      display_name: "Alice",
-      role: "member",
-      initial_password: "alice-initial-1",
-    })
-  ).json()) as { account: { id: string } };
-  const { id } = created.account;
-  const changed = await fetch(`${admin.origin}/api/account/password`, {
-    method: "POST",
-    headers: {
-      Origin: admin.origin,
-      Cookie: await portalLogin(admin.origin, "alice", "alice-initial-1"),
-      "X-Workbench-Init": "1",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      current_password: "alice-initial-1",
-      new_password: "alice-password-2",
-    }),
-  });
-  expect(changed.status).toBe(200);
-  const signIn = () => client(server, "alice", "alice-password-2");
+  const { id, signIn } = await account(server, admin, "alice", "member");
   const member = await signIn();
   const place = (await (
     await admin.call("/api/accounts/data-root")
@@ -352,6 +366,69 @@ it("keeps a member's save waiting through the administrator's, and starts a libr
   await pause();
   expect((await applying(next)).state).toBe("idle");
   expect(generations()).toBe(2);
+}, 150_000);
+
+it("applies a second administrator's save to their library and to the system's, each when it is idle", async () => {
+  const seen: { code: string; account_id?: string }[] = [];
+  const { home, server } = await start(true, {
+    onDiagnostic: (d) => seen.push(d),
+  });
+  const admin = await client(server);
+  const { id, signIn } = await account(server, admin, "bob", "admin");
+  const generations = () =>
+    seen.filter((d) => d.code === "web-worker-ready" && d.account_id === id)
+      .length;
+  /** Runs what is saved, and says so on the settings page and in the header. */
+  const current = async (c: Client) => {
+    expect(await read(c)).toMatchObject({
+      runtime_configuration_current: true,
+    });
+    expect((await c.config("sources")).body.result).toMatchObject({
+      restart_required: false,
+    });
+  };
+  let second = await signIn();
+  await current(second);
+
+  // The first administrator's library is busy; theirs is not.
+  await startParsing(admin, home);
+  await save(second, { tags: { max_per_literature: 9 } });
+  expect((await applying(second)).state).toBe("pending");
+  await expect.poll(generations, WORK).toBe(2);
+  second = await signIn();
+  expect((await applying(second)).state).toBe("applied");
+  await current(second);
+  expect((await applying(admin)).state).toBe("pending");
+  expect(server.ready.generation).toBe(1);
+
+  // An edited file is theirs to apply, and the library starts with it.
+  const path = join(home, ".sciretriever", "config.toml");
+  await writeFile(
+    `${path}.edited`,
+    `${await readFile(path, "utf8")}\n[sources.acquisition.unpaywall]\ncontact_email="changed@example.test"\n`,
+    { mode: 0o600 },
+  );
+  await rename(`${path}.edited`, path);
+  expect((await second.config("sources")).body.result).toMatchObject({
+    restart_required: true,
+  });
+  expect((await apply(second)).response.status).toBe(202);
+  await expect.poll(generations, WORK).toBe(3);
+  second = await signIn();
+  expect((await applying(second)).state).toBe("applied");
+  await current(second);
+
+  await save(second, { tags: { max_per_literature: 7 } });
+  await writeFile(join(home, "finish-parsing"), "");
+  await generation(server).toBe(2);
+  const first = await client(server);
+  await current(first);
+  expect((await read(first)).snapshot.configuration.tags).toMatchObject({
+    max_per_literature: 7,
+  });
+  // The system's restart may close their library once more, when it is idle.
+  await vi.waitFor(async () => current(await signIn()), WORK);
+  expect(seen.filter((d) => /fail|mismatch|crash/.test(d.code))).toEqual([]);
 }, 150_000);
 
 it("waits for another process without a lock, and gives the locks back when work turns up in between", async () => {

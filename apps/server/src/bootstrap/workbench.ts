@@ -54,6 +54,7 @@ import {
   LayeredConfigurationOwner,
   type AccountServiceCategory,
 } from "../configuration/account-layer.js";
+import { createLibraryConfigurationOwner } from "../configuration/account-library.js";
 import {
   ConfigurationProbeSession,
   TypeScriptConfigurationOwner,
@@ -193,6 +194,10 @@ function configurationHttpAdapter(
   ) => Promise<void> | void,
 ): NonNullable<WorkbenchHttpOptions["configuration"]> {
   const sources = sourceConfiguration(owner);
+  const library = (sources.library = createLibraryConfigurationOwner(
+    owner.home,
+    application.home,
+  ));
   sources.runtime = {
     runtime_id: randomUUID(),
     configuration: application.configuration,
@@ -254,6 +259,7 @@ function configurationHttpAdapter(
       return result;
     },
     runtime_revision: application.configuration_revision,
+    savedRevision: async () => (await library.read()).revision,
     runtime_services: application.configuration_services,
     ...(application.configuration_assignments
       ? { runtime_assignments: application.configuration_assignments }

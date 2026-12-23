@@ -168,6 +168,12 @@ export interface SourceTestDispatcher {
 }
 export class SourceConfigurationOwner {
   runtime: SourceRuntimeBinding | null = null;
+  /**
+   * What the library starts with once the saved files are applied. The layer
+   * its people edit through `owner` may only be a part of that, so whatever is
+   * compared with the running configuration is read from here.
+   */
+  library: TypeScriptConfigurationOwner;
   lifecycle: import("./apply.js").ConfigurationLifecycle | null = null;
   tests: SourceTestDispatcher | null = null;
   applyState: () => ConfigurationApplyState = unmanagedApply;
@@ -180,6 +186,7 @@ export class SourceConfigurationOwner {
       beforeCacheWrite?: () => Promise<void>;
     } = {},
   ) {
+    this.library = owner;
     this.admission = (work) => owner.admit(work);
   }
   async snapshot(signal?: AbortSignal) {
@@ -191,6 +198,10 @@ export class SourceConfigurationOwner {
       );
       const bundle = await this.owner.loadCredentials(signal),
         preview = bundlePreview(bundle);
+      const binding = sourceBindingRevision(
+        (await this.library.read(signal)).configuration,
+        bundlePreview(await this.library.loadCredentials(signal)),
+      );
       const read = await readSourceState(this.owner.home);
       const latest = await this.owner.read(signal),
         after = await sourceFileIdentity(this.owner.home, latest.revision);
@@ -199,6 +210,7 @@ export class SourceConfigurationOwner {
         current,
         bundle,
         preview,
+        binding,
         identity,
         state: currentSourceState(identity, read.cache),
         cache_code: read.code,
@@ -315,10 +327,9 @@ export class SourceConfigurationOwner {
     const selections = this.selections(c, p),
       pending = this.routes(c, p),
       runtime = this.runtime;
-    const binding = sourceBindingRevision(c, p),
-      runtimeBinding = runtime
-        ? sourceBindingRevision(runtime.configuration, runtime.presence)
-        : null;
+    const runtimeBinding = runtime
+      ? sourceBindingRevision(runtime.configuration, runtime.presence)
+      : null;
     const effective = runtime
       ? (await runtime.effective_routes()).map((r) => ({
           source: r.source as SourceRoute["source"],
@@ -571,7 +582,7 @@ export class SourceConfigurationOwner {
     return parseSourceDirectory({
       schema_version: 1,
       catalog_revision: snap.catalog_revision,
-      binding_revision: binding,
+      binding_revision: snap.binding,
       runtime: runtime
         ? { runtime_id: runtime.runtime_id, binding_revision: runtimeBinding! }
         : null,
@@ -611,7 +622,7 @@ export class SourceConfigurationOwner {
         auto: this.plan(c, p, "auto"),
         custom: this.plan(c, p, "custom"),
       },
-      restart_required: runtime ? runtimeBinding !== binding : null,
+      restart_required: runtime ? runtimeBinding !== snap.binding : null,
       apply: this.applyState(),
       technical_details: sourceDetails(snap.cache_code ?? undefined),
     });
