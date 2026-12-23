@@ -8,8 +8,6 @@ import {
   FormLine,
   FormNote,
   Icon,
-  Radio,
-  RadioGroup,
   Row,
   RowForm,
   RowSection,
@@ -21,17 +19,18 @@ import {
 import { ApiError } from "../../data/api.js";
 import {
   agentHandover,
+  agentInvitation,
   agentKeyFailure,
   createAgentKey,
   listAgentKeys,
   revokeAgentKey,
   setAgentKeyTier,
   tierFailure,
-  tierOf,
   TIERS,
   type AgentKey,
   type KeyTier,
 } from "../../data/agent-keys.js";
+import { useAccount } from "../../data/accounts.js";
 import { useApi } from "../../data/query.js";
 import {
   readSharedViewSettings,
@@ -39,47 +38,72 @@ import {
 } from "../../data/shared-view.js";
 import { usePresenceList, type PresenceState } from "../../motion/templates.js";
 import { errorMessage, localTime, shortTime } from "../../strings.js";
+import { TierChoice } from "./TierChoice.js";
 
 const keysKey = ["account", "agent-keys"] as const;
 const failureText = (error: unknown, words = agentKeyFailure) =>
   (error instanceof ApiError && words(error.code)) || errorMessage(error);
 
-/** 档位: the three side by side, and what the chosen one may do. */
-function TierLine({
-  value,
-  onChange,
-}: {
-  value: KeyTier;
-  onChange: (tier: KeyTier) => void;
-}) {
-  return (
-    <FormLine label="档位">
-      <RadioGroup
-        label="档位"
-        segmented
-        description={TIERS[value].does}
-        value={value}
-        onChange={(next) => {
-          const tier = tierOf(next);
-          if (tier) onChange(tier);
-        }}
-      >
-        {Object.entries(TIERS).map(([tier, { name }]) => (
-          <Radio key={tier} value={tier}>
-            {name}
-          </Radio>
-        ))}
-      </RadioGroup>
-    </FormLine>
-  );
-}
 const TierName = ({ tier }: { tier: KeyTier | null }) =>
   tier ? <span data-tier={tier}>{TIERS[tier].name}</span> : null;
 
+/** A paragraph to hand an Agent whole, and 复制. */
+function Handover({ said }: { said: string }) {
+  const [copied, setCopied] = useState<"" | "done" | "failed">("");
+  return (
+    <>
+      <div className="settings-key-handover">
+        <p className="settings-key-handover-text">{said}</p>
+        <Button
+          size="compact"
+          icon={<Icon name="copy" />}
+          onPress={async () => {
+            try {
+              await copyToClipboard(said);
+              setCopied("done");
+            } catch {
+              setCopied("failed");
+            }
+          }}
+        >
+          {copied === "done" ? "已复制" : "复制"}
+        </Button>
+      </div>
+      {copied === "failed" ? (
+        <FormNote tone="problem" role="alert">
+          浏览器未允许复制，请选中这段话后复制。
+        </FormNote>
+      ) : null}
+    </>
+  );
+}
+
 /**
- * “＋ 新建钥匙”, opened in place: a name, its 档位 and 新建; then, in the
- * same place, the paragraph with the key in it, shown this once, to hand
- * over whole.
+ * “＋ 连接 Agent”, opened in place: words with no key in them, after which
+ * the Agent asks and the person allows it on `/connect/agent`; a key made
+ * by hand takes their place when asked for.
+ */
+function Connect(props: { tiered: boolean; onClose: () => void }) {
+  const [manual, setManual] = useState(false);
+  return manual ? (
+    <NewKey {...props} />
+  ) : (
+    <RowForm
+      label="连接 Agent"
+      start={
+        <Button variant="text" onPress={() => setManual(true)}>
+          改为手动新建钥匙
+        </Button>
+      }
+    >
+      <Handover said={agentInvitation(window.location.origin)} />
+    </RowForm>
+  );
+}
+
+/**
+ * A key made by hand: a name, its 档位 and 新建; then, in the same place,
+ * the paragraph with the key in it, shown this once, to hand over whole.
  */
 function NewKey({
   tiered,
@@ -93,8 +117,7 @@ function NewKey({
     queries = useQueryClient();
   const [name, setName] = useState(""),
     [tier, setTier] = useState<KeyTier>("read"),
-    [handover, setHandover] = useState(""),
-    [copied, setCopied] = useState<"" | "done" | "failed">("");
+    [handover, setHandover] = useState("");
   const create = useMutation({
     mutationFn: () => createAgentKey(api, name.trim(), tier),
     onSuccess: (created) => {
@@ -113,7 +136,6 @@ function NewKey({
             variant="primary"
             onPress={() => {
               setHandover("");
-              setCopied("");
               onClose();
             }}
           >
@@ -122,28 +144,7 @@ function NewKey({
         }
       >
         <FormNote>把下面这段话整段交给你的 Agent，钥匙只显示这一次。</FormNote>
-        <div className="settings-key-handover">
-          <p className="settings-key-handover-text">{handover}</p>
-          <Button
-            size="compact"
-            icon={<Icon name="copy" />}
-            onPress={async () => {
-              try {
-                await copyToClipboard(handover);
-                setCopied("done");
-              } catch {
-                setCopied("failed");
-              }
-            }}
-          >
-            {copied === "done" ? "已复制" : "复制"}
-          </Button>
-        </div>
-        {copied === "failed" ? (
-          <FormNote tone="problem" role="alert">
-            浏览器未允许复制，请选中这段话后复制。
-          </FormNote>
-        ) : null}
+        <Handover said={handover} />
       </RowForm>
     );
   return (
@@ -164,12 +165,17 @@ function NewKey({
         <TextField
           label="名字"
           autoComplete="off"
+          autoFocus
           placeholder="例如“我的 Claude”"
           value={name}
           onChange={setName}
         />
       </FormLine>
-      {tiered ? <TierLine value={tier} onChange={setTier} /> : null}
+      {tiered ? (
+        <FormLine label="档位">
+          <TierChoice value={tier} onChange={setTier} />
+        </FormLine>
+      ) : null}
       {create.isError ? (
         <FormNote tone="problem" role="alert">
           {failureText(create.error)}
@@ -276,7 +282,9 @@ function KeyRow({
           }
         >
           {tier && item.tierEditable ? (
-            <TierLine value={tier} onChange={choose} />
+            <FormLine label="档位">
+              <TierChoice value={tier} onChange={choose} />
+            </FormLine>
           ) : null}
           {revoke.isError ? (
             <FormNote tone="problem" role="alert">
@@ -299,10 +307,14 @@ function KeyRow({
  */
 function AgentKeys() {
   const api = useApi();
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null),
+    // Each opening of 连接 Agent starts from the words, a quick one too.
+    [opening, setOpening] = useState(0);
   const keys = useQuery({
     queryKey: keysKey,
     queryFn: ({ signal }) => listAgentKeys(api, signal),
+    // Back from allowing an Agent in another tab, its key is in the list.
+    refetchOnWindowFocus: "always",
   });
   const rows = usePresenceList(
     keys.data ?? [],
@@ -349,11 +361,15 @@ function AgentKeys() {
           )}
           <ExpandRow
             add
-            name="新建钥匙"
+            name="连接 Agent"
             open={open === "new"}
-            onOpenChange={(value) => setOpen(value ? "new" : null)}
+            onOpenChange={(value) => {
+              setOpen(value ? "new" : null);
+              if (value) setOpening(opening + 1);
+            }}
             body={
-              <NewKey
+              <Connect
+                key={opening}
                 tiered={keys.data.every((key) => key.tier)}
                 onClose={() => setOpen(null)}
               />
@@ -423,15 +439,24 @@ function SharedViewSetting() {
 }
 
 /**
- * “设置 → Agent 接入” (page specs; ADR 0077): on a service with accounts,
- * this account's Agent 钥匙; then 共同视野. A single-library service
- * connects an Agent through the README's sentence and the key file the
- * library writes at startup; the extension's package is on “找文献 → 网页”.
+ * “设置 → Agent 接入” (page specs): on a service with accounts, this
+ * account's Agent 钥匙, 连接 Agent at their end; a single library has no
+ * keys to list, so the words to connect an Agent stand alone. Then 共同视野.
+ * The extension's package is on “找文献 → 网页”.
  */
-export function AgentAccess({ accounts = false }: { accounts?: boolean }) {
+export function AgentAccess() {
+  const me = useAccount().data;
   return (
     <>
-      {accounts ? <AgentKeys /> : null}
+      {me ? (
+        <AgentKeys />
+      ) : me === null ? (
+        <RowSection title="连接 Agent">
+          <Rows className="settings-connect">
+            <Handover said={agentInvitation(window.location.origin)} />
+          </Rows>
+        </RowSection>
+      ) : null}
       <SharedViewSetting />
     </>
   );

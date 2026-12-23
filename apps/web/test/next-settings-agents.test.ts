@@ -1,11 +1,16 @@
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { auditText } from "../src/app/data/accounts.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
+import { shoot } from "./page-shots.js";
 
-it("keeps only 共同视野 on “Agent 接入”: no command, sentence, download or key (ADR 0077)", async () => {
+const output = process.env.SCIRETRIEVER_WEB_REVIEW_OUTPUT;
+
+/** What is said to an Agent: the address and the way in, never a key. */
+const invitation = (origin: string) =>
+  `请接入我的 SciRetriever 文献库。文献库地址：${origin}。先读安装说明 ${origin}/agent/install.md，按“网页上允许”的方式接入：把安装程序给出的网址和核对码发给我，我在网页上允许后你再继续。`;
+
+it("says how to connect an Agent on a single library, with no key on the page, and 共同视野 under it", async () => {
   const w = await nextWorkspace({
     path: "/?view=set",
     ready: ".settings-content",
@@ -23,29 +28,30 @@ it("keeps only 共同视野 on “Agent 接入”: no command, sentence, downloa
       .click();
     const content = page.locator(".settings-content");
     await content.locator(".settings-shared-view").waitFor();
-    // One section, 共同视野, and nothing else: a single-library service has
-    // no Agent 钥匙.
+    // A single-library service has no Agent 钥匙, so none to make by hand.
     const section = await content.evaluate((element) => {
       const own = element.cloneNode(true) as HTMLElement;
       return {
         headings: [...own.querySelectorAll("h2")].map((h) => h.textContent),
         sections: own.querySelectorAll(".ui-row-section").length,
-        buttons: own.querySelectorAll("button, a[href]").length,
-        code: own.querySelectorAll("pre, code").length,
+        buttons: [...own.querySelectorAll("button, a[href]")].map(
+          (b) => b.textContent,
+        ),
+        said: own.querySelector(".settings-key-handover-text")?.textContent,
         text: own.textContent ?? "",
       };
     });
     expect(section).toMatchObject({
-      headings: ["共同视野"],
-      sections: 1,
-      buttons: 0,
-      code: 0,
+      headings: ["连接 Agent", "共同视野"],
+      sections: 2,
+      buttons: ["复制"],
+      said: invitation(w.origin),
     });
     for (const gone of [
       "终端",
       "命令",
-      "转交 Agent",
       "skill",
+      "钥匙",
       "扩展安装包",
       "web-key",
       "api_key",
@@ -56,14 +62,7 @@ it("keeps only 共同视野 on “Agent 接入”: no command, sentence, downloa
     expect(asked.some((path) => path.startsWith("/api/v1/intake/"))).toBe(
       false,
     );
-    const output = process.env.SCIRETRIEVER_WEB_REVIEW_OUTPUT;
-    if (output) {
-      await mkdir(output, { recursive: true });
-      await page.screenshot({
-        path: join(output, "settings-agents.png"),
-        fullPage: true,
-      });
-    }
+    await shoot(page, output, "settings-single");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -324,13 +323,56 @@ it("keeps the tiers in one column whatever the names' length, the last use whole
   );
 }, 90000);
 
+const openManual = async (page: Page) => {
+  await page.getByRole("button", { name: "连接 Agent" }).click();
+  await page.getByRole("button", { name: "改为手动新建钥匙" }).click();
+};
+
+it("connects an Agent with words that hold no key, by keyboard, and makes a key by hand only when asked to", async () => {
+  await withKeys([made("k1", "我的 Claude", "read")], async (page, sent) => {
+    await page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"]);
+    const add = page.getByRole("button", { name: "连接 Agent" });
+    await add.focus();
+    await page.keyboard.press("Enter");
+    const group = page.getByRole("group", { name: "连接 Agent" });
+    const said = invitation(new URL(page.url()).origin);
+    expect(
+      await group.locator(".settings-key-handover-text").textContent(),
+    ).toBe(said);
+    expect(await page.getByRole("textbox").count()).toBe(0);
+    await shoot(page, output, "settings-connect", [390, 2000, 1280]);
+    await group.getByRole("button", { name: "复制" }).click();
+    await group.getByRole("button", { name: "已复制" }).waitFor();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      said,
+    );
+    // The form takes its place, the name ready to be typed.
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    const form = page.getByRole("group", { name: "新建钥匙" });
+    await form.waitFor();
+    expect(await group.count()).toBe(0);
+    await page.keyboard.type("手动的");
+    expect(await form.getByLabel("名字").inputValue()).toBe("手动的");
+    expect(sent).toEqual([]);
+    await shoot(page, output, "settings-manual");
+    // Closed and opened again, it starts from the words.
+    await add.click();
+    await form.waitFor({ state: "detached" });
+    await add.click();
+    await group.waitFor();
+  });
+}, 90000);
+
 it("makes a new key 只读 unless another tier is chosen", async () => {
   await withKeys([], async (page, sent) => {
     for (const [name, tier] of [
       ["甲", "只读"],
       ["乙", "联网与加工"],
     ] as const) {
-      await page.getByRole("button", { name: "新建钥匙" }).click();
+      await openManual(page);
       const form = page.getByRole("group", { name: "新建钥匙" });
       await form.getByLabel("名字").fill(name);
       expect(await form.getByRole("radio", { name: "只读" }).isChecked()).toBe(
@@ -353,7 +395,7 @@ it("says nothing of tiers on a service that does not", async () => {
   await withKeys([file(), made("k1", "我的 Claude")], async (page) => {
     await page.getByRole("button", { name: "我的 Claude" }).click();
     await page.getByRole("button", { name: "吊销：我的 Claude" }).waitFor();
-    await page.getByRole("button", { name: "新建钥匙" }).click();
+    await openManual(page);
     await page.getByRole("group", { name: "新建钥匙" }).waitFor();
     expect(await page.locator("[data-tier]").count()).toBe(0);
     expect(await page.getByRole("radiogroup").count()).toBe(0);
@@ -376,4 +418,19 @@ it("writes a changed tier in 维护记录 in the tiers' names", () => {
     text: "账号记录",
     raw: "agent-key.tier",
   });
+});
+
+it("writes an Agent allowed on the page in 维护记录 with its key's name and tier", () => {
+  const item = (tier: string) => ({
+    id: "2",
+    at: day(0),
+    action: "account.agent-grant",
+    actorName: "张三",
+    actorUsername: "zhangsan",
+    detail: { key_id: "k1", key_name: "Claude Code", tier, summary: "" },
+  });
+  expect(auditText(item("read")).text).toBe(
+    "允许 Agent「Claude Code」连接，档位 只读",
+  );
+  expect(auditText(item("later-tier")).raw).toBe("account.agent-grant");
 });

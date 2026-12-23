@@ -355,25 +355,27 @@ ALTER TABLE agent_keys ADD COLUMN tier TEXT NOT NULL DEFAULT 'network-process'
 | POST `/api/account/keys/<key_id>/revoke` | 已登录者 | 只能吊销本账号的钥匙                                                                                                                                                                                      |
 | GET `/api/account/audit`                 | 已登录者 | 以本账号为对象的审计记录，最近的在前，分页；内容见 9.5                                                                                                                                                    |
 | POST `/api/extension/grant`              | 已登录者 | `{request, browser}`，允许浏览器扩展连接；单库服务亦提供同路径；规则见 [9.6](#96-浏览器扩展在网页上允许连接)                                                                                              |
+| POST `/api/agent/grant`                  | 已登录者 | `{request, name, tier}`，允许 Agent 连接；单库服务同路径，只收 `{request}`；规则见 [9.6](#agent-用同一套)                                                                                                 |
 
 - CSRF 与客户端校验同 4.3。
 - 钥匙只能在网页上登录后建、改档，不能凭钥匙再建钥匙或改档。
 - 改档写一行审计：`action = "agent-key.tier"`，`detail` 为 `{key_id, key_name, from, to}`；改成原来的档不写。
 - `tier` 取值不对（含 null）返回 400 `agent-key-input-invalid`。
 - 钥匙列表每行带 `kind`（`agent-key` 或 `key-file`）与 `revocable`；原 web 钥匙一行的 `key_id`、时间为 null，另带 `key_file`。
-- 错误码：`agent-key-input-invalid`、`agent-key-name-exists`、`agent-key-limit`、`agent-key-not-found`、`audit-query-invalid`、`extension-grant-invalid`、`extension-request-used`、`extension-request-unknown`。
+- 错误码：`agent-key-input-invalid`、`agent-key-name-exists`、`agent-key-limit`、`agent-key-not-found`、`audit-query-invalid`、`extension-grant-invalid`、`extension-request-used`、`extension-request-unknown`、`agent-grant-invalid`、`agent-request-used`。
 - 审计读取用 `limit`（默认 20，上限 100）与不透明的 `cursor`，返回 `{items: [{audit_id, at, action, actor_name, actor_username, detail}], next_cursor}`。
 
 ### 9.4 Agent 接入
 
-- 网页上新建钥匙后，显示一次一段可以整段复制的话，交给使用者自己的 Agent：
+- 首选在网页上允许，钥匙不经过对话：Agent 运行 `connection.py setup --approve`，见 [9.6](#agent-用同一套)。
+- 使用者也可以自己在网页上新建钥匙。新建后显示一次一段可以整段复制的话，交给他的 Agent：
   - 文献库地址；
   - 安装说明的地址 `<地址>/agent/install.md`；
   - 这把钥匙。
 - 安装说明增加“使用者给了你一把钥匙”这种情况：
   - `connection.py setup --key-stdin` 从标准输入读钥匙，写入 Agent 本机配置目录下的 `web-key`（0600），之后与原来的情况相同；
   - 钥匙不经命令行参数或环境变量传递；
-  - 收到 401 时请使用者在网页上新建一把，不能自行重试别的路径。
+  - 收到 401 时请使用者在网页上再允许一次（或新建一把），不能自行重试别的路径。
 - 原来的两种情况（同机引用服务的密钥文件；经 SSH 拷贝）只适用于管理员的原 web 钥匙，保持不变。
 - 钥匙所属的账号：`POST /api/v1/intake/account` 只接受钥匙，由门户回答这把钥匙所属账号的 `display_name` 与 `username`，以及这把钥匙的 `tier`，不返回钥匙，也不含其他账号；单库服务答 `account: null`、`tier: "network-process"`。浏览器扩展连接后据此写出所连账号（Owner 2026-12-12 决定）。
 
@@ -416,6 +418,25 @@ Owner 2026-12-15：分了账号之后，扩展不该再让人找密钥、粘贴�
   - 扩展的每个请求带 `X-Sciretriever-Protocol-Version: 1`。服务端对协议 1 保持兼容；要改不兼容的协议时另起版本号，旧版本照常服务。
   - 扩展另带 `X-Sciretriever-Extension-Version: <版本>`。`/api/v1/intake/account` 的回答多一个 `extension: {current, update: "none" | "suggested" | "required"}`（`current` 是这次服务带的扩展版本）。`suggested` 时弹窗底部一行“有新版扩展，可在文献库“找文献 → 网页”下载”；`required` 只在旧扩展确实不能再用时才给，弹窗只显示这一句。
   - 已用密钥连接的扩展照常可用，不要求重新连接。
+
+#### Agent 用同一套
+
+依据 [ADR 0085](../decisions/0085-agent-keys-by-tier.md) 第 6 条。S、R、暂存、10 分钟期限、一次性与取走路由都与扩展共用；下面只写不同之处。
+
+- **发起**（Agent 本机的 `connection.py setup --approve --name <名字>`）：给出 `<地址>/connect/agent?request=<R>&name=<名字>` 与核对码，以退出码 3 结束。使用者打开网址，核对、选档、允许，Agent 再运行同一条命令取走。名字只作初值，人可以改。
+- **核对码**：取 R 解码后的前 30 位，每 5 位一个字符，字母表 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`，写成 `XXX-XXX`；Agent 与网页各自从 R 算出，两边相同才允许。
+- **允许**：POST `/api/agent/grant`，CSRF 与客户端校验同 4.3，回 `{granted: true, key_name, tier, expires_at}`。
+  - 多账号服务：`{request, name, tier}` 三项必填。`name` 的规则同 9.1，重名时后加“ (2)”“ (3)”，放不下时截短名字；`tier` 由人选。
+  - 单库服务：`{request}`，交出原 web 钥匙，`key_name` 与 `tier` 为 null。
+  - 错误：400 `agent-grant-invalid`；409 `agent-request-used`、`agent-key-limit`。取走失败仍是 404 `extension-request-unknown`，为兼容扩展不改。
+  - 建钥匙写一行审计：`action = "account.agent-grant"`，`detail` 为 `{key_id, key_name, tier, summary}`。
+- **本机**：
+  - 等待期间 S 存在连接目录的 `approval.json`（0600），取到钥匙后删去；S 与钥匙不出现在输出里。
+  - 钥匙写进连接目录自己的 `web-key`，之后才改 `connection.json`；原有的连接在此之前不变。原来指着服务密钥文件的连接改指自己的文件，服务的密钥文件不写。连接目录是服务的数据目录（默认位置，或里面有 `accounts.sqlite` 或 `catalog.sqlite`）时，`--approve` 与 `--key-stdin` 都拒绝运行。
+  - 一次运行最多取一次，因为失败的取走计入登录限流。取不到时重新给出同一个网址；发起超过 10 分钟、或上次发出取走请求后没有收到回答的，换一个新的请求；请求没有发出去的不算。
+  - 第一次运行写明会写进哪个连接目录与 skill 目录；目录里已有连接时，写明用这个目录的 Agent 都会换成新钥匙。
+  - 不带钥匙参数的 `setup`，地址与连接目录里现有的连接相同时沿用它的钥匙，只更新配置与 skill；要换回服务的密钥文件必须写 `--key-file`。
+  - 取到钥匙后校验或安装没做完，再运行时用已有的钥匙接着做；钥匙被拒绝时下一次运行重新请求。
 
 ## 10. 两层配置：放出与自选（第三期，ADR 0082 修订）
 

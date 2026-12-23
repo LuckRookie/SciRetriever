@@ -341,7 +341,11 @@
       margin-left: auto;
     }
   }
-  /* The key, shown this once, to hand over whole. */
+  /* A single library's words to connect an Agent, with no row over them. */
+  .settings-connect {
+    padding: 14px 20px;
+  }
+  /* What an Agent is handed whole: words, or the key shown this once. */
   .settings-key-handover {
     grid-column: 1 / -1;
     display: flex;
@@ -358,6 +362,11 @@
     box-shadow: inset 0 0 0 1px var(--line2);
     overflow-wrap: anywhere;
     user-select: all;
+  }
+  @media (max-width: 640px) {
+    .settings-key-handover {
+      flex-direction: column;
+    }
   }
   /* 走代理, opened: one requester a line, two columns. */
   .settings-routes-list {

@@ -1,18 +1,18 @@
-import { CONNECT_PATH } from "./extension-connect.js";
+import { CONNECT_AGENT_PATH, CONNECT_EXTENSION_PATH } from "./connect.js";
 
 /**
  * Authentication transport is shared by the independent login entry. After
- * signing in it returns to the workbench, or to the page allowing the
- * browser extension (technical 10 §9.6), with its address as it was.
+ * signing in it returns to the workbench, or to a page allowing the browser
+ * extension or an Agent (technical 10 §9.6), with its address as it was.
  */
+const DESTINATIONS = ["/", CONNECT_EXTENSION_PATH, CONNECT_AGENT_PATH];
 export function loginDestination(search: string, origin: string): string {
   try {
     const next = new URL(
       new URLSearchParams(search).get("next") ?? "/",
       origin,
     );
-    return next.origin === origin &&
-      (next.pathname === "/" || next.pathname === CONNECT_PATH)
+    return next.origin === origin && DESTINATIONS.includes(next.pathname)
       ? `${next.pathname}${next.search}`
       : "/";
   } catch {

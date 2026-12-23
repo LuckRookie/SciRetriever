@@ -4,9 +4,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   importObject,
   intakeAccountResult,
+  isAgentKeyTier,
   parseExtensionConnectClaimRequest,
   parseIntakeAccountRequest,
   parseStrictJsonObject,
+  type AgentGrantResponse,
   type AgentKeyTier,
   type ExtensionConnectClaimResult,
   type ExtensionGrantResponse,
@@ -16,6 +18,7 @@ import {
 import {
   AGENT_KEY_LIMIT,
   AGENT_KEY_NAME_MAX_BYTES,
+  normalizeAgentKeyName,
   type AccountRecord,
   type AccountStore,
 } from "./account-store.js";
@@ -24,7 +27,6 @@ import {
   RequestContentTypeError,
 } from "./machine-http.js";
 
-export const EXTENSION_GRANT_PATH = "/api/extension/grant";
 export const EXTENSION_CLAIM_PATH = "/api/v1/intake/connect/claim";
 export const INTAKE_ACCOUNT_PATH = "/api/v1/intake/account";
 export const EXTENSION_VERSION_HEADER = "x-sciretriever-extension-version";
@@ -125,50 +127,110 @@ function normalizeExtensionBrowser(raw: unknown): string {
   return s;
 }
 
-function parseGrantBody(
-  body: Record<string, unknown>,
-): { readonly request: string; readonly browser: string } | null {
-  const keys = Object.keys(body);
-  if (
-    !keys.includes("request") ||
-    keys.some((k) => k !== "request" && k !== "browser")
-  )
-    return null;
-  if (
-    typeof body.request !== "string" ||
-    !EXTENSION_REQUEST_RE.test(body.request)
-  )
-    return null;
-  return {
-    request: body.request,
-    browser: normalizeExtensionBrowser(body.browser),
-  };
+/** The request being allowed, or null when the body has anything but it and these. */
+function requestOf(
+  { request, ...rest }: Record<string, unknown>,
+  others: readonly string[],
+): string | null {
+  return typeof request === "string" &&
+    EXTENSION_REQUEST_RE.test(request) &&
+    Object.keys(rest).every((key) => others.includes(key))
+    ? request
+    : null;
 }
 
-function formatExtensionKeyName(
-  browser: string,
-  now: Date,
+/** `name` cut to leave room for the rest, with a number from the second attempt on. */
+function fitKeyName(
+  prefix: string,
+  name: string,
+  suffix: string,
   attempt: number,
 ): { readonly name: string; readonly nameKey: string } {
-  const prefix = "浏览器扩展 · ";
-  const suffix = ` · ${now.getMonth() + 1}月${now.getDate()}日${attempt <= 1 ? "" : ` (${attempt})`}`;
+  const tail = `${suffix}${attempt <= 1 ? "" : ` (${attempt})`}`;
   const budget =
-    AGENT_KEY_NAME_MAX_BYTES -
-    Buffer.byteLength(prefix, "utf8") -
-    Buffer.byteLength(suffix, "utf8");
-  let fitted = browser;
-  if (Buffer.byteLength(fitted, "utf8") > budget) {
-    fitted = "";
-    for (const ch of browser) {
-      if (Buffer.byteLength(fitted + ch, "utf8") > budget) break;
-      fitted += ch;
-    }
+    AGENT_KEY_NAME_MAX_BYTES - Buffer.byteLength(prefix + tail, "utf8");
+  let fitted = "";
+  for (const ch of name) {
+    if (Buffer.byteLength(fitted + ch, "utf8") > budget) break;
+    fitted += ch;
   }
-  const name = `${prefix}${fitted}${suffix}`.normalize("NFC");
-  return { name, nameKey: name.toLowerCase() };
+  const whole = `${prefix}${fitted}${tail}`.normalize("NFC");
+  return { name: whole, nameKey: whole.toLowerCase() };
 }
 
-/** In-memory, one-time, TTL-bounded store for browser extension connect grants (technical 10 §9.6). */
+/** The key to make for an account that allows a request. */
+interface GrantPlan {
+  readonly request: string;
+  readonly tier: AgentKeyTier;
+  readonly nameAt: (attempt: number) => { name: string; nameKey: string };
+  readonly auditDetail: (keyName: string) => Record<string, unknown>;
+}
+
+/** What allowing the extension and allowing an Agent do differently. */
+interface GrantKind {
+  readonly invalid: "extension-grant-invalid" | "agent-grant-invalid";
+  readonly used: "extension-request-used" | "agent-request-used";
+  readonly auditAction: "account.extension-grant" | "account.agent-grant";
+  readonly singleLibraryFields: readonly string[];
+  readonly answersTier: boolean;
+  readonly plan: (body: Record<string, unknown>, now: Date) => GrantPlan | null;
+}
+
+const EXTENSION_GRANT: GrantKind = {
+  invalid: "extension-grant-invalid",
+  used: "extension-request-used",
+  auditAction: "account.extension-grant",
+  singleLibraryFields: ["browser"],
+  answersTier: false,
+  plan: (body, now) => {
+    const request = requestOf(body, ["browser"]);
+    if (!request) return null;
+    const browser = normalizeExtensionBrowser(body.browser);
+    const day = ` · ${now.getMonth() + 1}月${now.getDate()}日`;
+    return {
+      request,
+      // It can also fetch the PDF and parse the text after a capture.
+      tier: "network-process",
+      nameAt: (attempt) => fitKeyName("浏览器扩展 · ", browser, day, attempt),
+      auditDetail: (keyName) => ({
+        browser,
+        summary: `为浏览器扩展建钥匙 ${keyName}`,
+      }),
+    };
+  },
+};
+
+const AGENT_GRANT: GrantKind = {
+  invalid: "agent-grant-invalid",
+  used: "agent-request-used",
+  auditAction: "account.agent-grant",
+  singleLibraryFields: [],
+  answersTier: true,
+  plan: (body) => {
+    const request = requestOf(body, ["name", "tier"]);
+    const { tier } = body;
+    const named =
+      typeof body.name === "string" ? normalizeAgentKeyName(body.name) : null;
+    if (!request || !named || !isAgentKeyTier(tier)) return null;
+    return {
+      request,
+      tier,
+      nameAt: (attempt) => fitKeyName("", named.name, "", attempt),
+      auditDetail: (keyName) => ({
+        tier,
+        summary: `允许 Agent 连接，建钥匙 ${keyName}`,
+      }),
+    };
+  },
+};
+
+/** What a signed-in page allows by a POST to this path, if anything. */
+export function grantKindAt(pathname: string): GrantKind | null {
+  if (pathname === "/api/extension/grant") return EXTENSION_GRANT;
+  return pathname === "/api/agent/grant" ? AGENT_GRANT : null;
+}
+
+/** In-memory, one-time, TTL-bounded store for keys allowed on the page (technical 10 §9.6). */
 export class ExtensionGrantStore {
   private readonly pending = new Map<string, PendingGrant>();
   private readonly used = new Map<string, number>();
@@ -185,17 +247,15 @@ export class ExtensionGrantStore {
     return this.used.has(request);
   }
 
+  /** When the key will be dropped, or null when the request was allowed before. */
   store(
     request: string,
     key: string,
     account: IntakeAccount | null,
-  ):
-    | { readonly ok: true; readonly expiresAtIso: string }
-    | { readonly ok: false; readonly code: "extension-request-used" } {
+  ): string | null {
     const nowMs = this.now().getTime();
     this.sweep(nowMs);
-    if (this.used.has(request))
-      return { ok: false, code: "extension-request-used" };
+    if (this.used.has(request)) return null;
     if (this.pending.size >= MAX_PENDING_GRANTS) {
       const oldest = this.pending.keys().next().value;
       if (oldest !== undefined) this.pending.delete(oldest);
@@ -207,7 +267,7 @@ export class ExtensionGrantStore {
     const expiresAtMs = nowMs + EXTENSION_GRANT_TTL_MS;
     this.pending.set(request, { key, account, expiresAtMs });
     this.used.set(request, nowMs);
-    return { ok: true, expiresAtIso: new Date(expiresAtMs).toISOString() };
+    return new Date(expiresAtMs).toISOString();
   }
 
   claim(secret: string): {
@@ -232,52 +292,54 @@ export class ExtensionGrantStore {
   }
 }
 
-export function grantExtensionForAccount(input: {
+type GrantReply = {
+  readonly status: number;
+  readonly body:
+    | ExtensionGrantResponse
+    | AgentGrantResponse
+    | { readonly code: string };
+};
+const refuse = (status: number, code: string): GrantReply => ({
+  status,
+  body: { code },
+});
+
+/** Makes the signed-in account a key and keeps it for whoever holds the secret. */
+export function grantForAccount(input: {
+  readonly kind: GrantKind;
   readonly account: AccountRecord;
   readonly body: Record<string, unknown>;
   readonly store: AccountStore;
   readonly grants: ExtensionGrantStore;
   readonly now: Date;
-}): {
-  readonly status: number;
-  readonly body: ExtensionGrantResponse | { readonly code: string };
-} {
-  const parsed = parseGrantBody(input.body);
-  if (!parsed)
-    return { status: 400, body: { code: "extension-grant-invalid" } };
-  if (input.grants.isUsed(parsed.request))
-    return { status: 409, body: { code: "extension-request-used" } };
+}): GrantReply {
+  const { kind, account, store, grants } = input;
+  const plan = kind.plan(input.body, input.now);
+  if (!plan) return refuse(400, kind.invalid);
+  if (grants.isUsed(plan.request)) return refuse(409, kind.used);
   for (let attempt = 1; attempt <= AGENT_KEY_LIMIT + 1; attempt++) {
-    const { name, nameKey } = formatExtensionKeyName(
-      parsed.browser,
-      input.now,
-      attempt,
-    );
-    const created = input.store.createAgentKey({
-      accountId: input.account.account_id,
-      name,
-      nameKey,
-      // It can also fetch the PDF and parse the text after a capture.
-      tier: "network-process",
+    const created = store.createAgentKey({
+      accountId: account.account_id,
+      ...plan.nameAt(attempt),
+      tier: plan.tier,
     });
     if (!created.ok) {
       if (created.code === "agent-key-name-exists") continue;
-      return { status: 409, body: { code: created.code } };
+      return refuse(409, created.code);
     }
-    const stored = input.grants.store(parsed.request, created.key, {
-      display_name: input.account.display_name,
-      username: input.account.username,
+    const expiresAt = grants.store(plan.request, created.key, {
+      display_name: account.display_name,
+      username: account.username,
     });
-    if (!stored.ok) return { status: 409, body: { code: stored.code } };
-    input.store.recordAudit({
-      actorAccountId: input.account.account_id,
-      action: "account.extension-grant",
-      targetAccountId: input.account.account_id,
+    if (!expiresAt) return refuse(409, kind.used);
+    store.recordAudit({
+      actorAccountId: account.account_id,
+      action: kind.auditAction,
+      targetAccountId: account.account_id,
       detail: {
         key_id: created.key_id,
         key_name: created.name,
-        browser: parsed.browser,
-        summary: `为浏览器扩展建钥匙 ${created.name}`,
+        ...plan.auditDetail(created.name),
       },
     });
     return {
@@ -285,33 +347,37 @@ export function grantExtensionForAccount(input: {
       body: {
         granted: true,
         key_name: created.name,
-        expires_at: stored.expiresAtIso,
+        ...(kind.answersTier ? { tier: plan.tier } : {}),
+        expires_at: expiresAt,
       },
     };
   }
-  return { status: 409, body: { code: "agent-key-limit" } };
+  return refuse(409, "agent-key-limit");
 }
 
-export function grantExtensionForSingleLibrary(
+/** Keeps the service's own Web key for whoever holds the secret. */
+export function grantForSingleLibrary(
+  kind: GrantKind,
   body: unknown,
   webKey: string | undefined,
   grants: ExtensionGrantStore,
-): {
-  readonly status: number;
-  readonly body: ExtensionGrantResponse | { readonly code: string };
-} {
-  const parsed =
+): GrantReply {
+  const request =
     body && typeof body === "object" && !Array.isArray(body)
-      ? parseGrantBody(body as Record<string, unknown>)
+      ? requestOf(body as Record<string, unknown>, kind.singleLibraryFields)
       : null;
-  if (!parsed)
-    return { status: 400, body: { code: "extension-grant-invalid" } };
-  if (!webKey) return { status: 503, body: { code: "library-unavailable" } };
-  const stored = grants.store(parsed.request, webKey, null);
-  if (!stored.ok) return { status: 409, body: { code: stored.code } };
+  if (!request) return refuse(400, kind.invalid);
+  if (!webKey) return refuse(503, "library-unavailable");
+  const expiresAt = grants.store(request, webKey, null);
+  if (!expiresAt) return refuse(409, kind.used);
   return {
     status: 200,
-    body: { granted: true, key_name: null, expires_at: stored.expiresAtIso },
+    body: {
+      granted: true,
+      key_name: null,
+      ...(kind.answersTier ? { tier: null } : {}),
+      expires_at: expiresAt,
+    },
   };
 }
 

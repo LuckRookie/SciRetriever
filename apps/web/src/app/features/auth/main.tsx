@@ -13,8 +13,12 @@ import {
   signIn,
   signOut,
 } from "../../data/auth.js";
-import { CONNECT_PATH } from "../../data/extension-connect.js";
+import {
+  CONNECT_AGENT_PATH,
+  CONNECT_EXTENSION_PATH,
+} from "../../data/connect.js";
 import { AuthPage } from "./AuthPage.js";
+import { ConnectAgent } from "./ConnectAgent.js";
 import { ConnectExtension } from "./ConnectExtension.js";
 import "../../styles/tokens.css";
 import "../../styles/font-faces.css";
@@ -479,6 +483,12 @@ const root = document.getElementById("auth-root");
 if (!root) throw new Error("Authentication root is missing");
 createRoot(root).render(
   <MotionProvider>
-    {location.pathname === CONNECT_PATH ? <ConnectExtension /> : <Login />}
+    {location.pathname === CONNECT_EXTENSION_PATH ? (
+      <ConnectExtension />
+    ) : location.pathname === CONNECT_AGENT_PATH ? (
+      <ConnectAgent />
+    ) : (
+      <Login />
+    )}
   </MotionProvider>,
 );

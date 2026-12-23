@@ -351,17 +351,20 @@ export function isCrossSitePageNavigation(
   );
 }
 
+/** Pages the sign-in assets serve: signing in, and allowing what asks for a key. */
+export const AUTH_PAGE_PATHS: readonly string[] = [
+  "/auth",
+  "/connect/extension",
+  "/connect/agent",
+];
+
 /**
  * Validates Host, request URL origin, explicit Origin header, and Fetch
  * Metadata, allowing cross-site browser page navigations only for page shells.
  */
 export function parseBrowserRequestAddress(
   request: IncomingMessage,
-  allowedCrossSitePagePaths: readonly string[] = [
-    "/",
-    "/auth",
-    "/connect/extension",
-  ],
+  allowedCrossSitePagePaths: readonly string[] = ["/", ...AUTH_PAGE_PATHS],
 ): { origin: string; host: string; url: URL } | null {
   const address = parseHostAddress(request);
   if (!address) return null;
@@ -1051,7 +1054,7 @@ export class WorkbenchAccess {
       return null;
     }
     if (
-      (url.pathname === "/auth" || url.pathname === "/connect/extension") &&
+      AUTH_PAGE_PATHS.includes(url.pathname) &&
       (request.method === "GET" || request.method === "HEAD")
     ) {
       const asset = assets.get("/auth");

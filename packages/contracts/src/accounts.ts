@@ -327,6 +327,26 @@ export type ExtensionGrantErrorCode =
   | "extension-grant-invalid"
   | "extension-request-used"
   | "agent-key-limit";
+/**
+ * Request body of `POST /api/agent/grant` (technical 10-accounts.md §9.6); a
+ * single-library service takes `request` alone.
+ */
+export interface AgentGrantRequest {
+  readonly request: string;
+  readonly name?: string;
+  readonly tier?: AgentKeyTier;
+}
+/** Response body of `POST /api/agent/grant`; no name or tier from a single-library service. */
+export interface AgentGrantResponse {
+  readonly granted: true;
+  readonly key_name: string | null;
+  readonly tier: AgentKeyTier | null;
+  readonly expires_at: string;
+}
+export type AgentGrantErrorCode =
+  | "agent-grant-invalid"
+  | "agent-request-used"
+  | "agent-key-limit";
 export type ExtensionConnectClaimErrorCode =
   | "extension-request-unknown"
   | "login-rate-limited"

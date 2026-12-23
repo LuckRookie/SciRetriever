@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared connection-file reader, first-time setup, SSH key refresher, and HTTP/MCP helper.
 
-Standalone: uses only the Python standard library so Agents can download this single
+Standalone, for Python 3.10 or later: uses only the Python standard library so Agents can download this single
 file from GET <address>/agent/connection.py before the skill is installed.
 
 Connection directory (default: ~/.config/sciretriever):
@@ -16,12 +16,20 @@ Connection directory (default: ~/.config/sciretriever):
       }
 
 The Web key is never stored in connection.json, never passed on the command line,
-and never printed or logged. On HTTP 401, if ssh_host is configured, the helper
+and never printed or logged. `setup` without a key option keeps the key of the
+connection the directory already has to that address, and renews the rest. On HTTP 401, if ssh_host is configured, the helper
 runs `scp -o BatchMode=yes` (without a shell) to re-copy the remote key file and
 retries once; if that still fails (for example when SSH asks for a password), it
 prints the exact copy command for the user to run once.
 
+`setup --approve` gets the connection a key of its own without the key passing
+through the conversation: the first run prints a page address and a code and exits
+with 3; once the user has allowed it there, the same command takes the key, writes
+it to the connection directory's own web-key file and finishes the setup.
+
 Usage:
+  connection.py setup --address URL --skill-dir DIR --approve [--name NAME]
+                      [--config-dir DIR]
   connection.py setup --address URL --skill-dir DIR [--ssh-host HOST]
                       [--remote-key-file PATH] [--key-file PATH] [--key-stdin]
                       [--config-dir DIR]
@@ -33,17 +41,19 @@ Usage:
 """
 
 import argparse
+import base64
+import hashlib
 import http.client
 import json
 import os
 import re
 import secrets
 import shutil
-import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,6 +63,14 @@ from pathlib import Path
 
 DEFAULT_REMOTE_KEY_FILE = "~/.sciretriever/web-key"
 CONNECTION_FILE = "connection.json"
+# Where `setup --approve` stands between its two runs; gone once it is done.
+APPROVAL_FILE = "approval.json"
+# The service keeps an allowed key this long.
+APPROVAL_SECONDS = 10 * 60
+EXIT_WAITING_FOR_APPROVAL = 3
+# Either of these marks the data directory of a service, whose web-key is not ours.
+SERVICE_DATA_FILES = ("accounts.sqlite", "catalog.sqlite")
+MAX_CLIENT_NAME_BYTES = 40
 MAX_KEY_FILE_BYTES = 2048
 MAX_RESPONSE = 8 * 1024 * 1024
 # Matches server MCP structuredContent JSON UTF-8 budget (4 MiB) plus worst-case
@@ -115,8 +133,10 @@ DEFAULT_CONFIG_DIR = default_config_dir()
 
 
 class ConnectionConfigError(Exception):
-    def __init__(self, code: str, message: str = ""):
+    def __init__(self, code: str, message: str = "", *, unsent: bool = False):
         super().__init__(message or code)
+        # The request never left, so the library cannot have acted on it.
+        self.unsent = unsent
         self.code = code
         self.message = message or code
 
@@ -373,6 +393,11 @@ def manual_copy_command(config: ConnectionConfig) -> str:
     )
 
 
+def _has_own_key(config: ConnectionConfig) -> bool:
+    """Whether the key is the connection's own, not the service's file."""
+    return config.key_file.parent.resolve() == config.config_dir.resolve()
+
+
 def auth_failure_hint(
     config: ConnectionConfig | None,
     code: str = "login-failed",
@@ -390,11 +415,15 @@ def auth_failure_hint(
             f"{prefix}请使用者在自己电脑的终端里运行一次：\n  {cmd}\n"
             "拷贝完成后再重试。"
         )
+    if config is not None and _has_own_key(config):
+        return (
+            f"这个连接自己的 Agent 钥匙失效了（{code}；密钥文件 {config.key_file}），不要自行重试其他路径。"
+            "请重新运行接入时的同一条 connection.py setup 命令（带 --approve），"
+            "由使用者在网页上再允许一次；使用者另外给了新钥匙时才用 --key-stdin。"
+        )
     if config is not None:
         return (
-            f"密钥失效（{code}）；若使用的是网页上新建的 Agent 钥匙，请使用者在网页上新建一把并用 "
-            "connection.py setup --key-stdin 重新配置，不要自行重试其他路径；"
-            f"若为同机服务密钥，请确认连接配置指向的密钥文件（{config.key_file}）"
+            f"密钥失效（{code}）；请确认连接配置指向的密钥文件（{config.key_file}）"
             "与正在运行的文献库一致，或按安装说明（<地址>/agent/install.md）重新配置连接。"
         )
     return (
@@ -491,7 +520,10 @@ def _send_http_once(
         status = err.code
         err.close()
         return status, resp_headers, data
-    except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException):
+    except urllib.error.URLError:
+        # urllib wraps what fails up to sending the request, and nothing after it.
+        raise ConnectionConfigError("connection-failed", unsent=True) from None
+    except (OSError, http.client.HTTPException):
         raise ConnectionConfigError("connection-failed") from None
 
 
@@ -674,6 +706,148 @@ def _verify_installed_skill(skill_dir: Path, config_dir: Path) -> None:
         )
 
 
+def approval_request(secret: str) -> str:
+    """What the page is asked to allow; only the holder of the secret can take the key."""
+    digest = hashlib.sha256(secret.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def approval_code(request: str) -> str:
+    """The first 30 bits of a request, five to a character: the page shows the same."""
+    bits = int.from_bytes(base64.urlsafe_b64decode(request + "=")[:4], "big") >> 2
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    code = "".join(alphabet[bits >> shift & 31] for shift in range(25, -1, -5))
+    return f"{code[:3]}-{code[3:]}"
+
+
+def _read_approval(config: ConnectionConfig) -> dict:
+    try:
+        state = json.loads((config.config_dir / APPROVAL_FILE).read_text(encoding="utf-8"))
+        return state if state["address"] == config.address else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _write_approval(config: ConnectionConfig, **state) -> None:
+    text = json.dumps({"address": config.address, **state}) + "\n"
+    _atomic_write_text(config.config_dir / APPROVAL_FILE, text)
+
+
+def _print_request_failure(
+    config: ConnectionConfig, err: ConnectionConfigError, err_output
+) -> bool:
+    """Say why no answer came from the library; False when it did answer."""
+    if err.code == "connection-failed":
+        print(
+            f"连不上文献库（{config.address}）；请检查服务是否已启动，或 SSH 端口转发是否在线。",
+            file=err_output,
+        )
+    elif err.code == "redirect-refused":
+        print(
+            f"文献库地址（{config.address}）返回了重定向；请确认地址与端口正确。",
+            file=err_output,
+        )
+    else:
+        return False
+    return True
+
+
+def _obtain_approved_key(
+    config: ConnectionConfig, skill_dir: Path, name: str, err_output
+) -> int | None:
+    """One run of `setup --approve`: None once the connection's own key file has the key.
+
+    Takes the key at most once a run, because a refused claim counts as a failed login.
+    """
+    state = _read_approval(config)
+    if state.get("key_saved"):
+        return None
+    lead = "还差一步。"
+    if state:
+        # Written first: it shows the directory can take the key, and a run stopped
+        # half way through may have used the request up.
+        _write_approval(config, **{**state, "claiming": True})
+        body = {"protocol_version": 1, "request": {"secret": state["secret"]}}
+        try:
+            status, _, data = _send_http_once(
+                _build_opener(config.no_proxy),
+                config.address + "/api/v1/intake/connect/claim",
+                "POST",
+                {
+                    "Content-Type": "application/json",
+                    "X-Sciretriever-Protocol-Version": "1",
+                },
+                json.dumps(body).encode("utf-8"),
+            )
+            if status == 200:
+                key = _validate_setup_key(json.loads(data)["result"]["key"])
+                _atomic_write_text(config.key_file, key + "\n")
+                _write_approval(config, key_saved=True)
+                return None
+        except (ConnectionConfigError, ValueError, KeyError, TypeError) as err:
+            if not isinstance(err, ConnectionConfigError):
+                err = ConnectionConfigError("answer-invalid")
+            if err.unsent or err.code == "redirect-refused":
+                _write_approval(config, **state)
+            if not _print_request_failure(config, err, err_output):
+                print(f"文献库（{config.address}）的回答无法识别；请检查地址与端口。", file=err_output)
+            return 1
+        code = _extract_error_code(data, status)
+        if code != "extension-request-unknown":
+            _write_approval(config, **state)
+            print(
+                "失败次数太多被锁定（429 login-rate-limited）；请等 1 分钟再运行同一条命令。"
+                if status == 429
+                else f"取钥匙失败（HTTP {status}，{code}）；请确认 {config.address} 是正在运行的 SciRetriever 文献库。",
+                file=err_output,
+            )
+            return 1
+        if state["claiming"] or time.time() - state["created_at"] > APPROVAL_SECONDS:
+            state = {}
+            lead = "上一次的网址已经作废，请改用下面这个新的。"
+        else:
+            lead = "还没有允许。"
+    if not state:
+        state = {
+            "secret": secrets.token_urlsafe(32),
+            "created_at": int(time.time()),
+            "claiming": False,
+        }
+    _write_approval(config, **state)
+    request = approval_request(state["secret"])
+    print(
+        f"{lead}请使用者在浏览器里打开这个网址并登录，确认网页上的核对码与这里相同，"
+        "选好这把钥匙能做什么，再点“允许”：\n"
+        f"  网址：{config.address}/connect/agent?request={request}"
+        f"&name={urllib.parse.quote(name, safe='')}\n"
+        f"  核对码：{approval_code(request)}\n"
+        "他允许之后，在 10 分钟内重新运行同一条 setup 命令：\n"
+        f"  钥匙写进连接目录：{config.config_dir}\n"
+        f"  skill 装到：{skill_dir}"
+        + (
+            "\n这个连接目录里已有连接，换好之前照常可用。换好之后，用这个目录的 Agent 都会换成这把钥匙；"
+            "只想换其中一个，请用 --config-dir 另选目录。"
+            if (config.config_dir / CONNECTION_FILE).exists()
+            else ""
+        ),
+        file=err_output,
+    )
+    return EXIT_WAITING_FOR_APPROVAL
+
+
+def _connection_to(address: str, config_dir: Path) -> ConnectionConfig | None:
+    """The connection a directory already has to this library: `setup` without a key
+    option renews it, and never trades its key for the service's."""
+    try:
+        config = load_config(config_dir)
+    except ConnectionConfigError:
+        return None
+    same = config.address.replace("//localhost", "//127.0.0.1") == address.replace(
+        "//localhost", "//127.0.0.1"
+    )
+    return config if same else None
+
+
 def _cmd_setup(
     args,
     config_dir: Path,
@@ -693,15 +867,28 @@ def _cmd_setup(
         return 2
 
     use_key_stdin = bool(getattr(args, "key_stdin", False))
-    if use_key_stdin and (
+    service_key_named = (
         args.key_file is not None
         or args.ssh_host is not None
         or args.remote_key_file is not None
-    ):
+    )
+    if args.approve + use_key_stdin + service_key_named > 1:
         print(
-            "--key-stdin 不能与 --key-file、--ssh-host 或 --remote-key-file 同时使用。",
+            "--approve、--key-stdin 只能用一个，也不能与 --key-file、--ssh-host 或 --remote-key-file 同时使用。",
             file=err_output,
         )
+        return 2
+
+    client_name = (args.name or "Agent").strip()
+    if args.name is not None and not args.approve:
+        print("--name 只能与 --approve 一起使用。", file=err_output)
+        return 2
+    if (
+        not client_name
+        or _CONTROL_RE.search(client_name)
+        or len(client_name.encode("utf-8")) > MAX_CLIENT_NAME_BYTES
+    ):
+        print(f"--name 无效；不超过 {MAX_CLIENT_NAME_BYTES} 字节，不含控制字符。", file=err_output)
         return 2
 
     stdin_key: str | None = None
@@ -741,8 +928,25 @@ def _cmd_setup(
 
     skill_dir = Path(args.skill_dir).expanduser().resolve()
     config_dir = config_dir.expanduser().resolve()
-    if use_key_stdin:
-        key_file = (config_dir / "web-key").resolve()
+    kept: ConnectionConfig | None = None
+    if use_key_stdin or args.approve:
+        # Not resolved: a link to the service's own key is replaced, never followed.
+        key_file = config_dir / "web-key"
+        if (
+            config_dir == default_service_key_file().parent.resolve()
+            or any((config_dir / name).exists() for name in SERVICE_DATA_FILES)
+            or (
+                key_file.exists()
+                and not (config_dir / CONNECTION_FILE).exists()
+                and not (config_dir / APPROVAL_FILE).exists()
+            )
+        ):
+            print(
+                f"{config_dir} 像是文献库服务自己的数据目录，里面的密钥文件不能覆盖，没有改动；"
+                "请用 --config-dir 另选一个连接配置目录。",
+                file=err_output,
+            )
+            return 2
     elif args.key_file is not None:
         raw_kf = str(args.key_file)
         if not raw_kf.strip() or _CONTROL_RE.search(raw_kf):
@@ -755,6 +959,9 @@ def _cmd_setup(
             key_file = key_file.resolve()
     elif ssh_host is not None:
         key_file = (config_dir / "web-key").resolve()
+    elif (kept := _connection_to(address, config_dir)) is not None:
+        key_file = kept.key_file
+        ssh_host, remote_key_file = kept.ssh_host, kept.remote_key_file
     else:
         key_file = default_service_key_file().resolve()
 
@@ -764,10 +971,14 @@ def _cmd_setup(
         key_file=key_file,
         ssh_host=ssh_host,
         remote_key_file=remote_key_file,
-        no_proxy=not args.use_proxy,
+        no_proxy=not args.use_proxy and (kept is None or kept.no_proxy),
     )
 
     try:
+        if args.approve:
+            waiting = _obtain_approved_key(config, skill_dir, client_name, err_output)
+            if waiting is not None:
+                return waiting
         save_connection_files(config)
         if stdin_key is not None:
             _atomic_write_text(key_file, stdin_key + "\n", 0o600)
@@ -802,6 +1013,9 @@ def _cmd_setup(
                 file=err_output,
             )
             return 1
+        if _has_own_key(config):
+            print(auth_failure_hint(config, err.code), file=err_output)
+            return 2
         print(
             f"没有找到有效的本机密钥文件（{config.key_file}，{err.code}）。"
             "请先启动文献库服务，或用 --key-file 指定服务的 web-key 路径。",
@@ -820,17 +1034,9 @@ def _cmd_setup(
             allow_ssh_refresh=False,
         )
     except ConnectionConfigError as err:
-        if err.code == "connection-failed":
-            print(
-                f"连不上文献库（{config.address}）；请检查服务是否已启动，或 SSH 端口转发是否在线。",
-                file=err_output,
-            )
-        elif err.code == "redirect-refused":
-            print(
-                f"文献库地址（{config.address}）返回了重定向；请确认地址与端口正确。",
-                file=err_output,
-            )
-        else:
+        if not _print_request_failure(config, err, err_output):
+            # Refused: the next run of the same command asks for another key.
+            (config_dir / APPROVAL_FILE).unlink(missing_ok=True)
             print(
                 auth_failure_hint(config, err.code, ssh_attempted=ssh_attempted),
                 file=err_output,
@@ -915,6 +1121,7 @@ def _cmd_setup(
         print(f"安装 skill 失败：{msg}", file=err_output)
         return 1
 
+    (config_dir / APPROVAL_FILE).unlink(missing_ok=True)
     headers_helper = format_headers_helper(skill_dir, config_dir)
     summary = {
         "config_dir": str(config_dir),
@@ -1361,6 +1568,16 @@ def main(argv=None, output=sys.stdout, err_output=sys.stderr, in_stream=None) ->
     _add_config_dir_arg(setup_p, "sub_config_dir")
     setup_p.add_argument("--address", required=True, help="文献库地址，例如 http://127.0.0.1:4174")
     setup_p.add_argument("--skill-dir", required=True, help="skill 安装目录")
+    setup_p.add_argument(
+        "--approve",
+        action="store_true",
+        help="请使用者在网页上允许，钥匙直接写进配置目录；分两次运行同一条命令，等待允许时退出码为 3",
+    )
+    setup_p.add_argument(
+        "--name",
+        default=None,
+        help="与 --approve 一起用：钥匙在网页上的名字，如 Claude Code（默认 Agent，不超过 40 字节）",
+    )
     setup_p.add_argument("--ssh-host", default=None, help="远程服务器的 SSH 主机名")
     setup_p.add_argument(
         "--remote-key-file",

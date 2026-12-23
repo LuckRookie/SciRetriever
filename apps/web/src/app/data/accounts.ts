@@ -494,6 +494,13 @@ export function auditText(
         text: `把钥匙「${text(item.detail.key_name)}」从 ${TIERS[from].name} 改为 ${TIERS[to].name}`,
       };
   }
+  if (item.action === "account.agent-grant") {
+    const tier = tierOf(item.detail.tier);
+    if (tier)
+      return {
+        text: `允许 Agent「${text(item.detail.key_name)}」连接，档位 ${TIERS[tier].name}`,
+      };
+  }
   if (item.action === "maintenance-enter") {
     const command = text(item.detail.command);
     return {

@@ -1,8 +1,8 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { authEntry } from "./auth-entry-fixture.js";
+import { card, openConnectPage, ORIGIN } from "./connect-page-fixture.js";
 import { loginDestination } from "../src/app/data/auth.js";
 
 /**
@@ -11,119 +11,12 @@ import { loginDestination } from "../src/app/data/auth.js";
  * asks who is signed in, takes a workbench client, and allows the
  * extension's request once.
  */
-const ORIGIN = "http://localhost:4198";
 const REQUEST = "R".repeat(43);
 const ADDRESS = `/connect/extension?request=${REQUEST}&browser=Microsoft%20Edge`;
 const entry = authEntry();
 
-interface Seen {
-  method: string;
-  path: string;
-  body: unknown;
-  headers: Record<string, string>;
-}
-const json = (status: number, value: unknown) => ({
-  status,
-  contentType: "application/json",
-  body: JSON.stringify(value),
-});
-/**
- * Opens `address` on a library that is a service with accounts or not,
- * signed in or not; `grant` answers the grant, `clients` the client grants
- * in turn.
- */
-async function open(options: {
-  address?: string;
-  accounts: boolean;
-  signedIn?: boolean;
-  grant?: { status: number; code?: string };
-  clients?: number[];
-}): Promise<{ page: Page; seen: Seen[]; errors: string[] }> {
-  const page = await entry.browser().newPage({
-    viewport: { width: 1440, height: 900 },
-  });
-  const seen: Seen[] = [],
-    errors: string[] = [];
-  const clients = [...(options.clients ?? [201])];
-  page.on("pageerror", (error) => errors.push(error.message));
-  await page.route(`${ORIGIN}/**`, async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const headers = request.headers();
-    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/"))
-      seen.push({
-        method: request.method(),
-        path: `${url.pathname}${url.search}`,
-        body: headers["content-type"]?.includes("json")
-          ? request.postDataJSON()
-          : null,
-        headers,
-      });
-    switch (url.pathname) {
-      case "/auth/status":
-        return route.fulfill(
-          json(200, {
-            required: true,
-            accounts: options.accounts,
-            authenticated: options.signedIn ?? true,
-          }),
-        );
-      case "/api/account":
-        return route.fulfill(
-          json(200, {
-            id: "a1",
-            username: "zhangsan",
-            display_name: "张三",
-            role: "member",
-          }),
-        );
-      case "/api/clients":
-        return route.fulfill(
-          (clients.shift() ?? 201) === 401
-            ? json(401, { code: "authentication-required" })
-            : json(201, { client_id: "client-1", csrf: "csrf-1", view: {} }),
-        );
-      case "/api/clients/disconnect":
-        return route.fulfill(json(200, {}));
-      case "/api/extension/grant": {
-        const grant = options.grant ?? { status: 200 };
-        return route.fulfill(
-          json(
-            grant.status,
-            grant.code
-              ? { code: grant.code }
-              : {
-                  granted: true,
-                  key_name: null,
-                  expires_at: "2026-12-15T10:10:00.000Z",
-                },
-          ),
-        );
-      }
-      case "/":
-      case "/auth":
-      case "/connect/extension":
-        return route.fulfill({
-          status: 200,
-          contentType: "text/html",
-          body: await readFile(join(entry.directory(), "auth.html")),
-        });
-      default:
-        return route.fulfill({
-          status: 200,
-          contentType: url.pathname.endsWith(".css")
-            ? "text/css"
-            : url.pathname.endsWith(".woff2")
-              ? "font/woff2"
-              : "text/javascript",
-          body: await readFile(join(entry.directory(), url.pathname.slice(1))),
-        });
-    }
-  });
-  await page.goto(`${ORIGIN}${options.address ?? ADDRESS}`);
-  return { page, seen, errors };
-}
-const card = (page: Page) => page.locator("main.auth-main");
+const open = (options: Partial<Parameters<typeof openConnectPage>[1]>) =>
+  openConnectPage(entry, { address: ADDRESS, accounts: true, ...options });
 const shots = process.env.SCIRETRIEVER_CONNECT_SHOTS;
 
 it("returns from the login page to the allow page with its address as it was", () => {

@@ -88,6 +88,19 @@ export function setAgentKeyTier(api: ApiClient, id: string, tier: KeyTier) {
 export function revokeAgentKey(api: ApiClient, id: string) {
   return api.request(`/api/account/keys/${encodeURIComponent(id)}/revoke`, {});
 }
+/** A key's name as the service takes it: 1–64 bytes, no control character. */
+export const keyNameFits = (name: string) => {
+  const bytes = new TextEncoder().encode(name.trim().normalize("NFC")).length;
+  return bytes > 0 && bytes <= 64 && !/\p{Cc}/u.test(name.trim());
+};
+/**
+ * What a person says to their own Agent to connect it: no key in it, the
+ * Agent asks for one and the person allows it in the page.
+ */
+export const agentInvitation = (origin: string) =>
+  `请接入我的 SciRetriever 文献库。文献库地址：${origin}。` +
+  `先读安装说明 ${origin}/agent/install.md，按“网页上允许”的方式接入：` +
+  "把安装程序给出的网址和核对码发给我，我在网页上允许后你再继续。";
 /**
  * The paragraph a person hands their own Agent (technical 10, 9.4): the
  * library's address, its install instructions and the key, and which of

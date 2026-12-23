@@ -2136,8 +2136,10 @@ export async function startWorkbenchHttp(
         response.appendHeader("Set-Cookie", access.clearCookieHeader());
         return json(response, 200, { revoked, authenticated: false });
       }
-      if (access && pathname === extConnect.EXTENSION_GRANT_PATH) {
-        const reply = extConnect.grantExtensionForSingleLibrary(
+      const grantKind = access && extConnect.grantKindAt(pathname);
+      if (grantKind) {
+        const reply = extConnect.grantForSingleLibrary(
+          grantKind,
           await body(request),
           access.currentWebKey(),
           extensionGrants,

@@ -164,7 +164,7 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 - 文件是符号链接、不是普通单硬链接文件、为空或内容不是合法密钥（自动密钥 43 个字符的 Base64url，或满足固定密码规则）时拒绝启动，错误写明文件位置并提示删掉它再启动；权限宽于 0600 时收紧为 0600 并写日志。
 - 启动终端与 `web` 命令的就绪输出不含密钥，只给文件位置：终端显示“Web 密钥在 ~/.sciretriever/web-key”，就绪输出给 `key_file`。进程内的组装接口（测试与预览用）可以照旧返回密钥，调用方不得打印。
 - 换密钥：删掉文件，重启。密钥指纹变化时已登录的浏览器全部作废（上面“网页登录记住当前浏览器”）。
-- Agent 只引用文件路径，不读出内容：同一台电脑上的 Agent 引用这个文件；另一台电脑上经 SSH 端口转发访问的 Agent 用同一条 SSH 把它拷到本机自己的配置目录（0600），收到 401 时再拷一次重试一次（[安装说明](../../agent/install.md)）。
+- Agent 首选请使用者在网页上允许，用自己的钥匙，不用这个文件（[账号 9.6](10-accounts.md#agent-用同一套)）。用它的 Agent 只引用文件路径，不读出内容：同一台电脑上的 Agent 引用这个文件；另一台电脑上经 SSH 端口转发访问的 Agent 用同一条 SSH 把它拷到本机自己的配置目录（0600），收到 401 时再拷一次重试一次（[安装说明](../../agent/install.md)）。
 
 **身份**
 
@@ -203,7 +203,7 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 
 - 认证、失败计数与产物检查与 `/agent/install.md` 相同：不需要认证，内容与公开仓库相同，不含任何库内信息。
 - 以 `text/x-python; charset=utf-8` 作为附件 `connection.py` 交付，带 no-store/nosniff。
-- 它的 `setup` 子命令一次完成接入：同一台电脑上把连接设置指向服务的密钥文件；经 SSH 端口转发时用 `scp -o BatchMode=yes` 把密钥文件拷到本机；然后用密钥校验一次连接、下载并装好 skill，输出一行不含密钥的 JSON。只用 Python 标准库，Windows、macOS、Linux 用同一条命令；SSH 要输密码时停下，给出请使用者运行一次的拷贝命令。步骤见[安装说明](../../agent/install.md)。
+- 它的 `setup` 子命令完成接入：首选 `--approve`，请使用者在网页上允许，钥匙直接写进连接目录（[账号 9.6](10-accounts.md#agent-用同一套)，等待允许时退出码为 3）；也可以在同一台电脑上把连接设置指向服务的密钥文件，或经 SSH 端口转发用 `scp -o BatchMode=yes` 把密钥文件拷到本机；然后用密钥校验一次连接、下载并装好 skill，输出一行不含密钥的 JSON。只用 Python 标准库，Windows、macOS、Linux 用同一条命令；SSH 要输密码时停下，给出请使用者运行一次的拷贝命令。步骤见[安装说明](../../agent/install.md)。
 - 产物缺失或不合格的规则与上面三项相同，返回 503 `artifact-unavailable`。
 
 #### 2.4.2 入库 HTTP

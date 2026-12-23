@@ -48,6 +48,11 @@ export interface FieldProps {
 }
 const fieldClass = (width: FieldWidth | undefined, fallback: FieldWidth) =>
   `ui-field ui-field-${width ?? fallback}`;
+const fieldState = (field: FieldProps) => ({
+  isDisabled: field.isDisabled ?? false,
+  isRequired: field.isRequired ?? false,
+  isInvalid: !!field.errorMessage,
+});
 export function Field({
   label,
   description,
@@ -86,6 +91,8 @@ export interface TextFieldProps extends FieldProps {
   name?: string;
   autoComplete?: string;
   maxLength?: number;
+  /** For a field that takes the place of what was just pressed. */
+  autoFocus?: boolean;
   onKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => void;
 }
 export function TextField({
@@ -96,19 +103,19 @@ export function TextField({
   name,
   autoComplete,
   maxLength,
+  autoFocus = false,
   onKeyDown,
   ...field
 }: TextFieldProps) {
   return (
     <AriaTextField
+      autoFocus={autoFocus}
       className={fieldClass(field.width, "medium")}
       value={value}
       onChange={onChange}
       type={type}
       {...(name ? { name } : {})}
-      isDisabled={field.isDisabled ?? false}
-      isRequired={field.isRequired ?? false}
-      isInvalid={!!field.errorMessage}
+      {...fieldState(field)}
     >
       <Field {...field}>
         <Input
@@ -137,9 +144,7 @@ export function SearchField({
       value={value}
       onChange={onChange}
       {...(onSubmit ? { onSubmit } : {})}
-      isDisabled={field.isDisabled ?? false}
-      isRequired={field.isRequired ?? false}
-      isInvalid={!!field.errorMessage}
+      {...fieldState(field)}
     >
       <Field {...field}>
         <Group className="ui-search">
@@ -178,9 +183,7 @@ export function TextArea({
       className={fieldClass(field.width, "long")}
       value={value}
       onChange={onChange}
-      isDisabled={field.isDisabled ?? false}
-      isRequired={field.isRequired ?? false}
-      isInvalid={!!field.errorMessage}
+      {...fieldState(field)}
     >
       <Field {...field}>
         <AriaTextArea
@@ -242,9 +245,7 @@ export function Select({
       disabledKeys={options
         .filter((option) => option.disabled)
         .map((option) => option.value)}
-      isDisabled={field.isDisabled ?? false}
-      isRequired={field.isRequired ?? false}
-      isInvalid={!!field.errorMessage}
+      {...fieldState(field)}
     >
       <Field {...field}>
         <Button className="ui-select">
@@ -401,9 +402,7 @@ export function NumberField({
         setGiven(next);
         onChange(next);
       }}
-      isDisabled={field.isDisabled ?? false}
-      isRequired={field.isRequired ?? false}
-      isInvalid={!!field.errorMessage}
+      {...fieldState(field)}
       {...(minValue === undefined ? {} : { minValue })}
       {...(maxValue === undefined ? {} : { maxValue })}
       {...(step === undefined ? {} : { step })}
@@ -535,9 +534,7 @@ export function RadioGroup({
       className={segmented ? "ui-field ui-radio-segmented" : "ui-field"}
       value={value}
       onChange={onChange}
-      isDisabled={field.isDisabled ?? false}
-      isRequired={field.isRequired ?? false}
-      isInvalid={!!field.errorMessage}
+      {...fieldState(field)}
     >
       <Field {...field}>
         {segmented ? (

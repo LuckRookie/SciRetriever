@@ -21,7 +21,7 @@
 
 ## 始终遵守
 
-- **Web 密钥与 Agent 钥匙**：服务的原 Web 密钥保存在 `~/.sciretriever/web-key`（服务启动时自动写入，权限 0600），网页上为各账号新建的 Agent 钥匙以 `sra_` 开头。**绝不打开读取并打印密钥文件内容**，不回显、不写进对话、命令行参数、环境变量、网址查询串或日志；除非使用者明确给出了一把在网页上新建的 Agent 钥匙（见下方情况 C，仅经标准输入交给 `connection.py setup --key-stdin` 写入本机 0600 文件），否则不要让使用者把密钥贴进对话。使用工具与脚本时只引用密钥文件的路径。不向使用者索要模型、来源等服务的密钥：那些由他自己在网页“设置”页填。
+- **Web 密钥与 Agent 钥匙**：服务的原 Web 密钥保存在 `~/.sciretriever/web-key`（服务启动时自动写入，权限 0600），网页上为各账号新建的 Agent 钥匙以 `sra_` 开头。**绝不打开读取并打印密钥文件内容**，不回显、不写进对话、命令行参数、环境变量、网址查询串或日志；接入时请使用者在网页上允许，钥匙直接写进本机文件，不经过对话（见第二部分第 2 步）；不要让使用者把密钥贴进对话。他自己给出了一把网页上新建的 Agent 钥匙时，按情况 C 处理。使用工具与脚本时只引用密钥文件的路径。不向使用者索要模型、来源等服务的密钥：那些由他自己在网页“设置”页填。
 - 只做使用者要求的事。不要自己发起会联网取文献、解析 PDF 或调用模型的操作，那些可能产生费用。
 - 每一步失败时，先把原始报错给使用者看，再说你打算怎么处理，不要跳过。不要用 `sudo`；缺系统软件包时，把安装命令列给使用者。
 - 全程用使用者的语言交流。
@@ -61,8 +61,17 @@
 
 - `<文献库地址>`：使用者给的文献库地址，带端口，例如 `http://127.0.0.1:4174`。不要猜地址或端口。
 - `<SKILL_DIR>`：skill 的安装位置，Claude Code 默认是 `~/.claude/skills/sciretriever`（连接配置默认保存在 `~/.config/sciretriever`，可用 `--config-dir` 指定）。
-- **Python 命令**：Linux / macOS 用 `python3`，Windows 用 `py -3` 或 `python`（下文示例里的 `python3` 在 Windows 上换成 `py -3` 或 `python`）。
-- 除了服务机器上的 `~/.sciretriever/web-key` 和远程/钥匙接入场景下保存在本机的 `~/.config/sciretriever/web-key` 之外，**不再产生第三份密钥副本**（不再使用 `curl.conf`）。
+- **Python 命令**：Linux / macOS 用 `python3`，Windows 用 `py -3` 或 `python`（下文示例里的 `python3` 在 Windows 上换成 `py -3` 或 `python`）。要 **Python 3.10 或更新**；先看 `python3 --version`，不够时请使用者装一个新的（macOS 自带的常常是 3.9），把下文的 `python3` 换成它的路径。
+- **一个 Agent 一把钥匙**：每个 Agent 用自己的 skill 目录与连接目录，各允许一次。这样每把钥匙的档位可以分开定，也可以单独吊销。下文示例写的是 Claude Code 的两个目录，其他 Agent 一律换成自己的：
+
+  | Agent       | `--skill-dir`                          | `--config-dir`                                     |
+  | ----------- | -------------------------------------- | -------------------------------------------------- |
+  | Claude Code | `~/.claude/skills/sciretriever`        | 不写，就是 `~/.config/sciretriever`                |
+  | Codex       | `~/.agents/skills/sciretriever`        | `~/.config/sciretriever-codex`                     |
+  | Antigravity | `~/.gemini/config/skills/sciretriever` | `~/.config/sciretriever-antigravity`               |
+  | 其他        | 它自己的 skill 目录                    | `~/.config/sciretriever-<名字>`，不与别的 Agent 重 |
+
+- 密钥只放在服务机器上的 `~/.sciretriever/web-key` 和连接目录自己的 `web-key`（默认 `~/.config/sciretriever/web-key`）里，**不另存别的副本**（不再使用 `curl.conf`）。
 
 ### 1. 下载连接程序 `connection.py`
 
@@ -94,17 +103,67 @@
 
 `connection.py setup` 会依次写好连接配置（`address` 与 `connection.json`）、用密钥校验一次连接、从文献库下载 `skill.zip` 并装到 `<SKILL_DIR>`（已有旧版本时先改名为 `sciretriever.old`，装好并自检通过后再删旧版本），用 `--config-dir` 指定了别的连接目录时，把这个目录记在装好的 skill 里（`<SKILL_DIR>/connection-dir`），skill 自带的导入、上传与 MCP 程序不带 `--config-dir` 也找得到它；最后输出一行**不含密钥**的 JSON（包含 `config_dir`、`key_file`、`skill_dir`、`mcp_url`、`headers_helper`）。
 
-按你的场景选下面三条之一（把 `<临时文件>` 换成上一步下载的 `connection.py` 路径；只有文献库必须经代理访问时才追加 `--use-proxy`；情况 A 与情况 B 只适用于管理员的原 Web 密钥）：
+把 `<临时文件>` 换成上一步下载的 `connection.py` 路径；只有文献库必须经代理访问时才追加 `--use-proxy`。
 
-- **情况 A：Agent 与文献库服务在同一台电脑上**（连接直接指向服务的 `~/.sciretriever/web-key`，不拷贝密钥）：
+#### 首选：请使用者在网页上允许
+
+文献库在同一台电脑上或经 SSH 端口转发访问，都用这一种。同一条命令运行两次，`--name` 写你自己的名字（不超过 40 字节），使用者在网页上可以改。用你自己的那一条：
+
+```bash
+# Claude Code
+python3 <临时文件> setup --address <文献库地址> --approve --name "Claude Code" --skill-dir ~/.claude/skills/sciretriever
+# Codex
+python3 <临时文件> setup --address <文献库地址> --approve --name "Codex" --skill-dir ~/.agents/skills/sciretriever --config-dir ~/.config/sciretriever-codex
+# Antigravity
+python3 <临时文件> setup --address <文献库地址> --approve --name "Antigravity" --skill-dir ~/.gemini/config/skills/sciretriever --config-dir ~/.config/sciretriever-antigravity
+```
+
+1. **第一次运行**给出一个网址、一个核对码和会写进哪两个目录，以退出码 3 结束。这不是失败，是在等使用者。先看两个目录是不是你自己的，再把网址和核对码原样交给他，请他：打开网址并登录；确认网页上的核对码与你给的相同；选好这把钥匙能做什么；点“允许”。然后停下等他回话，不要反复运行。
+2. 他说允许了，就在 10 分钟内**重新运行同一条命令**。钥匙直接写进连接目录的 `web-key`（权限 0600），接着完成校验与 skill 安装，以退出码 0 结束。
+
+- 第二次仍以 3 结束，说明还没有允许，或者网址已经作废：照它这次给出的网址再请使用者允许一次。
+- 换到新钥匙之前，连接目录里原有的连接照常可用；服务的 `~/.sciretriever/web-key` 不会被改动。
+- 单库服务（登录页只有一个密码框）没有档位可选，交出的是原 Web 密钥。
+- 程序不认识 `--approve`，说明文献库版本较旧：请使用者升级，或改用下面的情况 C。
+
+#### 已经接上，想换成自己的钥匙
+
+1. 先看自己现在用的是哪两个目录，以自己的 MCP 登记为准：`…/scripts/mcp_headers.py` 或 `…/scripts/mcp_stdio.py` 前面的部分是 skill 目录，它后面的参数是连接目录。
+   - Claude Code（`claude mcp get` 不显示这一项，用这条只取出它）：
+
+     ```bash
+     python3 -c "import json,pathlib; print(json.loads((pathlib.Path.home()/'.claude.json').read_text(encoding='utf-8'))['mcpServers']['sciretriever']['headersHelper'])"
+     ```
+
+   - Codex：`codex mcp get sciretriever`，看 `args`；
+   - Antigravity：`~/.gemini/config/mcp_config.json` 里 `sciretriever` 的 `args`。
+
+2. 连接目录只有你在用：`--skill-dir` 与 `--config-dir` 都写现在的，照上面运行两次。目录没有变，MCP 不用重新登记，开新会话后就用新钥匙。
+3. 连接目录和别的 Agent 共用（几个登记里写着同一个目录）：在原目录里换，会把它们一起换掉。改用上表里你自己的两个目录，照上面运行两次，再按下面“3. 接上 MCP”重新登记你的 MCP。
+
+#### 只更新 skill
+
+地址不变，`setup` 不带任何钥匙参数，两个目录照旧写：
+
+```bash
+python3 <临时文件> setup --address <文献库地址> --skill-dir <SKILL_DIR> --config-dir <连接目录>
+```
+
+它沿用这个连接目录里现有的钥匙，不用再允许一次，也不会换成服务的原 Web 密钥。要换回原 Web 密钥，必须明确写 `--key-file`（情况 A）。
+
+#### 其他三种情况
+
+只在写明的条件下用。情况 A 与情况 B 用的是管理员的原 Web 密钥，它固定是最高档，不能单独吊销。
+
+- **情况 A：使用者明确要你用原 Web 密钥，且你与文献库服务在同一台电脑上**（连接直接指向服务的 `~/.sciretriever/web-key`，不拷贝密钥）：
 
   ```bash
-  python3 <临时文件> setup --address <文献库地址> --skill-dir ~/.claude/skills/sciretriever
+  python3 <临时文件> setup --address <文献库地址> --key-file ~/.sciretriever/web-key --skill-dir ~/.claude/skills/sciretriever
   ```
 
-  服务的数据目录不在默认主目录时，追加 `--key-file <服务启动输出的 key_file 绝对路径>`。
+  服务的数据目录不在默认主目录时，`--key-file` 写服务启动输出的 `key_file` 绝对路径。
 
-- **情况 B：Agent 在另一台电脑上，经 SSH 端口转发访问远程文献库**（使用者交给你的话里会给出服务器的 `<SSH主机名>`，例如 `lab-gpu` 或 `alice@10.0.0.5`）：
+- **情况 B：使用者明确要你用原 Web 密钥，而你在另一台电脑上，经 SSH 端口转发访问远程文献库**（他会给出服务器的 `<SSH主机名>`，例如 `lab-gpu` 或 `alice@10.0.0.5`）：
 
   ```bash
   python3 <临时文件> setup --address <文献库地址> --ssh-host <SSH主机名> --skill-dir ~/.claude/skills/sciretriever
@@ -114,9 +173,9 @@
 
   **如果 SSH 每次都需要输密码**：`setup` 会保存其余配置后停下，并输出一条完整的 `scp` 命令。把那一条 `scp` 命令交给使用者在终端运行一次（Linux、macOS、Windows 的 PowerShell / 命令提示符都能直接运行），他完成后你**重新运行同一条 `setup` 命令**即可继续完成校验与安装。
 
-- **情况 C：使用者给了你一把钥匙**（网页上为账号新建的 Agent 钥匙，以 `sra_` 开头）：
+- **情况 C：使用者已经给了你一把钥匙**（他自己在网页上新建的 Agent 钥匙，以 `sra_` 开头）：
 
-  **不要把钥匙放进命令行参数或环境变量**，只经标准输入喂给 `--key-stdin`（与 `--key-file`、`--ssh-host`、`--remote-key-file` 互斥）：
+  **不要把钥匙放进命令行参数或环境变量**，只经标准输入喂给 `--key-stdin`（与 `--approve`、`--key-file`、`--ssh-host`、`--remote-key-file` 互斥）：
 
   ```bash
   python3 <临时文件> setup --address <文献库地址> --key-stdin --skill-dir ~/.claude/skills/sciretriever <<'EOF'
@@ -132,15 +191,22 @@
 
 把同一地址的 `/mcp`（Streamable HTTP）加进你的 MCP 客户端。请求头里的密钥由 `<SKILL_DIR>/scripts/mcp_headers.py` 从 `connection.json` 指向的密钥文件读出，不写进命令行或配置文件。
 
-- **Claude Code**：直接运行 `claude-code` 子命令（继续用第 1 步下载的 `<临时文件>`，避免在 Windows 上给 `python` 传 `~/...` 脚本路径）。它不经 shell 调用 `claude mcp add-json --scope user sciretriever ...` 登记 HTTP 版 MCP（默认使用 `~/.claude/skills/sciretriever`，第 2 步装到其他目录时补传同样的 `--skill-dir`）；如果环境里设了代理（`HTTPS_PROXY`、`HTTP_PROXY` 或 `ALL_PROXY`），还会自动把文献库主机名追加到 `~/.claude/settings.json` 的 `env.NO_PROXY`（保留文件原有内容；遇到坏 JSON 不改并报错提示）：
+- **Claude Code**：直接运行 `claude-code` 子命令（继续用第 1 步下载的 `<临时文件>`，避免在 Windows 上给 `python` 传 `~/...` 脚本路径）。它不经 shell 调用 `claude mcp add-json --scope user sciretriever ...` 登记 HTTP 版 MCP（默认使用 `~/.claude/skills/sciretriever` 与 `~/.config/sciretriever`，第 2 步用了其他目录时补传同样的 `--skill-dir` 与 `--config-dir`）；如果环境里设了代理（`HTTPS_PROXY`、`HTTP_PROXY` 或 `ALL_PROXY`），还会自动把文献库主机名追加到 `~/.claude/settings.json` 的 `env.NO_PROXY`（保留文件原有内容；遇到坏 JSON 不改并报错提示）：
 
   ```bash
   python3 <临时文件> claude-code
   ```
 
+  已经登记过、这次换了连接目录或 skill 目录时，同名的登记不会被覆盖，先移除旧的再登记：
+
+  ```bash
+  claude mcp remove --scope user sciretriever
+  python3 <临时文件> claude-code --skill-dir <SKILL_DIR> --config-dir <连接目录>
+  ```
+
 - **能从命令读请求头的客户端**：将 Streamable HTTP 地址设为 `setup` 输出 JSON 里的 `mcp_url`，请求头命令设为 `headers_helper`（已按当前 Python 解释器与绝对路径处理好引号，Windows 路径带空格也适用）。
 - **不能从命令读请求头的客户端**（例如 Codex 只从环境变量取令牌，Antigravity 的 HTTP 服务不带请求头）：登记为 stdio 服务，命令是 `python3`，参数是 `<SKILL_DIR>/scripts/mcp_stdio.py` 与 `setup` 输出的 `config_dir`。它从密钥文件读出密钥、转发到 `mcp_url`，库端会话过期时自动重开；密钥不进配置、命令行或环境变量。
-  - Codex：`codex mcp add sciretriever -- python3 <SKILL_DIR>/scripts/mcp_stdio.py <config_dir>`；
+  - Codex：`codex mcp add sciretriever -- python3 <SKILL_DIR>/scripts/mcp_stdio.py <config_dir>`（同名的登记直接覆盖）；
   - Antigravity：在 `~/.gemini/config/mcp_config.json` 的 `mcpServers` 里加 `"sciretriever": {"command": "python3", "args": ["<SKILL_DIR>/scripts/mcp_stdio.py", "<config_dir>"]}`。
 
 完成这一步后可以删掉临时的 `connection.py`（skill 里已自带 `<SKILL_DIR>/scripts/connection.py`）。
@@ -155,10 +221,10 @@
 ### 连不上或失效时
 
 - 连不上：报告所连的地址，提醒使用者检查服务是否在运行或 SSH 端口映射是否在线。HTTP 是明文，只在可信网络、VPN 或 SSH 端口映射中使用。
-- 地址变了：先确认仍指向同一文献库，再重新运行 `connection.py setup`（或更新 `~/.config/sciretriever/address`）。
+- 地址变了：先确认仍指向同一文献库，再更新 `~/.config/sciretriever/address`（用了别的连接目录就是那里的 `address`），不用换钥匙。
 - 返回 401 `login-failed`：普通重启不会换密钥；通常是 Agent 钥匙已被吊销或账号被停用，或是管理员改了固定密码、删掉服务器上的 `~/.sciretriever/web-key` 后重启生成了新密钥。
-  - 若使用的是网页上新建的 Agent 钥匙（情况 C）：立即停止，**不要自行重试别的路径**；请使用者在网页上新建一把钥匙（或确认账号未停用），拿到新钥匙后再按情况 C 重新运行 `connection.py setup --key-stdin`。
+  - 若用的是 Agent 自己的钥匙（在网页上允许的，或情况 C）：立即停止，**不要自行重试别的路径**；请使用者确认账号未停用，再重新运行接入时的同一条 `setup --approve` 命令，由他在网页上再允许一次。他另外给了一把新钥匙时才按情况 C 做。
   - 若 `connection.json` 记了 `ssh_host`（情况 B）：skill 脚本（`upload_files.py`、`import_files.py`、`zotero_import.py`、`connection.py`）会自动用 `scp -o BatchMode=yes` 重新拷一次密钥并重试一次；HTTP 版 MCP 返回 401 时，先运行 `python3 <SKILL_DIR>/scripts/connection.py refresh` 再重试一次。若 SSH 需要输密码导致自动拷贝失败或重试仍为 401，立即停止并把脚本给出的单条 `scp` 命令交给使用者运行一次。
-  - 若与服务在同一台电脑且使用原 Web 密钥（情况 A）：立即停止，请使用者确认 `connection.json` 里的 `key_file` 指向正在运行的文献库的 `~/.sciretriever/web-key`，必要时重新运行 `connection.py setup`。
+  - 若与服务在同一台电脑且使用原 Web 密钥（情况 A）：立即停止，请使用者确认 `connection.json` 里的 `key_file` 指向正在运行的文献库的 `~/.sciretriever/web-key`，必要时按情况 A 重新运行，`--key-file` 写对的那个文件。
 - 返回 403 `agent-key-tier`，或工具回答“没有做。这把钥匙……是……档”：钥匙没有失效，只是档位不够。告诉使用者要哪一档，请他在网页“设置 → Agent 接入”里改；改完再做一次即可，不用重新安装或连接。不要改用别的密钥或别的路径绕过。
 - 返回 429 `login-rate-limited`：失败次数太多被锁定，等 1 分钟再试；不要反复重试。

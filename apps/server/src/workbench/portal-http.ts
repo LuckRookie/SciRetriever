@@ -28,6 +28,7 @@ import {
   LOGIN_BODY_BYTES,
   LoginRateLimiter,
   WEB_SESSION_TTL_MS,
+  AUTH_PAGE_PATHS,
   authCookieName,
   computeListenUrls,
   derivePasswordHash,
@@ -71,9 +72,9 @@ import {
 import {
   answerPortalIntakeAccount,
   EXTENSION_CLAIM_PATH,
-  EXTENSION_GRANT_PATH,
   ExtensionGrantStore,
-  grantExtensionForAccount,
+  grantForAccount,
+  grantKindAt,
   handleExtensionClaimHttp,
   INTAKE_ACCOUNT_PATH,
 } from "./extension-connect.js";
@@ -830,7 +831,7 @@ export async function startPortalHttp(
       return;
     }
     if (
-      (url.pathname === "/auth" || url.pathname === "/connect/extension") &&
+      AUTH_PAGE_PATHS.includes(url.pathname) &&
       (request.method === "GET" || request.method === "HEAD")
     ) {
       const asset = options.authAssets.get("/auth");
@@ -1110,10 +1111,8 @@ export async function startPortalHttp(
       return;
     }
 
-    if (
-      pathname === "/api/account/profile" ||
-      pathname === EXTENSION_GRANT_PATH
-    ) {
+    const grantKind = grantKindAt(pathname);
+    if (pathname === "/api/account/profile" || grantKind) {
       if (request.method !== "POST") {
         response.setHeader("Allow", "POST");
         json(response, 405, { code: "method-not-allowed" });
@@ -1132,21 +1131,21 @@ export async function startPortalHttp(
         clientId,
       );
       if (!body) return;
-      const reply =
-        pathname === EXTENSION_GRANT_PATH
-          ? grantExtensionForAccount({
-              account: auth.account,
-              body,
-              store: options.store,
-              grants: extensionGrants,
-              now: getNow(),
-            })
-          : handleSelfAccountProfile(
-              auth.account,
-              body,
-              options.store,
-              accountPayload,
-            );
+      const reply = grantKind
+        ? grantForAccount({
+            kind: grantKind,
+            account: auth.account,
+            body,
+            store: options.store,
+            grants: extensionGrants,
+            now: getNow(),
+          })
+        : handleSelfAccountProfile(
+            auth.account,
+            body,
+            options.store,
+            accountPayload,
+          );
       json(response, reply.status, reply.body);
       return;
     }

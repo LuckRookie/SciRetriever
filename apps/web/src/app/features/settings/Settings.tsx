@@ -305,7 +305,7 @@ export default function Settings() {
       case "appearance":
         return <Appearance />;
       case "agents":
-        return <AgentAccess accounts={!!me} />;
+        return <AgentAccess />;
       case "members":
         return me ? (
           <MembersSettings me={me} configured={!!configuration} />

@@ -211,7 +211,8 @@ it("signs in by user name, lets the administrator make a member who sets a new p
       .waitFor();
     await member.getByRole("heading", { name: "Agent 钥匙" }).waitFor();
     expect(await member.getByText("成员的 Agent 钥匙尚未开放").count()).toBe(0);
-    await member.getByRole("button", { name: "新建钥匙" }).click();
+    await member.getByRole("button", { name: "连接 Agent" }).click();
+    await member.getByRole("button", { name: "改为手动新建钥匙" }).click();
     const newKey = member.getByRole("group", { name: "新建钥匙" });
     await newKey.getByLabel("名字").fill("我的 Claude");
     await newKey.getByRole("button", { name: "新建", exact: true }).click();
@@ -264,7 +265,8 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     expect(await fileRow.textContent()).toContain("原 Web 密钥");
     expect(await fileRow.textContent()).toContain("在服务器的密钥文件中");
     expect(await fileRow.getByRole("button").count()).toBe(0);
-    await admin.getByRole("button", { name: "新建钥匙" }).click();
+    await admin.getByRole("button", { name: "连接 Agent" }).click();
+    await admin.getByRole("button", { name: "改为手动新建钥匙" }).click();
     const adminNew = admin.getByRole("group", { name: "新建钥匙" });
     await adminNew.getByLabel("名字").fill("实验室的 Codex");
     await adminNew.getByRole("button", { name: "新建", exact: true }).click();
