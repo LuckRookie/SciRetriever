@@ -22,7 +22,7 @@ SciRetriever 为科研 Agent 和人提供同一逻辑文献库中的元数据、
 
 统一文献数据库是产品基础。元数据、材料、知识与证据共享可追溯的身份、来源和版本；Web、CLI、MCP 通过共同业务服务使用这些事实。界面围绕文献、选择范围和查询结果组织功能，用户不必沿固定的获取、解析、分析管线操作。
 
-按 [ADR 0033](../../docs/architecture/decisions/0033-machine-interfaces-cover-web-capabilities.md)，在相同授权、配置和运行条件下，CLI 与 MCP 各自覆盖 Web 的业务能力。Web 的完备性以常用业务能否完成来评价，不要求把全部运维命令或协议表单搬进页面；主题、面板和阅读标签等界面偏好不属于业务能力对等范围。
+机器入口不逐项覆盖 Web：MCP 按 Agent 要办的事提供工具（[ADR 0087](../../docs/architecture/decisions/0087-agent-interface-from-tasks.md)），CLI 只承担运维与批量（[ADR 0084](../../docs/architecture/decisions/0084-mcp-is-the-agent-interface.md)）。Web 的完备性以常用业务能否完成来评价，不要求把全部运维命令或协议表单搬进页面；主题、面板和阅读标签等界面偏好不属于业务能力对等范围。
 
 ## Operating Context
 

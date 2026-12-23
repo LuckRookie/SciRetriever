@@ -48,7 +48,7 @@ Browser 获取在一篇文章内保留模型工具历史、人工指导和真实
 
 ## 业务能力覆盖与结构化请求
 
-MCP 覆盖 Web 的全部业务能力，见 [ADR 0084](../architecture/decisions/0084-mcp-is-the-agent-interface.md)（修订 [ADR 0033](../architecture/decisions/0033-machine-interfaces-cover-web-capabilities.md) 第 1、3 条）；2026-10-15 的接口适配范围与验收见历史能力矩阵（本地留存：`docs/archive/2026-10-15-interface-capability-parity/capability-matrix.md`）。纯 UI 偏好不做机器接口。
+MCP 按 Agent 要办的事提供工具，不逐项覆盖 Web，见 [ADR 0087](../architecture/decisions/0087-agent-interface-from-tasks.md)；2026-10-15 的接口适配范围与验收见历史能力矩阵（本地留存：`docs/archive/2026-10-15-interface-capability-parity/capability-matrix.md`）。纯 UI 偏好不做机器接口。
 
 结果封套为 `{protocol_version:1,result}`；空查询不会启动加工。
 

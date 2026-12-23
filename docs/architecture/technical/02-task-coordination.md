@@ -4,13 +4,30 @@
 负责：任务编排、网络与日志边界；technical 中早期形式化接口（Port 与 Report）
 状态：现行；目标接口单独成节
 
-[设计总览](../design.md) · [九模块技术导航](../technical.md)
+[设计总览](../design.md) · [十模块技术导航](../technical.md)
 
-本模块对应设计中的 **② 任务与协作控制**，执行用户明确启动的维护操作。输入是操作范围、目标、预算和取消信号，输出是已提交结果、失败与未处理部分；它不决定文献身份、PDF 归属或知识内容是否有效。
+## 现在是怎样
 
-内部包括应用生命周期、来源发现协调、补全阶段和 durable Jobs。②调用③④⑤的公开能力，按需协调⑧；⑥的普通查询不进入维护调度。Network 和 Logging 是所有模块共享的支撑，本篇集中记录它们的技术合同，未将其业务所有权并入调度器。
+本模块执行使用者明确启动的操作：到外面找文献、取 PDF、解析、建档、运行算子。查询不经过它，它也不判断文献身份和内容对错。
 
-当前同步 completion 与 durable Jobs 有各自合同；已有 Job 持久化不代表客户端断开后必有后台继续执行。所有关闭、恢复与提交结果以本篇对应合同为准。
+- 一个任务由固定的目标、每次尝试和只追加的事件组成，存在 catalog 里（[第 10 节](#10-持久获取与加工任务)）。
+- 目标在提交时定下，之后新增的文献不会自己加进来（[4.2](#42-处理范围与目标)）。
+- 同时处理的篇数由 `execution.max_concurrency` 决定，默认 4（[4.1](#41-内容处理编排)）；建档另分两道，默认各 4 篇（[04 第 6.5 节](04-document-evidence.md#65-生产编排发布与历史读取)）。
+- 运行中不停下等人：取不到 PDF 的记为 `manual-pdf-required`，接着做下一篇（[第 10 节](#10-持久获取与加工任务)）。
+- 一个来源或一篇失败，只影响它自己，已经保存的结果保留（[5.4](#54-错误边界)）。
+- 网页服务里的任务在浏览器或 Agent 断开后继续；stdio 与命令行的任务随进程结束而停（[01 第 7 节](01-product-interface.md#stdio)）。
+- 网页服务重启后，要求过启动而还没开始的任务自动接着排队；被中断的要人点“继续”（[第 10 节](#10-持久获取与加工任务)）。
+- 发现有主题搜索和引用扩展两种，都不自动取 PDF（[3.1](#31-discoveryrun-编排)）。
+- 引用扩展边查边写，中断后从检查点续跑；来源限流时先冷却，别的来源照常（[5.2](#52-并发中断与恢复)）。
+- 对外的请求都经 `network/` 检查地址、限速和重试（[7.1](#71-实现结构与边界)）；默认直连，可以按来源、模型服务、解析服务和浏览器分别选走代理（[显式出口与 CONNECT](#显式出口与-connect)）。
+- 日志写 stderr，网页服务另写轮转文件；日志不是文献事实，也不是任务结果（[第 8 节](#8-共享支撑安全日志)）。
+
+**容易看错的**
+
+- 补全目标只有 `ASSET_READY` 与 `PARSER_RESULT_READY`。ADR 0013、0019 的 `CONTENT_READY` 已由 [ADR 0037](../decisions/0037-literature-archive-and-proofread-text.md) 退役，“无可用内容就清理 PDF”已由 [ADR 0026](../decisions/0026-agent-knowledge-and-human-collaboration.md) 撤销；4.1 与 9.1 中讲两阶段内容分析、`LiteratureContent` 的段落是旧合同，代码里已经没有。
+- ADR 0012 与本篇 7.4、7.5 说限速只在进程内，只适用于没有门户的单库模式；正式服务由门户跨库统一限额，以 [10 第 11.2 节](10-accounts.md#112-总闸)为准。
+- ADR 0013 第 3 节的引用扩展上限，现在可以不填，以 [ADR 0064](../decisions/0064-citation-expansion-bounded-by-depth.md) 为准。
+- 第 11 节是没有实现的目标接口。
 
 本篇目录：
 
@@ -30,15 +47,13 @@
 
 统一接口① → 本模块 → 文献③ / 文档④ / 知识⑤ / 浏览器⑧；状态和报告不替代业务事实。
 
-本篇按职责归并已有详细合同；示例中的现有类型与目标类型保持各自状态。文档归属不改变源码目录、事实所有权或当前公开 API。
-
 ## 2. 生产组装与应用生命周期
 
 ### 2.1 结构与实现映射
 
-当前活动目录为 `apps/server/src/entry/` 与 `apps/server/src/cli/`，例如 `discovery.ts`、`literature-completion.ts`、`content-analysis.ts`、`selectors.ts`、`bibliography.ts`、`bibliography-export.ts`、`artifact-export.ts` 和 `main.ts`。`apps/server/src/application/` 提供生命周期与 durable jobs；它调用 Entry，不改变 Entry 的业务所有权。
+当前活动目录为 `apps/server/src/entry/` 与 `apps/server/src/cli/`，例如 `discovery.ts`、`literature-completion.ts`、`selectors.ts`、`bibliography-export.ts`、`artifact-export.ts` 和 `main.ts`。`apps/server/src/application/` 提供生命周期与 durable jobs；它调用 Entry，不改变 Entry 的业务所有权。
 
-`discovery.ts` 组织来源发现，`database-completion.ts` 拥有完整冻结操作，`completion-execution.ts` 控制串行提交，`pdf-acquisition.ts` 拥有操作内层级协调，`literature-completion.ts` 推进单目标，`content-analysis.ts` 连接提案与 Literature 接纳。Jobs 新建任务共享冻结范围和 Meta 版本候选，运行时调用完整操作；Job 自有预算、租约、尝试、事件和干预策略。
+`discovery.ts` 组织来源发现，`database-completion.ts` 拥有完整冻结操作，`completion-execution.ts` 控制串行提交，`pdf-acquisition.ts` 拥有操作内层级协调，`literature-completion.ts` 推进单目标。Jobs 新建任务共享冻结范围和 Meta 版本候选，运行时调用完整操作；Job 自有预算、租约、尝试、事件和干预策略。
 
 ### 2.2 全局技术形状
 
@@ -383,7 +398,7 @@ BatchSelector =
   | MetaLiteratureSelector(kind="meta-literatures", meta_literature_ids)
   | LiteratureSelector(kind="literatures", literature_ids)
 
-BatchGoal = "ASSET_READY" | "CONTENT_READY"
+BatchGoal = "ASSET_READY" | "PARSER_RESULT_READY"
 ```
 
 每个 selector 只接受自己需要的字段；ID 列表非空、去重并保持用户顺序，`QuerySelector.query` 使用 Literature 查询模块的封闭 `LibraryQuery`，不接受裸 SQL 或自由字典。`AllPendingSelector` 只补已收录，不含候选（显式 `collection_scope: "collected"`），选择当前仍可自动推进的对象，不选择需要 PDF 且已有自动获取耗尽事实的对象。`MetaLiteratureSelector` 允许版本选择，`LiteratureSelector` 严格处理明确版本；后者在目标需要 PDF 时也构成用户对该具体 Literature 的明确重试。不得恢复 `ids: tuple[str, ...] + details JSON + include_all_versions`，也不得向 selector 混入 goal、Provider、并发、Parser、LLM、`force`、retry、cursor 或 `details`。
@@ -524,9 +539,9 @@ BatchSelector =
 同步 completion 的 selector 只在本次内存中固定；durable Jobs 按独立合同保存 selector/targets。selector 本身不携带 goal、Provider、并发、Parser、LLM、`force`、重试或 cursor。Entry 在写入准入保护下读取一个一致 snapshot，展开 selector、排除已经满足目标或当前不能自动推进的对象，并把实际目标 tuple 与版本候选冻结在当前进程内存。运行开始后不重新展开 selector，数据库新增对象或查询结果变化不进入本次操作。支持的内容目标为：
 
 - `ASSET_READY`：补充当前主 PDF；
-- `CONTENT_READY`：默认端到端目标；补充 PDF，经 Parsing、Analysis 和 Literature 接纳形成最终 metadata、轻结构化文档与规范 Markdown。
+- `PARSER_RESULT_READY`：补充 PDF，并形成当前部署 profile 的原始解析。建档是独立操作，不属于补全（[ADR 0037](../decisions/0037-literature-archive-and-proofread-text.md)）。
 
-普通 selector 先按 MetaLiterature 去重。只要任一成员已经达到目标，该 MetaLiterature 就不生成实际目标；否则在内存冻结全部当前成员的候选顺序。排序键先比较完成度：`CONTENT_READY`、已有当前 ParserResult、已有当前主 PDF、没有派生结果；完成度相同时再比较 `published`、`accepted-manuscript`、`preprint`、`other`，最后使用稳定 Literature ID 作为确定性 tie-breaker。运行期间代表版本或成员状态变化不会悄悄改写内存队列；每次真正开始候选前仍重新读取 current facts，已经被其它提交满足时跳过。
+普通 selector 先按 MetaLiterature 去重。只要任一成员已经达到目标，该 MetaLiterature 就不生成实际目标；否则在内存冻结全部当前成员的候选顺序。排序键先比较第一个缺失步骤：没有缺失、已有原始解析、已有主 PDF 而缺原始解析、缺主 PDF；完成度相同时再比较 `published`、`accepted-manuscript`、`preprint`、`other`，最后使用稳定 Literature ID 作为确定性 tie-breaker。运行期间代表版本或成员状态变化不会悄悄改写内存队列；每次真正开始候选前仍重新读取 current facts，已经被其它提交满足时跳过。
 
 需要 PDF 且已有 `AutomaticPdfAcquisitionExhaustion` 的具体 Literature 不进入 `AllPendingSelector` 自动目标。一个 MetaLiterature 只要还有未耗尽的可用候选，就可以按上述顺序处理；全部候选都已耗尽时，整个 MetaLiterature 从全库自动范围排除并通过 `needs_manual_pdf` 查询呈现。用户以 `LiteratureSelector` 明确选择这个具体 Literature 并发起需要 PDF 的目标时，视为明确重试，Entry 在开始自动获取前清除该事实；`DiscoveryRunSelector`、`ImportReportSelector`、`QuerySelector` 或 `MetaLiteratureSelector` 等宽范围 selector 不自动清除。
 
@@ -654,12 +669,12 @@ Entry 拥有：
 - Metadata 只应用标题或 DOI 的最低入库条件，不通过 LLM、搜索分数、关键词、摘要分类或低收益启发式判断领域相关性；偏题但有实际内容的 Literature 不属于 `NoUsableContent`。
 - 领域 DiscoveryRun 调用本次全部已启用、生产 adapter 已实现且 readiness 通过的 Metadata search 能力，不按 publisher 预先筛选；明确启用但缺少 adapter、必需普通参数、Provider 凭据或 AccessPolicy 时在开始前返回配置错误。引用查询只是 Metadata Provider 的可选能力，不建立 Citation Provider。
 - 同步补全冻结目标后以 `execution.max_concurrency` 限制目标 worker，完成一篇即补入下一篇。单篇保持五层获取顺序；发布经操作内串行提交，进度逐篇通知，最终五分区按冻结顺序形成。操作身份、队列和模型/浏览器现场不跨进程恢复。实际编排以本篇 §4.1 和 ADR 0015 §3 为准。
-- 普通范围按 MetaLiterature 去重并冻结有序 Literature 候选；先按 `CONTENT_READY`、已有 ParserResult、已有主 PDF 的完成度排序，同等完成度再按 `published`、`accepted-manuscript`、`preprint`、`other` 排序。只有稳定缺失才尝试下一版本，系统、Parser、LLM、取消或无法判断的失败不得触发回退。
+- 普通范围按 MetaLiterature 去重并冻结有序 Literature 候选；先按第一个缺失步骤排序（没有缺失、已有原始解析、只有主 PDF、没有主 PDF），同等完成度再按 `published`、`accepted-manuscript`、`preprint`、`other` 排序。只有稳定缺失才尝试下一版本，系统、Parser、LLM、取消或无法判断的失败不得触发回退。
 - Provider 私有响应、PublisherAccessResolution、AcquisitionPlan、AccessRouteHint、下载候选、HTTP/Browser 现场、session health/circuit、Parser task、LLM 草稿、内存队列、冻结目标、运行报告和缓存不是文献事实，不得形成第二真相源；只有适用 ADR 明确接纳的中性结果进入 Catalog 或 ArtifactStore。
 - 一个 Literature 可以关联多个长期保存的不可变 MetadataObservation，但只拥有一份当前 LiteratureMetadata；新增 observation 不覆盖来源事实，当前 metadata revision 只作为单调并发与内容对齐令牌，不形成旧统一元数据历史。LLM 最终提案只在完整内容接纳时替换当前元数据，不成为 MetadataObservation。
 - 同步 completion 重跑重新读取 current facts，不保存它的内存 selector、波次与 Report。已有 durable Jobs 单独保存授权任务、冻结目标及版本候选、尝试和 receipt；运行时只对仍可执行的持久目标启动新的有界连续操作，不能恢复上一进程的波次或 Browser/网络/模型现场。这些执行记录不等于文献事实，也不授权纯查询恢复任务。
 - 文献版本状态只从已提交的权威事实推导，不维护第二个可修改状态；具体规则见 [文献与材料：文献身份、元数据与引用](03-literature-materials.md#2-文献身份元数据与引用)。
-- 现有 Literature 兼容状态为 `UNREVIEWED`、`ASSET_READY`、`CONTENT_READY`，文献引用解析不参与状态。新文档/知识能力按所请求产物、输入版本和有效性表达可用性，不能把全部用途压成旧单一内容完成态。
+- Literature 有六种整理状态与四个材料档（[文献与材料 8.3](03-literature-materials.md#83-文献状态)），文献引用解析不参与状态。新文档/知识能力按所请求产物、输入版本和有效性表达可用性，不能把全部用途压成旧单一内容完成态。
 - Acquisition 正常业务结果只有已经完整提交主 PDF 和本次没有获得主 PDF；候选问题不形成长期原因，文件或数据库提交问题按系统错误传播。唯一 `primary-pdf` 关系就是当前主 PDF，不建立平行 `is_current`。
 - 只有 Acquisition 正常遍历具体 Literature 的全部当前自动路径时才建立最小 `AutomaticPdfAcquisitionExhaustion`，提交成功后才返回 `NoPrimaryPdf`；该事实只保存 LiteratureId，不改变三级状态。`AllPendingSelector` 排除需要 PDF 且已有该事实的对象；新 MetadataObservation、成功主 PDF 或用户明确重试会清除它。中断、Network/API/权限/配置错误和 Storage 错误不得形成耗尽事实。
 - Acquisition 分别执行字节/可读页面树检查与文章归属验收，不信任后缀、文件名或 HTTP 类型，也不判断学术内容；Analysis 的不适用判断、部分解析或失败不能单独触发已接纳材料删除；旧 `NoUsableContent` 清理链需按 ADR 0026 修订。错误文件/文章的失效由独立规则裁决。
@@ -1356,7 +1371,7 @@ logging -X-> business facts / SQL / artifact publication
 - 只有自动获取全部当前路径正常耗尽并形成事实，或 `NoUsableContent` 后本版本候选耗尽时才尝试下一 Literature；Network/Storage 系统错误、Parser/LLM 失败、取消和无法判断形成本次失败而不触发版本回退；
 - `AllPendingSelector` 排除需要 PDF 且已有耗尽事实的 Literature；全部版本均耗尽的 MetaLiterature 只进入 `needs_manual_pdf` 查询范围；
 - 从首个缺失步骤继续；
-- 目标状态只有 `ASSET_READY` 和作为默认端到端目标的 `CONTENT_READY`，不存在独立第四状态；
+- 补全目标只有 `ASSET_READY` 与 `PARSER_RESULT_READY`；
 - 单篇失败不阻止其它目标；
 - 元数据、资产分阶段提交，最终 metadata/keywords/Markdown-string sections/references/Markdown 整体接纳；固定缺失统一渲染“未提供”；
 - Discovery、数据库补全、手动 PDF、导入和导出分别形成精确 typed Report；纯查询不重复包装，内部 Acquisition/Parsing/Analysis 结果归入数据库补全报告；

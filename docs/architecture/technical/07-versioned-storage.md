@@ -4,15 +4,30 @@
 负责：不可变材料、版本依赖与 catalog 持久化
 状态：现行
 
-[设计总览](../design.md) · [九模块技术导航](../technical.md)
+[设计总览](../design.md) · [十模块技术导航](../technical.md)
 
-本模块对应设计中的 **⑦ 版本化材料与知识存储**，保存业务模块确认的结构化事实和不可变字节，并提供一致读取、发布、完整性校验与受控恢复。
+## 现在是怎样
 
-内部包括 SQLite Catalog、ArtifactStore、写入准入、事务/文件发布以及版本依赖保护。③④⑤决定事实含义和是否接纳；⑦执行已确认决定。②的执行记录与业务事实分别保存，⑥只读已有提交。
+本模块可靠地保存其他模块已经确认的事实和文件。它不判断业务对错，也不替别的模块决定合并、接纳或删除。
 
-Catalog v6 已为单篇知识产物增加独立表与精确依赖；Catalog v7 允许版本化集合综合产物，Catalog v8 append 独立知识检索投影。正式 operator 可用本篇 §4.1.11 的精确目标 CLI 显式初始化或升级；历史单步合成门禁保留。execution 子 schema 仍单独计版本。本篇保留现有表、文件和兼容语义；文档不授权代理执行真实用户数据迁移。
+- 每个账号的库有自己的一个 SQLite catalog 和一个文件目录，库之间不共用（[10 第 2 节](10-accounts.md#2-目录与文件)）。
+- catalog 存关系、状态和校验值，大文件存在文件目录里（[2.3](#23-sqlite-责任)、[2.4](#24-文件责任)）。
+- 文件按内容的 SHA-256 命名，已发布的不覆盖，同样的字节只存一份（[3.2](#32-不可变文件发布)）。
+- 结构的基础编号是 19；之后只用“增补集”往上加，不再改编号（[4.4](#44-只加的结构变化不停服)）。
+- 打开旧库不会改结构，缺增补集就拒绝打开（[4.4](#44-只加的结构变化不停服)）；门户启动某个库遇到这种情况，会补上再启动一次（[10 第 3.6 节](10-accounts.md#36-库结构升级)）。
+- 同一个 catalog 一次只有一个写入者，跨进程排队，最多等 10 秒（[3.3](#33-写入准入与并发)）。
+- 读请求分短、长两道，长的不挡短的（[2.5](#25-sqlite-连接策略)）。
+- 普通打开只核对结构，不扫全库数据；完整核验要显式运行 `maintenance verify-catalog`（[第 5 节](#5-存储完整性验证)）。
+- 被校订稿、结果或回执引用的旧版本受保护，不能因为可以重建就清掉（[4.2](#42-数据与写入所有权)）。
+- 遗留的暂存文件由网页服务清理，启动时一次，之后每小时一次（[3.4](#34-对账与崩溃恢复)）。
+- catalog 备份不含 PDF 等文件，文件目录要另外保全（[2.4](#24-文件责任)）。
 
-> 当前采用 [ADR 0037 第二版](../decisions/0037-literature-archive-and-proofread-text.md) 的原始解析、校订稿、结构、标签、建档与快照存储。唯一 schema.ts 的当前编号为 19（第 4.1 节）；显式离线迁移与设备认证存储见第 8 节。打开旧库不隐式升级，正式库迁移须另行授权。
+**容易看错的**
+
+- 文中的 Catalog v2–v18 是历史编号，现行结构以 `storage/sqlite/schema.ts` 与[第 4.4 节](#44-只加的结构变化不停服)为准。
+- ADR 0011 列的长期保留结果，以 [ADR 0037](../decisions/0037-literature-archive-and-proofread-text.md) 为准：原始解析、校订稿、结构注释、字段状态与标签词表。
+- ADR 0051 把全文译文存成程序目录里的文件，以 [ADR 0068](../decisions/0068-stored-full-text-translation.md) 为准：译文在文献库里。
+- [第 8 节](#8-设备认证存储已停用保留结构)的设备认证表已停用，只保留结构。
 
 本篇目录：
 
@@ -28,8 +43,6 @@ Catalog v6 已为单篇知识产物增加独立表与精确依赖；Catalog v7 �
 ## 1. 模块边界与连接
 
 业务模块③④⑤和执行模块②提交已确认决定；本模块保存字节和关系并提供受控读取。
-
-本篇按职责归并已有详细合同；示例中的现有类型与目标类型保持各自状态。文档归属不改变源码目录、事实所有权或当前公开 API。
 
 ## 2. Catalog 与文件组织
 
@@ -53,11 +66,9 @@ apps/server/src/storage/
   sqlite/worker.ts          # typed IPC client 与 worker 装载
   sqlite/worker-runtime.ts  # strict TypeScript worker 命令、schema 与查询实现
   sqlite/schema.ts          # 核心业务 schema 与 fingerprint
-  sqlite/schema-v2.ts       # v2 兼容与升级边界
   sqlite/execution-schema.ts # candidate/receipt、execution runtime 子 schema
   sqlite/repositories.ts   # 关系与业务合同映射
   execution/repository.ts  # Jobs/targets/attempts/budgets/leases
-  execution/migration-gate.ts # 显式迁移前置检查
   files/store.ts           # ArtifactStore
   files/staging.ts         # 本次操作 staging
   files/publication.ts     # 不可变发布

@@ -4,13 +4,36 @@
 负责：统一产品操作、配置发布与中性合同；Web 前端技术栈；technical 中早期形式化接口（Entry）
 状态：现行；目标接口单独成节
 
-[设计总览](../design.md) · [九模块技术导航](../technical.md)
+[设计总览](../design.md) · [十模块技术导航](../technical.md)
 
-本模块对应设计中的 **① 统一产品接口**，把科研 Agent、CLI 和人类工作台的意图转换成一致的产品操作。查询分派到⑥；明确维护分派到②；业务接纳由③④⑤各自决定。
+## 现在是怎样
 
-内部由产品协议、CLI/HTTP 适配、人类工作台与输入输出边界组成。配置是共享支撑，本篇集中说明其编辑、发布和凭据合同；它仍由 Configuration owner 实现，不属于文献业务规则。公共中性合同也在本篇说明基础规则，具体文献、文档、查询和产物字段分别归其所属模块正文。
+本模块把人、Agent 和服务器维护者的意图变成同一套产品操作，并交付结果。它不判断文献身份、PDF 归属或结果是否成立，那是③④⑤的事。
 
-当前已提供 TypeScript/CLI、配置页、独立查询 Web 及单篇三用途知识分析/阅读，单篇长文另有显式分段请求；集合综合的有界执行、只读准备/阅读、HTTP 和 Web 入口已接通；MCP stdio 与 HTTP 已接入统一 Application；部分人类协作能力仍有独立验收范围。代码字段、已有合同和目标草案在相应小节区分。
+- 人用 Web；Agent 用 MCP；命令行只用来启动、维护、配置、批量导入导出、建档，以及查看和控制任务（[3.1.2](#312-文献操作-cli-与-operator-入口)）。
+- 三个入口共用 `entry/` 与 Application，业务实现只有一份（[2.3](#23-应用面adapter-与公开合同)）。
+- Web 是 `apps/web` 的一个 React 应用（[4.2](#42-当前代码与连接)）；登录、账号与转发由门户负责（[10](10-accounts.md#现在是怎样)）。
+- MCP 有两种：同一地址上的 HTTP `/mcp`，和服务器本机的 stdio，工具与处理相同（[第 7 节](#7-mcp-适配)）。
+- HTTP 版直接列出 16 个工具，其余先用 `more_tools` 取定义再调用（[核心工具与按需取用](#核心工具与按需取用)）。
+- stdio 版列出全部工具，只少依赖网页的 `look`、`show`；默认只读，加 `--maintenance` 才能写（[stdio](#stdio)）。
+- Agent 凭钥匙接入，钥匙分“只读”“整理与导入”“联网与加工”三档，每次调用都检查（[10 第 9.1 节](10-accounts.md#91-钥匙)）。
+- 钥匙只能用于 `/mcp` 与入库接口 `/api/v1/intake/*`，其余 HTTP 接口只对网页登录开放（[2.4.1](#241-机器接入web-密钥)）。
+- MCP 不能改配置、改凭据或测试服务，只能读配置状态与公开快照（[HTTP 版 MCP](#http-版-mcp)）。
+- Agent 能知道使用者正在网页上看什么，也能放一处给他点开（[4.6](#46-共同视野)）。
+- 普通配置在 `config.toml`，密钥在 `credentials.toml`，都在 `~/.sciretriever/`（[5.3](#53-两类配置文件)）；成员另有自己的一层（[10 第 10 节](10-accounts.md#10-两层配置放出与自选第三期adr-0082-修订)）。
+- 在网页上保存配置后要“应用”才生效，应用会换一代库进程（[4.3.3](#433-web-守护与应用配置)）。
+- 跨模块的数据合同只在 `packages/contracts`（[6.1](#61-实现位置与合同分组)）。
+
+**容易看错的**
+
+- ADR 0033 第 1、3 条和 ADR 0084 第 1 条要求机器入口覆盖网页全部业务，已撤销；加不加工具看 Agent 能不能把事办成，以 [ADR 0087](../decisions/0087-agent-interface-from-tasks.md) 为准。
+- ADR 0078 的核心清单已换；“核心加按需”按 ADR 0087 要撤，目前还在用，现行清单以[本篇](#核心工具与按需取用)为准。
+- ADR 0085 第 1 条写四档，现为三档，以 [10 第 9.1 节](10-accounts.md#91-钥匙)为准。
+- ADR 0075 第 2 节“钥匙与网页同权”，已由 [ADR 0085](../decisions/0085-agent-keys-by-tier.md) 改为分档。
+- ADR 0058 第 2 节的连接码与设备令牌已撤，以 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md) 为准。
+- ADR 0035 的单一密码与“密钥每次启动重新生成”，已由 [ADR 0081](../decisions/0081-accounts-each-with-own-library.md)、[ADR 0077](../decisions/0077-web-key-file-written-at-startup.md) 取代。
+- 2.2.2 末尾三段讲的 `analyze-knowledge`、`synthesize` 等知识分析接口已删除，现在用统一处理器，以 [4.2.1](#421-统一处理器-http-适配)为准。
+- 第 9 节是没有实现的目标接口。
 
 本篇目录：
 
@@ -25,8 +48,6 @@
 ## 1. 模块边界与连接
 
 调用方 → 本模块 → 查询⑥ / 维护② / 共享配置；返回稳定结果和明确副作用。
-
-本篇按职责归并已有详细合同；示例中的现有类型与目标类型保持各自状态。文档归属不改变源码目录、事实所有权或当前公开 API。
 
 ## 2. 公开操作、协议与资源交付
 
@@ -71,7 +92,7 @@ parse/analyze/extraction 不继承 acquire 权限；新 query/knowledge 用例�
 
 ### 2.3 应用面、adapter 与公开合同
 
-按 [ADR 0033](../decisions/0033-machine-interfaces-cover-web-capabilities.md)，两个机器入口分别覆盖 Web 业务能力。`entry/query-operations.ts` 共享只读合同和固定输入准备；`task-read.ts`、`task-operations.ts`、`metadata-operations.ts`、`maintenance-operations.ts` 复用任务和业务 owner；`configuration-operations.ts` 为非交互配置适配提供同一配置 owner。HTTP 保留 Cookie/CSRF、传输取消及原有封套，CLI/MCP 保留既有入口并增加结构化调用。目标覆盖与当前缺口须区分，当前调用见 Agent 指南。
+按 [ADR 0033](../decisions/0033-machine-interfaces-cover-web-capabilities.md) 与 [ADR 0087](../decisions/0087-agent-interface-from-tasks.md)，Web 与机器入口共用同一套应用边界；MCP 按 Agent 要办的事提供工具，不逐项覆盖 Web。`entry/query-operations.ts` 共享只读合同和固定输入准备；`task-read.ts`、`task-operations.ts`、`metadata-operations.ts`、`maintenance-operations.ts` 复用任务和业务 owner；`configuration-operations.ts` 为非交互配置适配提供同一配置 owner。HTTP 保留 Cookie/CSRF、传输取消及原有封套，CLI/MCP 保留既有入口并增加结构化调用。目标覆盖与当前缺口须区分，当前调用见 Agent 指南。
 
 建议未来按 `Application.query.*` 与 `Application.maintenance.*` 暴露用例组。精确代码命名在对应实现中确定，但职责不能因 MCP/HTTP/SDK 改变。
 

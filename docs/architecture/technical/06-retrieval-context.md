@@ -4,13 +4,32 @@
 负责：文献查询、检索投影与上下文读取；technical 中早期形式化接口（查询）
 状态：现行；目标接口单独成节
 
-[设计总览](../design.md) · [九模块技术导航](../technical.md)
+[设计总览](../design.md) · [十模块技术导航](../technical.md)
 
-本模块对应设计中的 **⑥ 知识查询与上下文**，从已有库中检索文献、材料和知识，按范围与预算返回内容、来源、证据和缺口。
+## 现在是怎样
 
-内部包括 Library 读取、知识检索/排序、版本与重复处理、上下文组装和证据展开。它通过③④⑤的读取合同和⑦的只读适配取得已提交事实，不持有发现、获取、解析、模型生成或 Job-create 能力。
+本模块在已有的库里找文献、正文和加工结果，并给出处。它只读：缺 PDF、缺全文或缺索引时说明缺什么，不下载、不解析、不调用模型。
 
-当前 Library/FTS、元数据/已发布文档检索和 Catalog v8 的已发布知识检索、预算 Context、QueryApplication/HTTP/人类阅读页已接通。查不到、缺 PDF 或缺表示都是查询结果，不会触发维护。M07-T03 的 root 全量验收仍待执行。
+- 搜索词可以查书目、正文、加工结果，或三处一起查；接口上不指明位置时只查书目（[2.1.9](#219-检索词在哪里命中match_in)）。
+- 浏览列表、统一检索与 Agent 的 `find` 默认只看文献库；`search_library` 带搜索词而不写范围时，连候选一起查（[2.1.1](#211-libraryquery)）。
+- 用 SQLite 的全文索引匹配词，没有向量检索，也不用模型重排（[4.3](#43-索引设计与读取一致性)）。
+- 三路结果用同一套规则合并排序（[4.11](#411-统一检索unified-search)）。
+- 每条结果能说明为什么命中，并给出原文片段；只在参考文献里命中的分开计（[4.12](#412-命中证据search-evidence)）。
+- 按相关度最多取前 1,000 条，截断时写明（[4.6](#46-并发取消与性能边界)）。
+- 计数超过一万个版本时只给一万并标明截断，精确数另查（[2.1.8](#218-文献库计数与全文取得情况)）。
+- 正文索引只含解析过的文字；命中写明是初稿还是校订稿（[2.1.7](#217-文本等级与选择校订范围的事实)）。
+- 索引是可以重建的投影，后台自动跟上变化；落后时仍返回能核实的结果，并标明落后（[4.9](#49-材料-context-的实现边界)）。
+- 给 Agent 的上下文按字节预算分页，每条带来源（[4.10](#410-处理器结果与混合-context)）。
+- 入库批次、范围内的词和取 PDF 的范围预览也在这里读（[2.1.6](#216-入库批次范围词频与-pdf-获取范围)）。
+- 目标耗时在一百万篇的合成库上测过，一千万篇还没有测出数（[2.4](#24-规模与目标耗时)）。
+
+**容易看错的**
+
+- [ADR 0065](../decisions/0065-scale-rules.md) 仍是 Proposed；各项目标以 [2.4](#24-规模与目标耗时)为准。
+- ADR 0052 第 2 节“范围内的词”，以 [ADR 0053](../decisions/0053-scope-terms-led-by-tags.md) 为准。
+- ADR 0028 的 completion 目标 `CONTENT_READY` 已退役，以 [ADR 0037](../decisions/0037-literature-archive-and-proofread-text.md) 为准。
+- 2.1.3、2.2.1、2.3 与 4.3 里的 `LiteratureContent`、`ParserResult` 是旧结构，现在是原始解析、初稿与校订稿，以 [04](04-document-evidence.md#现在是怎样)为准。
+- 第 5 节是没有实现的目标接口。
 
 本篇目录：
 
@@ -23,8 +42,6 @@
 ## 1. 模块边界与连接
 
 统一接口① → 本模块 → 文献③ / 文档④ / 知识⑤的 read ports 与存储⑦；无维护 writer。
-
-本篇按职责归并已有详细合同；示例中的现有类型与目标类型保持各自状态。文档归属不改变源码目录、事实所有权或当前公开 API。
 
 ## 2. 文献查询与读取合同
 
@@ -72,9 +89,8 @@ LibraryQuery
   needs_metadata: bool | None
 
 LiteratureMissingStep =
-    "primary-pdf"
-  | "parser-result"
-  | "literature-content"
+    "primary-pdf" | "raw-parse" | "arrange" | "proofread" | "render"
+  | "document" | "structure" | "metadata" | "references" | "tags"
 ```
 
 `folder` 按使用者的文件夹筛选，`recently_opened` 只取最近阅读过的文献，`deleted` 为 true 时只取“最近删除”（`library_trash`）里的文献；三者的含义和数据归[用户整理](09-user-organization.md#24-作为筛选条件)与[6.5](09-user-organization.md#65-文献的删除与恢复)。`deleted` 缺省或为 false 时排除 `library_trash`；为 true 时不默认收窄 `collection_scope`（文献库与候选都包含，每行按删除前状态标出 `collected` 与候选的 `discovery_origin`），行投影另带 `deleted_at`，且 `QuerySelector`（任务、批量加入/移出文献库、导出与快照）永远不展开删除的文献。
@@ -102,22 +118,16 @@ LiteratureMissingStep =
 - `keywords`：作者关键词，按完整词忽略大小写匹配，全部给定的词必须存在；
 - `subject_terms`：数据库给的学科分类（主题词），匹配规则同 `keywords`；两层词的来源划分见 [ADR 0052](../decisions/0052-intake-batches-and-explicit-scope.md)；
 - `version_roles`：只接受 `published | accepted-manuscript | preprint | other`；
-- `statuses`：只接受 `UNREVIEWED | ASSET_READY | CONTENT_READY`。
+- `statuses`：六种整理状态，取值见[文献与材料 8.3](03-literature-materials.md#83-文献状态)。
 
 `missing_steps` 只表达每个 Literature 当前第一个缺失事实，不把一项前置缺失展开成全部后续缺失：
 
 ```text
-没有 primary-pdf
-  -> "primary-pdf"
-
-有 primary-pdf、没有与之对齐的当前 ParserResult
-  -> "parser-result"
-
-有 primary-pdf/ParserResult、没有与当前输入对齐的 LiteratureContent
-  -> "literature-content"
-
-CONTENT_READY
-  -> None
+没有主 PDF                       -> "primary-pdf"
+有主 PDF、没有可用的原始解析     -> "raw-parse"
+有原始解析、建档没有做完         -> 建档第一道里第一个没完成的步骤
+有未解决的建档问题               -> 出问题的那一步
+READY、EXCLUDED                  -> None
 ```
 
 `needs_manual_pdf = True` 只匹配当前没有主 PDF 且存在 `AutomaticPdfAcquisitionExhaustion` 的具体 Literature；`False` 匹配没有该耗尽事实的 Literature，不能解释成系统保证仍可自动获得；`None` 不筛选。
@@ -642,7 +652,7 @@ SQLite read-only transaction 形成，FTS 和其它过滤条件只决定 `matche
 
 `LiteratureSearchItem` 复用完整当前 `Literature`，并补充 metadata revision/hash、第一缺失步骤、存储的材料档 `material_level`（`none` / `original` / `text` / `proofread`）和 `needs_manual_pdf`。`Literature` 已经拥有当前完整 metadata 和派生 status，列表项不得再维护一套摘要 metadata 或独立 status。`LibrarySearchPage` 返回具体 Literature 列表、完整命中总数和可选不透明 next cursor；纯查询结果本身就是输出，不包装 Entry Report。
 
-第一缺失步骤只允许当前最早的一项：没有主 PDF 为 `primary-pdf`，已有主 PDF 但没有对齐 ParserResult 为 `parser-result`，已有两者但没有对齐 LiteratureContent 为 `literature-content`，CONTENT_READY 则为空。`needs_manual_pdf` 只来自最小自动获取耗尽事实；false 只表示没有该事实，不能承诺自动来源一定可用。
+第一缺失步骤只允许当前最早的一项：取值与规则见 [2.1.1](#211-libraryquery)。`needs_manual_pdf` 只来自最小自动获取耗尽事实；false 只表示没有该事实，不能承诺自动来源一定可用。
 
 #### 2.2.3 LiteratureDetail 临时聚合
 
@@ -701,7 +711,7 @@ Artifact read Port 由 Literature 消费并由 Storage 实现。当前公开读�
 ### 2.3 Library 的实际读取与导出
 
 `Application.library.search()` 使用闭合 LibrarySearchRequest 和同一只读 snapshot 形成 LiteratureSearchItem。
-状态与 missing step 复用 Literature 的纯推导函数；CONTENT_READY 绑定生成时谱系，重新解析不撤销已接纳内容。
+状态与 missing step 复用 Literature 的纯推导函数（[文献与材料 8.3](03-literature-materials.md#83-文献状态)）。
 五种排序的 cursor 保持 Python query 的 canonical JSON 语义。`library.references()` 提供正反向分页，
 `library.referenceDetail()` 返回同一 snapshot 中两端与有效 support locator；查询不生成第二套关系事实。
 Discovery 条件校验结果/cause 的具体 Literature 归属，不能用 MetaLiterature 的所有版本扩大命中。

@@ -2,7 +2,7 @@
 
 类型：决策（ADR）
 负责：CLI 与 MCP 分别覆盖 Web 业务能力
-状态：Accepted（Owner 已确认；实施状态见当前指南和计划）
+状态：Accepted（Owner 已确认；实施状态见当前指南和计划）；第 1、3 条由 [ADR 0084](0084-mcp-is-the-agent-interface.md) 修订，第 1 条“机器入口覆盖 Web 业务”再由 [ADR 0087](0087-agent-interface-from-tasks.md) 撤销
 
 - Date: 2026-10-15
 - Last amended: 2026-10-18

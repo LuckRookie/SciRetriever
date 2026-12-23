@@ -4,11 +4,31 @@
 负责：使用者自己的分组、保存的筛选、批注与笔记（含挂在文献上的笔记），以及它们的保存、导出和机器访问
 状态：现行
 
-[设计总览](../design.md) · [九模块技术导航](../technical.md)
+[设计总览](../design.md) · [十模块技术导航](../technical.md)
 
-本模块对应设计中的 **[⑨ 用户整理](../design.md#⑨-用户整理让使用者按自己的方式组织和标注文献)**，归属依据是 [ADR 0059](../decisions/0059-general-literature-knowledge-base.md) 第 4 节。它保存使用者对文献的组织和标注，回答需求的[理1](../requirements.md#理1-分组标签与筛选)和[理3](../requirements.md#理3-批注与笔记)。
+## 现在是怎样
 
-当前已经实现：文件夹、最近阅读记录、保存的筛选、批注与笔记（含材料换版本后的重新定位）、分组与筛选的导出、文献的删除与恢复，都在 catalog 里，Web、CLI、stdio MCP 和 HTTP MCP 用同一套合同读写。从外部工具导入的分组落成文件夹，从 Zotero 导入的批注写成批注（[5.8](#58-导入的批注)）。挂在文献上、可以编辑的笔记（[5.9](#59-文献笔记)，[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)）已实现（2026-12-08），只在合成数据上验证过；引文回链仍是目标。
+本模块保存使用者自己的整理：文件夹、阅读记录、保存的筛选、批注、笔记和最近删除。它回答需求的[理1](../requirements.md#理1-分组标签与筛选)和[理3](../requirements.md#理3-批注与笔记)，归属依据是 [ADR 0059](../decisions/0059-general-literature-knowledge-base.md) 第 4 节。这些不是文献事实，不改变书目、全文或状态。
+
+- 文件夹可以多级，一篇可以在几个文件夹里；删文件夹不删文献（[2.2](#22-层级多归属与命名)）。
+- 把候选放进文件夹，会同时把它加入文献库（[查询 2.1.1](06-retrieval-context.md#211-libraryquery)）。
+- 只有明确打开阅读页才记阅读记录（[第 3 节](#3-最近阅读记录)）。
+- 保存的筛选存的是条件，不是名单，最多 200 项（[第 4 节](#4-保存的筛选)）。
+- 批注有高亮和框选，锚在 PDF 或全文上，并保存原文（[5.2](#52-锚点)）。
+- 全文换版本后，批注能找到原处就跟过去，找不到就如实标明（[5.7](#57-材料换版本时重新定位并记录)）。
+- 笔记是挂在文献上的 Markdown，人和 Agent 都能写，按版本号防止互相覆盖（[5.9](#59-文献笔记)）。
+- 删除文献只是移到最近删除，可以恢复，没有永久删除（[6.5](#65-文献的删除与恢复)）。
+- 单独删掉的批注 30 天内可以恢复，过期后清除（[5.5](#55-笔记标签与删除)）。
+- 都存在 catalog 里，随库备份（[6.2](#62-稳定保存)）；分组、筛选与笔记可以导出（[第 9 节](#9-分组与筛选的导出)）。
+- 网页与 MCP 用同一套合同读写，每次写入都有操作记录（[6.4](#64-操作人与操作记录)）。
+- Agent 要“整理与导入”档以上的钥匙才能写（[10 第 9.1 节](10-accounts.md#91-钥匙)）。
+
+**容易看错的**
+
+- 命令行已经没有文件夹、批注、笔记和筛选的命令，以 [ADR 0084](../decisions/0084-mcp-is-the-agent-interface.md) 第 3 条为准。
+- ADR 0057 只给主 PDF 导入 Zotero 批注，以 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 4 节为准：附件 PDF 上的也导入。
+- 批注上的“笔记”与挂在文献上的笔记是两回事，以 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 3 节为准。
+- 引文回链与[第 10 节](#10-方向人和-agent-产出的知识)是方向，没有实现。
 
 本篇目录：
 
@@ -31,7 +51,7 @@
 | ------------ | --------------------------------------------------------- | ----------------------------------------------------------------- |
 | 文件夹       | 使用者建立的多级分组，一篇文献可以在多个文件夹里          | `apps/server/src/literature/folders.ts` 的 `FolderService`        |
 | 最近阅读记录 | 使用者明确打开过哪篇文献、最近一次的时间、打开次数        | 同上                                                              |
-| 保存的筛选   | 起了名字的一组文献库筛选条件与排序                        | `apps/web/src/app/features/library/Library.tsx`（当前只在浏览器） |
+| 保存的筛选   | 起了名字的一组文献库筛选条件与排序                        | `apps/server/src/literature/filters.ts` 的 `FilterService`        |
 | 批注与笔记   | 一篇文献上的高亮、框选和附在批注上的笔记（ADR 0046）      | `apps/server/src/literature/marks.ts` 的 `MarkService`            |
 | 最近删除     | 使用者删除的文献，可以恢复（[6.5](#65-文献的删除与恢复)） | `apps/server/src/literature/trash.ts` 的 `LiteratureTrashService` |
 | 文献笔记     | 挂在一篇文献上、可以编辑的 Markdown 笔记（ADR 0080）      | 已实现（[5.9](#59-文献笔记)）                                     |
@@ -384,7 +404,7 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 ### 6.4 操作人与操作记录
 
 - 每次写入都经 `executeMaintenance`，在 `operation_records` 里记操作名、操作人和允许的 ID（例如 `folder_id`、`parent_id`、`literature_id`），不记笔记正文。
-- `folder_members.actor`、`reading_marks.actor`、`library_trash.deleted_by` 与 `literature_notes.created_by`、`updated_by` 保存发起写入的实际身份：Web 为独立会话标识，CLI 与 stdio MCP 为各自入口，HTTP MCP 为 `mcp:device:<connection_id>`。`folders` 表本身不保存操作人。
+- `folder_members.actor`、`reading_marks.actor`、`library_trash.deleted_by` 与 `literature_notes.created_by`、`updated_by` 保存发起写入的实际身份：Web 为独立会话标识，CLI 与 stdio MCP 为各自入口，HTTP MCP 为 `account:<id>/agent:<钥匙名>`（单库服务为 `mcp:web-key`）。`folders` 表本身不保存操作人。
 
 ### 6.5 文献的删除与恢复
 

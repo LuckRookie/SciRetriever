@@ -4,15 +4,33 @@
 负责：文献身份、元数据、材料与附件的接纳；technical 中早期形式化接口（获取结果）
 状态：现行；目标接口单独成节
 
-[设计总览](../design.md) · [九模块技术导航](../technical.md)
+[设计总览](../design.md) · [十模块技术导航](../technical.md)
 
-本模块对应设计中的 **③ 文献与材料**，交付身份与来源清楚的文献记录，以及经过文件和文章归属验收的原始材料。
+## 现在是怎样
 
-内部划分为 Metadata 元数据来源、Literature 文献管理、Acquisition 材料获取。前者提供 observation，文献管理裁决身份和书目事实，获取子模块裁决资产接纳；⑦执行持久化。需要页面操作时调用⑧，取得材料后向④⑤⑥交付稳定引用。
+本模块决定“这是哪一篇”，保存书目和它的来源，取得并接纳 PDF，管理附件。它不解析正文，也不因分析失败删除材料。
 
-获取成功不以分析完成为前提。来源错误、运行失败与正常耗尽分别表达，后续分析不适用不授予删除材料的权限。旧 completion 清理行为在对应兼容小节说明。
+- 一条 Literature 是一个具体版本；预印本与正式版由 MetaLiterature 归在一起（[2.3](#23-metaliterature-与-literature)）。
+- 认定同一篇只凭标识符相同，或题名、作者、年份、出版形式全部相同；不做模糊合并（[2.4](#24-身份收敛)）。
+- 各来源的原始记录一直保留；书目按字段裁决，人工改过的字段锁定（[2.5](#25-元数据来源与字段裁决)）。
+- 使用者点名的进文献库，程序找来的是候选；两者是同一种记录，差一个标记（[ADR 0067](../decisions/0067-library-and-candidates.md)）。
+- 导入、收藏、指定标识都走同一个入库过程，认完就入库，不停下等确认（[6.4.2](#642-过程与状态)）。
+- 疑似重复照常新建一篇并记下来（[6.4.8](#648-入库时的疑似重复)）；要合并时由人发起扫库（[6.4.17](#6417-疑似重复扫库)）。
+- PDF 按直接地址、出版社接口、通用接口、公共网页、受控浏览器五层依次找，取到就停（[4.5](#45-获取流程)）。
+- 自动选源时，配置齐全的授权来源自动加入，Sci-Hub 默认启用（[ADR 0039](../decisions/0039-configured-acquisition-auto-and-traces.md)、[ADR 0040](../decisions/0040-sci-hub-enabled-by-default.md)）。
+- 接纳 PDF 只检查文件能不能打开，不检查是不是这一篇，标为“身份未验证”（[5.1](#51-pdf-基本检查)）；核验在解析之后（[04 第 7 节](04-document-evidence.md#7-解析后的文章身份核验)）。
+- 一篇只有一个主 PDF，解析与加工只看它；其余文件、链接和笔记是附件（[5.6](#56-附件)）。
+- 整理状态有六种，由当前事实推出来；另有材料档：无、有原件、有可读文本、已校对（[8.3](#83-文献状态)）。
+- 没有标识和出版形式的软件条目不去找 PDF（[4.5](#45-获取流程)）。
 
-> 当前实现已采用 [ADR 0037 第二版](../decisions/0037-literature-archive-and-proofread-text.md)：双元数据字段、字段来源/锁定与六种建档状态。源码和离线实现已接入；真实旧库仍须在授权副本上转换，不能据此宣称已经切换。
+**容易看错的**
+
+- ADR 0002 第 6、12 条（后备匹配、统一元数据），以 [ADR 0037](../decisions/0037-literature-archive-and-proofread-text.md) 为准。
+- ADR 0014、0015、0022、0023 写 Sci-Hub 要另外启用，已由 [ADR 0040](../decisions/0040-sci-hub-enabled-by-default.md) 取代；ADR 0022 的固定来源集合，以 ADR 0039、[ADR 0043](../decisions/0043-configured-metadata-auto.md) 为准。
+- ADR 0052 第 1 节、ADR 0057 第 1、2、6、7 节和 ADR 0058 的导入会话，以 [ADR 0063](../decisions/0063-unified-intake.md) 为准；ADR 0063 里逐条确认的部分，以 [ADR 0079](../decisions/0079-runs-do-not-stop-for-people.md) 为准。
+- ADR 0079 第 3 节“收藏时像库里已有的就当作那一篇”已撤销，以 [ADR 0086](../decisions/0086-material-levels-and-delivery-order.md) 第 4 条为准。
+- 导入时与主 PDF 不同的 PDF 不再丢弃，存为附件，以 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 4 节为准。
+- 第 9 节是没有实现的目标接口。
 
 本篇目录：
 
@@ -29,8 +47,6 @@
 ## 1. 模块边界与连接
 
 任务② → 本模块；按需使用浏览器⑧，经存储⑦发布；文档④、知识⑤和查询⑥读取稳定材料引用。
-
-本篇按职责归并已有详细合同；示例中的现有类型与目标类型保持各自状态。文档归属不改变源码目录、事实所有权或当前公开 API。
 
 ## 2. 文献身份、元数据与引用
 
@@ -466,12 +482,10 @@ apps/server/src/acquisition/
   sources/public.ts           # 公开来源 registry 与受控下载
   sources/locators.ts          # 中性候选与定位线索
   sources/route.ts             # 路由 adapter
-  providers/authorized.ts     # 授权内容 API
   pdf-acceptance.ts           # PDF 字节/reader 检查
   identity-verdict.ts         # deprecated 公共工具；不参与下载
   candidate-acceptance.ts     # 验收编排
   candidate-publication.ts    # 候选到不可变资产/关系的发布回执
-  candidate-cleanup.ts        # 未接纳临时/候选字节清理
   candidate-abandonment.ts    # 显式放弃候选
   browser-intake.ts           # Browser/手动材料的统一 intake
 apps/server/src/entry/pdf-acquisition.ts # 操作内 cohort、代次和 BrowserSessionBroker
