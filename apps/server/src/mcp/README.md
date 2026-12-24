@@ -16,6 +16,7 @@
 - [quote/](quote/README.md)：`check_quote` 工具：核对一句引文是不是原话、出自哪里。
 - [look/](look/README.md)：`look` 与 `show` 工具：使用者打开着的网页在看什么，和放一处给他看。
 - [annotate/](annotate/README.md)：`annotate` 工具：划线、写笔记，改、去掉、放回；只有 PDF 的也能划。
+- [manuscript/](manuscript/README.md)：`manuscript` 与 `suggest` 工具：读使用者的稿件、在上面写批注；只在有写作的服务里列出。
 - [add.ts](add.ts)：`add` 工具：把几行标识、标题或一个书目文件交给入库批次，等几秒，再用 `jobs/` 的说法给出结果。
 - [jobs/](jobs/README.md)：`jobs` 工具：入库批次与后台任务合成一种“任务”，看结果，暂停、继续、重做、取消。
 - [folders.ts](folders.ts)：`folders` 工具：列出、新建、改名、移动、删除文件夹；写操作经 `executeMaintenance`，与 `folders_manage` 同一条路。
@@ -25,7 +26,7 @@
 - [papers.ts](papers.ts)：一批 id 和 DOI 认成文献，一次读完，写错的全部说出来；一个文件夹里的文献。
 - [agent-tools.ts](agent-tools.ts)：上面几个工具的登记表；`tools.ts` 取定义，`server.ts` 按名字转交。
 - [agent-arguments.ts](agent-arguments.ts)：这些工具共用的参数检查；`ReadProblem` 的文字就是给 Agent 的说明。
-- [agent-tool.ts](agent-tool.ts)：`read` 以外几个工具共用的返回拼法、错误说明、截短与署名行，以及服务交给工具的写入口和打开着的网页（`AgentHost`）。
+- [agent-tool.ts](agent-tool.ts)：`read` 以外几个工具共用的返回拼法、错误说明、截短与署名行，以及服务交给工具的写入口、打开着的网页和去写作进程的路（`AgentHost`）。
 - [place.ts](place.ts)：位置串的生成、解析与核对（材料种类、页、UTF-8 范围、文字校验值前 8 位），无状态；查找、核对引文、批注与指给使用者看都用它。
 - [http.ts](http.ts)：Web 密钥认证后的 HTTP 协议会话、全库 64 会话资源上限与关闭；不保存认证原值。
 - [transport.ts](transport.ts)：SDK 1.27.1 的 exact-optional 类型适配，透传会话 ID、消息和生命周期，不实现第二套协议。

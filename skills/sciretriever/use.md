@@ -11,7 +11,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json
 
 本篇用到的按需取用工具在 `reading`（`search_library`、`document_read`、`archive_query`、`archive_manage`、`shared_view_show`）、`organize`（`library_facets`、`library_exact_count`、`recognize_literatures`、`marks_query`、`marks_manage`、`notes_query`）、`intake`（`discover_metadata`、`discover_citations`）几类；只读按需工具用 `call_readonly_tool` 调用，写入/联网工具用 `call_write_tool`（旧名 `call_tool` 为别名）。
 
-其中 `find.json` 例如 `{"query":"<检索词>","limit":20}`。脚本每次调用都打开会话、执行、再关闭；输出是一个 JSON-RPC 对象，`find`、`read`、`check_quote`、`annotate`、`look`、`show`、`folders`、`organize`、`export`、`add`、`jobs`、`get`、`discover`、`process` 的结果是 `result.content` 里的文字，其余工具的在 `result.structuredContent` 里。
+其中 `find.json` 例如 `{"query":"<检索词>","limit":20}`。脚本每次调用都打开会话、执行、再关闭；输出是一个 JSON-RPC 对象，`find`、`read`、`check_quote`、`annotate`、`look`、`show`、`folders`、`organize`、`export`、`add`、`jobs`、`get`、`discover`、`process`、`manuscript`、`suggest` 的结果是 `result.content` 里的文字，其余工具的在 `result.structuredContent` 里。
 
 ## 文献库与候选
 
@@ -38,7 +38,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json
 
 使用者打开着的网页和你共用一份“共同视野”（只有 HTTP 版 MCP 有）。
 
-- **他说“这篇”“这段”“这里”“我选的这些”时，先调用 `look`。** 它说明他在看哪个列表或哪一篇、选中了什么，给出可以直接交给 `read` 的 id 与位置；给不出位置时照它说的读那一页，不要猜。划线与笔记用 `read` 的 `part: "notes"` 读。
+- **他说“这篇”“这段”“这里”“我选的这些”时，先调用 `look`。** 它说明他在看哪个列表或哪一篇、选中了什么，或在写哪份稿件（见 [writing.md](writing.md)），给出可以直接交给 `read` 的 id 与位置；给不出位置时照它说的读那一页，不要猜。划线与笔记用 `read` 的 `part: "notes"` 读。
 - **要他看什么时用 `show`**，附一句说明，不把网址贴进对话。它只在网页“进行中”里出一项，他点“打开”才跳过去。
 - `show` 指不了批次、保存的筛选、划线和任务页，这几样用按需的 `shared_view_show`（`reading` 一类，经 `call_write_tool`）。
 

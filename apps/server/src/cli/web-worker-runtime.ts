@@ -33,7 +33,9 @@ import {
   parseConfigurationApplyState,
 } from "@sciretriever/contracts";
 import { IpcPortalResourceClient } from "./portal-resource-ipc.js";
+import { IpcWriting } from "./writing-ask-ipc.js";
 import type { WebWorkerStart } from "./web-supervisor.js";
+import { isStart } from "./web-worker-start.js";
 
 function classifyStartupFailure(rawError: unknown): {
   readonly code: string;
@@ -218,6 +220,7 @@ export function runWebWorker(
   const portalResources = new IpcPortalResourceClient((event) =>
     send(packet(event)),
   );
+  const writing = new IpcWriting((event) => send(packet(event)));
   const runDetached = AsyncLocalStorage.snapshot();
   let libraryStatsInFlight: Promise<void> | undefined;
   let libraryStatsDirty = false;
@@ -258,6 +261,7 @@ export function runWebWorker(
       await starting;
       try {
         portalResources.stopAdmissions();
+        writing.close();
         await running?.close();
         process.exitCode = code;
       } catch {
@@ -354,6 +358,7 @@ export function runWebWorker(
         externalPort: request.portal_port,
       },
       lifecycle,
+      writing,
       ...(notifySystemConfigPublished
         ? { onSystemConfigurationPublished: notifySystemConfigPublished }
         : {}),
@@ -436,32 +441,12 @@ export function runWebWorker(
       }
       const m = value as Record<string, unknown>;
       if (!start) {
-        if (
-          m.command !== "start" ||
-          m.version !== 1 ||
-          m.parent_pid !== process.ppid ||
-          !Number.isSafeInteger(m.generation) ||
-          typeof m.runtime_id !== "string" ||
-          typeof m.account_id !== "string" ||
-          !m.account_id.length ||
-          (m.role !== "admin" && m.role !== "member") ||
-          typeof m.library_home !== "string" ||
-          !m.library_home.startsWith("/") ||
-          typeof m.system_home !== "string" ||
-          !m.system_home.startsWith("/") ||
-          typeof m.socket_path !== "string" ||
-          !m.socket_path.startsWith("/") ||
-          typeof m.portal_host !== "string" ||
-          typeof m.portal_port !== "number" ||
-          typeof m.portal_origin !== "string" ||
-          typeof m.startup_permit !== "string" ||
-          !m.startup_permit.length
-        ) {
+        if (!isStart(m)) {
           process.exitCode = 1;
           if (process.connected) process.disconnect?.();
           return;
         }
-        start = m as unknown as WebWorkerStart;
+        start = m;
         starting = boot(start).catch(async (error: unknown) => {
           const failure = classifyStartupFailure(error);
           portalResources.close();
@@ -491,7 +476,7 @@ export function runWebWorker(
         void close(1);
         return;
       }
-      if (portalResources.handleCommand(m)) return;
+      if (portalResources.handleCommand(m) || writing.handleCommand(m)) return;
       if (m.command === "stop") {
         void close(0);
         return;
@@ -589,6 +574,7 @@ export function runWebWorker(
       });
     process.once("disconnect", () => {
       portalResources.close();
+      writing.close();
       for (const resolve of cancelRequests.values()) resolve(false);
       cancelRequests.clear();
       void close(0);

@@ -70,7 +70,7 @@ import {
   type HeldKey,
   type keyOfRequest,
 } from "./key-tier.js";
-import { AGENT_TOOL_WORK } from "./agent-tools.js";
+import { AGENT_TOOL_WORK, forWriting, WRITING_TOOLS } from "./agent-tools.js";
 import { submitPdfs } from "./work/get.js";
 import { serverInfo } from "./server-info.js";
 import { isWholeArgumentError, parseWholeArguments } from "./envelope-parse.js";
@@ -80,7 +80,7 @@ import {
   topicDiscoveryInput,
 } from "./discovery-args.js";
 import { submitMetadataTask } from "../entry/metadata-task.js";
-import type { SharedViewService } from "../workbench/shared-view.js";
+import type { AgentHost } from "./agent-tool.js";
 import {
   BROWSER_MAINTENANCE_TOOLS,
   BROWSER_QUERY_TOOLS,
@@ -99,7 +99,7 @@ import {
   TOOL_STRICT_SCHEMAS,
 } from "./tools.js";
 
-export interface McpOptions {
+export interface McpOptions extends Pick<AgentHost, "sharedView" | "writing"> {
   /** Internal HTTP admission by key (fixed audit actor). */
   readonly httpAccess?: {
     readonly actor: string;
@@ -108,8 +108,6 @@ export interface McpOptions {
   };
   /** Told to the client on connecting. */
   readonly instructions?: string;
-  /** HTTP-only shared view coordinator owned by the Web workbench. */
-  readonly sharedView?: SharedViewService;
   /** Borrowed Web owners are closed by Web, never by an MCP connection. */
   readonly sharedApplications?: boolean;
   /** Explicit local owner of live Browser sessions; no discovery through shared storage. */
@@ -460,6 +458,7 @@ export function createMcpServer(options: McpOptions = {}) {
     ...QUERY_TOOLS,
     ...(options.maintenance ? MAINTENANCE_TOOLS : []),
     ...(options.httpAccess && options.sharedView ? SHARED_VIEW_TOOLS : []),
+    ...(options.httpAccess && options.writing ? WRITING_TOOLS : []),
     ...(browserOrigin
       ? [
           ...BROWSER_QUERY_TOOLS,
@@ -1058,7 +1057,8 @@ export function createMcpServer(options: McpOptions = {}) {
         args.schema_version !== 2
       )
         throw new ProductOperationError("archive-contract-obsolete");
-      if (!validators.has(name)) throw new McpValidationError("unknown-tool");
+      if (!validators.has(name) && !forWriting(name))
+        throw new McpValidationError("unknown-tool");
       const validator = validators.get(name);
       const sized =
         name === "import_bibliography"

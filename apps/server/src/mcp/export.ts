@@ -74,7 +74,7 @@ function lacks(paper: NamedPaper): string {
     .join("、");
 }
 
-const withoutAbstract = (paper: NamedPaper): NamedPaper => ({
+export const withoutAbstract = (paper: NamedPaper): NamedPaper => ({
   ...paper,
   literature: {
     ...paper.literature,

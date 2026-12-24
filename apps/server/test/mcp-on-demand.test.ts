@@ -41,6 +41,7 @@ import {
   SHARED_VIEW_TOOLS,
   TOOL_STRICT_SCHEMAS,
 } from "../src/mcp/tools.js";
+import { WRITING_TOOLS } from "../src/mcp/agent-tools.js";
 import { SharedViewService } from "../src/workbench/shared-view.js";
 import { classifyMcpToolCall } from "../src/mcp/access-classification.js";
 import { TypeScriptConfigurationOwner } from "../src/configuration/owner.js";
@@ -64,6 +65,8 @@ const SPEC_CORE_TOOLS = [
   "discover",
   "process",
   "jobs",
+  "manuscript",
+  "suggest",
 ] as const;
 
 const MOVED_TO_ON_DEMAND = [
@@ -258,17 +261,19 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
     }
 
     const declared = new Map(
-      [...QUERY_TOOLS, ...MAINTENANCE_TOOLS, ...SHARED_VIEW_TOOLS].map((t) => [
-        t.name,
-        t,
-      ]),
+      [
+        ...QUERY_TOOLS,
+        ...MAINTENANCE_TOOLS,
+        ...SHARED_VIEW_TOOLS,
+        ...WRITING_TOOLS,
+      ].map((t) => [t.name, t]),
     );
     const catalogNames = [
       ...HTTP_CORE_TOOL_NAMES,
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(128);
+    expect(catalogNames.length).toBe(130);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
     for (const promoted of ["find", "check_quote", "jobs", "annotate"])
       expect(HTTP_CORE_TOOL_NAMES).toContain(promoted);
@@ -317,7 +322,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_CORE_TOOL_NAMES.map((name) => declared.get(name)!),
       ...HTTP_DISCOVERY_TOOLS,
     ];
-    expect(listed).toHaveLength(20);
+    expect(listed).toHaveLength(22);
     for (const item of listed) {
       expect(
         (item.description ?? "").length,
@@ -355,6 +360,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         key: () => ({ tier: "network-process" }),
       },
       sharedView,
+      writing: { ask: () => Promise.reject(new Error("not asked")) },
       sharedApplications: true,
       applicationFactory: async () => app,
       queryFactory: async () => query,
@@ -378,9 +384,9 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
         stdioClient.connect(sClientTr),
       ]);
 
-      // HTTP tools/list: exactly 20 tools (16 core + 4 discovery) and <= 28,000 chars serialized.
+      // HTTP tools/list: exactly 22 tools (18 core + 4 discovery) and <= 28,000 chars serialized.
       const httpList = await httpClient.listTools();
-      expect(httpList.tools).toHaveLength(20);
+      expect(httpList.tools).toHaveLength(22);
       expect(httpList.tools.map((t) => t.name)).toEqual([
         ...SPEC_CORE_TOOLS,
         "more_tools",

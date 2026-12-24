@@ -25,6 +25,8 @@ import type { MachineRoute } from "../workbench/machine-http.js";
 import type { SharedViewService } from "../workbench/shared-view.js";
 import { classifyMcpToolCall } from "./access-classification.js";
 import { authOfKey, keyInstructions, keyOfRequest } from "./key-tier.js";
+import type { AgentHost } from "./agent-tool.js";
+import type { AgentWriting } from "./manuscript/desk.js";
 import { createMcpServer } from "./server.js";
 
 import { SdkTransportAdapter } from "./transport.js";
@@ -49,6 +51,7 @@ export interface McpHttpOptions {
   readonly configurationOwner?: TypeScriptConfigurationOwner;
   readonly probeSeams?: ConfigurationProbeSeams;
   readonly sharedView?: SharedViewService;
+  readonly writing?: AgentWriting | undefined;
   /** The version of the skill this library hands out now; null when it has none to give. */
   readonly skillVersion?: () => string | null;
   readonly limits?: {
@@ -151,7 +154,7 @@ export class McpHttpService {
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly configurationOwner: TypeScriptConfigurationOwner | undefined;
   private readonly probeSeams: ConfigurationProbeSeams | undefined;
-  private readonly sharedView: SharedViewService | undefined;
+  private readonly host: Pick<AgentHost, "sharedView" | "writing">;
   private readonly skillVersion: () => string | null;
   private readonly logger = createLogger("mcp-http");
   private ownQuery: Promise<QueryApplication> | undefined;
@@ -166,7 +169,10 @@ export class McpHttpService {
     this.limits = { ...MCP_HTTP_LIMITS, ...options.limits };
     this.configurationOwner = options.configurationOwner;
     this.probeSeams = options.probeSeams;
-    this.sharedView = options.sharedView;
+    this.host = {
+      ...(options.sharedView ? { sharedView: options.sharedView } : {}),
+      ...(options.writing ? { writing: options.writing } : {}),
+    };
     this.skillVersion = options.skillVersion ?? (() => null);
   }
   private reading() {
@@ -318,7 +324,7 @@ export class McpHttpService {
           ? { configurationOwner: this.configurationOwner }
           : {}),
         ...(this.probeSeams ? { probeSeams: this.probeSeams } : {}),
-        ...(this.sharedView ? { sharedView: this.sharedView } : {}),
+        ...this.host,
         httpAccess: {
           actor: activityContext().actor.startsWith("account:")
             ? activityContext().actor

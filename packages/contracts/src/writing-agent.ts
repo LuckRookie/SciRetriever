@@ -59,6 +59,8 @@ export interface WritingAgentManuscript {
   readonly compile: WritingCompileStatus;
 }
 export interface WritingAgentNote extends WritingNote {
+  /** Written by the Agent that asks, which may change it. */
+  readonly mine: boolean;
   /** What has become of its words, which may differ from `quote`; null when nothing is left. */
   readonly place: WritingAgentPlace | null;
 }
@@ -75,11 +77,15 @@ export interface WritingAgentHere {
   readonly manuscripts: readonly {
     readonly manuscript_id: string;
     readonly title: string;
+    /** When a cursor in it last moved, or its page opened; null when no page said anything yet. */
+    readonly last_used: string | null;
     /** One for each page that has a cursor in a text, last moved first. */
     readonly cursors: readonly WritingAgentCursor[];
   }[];
   /** How many more are open there that are not open to Agents. */
   readonly not_open: number;
+  /** As `last_used`, of those. */
+  readonly not_open_last_used: string | null;
 }
 export interface WritingAgentCursor extends WritingAgentPlace {
   readonly file_id: string;

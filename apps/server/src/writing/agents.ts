@@ -17,6 +17,7 @@ import type { Manuscripts } from "./manuscripts.js";
 import type { Writer } from "./note-store.js";
 import type { Notes } from "./notes.js";
 import { indexOf, positionOf, rangeOf } from "./places.js";
+import type { PageCursor } from "./presence.js";
 import type { Rooms } from "./rooms.js";
 
 /** The Agent of an account, by the name of its key. */
@@ -60,7 +61,7 @@ export class Agents {
       this.open(account, id);
       switch (`${method} ${what ?? ""}${which === undefined ? "" : "/*"}`) {
         case "GET ":
-          return this.read(account, id);
+          return this.read(who, id);
         case "GET files/*":
           return this.file(account, id, which!);
         case "POST notes": {
@@ -100,7 +101,8 @@ export class Agents {
   }
 
   /** Nothing comes between its parts: they are of one moment, and on disk. */
-  private read(account: string, id: string): WritingAgentManuscript {
+  private read(who: Agent, id: string): WritingAgentManuscript {
+    const account = who.account_id;
     return this.rooms.look(id, (doc) => {
       const files = textsOf(doc);
       const byId = new Map(files.map((file) => [file.file_id, file]));
@@ -118,6 +120,7 @@ export class Agents {
             file && start && end && rangeOf(doc, note.file_id, { start, end });
           return {
             ...note,
+            mine: note.by.account_id === account && note.agent === who.agent,
             place:
               range && range[0] < range[1]
                 ? placeIn(file.text, range[0], range[1])
@@ -136,20 +139,29 @@ export class Agents {
   }
 
   private here(account: string): WritingAgentHere {
+    const usedAt = (cursors: readonly PageCursor[]) =>
+      cursors[0] ? new Date(cursors[0].moved).toISOString() : null;
     const all = this.rooms.openBy(account);
-    const manuscripts = all.flatMap(({ id, cursors }) => {
-      const row = this.manuscripts.forAgents(account, id);
-      return row
-        ? {
-            manuscript_id: id,
-            title: row.title,
-            cursors: this.rooms.look(id, (doc) =>
-              cursors.flatMap(({ cursor }) => cursorIn(doc, cursor) ?? []),
-            ),
-          }
-        : [];
-    });
-    return { manuscripts, not_open: all.length - manuscripts.length };
+    const closed = all.filter(
+      ({ id }) => !this.manuscripts.forAgents(account, id),
+    );
+    return {
+      manuscripts: all.flatMap(({ id, cursors }) => {
+        const row = this.manuscripts.forAgents(account, id);
+        return row
+          ? {
+              manuscript_id: id,
+              title: row.title,
+              last_used: usedAt(cursors),
+              cursors: this.rooms.look(id, (doc) =>
+                cursors.flatMap(({ cursor }) => cursorIn(doc, cursor) ?? []),
+              ),
+            }
+          : [];
+      }),
+      not_open: closed.length,
+      not_open_last_used: usedAt(closed[0]?.cursors ?? []),
+    };
   }
 }
 

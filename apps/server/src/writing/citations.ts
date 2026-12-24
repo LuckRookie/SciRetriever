@@ -34,7 +34,7 @@ const COMMANDS: Readonly<Record<string, string>> = {
 };
 
 /** LaTeX text as plain letters without their accents. */
-function plain(value: string): string {
+export function plain(value: string): string {
   return value
     .replace(
       /\\(ss|ae|AE|oe|OE|aa|AA|[oOlLij])(?![A-Za-z])\s*/gu,
@@ -50,21 +50,26 @@ function plain(value: string): string {
     .trim();
 }
 
-const doiOf = (entry: BibEntry): string | null =>
+/** Without its prefix, in lower case. */
+export const doiOf = (entry: BibEntry): string | null =>
   plain(entry.fields.get("doi") ?? "")
     .toLowerCase()
     .replace(/^(?:https?:\/\/)?(?:dx\.)?doi\.org\//u, "")
     .replace(/^doi:\s*/u, "") || null;
 
-const yearOf = (entry: BibEntry): string =>
+export const yearOf = (entry: BibEntry): string =>
   /\d{4}/u.exec(
     entry.fields.get("year") ?? entry.fields.get("date") ?? "",
   )?.[0] ?? "";
 
-const titleOf = (entry: BibEntry): string =>
-  plain(entry.fields.get("title") ?? "")
+/** Letters and numbers alone, to know a title again however it is written. */
+export const titleKey = (title: string): string =>
+  plain(title)
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, "");
+
+const titleOf = (entry: BibEntry): string =>
+  titleKey(entry.fields.get("title") ?? "");
 
 /** By DOI; when neither has one, by title and year (technical 11 §5). */
 function samePaper(a: BibEntry, b: BibEntry): boolean {

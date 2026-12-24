@@ -17,7 +17,7 @@ import {
   type AgentHost,
   type AgentWork,
 } from "../agent-tool.js";
-import { ago } from "../look/look.js";
+import { ago } from "../look/ago.js";
 import { args, named, type Answer } from "../read/voice.js";
 import { batchAnswer, batchEnded, batchName, batchState } from "./batch.js";
 import {

@@ -26,7 +26,7 @@ import { withdrawalTools } from "./intake-withdrawal.js";
 import { TASK_READ_SCHEMA } from "./task-read-schema.js";
 import { DEFAULT_CITATION_RESULT_LIMIT } from "./discovery-args.js";
 import { assertMcpAccessTableComplete } from "./access-classification.js";
-import { AGENT_TOOLS, PAGE_TOOLS } from "./agent-tools.js";
+import { AGENT_TOOLS, PAGE_TOOLS, WRITING_TOOLS } from "./agent-tools.js";
 
 export const DOCUMENT_READ_OPERATIONS = [
   "describe",
@@ -1496,6 +1496,8 @@ export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "discover",
   "process",
   "jobs",
+  "manuscript",
+  "suggest",
 ] as const;
 
 /** Single source of truth for HTTP MCP on-demand topics (ADR 0078, revised 2026-12-21). */
@@ -1729,9 +1731,12 @@ export const HTTP_DISCOVERY_TOOL_SET: ReadonlySet<string> = new Set(
 /** Fail fast at startup if the ADR 0078 catalog or access table drifts from declared tools. */
 function assertHttpCatalogIntegrity(): void {
   const declared = new Set(
-    [...QUERY_TOOLS, ...MAINTENANCE_TOOLS, ...SHARED_VIEW_TOOLS].map(
-      (item) => item.name,
-    ),
+    [
+      ...QUERY_TOOLS,
+      ...MAINTENANCE_TOOLS,
+      ...SHARED_VIEW_TOOLS,
+      ...WRITING_TOOLS,
+    ].map((item) => item.name),
   );
   const seen = new Set<string>();
   const register = (name: string) => {

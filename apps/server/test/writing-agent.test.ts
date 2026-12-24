@@ -243,6 +243,7 @@ describe("whether Agents may come in", () => {
     expect((await asAgent(ann)("GET", "here")).json).toEqual({
       manuscripts: [],
       not_open: 1,
+      not_open_last_used: expect.stringMatching(/^\d{4}-.*Z$/u),
     });
 
     await set(ann, true);
@@ -429,10 +430,18 @@ describe("reading", () => {
       (await asAgent(who)("GET", "here")).json as WritingAgentHere;
     // Open, with no cursor said yet.
     expect(await here()).toEqual({
-      manuscripts: [{ manuscript_id: id, title: "机密的题名", cursors: [] }],
-      not_open: 0,
+      manuscripts: [
+        {
+          ...{ manuscript_id: id, title: "机密的题名" },
+          ...{ last_used: null, cursors: [] },
+        },
+      ],
+      ...{ not_open: 0, not_open_last_used: null },
     });
-    expect(await here(bob)).toEqual({ manuscripts: [], not_open: 0 });
+    expect(await here(bob)).toEqual({
+      ...{ manuscripts: [], not_open: 0, not_open_last_used: null },
+    });
+    const before = Date.now();
     const long = `${"long line\n".repeat(400)}end`;
     const point = (on: typeof page, anchor: number, head = anchor) => {
       const position = (index: number) =>
@@ -458,6 +467,9 @@ describe("reading", () => {
           selected: "two four.\nThe ",
         },
       ]);
+    const used = Date.parse((await here()).manuscripts[0]!.last_used!);
+    expect(used).toBeGreaterThanOrEqual(before - 1);
+    expect(used).toBeLessThanOrEqual(Date.now() + 1);
     point(second, 0);
     await expect
       .poll(async () =>

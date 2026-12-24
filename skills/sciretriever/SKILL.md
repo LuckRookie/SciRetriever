@@ -1,6 +1,6 @@
 ---
 name: sciretriever
-description: 代使用者使用自己的 SciRetriever 文献库（literature library, papers, PDF）。使用者要把书目或 PDF 导进文献库（Zotero 的库或分类、BibTeX/RIS 等导出文件、一个文件夹的 PDF、DOI 列表、参考文献），检索与阅读文献、问“这篇”“这段”“我正在看的”讲了什么，读写批注与划线，整理文件夹、标签与筛选，导出书目，主题搜索与引用扩展，获取 PDF、解析全文、翻译与加工，或查看任务为什么失败时使用。Use for Zotero import, citations, highlights and the papers the user is currently viewing.
+description: 代使用者使用自己的 SciRetriever 文献库（literature library, papers, PDF）。使用者要把书目或 PDF 导进文献库（Zotero 的库或分类、BibTeX/RIS 等导出文件、一个文件夹的 PDF、DOI 列表、参考文献），检索与阅读文献、问“这篇”“这段”“我正在看的”讲了什么，读写批注与划线，整理文件夹、标签与筛选，导出书目，看他在这里写的 LaTeX 稿件并提修改意见，主题搜索与引用扩展，获取 PDF、解析全文、翻译与加工，或查看任务为什么失败时使用。Use for Zotero import, citations, highlights, the user's own manuscripts and the papers the user is currently viewing.
 ---
 
 # SciRetriever 文献库
@@ -30,6 +30,7 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 | 主题搜索、引用扩展                              | [use.md](use.md#搜索与扩展)             |
 | 加入、移出、删除、识别书目                      | [use.md](use.md#整理文献库)             |
 | 划线与笔记                                      | [use.md](use.md#批注)                   |
+| 看他写的稿件，提修改意见，核对稿件里的引用      | [writing.md](writing.md)                |
 | 文件夹、标签、保存的筛选、导出书目              | [organize.md](organize.md)              |
 | 附件                                            | [organize.md](organize.md#附件与笔记)   |
 | 找出并合并疑似重复的文献                        | [organize.md](organize.md#疑似重复)     |

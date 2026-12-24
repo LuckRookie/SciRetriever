@@ -177,12 +177,29 @@ function nearest(quote: string, text: string, bounds: readonly Span[]) {
 // "Fig. 3" does not end a sentence.
 const ENDS =
   /(?<!\b(?:Figs?|Eqs?|Refs?|Tab|al|e\.g|i\.e|vs|ca|cf|No|approx|resp))[.!?]["”’)\]]*(?=\s+["“([*$]*[\p{Lu}\d])|[。！？]/gu;
-function sentenceAt(text: string, [a, b]: Span, [start, end]: Span): string {
-  const ends = [...text.slice(start, end).matchAll(ENDS)].map(
-      ({ 0: all, index }) => start + index + all.length,
-    ),
-    left = Math.max(start, ...ends.filter((e) => e <= a)),
-    right = Math.min(end, ...ends.filter((e) => e >= b)),
+/** Where sentences end in a stretch of the text, in order. */
+export const sentenceEnds = (
+  text: string,
+  [start, end]: Span,
+): readonly number[] =>
+  [...text.slice(start, end).matchAll(ENDS)].map(
+    ({ 0: all, index }) => start + index + all.length,
+  );
+export function sentenceAt(
+  text: string,
+  [a, b]: Span,
+  [start, end]: Span,
+  ends = sentenceEnds(text, [start, end]),
+): string {
+  let [low, high] = [0, ends.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (ends[middle]! <= a) low = middle + 1;
+    else high = middle;
+  }
+  const left = ends[low - 1] ?? start;
+  while (low < ends.length && ends[low]! < b) low++;
+  const right = ends[low] ?? end,
     from = Math.max(left, a - SENTENCE_MAX),
     to = Math.min(right, b + SENTENCE_MAX);
   return `${from > left ? "…" : ""}${text.slice(from, to).trim()}${to < right ? "…" : ""}`;

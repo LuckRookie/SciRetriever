@@ -10,7 +10,8 @@ export const isTex = (file: ManuscriptFile): file is TextFile =>
 export const isBib = (file: ManuscriptFile): file is TextFile =>
   file.kind === "text" && /\.bib$/iu.test(file.path);
 
-const withoutComments = (source: string): string =>
+/** Line by line as it was, so that lines keep their numbers. */
+export const withoutComments = (source: string): string =>
   source.replace(/(?<!\\)((?:\\\\)*)%.*$/gmu, "$1");
 
 /** The file to compile: the chosen one, else the one that looks like it (technical 11 §2). */
@@ -37,10 +38,31 @@ export function mainFile(
   );
 }
 
+/**
+ * Names and what is in brackets are of bounded length, here and below: from
+ * each of many openings with no end the rest of the text would be gone over.
+ */
 const CITE =
-  /\\([A-Za-z]*[cC]ite[A-Za-z]*)\*?\s*(?:\[[^\]]*\]\s*){0,2}\{([^{}]*)\}/gu;
+  /\\([A-Za-z]{0,40}[cC]ite[A-Za-z]{0,40})\*?\s*(?:\[[^\]]{0,500}\]\s*){0,2}\{([^{}]*)\}/gu;
 /** Commands with “cite” in the name whose argument is not a key. */
 const NOT_CITING = /style|font|alias|command|package/iu;
+
+/** The citations in a source without comments: where each begins and ends, and its keys. */
+export function* citationsIn(source: string): Generator<{
+  readonly start: number;
+  readonly end: number;
+  readonly keys: readonly string[];
+}> {
+  for (const { 0: all, 1: command, 2: keys, index } of source.matchAll(CITE)) {
+    if (NOT_CITING.test(command!)) continue;
+    const named = keys!
+      .split(",")
+      .map((key) => key.trim())
+      .filter((key) => /^[^\s\\#]+$/u.test(key) && key !== "*");
+    if (named.length)
+      yield { start: index, end: index + all.length, keys: named };
+  }
+}
 
 /** `source` with other keys in its citations: `keyOf` says which, or null to keep one. */
 export const withKeys = (
@@ -72,11 +94,8 @@ export function countCitations(files: readonly ManuscriptFile[]): {
         known.add(entry.key.toLowerCase());
     if (!isTex(file)) continue;
     const source = withoutComments(file.text);
-    for (const [, command, keys] of source.matchAll(CITE))
-      if (!NOT_CITING.test(command!))
-        for (const key of keys!.split(","))
-          if (/^[^\s\\#]+$/u.test(key.trim()) && key.trim() !== "*")
-            cited.add(key.trim());
+    for (const { keys } of citationsIn(source))
+      for (const key of keys) cited.add(key);
     for (const [, key] of source.matchAll(
       /\\bibitem\s*(?:\[(?:[^[\]{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\]\s*)?\{([^{}]+)\}/gu,
     ))
@@ -96,7 +115,7 @@ export function bibliographyPath(
   const folder = main ? posix.dirname(main.path) : ".";
   for (const file of [...(main ? [main] : []), ...files.filter(isTex)]) {
     const name =
-      /\\(?:bibliography|addbibresource\s*(?:\[[^\]]*\])?)\s*\{\s*([^{},]+)/u
+      /\\(?:bibliography|addbibresource\s*(?:\[[^\]]{0,500}\])?)\s*\{\s*([^{},]+)/u
         .exec(withoutComments(file.text))?.[1]
         ?.trim();
     if (!name || /[\\#]/u.test(name)) continue;

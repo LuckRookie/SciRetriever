@@ -13,6 +13,8 @@
 - [writing-process.ts](writing-process.ts)：写作进程的启动与看管：第一个写作请求时启动，意外退出后由下一个请求重新启动，关闭时等它写完。
 - [drain-tail.ts](drain-tail.ts)：有界地等一条 Promise 队列排空，关闭时用来写完用量记录。
 - [portal-resource-ipc.ts](portal-resource-ipc.ts)：库进程侧的资源总闸 IPC 客户端与经 IPC 转发的 `PortalNetworkBudgetCoordinator`（继承 `NetworkBudgetCoordinator`），用于把名额与网络预算请求转发至门户父进程。
+- [writing-ask-ipc.ts](writing-ask-ipc.ts)：库进程替 Agent 向门户问稿件的一对进程间消息（`writing-ask`、`writing-answer`）的两侧。账号由门户按“消息从哪个库进程来”认定，消息里写了也不看；等待有时限，取消或关闭时都结束。
+- [web-worker-start.ts](web-worker-start.ts)：库进程收到的第一条消息的核对。
 - [web-access.ts](web-access.ts)：统一 Web 启动参数与可选密码环境变量；默认对外监听，无密码时由 HTTP access owner 生成 API key，成功启动后显示。
 - [browser-session.ts](browser-session.ts)：持续机器连接的有界 NDJSON 适配；按行返回结果，退出时撤销会话。
 - [config-center.ts](config-center.ts)：配置中心操作。

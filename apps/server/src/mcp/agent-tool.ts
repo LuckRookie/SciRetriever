@@ -10,6 +10,7 @@ import { plainText } from "../retrieval/readable-text.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import { ReadProblem } from "./agent-arguments.js";
 import type { HeldKey } from "./key-tier.js";
+import type { AgentWriting } from "./manuscript/desk.js";
 import type { SharedViewService } from "../workbench/shared-view.js";
 import { named, NOTICE, quoted, said, type Answer } from "./read/voice.js";
 
@@ -24,6 +25,8 @@ export interface AgentHost {
   readonly key: HeldKey;
   /** The open Web pages; none over stdio. */
   readonly sharedView?: SharedViewService;
+  /** The way to the person's manuscripts; none over stdio or in a single library. */
+  readonly writing?: AgentWriting;
 }
 export type AgentWork = (
   q: QueryApplication,
@@ -39,6 +42,7 @@ export async function inWords(
   signal: AbortSignal,
   work: () => Promise<Answer>,
   failed = "服务器出错，没有查成。原样再试一次；还不行就告诉使用者。",
+  notice = NOTICE,
 ): Promise<CallToolResult> {
   const say = (text: string, isError = false): CallToolResult => ({
     ...(isError ? { isError } : {}),
@@ -53,7 +57,7 @@ export async function inWords(
     return say(
       [
         said(head),
-        ...(body ? [said(NOTICE), body] : []),
+        ...(body ? [said(notice), body] : []),
         ...(next ? [said(next)] : []),
       ].join("\n"),
     );
@@ -70,7 +74,7 @@ export async function inWords(
         code: cause instanceof Error ? cause.message.slice(0, 120) : "unknown",
       });
     return say(
-      [said(quoted(text)), ...(list ? [said(NOTICE), list] : [])].join("\n"),
+      [said(quoted(text)), ...(list ? [said(notice), list] : [])].join("\n"),
       true,
     );
   }

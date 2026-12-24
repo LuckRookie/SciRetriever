@@ -8,6 +8,9 @@ import { FOLDERS_TOOL, manageFolders } from "./folders.js";
 import { JOBS_TOOL, manageJobs } from "./jobs/jobs.js";
 import { LOOK_TOOL, lookAtPages } from "./look/look.js";
 import { SHOW_TOOL, showToPerson } from "./look/show.js";
+import { MANUSCRIPT_TOOL, SUGGEST_TOOL } from "./manuscript/arguments.js";
+import { readManuscript } from "./manuscript/reader.js";
+import { suggestChanges } from "./manuscript/suggest.js";
 import { ORGANIZE_TOOL, organizePapers } from "./organize.js";
 import { CHECK_QUOTE_TOOL, checkQuote } from "./quote/checker.js";
 import { READ_TOOL } from "./read/arguments.js";
@@ -33,6 +36,11 @@ export const AGENT_TOOLS = [
 ];
 /** Those about the open Web pages, which only HTTP has. */
 export const PAGE_TOOLS = [LOOK_TOOL, SHOW_TOOL];
+/** Those about the person's manuscripts, which only a service with writing has. */
+export const WRITING_TOOLS = [MANUSCRIPT_TOOL, SUGGEST_TOOL];
+/** Called where there is no writing, these say so themselves. */
+export const forWriting = (name: string) =>
+  WRITING_TOOLS.some((tool) => tool.name === name);
 export const AGENT_TOOL_WORK: ReadonlyMap<string, AgentWork> = new Map<
   string,
   AgentWork
@@ -51,4 +59,6 @@ export const AGENT_TOOL_WORK: ReadonlyMap<string, AgentWork> = new Map<
   [PROCESS_TOOL.name, processPapers],
   [LOOK_TOOL.name, lookAtPages],
   [SHOW_TOOL.name, showToPerson],
+  [MANUSCRIPT_TOOL.name, readManuscript],
+  [SUGGEST_TOOL.name, suggestChanges],
 ]);

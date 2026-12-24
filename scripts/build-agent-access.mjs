@@ -18,6 +18,7 @@ const ORDER = [
   "source-zotero.md",
   "use.md",
   "organize.md",
+  "writing.md",
   "tasks.md",
   "recovery.md",
 ];

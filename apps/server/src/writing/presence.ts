@@ -4,7 +4,7 @@ import * as encoding from "lib0/encoding";
 import { message } from "./message.js";
 import type { Peer } from "./rooms.js";
 
-/** A cursor as a page says it, and when that was, on this process's clock. */
+/** A cursor as a page says it, and when it last moved; at first when the page opened. */
 export interface PageCursor {
   readonly cursor: unknown;
   readonly moved: number;
@@ -43,8 +43,11 @@ export class Presence {
       // Only the cursor: whose it is, `present` says.
       const cursor = JSON.stringify(said && { cursor: said.cursor ?? null });
       const page = this.pages.get(peer)!;
+      // A page says the same again every few seconds as long as it is open,
+      // and that it has none when the person leaves it: neither is a move.
+      if (cursor !== page.cursor && said && (said.cursor ?? null) !== null)
+        page.moved = Date.now();
       page.cursor = cursor;
-      page.moved = performance.now();
       this.tell(this.cursor(clientId, cursor), peer);
     }
   }
@@ -58,7 +61,7 @@ export class Presence {
         if (other.accountId !== peer.accountId) return false;
         this.pages.delete(other);
       }
-    this.pages.set(peer, { clientId, cursor: "null", moved: 0 });
+    this.pages.set(peer, { clientId, cursor: "null", moved: Date.now() });
     this.tell(this.present());
     return true;
   }

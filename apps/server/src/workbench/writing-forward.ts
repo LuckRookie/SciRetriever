@@ -232,10 +232,20 @@ export function forwardWritingWebSocket(
 const AGENT_ANSWER_BYTES = 32 * 1024 * 1024;
 const AGENT_TIMEOUT_MS = 60_000;
 
-interface AgentAnswer {
+export interface AgentAnswer {
   readonly status: number;
   /** What the contract says of the path, or `{ code }`. */
   readonly body: unknown;
+}
+
+/** What an Agent asks of the writing process; whose Agent it is, is not for it to say. */
+export interface AgentRequest {
+  /** The name of its key. */
+  readonly agent: string;
+  readonly method: "GET" | "POST" | "DELETE";
+  /** `agent/…`. */
+  readonly path: string;
+  readonly body?: unknown;
 }
 
 /**
@@ -243,16 +253,13 @@ interface AgentAnswer {
  * §3.6). Whose it is, the caller knows for itself: it must not be taken from
  * who asks. The path is spelt `agent/…`; no other is asked for.
  */
-export async function askWritingForAgent(params: {
-  readonly writing: PortalWriting;
-  readonly accounts: Pick<AccountStore, "findAccountById">;
-  readonly accountId: string;
-  /** The name of its key. */
-  readonly agent: string;
-  readonly method: "GET" | "POST" | "DELETE";
-  readonly path: string;
-  readonly body?: unknown;
-}): Promise<AgentAnswer> {
+export async function askWritingForAgent(
+  params: AgentRequest & {
+    readonly writing: PortalWriting;
+    readonly accounts: Pick<AccountStore, "findAccountById">;
+    readonly accountId: string;
+  },
+): Promise<AgentAnswer> {
   const { writing, accounts, accountId, agent, method, path, body } = params;
   const refused = (status: number, code: string) => ({
     status,

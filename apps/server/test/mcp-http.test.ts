@@ -37,6 +37,9 @@ import {
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
 
+/** Core tools about open pages and manuscripts, which a library by itself has not. */
+const NOT_ALONE = new Set<string>(["look", "show", "manuscript", "suggest"]);
+
 async function fixture(
   options?: McpHttpOptions,
   metadata?: import("../src/bootstrap/application.js").ApplicationOptions["metadata"],
@@ -268,7 +271,7 @@ it("uses the official HTTP client, lists the full tool set and matches the share
     const tools = (await remote.client.listTools()).tools;
     const localTools = (await local.listTools()).tools;
     const expectedHttpNames = [
-      ...HTTP_CORE_TOOL_NAMES.filter((n) => n !== "look" && n !== "show"),
+      ...HTTP_CORE_TOOL_NAMES.filter((n) => !NOT_ALONE.has(n)),
       ...HTTP_DISCOVERY_TOOLS.map((t) => t.name),
     ];
     expect(tools.map((t) => t.name)).toEqual(expectedHttpNames);
@@ -979,7 +982,7 @@ it.each(["password", "api-key"] as const)(
       const remote = await f.connect(secret, secret);
       const tools = (await remote.client.listTools()).tools;
       const expectedHttpNames = [
-        ...HTTP_CORE_TOOL_NAMES.filter((n) => n !== "look" && n !== "show"),
+        ...HTTP_CORE_TOOL_NAMES.filter((n) => !NOT_ALONE.has(n)),
         ...HTTP_DISCOVERY_TOOLS.map((t) => t.name),
       ];
       expect(tools.map((t) => t.name)).toEqual(expectedHttpNames);

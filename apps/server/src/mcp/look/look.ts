@@ -17,14 +17,16 @@ import { compareQuote } from "../quote/compare.js";
 import type { Source } from "../read/material.js";
 import { paperFiles } from "../read/parts.js";
 import { textOf } from "../read/passages.js";
-import { args, quoted, said, type Answer } from "../read/voice.js";
+import { args, NOTICE, quoted, said, type Answer } from "../read/voice.js";
+import { when } from "./ago.js";
 import { describeQuery } from "./conditions.js";
+import { atDesk, isWriting, NOTICE_OF_BOTH, type AtDesk } from "./desk.js";
 import { textBehind } from "./source.js";
 
 export const LOOK_TOOL: Tool = {
   name: "look",
   description:
-    "What the person has open in the library's Web page now: the paper and the passage on screen or selected, or the list and its ticked papers. Call this first when they say this paper, this passage or these.",
+    "What the person has open in the library's Web page now: the paper and the passage on screen or selected, the list and its ticked papers, or the manuscript and where in it. Call this first when they say this paper, this passage or these.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: {
     readOnlyHint: true,
@@ -41,51 +43,56 @@ const SORTED: Readonly<Record<string, string>> = {
   "publication-year": "年份",
 };
 
-const minutesSince = (time: string) =>
-  Math.floor((Date.now() - new Date(time).getTime()) / 60_000);
-export function ago(time: string): string {
-  const minutes = minutesSince(time);
-  return minutes < 1
-    ? "刚刚"
-    : minutes < 60
-      ? `${minutes} 分钟前`
-      : minutes < 48 * 60
-        ? `${Math.floor(minutes / 60)} 小时前`
-        : `${Math.floor(minutes / 1_440)} 天前`;
-}
-/** When it was, in the server's time zone, and how long ago. */
-function when(time: string): string {
-  const at = new Date(time),
-    clock = at.toLocaleString("sv", { dateStyle: "short", timeStyle: "short" });
-  return `最后操作：${clock}（${ago(time)}${minutesSince(time) > 30 ? "，可能不在电脑前" : ""}）。`;
-}
-
 class Onlooker {
   constructor(
     private readonly q: QueryApplication,
     private readonly signal: AbortSignal,
   ) {}
 
-  async describe([now, ...others]: readonly SharedView[]): Promise<Answer> {
-    const { reading, library, interacted_at } = now!,
-      [doing, body] = reading?.literature_id
-        ? await this.paper(reading, reading.literature_id)
-        : library
-          ? await this.list(library)
-          : ["使用者开着网页的别的页面（如任务、设置），没有在看文献。", ""];
+  /** The page last used; what is written now may come before it. */
+  async describe(
+    views: readonly SharedView[],
+    writing: AtDesk | null,
+  ): Promise<Answer> {
+    // A page of manuscripts says of itself only that it is one.
+    const pages = views.filter((view) => !(writing && isWriting(view))),
+      first =
+        writing &&
+        (isWriting(views[0]) ||
+          !pages[0] ||
+          writing.last_used > pages[0].interacted_at)
+          ? writing
+          : null,
+      [now, ...later] = pages,
+      others = first && now ? pages : later,
+      { doing, body } = first ?? (await this.page(now!)),
+      at = first
+        ? first.last_used || views.find(isWriting)?.interacted_at
+        : now!.interacted_at;
     const more = others.slice(0, LISTED).map(async (view) => {
       const id = view.reading?.literature_id,
         what = `- ${id ? "论文" : "列表或别的页面"}。${when(view.interacted_at)}`;
       return lines([said(what), id && (await this.entry(id))]);
     });
     return {
-      head: `${doing}${when(interacted_at)}`,
+      head: `${doing}${at ? when(at) : ""}`,
       body: lines([
         body,
+        !first &&
+          writing &&
+          lines([said(`另外，${writing.doing}`), writing.body]),
         more.length > 0 && said(`另外开着 ${others.length} 个网页：`),
         ...(await Promise.all(more)),
       ]),
     };
+  }
+  private async page({ reading, library }: SharedView) {
+    const [doing, body] = reading?.literature_id
+      ? await this.paper(reading, reading.literature_id)
+      : library
+        ? await this.list(library)
+        : ["使用者开着网页的别的页面（如任务、设置），没有在看文献。", ""];
+    return { doing, body };
   }
   private async detail(id: LiteratureId) {
     try {
@@ -238,18 +245,25 @@ class Onlooker {
 }
 
 /** The `look` tool: what is open in the person's Web pages. */
-export const lookAtPages: AgentWork = (q, input, signal, { sharedView }) =>
-  inWords(q, signal, async () => {
-    takeArguments(LOOK_TOOL, input);
-    const { enabled, views } = await sharedView!.queryViews(
-      {},
-      activityContext().actor,
-    );
-    return views.length
-      ? new Onlooker(q, signal).describe(views)
-      : {
-          head: enabled
-            ? "现在没有打开着的网页，不知道使用者在看什么。请他打开文献库的网页再问一次，或直接问他是哪一篇。"
-            : "共同视野关着，看不到使用者在看什么。请他在网页的“设置 → Agent 与扩展”里打开“让 Agent 看到当前页面”，或直接问他是哪一篇、哪一段。",
-        };
-  });
+export const lookAtPages: AgentWork = (q, input, signal, host) =>
+  inWords(
+    q,
+    signal,
+    async () => {
+      takeArguments(LOOK_TOOL, input);
+      const { enabled, views } = await host.sharedView!.queryViews(
+          {},
+          activityContext().actor,
+        ),
+        writing = enabled && host.writing ? await atDesk(host, signal) : null;
+      return views.length || writing
+        ? new Onlooker(q, signal).describe(views, writing)
+        : {
+            head: enabled
+              ? "现在没有打开着的网页，不知道使用者在看什么。请他打开文献库的网页再问一次，或直接问他是哪一篇。"
+              : "共同视野关着，看不到使用者在看什么。请他在网页的“设置 → Agent 与扩展”里打开“让 Agent 看到当前页面”，或直接问他是哪一篇、哪一段。",
+          };
+    },
+    undefined,
+    host.writing ? NOTICE_OF_BOTH : NOTICE,
+  );

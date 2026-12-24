@@ -57,6 +57,11 @@ import {
   type WritingProcessOptions,
 } from "./writing-process.js";
 import {
+  answerWritingAsk,
+  askingWriting,
+  type AskWriting,
+} from "./writing-ask-ipc.js";
+import {
   validateWorkbenchAccess,
   type WorkbenchAccessOptions,
 } from "../workbench/access.js";
@@ -272,6 +277,7 @@ interface ManagedLibraryContext {
     report: PortalUsageReport,
   ) => Promise<void>;
   readonly onLibraryStats?: (accountId: string, literatures: number) => void;
+  readonly askWriting: AskWriting;
 }
 
 /**
@@ -1245,6 +1251,13 @@ class ManagedLibraryProcess {
               });
             });
         }
+      } else if (message.event === "writing-ask") {
+        void answerWritingAsk(message, (request) =>
+          this.ctx.askWriting(this.accountId, request),
+        ).then((answer) => {
+          if (answer && worker === this.child)
+            this.post(worker, { version: 1, generation, ...answer });
+        });
       } else if (message.event === "library-stats") {
         if (
           typeof message.literatures === "number" &&
@@ -2225,6 +2238,7 @@ export async function startWebSupervisor(
         },
         onQuotaCheck: handleQuotaCheck,
         onUsageReport: handleUsageReport,
+        askWriting: askingWriting(writing, store),
         onLibraryStats: (accountId, literatures) => {
           void libraryStats.recordLiteratures(accountId, literatures);
         },

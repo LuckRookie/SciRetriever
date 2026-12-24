@@ -27,6 +27,10 @@ export interface HeldKey {
   readonly tier: AgentKeyTier;
   readonly name?: string | undefined;
 }
+/** As the portal names the Web key, which has no name of its own. */
+const WEB_KEY = "原 web 钥匙";
+/** What an Agent signs with. */
+export const signatureOf = ({ name }: HeldKey) => name || WEB_KEY;
 export const LOCAL_KEY: HeldKey = { tier: "network-process" };
 
 /** What the SDK hands from one request to the calls it carries. */

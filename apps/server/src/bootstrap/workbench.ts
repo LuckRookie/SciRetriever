@@ -1,3 +1,4 @@
+import type { AgentWriting } from "../mcp/manuscript/desk.js";
 import { machineBusinessRoutes } from "./machine-routes.js";
 import { RestartAdmission } from "../application/restart-admission.js";
 import { supervised } from "./supervised.js";
@@ -500,6 +501,8 @@ export interface ProductionWorkbenchOptions {
   /** Test/operator probe seam; production defaults to the Configuration owner probe. */
   readonly configurationProbeSeams?: ConfigurationProbeSeams;
   readonly lifecycle?: ConfigurationLifecycle;
+  /** The way of its Agents to the manuscripts; only a service with accounts has any. */
+  readonly writing?: AgentWriting;
   /** Portal hook: invoked after admin publishes system-layer configuration or credentials. */
   readonly onSystemConfigurationPublished?: (
     sections: readonly string[],
@@ -530,6 +533,10 @@ export async function startProductionWorkbench(
     ),
   );
 }
+const probeSeams = (options: ProductionWorkbenchOptions) =>
+  options.configurationProbeSeams
+    ? { probeSeams: options.configurationProbeSeams }
+    : {};
 async function startProductionWorkbenchOwned(
   options: ProductionWorkbenchOptions,
 ): Promise<
@@ -669,9 +676,8 @@ async function startProductionWorkbenchOwned(
         routes: machineBusinessRoutes(app, query, undefined, {
           configurationOwner,
           sharedView,
-          ...(options.configurationProbeSeams
-            ? { probeSeams: options.configurationProbeSeams }
-            : {}),
+          ...probeSeams(options),
+          writing: options.writing,
         }),
       },
       sharedView,
