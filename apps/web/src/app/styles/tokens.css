@@ -58,6 +58,18 @@
     --t-yellow-bg: #fdecc8;
     --t-purple: #492f64;
     --t-purple-bg: #e8deee;
+    /* The people who write one manuscript together (design core rule 5): a
+       ring, a cursor, an underline or the ground of a name written in
+       `--person-fg`. They tell people apart and never mean a state. */
+    --person-1: #344c9c;
+    --person-2: #95590c;
+    --person-3: #2a6d48;
+    --person-4: #a03378;
+    --person-5: #17728c;
+    --person-6: #b83a26;
+    --person-7: #7d4fb8;
+    --person-8: #4f5216;
+    --person-fg: var(--bg);
     /* Reading page (design core “阅读页”): desk, sheet, pen, spine. PDF pages
        keep their own colours. */
     --pdfbg: var(--reader-desk);
@@ -635,6 +647,14 @@
     --ball-ink-mid: #2c2c2a;
     --ball-ink-lo: #1f1f1e;
     --ball-ink-fg: #edece8;
+    --person-1: #36446b;
+    --person-2: #75512a;
+    --person-3: #2f5a42;
+    --person-4: #7a3f64;
+    --person-5: #2c5e6b;
+    --person-6: #8a3f2e;
+    --person-7: #635180;
+    --person-8: #45461f;
   }
   /* 夜读（默认夜里） */
   :root[data-theme="dark"],
@@ -698,6 +718,14 @@
     --ball-ink-mid: #e6e3dc;
     --ball-ink-lo: #cfcbc2;
     --ball-ink-fg: #1b1a18;
+    --person-1: #93a9f0;
+    --person-2: #dda25a;
+    --person-3: #7fc897;
+    --person-4: #ea98c6;
+    --person-5: #6cc6db;
+    --person-6: #f58d73;
+    --person-7: #cfb4f8;
+    --person-8: #d3cf86;
   }
   /* 烛光：琥珀色的字与笔，蓝光最少 */
   :root[data-theme="candle"],
@@ -762,5 +790,13 @@
     --ball-ink-mid: #e4d3b5;
     --ball-ink-lo: #cbb999;
     --ball-ink-fg: #231d18;
+    --person-1: #9fabd8;
+    --person-2: #dd9d4c;
+    --person-3: #8fbd85;
+    --person-4: #e096b0;
+    --person-5: #86bcbf;
+    --person-6: #f08a66;
+    --person-7: #cbb2de;
+    --person-8: #d8cb78;
   }
 }

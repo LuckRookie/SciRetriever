@@ -3,7 +3,13 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import type { BrowserContext, Page, Route, WebSocketRoute } from "playwright";
+import type {
+  BrowserContext,
+  Page,
+  Request,
+  Route,
+  WebSocketRoute,
+} from "playwright";
 import {
   messageYjsSyncStep1,
   readSyncMessage,
@@ -19,17 +25,25 @@ import {
   parseWritingCite,
   parseWritingCreate,
   parseWritingFileOperation,
+  parseWritingMember,
+  parseWritingRestore,
   parseWritingUpdate,
+  parseWritingVersionName,
   writingPath,
   type WritingCompile,
   type WritingCompileStatus,
   type WritingErrorCode,
+  type WritingFileChange,
   type WritingManuscript,
   type WritingManuscriptSummary,
+  type WritingMember,
   type WritingPdfBox,
+  type WritingPerson,
   type WritingProblem,
+  type WritingRestoreRequest,
   type WritingSourcePlace,
   type WritingStatus,
+  type WritingVersion,
 } from "@sciretriever/contracts";
 
 /**
@@ -55,9 +69,20 @@ interface Manuscript {
   updated: string;
   deleted: string | null;
   missing: number;
+  /** In the order they joined; “甲” alone unless a test says more. */
+  members: WritingMember[];
+  /** Newest first, as a test writes them; the changes by “from-to”. */
+  versions: WritingVersion[];
+  changes: Record<string, readonly WritingFileChange[]>;
+  /** An asset as a version had it, by “version/file id”. */
+  readonly kept: Map<string, Buffer>;
 }
 interface Line {
   readonly socket: WebSocketRoute;
+  readonly account: string;
+  /** The page's Yjs client and its last cursor, once it has said them. */
+  client: number | null;
+  cursor: Buffer | null;
   received: number;
   stored: number;
 }
@@ -105,6 +130,13 @@ export class WritingService {
   breaks = false;
   /** When each line was opened. */
   readonly opened: number[] = [];
+  /** Everyone with an account here. */
+  people: WritingPerson[] = [{ account_id: "a", display_name: "甲" }];
+  /** Another account signed in in the browser of this one. */
+  readonly signedInAs = new Map<string, string>();
+  /** What the next restore is refused with. */
+  refuseRestore: WritingErrorCode | null = null;
+  readonly restores: ({ version: number } & WritingRestoreRequest)[] = [];
   /** What the next papers cited are refused with. */
   refuseCite: WritingErrorCode | null = null;
   place: readonly WritingPdfBox[] = [];
@@ -116,7 +148,7 @@ export class WritingService {
     title: string,
     files: Record<string, string | Buffer>,
     more: Partial<
-      Pick<Manuscript, "pages" | "updated" | "deleted" | "missing">
+      Pick<Manuscript, "pages" | "updated" | "deleted" | "missing" | "members">
     > = {},
   ): Manuscript {
     const item: Manuscript = {
@@ -134,6 +166,10 @@ export class WritingService {
       updated: new Date().toISOString(),
       deleted: null,
       missing: 0,
+      members: [{ account_id: "a", display_name: "甲", role: "owner" }],
+      versions: [],
+      changes: {},
+      kept: new Map(),
       ...more,
     };
     for (const [path, content] of Object.entries(files))
@@ -181,7 +217,8 @@ export class WritingService {
   }
   private put(item: Manuscript, path: string, content: string | Buffer) {
     const existing = [...this.files(item)].find(
-      ([, file]) => file.get(WRITING_DOC.path) === path,
+      ([, file]) =>
+        file.get(WRITING_DOC.path) === path && !file.has(WRITING_DOC.deleted),
     )?.[0];
     const id = existing ?? randomUUID();
     item.doc.transact(() => {
@@ -288,23 +325,132 @@ export class WritingService {
       await line.socket.close({ code: WRITING_CLOSE.invalid });
   }
 
-  private connect(socket: WebSocketRoute) {
+  /** Changes what somebody may do, null for no longer a member; his pages are told at once. */
+  async give(
+    item: Manuscript,
+    account: string,
+    role: WritingMember["role"] | null,
+  ) {
+    const member = item.members.find((one) => one.account_id === account);
+    item.members =
+      role === null
+        ? item.members.filter((one) => one !== member)
+        : member
+          ? item.members.map((one) => (one === member ? { ...one, role } : one))
+          : [
+              ...item.members,
+              {
+                ...this.people.find((one) => one.account_id === account)!,
+                role,
+              },
+            ];
+    for (const line of [...item.lines])
+      if (line.account === account) {
+        this.left(line, item);
+        await line.socket.close({
+          code: role === null ? WRITING_CLOSE.gone : WRITING_CLOSE.role,
+        });
+      }
+  }
+  /** Deletes a file as this account. */
+  remove(item: Manuscript, path: string, account: string) {
+    const file = this.files(item).get(this.fileId(item, path))!;
+    item.doc.transact(() => {
+      file.set(WRITING_DOC.deleted, new Date().toISOString());
+      file.set(WRITING_DOC.deletedBy, account);
+    });
+  }
+  private present(item: Manuscript) {
+    const here = [...item.lines].flatMap(({ client, account }) =>
+      client === null
+        ? []
+        : [
+            {
+              account_id: account,
+              display_name: this.people.find(
+                (one) => one.account_id === account,
+              )!.display_name,
+              client_id: client,
+            },
+          ],
+    );
+    for (const line of item.lines)
+      line.socket.send(
+        message(WRITING_SYNC.present, (encoder) =>
+          encoding.writeVarString(encoder, JSON.stringify(here)),
+        ),
+      );
+  }
+  private left(line: Line, item: Manuscript) {
+    if (item.lines.delete(line)) this.present(item);
+  }
+  /** A page's cursor: it speaks for its own client only. */
+  private pointed(
+    line: Line,
+    item: Manuscript,
+    data: Buffer,
+    body: Uint8Array,
+  ) {
+    const update = decoding.createDecoder(body);
+    if (decoding.readVarUint(update) !== 1) throw new Error("one client each");
+    const client = decoding.readVarUint(update),
+      first = line.client === null;
+    if (!first && client !== line.client) throw new Error("not its client");
+    line.client = client;
+    line.cursor = data;
+    if (first) {
+      for (const other of item.lines)
+        if (other !== line && other.cursor) line.socket.send(other.cursor);
+      this.present(item);
+    }
+    for (const other of item.lines) if (other !== line) other.socket.send(data);
+  }
+
+  private connect(socket: WebSocketRoute, page: string) {
     this.opened.push(Date.now());
+    const account = this.signedInAs.get(page) ?? page;
     const id = /manuscripts\/([^/]+)\/sync/u.exec(socket.url())![1]!,
       item = this.manuscripts.get(id);
     if (this.down || this.signedOut) return void socket.close({ code: 1011 });
-    if (!item || item.deleted)
+    if (new URL(socket.url()).searchParams.get("account") !== account)
+      return void socket.close({ code: WRITING_CLOSE.account });
+    const member = item?.members.find((one) => one.account_id === account);
+    if (!item || item.deleted || !member)
       return void socket.close({ code: WRITING_CLOSE.gone });
-    const line: Line = { socket, received: 0, stored: 0 };
+    const line: Line = {
+      socket,
+      account,
+      client: null,
+      cursor: null,
+      received: 0,
+      stored: 0,
+    };
     item.lines.add(line);
-    socket.onClose(() => void item.lines.delete(line));
+    socket.onClose(() => this.left(line, item));
     socket.onMessage((data) => {
       if (this.down || this.silent || !item.lines.has(line)) return;
       if (this.breaks) return void socket.close({ code: 1011 });
       const decoder = decoding.createDecoder(new Uint8Array(Buffer.from(data)));
-      if (decoding.readVarUint(decoder) !== WRITING_SYNC.sync) return;
+      const kind = decoding.readVarUint(decoder);
+      if (kind === WRITING_SYNC.awareness)
+        return this.pointed(
+          line,
+          item,
+          Buffer.from(data),
+          decoding.readVarUint8Array(decoder),
+        );
       const reply = encoding.createEncoder();
       encoding.writeVarUint(reply, WRITING_SYNC.sync);
+      if (!["owner", "editor"].includes(member.role)) {
+        // Read into a copy: a reader's change is refused before it counts.
+        const copy = new Y.Doc();
+        Y.applyUpdate(copy, Y.encodeStateAsUpdate(item.doc));
+        let changed = false;
+        copy.on("update", () => (changed = true));
+        const body = decoding.clone(decoder);
+        readSyncMessage(body, encoding.createEncoder(), copy, null);
+        if (changed) return void socket.close({ code: WRITING_CLOSE.invalid });
+      }
       const type = readSyncMessage(decoder, reply, item.doc, line);
       if (type === messageYjsSyncStep1)
         return socket.send(Buffer.from(encoding.toUint8Array(reply)));
@@ -325,8 +471,8 @@ export class WritingService {
     this.sayTo(line, item);
   }
 
-  private summary(item: Manuscript): WritingManuscriptSummary {
-    const texts = [...this.files(item).values()].flatMap((file) =>
+  private summary(item: Manuscript, account: string): WritingManuscriptSummary {
+    const texts = this.current(item).flatMap(([, file]) =>
       String(file.get(WRITING_DOC.path)).endsWith(".tex")
         ? [String(file.get(WRITING_DOC.text))]
         : [],
@@ -339,19 +485,25 @@ export class WritingService {
     return {
       manuscript_id: item.id,
       title: item.title,
-      role: "owner",
-      members: [{ account_id: "a", display_name: "甲", role: "owner" }],
+      role: item.members.find((one) => one.account_id === account)!.role,
+      members: item.members,
       created_at: item.updated,
       updated_at: item.updated,
-      updated_by: "甲",
+      updated_by: item.members.at(-1)!.display_name,
       pages: item.pages,
       cited: cited.size,
       missing_citations: item.missing,
       deleted_at: item.deleted,
     };
   }
-  private whole(item: Manuscript): WritingManuscript {
-    const files = [...this.files(item)].map(([file_id, file]) => ({
+  /** The files that are not deleted. */
+  current(item: Manuscript) {
+    return [...this.files(item)].filter(
+      ([, file]) => !file.has(WRITING_DOC.deleted),
+    );
+  }
+  private whole(item: Manuscript, account: string): WritingManuscript {
+    const files = this.current(item).map(([file_id, file]) => ({
       file_id,
       path: String(file.get(WRITING_DOC.path)),
       kind: file.get(WRITING_DOC.kind) as "text" | "asset",
@@ -359,8 +511,22 @@ export class WritingService {
       bytes: (file.get(WRITING_DOC.bytes) as number) ?? 0,
     }));
     return {
-      ...this.summary(item),
-      deleted_files: [],
+      ...this.summary(item, account),
+      deleted_files: [...this.files(item)].flatMap(([file_id, file]) =>
+        file.has(WRITING_DOC.deleted)
+          ? [
+              {
+                file_id,
+                path: String(file.get(WRITING_DOC.path)),
+                deleted_at: String(file.get(WRITING_DOC.deleted)),
+                deleted_by:
+                  this.people.find(
+                    (one) => one.account_id === file.get(WRITING_DOC.deletedBy),
+                  )?.display_name ?? null,
+              },
+            ]
+          : [],
+      ),
       main_file:
         item.main ??
         files.find((file) => file.path === "main.tex")?.file_id ??
@@ -394,7 +560,60 @@ export class WritingService {
     return { key, added, bib_file };
   }
 
-  private async answer(route: Route): Promise<void> {
+  private restore(item: Manuscript, version: number, request: unknown) {
+    const wanted = parseWritingRestore(request);
+    this.restores.push({ version, ...wanted });
+    const code = this.refuseRestore;
+    this.refuseRestore = null;
+    if (code) throw new Refused(code, 409);
+    const at = new Date().toISOString(),
+      next = item.versions[0]!.version + 1;
+    item.versions = [
+      {
+        version: next,
+        from: at,
+        at,
+        name: null,
+        reason: "restored",
+        restored: {
+          version,
+          file_id: wanted.file_id ?? null,
+          change: !!wanted.change,
+        },
+        by: [this.people[0]!],
+        files: [],
+      },
+      ...item.versions,
+    ];
+    item.changes[`${next - 1}-${next}`] = [];
+  }
+  private history(item: Manuscript, rest: string, url: URL, request: Request) {
+    if (rest === "") return { versions: item.versions };
+    if (rest === "/changes") {
+      const from = Number(url.searchParams.get("from")),
+        to = Number(url.searchParams.get("to"));
+      return {
+        from,
+        to,
+        people: this.people,
+        files: item.changes[`${from}-${to}`],
+      };
+    }
+    const [, number, action = ""] = /^\/(\d+)(.*)$/u.exec(rest)!,
+      version = Number(number);
+    if (action === "/restore") {
+      this.restore(item, version, request.postDataJSON());
+      return this.whole(item, "a");
+    }
+    const { name } = parseWritingVersionName(request.postDataJSON());
+    item.versions = item.versions.map((one) =>
+      one.version === version ? { ...one, name } : one,
+    );
+    return item.versions.find((one) => one.version === version);
+  }
+
+  private async answer(route: Route, page: string): Promise<void> {
+    const account = this.signedInAs.get(page) ?? page;
     const request = route.request(),
       url = new URL(request.url()),
       path = url.pathname.replace("/api/writing", ""),
@@ -407,26 +626,34 @@ export class WritingService {
     const bytes = (body: Buffer, contentType: string) =>
       route.fulfill({ body, contentType });
     if (path === "/status") return json(this.status);
+    if (path === "/people") return json({ people: this.people });
     if (path === "/manuscripts" && method === "GET") {
       const deleted = url.searchParams.get("deleted") === "1";
       return json({
         manuscripts: [...this.manuscripts.values()]
-          .filter((item) => !!item.deleted === deleted)
+          .filter(
+            (item) =>
+              !!item.deleted === deleted &&
+              item.members.some((one) => one.account_id === account),
+          )
           .sort((a, b) => b.updated.localeCompare(a.updated))
-          .map((item) => this.summary(item)),
+          .map((item) => this.summary(item, account)),
       });
     }
     if (path === "/manuscripts") {
       const { title } = parseWritingCreate(request.postDataJSON());
       const text =
         "\\documentclass{article}\n\n\\begin{document}\n\n\\end{document}\n";
-      return json(this.whole(this.add(title, { "main.tex": text })), 201);
+      return json(
+        this.whole(this.add(title, { "main.tex": text }), account),
+        201,
+      );
     }
     if (path === "/manuscripts/import") {
       const item = await this.sample(url.searchParams.get("title")!);
       return json(
         {
-          manuscript: this.whole(item),
+          manuscript: this.whole(item, account),
           skipped: [
             { path: "main.aux", reason: "build-product" },
             { path: ".latexmkrc", reason: "hidden" },
@@ -437,8 +664,32 @@ export class WritingService {
     }
     const [, id, rest = ""] = /^\/manuscripts\/([^/]+)(.*)$/u.exec(path)!,
       item = this.manuscripts.get(id!);
-    if (!item || (item.deleted && rest !== "/restore"))
+    if (
+      !item ||
+      (item.deleted && rest !== "/restore") ||
+      !item.members.some((one) => one.account_id === account)
+    )
       throw new Refused("writing-not-found", 404);
+    if (rest.startsWith("/members/")) {
+      const who = rest.slice("/members/".length);
+      if (method === "DELETE") await this.give(item, who, null);
+      else {
+        const { role } = parseWritingMember(request.postDataJSON());
+        if (role === "owner") await this.give(item, account, "editor");
+        await this.give(item, who, role);
+      }
+      return json(who === account ? {} : this.whole(item, account));
+    }
+    const old = /^\/history\/(\d+\/)files\/(.+)$/u.exec(rest);
+    if (old)
+      return bytes(
+        item.kept.get(old[1]! + old[2]!)!,
+        "application/octet-stream",
+      );
+    if (rest.startsWith("/history"))
+      return json(
+        this.history(item, rest.slice("/history".length), url, request),
+      );
     if (rest === "") {
       if (method === "POST") {
         const change = parseWritingUpdate(request.postDataJSON());
@@ -446,11 +697,11 @@ export class WritingService {
         if (change.main_file) item.main = change.main_file;
         if (change.engine !== undefined) item.engine = change.engine;
       }
-      return json(this.whole(item));
+      return json(this.whole(item, account));
     }
     if (rest === "/delete" || rest === "/restore") {
       item.deleted = rest === "/delete" ? new Date().toISOString() : null;
-      return json(this.summary(item));
+      return json(this.summary(item, account));
     }
     if (rest === "/export")
       return bytes(
@@ -461,11 +712,17 @@ export class WritingService {
       const wanted = writingPath(url.searchParams.get("path"));
       if (!wanted) throw new Refused("writing-path-invalid", 400);
       const file = this.put(item, wanted, request.postDataBuffer()!);
-      return json(this.whole(item).files.find((one) => one.file_id === file));
+      return json(
+        this.whole(item, account).files.find((one) => one.file_id === file),
+      );
     }
     if (rest === "/files") {
-      this.change(item, parseWritingFileOperation(request.postDataJSON()));
-      return json(this.whole(item));
+      this.change(
+        item,
+        parseWritingFileOperation(request.postDataJSON()),
+        account,
+      );
+      return json(this.whole(item, account));
     }
     if (rest.startsWith("/files/"))
       return bytes(
@@ -489,11 +746,14 @@ export class WritingService {
   private change(
     item: Manuscript,
     operation: ReturnType<typeof parseWritingFileOperation>,
+    account: string,
   ) {
     const taken = (path: string) =>
-      [...this.files(item).values()].some(
-        (file) => file.get(WRITING_DOC.path) === path,
+      this.current(item).some(
+        ([, file]) => file.get(WRITING_DOC.path) === path,
       );
+    const pathOf = (id: string) =>
+      String(this.files(item).get(id)!.get(WRITING_DOC.path));
     switch (operation.operation) {
       case "create":
         if (!isText(operation.path))
@@ -508,19 +768,30 @@ export class WritingService {
           .set(WRITING_DOC.path, operation.path);
         return;
       case "delete":
-        this.files(item).delete(operation.file_id);
+        this.remove(item, pathOf(operation.file_id), account);
         return;
+      case "restore": {
+        const file = this.files(item).get(operation.file_id)!,
+          path = operation.path ?? pathOf(operation.file_id);
+        if (taken(path)) throw new Refused("writing-path-taken", 409);
+        item.doc.transact(() => {
+          file.set(WRITING_DOC.path, path);
+          file.delete(WRITING_DOC.deleted);
+          file.delete(WRITING_DOC.deletedBy);
+        });
+        return;
+      }
       case "rename-folder":
       case "delete-folder": {
         const from =
           operation.operation === "delete-folder"
             ? operation.path
             : operation.from;
-        for (const [id, file] of [...this.files(item)]) {
+        for (const [, file] of this.current(item)) {
           const path = String(file.get(WRITING_DOC.path));
           if (!path.startsWith(`${from}/`)) continue;
           if (operation.operation === "delete-folder")
-            this.files(item).delete(id);
+            this.remove(item, path, account);
           else
             file.set(WRITING_DOC.path, operation.to + path.slice(from.length));
         }
@@ -528,29 +799,29 @@ export class WritingService {
     }
   }
 
-  /** The page talks to this service, and is told that it is there. */
-  async serve(page: Page | BrowserContext): Promise<void> {
+  /** The page talks to this service as this account, and is told that it is there. */
+  async serve(page: Page | BrowserContext, account = "a"): Promise<void> {
     await page.route("**/auth/status", async (route) => {
       const response = await route.fetch();
       await route.fulfill({
         response,
         json: {
           ...((await response.json()) as object),
-          actor: "account:a/web-session:1",
+          actor: `account:${this.signedInAs.get(account) ?? account}/web-session:1`,
           accounts: true,
           writing: true,
         },
       });
     });
     await page.route(/\/api\/writing\//u, (route) =>
-      this.answer(route).catch((error: unknown) =>
+      this.answer(route, account).catch((error: unknown) =>
         error instanceof Refused
           ? route.fulfill({ status: error.status, json: { code: error.code } })
           : Promise.reject(error),
       ),
     );
     await page.routeWebSocket(/\/api\/writing\/.*\/sync/u, (socket) =>
-      this.connect(socket),
+      this.connect(socket, account),
     );
   }
 }

@@ -1,4 +1,5 @@
 import type * as Y from "yjs";
+import type { WritingRole } from "@sciretriever/contracts";
 import {
   type ComponentProps,
   useEffect,
@@ -9,6 +10,7 @@ import {
   useState,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 import { useToast } from "../../components/index.js";
 import {
@@ -25,6 +27,8 @@ import {
   type Heading,
 } from "./latex.js";
 import { markIndex } from "./marks.js";
+import type { OtherCursor } from "./others.js";
+import { ROLES, mayWrite } from "./persons.js";
 import { lastPlace, rememberPlace } from "./place-memory.js";
 import {
   useSession,
@@ -34,11 +38,7 @@ import {
 } from "./session.js";
 
 /** The source's side of the page, for what is pressed elsewhere on it. */
-export interface SourceHandle {
-  /** The cursor to a place in the file that is open. */
-  goTo(at: number): void;
-  goToLine(line: number): void;
-}
+export type SourceHandle = Pick<Editor, "goTo" | "goToLine" | "bring">;
 const OUTLINE_MS = 300,
   PLACE_MS = 400,
   /** 已保存 is said once writing has paused, not between two keys. */
@@ -49,8 +49,14 @@ const SAID = {
   offline: "离线，改动保存在本机",
   "only-here": "离线，改动只在这一页，请勿关闭",
 } as const;
-/** Whether what was written is safe, and where (technical 11, 3.2). */
-export function SaveLabel({ session }: { session: WritingSession }) {
+/** Whether what was written is safe, and where (technical 11, 3.2); for a reader, that it is one. */
+export function SaveLabel({
+  session,
+  role,
+}: {
+  session: WritingSession;
+  role: WritingRole | undefined;
+}) {
   const save = useSession(session, (state) =>
     state.ended ? "stopped" : state.save,
   );
@@ -60,6 +66,8 @@ export function SaveLabel({ session }: { session: WritingSession }) {
     const timer = setTimeout(() => setCalm(true), CALM_MS);
     return () => clearTimeout(timer);
   }, [save]);
+  if (role && !mayWrite(role) && save !== "stopped")
+    return <span className="writing-save">{ROLES[role]}</span>;
   return (
     <span className="writing-save" data-save={save} role="status">
       {save === "saved" || save === "saving"
@@ -273,6 +281,28 @@ const errorsIn = (
       : [],
   );
 
+/** What the page lays over the text and asks of the editor; `made` tells one editor from the next. */
+function useShown(
+  editor: RefObject<Editor | null>,
+  handle: Ref<SourceHandle>,
+  made: readonly unknown[],
+  shown: {
+    mono: boolean;
+    others: readonly OtherCursor[];
+    problems: readonly LocatedProblem[];
+    /** Those of this file, where they are by now. */
+    errors: () => ReturnType<typeof errorsIn>;
+  },
+) {
+  const { mono, others, problems, errors } = shown;
+  useEffect(() => editor.current?.mono(mono), [editor, mono]);
+  /* eslint-disable react-hooks/exhaustive-deps */
+  useEffect(() => editor.current?.problems(errors()), [problems, ...made]);
+  useEffect(() => editor.current?.others(others), [others, ...made]);
+  useImperativeHandle(handle, () => editor.current!, [...made]);
+  /* eslint-enable react-hooks/exhaustive-deps */
+}
+
 /** Keeps the place a moment after it changed, and at once on leaving. */
 function placeKeeper(keep: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -284,6 +314,17 @@ function placeKeeper(keep: () => void) {
   return { now, soon: () => void (timer ??= setTimeout(now, PLACE_MS)) };
 }
 
+/** Tells the others where this person is in the file. */
+const point = (
+  { presence }: WritingSession,
+  { id }: DocFile,
+  text: Y.Text,
+  { state }: Editor["view"],
+) => {
+  const { anchor, head } = state.selection.main;
+  presence.point({ file_id: id, text, anchor, head });
+};
+
 /** A text file being written, with its errors and the papers to cite. */
 export function SourcePane({
   session,
@@ -293,6 +334,7 @@ export function SourcePane({
   readOnly,
   mono,
   problems,
+  others,
   onOutline,
   onShowInPdf,
   handle,
@@ -307,6 +349,8 @@ export function SourcePane({
   mono: boolean;
   /** The whole manuscript's; this file's errors are written under their lines. */
   problems: readonly LocatedProblem[];
+  /** The other people's cursors in this file. */
+  others: readonly OtherCursor[];
   onOutline: (outline: readonly Heading[], section: number) => void;
   onShowInPdf: (line: number) => void;
   handle: Ref<SourceHandle>;
@@ -338,6 +382,7 @@ export function SourcePane({
     );
     const made = createEditor(host.current!, readOnly, {
       moved(view, changed) {
+        point(session, file, text, view);
         place.soon();
         outline.moved(view, changed);
       },
@@ -362,6 +407,7 @@ export function SourcePane({
       { path: file.path, text, undo: session.undoFor(text) },
       lastPlace(session.id, file.id),
     );
+    point(session, file, text, made.view);
     outline.read(made.view);
     rememberPlace(session.id, file.id, null);
     const scrolled = () => {
@@ -370,6 +416,7 @@ export function SourcePane({
     };
     made.view.scrollDOM.addEventListener("scroll", scrolled, { passive: true });
     return () => {
+      session.presence.point(null);
       outline.stop();
       place.now();
       editor.current = null;
@@ -379,18 +426,12 @@ export function SourcePane({
     // A file by its id and kind of look; the rest is read when it is used.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, file.id, text, tex, readOnly]);
-  useEffect(() => editor.current?.mono(mono), [mono]);
-  useEffect(() => {
-    editor.current?.problems(errorsIn(problems, file.id, text));
-  }, [file.id, text, tex, readOnly, problems]);
-  useImperativeHandle(
-    handle,
-    () => ({
-      goTo: (at) => editor.current?.goTo(at),
-      goToLine: (line) => editor.current?.goToLine(line),
-    }),
-    [],
-  );
+  useShown(editor, handle, [session, file.id, text, tex, readOnly], {
+    mono,
+    others,
+    errors: () => errorsIn(problems, file.id, text),
+    problems,
+  });
 
   return (
     <div className="writing-source" ref={pane}>

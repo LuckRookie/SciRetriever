@@ -132,7 +132,7 @@ it("stops at a manuscript that is gone and keeps what could not be sent", () =>
     await page.keyboard.type(" Unsent.");
     item.deleted = new Date().toISOString();
     await service.setDown(false);
-    await page.getByText("这份稿件已删除，或你不能再打开它。").waitFor();
+    await page.getByText("这份稿件已删除。").waitFor();
     // Restored on the list, opened again: the words are still there.
     await page.getByRole("button", { name: "返回写作" }).click();
     await page.getByRole("button", { name: /最近删除/u }).click();

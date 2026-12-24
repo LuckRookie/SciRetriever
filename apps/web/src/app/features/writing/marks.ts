@@ -9,14 +9,16 @@ export interface Place {
 }
 export const markAt = (text: Y.Text, index: number): Mark =>
   Y.createRelativePositionFromTypeIndex(text, Math.min(index, text.length));
-/** Where a mark is now; the start when the text it was in is gone. */
-export function markIndex(text: Y.Text, mark: Mark | undefined): number {
-  const place =
-    mark && text.doc
-      ? Y.createAbsolutePositionFromRelativePosition(mark, text.doc)
-      : null;
-  return place?.type === text ? place.index : 0;
+/** Where a mark is now; null when it is not in this text. */
+export function markIn(text: Y.Text, mark: Mark): number | null {
+  const place = text.doc
+    ? Y.createAbsolutePositionFromRelativePosition(mark, text.doc)
+    : null;
+  return place?.type === text ? place.index : null;
 }
+/** The same; the start when the text it was in is gone. */
+export const markIndex = (text: Y.Text, mark: Mark | undefined): number =>
+  (mark && markIn(text, mark)) ?? 0;
 /** Where a line starts, counted from 1; the end of a text with fewer. */
 export function lineStart(text: string, line: number): number {
   let at = 0;

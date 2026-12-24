@@ -1,9 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { WritingUpdateRequest } from "@sciretriever/contracts";
 import {
-  Button,
-  ErrorNotice,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  WritingRole,
+  WritingUpdateRequest,
+} from "@sciretriever/contracts";
+import {
   Icon,
   IconButton,
   SegmentedControl,
@@ -12,59 +19,58 @@ import {
 } from "../../components/index.js";
 import { preferences } from "../../data/preferences.js";
 import { useApi } from "../../data/query.js";
-import { navigate } from "../../data/url.js";
 import {
   compileNow,
   manuscriptQuery,
   updateManuscript,
   writingKeys,
 } from "../../data/writing.js";
-import { tabsOwner } from "../../shell/paper-tabs.js";
 import { errorMessage } from "../../strings.js";
 import { AssetPane } from "./AssetPane.js";
 import { FilePane } from "./FilePane.js";
+import { HistoryFiles, HistoryList } from "./HistoryList.js";
+import { HistoryText } from "./HistoryText.js";
 import type { Heading } from "./latex.js";
 import { useLayout } from "./layout.js";
 import { ManuscriptTools } from "./ManuscriptTools.js";
+import { Notices } from "./Notices.js";
 import { dropSession, sessionOf, useFiles } from "./open-sessions.js";
 import { OutputPane, type PdfHandle } from "./OutputPane.js";
+import type { Present } from "./People.js";
+import { accountOf, mayWrite } from "./persons.js";
 import { lastFile } from "./place-memory.js";
 import { useSession, type DocFile, type WritingSession } from "./session.js";
 import { SaveLabel, SourcePane, type SourceHandle } from "./SourcePane.js";
 import { useTravel } from "./travel.js";
+import { useHistory } from "./use-history.js";
+import { useDeletedOnScreen, usePeople, useRoleChange } from "./use-people.js";
 
 const MONO_KEY = "writing:mono:v1";
 
-export default function Manuscript({ id }: { id: string }) {
-  const {
-    session,
-    restart,
-    about,
-    unread,
-    failure,
+/** What is open on the page, where, and the ways between its parts. */
+function usePage(id: string) {
+  const opened = useOpen(id),
+    { me, session, about, files } = opened;
+  const canWrite = !!about && mayWrite(about.role) && !opened.ended;
+  const over: ComponentProps<typeof Notices>["over"] =
+    opened.ended ??
+    (opened.unread && !opened.ready && !opened.offline ? "unread" : null);
+  const [file, setWanted] = useFileShown(
+    id,
     files,
-    change,
-    ready,
-    ended,
-    offline,
-  } = useOpen(id);
-  const problems = useSession(session, (state) => state.problems);
-  const mainId = about?.main_file ?? null,
-    mainPath = files.find((file) => file.id === mainId)?.path ?? null,
-    readOnly = about?.role === "viewer";
-  const [file, setWanted] = useFileShown(id, files, mainId, !!about || unread);
+    about?.main_file ?? null,
+    !!about || opened.unread,
+  );
   const [outline, setOutline] = useState<{
     list: readonly Heading[];
     section: number;
   }>({ list: [], section: -1 });
-  const [mono, setMono] = useMono();
   const root = useRef<HTMLDivElement>(null),
     source = useRef<SourceHandle>(null),
     pdf = useRef<PdfHandle>(null);
-  const { narrow, filesOpen, toggleFiles, turnTo, side, split } =
-    useLayout(root);
-
-  const { goTo, toProblem, toPdf, toSource } = useTravel({
+  const layout = useLayout(root),
+    { turnTo } = layout;
+  const travel = useTravel({
     session,
     file,
     source,
@@ -72,106 +78,177 @@ export default function Manuscript({ id }: { id: string }) {
     turnTo,
     open: (target) => setWanted({ id: target }),
   });
+  const people = usePeople(session, about, files, file, me);
+  useRoleChange(about);
+  useDeletedOnScreen(session, about, file, me);
+  const [past, setPast] = useHistoryOpen(turnTo),
+    history = useHistory(session, past);
+  return {
+    ...opened,
+    /** Why it is over, or null. */
+    over,
+    canWrite,
+    file,
+    setWanted,
+    outline,
+    setOutline,
+    root,
+    source,
+    pdf,
+    layout,
+    travel,
+    people,
+    past,
+    setPast,
+    history,
+    goToPerson: (person: Present) => {
+      setPast(false);
+      people.goTo(person, travel.goTo);
+    },
+  };
+}
+
+export default function Manuscript({ id }: { id: string }) {
+  const page = usePage(id),
+    { session, about, files, file, ready, ended, unsent, over } = page,
+    { canWrite, people, past, setPast, history, setWanted, outline } = page,
+    { narrow, filesOpen, toggleFiles, turnTo, side, split } = page.layout,
+    { goTo, toProblem, toPdf, toSource } = page.travel;
+  const [mono, setMono] = useMono();
   const compile = useCompile(session);
-  const over = ended ?? (unread && !ready && !offline ? "unread" : null);
-  const text = file?.kind === "text" && ready ? session.text(file.id) : null;
+  const mainId = about?.main_file ?? null;
   return (
     <div
-      ref={root}
+      ref={page.root}
       className="writing-manuscript"
       data-narrow={narrow || undefined}
     >
       {about ? (
         <ManuscriptTools
           about={about}
+          me={page.me}
+          present={people.present}
+          colourOf={people.colourOf}
+          onGo={page.goToPerson}
+          history={past}
+          onHistory={() => setPast(!past)}
           mono={mono}
           onMono={setMono}
-          onChange={change}
+          onChange={page.change}
         />
       ) : null}
-      {over ? <Over why={over} error={failure} onReload={restart} /> : null}
-      <SignedOut session={session} />
-      {over && over !== "refused" ? null : !ready ? (
+      <Notices
+        session={session}
+        about={about}
+        over={over}
+        // Without the text there is nothing to copy.
+        unsent={unsent && ready}
+        error={page.failure}
+        onReload={page.restart}
+      />
+      {over && !(unsent && ready) ? null : !ready ? (
         <p className="writing-opening" role="status">
-          {offline ? "连不上写作服务，正在重试…" : "正在打开…"}
+          {page.offline ? "连不上写作服务，正在重试…" : "正在打开…"}
         </p>
       ) : (
         <div className="writing-panes" data-files={filesOpen || undefined}>
-          {filesOpen ? (
+          {!filesOpen ? null : past ? (
+            <HistoryFiles history={history} onOpen={() => turnTo("source")} />
+          ) : (
             <FilePane
               manuscriptId={id}
               files={files}
+              deleted={about?.deleted_files ?? []}
+              readersOf={people.readersOf}
               mainFile={mainId}
               current={file?.id ?? null}
-              readOnly={readOnly}
+              readOnly={!canWrite}
               outline={file?.kind === "text" ? outline.list : []}
               section={outline.section}
               onOpen={(one) => {
                 setWanted(one);
                 turnTo("source");
               }}
-              onMain={(main) => change({ main_file: main })}
+              onMain={(main) => page.change({ main_file: main })}
               onHeading={({ at }) => file && goTo(file.id, (to) => to.goTo(at))}
             />
-          ) : null}
+          )}
           <SplitPane
             label="源码与成稿的宽度"
             edge="left"
             {...split}
             side={
-              <OutputPane
-                session={session}
-                title={about?.title ?? "成稿"}
-                mainPath={mainPath}
-                onCompile={compile}
-                onProblem={toProblem}
-                onPoint={(point) => void toSource(point)}
-                handle={pdf}
-              />
+              <>
+                <div className="writing-under" inert={past}>
+                  <OutputPane
+                    session={session}
+                    title={about?.title ?? "成稿"}
+                    mainPath={
+                      files.find((one) => one.id === mainId)?.path ?? null
+                    }
+                    onCompile={compile}
+                    onProblem={toProblem}
+                    onPoint={(point) => void toSource(point)}
+                    handle={page.pdf}
+                  />
+                </div>
+                {past ? (
+                  <HistoryList
+                    history={history}
+                    persons={people}
+                    canWrite={canWrite}
+                    onPick={() => turnTo("source")}
+                    onClose={() => setPast(false)}
+                  />
+                ) : null}
+              </>
             }
           >
             <section className="writing-text" aria-label="源码">
-              <SourceBar
-                session={session}
-                path={file?.path}
-                filesOpen={filesOpen}
-                onFiles={toggleFiles}
-              />
-              {!file ? (
-                <p className="writing-note">
-                  {files.length
-                    ? "正在打开…"
-                    : "这份稿件还没有文件。点左边的“＋”新建或上传。"}
-                </p>
-              ) : text ? (
-                <SourcePane
+              <div className="writing-under" inert={past}>
+                <SourceBar
+                  session={session}
+                  role={about?.role}
+                  path={file?.path}
+                  filesOpen={filesOpen}
+                  onFiles={toggleFiles}
+                />
+                <OpenFile
                   session={session}
                   file={file}
-                  text={text}
+                  // Until it is known whether it may be written in, nothing is typed in vain.
+                  settled={!!about || page.unread}
+                  empty={!files.length}
                   mainText={() =>
                     (mainId && session.text(mainId)?.toString()) || ""
                   }
-                  readOnly={readOnly || ended === "refused"}
+                  readOnly={!!ended || (!!about && !canWrite)}
                   mono={mono}
-                  problems={problems}
+                  others={people.cursors}
                   onOutline={(next, section) =>
-                    setOutline({ list: next, section })
+                    page.setOutline({ list: next, section })
                   }
                   onShowInPdf={(line) => void toPdf(line)}
-                  handle={source}
+                  handle={page.source}
                 />
-              ) : (
-                <AssetPane
-                  key={`${file.id}:${file.sha256}`}
+              </div>
+              {past ? (
+                <HistoryText
                   manuscriptId={id}
-                  file={file}
+                  history={history}
+                  persons={people}
+                  canWrite={canWrite}
+                  mono={mono}
+                  filesOpen={filesOpen}
+                  onFiles={toggleFiles}
                 />
-              )}
+              ) : null}
             </section>
           </SplitPane>
           {narrow ? (
             <NarrowSwitch
               side={side}
+              past={past}
               turnTo={turnTo}
               {...(filesOpen ? { onFilesAway: toggleFiles } : {})}
             />
@@ -182,16 +259,52 @@ export default function Manuscript({ id }: { id: string }) {
   );
 }
 
+/** What is open: a text being written, or a figure. */
+function OpenFile({
+  file,
+  settled,
+  empty,
+  ...source
+}: Omit<ComponentProps<typeof SourcePane>, "file" | "text" | "problems"> & {
+  file: DocFile | null;
+  /** Whether it is known what this person may do. */
+  settled: boolean;
+  /** The manuscript has no file at all. */
+  empty: boolean;
+}) {
+  const { session } = source,
+    problems = useSession(session, (state) => state.problems);
+  if (!file)
+    return (
+      <p className="writing-note">
+        {empty ? "这份稿件还没有文件。点左边的“＋”新建或上传。" : "正在打开…"}
+      </p>
+    );
+  if (file.kind === "asset")
+    return (
+      <AssetPane
+        key={`${file.id}:${file.sha256}`}
+        manuscriptId={session.id}
+        file={file}
+      />
+    );
+  const text = settled ? session.text(file.id) : null;
+  return text ? (
+    <SourcePane {...source} file={file} text={text} problems={problems} />
+  ) : null;
+}
+
 /** The manuscript, over its line to the server and as the service tells of it. */
 function useOpen(id: string) {
   const api = useApi(),
     toast = useToast(),
     queries = useQueryClient();
-  const open = () =>
-    sessionOf(id, tabsOwner(api.actor, api.accounts) ?? api.actor, queries);
+  const me = accountOf(api.actor);
+  const open = () => sessionOf(id, me, queries);
   const [session, setSession] = useState(open);
   const manuscript = useQuery(manuscriptQuery(id));
   return {
+    me,
     session,
     /** From the server's text again, without what it refused. */
     restart: () => void dropSession(session).then(() => setSession(open())),
@@ -207,6 +320,7 @@ function useOpen(id: string) {
         .catch((error: unknown) => toast(errorMessage(error))),
     ready: useSession(session, (state) => state.ready),
     ended: useSession(session, (state) => state.ended),
+    unsent: useSession(session, (state) => state.unsent),
     offline: useSession(
       session,
       ({ save }) => save === "offline" || save === "only-here",
@@ -247,6 +361,25 @@ function useMono() {
   return [mono, set] as const;
 }
 
+/** 历史 open or not; Esc closes it. On a narrow screen its list comes first. */
+function useHistoryOpen(turnTo: (side: "source" | "pdf") => void) {
+  const [past, setPast] = useState(false);
+  useEffect(() => {
+    if (!past) return;
+    // Menus, dialogs and the find panel take their own Escape before this.
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) setPast(false);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [past]);
+  const set = (open: boolean) => {
+    setPast(open);
+    if (open !== past) turnTo(open ? "pdf" : "source");
+  };
+  return [past, set] as const;
+}
+
 /** 重新编译, and Ctrl+S anywhere on the page. */
 function useCompile(session: WritingSession): () => Promise<void> {
   const toast = useToast();
@@ -277,68 +410,16 @@ function useCompile(session: WritingSession): () => Promise<void> {
   return compile;
 }
 
-/** A manuscript that cannot be written any more, and why. */
-function Over({
-  why,
-  error,
-  onReload,
-}: {
-  why: "gone" | "refused" | "unread";
-  error: unknown;
-  onReload: () => void;
-}) {
-  if (why === "refused")
-    return (
-      <div className="page-recovery">
-        <ErrorNotice
-          message="服务器没有接受刚才的改动，已停止保存。"
-          retained="重新载入后，没有保存的改动会丢掉；需要的话先从下面的源码里复制出来。"
-        />
-        <Button onPress={onReload}>重新载入</Button>
-      </div>
-    );
-  return (
-    <div className="page-recovery">
-      <p>
-        {why === "gone"
-          ? "这份稿件已删除，或你不能再打开它。"
-          : errorMessage(error)}
-      </p>
-      <Button
-        onPress={() =>
-          navigate({ view: "write", literature: null }, { clearSource: true })
-        }
-      >
-        返回写作
-      </Button>
-    </div>
-  );
-}
-
-/** The login ended, and leaving for its page would lose what was written. */
-function SignedOut({ session }: { session: WritingSession }) {
-  if (!useSession(session, (state) => state.signedOut)) return null;
-  return (
-    <div className="page-recovery">
-      <ErrorNotice
-        message="登录已过期，刚写的改动只在这一页。"
-        retained="请不要关闭这一页。在新标签页登录后，这里会自动接着保存。"
-      />
-      <a href="/auth" target="_blank" rel="noreferrer">
-        在新标签页登录
-      </a>
-    </div>
-  );
-}
-
 /** Over the source: the files' switch, the file's name and whether it is saved. */
 function SourceBar({
   session,
+  role,
   path,
   filesOpen,
   onFiles,
 }: {
   session: WritingSession;
+  role: WritingRole | undefined;
   path: string | undefined;
   filesOpen: boolean;
   onFiles: () => void;
@@ -354,7 +435,7 @@ function SourceBar({
         onPress={onFiles}
       />
       <span className="writing-name">{path}</span>
-      <SaveLabel session={session} />
+      <SaveLabel session={session} role={role} />
     </div>
   );
 }
@@ -362,10 +443,13 @@ function SourceBar({
 /** One pane at a time: which, and the files put away by a press beside them. */
 function NarrowSwitch({
   side,
+  past,
   turnTo,
   onFilesAway,
 }: {
   side: "source" | "pdf";
+  /** The history is open: what changed, and the list of it. */
+  past: boolean;
   turnTo: (side: "source" | "pdf") => void;
   onFilesAway?: () => void;
 }) {
@@ -385,8 +469,8 @@ function NarrowSwitch({
           value={side}
           onChange={(value) => turnTo(value as "source" | "pdf")}
           items={[
-            { id: "source", label: "源码" },
-            { id: "pdf", label: "成稿" },
+            { id: "source", label: past ? "改动" : "源码" },
+            { id: "pdf", label: past ? "历史" : "成稿" },
           ]}
         />
       </div>

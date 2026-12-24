@@ -3,9 +3,9 @@ import {
   WRITING_TEXT_EXTENSIONS,
   writingPath,
   type WritingFileOperation,
+  type WritingManuscript,
 } from "@sciretriever/contracts";
 import {
-  ConfirmDialog,
   Icon,
   Menu,
   useToast,
@@ -17,6 +17,7 @@ import {
   ContextMenu,
   type ContextMenuRequest,
 } from "../reader/input/ContextMenu.js";
+import { DeletedFiles, useRestoreFiles } from "./DeletedFiles.js";
 import type { Heading } from "./latex.js";
 import { NameDialog } from "./NameDialog.js";
 import type { DocFile } from "./session.js";
@@ -64,9 +65,7 @@ type Asking =
   | { readonly kind: "file"; readonly folder: string }
   | { readonly kind: "folder"; readonly folder: string }
   | { readonly kind: "rename"; readonly file: DocFile }
-  | { readonly kind: "rename-folder"; readonly folder: string }
-  | { readonly kind: "delete"; readonly file: DocFile }
-  | { readonly kind: "delete-folder"; readonly folder: string };
+  | { readonly kind: "rename-folder"; readonly folder: string };
 
 const addingOptions = (
   folder: string,
@@ -91,6 +90,7 @@ function rowOptions(
   adding: (folder: string) => MenuOption[],
   ask: (asking: Asking) => void,
   onMain: (id: string) => void,
+  onDelete: (row: Row) => void,
 ): MenuOption[] {
   return "folder" in row
     ? [
@@ -103,8 +103,8 @@ function rowOptions(
         },
         {
           id: "delete",
-          label: "删除…",
-          onAction: () => ask({ kind: "delete-folder", folder: row.folder }),
+          label: "删除",
+          onAction: () => onDelete(row),
         },
       ]
     : [
@@ -124,19 +124,24 @@ function rowOptions(
         },
         {
           id: "delete",
-          label: "删除…",
+          label: "删除",
           divider: true,
-          onAction: () => ask({ kind: "delete", file: row.file }),
+          onAction: () => onDelete(row),
         },
       ];
 }
 
+interface Reader {
+  readonly name: string;
+  readonly colour: number;
+}
 function FileRow({
   row,
   shut,
   current,
   main,
   over,
+  readers,
   options,
   onPress,
   onMenu,
@@ -148,6 +153,8 @@ function FileRow({
   main: boolean;
   /** A file dragged in would be put here. */
   over: boolean;
+  /** The other people who look at it now. */
+  readers: readonly Reader[];
   /** Left out where the manuscript can only be read. */
   options?: () => MenuOption[];
   onPress: () => void;
@@ -185,6 +192,18 @@ function FileRow({
         <Icon name={folder ? "folder" : IMAGE.test(path) ? "image" : "file"} />
         <span>{nameOf(path)}</span>
       </button>
+      {readers.length ? (
+        <span
+          className="writing-readers"
+          role="img"
+          aria-label={`${readers.map(({ name }) => name).join("、")}正在看`}
+          title={`${readers.map(({ name }) => name).join("、")}正在看`}
+        >
+          {readers.slice(0, 3).map(({ name, colour }) => (
+            <i key={name} data-person={colour} />
+          ))}
+        </span>
+      ) : null}
       {options ? (
         <Menu label={`${nameOf(path)}的操作`} iconOnly items={options()} />
       ) : null}
@@ -228,42 +247,12 @@ function Outline({
   );
 }
 
-/** 文件 and 大纲 (page specs “稿件页”). */
-export function FilePane({
-  manuscriptId,
-  files,
-  mainFile,
-  current,
-  readOnly,
-  outline,
-  section,
-  onOpen,
-  onMain,
-  onHeading,
-}: {
-  manuscriptId: string;
-  files: readonly DocFile[];
-  mainFile: string | null;
-  current: string | null;
-  readOnly: boolean;
-  outline: readonly Heading[];
-  /** The heading the cursor is under. */
-  section: number;
-  /** An open file, by its path when it was only just made. */
-  onOpen: (file: { id?: string; path: string }) => void;
-  onMain: (id: string) => void;
-  onHeading: (heading: Heading) => void;
-}) {
+function useUpload(
+  manuscriptId: string,
+  onOpen: (file: { path: string }) => void,
+) {
   const toast = useToast();
-  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set()),
-    [asking, setAsking] = useState<Asking | null>(null),
-    [menu, setMenu] = useState<ContextMenuRequest | null>(null),
-    [over, setOver] = useState<string | null>(null);
-  const picker = useRef<HTMLInputElement>(null),
-    into = useRef("");
-  const change = (operation: WritingFileOperation) =>
-    changeFiles(manuscriptId, operation);
-  const upload = async (list: Iterable<File>, folder: string) => {
+  return async (list: Iterable<File>, folder: string) => {
     let sent: string | null = null,
       count = 0;
     for (const file of list)
@@ -276,13 +265,95 @@ export function FilePane({
     if (count === 1 && sent) onOpen({ path: sent });
     else if (count) toast(`已上传 ${count} 个文件`);
   };
+}
+
+/** Deleting a file or a folder at once, with the way back in what is said of it. */
+function useRemoval(manuscriptId: string, files: readonly DocFile[]) {
+  const toast = useToast();
+  const { restore, dialog } = useRestoreFiles(manuscriptId);
+  const remove = async (row: Row) => {
+    const folder = "folder" in row ? row.folder : null,
+      gone = files.filter((file) =>
+        "folder" in row ? file.path.startsWith(row.folder) : file === row.file,
+      );
+    try {
+      await changeFiles(
+        manuscriptId,
+        "folder" in row
+          ? { operation: "delete-folder", path: row.folder.slice(0, -1) }
+          : { operation: "delete", file_id: row.file.id },
+      );
+      toast({
+        message: folder
+          ? `已删除 ${folder.slice(0, -1)} 和里面的 ${gone.length} 个文件`
+          : `已删除 ${gone[0]!.path}`,
+        action: {
+          label: "撤销",
+          onPress: () =>
+            void restore(gone.map(({ id, path }) => ({ file_id: id, path }))),
+        },
+      });
+    } catch (error) {
+      toast(`没有删除：${errorMessage(error)}`);
+    }
+  };
+  return { remove, restore, dialog };
+}
+
+/** 文件 and 大纲 (page specs “稿件页”). */
+export function FilePane({
+  manuscriptId,
+  files,
+  deleted,
+  readersOf,
+  mainFile,
+  current,
+  readOnly,
+  outline,
+  section,
+  onOpen,
+  onMain,
+  onHeading,
+}: {
+  manuscriptId: string;
+  files: readonly DocFile[];
+  deleted: WritingManuscript["deleted_files"];
+  readersOf: (fileId: string) => readonly Reader[];
+  mainFile: string | null;
+  current: string | null;
+  readOnly: boolean;
+  outline: readonly Heading[];
+  /** The heading the cursor is under. */
+  section: number;
+  /** An open file, by its path when it was only just made. */
+  onOpen: (file: { id?: string; path: string }) => void;
+  onMain: (id: string) => void;
+  onHeading: (heading: Heading) => void;
+}) {
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set()),
+    [asking, setAsking] = useState<Asking | null>(null),
+    [menu, setMenu] = useState<ContextMenuRequest | null>(null),
+    [over, setOver] = useState<string | null>(null);
+  const picker = useRef<HTMLInputElement>(null),
+    into = useRef("");
+  const change = (operation: WritingFileOperation) =>
+    changeFiles(manuscriptId, operation);
+  const upload = useUpload(manuscriptId, onOpen);
   const choose = (folder: string) => {
     into.current = folder;
     picker.current?.click();
   };
   const adding = (folder: string) => addingOptions(folder, setAsking, choose);
+  const { remove, restore, dialog } = useRemoval(manuscriptId, files);
   const options = (row: Row) =>
-    rowOptions(row, mainFile, adding, setAsking, onMain);
+    rowOptions(
+      row,
+      mainFile,
+      adding,
+      setAsking,
+      onMain,
+      (gone) => void remove(gone),
+    );
   const drop = {
     "data-own-drop": "",
     onDragOver: (event: ReactDragEvent) => {
@@ -331,6 +402,7 @@ export function FilePane({
             current={"file" in row && row.file.id === current}
             main={"file" in row && row.file.id === mainFile}
             over={"folder" in row && over === row.folder}
+            readers={"file" in row ? readersOf(row.file.id) : []}
             {...(readOnly ? {} : { options: () => options(row) })}
             onPress={() => {
               if ("file" in row) return onOpen(row.file);
@@ -343,6 +415,10 @@ export function FilePane({
         ))}
       </ul>
       <Outline list={outline} section={section} onHeading={onHeading} />
+      {readOnly ? null : (
+        <DeletedFiles files={deleted} onRestore={(file) => restore([file])} />
+      )}
+      {dialog}
       <input
         ref={picker}
         type="file"
@@ -363,7 +439,6 @@ export function FilePane({
       {asking ? (
         <FileDialog
           asking={asking}
-          files={files}
           change={change}
           onOpen={onOpen}
           onClose={() => setAsking(null)}
@@ -391,56 +466,15 @@ const wrongNew = (path: string) =>
 
 function FileDialog({
   asking,
-  files,
   change,
   onOpen,
   onClose,
 }: {
   asking: Asking;
-  files: readonly DocFile[];
   change: (operation: WritingFileOperation) => Promise<unknown>;
   onOpen: (file: { path: string }) => void;
   onClose: () => void;
 }) {
-  const [failure, setFailure] = useState<string | null>(null),
-    [pending, setPending] = useState(false);
-  if (asking.kind === "delete" || asking.kind === "delete-folder") {
-    const folder = asking.kind === "delete-folder" ? asking.folder : null,
-      inside = folder
-        ? files.filter((file) => file.path.startsWith(folder)).length
-        : 0;
-    return (
-      <ConfirmDialog
-        title={folder ? "删除文件夹" : "删除文件"}
-        isOpen
-        onOpenChange={onClose}
-        isPending={pending}
-        {...(failure ? { errorMessage: failure } : {})}
-        confirmLabel={folder ? `删除 ${inside} 个文件` : "删除"}
-        description={
-          <p>
-            {asking.kind === "delete"
-              ? `将从稿件里删除“${asking.file.path}”，不能恢复。`
-              : `将删除“${folder!.slice(0, -1)}”和里面的 ${inside} 个文件，不能恢复。`}
-          </p>
-        }
-        onConfirm={async () => {
-          setPending(true);
-          try {
-            await change(
-              asking.kind === "delete"
-                ? { operation: "delete", file_id: asking.file.id }
-                : { operation: "delete-folder", path: folder!.slice(0, -1) },
-            );
-            onClose();
-          } catch (error) {
-            setFailure(errorMessage(error));
-            setPending(false);
-          }
-        }}
-      />
-    );
-  }
   const create = (path: string) =>
     change({ operation: "create", path }).then(() => onOpen({ path }));
   switch (asking.kind) {

@@ -6,14 +6,20 @@ import type {
   WritingErrorCode,
   WritingFile,
   WritingFileOperation,
+  WritingHistory,
   WritingImportResult,
   WritingManuscript,
   WritingManuscriptList,
   WritingManuscriptSummary,
   WritingPdfPlace,
+  WritingPeople,
+  WritingRestoreRequest,
+  WritingRole,
   WritingSourceAnswer,
   WritingStatus,
   WritingUpdateRequest,
+  WritingVersion,
+  WritingVersionChanges,
 } from "@sciretriever/contracts";
 import { ApiError, type ApiClient } from "./api.js";
 import { toLogin } from "./login.js";
@@ -90,6 +96,7 @@ export const writingKeys = {
   all: ["writing"],
   list: ["writing", "list"],
   manuscript: (id: string) => ["writing", "manuscript", id],
+  history: (id: string) => ["writing", "history", id],
 } as const;
 export const writingStatusQuery = queryOptions({
   queryKey: ["writing", "status"],
@@ -178,8 +185,74 @@ export const placeInSource = (
       `/source?compile_id=${compileId}&page=${page}&x=${x.toFixed(2)}&y=${y.toFixed(2)}`,
     ),
   );
-export function syncAddress(id: string): string {
-  const url = new URL(`${ROOT}${of(id, "/sync")}`, location.origin);
+/** The accounts in use, for sharing. */
+export const peopleQuery = queryOptions({
+  queryKey: ["writing", "people"],
+  queryFn: async ({ signal }) =>
+    (await read<WritingPeople>("/people", signal)).people,
+});
+/** Adds a person, or changes what one may do; `owner` hands the manuscript over. */
+export const setMember = async (
+  id: string,
+  account: string,
+  role: WritingRole,
+) =>
+  (
+    await send(of(id, `/members/${encodeURIComponent(account)}`), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role }),
+    })
+  ).json() as Promise<WritingManuscript>;
+export const removeMember = async (id: string, account: string) =>
+  (
+    await send(of(id, `/members/${encodeURIComponent(account)}`), {
+      method: "DELETE",
+    })
+  ).json() as Promise<WritingManuscript>;
+export const leaveManuscript = (id: string, account: string) =>
+  send(of(id, `/members/${encodeURIComponent(account)}`), { method: "DELETE" });
+
+/** Reading it also keeps what is new as a version, so it is read when asked for only. */
+export const historyQuery = (id: string) =>
+  queryOptions({
+    queryKey: writingKeys.history(id),
+    queryFn: async ({ signal }) =>
+      (await read<WritingHistory>(of(id, "/history"), signal)).versions,
+    staleTime: Infinity,
+  });
+export const versionChangesQuery = (id: string, from: number, to: number) =>
+  queryOptions({
+    queryKey: ["writing", "changes", id, from, to],
+    queryFn: ({ signal }) =>
+      read<WritingVersionChanges>(
+        of(id, `/history/changes?from=${from}&to=${to}`),
+        signal,
+      ),
+    // Versions never change.
+    staleTime: Infinity,
+  });
+export const readVersionFile = async (
+  id: string,
+  version: number,
+  fileId: string,
+  signal: AbortSignal,
+) =>
+  (
+    await send(of(id, `/history/${version}/files/${fileId}`), { signal })
+  ).arrayBuffer();
+export const nameVersion = (id: string, version: number, name: string | null) =>
+  post<WritingVersion>(of(id, `/history/${version}`), { name });
+export const restoreVersion = (
+  id: string,
+  version: number,
+  request: WritingRestoreRequest,
+) => post<WritingManuscript>(of(id, `/history/${version}/restore`), request);
+export function syncAddress(id: string, account: string): string {
+  const url = new URL(
+    `${ROOT}${of(id, `/sync?account=${encodeURIComponent(account)}`)}`,
+    location.origin,
+  );
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.href;
 }

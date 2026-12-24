@@ -32,6 +32,13 @@ import type { WritingProblem } from "@sciretriever/contracts";
 import { citingAt, paperStart, type Citing } from "./latex.js";
 import { editorTheme } from "./editor-theme.js";
 import { markAt, markIndex, type Place } from "./marks.js";
+import {
+  otherCursors,
+  othersTheme,
+  personTheme,
+  tellOthers,
+  type OtherCursor,
+} from "./others.js";
 import { look } from "./tex-look.js";
 
 /** An error under its line: what is wrong in Chinese, then LaTeX's own words. */
@@ -162,6 +169,9 @@ export interface Editor {
   goTo(at: number): void;
   /** The same for a line by its number, the last one when there are fewer. */
   goToLine(line: number): void;
+  /** Brings a place in sight; the cursor stays where it is. */
+  bring(at: number): void;
+  others(list: readonly OtherCursor[]): void;
   problems(list: readonly PlacedProblem[]): void;
   mono(on: boolean): void;
   /** Takes the words of a citation's place out for its key. */
@@ -171,7 +181,7 @@ export interface Editor {
   destroy(): void;
 }
 
-const phrases = {
+export const phrases = {
   Find: "查找",
   Replace: "替换为",
   next: "下一个",
@@ -272,33 +282,39 @@ function editing(on: EditorEvents, readOnly: boolean): Extension {
   ];
 }
 
+/** `.tex` as a page of words unless all is asked in one width; the rest always is. */
+export const pageLook = (path: string, mono: boolean) =>
+  EditorView.editorAttributes.of({
+    class: mono || !/\.tex$/iu.test(path) ? "cm-mono" : "cm-words",
+  });
+
 /**
- * The editor, in a shadow root: the product's CSP refuses the `<style>`
+ * An editor's place, in a shadow root: the product's CSP refuses the `<style>`
  * CodeMirror would add to the page, while in a shadow root it adopts style
  * sheets instead. The theme's variables come in by inheritance.
  */
-export function createEditor(
-  host: HTMLElement,
-  readOnly: boolean,
-  on: EditorEvents,
-): Editor {
+export function shadowParent(host: HTMLElement) {
   const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
   root.replaceChildren();
   const parent = document.createElement("div");
   parent.style.height = "100%";
   root.append(parent);
+  return { root, parent };
+}
+
+export function createEditor(
+  host: HTMLElement,
+  readOnly: boolean,
+  on: EditorEvents,
+): Editor {
   const mono = new Compartment();
   let monoOn = false,
     shown: { text: Y.Text } | null = null;
   const view = new EditorView({
-    parent,
-    root,
+    ...shadowParent(host),
     state: EditorState.create({ doc: "" }),
   });
-  const page = (path: string) =>
-    EditorView.editorAttributes.of({
-      class: monoOn || !/\.tex$/iu.test(path) ? "cm-mono" : "cm-words",
-    });
+  const page = (path: string) => pageLook(path, monoOn);
   let path = "";
   const goTo = (at: number) => {
     const line = view.state.doc.lineAt(
@@ -330,6 +346,9 @@ export function createEditor(
             mono.of(page(path)),
             look(path),
             yCollab(file.text, null, { undoManager: file.undo }),
+            otherCursors(file.text),
+            othersTheme,
+            personTheme,
           ],
         }),
       );
@@ -360,6 +379,14 @@ export function createEditor(
       const { doc } = view.state;
       goTo(doc.line(Math.max(1, Math.min(line, doc.lines))).from);
     },
+    bring: (at) =>
+      view.dispatch({
+        effects: EditorView.scrollIntoView(
+          Math.min(at, view.state.doc.length),
+          { y: "center" },
+        ),
+      }),
+    others: (list) => tellOthers(view, list),
     problems(list) {
       const length = view.state.doc.length;
       view.dispatch({

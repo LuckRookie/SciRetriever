@@ -9,6 +9,7 @@ export function NameDialog({
   hint,
   value: first,
   action,
+  sameAllowed = false,
   check = () => null,
   onSubmit,
   onClose,
@@ -18,6 +19,8 @@ export function NameDialog({
   hint?: string;
   value: string;
   action: string;
+  /** The name proposed is one to take, not the one it has. */
+  sameAllowed?: boolean;
   /** Why this name cannot be, or null. */
   check?: (value: string) => string | null;
   onSubmit: (value: string) => Promise<unknown>;
@@ -29,7 +32,7 @@ export function NameDialog({
   const submit = async () => {
     const name = value.trim();
     if (!name || pending) return;
-    if (name === first) return onClose();
+    if (name === first && !sameAllowed) return onClose();
     const wrong = check(name);
     if (wrong) return setFailure(wrong);
     setPending(true);

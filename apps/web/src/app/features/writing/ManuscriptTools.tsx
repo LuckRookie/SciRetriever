@@ -1,12 +1,16 @@
+import { useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   WritingEngine,
   WritingManuscript,
   WritingUpdateRequest,
 } from "@sciretriever/contracts";
-import { Icon, IconButton, Menu } from "../../components/index.js";
+import { Button, Icon, IconButton, Menu } from "../../components/index.js";
 import { useShell } from "../../shell/context.js";
 import { useManuscriptActions } from "./manuscript-actions.js";
+import { PresentPeople, type Present } from "./People.js";
+import { mayWrite } from "./persons.js";
+import { ShareDialog } from "./ShareDialog.js";
 
 const ENGINES: readonly { id: WritingEngine; label: string }[] = [
   { id: "pdflatex", label: "pdfLaTeX" },
@@ -17,17 +21,34 @@ const ENGINES: readonly { id: WritingEngine; label: string }[] = [
 /** A manuscript's own controls, at the right end of the top bar. */
 export function ManuscriptTools({
   about,
+  me,
+  present,
+  colourOf,
+  onGo,
+  history,
+  onHistory,
   mono,
   onMono,
   onChange,
 }: {
   about: WritingManuscript;
+  me: string;
+  /** The other people who have it open. */
+  present: readonly Present[];
+  colourOf: (account: string) => number;
+  /** To where a person is. */
+  onGo: (person: Present) => void;
+  /** Whether the history is open. */
+  history: boolean;
+  onHistory: () => void;
   mono: boolean;
   onMono: (on: boolean) => void;
   onChange: (request: WritingUpdateRequest) => void;
 }) {
   const { readerBar } = useShell(),
     actions = useManuscriptActions();
+  const [sharing, setSharing] = useState(false);
+  const owner = about.role === "owner";
   const engine = (id: WritingEngine | null, label: string) => ({
     id: id ?? "auto",
     label,
@@ -39,6 +60,19 @@ export function ManuscriptTools({
       {readerBar
         ? createPortal(
             <>
+              <PresentPeople people={present} colourOf={colourOf} onGo={onGo} />
+              {owner ? (
+                <Button size="compact" onPress={() => setSharing(true)}>
+                  分享
+                </Button>
+              ) : null}
+              <IconButton
+                variant="text"
+                aria-label="历史"
+                aria-pressed={history}
+                icon={<Icon name="clock" />}
+                onPress={onHistory}
+              />
               <IconButton
                 variant="text"
                 aria-label="导出"
@@ -50,27 +84,35 @@ export function ManuscriptTools({
                 label="稿件的操作"
                 iconOnly
                 items={[
-                  {
-                    id: "rename",
-                    label: "改名…",
-                    disabled: about.role !== "owner",
-                    onAction: () => actions.rename(about),
-                  },
-                  {
-                    id: "engine",
-                    label: "编译引擎",
-                    onAction: () => {},
-                    submenu: [
-                      engine(null, "自动"),
-                      ...ENGINES.map((one) => engine(one.id, one.label)),
-                    ],
-                  },
+                  ...(owner
+                    ? [
+                        {
+                          id: "rename",
+                          label: "改名…",
+                          onAction: () => actions.rename(about),
+                        },
+                      ]
+                    : []),
+                  ...(mayWrite(about.role)
+                    ? [
+                        {
+                          id: "engine",
+                          label: "编译引擎",
+                          onAction: () => {},
+                          submenu: [
+                            engine(null, "自动"),
+                            ...ENGINES.map((one) => engine(one.id, one.label)),
+                          ],
+                        },
+                      ]
+                    : []),
                   {
                     id: "mono",
                     label: "全部等宽",
                     checked: mono,
                     onAction: () => onMono(!mono),
                   },
+                  ...(owner ? [] : [actions.leave(about)]),
                 ]}
               />
             </>,
@@ -78,6 +120,9 @@ export function ManuscriptTools({
           )
         : null}
       {actions.dialog}
+      {sharing && owner ? (
+        <ShareDialog about={about} me={me} onClose={() => setSharing(false)} />
+      ) : null}
     </>
   );
 }

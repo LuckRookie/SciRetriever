@@ -1,18 +1,22 @@
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { WritingManuscriptSummary } from "@sciretriever/contracts";
 import type { MenuOption } from "../../components/index.js";
-import { useToast } from "../../components/index.js";
+import { ConfirmDialog, useToast } from "../../components/index.js";
 import { download } from "../../data/download.js";
 import {
   deleteManuscript,
   exportManuscript,
+  leaveManuscript,
   restoreManuscript,
   updateManuscript,
   writingKeys,
 } from "../../data/writing.js";
+import { useApi } from "../../data/query.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage } from "../../strings.js";
 import { NameDialog } from "./NameDialog.js";
+import { accountOf } from "./persons.js";
 
 interface Named {
   readonly manuscript_id: string;
@@ -23,7 +27,9 @@ export function useManuscriptActions() {
   const shell = useShell(),
     toast = useToast(),
     queries = useQueryClient();
-  const [renaming, setRenaming] = useState<Named | null>(null);
+  const me = accountOf(useApi().actor);
+  const [renaming, setRenaming] = useState<Named | null>(null),
+    [leaving, setLeaving] = useState<Named | null>(null);
   const changed = () =>
     void queries.invalidateQueries({ queryKey: writingKeys.all });
   const failed = (what: string) => (error: unknown) =>
@@ -42,11 +48,14 @@ export function useManuscriptActions() {
         ),
       )
       .catch(failed("导出失败"));
+  const shut = (one: Named) => {
+    if (shell.tabs.list.some((tab) => tab.id === one.manuscript_id))
+      shell.tabs.close("one", one.manuscript_id);
+  };
   const remove = (one: Named) =>
     deleteManuscript(one.manuscript_id)
       .then(() => {
-        if (shell.tabs.list.some((tab) => tab.id === one.manuscript_id))
-          shell.tabs.close("one", one.manuscript_id);
+        shut(one);
         toast({
           message: `已删除《${one.title}》，可在“最近删除”里恢复`,
           replace: "writing-trash",
@@ -58,12 +67,19 @@ export function useManuscriptActions() {
       })
       .catch(failed("删除失败"))
       .finally(changed);
-  const items = (one: Named, owner: boolean): MenuOption[] => [
-    ...(owner
+  /** 退出这份稿件, for all but the owner. */
+  const leave = (one: Named): MenuOption => ({
+    id: "leave",
+    label: "退出这份稿件…",
+    divider: true,
+    onAction: () => setLeaving(one),
+  });
+  const items = (one: WritingManuscriptSummary): MenuOption[] => [
+    ...(one.role === "owner"
       ? [{ id: "rename", label: "改名…", onAction: () => setRenaming(one) }]
       : []),
     { id: "export", label: "导出", onAction: () => void save(one) },
-    ...(owner
+    ...(one.role === "owner"
       ? [
           {
             id: "delete",
@@ -72,7 +88,7 @@ export function useManuscriptActions() {
             onAction: () => void remove(one),
           },
         ]
-      : []),
+      : [leave(one)]),
   ];
   const dialog: ReactNode = renaming ? (
     <NameDialog
@@ -85,6 +101,31 @@ export function useManuscriptActions() {
       }
       onClose={() => setRenaming(null)}
     />
+  ) : leaving ? (
+    <ConfirmDialog
+      title="退出这份稿件"
+      description={
+        <p>
+          退出后你不能再打开《{leaving.title}
+          》，要由拥有者重新加你。你写过的字留在稿件里。
+        </p>
+      }
+      isOpen
+      onOpenChange={() => setLeaving(null)}
+      confirmLabel="退出"
+      onConfirm={() =>
+        leaveManuscript(leaving.manuscript_id, me)
+          .then(() => {
+            shut(leaving);
+            toast(`已退出《${leaving.title}》`);
+          })
+          .catch(failed("没有退出"))
+          .finally(() => {
+            setLeaving(null);
+            changed();
+          })
+      }
+    />
   ) : null;
-  return { items, dialog, restore, save, rename: setRenaming };
+  return { items, dialog, restore, save, leave, rename: setRenaming };
 }

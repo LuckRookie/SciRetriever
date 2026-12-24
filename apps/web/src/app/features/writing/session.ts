@@ -14,13 +14,16 @@ import {
   WRITING_DOC,
   WRITING_SYNC,
   type WritingCompileStatus,
+  type WritingPresence,
   type WritingProblem,
 } from "@sciretriever/contracts";
 import { beforeLogin } from "../../data/login.js";
 import { syncAddress } from "../../data/writing.js";
 import { bibEntries, type BibEntry } from "./latex.js";
 import { lineStart, markAt, type Mark } from "./marks.js";
+import { Presence, type Other } from "./presence.js";
 import { unsentChanges, type Unsent } from "./unsent.js";
+import { writtenIn, writtenSince, type Written } from "./written.js";
 
 /**
  * 已保存, 正在保存, “离线，改动保存在本机” (technical 11, 3.2), and
@@ -31,8 +34,17 @@ interface SessionState {
   readonly save: SaveState;
   /** The document is here; before that there is nothing to show. */
   readonly ready: boolean;
-  /** Over for good: the manuscript is gone, or the server refused a change. */
-  readonly ended: "gone" | "refused" | null;
+  /**
+   * Over for good: the manuscript is gone for this account, the server
+   * refused a change, or another account signed in in this browser.
+   */
+  readonly ended: "gone" | "refused" | "account" | null;
+  /** It ended with something written that the server never said it had. */
+  readonly unsent: boolean;
+  /** The other people's pages that have it open now. */
+  readonly others: readonly Other[];
+  /** Files somebody deleted while this page, offline, wrote in them. */
+  readonly intoDeleted: readonly string[];
   /** The login ended, and leaving for its page would lose changes. */
   readonly signedOut: boolean;
   /** The last the server said; null until it did. */
@@ -74,10 +86,14 @@ export class WritingSession {
   private readonly bibs = new Map<Y.Text, BibEntry[]>();
   private readonly listeners = new Set<() => void>();
   private readonly unsent: Unsent;
+  readonly presence: Presence;
   private state: SessionState = {
     save: "saving",
     ready: false,
     ended: null,
+    unsent: false,
+    others: [],
+    intoDeleted: [],
     signedOut: false,
     compile: null,
     problems: [],
@@ -93,6 +109,8 @@ export class WritingSession {
   private unsaved = false;
   /** What is unsaved is not in this browser's store either. */
   private lost = false;
+  /** Which characters are not known to be on the server's disk. */
+  private written: Written = new Map();
   /** The last write to that store, and whether it holds all that is unsaved. */
   private keeping: Promise<boolean> = Promise.resolve(true);
   private connecting = false;
@@ -102,7 +120,7 @@ export class WritingSession {
 
   constructor(
     readonly id: string,
-    account: string,
+    private readonly account: string,
     private readonly on: {
       /** Connected (again): what was said meanwhile was missed. */
       connected(): void;
@@ -110,7 +128,16 @@ export class WritingSession {
       failed(): void;
     },
   ) {
-    this.unsent = unsentChanges(account, id);
+    this.unsent = unsentChanges(`account:${account}`, id);
+    this.presence = new Presence(
+      this.doc,
+      account,
+      (update) =>
+        this.say(WRITING_SYNC.awareness, (encoder) =>
+          encoding.writeVarUint8Array(encoder, update),
+        ),
+      (others) => this.set({ others }),
+    );
     this.doc.on("update", this.changed);
     window.addEventListener("online", this.reconnect);
     window.addEventListener("focus", this.reconnect);
@@ -166,10 +193,11 @@ export class WritingSession {
     const text = this.files.get(fileId)?.get(WRITING_DOC.text);
     return text instanceof Y.Text ? text : null;
   }
+  /** The files as they are, those deleted left out. */
   list(): DocFile[] {
     return [...this.files].flatMap(([id, file]) => {
       const path = file.get(WRITING_DOC.path);
-      return typeof path === "string"
+      return typeof path === "string" && !file.has(WRITING_DOC.deleted)
         ? [
             {
               id,
@@ -228,6 +256,7 @@ export class WritingSession {
   private readonly changed = (update: Uint8Array, origin: unknown) => {
     if (origin === this) return;
     this.unsaved = true;
+    writtenSince(this.written, update);
     const keeping = (this.keeping = this.unsent.keep(update, () =>
       Y.encodeStateAsUpdate(this.doc),
     ));
@@ -238,16 +267,17 @@ export class WritingSession {
       this.judge();
     });
     if (this.answered) {
-      this.send((encoder) => writeUpdate(encoder, update));
+      this.say(WRITING_SYNC.sync, (encoder) => writeUpdate(encoder, update));
       this.sent++;
     }
     this.judge();
   };
-  private send(write: (encoder: encoding.Encoder) => void) {
+  private say(kind: number, write: (encoder: encoding.Encoder) => void) {
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
     const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, WRITING_SYNC.sync);
+    encoding.writeVarUint(encoder, kind);
     write(encoder);
-    this.socket?.send(encoding.toUint8Array(encoder));
+    this.socket.send(encoding.toUint8Array(encoder));
   }
   /** What the page may say now, from the count of changes on disk alone. */
   private judge() {
@@ -259,6 +289,7 @@ export class WritingSession {
       this.waiting = undefined;
       if (this.unsaved) void this.unsent.clear();
       this.unsaved = false;
+      this.written.clear();
       this.guard();
       return this.set({ save: "saved", signedOut: false });
     }
@@ -282,13 +313,13 @@ export class WritingSession {
     this.set({ signedOut: this.atRisk });
     return !this.atRisk;
   };
-  /** Once nothing is in this page alone. */
+  /** Once nothing is in this page alone, or it can no longer be sent. */
   async whenSafe(): Promise<void> {
     await this.keeping;
-    if (!this.atRisk) return;
+    if (!this.atRisk || this.state.ended) return;
     await new Promise<void>((resolve) => {
       const off = this.subscribe(() => {
-        if (this.atRisk) return;
+        if (this.atRisk && !this.state.ended) return;
         off();
         resolve();
       });
@@ -306,9 +337,12 @@ export class WritingSession {
     if (!this.unsaved) this.lost = !left;
     if (left?.length) {
       this.unsaved = true;
-      for (const update of left) Y.applyUpdate(this.doc, update, this);
+      for (const update of left) {
+        writtenSince(this.written, update);
+        Y.applyUpdate(this.doc, update, this);
+      }
     }
-    const socket = new WebSocket(syncAddress(this.id));
+    const socket = new WebSocket(syncAddress(this.id, this.account));
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     this.sent = this.stored = 0;
@@ -316,7 +350,10 @@ export class WritingSession {
     let opened = false;
     socket.onopen = () => {
       opened = true;
-      this.send((encoder) => writeSyncStep1(encoder, this.doc));
+      this.say(WRITING_SYNC.sync, (encoder) =>
+        writeSyncStep1(encoder, this.doc),
+      );
+      this.presence.say();
       this.judge();
       this.on.connected();
     };
@@ -326,6 +363,12 @@ export class WritingSession {
       if (this.socket !== socket) return;
       if (event.code === WRITING_CLOSE.gone) return this.end("gone");
       if (event.code === WRITING_CLOSE.invalid) return this.end("refused");
+      if (event.code === WRITING_CLOSE.account) return this.end("account");
+      if (event.code === WRITING_CLOSE.role) {
+        // At once: what may be done here is read again as the line opens.
+        this.socket = null;
+        return this.reconnect();
+      }
       if (!opened) this.on.failed();
       this.dropped();
     };
@@ -346,6 +389,12 @@ export class WritingSession {
         JSON.parse(decoding.readVarString(decoder)) as WritingCompileStatus,
       );
       this.judge();
+    } else if (kind === WRITING_SYNC.present) {
+      this.presence.here(
+        JSON.parse(decoding.readVarString(decoder)) as WritingPresence[],
+      );
+    } else if (kind === WRITING_SYNC.awareness) {
+      this.presence.heard(decoding.readVarUint8Array(decoder));
     } else if (kind === WRITING_SYNC.sync) {
       const reply = encoding.createEncoder();
       encoding.writeVarUint(reply, WRITING_SYNC.sync);
@@ -355,7 +404,14 @@ export class WritingSession {
         this.socket?.send(encoding.toUint8Array(reply));
         this.answered = true;
         this.sent++;
-      } else if (type !== messageYjsUpdate) this.received = true;
+      } else if (type !== messageYjsUpdate) {
+        this.received = true;
+        const into = writtenIn(this.files, this.written);
+        if (into.length)
+          this.set({
+            intoDeleted: [...new Set([...this.state.intoDeleted, ...into])],
+          });
+      }
       if (this.received && !this.state.ready) {
         const { compile } = this.state;
         // Said before the text was here: only now can its places be found.
@@ -374,6 +430,7 @@ export class WritingSession {
     const socket = this.socket;
     this.socket = null;
     socket?.close();
+    this.presence.here([]);
     if (this.state.ended) return;
     this.judge();
     clearTimeout(this.retry);
@@ -387,13 +444,18 @@ export class WritingSession {
     void this.connect();
   };
   /** Nothing more is sent; what was not saved stays in this browser. */
-  private end(ended: "gone" | "refused") {
+  private end(ended: NonNullable<SessionState["ended"]>) {
     const socket = this.socket;
     this.socket = null;
     socket?.close();
     clearTimeout(this.retry);
     clearTimeout(this.waiting);
-    this.set({ ended });
+    this.presence.here([]);
+    this.set({ ended, unsent: this.unsaved });
+  }
+  /** The person knows that these files were deleted. */
+  toldOfDeleted() {
+    this.set({ intoDeleted: [] });
   }
   /** Drops what the server refused, so opening again starts from its text. */
   forget(): Promise<unknown> {
@@ -409,6 +471,7 @@ export class WritingSession {
     window.removeEventListener("offline", this.dropped);
     this.listeners.clear();
     this.end("gone");
+    this.presence.close();
     this.doc.destroy();
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, ErrorNotice } from "../../components/index.js";
 import { download } from "../../data/download.js";
 import { readFile } from "../../data/writing.js";
@@ -15,7 +15,6 @@ const PICTURES: Record<string, string> = {
   bmp: "image/bmp",
   svg: "image/svg+xml",
 };
-/** A figure or another file that is not text: shown when the browser can. */
 export function AssetPane({
   manuscriptId,
   file,
@@ -23,7 +22,29 @@ export function AssetPane({
   manuscriptId: string;
   file: DocFile;
 }) {
-  const extension = /[^.]*$/u.exec(file.path)![0].toLowerCase(),
+  return (
+    <AssetView
+      name={file.id}
+      path={file.path}
+      load={(signal) => readFile(manuscriptId, file.id, signal)}
+    />
+  );
+}
+
+/** A figure or another file that is not text: shown when the browser can. */
+export function AssetView({
+  name,
+  path,
+  load,
+}: {
+  /** Tells its content from any other. */
+  name: string;
+  path: string;
+  load: (signal: AbortSignal) => Promise<ArrayBuffer>;
+}) {
+  const latest = useRef(load);
+  latest.current = load;
+  const extension = /[^.]*$/u.exec(path)![0].toLowerCase(),
     type = PICTURES[extension];
   const [url, setUrl] = useState<string | null>(null),
     [failure, setFailure] = useState<string | null>(null);
@@ -31,7 +52,8 @@ export function AssetPane({
     if (!type) return;
     const controller = new AbortController();
     let made: string | null = null;
-    readFile(manuscriptId, file.id, controller.signal)
+    latest
+      .current(controller.signal)
       .then((bytes) => {
         made = URL.createObjectURL(new Blob([bytes], { type }));
         setUrl(made);
@@ -43,20 +65,14 @@ export function AssetPane({
       controller.abort();
       if (made) URL.revokeObjectURL(made);
     };
-  }, [manuscriptId, file.id, type]);
+  }, [name, type]);
   if (extension === "pdf")
-    return (
-      <PdfPane
-        name={file.id}
-        load={(signal) => readFile(manuscriptId, file.id, signal)}
-        memory={null}
-      />
-    );
+    return <PdfPane name={name} load={load} memory={null} />;
   if (failure) return <ErrorNotice message={failure} />;
   if (type)
     return (
       <div className="writing-picture">
-        {url ? <img src={url} alt={file.path} /> : null}
+        {url ? <img src={url} alt={path} /> : null}
       </div>
     );
   return (
@@ -64,11 +80,8 @@ export function AssetPane({
       <p>这种文件不能在这里查看。</p>
       <Button
         onPress={() =>
-          readFile(manuscriptId, file.id).then((bytes) =>
-            download(
-              new Blob([bytes]),
-              file.path.slice(file.path.lastIndexOf("/") + 1),
-            ),
+          load(new AbortController().signal).then((bytes) =>
+            download(new Blob([bytes]), path.slice(path.lastIndexOf("/") + 1)),
           )
         }
       >

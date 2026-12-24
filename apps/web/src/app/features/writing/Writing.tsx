@@ -27,10 +27,13 @@ import {
   manuscriptsQuery,
   writingKeys,
 } from "../../data/writing.js";
+import { useApi } from "../../data/query.js";
 import { useUrlState } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage } from "../../strings.js";
 import { useManuscriptActions } from "./manuscript-actions.js";
+import { PeopleRow } from "./People.js";
+import { accountOf, personColours } from "./persons.js";
 import "./writing.css";
 
 // The editor and what it needs come with the first manuscript opened, never
@@ -208,6 +211,7 @@ function ManuscriptList({
         <div role="table" aria-label="稿件" className="writing-table">
           <div role="row" className="writing-row writing-head">
             <span role="columnheader">稿件</span>
+            <span role="columnheader">一起写的人</span>
             <span role="columnheader">引用</span>
             <span role="columnheader">最后修改</span>
             <span role="columnheader" aria-label="操作" />
@@ -278,6 +282,8 @@ function ManuscriptRow({
   actions: ReturnType<typeof useManuscriptActions>;
   onOpen: () => void;
 }) {
+  const me = accountOf(useApi().actor),
+    { members, updated_by: by } = item;
   return (
     <div role="row" className="writing-row">
       <span role="cell">
@@ -285,6 +291,11 @@ function ManuscriptRow({
           {item.title}
         </button>
         {item.pages === null ? null : <small>{item.pages} 页</small>}
+      </span>
+      <span role="cell">
+        {members.length > 1 ? (
+          <PeopleRow people={members} colourOf={personColours(members)} />
+        ) : null}
       </span>
       <span role="cell">
         {item.missing_citations ? (
@@ -299,12 +310,19 @@ function ManuscriptRow({
       </span>
       <span role="cell">
         <LocalTime value={item.updated_at} />
+        {by && members.length > 1 ? (
+          <small>
+            {members.find((one) => one.account_id === me)?.display_name === by
+              ? "你"
+              : by}
+          </small>
+        ) : null}
       </span>
       <span role="cell">
         <Menu
           label={`${item.title}的操作`}
           iconOnly
-          items={actions.items(item, item.role === "owner")}
+          items={actions.items(item)}
         />
       </span>
     </div>
