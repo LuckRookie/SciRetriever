@@ -13,6 +13,10 @@ const STATUS: Record<WritingErrorCode, number> = {
   "writing-main-file-needed": 400,
   "writing-compile-unavailable": 503,
   "writing-citation-invalid": 400,
+  "writing-person-not-found": 404,
+  "writing-owner-needed": 409,
+  "writing-version-not-found": 404,
+  "writing-changed-since": 409,
 };
 
 /** What a request is refused with; the page reads the code. */

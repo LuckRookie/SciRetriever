@@ -36,7 +36,8 @@ import type { WritingStore } from "./store.js";
 
 type Row = NonNullable<ReturnType<WritingStore["row"]>>;
 
-const mayWrite = (role: WritingRole): boolean => role !== "viewer";
+const mayWrite = (role: WritingRole): boolean =>
+  role === "owner" || role === "editor";
 
 const listed = (file: ManuscriptFile): WritingFile => ({
   file_id: file.file_id,
@@ -133,6 +134,7 @@ export class Manuscripts {
       main_file: mainFile(files, row.main_file)?.file_id ?? null,
       engine: row.engine,
       files: files.map(listed),
+      deleted_files: [],
     };
   }
 

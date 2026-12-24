@@ -1,6 +1,7 @@
 import {
   discriminatedUnion,
   enumOf,
+  int,
   lit,
   nullable,
   obj,
@@ -38,7 +39,11 @@ export const WRITING_TEXT_EXTENSIONS = [
   "md",
 ] as const;
 
-export const WRITING_ROLES = ["owner", "editor", "viewer"] as const;
+/**
+ * owner: also shares and deletes, one per manuscript; editor: writes;
+ * reviewer: comments and suggests, leaves the text alone; viewer: reads.
+ */
+export const WRITING_ROLES = ["owner", "editor", "reviewer", "viewer"] as const;
 export type WritingRole = (typeof WRITING_ROLES)[number];
 
 export const WRITING_ENGINES = ["pdflatex", "xelatex", "lualatex"] as const;
@@ -91,6 +96,8 @@ const fileOperationSchema = discriminatedUnion("operation", [
   obj({ operation: lit("rename-folder"), from: path, to: path }),
   obj({ operation: lit("delete"), file_id: uuid() }),
   obj({ operation: lit("delete-folder"), path }),
+  /** A deleted file comes back where it was, or at `path` when that is taken. */
+  obj({ operation: lit("restore"), file_id: uuid(), path: optional(path) }),
 ]);
 export type WritingFileOperation = Infer<typeof fileOperationSchema>;
 export const parseWritingFileOperation = (
@@ -119,6 +126,99 @@ export interface WritingMember {
   readonly display_name: string;
   readonly role: WritingRole;
 }
+
+/** `GET people`: the accounts in use, answered by the portal. */
+export interface WritingPerson {
+  readonly account_id: string;
+  readonly display_name: string;
+}
+export interface WritingPeople {
+  readonly people: readonly WritingPerson[];
+}
+
+/**
+ * `PUT manuscripts/:id/members/:account_id` adds someone or changes what they
+ * may do; `owner` hands the manuscript over, and who had it becomes an editor.
+ */
+const memberSchema = obj({ role: enumOf(WRITING_ROLES) });
+export type WritingMemberRequest = Infer<typeof memberSchema>;
+export const parseWritingMember = (value: unknown): WritingMemberRequest =>
+  parseSchema(memberSchema, value);
+
+/** What changed from one version to the next, or over several. */
+export interface WritingChange {
+  readonly kind: "keep" | "insert" | "delete";
+  readonly text: string;
+  /** Whose insertion or deletion; null for `keep`, and where nobody knows. */
+  readonly by: string | null;
+}
+export interface WritingFileChange {
+  readonly file_id: string;
+  readonly path: string;
+  /** Where it was before, when it moved. */
+  readonly path_before: string | null;
+  readonly kind: "text" | "asset";
+  readonly state: "added" | "changed" | "deleted";
+  /** The whole text as a run of changes, in order; null for an asset. */
+  readonly changes: readonly WritingChange[] | null;
+}
+
+/**
+ * A moment of a manuscript that is kept. Versions are numbered from 1 and
+ * never change, except for the name.
+ */
+export interface WritingVersion {
+  readonly version: number;
+  /** When what is new in it began, and when it was taken. */
+  readonly from: string;
+  readonly at: string;
+  readonly name: string | null;
+  readonly reason: "created" | "imported" | "written" | "restored";
+  /** Who changed something since the version before it. */
+  readonly by: readonly WritingPerson[];
+  /** The files that differ from the version before it. */
+  readonly files: readonly {
+    readonly file_id: string;
+    readonly path: string;
+    readonly state: WritingFileChange["state"];
+    /** Characters; 0 for an asset. */
+    readonly inserted: number;
+    readonly deleted: number;
+  }[];
+}
+/** `GET manuscripts/:id/history`: newest first; the first is how it is now. */
+export interface WritingHistory {
+  readonly versions: readonly WritingVersion[];
+}
+/** `GET manuscripts/:id/history/changes?from=&to=`: `from` 0 is before the first. */
+export interface WritingVersionChanges {
+  readonly from: number;
+  readonly to: number;
+  readonly people: readonly WritingPerson[];
+  /** Those that differ. */
+  readonly files: readonly WritingFileChange[];
+}
+
+/** `POST manuscripts/:id/history/:version`; null takes the name away. */
+const versionNameSchema = obj({ name: nullable(str({ min: 1, max: 100 })) });
+export type WritingVersionNameRequest = Infer<typeof versionNameSchema>;
+export const parseWritingVersionName = (
+  value: unknown,
+): WritingVersionNameRequest => parseSchema(versionNameSchema, value);
+
+/**
+ * `POST manuscripts/:id/history/:version/restore`: puts the manuscript, or
+ * one file of it, back to how it was. With `change`, takes back only that
+ * place: the number of any insertion or deletion of it in the answer of
+ * `changes` for `from` to this version.
+ */
+const restoreSchema = obj({
+  file_id: optional(uuid()),
+  change: optional(obj({ from: int({ min: 0 }), index: int({ min: 0 }) })),
+});
+export type WritingRestoreRequest = Infer<typeof restoreSchema>;
+export const parseWritingRestore = (value: unknown): WritingRestoreRequest =>
+  parseSchema(restoreSchema, value);
 
 export interface WritingFile {
   readonly file_id: string;
@@ -158,6 +258,14 @@ export interface WritingManuscript extends WritingManuscriptSummary {
   /** The engine chosen; null leaves it to the manuscript. */
   readonly engine: WritingEngine | null;
   readonly files: readonly WritingFile[];
+  /** Newest first; each can come back. */
+  readonly deleted_files: readonly {
+    readonly file_id: string;
+    readonly path: string;
+    readonly deleted_at: string;
+    /** Display name. */
+    readonly deleted_by: string | null;
+  }[];
 }
 
 export interface WritingImportResult {
@@ -242,8 +350,10 @@ export interface WritingSourceAnswer {
 /**
  * The names in the shared document (one Yjs document per manuscript):
  * `files` maps a file id to a map with `path`, `kind` and, for text, `text`
- * (Y.Text); for an asset, `sha256` and `bytes`. The process alone changes
- * `files`; pages change only the texts.
+ * (Y.Text); for an asset, `sha256` and `bytes`. A deleted file stays, with
+ * `deleted` (an ISO time) and `deleted_by` (an account id), so that what was
+ * written offline in it is not lost; it counts nowhere else. The process
+ * alone changes `files`; pages change only the texts.
  */
 export const WRITING_DOC = {
   files: "files",
@@ -252,6 +362,8 @@ export const WRITING_DOC = {
   text: "text",
   sha256: "sha256",
   bytes: "bytes",
+  deleted: "deleted",
+  deletedBy: "deleted_by",
 } as const;
 
 /**
@@ -261,6 +373,11 @@ export const WRITING_DOC = {
  */
 export const WRITING_SYNC = {
   sync: 0,
+  /**
+   * Where each page's cursor is: `{ cursor: { file_id, anchor, head } | null }`,
+   * the two as JSON relative positions. A page may speak only for its own
+   * client id; who that is comes from `present`, never from the page.
+   */
   awareness: 1,
   /**
    * Server to page: varUint `n`, varUint8Array state vector. `n` counts the
@@ -272,7 +389,13 @@ export const WRITING_SYNC = {
   saved: 2,
   /** Server to page: varString, a `WritingCompileStatus` as JSON. */
   compile: 3,
+  /** Server to page: varString, `WritingPresence[]` as JSON: all who have it open now. */
+  present: 4,
 } as const;
+export interface WritingPresence extends WritingPerson {
+  /** The page's Yjs client id. */
+  readonly client_id: number;
+}
 
 /** WebSocket close codes. */
 export const WRITING_CLOSE = {
@@ -280,6 +403,10 @@ export const WRITING_CLOSE = {
   gone: 4404,
   /** The page sent what the document cannot take: reload it. */
   invalid: 4400,
+  /** What this account may do changed: read the manuscript again, then reconnect. */
+  role: 4409,
+  /** The login is another account's than the page's (`?account=`). */
+  account: 4403,
 } as const;
 
 export const WRITING_ERROR_CODES = [
@@ -295,5 +422,9 @@ export const WRITING_ERROR_CODES = [
   "writing-main-file-needed",
   "writing-compile-unavailable",
   "writing-citation-invalid",
+  "writing-person-not-found",
+  "writing-owner-needed",
+  "writing-version-not-found",
+  "writing-changed-since",
 ] as const;
 export type WritingErrorCode = (typeof WRITING_ERROR_CODES)[number];

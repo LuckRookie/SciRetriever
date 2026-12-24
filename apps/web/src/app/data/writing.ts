@@ -40,6 +40,10 @@ const failures: Record<WritingErrorCode, string> = {
   "writing-main-file-needed": "主文件必须是 .tex 文件。",
   "writing-compile-unavailable": "服务器不能编译，请管理员安装所缺的程序。",
   "writing-citation-invalid": "这篇文献的书目不完整，没有写进稿子。",
+  "writing-person-not-found": "这个账号已停用或不存在，没有加进来。",
+  "writing-owner-needed": "拥有者要先把稿件转交给别人，才能退出。",
+  "writing-version-not-found": "没有这一版历史。",
+  "writing-changed-since": "这一处后来又改过，没有撤回；可以恢复整个文件。",
 };
 
 async function send(path: string, init: RequestInit = {}): Promise<Response> {

@@ -360,6 +360,7 @@ export class WritingService {
     }));
     return {
       ...this.summary(item),
+      deleted_files: [],
       main_file:
         item.main ??
         files.find((file) => file.path === "main.tex")?.file_id ??
