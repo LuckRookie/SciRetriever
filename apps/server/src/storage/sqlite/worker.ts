@@ -4242,8 +4242,7 @@ export class SqliteWorker {
     )
       throw new SqliteWorkerError();
     return {
-      rows,
-      ...total,
+      ...{ rows, ...total },
       ...(tag_backfill_pending === undefined ? {} : { tag_backfill_pending }),
       ...(ranking_id === undefined ? {} : { ranking_id }),
       ...(relevance_scored_count !== undefined && { relevance_scored_count }),
