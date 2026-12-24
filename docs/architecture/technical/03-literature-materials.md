@@ -249,6 +249,17 @@ lookup 和引用端点共用这一转换。以上规则没有增加领域语义�
 
 Provider 增加或替换时，只需实现相同中性 Port 和网络安全边界，不能要求改写产品主流程。
 
+#### 3.4.1 成批取摘要
+
+发现得来的记录常常没有摘要。`AbstractPort` 是可选能力：一次请求按编号问很多篇，只取摘要。现有 OpenAlex（`providers/openalex/abstracts.ts`，一次 100 篇）与 Semantic Scholar（`providers/semantic-scholar/abstracts.ts`，一次 500 篇）；Crossref 的摘要少，又不能成批，不参加。两者与各自的查询共用凭据、限速与额度，使用者没有启用的来源不问。
+
+- **按什么问**：DOI；没有时 OpenAlex 依次用 arXiv 号对应的 DataCite DOI、OpenAlex 记录号（取自文献已有的来源记录）、PMID，Semantic Scholar 用 arXiv 号、PMID。一次请求只含一种编号。返回的次序、DOI 的大小写都不作依据，按编号对回文献；对不上的丢弃。几篇文献对应同一个编号时都补上；一条来源记录只能属于一篇文献，所以这时用它的另一种写法（OpenAlex 的 `/works/W…` 地址）作记录号。
+- **怎样存**：每篇一条普通来源记录（`metadata-provider`，来源名与记录号照旧），只含摘要，不含题名、作者等，也不重复存整条书目。它是这篇文献的摘要字段的来源，其余字段一概不变。
+- **只补空的**：写入时再核对一次。已经有摘要、摘要被人改过或锁定（包括人清空的）、已撤回的，以及这个来源记录已属于另一篇文献的，都不动。
+- **什么算摘要**：去掉 `<jats:p>` 之类的标签和 XML 实体；“No abstract available”、只有标点的、超过 20,000 字符的（多半是全文）当作没有。正文里的 `x < y` 不是标签，保留。
+- OpenAlex 给的是倒排的词表，按位置拼回原文；位置冲突时当作没有，不猜。主题搜索、引用扩展与单篇查询得到的 OpenAlex 记录同样带摘要，新发现的文献不必再补。
+- 整件事作为一个后台任务，见[任务协调 10.3](02-task-coordination.md#103-成批补摘要)。
+
 ### 3.5 Observation 与部分成功
 
 #### 3.5.1 MetadataObservation
@@ -383,7 +394,7 @@ adapter 会将它与本地已接收计数严格核对。Debug 只记录受控 en
 
 Metadata 形成中性 observation 后，通过自己拥有的 publication Port 请求保存，但该 Port 不能绕过 Literature 的最低入库条件。Observation、Literature 身份结果、统一初始元数据、DiscoveryRun 结果/原因，以及该 Literature 既有自动 PDF 获取耗尽事实的清除，由 Entry 在 Literature 接纳后编排复合事务；标题和 DOI 都缺失的结果不会作为已接纳 observation 持久化，但仍消耗原始扫描额度。Storage 不在 SQL 中重新解释供应商数据。
 
-同一来源 observation 重复提交必须幂等，不能因重复收集制造无意义副本；实际接纳到新的来源观察时则新增不可变 observation 和 Literature 归属，不能更新旧对象。幂等键和物理 schema 由 Storage 实现，但不能丢失来源差异。Metadata 只发布 observations，不发布当前统一 LiteratureMetadata 或把 LLM 结果转换为 observation。
+同一来源 observation 重复提交必须幂等，不能因重复收集制造无意义副本；引用扩展再次遇到同一来源、同一记录号、内容（含被引次数）都相同的记录时，只算匹配，不再存一条，不论是从哪篇文献问到的；声明了其他版本的记录，以及重新裁决会改变当前书目的，照常保存。主题搜索的原因要指向当次的来源记录，仍每次保存。实际接纳到新的来源观察时则新增不可变 observation 和 Literature 归属，不能更新旧对象。幂等键和物理 schema 由 Storage 实现，但不能丢失来源差异。Metadata 只发布 observations，不发布当前统一 LiteratureMetadata 或把 LLM 结果转换为 observation。
 
 ### 3.8 验收
 

@@ -342,6 +342,10 @@ export type SqliteCommand =
       readonly request: import("./draft-text-engine.js").DraftTextWrite;
     }
   | {
+      readonly kind: "abstract_fill";
+      readonly request: import("./abstract-fill-engine.js").AbstractFillRead;
+    }
+  | {
       readonly kind: "capture_read";
       readonly action: import("./capture-engine.js").CaptureRead;
     }
@@ -1744,16 +1748,14 @@ export class SqliteWorker {
   ): Promise<T> {
     return this.writeSegment(write, METADATA_WRITE_COMMANDS, signal);
   }
-  writeLibrarySelection<T>(
+  async writeLibrarySelection<T>(
     write: () => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
-    const result = this.writeSegment(write, LIBRARY_SELECTION_COMMANDS, signal);
-    if (!this.options.onLibraryCountChanged) return result;
-    return result.then((value) => {
-      this.notifyLibraryCountChanged();
-      return value;
-    });
+    const commands = LIBRARY_SELECTION_COMMANDS;
+    const value = await this.writeSegment(write, commands, signal);
+    this.notifyLibraryCountChanged();
+    return value;
   }
   private async writeSegment<T>(
     write: (expired: () => boolean) => Promise<T>,
@@ -3116,6 +3118,7 @@ export class SqliteWorker {
       event.sequence !== -1 ||
       ![
         "metadata-source",
+        "abstract-fill-progress",
         "citation-write-checkpoint",
         "citation-response-replaced",
         "citation-source-cooldown",

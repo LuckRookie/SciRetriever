@@ -16,3 +16,10 @@ export function when(time: string): string {
     clock = at.toLocaleString("sv", { dateStyle: "short", timeStyle: "short" });
   return `最后操作：${clock}（${ago(time)}${minutesSince(time) > 30 ? "，可能不在电脑前" : ""}）。`;
 }
+/** A time to come, in the server's time zone, and how far off it is. */
+export function until(time: string): string {
+  const at = new Date(time),
+    minutes = Math.max(1, -minutesSince(time)),
+    clock = at.toLocaleString("sv", { dateStyle: "short", timeStyle: "short" });
+  return `${clock}（约 ${minutes < 90 ? `${minutes} 分钟` : `${Math.round(minutes / 60)} 小时`}后）`;
+}

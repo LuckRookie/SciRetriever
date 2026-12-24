@@ -23,6 +23,7 @@ import type { ServiceDefinition } from "../providers/contracts.js";
 import { DataCiteRestAdapter } from "../providers/datacite/metadata.js";
 import { ElsevierRestAdapter } from "../providers/elsevier/metadata.js";
 import { EuropePmcRestAdapter } from "../providers/europe-pmc/metadata.js";
+import { openAlexAbstracts } from "../providers/openalex/abstracts.js";
 import { OpenAlexRestAdapter } from "../providers/openalex/metadata.js";
 import { OpenCitationsRestAdapter } from "../providers/opencitations/metadata.js";
 import {
@@ -31,8 +32,10 @@ import {
   metadataService,
   PROVIDER_SERVICES,
 } from "../providers/registry.js";
+import { semanticScholarAbstracts } from "../providers/semantic-scholar/abstracts.js";
 import { SemanticScholarRestAdapter } from "../providers/semantic-scholar/metadata.js";
 import {
+  jsonContent,
   METADATA_HTTP_TIMEOUT_MS,
   requestMetadataResponse,
   type MetadataTransport,
@@ -326,11 +329,12 @@ function providerTransport(
             ...(signal ? { signal } : {}),
           },
         );
+      const content = jsonContent(requestOptions.body);
       return requestMetadataResponse(
         raw!,
         {
           endpoint: url,
-          method: "GET",
+          method: content.method,
           timeout_ms: METADATA_HTTP_TIMEOUT_MS,
           ...(hasMetadataRateLimitHandling()
             ? { retry_rate_limited: false as const }
@@ -340,9 +344,10 @@ function providerTransport(
               LITERATURE_PROVIDERS[provider]?.metadataFormat === "atom"
                 ? "application/atom+xml"
                 : "application/json",
+            ...content.headers,
             ...headers,
           }),
-          body: new Uint8Array(),
+          body: content.body,
           ...(credentialQuery.length
             ? { credential_query: credentialQuery }
             : {}),
@@ -355,6 +360,19 @@ function providerTransport(
       );
     },
   };
+}
+
+function abstractPorts(
+  transport: (provider: string, base: string) => MetadataTransport,
+) {
+  const at = (provider: string) => {
+    const { endpoint } = metadataService(provider);
+    return [transport(provider, endpoint), endpoint] as const;
+  };
+  return [
+    openAlexAbstracts(...at("openalex")),
+    semanticScholarAbstracts(...at("semantic-scholar")),
+  ];
 }
 
 /** Build all production adapters once; selection remains a separate local fact. */
@@ -458,24 +476,15 @@ export function assembleMetadataRegistry(
     }),
     true,
   );
-  lookups.push(
-    new OpenCitationsRestAdapter({
-      transport: transport(
-        "opencitations",
-        metadataService("opencitations").endpoint,
-      ),
-      origin: metadataService("opencitations").endpoint,
-    }),
-  );
-  references.push(
-    new OpenCitationsRestAdapter({
-      transport: transport(
-        "opencitations",
-        metadataService("opencitations").endpoint,
-      ),
-      origin: metadataService("opencitations").endpoint,
-    }),
-  );
+  const opencitations = new OpenCitationsRestAdapter({
+    transport: transport(
+      "opencitations",
+      metadataService("opencitations").endpoint,
+    ),
+    origin: metadataService("opencitations").endpoint,
+  });
+  lookups.push(opencitations);
+  references.push(opencitations);
   add(
     new ElsevierRestAdapter({
       transport: transport("elsevier", metadataService("elsevier").endpoint),
@@ -539,6 +548,7 @@ export function assembleMetadataRegistry(
     topic_search_ports: topics,
     lookup_ports: lookups,
     reference_query_ports: references,
+    abstract_ports: abstractPorts(transport),
     readiness,
     endpoints,
     capabilities,

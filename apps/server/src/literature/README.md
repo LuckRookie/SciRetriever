@@ -21,6 +21,8 @@
 - [metadata-types.ts](metadata-types.ts)：带版本的来源类型映射，由 `metadata-rules.ts` 导出；未知值保守返回空，原始字符串由 observation 保留。Provider observation 保留 `source_type` 和映射版本；统一元数据、查询与后备匹配使用 `publication_form` / `article_kind`。
 
 - `metadata-fields.ts` / `metadata-service.ts`：逐字段裁决、来源、冲突及人工编辑/解锁；与 identity 共同使用单个元数据发布事务和 revision CAS，不建立第二套元数据。
+- [abstracts.ts](abstracts.ts)：只把来源给的摘要补进空着、没有被人改过的摘要字段。
+- [repeated-observation.ts](repeated-observation.ts)：引用扩展再次遇到内容相同的来源记录时只算匹配，不再存一条。
 - `metadata-proposals.ts` / `metadata-agent.ts` / `archive-metadata.ts`：建档内部的 DSH 元数据提议（方法版本 `archive-metadata-dsh-v5`）；普通文献读固定校订稿全部保留片段与删除叶块，长文档读前 20 页与最后 5 页，逐字段核对片段和 DOI；书目事实字段（含 ORCID/ROR）不猜测，预印本/接受稿/作者手稿按稿件体裁填写 `publication_form`（版本角色另字段记录、不留空），文章类型（`article_kind`）对所有文档统一按正文内容与结构归类并引用对应片段；回答校验不通过或合并裁决后仍缺必填字段时将逐项问题作为短工具回执退回同一会话修正一次，再不合格或仍缺必填字段才按原失败码（含 `metadata-missing:<字段>`）停下。无模型时明确失败，不回退到旧两阶段总结。建档编排由相邻的 `archive/` 模块调用。
 
 - [import-adapters.ts](import-adapters.ts)：中性记录、书目格式和网页原始标签的纯适配器登记；decode 只转换输入，不访问时钟、随机数、网络、文件或数据库。[bibliography-attachments.ts](bibliography-attachments.ts) 读取 BibTeX/BibLaTeX file 与 RIS L1，首个有效 PDF 标为 `preferred: true`，其余有效 PDF 与非 PDF 均作为 `preferred: false` 附件引用并推断媒体类型、脱敏本机路径；CSL JSON 不推断附件。

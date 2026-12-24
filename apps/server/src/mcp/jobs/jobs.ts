@@ -19,6 +19,7 @@ import {
 } from "../agent-tool.js";
 import { ago } from "../look/ago.js";
 import { args, named, type Answer } from "../read/voice.js";
+import { abstractsLine } from "./abstracts.js";
 import { batchAnswer, batchEnded, batchName, batchState } from "./batch.js";
 import {
   canRetry,
@@ -90,10 +91,9 @@ async function list(q: QueryApplication, from: number): Promise<Answer> {
       ...{ id: t.job_id, at: t.created_at, by: "" },
       open: ["queued", "running"].includes(t.status),
       what: async () => {
-        const count = tally(
-          await outcomesNow(q, await q.tasks!.read(t.job_id)),
-        );
-        return `${taskName(t)}：${taskState(t, count)}，${tallyWords(count, "项")}`;
+        const task = await q.tasks!.read(t.job_id),
+          count = tally(await outcomesNow(q, task));
+        return `${taskName(t)}：${taskState(t, count, !!task.abstracts)}，${task.abstracts ? abstractsLine(task.abstracts) : tallyWords(count, "项")}`;
       },
     })),
     // A search's batch is its task again; a day's own is no work of anyone.

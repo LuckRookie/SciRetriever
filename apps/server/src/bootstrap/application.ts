@@ -92,6 +92,7 @@ import { ProcessorService } from "../analysis/processor.js";
 import { FilterService } from "../literature/filters.js";
 import { FolderService } from "../literature/folders.js";
 import { LiteratureTrashService } from "../literature/trash.js";
+import { AbstractFillService } from "../entry/abstract-fill.js";
 import {
   DuplicatesReader,
   DuplicatesService,
@@ -226,6 +227,7 @@ import { ArchiveMetadataService } from "../literature/archive-metadata.js";
 import { ArchiveReferenceService } from "../literature/archive-references.js";
 import { LiteratureArticleIdentityService } from "../literature/article-identity.js";
 import { LiteratureArtifactService } from "../literature/artifacts.js";
+import { acceptOnce } from "../literature/repeated-observation.js";
 import { LiteratureIdentityService } from "../literature/identity.js";
 import { dshMetadataProposer } from "../literature/metadata-agent.js";
 import { LiteratureMetadataService } from "../literature/metadata-service.js";
@@ -237,6 +239,7 @@ import {
 } from "../metadata/assembly.js";
 import type {
   MetadataLookupPort,
+  AbstractPort,
   ReferenceQueryPort,
   TopicSearchPort,
 } from "../metadata/ports.js";
@@ -314,6 +317,7 @@ export interface Application {
   readonly folders: FolderService;
   readonly trash: LiteratureTrashService;
   readonly duplicates: DuplicatesService;
+  readonly abstracts: AbstractFillService;
   readonly filters: FilterService;
   readonly marks: MarkService;
   readonly attachments: AttachmentService;
@@ -642,6 +646,7 @@ export interface ApplicationOptions {
     readonly topic_search_ports?: readonly TopicSearchPort[];
     readonly lookup_ports?: readonly MetadataLookupPort[];
     readonly reference_query_ports?: readonly ReferenceQueryPort[];
+    readonly abstract_ports?: readonly AbstractPort[];
     readonly readiness?: Readonly<Record<string, string | null>>;
   };
   /** Optional resolver/loopback seam for the shared production metadata Network. */
@@ -2441,6 +2446,7 @@ async function createApplicationOwned(
           tags,
           documents: documentProcessing,
           identity: articleIdentity,
+          abstracts: { run: (...given) => abstracts.run(...given) },
           duplicates: {
             runScan: (jobId, signal) => duplicates.runScan(jobId, signal),
           },
@@ -2528,6 +2534,11 @@ async function createApplicationOwned(
             ((request) =>
               configurationOwner.authorizeCurrentCredential(request)),
         });
+    const abstracts = new AbstractFillService({
+      ...{ database, metadata, repository: jobs },
+      tasks: () => processingTasks,
+      ...(options.citationClock ? { clock: options.citationClock } : {}),
+    });
     const identity = new LiteratureIdentityService(database, writes);
     const folders = new FolderService(database);
     const filters = new FilterService(database);
@@ -2613,7 +2624,7 @@ async function createApplicationOwned(
     );
     const citationDiscovery = new CitationDiscoveryService(
       metadata.service,
-      identity,
+      new LiteratureIdentityService(database, writes, [], acceptOnce),
       observations,
       references,
       database,
@@ -2715,6 +2726,7 @@ async function createApplicationOwned(
       folders,
       trash: new LiteratureTrashService(database),
       duplicates,
+      abstracts,
       filters,
       importSessions: guardRuntimeMethods(
         importSessions,

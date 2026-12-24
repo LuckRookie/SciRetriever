@@ -7,6 +7,7 @@ import {
   sha256,
   type MetadataObservation,
 } from "@sciretriever/contracts";
+import { stripMarkup } from "../shared/metadata-record.js";
 /** Convert one already-decoded Crossref work into the neutral observation contract. */
 export async function parseCrossrefRecord(
   value: unknown,
@@ -29,22 +30,6 @@ export async function parseCrossrefRecord(
   };
   const first = (key: string): unknown =>
     Array.isArray(record[key]) ? record[key][0] : null;
-  const stripMarkup = (input: string): string =>
-    input
-      .replace(/<[^>]*>/gu, " ")
-      .replace(
-        /&(?:amp|lt|gt|quot|apos);/gu,
-        (entity) =>
-          ({
-            "&amp;": "&",
-            "&lt;": "<",
-            "&gt;": ">",
-            "&quot;": '"',
-            "&apos;": "'",
-          })[entity] ?? entity,
-      )
-      .replace(/\s+/gu, " ")
-      .trim();
   const doi =
     typeof record.DOI === "string"
       ? record.DOI.trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//iu, "")

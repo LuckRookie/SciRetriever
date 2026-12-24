@@ -121,6 +121,7 @@ export const MAINTENANCE_OPERATIONS = [
   "library-collect",
   "library-uncollect",
   "literature-recognize",
+  "abstract-fill",
   "library-trash",
   "duplicates-scan",
   "duplicates-merge",
@@ -318,6 +319,8 @@ async function performMaintenance(
     return performCollectionChange(app, operation, input, signal);
   if (operation === "literature-recognize")
     return submitLiteratureRecognition(app, input);
+  if (operation === "abstract-fill")
+    return app.abstracts.submit(input, { signal });
   if (operation === "library-trash") {
     try {
       return await app.trash.manage(input, signal);

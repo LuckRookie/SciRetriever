@@ -31,6 +31,10 @@ import {
   type LiteratureRecognizeOperationRequest,
   type OriginalTextBibliographyOperationRequest,
 } from "./literature-recognition.js";
+import {
+  parseAbstractFillOperationRequest,
+  type AbstractFillOperationRequest,
+} from "./abstract-fill.js";
 import { tagRecord } from "./tags.js";
 import type {
   FormDraftsPreviewRequest,
@@ -114,6 +118,10 @@ export type ProcessingOperation =
   | {
       readonly operation: "duplicate-scan";
       readonly request: DuplicateScanOperationRequest;
+    }
+  | {
+      readonly operation: "fill-abstracts";
+      readonly request: AbstractFillOperationRequest;
     };
 export interface ProcessingTaskRequest {
   readonly schema_version: 1 | 2;
@@ -190,6 +198,11 @@ export async function parseProcessingOperation(
         operation: r.operation,
         request: parseDuplicateScanOperationRequest(r.request),
       };
+    case "fill-abstracts":
+      return {
+        operation: r.operation,
+        request: parseAbstractFillOperationRequest(r.request),
+      };
     default:
       throw new ContractValidationError();
   }
@@ -235,7 +248,9 @@ export async function parseProcessingTaskRequest(
   )
     throw new ContractValidationError();
   if (
-    operations.some((o) => o.operation === "duplicate-scan") &&
+    operations.some((o) =>
+      ["duplicate-scan", "fill-abstracts"].includes(o.operation),
+    ) &&
     operations.length !== 1
   )
     throw new ContractValidationError();

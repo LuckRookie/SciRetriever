@@ -19,6 +19,7 @@
 - [discovery-publication.ts](discovery-publication.ts)：主题发现与引用扩展的分段发布、整批测试发布、运行读取与未完成主题发现运行（`RUNNING` / `INTERRUPTED`）的读者隔离过滤。
 - [reference-query.ts](reference-query.ts)：引用与被引的可见且有支持 SQL `COUNT(*)`、SQL 排序与键集分页下推（仅装配当前页条目并核对本页支持）以及单条引用详情读取，复用 `literature_reference_source_lookup` / `literature_reference_target_lookup` 方向覆盖索引。
 - [citation-progress.ts](citation-progress.ts) 将引用扩展的待查队列、原因去重、待补查队列和未完成查询的回放键放入临时 SQLite。持久来源为与发现结果同一事务提交的 `citation-write-checkpoint`。恢复按事件序号每页取 32 条，执行按索引取各队列的最早待查项。旧检查点中尚未发布的原因按段补写。
+- [abstract-fill-engine.ts](abstract-fill-engine.ts)：补摘要的只读查询：按编号翻页列出没有摘要的文献、以前各次任务走到哪里。
 - [literature-search-rows.ts](literature-search-rows.ts) 使用内容表的 `c0` 覆盖索引按文献 ID 找到书目 FTS 的 rowid，供改写和撤回使用。FTS5 内部内容表的文件格式规定 `id` 为 rowid，`c0` 为第一个声明列，此处是 `literature_id`。SQLite 随每次 FTS 写入维护该索引。
 - [library-page.ts](library-page.ts) 按 FTS5 rowid 倒序限制整库文字查询的原始命中，再筛选、计数、分面或排名。文件夹、批次、任务产出、文献库里的文献和近期阅读用计数器或有界探针比较两侧成本，小工作集精确匹配，大工作集按原始命中或成员时间分窗。成员按时间倒序、文献 ID 升序，空时间在后。续查在同一侧从最旧位置排他地往后读，窗口内冷续页在原区间重排。索引标题里的空格分隔词能确认短 ASCII 查询的全部命中时直接接纳该成员，其余成员执行完整 `MATCH`。[library-search-rank.ts](library-search-rank.ts) 用 FTS 文档长度与短语数为工作集顺序中的前缀分配计分预算。计分从索引文本还原短语频次，混合 Unicode 片段使用 `unicode61` 分词及请求内有界缓存，超过分词预算时合并提取原生高亮。整次查询共享全局词频和平均文档长度，钳位词使用真实频次。已打分项先按原生 BM25 排序，其余按工作集顺序接在后面。
 - [literature-search-schema-migration.ts](literature-search-schema-migration.ts) 接受五个旧结构 19 指纹与已经合并 04–07 的旧指纹，登记首个增补集 `library-scale-04-07`。首次切换在同一事务中将存量触发器改为按列名写入并保留原执行顺序，重建 `archive_current_parts`，按文献和 PDF 的索引定位默认文档。已完成的状态、计数和分页投影沿用原水位。需要补齐检索水位时，用迁移入口的 `--reconcile` 显式比对并登记差异。

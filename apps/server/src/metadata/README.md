@@ -5,6 +5,7 @@
 ## 内容入口
 
 - [ports.ts](ports.ts)：搜索、查询和引用能力的端口。
+- `ports.ts` 的 `AbstractPort`：一次按编号问很多篇，只取摘要。
 - [service.ts](service.ts)：中性元数据服务。
 - [assembly.ts](assembly.ts)：供应商能力组装。
 - [registry.ts](registry.ts)：元数据能力注册。

@@ -1,6 +1,10 @@
 import { activityContext, withActivity } from "../../logging/activity.js";
 import { randomUUID } from "node:crypto";
-import { canonicalJsonBytes, sha256 } from "@sciretriever/contracts";
+import {
+  canonicalJsonBytes,
+  sha256,
+  type AbstractFillProgress,
+} from "@sciretriever/contracts";
 import type { JobSourceStatisticsSummary } from "./job-source-statistics.js";
 import type { JobSourceStatisticsRowInput } from "../sqlite/review-engine.js";
 import {
@@ -380,6 +384,12 @@ export class ExecutionRepository {
     range?: { readonly after: number; readonly through: number },
   ) {
     return this.database.citationCheckpoints(jobId, targetId, range);
+  }
+  abstractFillProgress(jobId: string): Promise<AbstractFillProgress | null> {
+    return this.database.run({
+      kind: "abstract_fill",
+      request: { op: "progress", job_id: jobId },
+    });
   }
   sourceRecordPage(request: {
     job_id: string | null;

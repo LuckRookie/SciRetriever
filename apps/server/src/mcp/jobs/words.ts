@@ -84,6 +84,8 @@ structure-unsatisfied tags-empty references-missing | 没有认出章节结构�
 render-failed | 全文渲染失败 | ${AGAIN}
 manual-conflict | 人工修订与新解析冲突 | ${HAND_IN}
 correction-budget-exhausted | 矫正预算已用尽 | ${HAND_IN}
+metadata-provider-http | 来源拒绝了请求，不是哪一篇的问题 | 过一会儿用 retry 再试；还是这样就告诉使用者
+metadata-provider-authentication metadata-provider-authorization metadata-provider-credential-unavailable | 来源不认配置的密钥 | 请使用者在网页“设置 → 文献来源与 PDF”里检查它，再用 retry 接着做
 metadata-sources-failed | 书目来源都没有查成 | 过一会儿用 retry 再试
 completion-storage-failed pdf-acquisition-storage-failed parser-publication | 保存时出错，可能是磁盘空间不够 | 告诉使用者
 archive-contract-obsolete processing-snapshot-invalid catalog-v12-required | 任务是旧版本建的，现在做不了 | ${NEW}

@@ -40,7 +40,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json
 
 1. **几种说法撒网**：`query` 写最直接的说法，`also` 写 2–5 种别的：同义词、全称与缩写、化学式、换个角度的问法。候选写 `which: "candidates"`，两边都要写 `"both"`；`as: "titles"`、`limit: 200`。例如 `{"query": "diamond surface reconstruction first-principles", "also": ["C(111) 2x1 reconstruction DFT", "hydrogen-terminated diamond electronic structure"], "which": "both", "as": "titles", "limit": 200}`。
 2. **看题目筛**：每篇一行，先按题目去掉不相干的。“没有 ……”是这篇缺的词，缺的正是关键的那个就多半不对题。越往后越不相干；还对题就用 `more` 接着看。开头说某个词哪里都没有，就换个写法；说词太常见、只读了一部分，就换更具体的词或加条件。
-3. **看摘要**：把留下的 id 写进 `papers`（一次最多 30 个），看完再筛一遍。候选大多没有摘要，只凭题目判断的要说明。
+3. **看摘要**：把留下的 id 写进 `papers`（一次最多 30 个），看完再筛一遍。没有摘要的，先用 `get` 的 `what: "abstract"` 点名补（联网，不花钱）再看；补不到、只凭题目判断的要说明。
 4. **补缺**：对题的太少，或明显缺了某一类，使用者同意联网后用 `discover`：按主题找，或从已经确认对题的几篇顺着引用找；带回来之后再从第 1 步搜一遍。
 5. **只把值得收的交给使用者**：给题目和一句理由（为什么对题、看的是题目还是摘要），由他决定收哪些。没找到就说没找到，不拿沾边的凑数。
 
@@ -85,7 +85,9 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp find --args @"$WORK_DIR/find.json
 
 这两件事要联网、可能用到使用者的机构订阅，解析全文还要调用解析服务和模型并产生费用。每一件都要使用者明确同意，同意只对他说的那批文献有效。
 
-都用 `get`：`what` 写 `pdf`、`full_text` 或 `translation`，范围写 `papers` 或 `folder`，已经有的它不会重做。要花钱的，和超过 10 篇的 PDF，第一次调用只说明要做几篇、大约多少用量，并给确认码；把这些告诉使用者，他同意后带上确认码再调用。只是要读一篇有 PDF 的文献，直接 `read`，不用先解析。
+都用 `get`：`what` 写 `pdf`、`full_text` 或 `translation`（补摘要见下），范围写 `papers` 或 `folder`，已经有的它不会重做。要花钱的，和超过 10 篇的 PDF，第一次调用只说明要做几篇、大约多少用量，并给确认码；把这些告诉使用者，他同意后带上确认码再调用。只是要读一篇有 PDF 的文献，直接 `read`，不用先解析。
+
+**补摘要。** `what: "abstract"` 从书目来源给没有摘要的文献补上，不花钱，不用 PDF；已有的和使用者改过的不动。点名的直接开始；给全部候选补写 `candidates: true`，第一次只说明有几篇、要多久，使用者同意后带确认码再调用，可以先用 `limit: 1000` 试。来源当天的额度用完时任务会暂停并写明什么时候能接着做，到时用 `jobs` 的 `do: "resume"`，不要另开一个。
 
 **获取 PDF。** 返回的是任务，不代表拿到了 PDF。结束后报告拿到几篇、没拿到的原因分别是什么；没拿到的按 [tasks.md](tasks.md) 里“取不到 PDF 之后”给使用者几条路，不要反复重试。
 

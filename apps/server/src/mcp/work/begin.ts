@@ -56,10 +56,11 @@ export async function papersOf(
   papers: readonly string[] | undefined,
   folder: string | undefined,
   signal: AbortSignal,
+  or = "",
 ): Promise<{ readonly all: readonly NamedPaper[]; readonly from: string }> {
   if (!papers === !folder)
     throw new ReadProblem(
-      `papers 和 folder 写一个，${papers ? "不能都写" : "现在都没有写"}。什么都没有做。`,
+      `papers 和 folder 写一个${papers ? "" : or}，${papers ? "不能都写" : "现在都没有写"}。什么都没有做。`,
     );
   const place = folder ? await folderNamed(q, folder, signal) : null,
     from = place ? `文件夹${quote(place.path)}（含下级）` : "";
@@ -266,10 +267,12 @@ export const sameAs = (
   { job_id, status }: Pick<UnfinishedWork, "job_id" | "status">,
   key: HeldKey,
   why = "同样的事已经有",
+  /** For work that goes on otherwise than most. */
+  own: { readonly status?: string; readonly next?: string } = {},
 ) => {
-  const next = follow(job_id, status);
+  const next = `${follow(job_id, status)}${own.next ?? ""}`;
   return {
-    head: `没有再开一次。${why}任务 ${job_id}，${STATUS[status]}。`,
+    head: `没有再开一次。${why}任务 ${job_id}，${own.status ?? STATUS[status]}。`,
     next: lines([next, tierNote(key, ADVISES.test(next))]),
   };
 };

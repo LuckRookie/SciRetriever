@@ -10,6 +10,7 @@ import {
 } from "../providers/registry.js";
 import type {
   MetadataLookupPort,
+  AbstractPort,
   ReferenceQueryPort,
   TopicSearchPort,
 } from "./ports.js";
@@ -133,6 +134,7 @@ export function buildMetadataRegistry(
     readonly topic_search_ports?: readonly TopicSearchPort[];
     readonly lookup_ports?: readonly MetadataLookupPort[];
     readonly reference_query_ports?: readonly ReferenceQueryPort[];
+    readonly abstract_ports?: readonly AbstractPort[];
     readonly readiness?: Readonly<Record<string, string | null>>;
     readonly endpoints?: Readonly<Record<string, string | null>>;
     readonly capabilities?: Readonly<

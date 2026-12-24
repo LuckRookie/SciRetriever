@@ -79,6 +79,31 @@ export interface ReferenceQueryPort {
   ): RawItemSession | Promise<RawItemSession>;
 }
 
+/** Failure code of an answer that left out some of what was found: ask for less. */
+export const ANSWER_CUT = "metadata-provider-answer-cut";
+/** Asks a source for the abstracts of many papers with one request. */
+export interface AbstractPort {
+  readonly provider_name: string;
+  /** Most papers in one request. */
+  readonly batch: number;
+  /** It refuses a request in which it knows no number, rather than answer with nothing. */
+  readonly refuses_unknown?: boolean;
+  /** What the source knows this paper by, null for nothing; one request asks by one kind. */
+  key(
+    paper: ProviderLiteratureKey,
+  ): { readonly kind: string; readonly value: string } | null;
+  /**
+   * Another name for a record, by which it can be asked for as well: a record
+   * is one paper's only, and papers here may share the number asked by.
+   */
+  readonly other_name?: (record_id: string) => string;
+  /** By the value asked; a paper without an abstract there is left out. */
+  fetch(
+    kind: string,
+    values: readonly string[],
+  ): Promise<ReadonlyMap<string, MetadataObservation>>;
+}
+
 export class MetadataProviderFailure extends Error {
   readonly code = "metadata-provider" as const;
   readonly retry_after_ms?: number;

@@ -24,7 +24,11 @@ import {
   type MetadataRecordDecoder,
 } from "../shared/metadata-transport.js";
 import { object, records, safeUrl, text } from "../shared/metadata-record.js";
+import { openAlexAbstract } from "./abstracts.js";
 import { services } from "./definition.js";
+
+const REFERENCE_FIELDS =
+  "id,doi,title,publication_year,publication_date,type,language,primary_location,biblio,authorships,concepts,referenced_works,referenced_works_count,cited_by_count,best_oa_location,abstract_inverted_index";
 export interface OpenAlexAdapterOptions {
   readonly transport: MetadataTransport;
   readonly origin?: string;
@@ -171,7 +175,7 @@ function observation(
     metadata: {
       title: text(record.title),
       authors,
-      abstract: null,
+      abstract: openAlexAbstract(record),
       publication_date: text(record.publication_date),
       publication_year: record.publication_year,
       language: text(record.language),
@@ -437,10 +441,7 @@ export class OpenAlexRestAdapter
             const url = new URL(
               `${this.origin.toString().replace(/\/$/u, "")}/works/${encodeURIComponent(task.request_id)}`,
             );
-            url.searchParams.set(
-              "select",
-              "id,doi,title,publication_year,publication_date,type,language,primary_location,biblio,authorships,concepts,referenced_works,referenced_works_count,cited_by_count,best_oa_location",
-            );
+            url.searchParams.set("select", REFERENCE_FIELDS);
             const result = await this.options.transport.request(url.toString());
             const root = object(
               result,
@@ -461,10 +462,7 @@ export class OpenAlexRestAdapter
           url.searchParams.set("per_page", String(this.pageSize));
           const requestedCursor = cursor ?? "*";
           url.searchParams.set("cursor", requestedCursor);
-          url.searchParams.set(
-            "select",
-            "id,doi,title,publication_year,publication_date,type,language,primary_location,biblio,authorships,concepts,referenced_works,referenced_works_count,cited_by_count,best_oa_location",
-          );
+          url.searchParams.set("select", REFERENCE_FIELDS);
           const result = page(
             await this.options.transport.request(url.toString()),
             false,

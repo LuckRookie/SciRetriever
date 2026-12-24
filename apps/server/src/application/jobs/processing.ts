@@ -13,8 +13,7 @@ import {
   ContractValidationError,
   parseProcessingTaskRequest,
   sha256,
-  summarizeLiteratureRecognition,
-  summarizeOriginalTextBibliography,
+  type AbstractFillOperationRequest,
   type LiteratureRecognizeResult,
   type OriginalTextBibliographyResult,
   type ProcessingOperation,
@@ -33,6 +32,7 @@ import {
 } from "../../storage/sqlite/worker.js";
 import { WriteAdmissionError } from "../../storage/write-admission.js";
 import { SOURCE_RESULT_KINDS } from "../../storage/execution/source-result-events.js";
+import { abstractsReport, recognitionReport } from "./task-reports.js";
 import { isCompletionJobSelector } from "./selection-freeze.js";
 import {
   ExecutionQueue,
@@ -91,66 +91,19 @@ export interface ProcessingRuntime {
       signal: AbortSignal,
     ): Promise<OriginalTextBibliographyResult>;
   };
+  readonly abstracts?: {
+    run(
+      jobId: string,
+      targetId: string,
+      request: AbstractFillOperationRequest,
+      signal: AbortSignal,
+    ): Promise<Record<string, unknown>>;
+  };
   readonly duplicates?: {
     runScan(
       jobId: string,
       signal: AbortSignal,
     ): Promise<import("../../literature/duplicates.js").DuplicateScanRunResult>;
-  };
-}
-/** Recognition and original-text bibliography tasks carry their counts beside per-target results. */
-function recognitionReport(selector: unknown, results: readonly unknown[]) {
-  const request =
-    selector && typeof selector === "object" && "request" in selector
-      ? (selector.request as { operations?: unknown })
-      : null;
-  const operations = Array.isArray(request?.operations)
-    ? (request.operations as { operation?: unknown }[])
-    : [];
-  if (!operations.length) return {};
-  if (operations.every((o) => o?.operation === "read-bibliography-from-text")) {
-    return {
-      original_text_bibliography: summarizeOriginalTextBibliography(
-        operations.length,
-        results.flatMap((value) =>
-          value &&
-          typeof value === "object" &&
-          "operation" in value &&
-          value.operation === "read-bibliography-from-text" &&
-          "result" in value
-            ? [value.result as OriginalTextBibliographyResult]
-            : [],
-        ),
-      ),
-    };
-  }
-  if (operations.some((o) => o?.operation !== "recognize-literature"))
-    return {};
-  const recognitionResults = results.flatMap((value) =>
-    value &&
-    typeof value === "object" &&
-    "operation" in value &&
-    value.operation === "recognize-literature" &&
-    "result" in value
-      ? [value.result as LiteratureRecognizeResult]
-      : [],
-  );
-  const originalTextResults = recognitionResults.flatMap((r) =>
-    r.original_text ? [r.original_text] : [],
-  );
-  return {
-    literature_recognition: summarizeLiteratureRecognition(
-      operations.length,
-      recognitionResults,
-    ),
-    ...(originalTextResults.length
-      ? {
-          original_text_bibliography: summarizeOriginalTextBibliography(
-            originalTextResults.length,
-            originalTextResults,
-          ),
-        }
-      : {}),
   };
 }
 export async function processingEvents(
@@ -326,6 +279,7 @@ export async function readProcessingTaskWithEvents(
     results: events
       .filter((e) => e.kind === "processing-result")
       .map((e) => e.payload),
+    ...(await abstractsReport(repository, jobId, job.selector)),
     ...recognitionReport(
       job.selector,
       events
@@ -1095,6 +1049,7 @@ export class ProcessingTaskService {
               "recognize-literature",
               "read-bibliography-from-text",
               "duplicate-scan",
+              "fill-abstracts",
             ].includes(request.operations[target.ordinal]!.operation)
           ? ("literature" as const)
           : ("analysis" as const);
@@ -1509,6 +1464,12 @@ export class ProcessingTaskService {
               status: r.assessment.status,
               published: r.published,
             };
+          }
+          case "fill-abstracts": {
+            const { abstracts } = this.runtime;
+            if (!abstracts)
+              throw new ProcessingTaskError("metadata-unavailable");
+            return abstracts.run(jobId, targetId, operation.request, signal);
           }
           case "duplicate-scan": {
             if (!this.runtime.duplicates)

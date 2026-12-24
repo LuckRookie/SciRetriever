@@ -5,6 +5,7 @@
 ## 内容入口
 
 - [main.ts](main.ts)：命令树、参数解析和按职责拆分的入口分派。仅保留启动与连接（`web`、`mcp`、`browser session`、`jobs runtime`、`doctor`）、账号运维（`accounts reset-password`）、存储与维护（`storage …`、`maintenance …`、`document parse`）、配置（`config …`）、批量导入导出与建档（`import …`、`export …`、`archive build|status|resume|translate|issues|issue-count|stats|events|resolve`）以及任务运维（`jobs list|show|inspect|pause|cancel|resume|retry`）；未列出的命令返回 `invalid-command-input`（退出码 2）。`web` 在读取配置、打开或创建 catalog 之前核对 MuPDF、`flock` 与 `prlimit`（与 `doctor` 共用 `entry/doctor.ts` 的 `startupParts`），缺任何一样就以退出码 4 拒绝启动并逐项列出取得的办法。
+- [fill-abstracts.ts](fill-abstracts.ts)：`maintenance fill-abstracts` 的参数与运行到底。
 - [accounts.ts](accounts.ts)：账号库跨进程排他锁打开（供 `web-supervisor.ts` 与停服运维共用）以及 `accounts reset-password` 本机停服重设密码命令。
 - [upgrade-libraries.ts](upgrade-libraries.ts)：多库增补集升级与 `storage upgrade-libraries` / `schema-*` 命令实现，同时供 [web-supervisor.ts](web-supervisor.ts) 在库进程因 `catalog-addition-required` 退出时自动补库并重启一次。
 - [web-supervisor.ts](web-supervisor.ts)：门户前台父进程，持有对外 TCP 监听与带排他锁的账号库，按账号 ID 管理库进程 Map、处理配置换代与异常退避，并在关闭时并行收尾。

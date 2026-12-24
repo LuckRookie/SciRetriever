@@ -6,6 +6,7 @@ import type {
 } from "@sciretriever/contracts";
 import {
   MetadataProviderFailure,
+  type AbstractPort,
   type MetadataBatchResult,
   type MetadataLookupPort,
   type MetadataLookupRequest,
@@ -328,11 +329,13 @@ export class MetadataService {
   private readonly topics: ReadonlyMap<string, TopicSearchPort>;
   private readonly lookups: ReadonlyMap<string, MetadataLookupPort>;
   private readonly references: ReadonlyMap<string, ReferenceQueryPort>;
+  private readonly abstracts: ReadonlyMap<string, AbstractPort>;
   constructor(
     options: {
       readonly topic_search_ports?: readonly TopicSearchPort[];
       readonly lookup_ports?: readonly MetadataLookupPort[];
       readonly reference_query_ports?: readonly ReferenceQueryPort[];
+      readonly abstract_ports?: readonly AbstractPort[];
       readonly readiness?: Readonly<Record<string, string | null>>;
     } = {},
   ) {
@@ -340,6 +343,23 @@ export class MetadataService {
     this.topics = this.index(options.topic_search_ports ?? []);
     this.lookups = this.index(options.lookup_ports ?? []);
     this.references = this.index(options.reference_query_ports ?? []);
+    this.abstracts = this.index(options.abstract_ports ?? []);
+  }
+  abstractPort(provider: string): AbstractPort {
+    return this.requirePort(provider, this.abstracts.get(provider));
+  }
+  /** One request for the abstracts of up to `batch` papers; its caller owns the waits. */
+  fetchAbstracts(
+    provider: string,
+    kind: string,
+    values: readonly string[],
+    signal: AbortSignal,
+  ): Promise<ReadonlyMap<string, MetadataObservation>> {
+    const port = this.abstractPort(provider);
+    return withMetadataRateLimitHandling(
+      () => port.fetch(kind, values),
+      signal,
+    );
   }
   private requirePort<T>(provider: string, port: T | undefined): T {
     const missing = this.readiness[provider];

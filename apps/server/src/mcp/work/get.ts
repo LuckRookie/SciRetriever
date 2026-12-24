@@ -26,6 +26,7 @@ import type { UnfinishedWork } from "../../storage/sqlite/capture-queries.js";
 import { tierNote } from "../key-tier.js";
 import { idOf, type NamedPaper } from "../papers.js";
 import type { Answer } from "../read/voice.js";
+import { getAbstracts } from "./abstracts.js";
 import {
   ADVISES,
   begin,
@@ -52,13 +53,26 @@ import {
 
 export const GET_TOOL: Tool = {
   name: "get",
-  description: `Get what papers lack: their PDF (network), the full text parsed and proofread from it, or a translation (both cost money). Never redoes what is there. Costly work, and over ${UNASKED} PDFs, begins on a second call: the first says how much it takes and gives a code; ask the person, never split calls to avoid that. Starts a job; see jobs. Only to read a paper with a PDF use read: no parsing needed.`,
+  description: `Get what papers lack: abstract or PDF (network), full text parsed and proofread from it, or translation (both cost money). Never redoes what is there. Costly work, over ${UNASKED} PDFs or all candidates' abstracts begin on a second call; the first tells the cost and gives a code: ask the person, never split calls to avoid it. Starts a job; see jobs. To just read a paper with a PDF use read.`,
   inputSchema: {
     type: "object",
     properties: {
-      what: { type: "string", enum: ["pdf", "full_text", "translation"] },
+      what: {
+        type: "string",
+        enum: ["abstract", "pdf", "full_text", "translation"],
+      },
       papers: PAPERS,
       folder: FOLDER,
+      candidates: {
+        type: "boolean",
+        description:
+          "For abstract: all candidates, instead of papers or folder.",
+      },
+      limit: {
+        type: "integer",
+        minimum: 1,
+        description: "With candidates: only so many, to try it.",
+      },
       language: text(
         40,
         `For translation: ${TRANSLATION_LANGUAGES.map(({ code }) => code).join(", ")}; the library's own if left out.`,
@@ -153,7 +167,9 @@ class Getter {
     private readonly app: Application | null,
   ) {}
 
-  async work(given: Given): Promise<Answer> {
+  async work(
+    given: Given & { readonly what: Exclude<Given["what"], "abstract"> },
+  ): Promise<Answer> {
     const { what, papers, folder, confirm } = given,
       begun = await begunWith(confirm, this.host);
     if (begun) return begun;
@@ -422,9 +438,11 @@ const MAKING = {
 const NO_PDF = '没有 PDF，先 what: "pdf"';
 
 interface Given {
-  readonly what: "pdf" | "full_text" | "translation";
+  readonly what: "abstract" | "pdf" | "full_text" | "translation";
   readonly papers?: readonly string[];
   readonly folder?: string;
+  readonly candidates?: boolean;
+  readonly limit?: number;
   readonly language?: string;
   readonly confirm?: string;
 }
@@ -437,14 +455,26 @@ export const getMaterial: AgentWork = (q, input, signal, host) =>
       const given = takeArguments(GET_TOOL, input) as unknown as Given;
       if (!given.what)
         throw new ReadProblem(
-          "缺少 what：写 pdf、full_text 或 translation。什么都没有做。",
+          "缺少 what：写 abstract、pdf、full_text 或 translation。什么都没有做。",
         );
       if (given.language && given.what !== "translation")
         throw new ReadProblem(
           `language 只有 what: "translation" 用得上，什么都没有做。去掉它，或改 what。`,
         );
       const app = host.maintenance ? await host.application() : null;
-      return new Getter(q, signal, host, app).work(given);
+      if (given.what === "abstract")
+        return (
+          (await begunWith(given.confirm, host)) ??
+          getAbstracts(q, given, signal, host, app)
+        );
+      if (given.candidates || given.limit)
+        throw new ReadProblem(
+          'candidates 和 limit 只有 what: "abstract" 用得上，什么都没有做。写 papers 或 folder。',
+        );
+      return new Getter(q, signal, host, app).work({
+        ...given,
+        what: given.what,
+      });
     },
     NOT_BEGUN,
   );

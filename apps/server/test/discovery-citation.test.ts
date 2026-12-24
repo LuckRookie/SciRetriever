@@ -1,6 +1,8 @@
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
   parseLiterature,
@@ -169,6 +171,92 @@ describe("citation discovery migration slice", () => {
             .reference_id ?? "",
         ),
       ).not.toBeNull();
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("keeps one record of a paper met again with nothing new", async () => {
+    const home = await mkdtemp(join(tmpdir(), "sciretriever-citation-again-"));
+    let cited_by_count = 4;
+    /** As a provider's record comes: new ids each time, asked for each seed. */
+    const met = () =>
+      parseMetadataObservation({
+        ...targetObservation,
+        ...{ observation_id: randomUUID(), cited_by_count },
+        provenance: {
+          ...targetObservation.provenance,
+          ...{ provenance_id: randomUUID(), source_record_id: "W7" },
+          parameters_sha256: createHash("sha256")
+            .update(randomUUID())
+            .digest("hex"),
+        },
+      });
+    const application = await createApplication(home, {
+      metadata: {
+        reference_query_ports: [
+          {
+            provider_name: "fixture",
+            open_reference_query: () => ({
+              ...rawSession({}),
+              convert_raw_item: () => {
+                const observation = met();
+                return {
+                  observations: [observation],
+                  relations: [
+                    {
+                      observation_id: randomUUID(),
+                      provenance: {
+                        ...observation.provenance,
+                      },
+                      citing: {
+                        record_id: null,
+                        identifiers: seed.metadata.identifiers,
+                      },
+                      cited: {
+                        record_id: "W7",
+                        identifiers: targetObservation.metadata.identifiers,
+                      },
+                    },
+                  ],
+                };
+              },
+            }),
+          },
+        ],
+      },
+    });
+    const run = () =>
+      application.citations.run({
+        ...{ origin: "cli", seed_literature_ids: [seed.literature_id] },
+        ...{ direction: "references", max_depth: 1, result_limit: 5 },
+        providers: [{ provider_name: "fixture", scan_limit: 5 }],
+      });
+    const kept = () => {
+      const db = new DatabaseSync(join(home, "catalog.sqlite"), {
+        readOnly: true,
+      });
+      try {
+        return db
+          .prepare(
+            "SELECT count(*) AS n FROM provenances p JOIN metadata_observations o USING(provenance_id) WHERE p.source_record_id='W7'",
+          )
+          .get()!.n;
+      } finally {
+        db.close();
+      }
+    };
+    try {
+      await application.database.putLiterature(seed);
+      const first = await run();
+      expect(kept()).toBe(1);
+      const second = await run();
+      expect(kept()).toBe(1);
+      // It is a result of the second search all the same.
+      expect([first.result_count, second.result_count]).toEqual([1, 1]);
+      cited_by_count = 5;
+      await run();
+      expect(kept()).toBe(2);
     } finally {
       await application.close();
     }

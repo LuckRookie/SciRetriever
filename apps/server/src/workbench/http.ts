@@ -3182,6 +3182,7 @@ const ARCHIVE_HTTP_WRITES = [
   "library-collect",
   "library-uncollect",
   "literature-recognize",
+  "abstract-fill",
   "library-trash",
   "duplicates-scan",
   "duplicates-merge",

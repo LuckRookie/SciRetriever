@@ -555,6 +555,7 @@ sciretriever config test --all
 
 命令语义为：
 
+- `maintenance fill-abstracts [--limit N] [--preview]` 给没有摘要的候选补摘要（[任务协调 10.3](02-task-coordination.md#103-成批补摘要)）：`--preview` 只数不做；在 CLI 进程里做到结束或来源额度用完才返回；上次没做完的，再运行就接着做；
 - `import metadata` 读取 BibTeX/BibLaTeX、RIS 或 CSL JSON，经入库过程一次完成建批次、交数据与认篇入库，允许创建或命中 Literature。它在 CLI 进程里同步跑完，命令名与结果格式不变（[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)）；
 - `import lookup --request FILE|-` 同步按行指定文献，请求 JSON 为 `{text}`、`{lines}`（可带 `folder_ids`，最多 100 个已有文件夹 UUID；重复或不存在时整个请求失败返回 `intake-folder-target-missing`，不认篇、不入库）或单条参考文献 `{from_reference}`（不接受 `folder_ids`）三选一，与 MCP 的 `add_literatures` 共用同一处理（[文献与材料 6.4.12](03-literature-materials.md#6412-指定文献逐行给出标识或标题)）；
 - `import pdf` 必须指定一个已经存在的具体 Literature，复制、检查并接纳用户 PDF，不隐式继续 Parsing/Analysis。它是[补 PDF](#242-入库-http)的包装，没有大小上限，归入 CLI 当天的“补充文件”开放批次；命令名与结果格式不变。另提供 `import supplement-pdf ID SOURCE`，返回与补 PDF HTTP 一致的 `{batch_id, file}`（`uploaded`/`existing`/`conflict`，不覆盖已有主 PDF）。MCP 的 `begin_pdf_upload`、`append_pdf_upload`、`commit_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload` 同样是它的包装，其中 `commit_pdf_upload` 仅在 stdio 保留既有 receipt 格式，`supplement_pdf_upload` 在 stdio 与 HTTP 版 MCP 均返回 `{batch_id, file}`。这些命令与工具的说明文字称“入库”，不称“导入会话”；
@@ -1647,12 +1648,13 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 **`get`、`discover`、`process`**：联网或花钱的三件事，stdio 与 HTTP 都直接列出。都建后台任务，返回任务编号。
 
-| 工具       | 参数                                                                                                  | 做什么                                                                                                         |
-| ---------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `get`      | `what`（`pdf`、`full_text`、`translation`），`papers` 或 `folder`（最多 200 篇），`language` 只给译文 | 补材料。`full_text` 就是网页的“解析全文”，全部步骤都做。返回分开写：要做的、已经有的、正在做的、做不了的和原因 |
-| `discover` | `topic`（可加 `years`）或 `from_papers`（可加 `direction`），`limit` 缺省 200                         | 到外面找，找到的是候选。`limit` 按主题时是每个来源的条数，按引用时是总篇数。6 秒内做完就直接给结果和没成的来源 |
-| `process`  | `operator`、`papers` 或 `folder`、`inputs`                                                            | 不写 `operator` 就列出算子和 `inputs` 的写法；`knowledge-synthesis` 把几篇合成一份结果                         |
+| 工具       | 参数                                                                                                                                                                       | 做什么                                                                                                         |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `get`      | `what`（`abstract`、`pdf`、`full_text`、`translation`），`papers` 或 `folder`（最多 200 篇），`language` 只给译文；补摘要还可以写 `candidates: true`（全部候选）和 `limit` | 补材料。`full_text` 就是网页的“解析全文”，全部步骤都做。返回分开写：要做的、已经有的、正在做的、做不了的和原因 |
+| `discover` | `topic`（可加 `years`）或 `from_papers`（可加 `direction`），`limit` 缺省 200                                                                                              | 到外面找，找到的是候选。`limit` 按主题时是每个来源的条数，按引用时是总篇数。6 秒内做完就直接给结果和没成的来源 |
+| `process`  | `operator`、`papers` 或 `folder`、`inputs`                                                                                                                                 | 不写 `operator` 就列出算子和 `inputs` 的写法；`knowledge-synthesis` 把几篇合成一份结果                         |
 
+- **补摘要**（`what: "abstract"`）：向 OpenAlex 与 Semantic Scholar 成批问，不花钱、不用模型。点名的直接开始；全部候选先说明有几篇、约几次请求、至少多久、来源每天的额度，带 `confirm` 才开始；篇数变了，旧码失效。规则见[任务协调 10.3](02-task-coordination.md#103-成批补摘要)。
 - **先说明再确认**：会用模型的，第一次调用总是只给说明和 8 位确认码，带 `confirm` 再调用才开始；取 PDF 或 `from_papers` 超过 10 篇、`limit` 超过 200 时也一样，其余只联网的直接开始。码代表同意过的那份钱：要做的篇目、语言、算子和 `inputs`，加上用哪些模型（含思考强度与接口）、各篇 PDF 与全文的版本、要做的页数、哪几篇已有结果可以直接用、文献库的译文语言。任何一样变了，旧码就失效并重新说明。
 - **一个码只开一个任务**：任务编号由码算出，同时来几次、断线或服务重启后再来，都找到同一个，存下而没有启动的会接着启动。任务结束后，同样的事要用新的码。
 - **正在做的不再付一次**：排着队、正在做、暂停着的同一件事分出来，写明在哪个任务里、怎样接着做，不管是谁发起的。`knowledge-synthesis` 遇到同一问题、同一批文献就指向那个任务；问题不同而总结正在别处做时先不开始，等做完可以直接用。

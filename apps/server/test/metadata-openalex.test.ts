@@ -28,6 +28,7 @@ const work = (id: string, title: string) => ({
     },
   ],
   concepts: [{ display_name: "quantum" }],
+  abstract_inverted_index: { dots: [1], Quantum: [0], glow: [2] },
   referenced_works: ["https://openalex.org/W2"],
   cited_by_count: 4,
   best_oa_location: { pdf_url: "https://repository.example/openalex.pdf" },
@@ -65,6 +66,8 @@ it("maps OpenAlex works pages, cursor tokens and DOI lookup", async () => {
     "First",
     "Second",
   ]);
+  // What is found comes with its abstract, not to be asked for again.
+  expect(result.observations[0]?.metadata.abstract).toBe("Quantum dots glow");
   expect(result.observations[0]?.metadata.identifiers[0]).toEqual({
     namespace: "doi",
     value: "10.1000/w1",

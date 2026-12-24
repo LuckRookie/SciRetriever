@@ -8,6 +8,7 @@ import { clip, lines, paperLines } from "../agent-tool.js";
 import { tierNote, type HeldKey } from "../key-tier.js";
 import { papersHere } from "../papers.js";
 import { args, named, type Answer } from "../read/voice.js";
+import { abstractsHead } from "./abstracts.js";
 import { alike, codeWords, kinds, listRows, reasonWords } from "./words.js";
 
 type Reader = NonNullable<QueryApplication["tasks"]>;
@@ -38,6 +39,7 @@ const OPERATIONS: Readonly<Record<string, string>> = {
   "recognize-literature": "识别书目",
   "read-bibliography-from-text": "从 PDF 正文识别书目",
   "duplicate-scan": "扫描疑似重复",
+  "fill-abstracts": "补摘要",
   topic: "主题搜索",
   citation: "引用扩展",
   lookup: "补全书目",
@@ -65,9 +67,16 @@ export const quotaOut = (task: TaskLine) =>
 export const notStarted = (task: TaskLine) =>
   task.status === "queued" && !task.start_requested;
 /** In a word; how it went is told by its papers, not by the store. */
-export const taskState = (task: TaskLine, [short, , done]: Tally): string =>
+export const taskState = (
+  task: TaskLine,
+  [short, , done]: Tally,
+  /** One piece of work about many papers, not one for each. */
+  whole = false,
+): string =>
   short && ["completed", "failed"].includes(task.status)
-    ? `已结束，${done ? "有的" : "一篇也"}没有做成`
+    ? whole
+      ? "没有做完就停了"
+      : `已结束，${done ? "有的" : "一篇也"}没有做成`
     : notStarted(task)
       ? "存着，还没有开始"
       : quotaOut(task)
@@ -239,17 +248,25 @@ export async function taskAnswer(
     found = sources?.metadata,
     told = ({ how, next }: Outcome) => `${how}。${next ? `${next}。` : ""}`,
     stopped = ["paused", "interrupted"].includes(job.status),
+    costs = task.abstracts ? "会联网，不花钱。" : "会联网或花钱，先问使用者。",
     go = (more: Record<string, string>) =>
       `jobs，${args({ job: job.job_id, ...more })}`,
     head = lines([
-      `${taskName(job)}：${taskState(line, count)}。任务编号 ${job.job_id}，发起：${await starter(q, job.job_id)}。`,
+      `${taskName(job)}：${taskState(line, count, !!task.abstracts)}。任务编号 ${job.job_id}，发起：${await starter(q, job.job_id)}。`,
       ended &&
         `取消它的是：${named(actorLabel((ended.payload as { actor?: string }).actor))}。`,
-      `${tallyWords(count, unit)}。`,
+      task.abstracts
+        ? abstractsHead(task.abstracts, job.status)
+        : `${tallyWords(count, unit)}。`,
       ...[1, 2, 3].flatMap((rank) =>
         kinds(
-          all.filter((o) => o.rank === rank).map(told),
-          (n, words) => `- ${n} ${unit}${words}`,
+          all
+            .filter((o) => o.rank === rank && (!task.abstracts || rank === 1))
+            .map(told),
+          (n, words) =>
+            task.abstracts
+              ? `停下的原因${words.slice(words.indexOf("："))}`
+              : `- ${n} ${unit}${words}`,
         ),
       ),
       found &&
@@ -281,10 +298,10 @@ export async function taskAnswer(
         !notStarted(line) &&
         `还没有做完，过一会儿再看：${go({})}。不要重新发起。`,
       ((stopped && !quotaOut(line)) || notStarted(line)) &&
-        `${stopped ? "接着做" : "开始"}：${go({ do: "resume" })}。可能会联网或花钱，先问使用者。`,
+        `${stopped ? "接着做" : "开始"}：${go({ do: "resume" })}。${task.abstracts ? "" : "可能"}${costs}`,
       ["failed", "completed"].includes(job.status) &&
         canRetry(outcomes) &&
-        `把没有做成的再做一次：${go({ do: "retry" })}。会联网或花钱，先问使用者。`,
+        `${task.abstracts ? "接着做" : "把没有做成的再做一次"}：${go({ do: "retry" })}。${costs}`,
       !!found?.new_literatures &&
         `带回来的是候选，看它们用 find，${args({ which: "candidates" })}`,
     ]);

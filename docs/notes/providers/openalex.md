@@ -5,7 +5,7 @@
 状态：现行
 
 - 官方资料最后在线核对：2026-08-07
-- 当前实现离线对照：2026-08-15
+- 当前实现离线对照：2026-12-24
 - 当前选择键：Metadata `openalex`；Acquisition `openalex`；引用是 Metadata 的可选能力，不存在第三类 citation 选择键
 - 供应商角色：聚合元数据、结构化引用图与 OA/全文 locator
 - 当前仓库接入状态：OpenAlex Works 专用 Metadata search/lookup/reference adapter 已进入生产 registry；locations/content 只形成可由通用 Public route 复核的 `AssetHint`
@@ -33,6 +33,12 @@
 - `verified`（匿名请求的 `meta.notice`）：无 key 请求与同一网络出口 IP 上的所有人共用 USD 0.10 的每日预算。
 - `inferred`：2026-11-19 一次无 key 的两层引用扩展发出约 3 万次请求后，OpenAlex 开始返回 HTTP 401，几分钟后匿名列表请求仍返回 200。推断 401 表示匿名预算用尽，而不是限流；由于 401 被识别为认证失败，该来源在本任务剩余时间内被停用。复核方法：配置 key 后看是否仍出现 401，并记录预算用尽时的状态码与响应体。
 
+2026-12-24 补充（`official`，[help.openalex.org](https://help.openalex.org/)；`developers.openalex.org` 的指南已迁到这里）：
+
+- 2026-12-16 起，每日预算不再对所有账户都在 UTC 零点重置，而是每个账户有自己的固定时刻；以响应头 `X-RateLimit-Reset`、`Retry-After` 为准。上面 2026-11-20 的 UTC 零点说法不再适用。
+- 预算用完与超过每秒次数都返回 429：前者的 `Retry-After` 到下次重置，后者约 1 秒。每秒上限为无 key 10 次、有 key 30 次。
+- 价格未变：一次 filtered list USD 0.0001（1 credit），与返回几条无关，所以按 DOI 成批查一次 100 篇也是 1 credit。
+
 ## 3. 元数据接口
 
 ### 3.1 请求、过滤和分页
@@ -41,6 +47,7 @@
 - `GET https://api.openalex.org/works`：使用 `filter`、`search`、`sort`、`select`、
   `group_by`、`sample`、`per_page`、`page` 或 `cursor`。
 - filter 用 `field:value`，逗号为 AND，`|` 为同字段 OR（官方当前上限 100 个值），`!` 为 NOT。
+- 成批按编号查（2026-12-24 核对）：`filter=doi:A|B|…`（最多 100 个，配 `per_page=100`），`openalex:`、`pmid:` 同理。逗号与 `|` 是语法字符，值里含有它们的 DOI 不能这样查。结果不按请求次序，没有的不出现。
 - `search` 检索 title、abstract 和 fulltext；它与精确 filter 的语义和成本不同。
 - `per_page` 当前最大 100。基础 `page` 只适合前 10,000 条；深分页从 `cursor=*` 开始，后续传 `meta.next_cursor`。
 
@@ -219,7 +226,7 @@ OpenAlex `keywords[]`、`topics[]` 是自动推导内容，明确不候选映射
 
 - 无 key 请求本轮为 200，但官方只给其十分之一试用预算，并按出口 IP 共享；不能依赖为生产匿名能力，大批量引用扩展需要配置 key。
 - 聚合 metadata、OA/location 和机构匹配可能滞后或误配；候选 URL 必须实取验证。
-- `abstract_inverted_index` 重建必须处理重复 position、缺口和 Unicode；当前 adapter 已有直接离线测试，未知或冲突形状仍须 fail closed。
+- `abstract_inverted_index` 重建必须处理重复 position、缺口和 Unicode；当前按位置排序拼接、缺口略过，同一位置有两个词时当作没有摘要，有直接离线测试。2026-12-24 之前 TypeScript 版一直没有取这个字段（引用查询不请求，搜索结果收到后丢弃），那时入库的 OpenAlex 记录因此没有摘要。
 - Work schema 易变且字段很多；应使用显式解析并拒绝 vendor 私有类型穿透。
 - cited-by 的当前推荐 filter 拼写和弃用别名需在实现时以 Works schema/OpenAPI 再确认；不得硬编码旧 `cited_by_api_url`。
 - 本轮未调用 content download/PDF。
@@ -232,3 +239,4 @@ filter/cursor、Work schema、abstract inverted index、authorship、locations �
 `openalex/api` policy。来源 locator/content URL 只成为中性 `AssetHint`；当前 Acquisition 没有
 OpenAlex 专属下载 API，只由通用 Public route 重新验证实际 locator/PDF。实现验证使用离线
 fake/fixture；2026-08-07 的匿名请求不构成当前容量或数据正确性保证，本轮没有下载内容。
+另有 [abstracts.ts](../../../apps/server/src/providers/openalex/abstracts.ts) 成批取摘要，只请求 `id,doi,ids,abstract_inverted_index`。

@@ -7,6 +7,7 @@ import {
   RestartAdmissionError,
   withoutRestartAdmission,
 } from "../application/restart-admission.js";
+import { fillAbstractsCommand } from "./fill-abstracts.js";
 import { WebSupervisorError } from "./web-supervisor.js";
 import { executeAccountsResetPassword } from "./accounts.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
@@ -184,6 +185,7 @@ function usage(options: CliOptions): CliResult {
     "  storage retrieval-inspect|schema-inspect|schema-init --catalog PATH\n" +
     "  storage schema-apply --catalog PATH --addition NAME | storage upgrade-libraries [--check]\n" +
     "  maintenance rebuild-index|refresh-index [--full-text]|verify-index|verify-catalog|verify-projections|rebuild-library-search|index-status\n" +
+    "  maintenance fill-abstracts [--limit N] [--preview]  # abstracts of candidates; goes on where it stopped\n" +
     "  maintenance publisher-names (--all | --literature-id ID... | --query TEXT) [--ai] [--scan-limit N] [--cursor CURSOR] [--max-ai-requests N] [--output PATH]\n" +
     "  maintenance publisher-names-accept --report FILE|- --name NAME [--name NAME...]\n" +
     "  document parse --literature-id ID --asset-id ID --asset-sha256 SHA256 [--profiles pipeline,vlm-engine] [--force] (default: deployment profile)\n" +
@@ -1094,22 +1096,19 @@ async function executeMaintenanceGroup(
     const value = await withApplication(
       options,
       async (app) => {
-        if (!app.maintenance)
-          throw new Error("maintenance runtime is unavailable");
-        if (command === "refresh-index") {
-          if (!app.maintenance.refreshIndex)
-            throw new Error("maintenance runtime is unavailable");
-          return app.maintenance.refreshIndex(options.signal, fullText);
-        }
-        if (command === "verify-projections")
-          return app.maintenance.verifyProjections
-            ? app.maintenance.verifyProjections(options.signal)
-            : Promise.reject(new Error("maintenance runtime is unavailable"));
-        return command === "verify-index"
-          ? app.maintenance.verifyIndex(options.signal)
-          : command === "verify-catalog"
-            ? app.maintenance.verifyCatalog(options.signal)
-            : app.maintenance.rebuildIndex(options.signal);
+        const { maintenance: run } = app,
+          { signal } = options,
+          value = await (command === "refresh-index"
+            ? run?.refreshIndex?.(signal, fullText)
+            : command === "verify-projections"
+              ? run?.verifyProjections?.(signal)
+              : command === "verify-index"
+                ? run?.verifyIndex(signal)
+                : command === "verify-catalog"
+                  ? run?.verifyCatalog(signal)
+                  : run?.rebuildIndex(signal));
+        if (!value) throw new Error("maintenance runtime is unavailable");
+        return value;
       },
       command === "refresh-index"
         ? undefined
@@ -1122,16 +1121,17 @@ async function executeMaintenanceGroup(
       ? { ...result, code: 3 }
       : result;
   }
-  if (command === "rebuild-library-search") {
-    if (args.length !== 2) invalidInput();
-    return output(
-      await withApplication(options, (app) =>
-        app.database.reprojectLibrarySearch(options.signal),
-      ),
-      options,
-    );
-  }
-  invalidInput();
+  const run =
+    command === "fill-abstracts"
+      ? fillAbstractsCommand(args.slice(2), options.signal)
+      : command === "rebuild-library-search" && args.length === 2
+        ? (app: Application) =>
+            app.database.reprojectLibrarySearch(options.signal)
+        : null;
+  return output(
+    await withApplication<unknown>(options, run ?? invalidInput()),
+    options,
+  );
 }
 
 async function executeImport(

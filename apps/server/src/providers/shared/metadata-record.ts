@@ -259,3 +259,21 @@ export function requestWithHeaders(
 ) {
   return transport.request(url, { headers: requestHeaders });
 }
+
+/** Text without tags and the five entities of XML. */
+export const stripMarkup = (input: string, tags = /<[^>]*>/gu): string =>
+  input
+    .replace(tags, " ")
+    .replace(
+      /&(?:amp|lt|gt|quot|apos);/gu,
+      (entity) =>
+        ({
+          "&amp;": "&",
+          "&lt;": "<",
+          "&gt;": ">",
+          "&quot;": '"',
+          "&apos;": "'",
+        })[entity] ?? entity,
+    )
+    .replace(/\s+/gu, " ")
+    .trim();

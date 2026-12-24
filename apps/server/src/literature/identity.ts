@@ -196,13 +196,6 @@ function observationReplay(
       : false;
 }
 
-function ownerForLink(
-  context: IdentityReadContext,
-  literatureId: string,
-): Literature {
-  return literatureFor(context, literatureId);
-}
-
 function observationOwner(
   context: IdentityReadContext,
   observation: MetadataObservation,
@@ -219,7 +212,7 @@ function observationOwner(
       throw new Error(
         "observation ID is already bound to different source data",
       );
-    exact = ownerForLink(context, sameId[0]!.literature_id);
+    exact = literatureFor(context, sameId[0]!.literature_id);
   }
   if (
     exact &&
@@ -236,7 +229,7 @@ function observationOwner(
     if (matches.length > 1)
       throw new Error("user observation has multiple owners");
     return matches.length
-      ? ownerForLink(context, matches[0]!.literature_id)
+      ? literatureFor(context, matches[0]!.literature_id)
       : null;
   }
   if (
@@ -255,7 +248,7 @@ function observationOwner(
   const owners = new Map(
     providerMatches.map((item) => [
       item.literature_id,
-      ownerForLink(context, item.literature_id),
+      literatureFor(context, item.literature_id),
     ]),
   );
   if (owners.size > 1) throw new Error("provider record has multiple owners");
@@ -342,6 +335,7 @@ export class LiteratureIdentityService {
     private readonly database: SqliteWorker,
     private readonly writes: CatalogWriteAdmission,
     private readonly providerPrecedence: readonly string[] = [],
+    private readonly accept = acceptMetadataObservation,
   ) {}
 
   observe(
@@ -617,7 +611,7 @@ export class LiteratureIdentityService {
     const currentFact = current
       ? factFor(context, current.literature_id)
       : null;
-    const acceptance = acceptMetadataObservation(observation, {
+    const acceptance = this.accept(observation, {
       existing_literature: context.literatures,
       existing_observations: current
         ? observationsFor(context, current.literature_id)

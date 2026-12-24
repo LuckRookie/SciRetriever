@@ -26,6 +26,8 @@ import {
   globalLibraryCountScope,
   LIBRARY_SORT_SCOPE_LIMIT,
   searchesFullText,
+  abstractFillDone,
+  abstractFillOf,
   projectTaskProgress,
 } from "@sciretriever/contracts";
 import process from "node:process";
@@ -168,6 +170,9 @@ const intakeObjectsModule: typeof import("./intake-objects.js") =
   await loadSibling("./intake-objects");
 const importModule =
   lazyModule<typeof import("./import-engine.js")>("./import-engine");
+const abstractFillModule = lazyModule<
+  typeof import("./abstract-fill-engine.js")
+>("./abstract-fill-engine");
 const captureModule =
   lazyModule<typeof import("./capture-engine.js")>("./capture-engine");
 const bibliographyModule = lazyModule<
@@ -3827,7 +3832,16 @@ function getExecutionJobProgress(jobId: Dynamic): Dynamic {
     )
     .get(jobId);
   if (!row) return null;
-  return projectTaskProgress(JSON.parse(row.selector_json), {
+  return taskProgress(jobId, JSON.parse(row.selector_json), row);
+}
+/** A task that fills in abstracts has one target; how far it is, it saves itself. */
+function taskProgress(jobId: string, selector: Dynamic, row: Dynamic): Dynamic {
+  const fill = abstractFillOf(selector);
+  if (fill) {
+    const saved = abstractFillModule.get().abstractFillProgress(db, jobId);
+    return abstractFillDone(fill, saved);
+  }
+  return projectTaskProgress(selector, {
     total: row.progress_total,
     done: row.progress_done,
     published: row.progress_published,
@@ -3912,11 +3926,7 @@ function listExecutionJobs(
     .all(...args, limit);
   return rows.map((row: Dynamic) => {
     const selector = JSON.parse(row.selector_json);
-    const progress = projectTaskProgress(selector, {
-      total: row.progress_total,
-      done: row.progress_done,
-      published: row.progress_published,
-    });
+    const progress = taskProgress(row.job_id, selector, row);
     return {
       job_id: row.job_id,
       target_kind: row.target_kind,
@@ -4175,6 +4185,28 @@ function listExecutionAttempts(targetId: Dynamic, limit: Dynamic): Dynamic {
 }
 const citationCheckpointsSql =
   "SELECT sequence,payload_json FROM execution_events INDEXED BY task_event_target WHERE job_id=? AND kind='citation-write-checkpoint' AND json_extract(payload_json,'$.target_id')=?";
+function readCitationCheckpoints({ jobId, targetId, range }: Dynamic): Dynamic {
+  requireRuntime();
+  const rows = range
+    ? db
+        .prepare(
+          citationCheckpointsSql +
+            " AND sequence>? AND sequence<=? ORDER BY sequence LIMIT 32",
+        )
+        .all(jobId, targetId, range.after, range.through)
+    : db
+        .prepare(citationCheckpointsSql + " ORDER BY sequence DESC LIMIT 1")
+        .all(jobId, targetId);
+  return rows.map((row: Dynamic) => ({
+    sequence: row.sequence,
+    payload: JSON.parse(row.payload_json),
+  }));
+}
+function readAbstractFill(request: Dynamic): Dynamic {
+  return readTransaction(() =>
+    abstractFillModule.get().readAbstractFill(db, request),
+  );
+}
 
 function recoverExecution(cmd: Dynamic): Dynamic {
   const { bootId, now, activeFreezingJobIds = [] } = cmd;
@@ -4624,7 +4656,7 @@ function listExecutionEvents(
     fail();
   const filter = acquisitionOnly
     ? " AND kind='acquisition-attempt'"
-    : " AND kind<>'citation-write-checkpoint'";
+    : " AND kind NOT IN ('citation-write-checkpoint','abstract-fill-progress')";
   return db
     .prepare(
       order === "newest"
@@ -6084,6 +6116,9 @@ function idleWalCheckpoint(): IdleWalCheckpointResult {
 const COMMAND_MODULES: Partial<
   Record<SqliteCommand["kind"], readonly LazyModule<unknown>[]>
 > = {
+  abstract_fill: [abstractFillModule],
+  execution_get_job_progress: [abstractFillModule],
+  execution_list_jobs: [abstractFillModule],
   capture_read: [captureModule],
   capture_write: [captureModule, intakeModule],
   import_read: [importModule],
@@ -6412,32 +6447,17 @@ port.on("message", (message: WorkerMessage) => {
         value = true;
         break;
       }
-      case "citation_checkpoints": {
-        requireRuntime();
-        const { jobId, targetId, range } = message.command;
-        const rows = range
-          ? db
-              .prepare(
-                citationCheckpointsSql +
-                  " AND sequence>? AND sequence<=? ORDER BY sequence LIMIT 32",
-              )
-              .all(jobId, targetId, range.after, range.through)
-          : db
-              .prepare(
-                citationCheckpointsSql + " ORDER BY sequence DESC LIMIT 1",
-              )
-              .all(jobId, targetId);
-        value = rows.map((row: Dynamic) => ({
-          sequence: row.sequence,
-          payload: JSON.parse(row.payload_json),
-        }));
+      case "citation_checkpoints":
+        value = readCitationCheckpoints(message.command);
         break;
-      }
       case "citation_publication":
         value = putCitationPublication(message.command.part);
         break;
       case "topic_publication":
         value = putTopicPublication(message.command.part);
+        break;
+      case "abstract_fill":
+        value = readAbstractFill(message.command.request);
         break;
       case "capture_read":
       case "capture_write":

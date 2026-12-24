@@ -117,6 +117,7 @@ const PROCESSING_PAGE_SIZE = 1000;
 const PROCESSING_LIMIT = 100_000;
 const ACQUISITION_LIMIT = 10_000;
 const TECHNICAL_LIMIT = 1000;
+const SAVED_STATE = /^(?:citation-write-checkpoint|abstract-fill-progress)$/u;
 
 function citationScope(...parts: string[]) {
   return Buffer.from(JSON.stringify(parts)).toString("base64url");
@@ -398,8 +399,7 @@ class TaskHistory {
         const rows = paged
           ? eventPages(query, params, after, "sequence")
           : query.iterate(...params, after, -1);
-        let sequence = this.head?.sequence ?? -1;
-        let position = this.head?.position ?? 0;
+        let { sequence, position } = this.head ?? { sequence: -1, position: 0 };
         for (const row of rows) {
           onRow();
           const next = Number(row.sequence);
@@ -413,7 +413,7 @@ class TaskHistory {
           sequence = next;
           position = nextPosition;
           this.storedEvents++;
-          if (row.kind === "citation-write-checkpoint") continue;
+          if (SAVED_STATE.test(String(row.kind))) continue;
           this.acceptActivity(row);
           if (mode !== "rowid") this.acceptSource(row, jobInRange);
           if (appendTechnical) this.storeTechnical(row, this.processed - 1);
@@ -446,7 +446,7 @@ class TaskHistory {
           `
             SELECT event_id, sequence, kind, payload_json, created_at
             FROM execution_events WHERE job_id=? AND sequence<=? AND sequence<?
-              ${paged ? "" : "AND kind<>'citation-write-checkpoint'"}
+              ${paged ? "" : "AND kind NOT IN ('citation-write-checkpoint','abstract-fill-progress')"}
             ORDER BY sequence DESC LIMIT ?
           `,
         );
@@ -465,7 +465,7 @@ class TaskHistory {
             );
         for (const row of rows) {
           if (paged) checkpoint();
-          if (row.kind === "citation-write-checkpoint") continue;
+          if (SAVED_STATE.test(String(row.kind))) continue;
           this.storeTechnical(row, ordinal--);
           if (this.processed - ordinal - 1 === TECHNICAL_LIMIT) break;
         }

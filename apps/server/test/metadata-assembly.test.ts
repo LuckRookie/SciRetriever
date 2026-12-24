@@ -314,10 +314,12 @@ describe("metadata provider assembly", () => {
       "datacite",
       "core",
       "opencitations",
-      "opencitations",
       "elsevier",
       "springer",
       "web-of-science",
+      // Asked for many abstracts at once.
+      "openalex",
+      "semantic-scholar",
     ]);
     expect(
       calls.find((item) => item.provider === "web-of-science")?.origin,

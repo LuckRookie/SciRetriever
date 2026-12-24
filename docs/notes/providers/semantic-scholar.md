@@ -46,7 +46,10 @@ API License 是 at-will 服务边界，不应将其写成永久可用 SLA。
   `ARXIV:`、`PMID:`、`PMCID:` 等官方列出的 ID 形式。
 - `GET /graph/v1/paper/search`：relevance search，`query` 必需；用 `offset`、`limit` 分页。
 - `GET /graph/v1/paper/search/bulk`：bulk search；初次不带 token，响应 `token` 时在下一请求传回。
-- `POST /graph/v1/paper/batch`：批量按 ID 获取；请求体和最大数量以 OpenAPI 当前定义为准。
+- `POST /graph/v1/paper/batch`：批量按 ID 获取。请求体 `{"ids": [...]}`，`fields` 放在 query；一次最多 500 个
+  ID，响应最大 10 MB（`official`，OpenAPI，2026-12-24 核对）。返回数组中查不到的为 `null`；`abstract` 可能因版权
+  原因缺失，`null` 不表示论文没有摘要。[abstracts.ts](../../../apps/server/src/providers/semantic-scholar/abstracts.ts)
+  用它成批取摘要，按 `externalIds` 对回，不依赖次序。429 没有写明一定带 `Retry-After`。
 - 大多数 endpoint 使用 `fields=...` 显式选择字段；不请求的字段通常不会返回，不能把缺字段解释为
   供应商明确的空值。
 

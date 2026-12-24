@@ -41,6 +41,7 @@ export const SQLITE_READ_LANES = {
       "library_selection_cursor_close",
       "intake_withdrawn",
       "intake_withdrawal_read.read",
+      "abstract_fill",
       "capture_read",
       "device_connections.list",
       "device_connections.check",

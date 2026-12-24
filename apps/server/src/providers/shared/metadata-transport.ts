@@ -161,8 +161,21 @@ export interface MetadataTransport {
     options?: {
       readonly signal?: AbortSignal;
       readonly headers?: Readonly<Record<string, string>>;
+      /** Sent as JSON by POST. */
+      readonly body?: unknown;
     },
   ): Promise<unknown>;
+}
+
+/** Without anything to send it is a GET. */
+export function jsonContent(body: unknown) {
+  return body === undefined
+    ? { method: "GET", headers: {}, body: new Uint8Array() }
+    : {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: new TextEncoder().encode(JSON.stringify(body)),
+      };
 }
 
 /**
@@ -176,16 +189,18 @@ export function createMetadataTransport(
 ): MetadataTransport {
   return {
     async request(url, options = {}) {
+      const content = jsonContent(options.body);
       const headers = Object.entries({
         ...defaults,
+        ...content.headers,
         ...(options.headers ?? {}),
       });
       return requestMetadataResponse(transport, {
         endpoint: url,
-        method: "GET",
+        method: content.method,
         timeout_ms: METADATA_HTTP_TIMEOUT_MS,
         headers,
-        body: new Uint8Array(),
+        body: content.body,
         ...(options.signal ? { signal: options.signal } : {}),
       });
     },
