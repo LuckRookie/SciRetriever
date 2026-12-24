@@ -30,6 +30,7 @@ export const MANUSCRIPT_TOOL: Tool = {
         type: "boolean",
         description: "With part notes: also those already dealt with.",
       },
+      note: text(40, "Id of one note, to have all of it."),
       more: text(40, "From the last answer, with everything else unchanged."),
     },
     additionalProperties: false,
@@ -44,7 +45,7 @@ export const MANUSCRIPT_TOOL: Tool = {
 export const SUGGEST_TOOL: Tool = {
   name: "suggest",
   description:
-    "Write notes on a manuscript, which people accept or decline on the Web page; its text does not change. Quote just the words or the one sentence to change, not a paragraph. One of notes, reply, edit, withdraw per call; edit and withdraw only what you wrote. Only when the person wants it, after reading the passage with manuscript.",
+    "Write notes on a manuscript, for people to accept on the Web page; its text stays. For when they want this on the manuscript or want it changed; answer a mere question in the chat. Quote only the words or sentence to change; what is about a whole section goes on its heading. Accepting one of two overlapping changes leaves the other to do by hand. One kind per call; edit and withdraw only your own.",
   inputSchema: {
     type: "object",
     properties: {

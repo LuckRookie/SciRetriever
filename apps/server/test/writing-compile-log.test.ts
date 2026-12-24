@@ -277,6 +277,7 @@ it.each([
   ["Too many }'s.", "多了一个 }"],
   ["Extra }, or forgotten $.", "花括号不成对"],
   ["LaTeX Error: Environment nosuch undefined.", "环境 nosuch 没有定义"],
+  ["LaTeX Error: Environment align* undefined.", "\\usepackage{amsmath}"],
   [
     "LaTeX Error: \\begin{center} on input line 3 ended by \\end{document}.",
     "第 3 行的 \\begin{center} 没有用 \\end{center} 结束",
@@ -302,6 +303,19 @@ it.each([
   expect(problem?.message ?? null).toEqual(
     message === null ? null : expect.stringContaining(message),
   );
+});
+
+it.each([
+  ["\\si", "siunitx"],
+  ["\\includegraphics", "graphicx"],
+  ["\\ce", "mhchem"],
+  ["\\mathbb", "amssymb"],
+])("says where %s comes from", (command, name) => {
+  const [problem] = read(
+    `./main.tex:3: Undefined control sequence.\nl.3 x ${command}\n     {y}\n`,
+  ).problems;
+  expect(problem?.message).toContain(`命令 ${command} 没有定义`);
+  expect(problem?.message).toContain(`\\usepackage{${name}}`);
 });
 
 it("warns of characters the font does not have", () => {

@@ -408,8 +408,9 @@ describe("reading", () => {
       { file_id: of("notes.md"), text: "# Later" },
     ]);
     const at = now.indexOf("three");
+    const gone = now.indexOf("The gap is ") + "The gap is ".length;
     expect(all.notes).toMatchObject([
-      { quote: "wide", place: null },
+      { quote: "wide", place: { from: gone, to: gone, line: 4 } },
       { quote: "three", place: { from: at, to: at + 5, line: 2 } },
     ]);
     expect(all.compile).toEqual({ latest: null, pdf: null });

@@ -61,7 +61,11 @@ export interface WritingAgentManuscript {
 export interface WritingAgentNote extends WritingNote {
   /** Written by the Agent that asks, which may change it. */
   readonly mine: boolean;
-  /** What has become of its words, which may differ from `quote`; null when nothing is left. */
+  /**
+   * What has become of its words, which may differ from `quote`; from and to
+   * are one point, where they stood, when none is left. Null when the file is
+   * deleted.
+   */
   readonly place: WritingAgentPlace | null;
 }
 

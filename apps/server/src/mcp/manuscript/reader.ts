@@ -1,5 +1,4 @@
 import type {
-  WritingAgentManuscript,
   WritingAgentNote,
   WritingCompileStatus,
 } from "@sciretriever/contracts";
@@ -35,6 +34,7 @@ interface Asked {
   readonly lines?: string;
   readonly part?: "citations" | "notes" | "problems";
   readonly all?: true;
+  readonly note?: string;
   readonly more?: string;
 }
 
@@ -207,24 +207,54 @@ function source(
   };
 }
 
-function noteLines(draft: Draft, note: WritingAgentNote): string {
-  const file = draft.texts.find((one) => one.file_id === note.file_id),
-    path = draft.read.manuscript.files.find(
-      (one) => one.file_id === note.file_id,
+/** What stands around a point of the line it is in; what took the place of words is mostly before it. */
+function lineAround(text: string, at: number): string {
+  const start = text.lastIndexOf("\n", at - 1) + 1,
+    next = text.indexOf("\n", at),
+    end = next < 0 ? text.length : next,
+    [from, to] = [Math.max(start, at - 160), Math.min(end, at + 80)];
+  return `${from > start ? "…" : ""}${text
+    .slice(from, to)
+    .replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, "")
+    .trim()}${to < end ? "…" : ""}`;
+}
+
+function placeOf(draft: Draft, { file_id, place, quote }: WritingAgentNote) {
+  const path = draft.read.manuscript.files.find(
+      (one) => one.file_id === file_id,
     )?.path,
-    now = note.place && file?.text.slice(note.place.from, note.place.to),
+    text = draft.texts.find((one) => one.file_id === file_id)?.text;
+  return {
+    path: named(path ?? "（文件已删除）"),
+    line: place ? `第 ${place.line} 行` : "",
+    gone: !place || place.from === place.to,
+    now:
+      !place || text === undefined
+        ? ""
+        : place.from === place.to
+          ? lineAround(text, place.from) || "（空行）"
+          : text.slice(place.from, place.to) === quote
+            ? ""
+            : text.slice(place.from, place.to),
+  };
+}
+
+function noteLines(draft: Draft, note: WritingAgentNote): string {
+  const { path, line, gone, now } = placeOf(draft, note),
     who = (by: { readonly display_name: string }, agent: string | null) =>
       `${named(by.display_name)}${agent === null ? "" : ` 的 Agent（${named(agent)}）`}`;
   return lines([
     said(
-      `批注 id ${note.note_id} · ${note.place ? `第 ${note.place.line} 行` : "原文已经不在了"} · ${STATES[note.state]}${note.mine ? " · 你写的" : ""} · ${ago(note.at)}`,
+      `批注 id ${note.note_id} · ${gone ? `原文已经不在了${line && `，原来在${line}`}` : line} · ${STATES[note.state]}${note.mine ? " · 你写的" : ""} · ${ago(note.at)}`,
     ),
-    [who(note.by, note.agent), named(path ?? "（文件已删除）")].join(" · "),
+    [who(note.by, note.agent), path].join(" · "),
     said("说的是这段原文："),
     quoted(clip(note.quote, 1_500)),
     now &&
-      now !== note.quote &&
-      lines([said("那里现在是："), quoted(clip(now, 1_500))]),
+      lines([
+        said(gone ? "那一行现在是：" : "那里现在是："),
+        quoted(clip(now, 1_500)),
+      ]),
     note.text.trim() && lines([said("意见："), quoted(note.text)]),
     note.replacement !== null &&
       lines([
@@ -239,6 +269,19 @@ function noteLines(draft: Draft, note: WritingAgentNote): string {
     ),
   ]);
 }
+/** One that it wrote itself: enough to know it again. */
+function ownLine(draft: Draft, note: WritingAgentNote): string {
+  const { path, line, gone } = placeOf(draft, note);
+  return [
+    `id ${note.note_id}`,
+    `${path} ${line}${gone ? "（原文已经不在了）" : ""}`,
+    STATES[note.state],
+    note.replies.length > 0 && `${note.replies.length} 条回复`,
+    clip(named(note.quote), 60),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 interface Item {
   readonly text: string;
@@ -250,6 +293,7 @@ function listed(
   head: (from: number, to: number) => string,
   more: string | undefined,
   scope: readonly string[],
+  after: string,
 ): Answer {
   const given = (position: number) => [
       ...scope,
@@ -266,40 +310,76 @@ function listed(
       .slice(start, end)
       .map((item) => item.text)
       .join("\n"),
-    next: end < items.length ? moreFrom(end, given) : "",
+    next: lines([end < items.length && moreFrom(end, given), after]),
   };
 }
 
-function listNotes(draft: Draft, { all, more }: Asked, scope: string[]) {
-  const { notes } = draft.read,
-    open = notes.filter((note) => note.state === "open"),
-    shown = all ? notes : open,
-    done = notes.length - open.length,
-    others = !all && done ? `另有 ${done} 条处理过的，加 all: true 才列。` : "";
+const BY_PEOPLE =
+  "处理状态由人在网页上标，你标不了；稿件的正文改了，它也不会自己变。";
+/** Those of others in full; its own, which it knows, after them on a line each. */
+function listNotes(
+  draft: Draft,
+  { all, more, note: id }: Asked,
+  scope: string[],
+) {
+  const { notes } = draft.read;
+  if (id) {
+    const note = notes.find((one) => one.note_id === id.toLowerCase());
+    if (!note)
+      throw new ReadProblem(
+        '没有这条批注，可能已经收回。part: "notes" 列出现在有的。',
+      );
+    return {
+      head: "这一条的全文：",
+      body: noteLines(draft, note),
+      next: BY_PEOPLE,
+    };
+  }
+  const shown = all ? notes : notes.filter((note) => note.state === "open"),
+    theirs = shown.filter((note) => !note.mine),
+    mine = shown.filter((note) => note.mine),
+    done = notes.length - shown.length,
+    others = done ? `另有 ${done} 条处理过的，加 all: true 才列。` : "";
   if (!shown.length)
     return { head: `没有${all ? "" : "没处理的"}批注。${others}` };
   return listed(
-    shown.map((note) => ({
-      text: noteLines(draft, note),
+    [...theirs, ...mine].map((note, i) => ({
+      text: note.mine
+        ? lines([
+            i === theirs.length && said("你自己写的，一条一行："),
+            ownLine(draft, note),
+          ])
+        : noteLines(draft, note),
       is: JSON.stringify([
         ...[note.note_id, note.state, note.text, note.replacement],
         note.replies.length,
       ]),
     })),
     (from, to) =>
-      `${all ? "批注" : "没处理的批注"} ${shown.length} 条，这里是第 ${from}–${to} 条，旧的在前。${others}`,
+      `${all ? "批注" : "没处理的批注"} ${shown.length} 条：别人写的 ${theirs.length} 条，你写的 ${mine.length} 条在后。这里是第 ${from}–${to} 条，旧的在前。${others}`,
     more,
     scope,
+    lines([
+      mine.length > 0 && '自己写的某一条要看全文和回复，写 note: "<id>"。',
+      BY_PEOPLE,
+    ]),
   );
 }
 
 function listProblems(
-  { compile }: WritingAgentManuscript,
+  draft: Draft,
   more: string | undefined,
   scope: readonly string[],
 ): Answer {
-  const problems = compile.latest?.problems ?? [];
-  if (!problems.length) return { head: `${compiled(compile)}。` };
+  const { compile } = draft.read,
+    problems = compile.latest?.problems ?? [],
+    { wanting } = citedIn(draft.whole, referencesOf(draft)),
+    after = lines([
+      "正文改了会自动重新编译。",
+      wanting > 0 &&
+        `有 ${wanting} 篇引用没有书目，是哪几处看 part: "citations"。`,
+    ]);
+  if (!problems.length) return { head: `${compiled(compile)}。`, next: after };
   return listed(
     problems.map((p) => {
       const text = lines([
@@ -315,6 +395,7 @@ function listProblems(
     (from, to) => `${compiled(compile)}。这里是第 ${from}–${to} 条。`,
     more,
     scope,
+    after,
   );
 }
 
@@ -326,7 +407,8 @@ export const readManuscript: AgentWork = (q, input, signal, host) =>
     async () => {
       const desk = Desk.of(host, signal),
         asked = takeArguments(MANUSCRIPT_TOOL, input) as Asked,
-        { manuscript, section, file, lines: range, part, more } = asked,
+        { manuscript, section, file, lines: range, note, more } = asked,
+        part = asked.part ?? (note ? "notes" : undefined),
         placed = section ?? file ?? range;
       if (!manuscript) {
         if (Object.keys(asked).length)
@@ -339,6 +421,8 @@ export const readManuscript: AgentWork = (q, input, signal, host) =>
         throw new ReadProblem(
           `part: "${part}" 列的是整份稿件的，不能和 section、file、lines 一起写。`,
         );
+      if (note && part !== "notes")
+        throw new ReadProblem('note 只和 part: "notes" 一起写。');
       const draft = new Draft(await desk.open(manuscript)),
         scope = [
           draft.read.manuscript.manuscript_id,
@@ -348,7 +432,7 @@ export const readManuscript: AgentWork = (q, input, signal, host) =>
         case "notes":
           return listNotes(draft, asked, scope);
         case "problems":
-          return listProblems(draft.read, more, scope);
+          return listProblems(draft, more, scope);
         case "citations": {
           const { run } = placed
             ? await chosen(desk, draft, asked)

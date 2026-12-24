@@ -332,7 +332,7 @@ export async function listCitations(
       .join("\n"),
     next: lines([
       end < places.length && moreFrom(end, given),
-      "要核对稿件说的和原文是否一致：用 read 或 check_quote 看那一篇的原文，不要凭题名判断。",
+      "要核对稿件说的和原文是否一致：read 那一篇（paper 写上面的 id），带 pages 或 section 读有关的那一段；或把原话交给 check_quote。不要凭题名判断。",
     ]),
   };
 }

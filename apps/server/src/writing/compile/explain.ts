@@ -6,13 +6,41 @@ type Saying = readonly [
 const HAN = /\p{Script=Han}/u;
 const IMAGE = /\.(?:pdf|png|jpe?g|eps|svg)$/iu;
 
+/** Where the commonest commands and environments that a preamble forgets come from. */
+const PACKAGES: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    siunitx: "\\SI \\si \\SIrange \\num \\qty \\unit \\ohm",
+    graphicx: "\\includegraphics \\resizebox \\scalebox \\rotatebox",
+    hyperref: "\\url \\href \\autoref",
+    booktabs: "\\toprule \\midrule \\bottomrule \\cmidrule",
+    amsmath:
+      "\\text \\eqref \\dfrac \\tfrac \\binom \\boldsymbol \\DeclareMathOperator align gather multline split cases matrix pmatrix bmatrix",
+    amssymb: "\\mathbb \\mathfrak \\lesssim \\gtrsim",
+    mhchem: "\\ce",
+    natbib: "\\citep \\citet",
+    xcolor: "\\textcolor \\definecolor",
+    cleveref: "\\cref \\Cref",
+    multirow: "\\multirow",
+    bm: "\\bm",
+    tikz: "\\tikz tikzpicture",
+    listings: "\\lstinline lstlisting",
+    subcaption: "\\subcaption subfigure",
+    tabularx: "tabularx",
+    longtable: "longtable",
+  }).flatMap(([name, all]) => all.split(" ").map((one) => [one, name])),
+);
+const whence = (name: string): string => {
+  const found = PACKAGES.get(name.replace(/\*$/u, ""));
+  return found
+    ? `它通常来自宏包 ${found}：在导言区加 \\usepackage{${found}}；不是这个意思就检查拼写。`
+    : "检查拼写；它来自某个宏包时，在导言区用 \\usepackage 载入。";
+};
+
 /** Only what is certain from LaTeX's words: what is wrong, and what to change. */
 const SAYINGS: readonly Saying[] = [
   [
     /^Undefined control sequence/u,
-    (_, command) =>
-      command &&
-      `命令 ${command} 没有定义。检查拼写；它来自某个宏包时，在导言区用 \\usepackage 载入。`,
+    (_, command) => command && `命令 ${command} 没有定义。${whence(command)}`,
   ],
   [
     /^Missing \$ inserted/u,
@@ -38,8 +66,7 @@ const SAYINGS: readonly Saying[] = [
   ],
   [
     /Environment (\S+) undefined/u,
-    ([, name]) =>
-      `环境 ${name} 没有定义。检查拼写；它来自某个宏包时，在导言区用 \\usepackage 载入。`,
+    ([, name]) => `环境 ${name} 没有定义。${whence(name!)}`,
   ],
   [
     /\\begin\{(.+?)\}(?: on input line (\d+))? ended by \\end\{(.+?)\}/u,

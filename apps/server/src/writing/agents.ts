@@ -121,10 +121,9 @@ export class Agents {
           return {
             ...note,
             mine: note.by.account_id === account && note.agent === who.agent,
-            place:
-              range && range[0] < range[1]
-                ? placeIn(file.text, range[0], range[1])
-                : null,
+            place: range
+              ? placeIn(file.text, Math.min(...range), range[1])
+              : null,
           };
         }),
         compile: this.compiling.status(id),
