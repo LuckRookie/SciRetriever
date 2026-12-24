@@ -7,7 +7,7 @@ import { statusLabels } from "../../strings.js";
 
 export const phases: Readonly<Record<string, string>> = {
   queued: statusLabels.queued!,
-  ready: "等待观察",
+  ready: "正在打开页面",
   deciding: "Agent 推理中",
   waiting: "等待页面或控制权",
   downloading: "下载中",

@@ -59,6 +59,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { dirname } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { CandidateAcceptanceError } from "../acquisition/candidate-acceptance.js";
 import { PdfAcceptanceError } from "../acquisition/pdf-acceptance.js";
 import { AgentFailure } from "../agents/protocol.js";
@@ -148,6 +149,8 @@ function isContextLikeError(
     error instanceof UnifiedSearchError
   );
 }
+/** How long opening an article to watch waits for its page to be read. */
+const SELECT_WAIT_MS = 500;
 const CONTEXT_BAD_REQUEST_CODES = new Set([
   "context-cursor-invalid",
   "context-budget-invalid",
@@ -2425,7 +2428,11 @@ export async function startWorkbenchHttp(
         const command = object(value, ["session_id"]);
         if (session instanceof ProductionWorkbenchSession) {
           session.selectSession(clientId, command.session_id);
-          await session.refresh(clientId);
+          // Watching is by the live picture; a page slow to draw does not hold it up.
+          await Promise.race([
+            session.refresh(clientId),
+            delay(SELECT_WAIT_MS, undefined, { ref: false }),
+          ]);
         } else {
           if (command.session_id !== session.id) invalidInput();
           await session.refresh();

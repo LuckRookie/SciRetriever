@@ -1100,7 +1100,7 @@ DOI 定位只对 doi.org 发出一次 GET。首跳响应由当前操作保存并
 调度器已经拥有的身份、文章执行器和最终结果。尚未打开页面的等待项也可以选择或明确取消，
 没有 observation 时不能接管或输入；页面打开后预算直接读取该执行器的 `BrowserArticleClock`，
 不构造第二套决策循环或墙钟截止。每个观看 client 独立选择 session，选择不转移控制权。
-`POST /api/sessions/select` 只提交 `session_id`；指令、指导和控制请求继续验证明确的
+`POST /api/sessions/select` 只提交 `session_id`，读当前页面至多等 0.5 秒，页面还没画出来时先返回已有的视图；指令、指导和控制请求继续验证明确的
 session/article/control epoch，截图请求在多会话下必须带当前所选 `session_id`。
 中性 `WorkbenchView` 的可选 `sessions/session_phase/session_outcome` 保留旧单会话字段兼容，
 会话投影最多64行，与已有 completion cohort 支持范围一致；只淘汰已关闭行，不截掉运行任务。

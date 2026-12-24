@@ -75,6 +75,18 @@ Chromium 的 `plugins.always_open_pdf_externally=true` 会影响 PDF plugin 展�
 
 CloakBrowser 降低自动化表面，但不保证 Cloudflare 自动完成，也不改变文章 entitlement。
 
+### 7.1 显卡驱动
+
+`verified`（2026-12-24，本机 8 张 NVIDIA 显卡、驱动 580.95.05，其中 4 张满载）：默认启动时，画面进程要逐张打开所有显卡，卡在驱动的内核锁里（`os_acquire_rwlock_read`）。线上一次取 PDF，从打开浏览器到 Agent 第一次看到页面用了 3 分 14 秒，其间画面进程被 Chromium 杀掉并重启，最后退回不用显卡的方式才恢复。
+
+| 启动方式          | 三张截图    | 直播画面 | WebGL              |
+| ----------------- | ----------- | -------- | ------------------ |
+| 默认              | 45 秒未完成 | —        | —                  |
+| 只用 Mesa（现行） | 2.7–2.8 秒  | 28 帧/秒 | 有，对外型号不变   |
+| `--disable-gpu`   | 2.2–2.6 秒  | 24 帧/秒 | 没有，易被看出异常 |
+
+所以启动时用环境变量指定 Mesa，不接触 NVIDIA 驱动（`apps/server/src/browser/display.ts` 的 `processorGraphics`）；机器上没有 Mesa 时保持默认。
+
 ## 8. 依赖风险与可能更换
 
 Owner 2026-11-25：之后可能要把 CloakBrowser 换掉。尚未决定换不换、换成什么、何时换；这一节记录原因，供做决定时用。

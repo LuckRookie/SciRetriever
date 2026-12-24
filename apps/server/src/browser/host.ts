@@ -11,7 +11,7 @@ import {
   loadCloakIdentity,
   type VerifiedCloakRuntime,
 } from "../configuration/cloak-runtime.js";
-import { BrowserDisplay } from "./display.js";
+import { BrowserDisplay, processorGraphics } from "./display.js";
 import {
   parseStrictJsonObject,
   type OperatorInput,
@@ -445,12 +445,12 @@ export class BrowserHost {
           "--disable-sync",
           "--no-first-run",
         ];
-        runtimeEnvironment = {
+        runtimeEnvironment = processorGraphics({
           PATH: process.env.PATH ?? "/usr/bin:/bin",
           LANG: "en_US.UTF-8",
           TZ: "UTC",
           DISPLAY: display,
-        };
+        });
       }
       try {
         await configurePdfDownloads(this.options.profile);

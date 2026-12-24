@@ -2,6 +2,12 @@ import { readFile } from "node:fs/promises";
 import type { Browser } from "playwright-core";
 import type { PageRegion } from "@sciretriever/contracts";
 import type { AgentImagePart } from "../agents/protocol.js";
+import { processorGraphics } from "./display.js";
+
+const ENVIRONMENT = processorGraphics({
+  PATH: "/usr/bin:/bin",
+  LANG: "C.UTF-8",
+});
 
 export interface PdfPageInspection {
   readonly page: number;
@@ -100,7 +106,7 @@ export class PdfRegionRenderer {
           ...(this.executablePath
             ? { executablePath: this.executablePath }
             : {}),
-          env: { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" },
+          env: ENVIRONMENT,
         }),
       )
       .catch((error) => {

@@ -1,6 +1,27 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { Readable } from "node:stream";
+
+const MESA = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
+/**
+ * Keeps a browser off the NVIDIA driver: it opens every card of the machine,
+ * and while others compute on them that waits in the kernel, a minute or more
+ * before the first picture. Mesa draws on the processor; WebGL still works.
+ */
+export const processorGraphics = (
+  environment: Readonly<Record<string, string>>,
+): Record<string, string> => ({
+  ...environment,
+  ...(existsSync(MESA)
+    ? {
+        __EGL_VENDOR_LIBRARY_FILENAMES: MESA,
+        __GLX_VENDOR_LIBRARY_NAME: "mesa",
+        VK_DRIVER_FILES: "/nonexistent",
+        VK_ICD_FILENAMES: "/nonexistent",
+      }
+    : {}),
+});
 
 export class BrowserDisplay {
   private child: ChildProcess | undefined;
