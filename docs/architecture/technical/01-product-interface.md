@@ -1517,7 +1517,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 按 [ADR 0078](../decisions/0078-mcp-core-tools-and-on-demand.md) 与 2026-12-20 Owner 定案（1-D3、1-D4、1-D5），`tools/list` 只列核心工具与四个按需发现/转调工具（`more_tools`、`call_readonly_tool`、`call_write_tool`、`call_tool`），其余工具不列出，经 `more_tools` 取定义，再按读写分类经 `call_readonly_tool`（只放行只读）或 `call_write_tool`（写入/联网/加工及只读，旧名 `call_tool` 保留为别名）调用。按需取用的工具虽然不列出，`tools/call` 直接按名称调用照样放行（与经转调工具相同），旧脚本不受影响；已撤掉的 12 个配置写入/预览/应用/探测工具在 `tools/list`、直接调用与转调中均拒绝。本机 stdio 版照旧列出剩余全部工具，不提供 `more_tools`、`call_*_tool`；`document_read` 与 `document_inspect` 的拆分两边相同（工具定义只有一份）。
 
-**核心工具**（16 个，直接调用）：`status`、`find`、`read`、`check_quote`、`look`、`show`、`annotate`、`folders`、`organize`、`export`、`get`、`discover`、`process`、`tags_query`、`add`、`jobs`。
+**核心工具**（16 个，直接调用；有写作的服务另列 `manuscript`、`suggest`）：`status`、`find`、`read`、`check_quote`、`look`、`show`、`annotate`、`folders`、`organize`、`export`、`get`、`discover`、`process`、`tags_query`、`add`、`jobs`。
 
 **按需取用的类别**（共 112 个；`read_literature`、`document_read`、`read_references` 已由 `read` 取代，`search_library`、`search_context`、`library_counts` 已由 `find` 与 `check_quote` 取代，`shared_view_query`、`shared_view_show`、`folders_query` 已由 `look`、`show`、`folders` 取代，`folders_manage`、`collect_literatures`、`uncollect_literatures`、`library_trash_manage`、`metadata_edit`、`export_bibliography` 与 `tags_manage` 的手动增减已由 `organize`、`export` 取代，`marks_query`、`marks_manage`、`notes_query`、`notes_manage` 已由 `read` 与 `annotate` 取代，`import_bibliography` 与 `add_literatures`（单条参考文献 `from_reference` 除外）、`list_tasks`、`inspect_task`、`task_run`、`control_task` 已由 `add` 与 `jobs` 取代，`acquire_pdf` 已由 `get` 取代，2026-12-22 起不再列出，按名称直接调用照旧）：
 
@@ -1655,6 +1655,23 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 - **用量**来自 `usage_estimate`；估算里写明用哪个模型。没解析过的不知道有几页，只按以往平均一篇粗估；没有记录、没有单价、说不出多久时照实说估不出。没有配置模型、解析服务或来源，或本月额度用完，第一次调用就说明并指出在网页哪里改。
 - **档位**：不带确认码的调用“只读”档也能用，看得到估算；真正开始要“联网与加工”档，在开始的地方核对。没有 `--maintenance` 的 stdio 同样只能看。
 - 取 PDF 不停下等人（[ADR 0079](../decisions/0079-runs-do-not-stop-for-people.md)）：要登录或过验证码时使用者可以在网页“任务”里点这个任务旁的“观看 Agent”接手，没人接手就记为没取到。
+
+**`manuscript`、`suggest`**：读使用者的稿件、在上面写批注。只在有写作的服务的 HTTP 版列出；数据、权限与界线见[写作 3.6](11-writing.md#36-agent-参与)。返回的写法同 `read`：稿件原文放在“谁在说话”的那条线下面，做不成时一句话说原因和下一步。
+
+- `manuscript`（只读档）：
+  - 不带参数：打开了的稿件，每份写题名、编号、主人的身份、一起写的人、最后修改；另有几份没打开，怎样打开（请拥有者在网页的“分享”里开“让 Agent 参与”）。只有一份打开时，照样先列出来。
+  - `manuscript`（编号或题名的一部分，对上几份时列出来问）：概况。文件，大纲（每节的起止行与字数），编译的结果，没处理的批注数，引用几处、几处没有书目。
+  - 加 `section`（标题或序号）、`file`、`lines`（“120-180”）：那一段源码，每行带行号；一次约 12,000 字节，超出给 `more`。
+  - `part: "citations"`：每处引用所在的句子、行号、引用键、书目，在使用者的文献库里是哪一篇（编号、能读到什么）或“库里没有”。按 DOI 认，没有 DOI 时按题名与年份认，不确定时说明。
+  - `part: "notes"`：批注与回复：编号、谁写的、在哪一行、原文、意见、改法、处理状态；默认只列没处理的。
+  - `part: "problems"`：编译的错误与警告，带文件与行。
+- `suggest`（整理与导入档）：
+  - `notes`：一次 1 到 20 条，每条 `quote`、`text`、`replacement`（可不写）、`file` 与 `line`（原文不止一处时用来说明是哪一处）。`quote` 要与稿件一字不差，跨行时按原样；对不上时给最接近的原文，出现几次时列出各处的行号。逐条写，返回哪几条写成了、哪几条没有、为什么。
+  - 说明里写明：原文取刚好要改的那一句或几个词，不要整段；改法是换上去的字，不是说明。
+  - `replacement` 里的 `\cite{paper:<编号>}`（`\citep` 等同样，可以几篇一起）换成正式的引用键，并带上书目。
+  - `reply: {note, text}` 回复；`edit: {note, text, replacement}` 与 `withdraw: [note]` 只对这把钥匙自己写的。
+  - 一次只做一件；返回里写明“要由人在网页上采用”。
+- 与 `look` 的关系：`look` 在使用者开着稿件时说明是哪一份、光标在哪几行、选中了什么，可以直接接着 `manuscript`。没有对 Agent 打开的只说“开着一份没有对 Agent 打开的稿件”。仍受 4.6 的“让 Agent 看到当前页面”管。
 
 **`annotate`**：划线、写笔记，改、去掉、放回；stdio 与 HTTP 都直接列出，归“整理与导入”档。一次调用只做一件，参数凑不到一起时什么都不做并说明。
 

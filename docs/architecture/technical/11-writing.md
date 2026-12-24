@@ -39,7 +39,7 @@
   - 同一时间只有一个写作进程能打开 `writing.sqlite`：新的要等旧的放开（最多 15 秒），所以强杀门户后留下的旧进程不会与新的同时写。
   - 日志是 `<home>/.sciretriever/logs/writing.log`，不含稿件内容。
 - **门户**：`/api/writing/*` 的 HTTP 与 WebSocket 转给写作进程，不经过库进程。
-  - 只接受网页登录，不接受 Agent 钥匙与原 Web 密钥；带钥匙的请求返回 403。
+  - 只接受网页登录，不接受 Agent 钥匙与原 Web 密钥；带钥匙的请求返回 403。Agent 只经 MCP 的 `manuscript`、`suggest`、`look`，走另一条路（[3.6](#36-agent-参与)）。
   - 身份用现有的内部请求头传递；会改数据的请求要求同源的 `Origin`。
   - 会话撤销、账号停用时，这个账号的写作连接一起断开。
   - 转发时附上显示名（`x-sciretriever-display-name`，按 UTF-8 百分号编码，只发给写作进程）。写作进程不读账号库，也不存密码、会话或钥匙；成员按账号 ID 记，显示名以门户最近一次给的为准。
@@ -50,14 +50,14 @@
 
 目录是 `<home>/.sciretriever/writing/`，权限 0700：
 
-| 位置                      | 内容                                                                      |
-| ------------------------- | ------------------------------------------------------------------------- |
-| `writing.sqlite`          | 稿件、成员、文档内容、历史、批注、编译记录；WAL，`synchronous=FULL`，0600 |
-| `writing.sqlite.v1`       | 升到版本 2 之前的整库副本，0600；写好并落盘后才升级，程序不再读它         |
-| `assets/<sha256>`         | 图等非文本文件，按内容存一份；只读（0400），内容不原地改                  |
-| `incoming/`               | 正在接收的上传与导入包；用完即删，进程启动时清空                          |
-| `files/<manuscript_id>/`  | 同一份稿件的普通文件，随改动更新；程序坏了也能直接打开，不作为读取来源    |
-| `builds/<manuscript_id>/` | 编译目录与最近一次成功的 PDF；可以整个删掉，下次编译重建                  |
+| 位置                       | 内容                                                                         |
+| -------------------------- | ---------------------------------------------------------------------------- |
+| `writing.sqlite`           | 稿件、成员、文档内容、历史、批注、编译记录；WAL，`synchronous=FULL`，0600    |
+| `writing.sqlite.v1`、`.v2` | 升级之前的整库副本，以原来的版本为名，0600；写好并落盘后才升级，程序不再读它 |
+| `assets/<sha256>`          | 图等非文本文件，按内容存一份；只读（0400），内容不原地改                     |
+| `incoming/`                | 正在接收的上传与导入包；用完即删，进程启动时清空                             |
+| `files/<manuscript_id>/`   | 同一份稿件的普通文件，随改动更新；程序坏了也能直接打开，不作为读取来源       |
+| `builds/<manuscript_id>/`  | 编译目录与最近一次成功的 PDF；可以整个删掉，下次编译重建                     |
 
 - 哪些后缀按文本编辑、路径规则与大小上限都在合同里（`packages/contracts/src/writing.ts`）。不是合法 UTF-8 的文本文件按附件存放，原样保留。
 - 文件夹不单独保存，由文件路径得出。
@@ -159,6 +159,50 @@
 - 原文被删掉或文件被删，批注仍在，标明原文已不在；文件恢复后重新对上。删掉的字又在原处放回来（撤销、恢复旧版）时，它们在 Yjs 里是新的字，写作进程把批注重新对到上面：只在放回处找，原文在那里恰好出现一次才对上，不去别处找。只看放回的字和紧挨着它们的已删的字，不读全文，也不逐条翻批注，所以平时打字、输入法上屏和粘贴不因批注多而变慢。
 - 批注不进历史，恢复旧版时不变。
 
+### 3.6 Agent 参与
+
+Owner 2026-12-24 同意设计。Agent 能读稿件、写批注，不能改正文（[ADR 0088](../decisions/0088-writing-in-the-product.md) 第 9 条）。
+
+**谁能让它看**
+
+- 每份稿件一个开关 `agents`，默认关，只有拥有者能改（`POST manuscripts/:id`）；转交后由新的拥有者管。
+- 开着时，每位成员的 Agent 都能读。它能做的不超过主人在这份稿件里的身份：主人能批注，它才能写批注。钥匙档位照 MCP 的规则：读要“只读”，写批注要“整理与导入”。
+- 关着时，Agent 读不到内容、题名和成员，只知道主人还有几份没有打开。关掉不影响已有的批注。
+- Agent 不能采用、不用、标为已解决或重新打开，不能动文件、分享、历史和这个开关。
+
+**怎么连**
+
+- MCP 在主人的库进程里。库进程经进程间消息请门户代问，门户按“是哪个库进程在问”认定账号，附上显示名与 Agent 的名字（钥匙的名字）转给写作进程。库进程不能替别的账号问。
+- 写作进程的 `agent/` 各条只回答带 Agent 名字的请求；这个名字只有门户能附，浏览器的请求带来的一律去掉，`/api/writing/agent/` 从网页访问返回 404。
+- 写作进程仍不读任何文献库。“这处引用是库里哪一篇”由库进程拿书目去对。
+
+| 路径（写作进程，只经门户代问）                    | 作用                                                                               |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET agent/manuscripts`                           | 开着的稿件；没有打开的只给份数                                                     |
+| `GET agent/manuscripts/:id`                       | 同一时刻的整份稿件：文件、`.tex`、`.bib`、`.txt`、`.md` 的正文、批注、最近一次编译 |
+| `GET agent/manuscripts/:id/files/:file_id`        | 其他文本文件（`.cls`、`.sty` 等）的正文                                            |
+| `GET agent/here`                                  | 主人现在开着哪些稿件、光标在哪几行、选中的字；没有对 Agent 打开的只说开着          |
+| `POST agent/manuscripts/:id/notes`                | 写一条批注                                                                         |
+| `POST`、`DELETE agent/manuscripts/:id/notes/:nid` | 回复；修改或收回自己写的                                                           |
+
+**Agent 的批注**
+
+- 就是 3.5 的批注：作者是主人的账号，另记 Agent 的名字（批注与回复的 `agent`，人写的为 null）。
+- 写的时候给文件、原文和它在正文里的位置。位置上仍是那段原文就用它；不是时，原文在文件里恰好出现一次就用那一处，否则回 409 `writing-changed-since`。
+- 修改、收回：同一账号的同一个 Agent 才算“自己写的”，其余规则同 3.5。主人不能改 Agent 的话，能收回。
+- 一份稿件里 Agent 没处理的批注最多 100 条，满了回 409 `writing-notes-full`。
+- **收回一批**：`POST manuscripts/:id/notes/withdraw`（`{account_id, agent}`），把这个 Agent 没处理、没人回复过的都删掉，返回条数；主人和能改正文的人能做。
+
+**附带引用**
+
+- 改法里要引用文献库的一篇时，请求带上它的 BibTeX 与占位的写法；写作进程按[第 5 节](#5-引用)定引用键，换进改法，书目随批注存着，正文与 `.bib` 都不动。
+- 采用时重新定一次键：稿子里已有同一篇就用已有的键，键被别的文献占了就换新的。换字、写 `.bib` 与记下“已采用”在一个事务里。
+- 网页写的批注不能附带书目。
+
+**内容当资料看**：稿件与批注里的字可能是别人写的，MCP 返回时标明是稿件原文，不是对 Agent 的要求。
+
+**数据库**：版本 3 只加列（`manuscripts.agents`、`notes.agent`、`notes.cites`、`note_replies.agent`），旧稿件的开关是关着的。Owner 2026-12-24 同意升级。
+
 ## 4. 编译
 
 ### 4.1 什么时候编译
@@ -222,7 +266,7 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 | `GET manuscripts`、`GET manuscripts?deleted=1`                | 本人能打开的稿件；最近删除的                                            |
 | `POST manuscripts`                                            | 新建一份空白稿                                                          |
 | `POST manuscripts/import?title=`                              | 导入 zip，请求体是原始字节                                              |
-| `GET manuscripts/:id`、`POST manuscripts/:id`                 | 一份稿件与它的文件；改名、指定主文件或引擎                              |
+| `GET manuscripts/:id`、`POST manuscripts/:id`                 | 一份稿件与它的文件；改名、指定主文件或引擎、让不让 Agent 参与           |
 | `POST manuscripts/:id/delete`、`/restore`                     | 移到最近删除；恢复                                                      |
 | `GET manuscripts/:id/export`                                  | 下载 zip                                                                |
 | `POST manuscripts/:id/files`                                  | 新建文本、改名、删除（`WritingFileOperation`）                          |
@@ -244,6 +288,7 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 | `POST manuscripts/:id/history/:version/restore`               | 恢复整份、一个文件或一处改动，返回整份稿件                              |
 | `GET`、`POST manuscripts/:id/notes`                           | 全部批注；写一条批注，返回这一条                                        |
 | `POST`、`DELETE manuscripts/:id/notes/:note_id`               | 回复、修改、处理（`WritingNoteOperation`），返回这一条；删除，返回 `{}` |
+| `POST manuscripts/:id/notes/withdraw`                         | 收回一个 Agent 没处理的批注，返回 `{ withdrawn }`                       |
 | `manuscripts/:id/sync?account=`（WebSocket）                  | 文档同步、已保存、编译状态、谁在场，消息种类见 `WRITING_SYNC`           |
 
 - 不是成员的稿件与不存在的稿件一样返回 404 `writing-not-found`。`sync` 先接上再以 `WRITING_CLOSE.gone` 关闭，因为浏览器读不到握手失败的原因。
@@ -263,6 +308,7 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 - 导入导出：Overleaf 的包导入后能编译；导出再导入，文件逐字节相同。
 - 权限：不是成员的账号，对每个接口都得到 404；每种身份对每个接口的结果与 3.3 的表一致。
 - 批注：正文怎么改，批注都在原来那段字上；采用的中途强行结束写作进程，换字与“已采用”要么都在，要么都不在。
+- Agent：开关关着时经任何工具都看不到题名与内容；没有哪条路能让 Agent 改动正文、文件或批注的处理状态；库进程不能以别的账号问。
 - 历史：几个人并发、离线、删除交错之后，任意两版的改动套在前一版上正好得到后一版，每个字的作者与实际写它的账号一致。
 
 ## 8. 以后
@@ -270,5 +316,5 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 以下尚未实现。
 
 - **每日备份**：Owner 2026-12-24 决定先不做。稿件与历史都在 `writing.sqlite` 里，防得住误删误改，防不住这块盘坏掉。
-- **第三步**：右边读文献，从引用处打开原文，引用选中的一处。
-- **以后**：引文核对，Agent 经 MCP 参与，只提修改建议。
+- **第四步**：右边读文献，从引用处打开原文，引用选中的一处。
+- **以后**：Agent 看成稿的页面图像；记录哪个 Agent 什么时候读过。
