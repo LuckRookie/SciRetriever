@@ -196,6 +196,8 @@ const problem = (
   message,
   original,
 });
+const NO_PAGES = "No pages of output.",
+  NOTHING_SET = problem("没有生成 PDF：稿件里没有可以排出来的内容。", NO_PAGES);
 
 async function compile(input: CompileInput): Promise<CompileOutput> {
   const texts = new Map(
@@ -240,19 +242,16 @@ async function compile(input: CompileInput): Promise<CompileOutput> {
       if (errors) return failed(problems);
       if (run.result.code !== 0)
         return failed([
-          problem(null, latexmkSummary(run.result.stdout)),
+          // Making no page is a failure to some engines, not to all.
+          run.result.stdout.includes(NO_PAGES)
+            ? NOTHING_SET
+            : problem(null, latexmkSummary(run.result.stdout)),
           ...problems,
         ]);
       const published = await publish(input, run.out);
       return published
         ? { state: "succeeded", engine, problems, ...published }
-        : failed([
-            problem(
-              "没有生成 PDF：稿件里没有可以排出来的内容。",
-              "No pages of output.",
-            ),
-            ...problems,
-          ]);
+        : failed([NOTHING_SET, ...problems]);
     }
   } finally {
     await rm(source, { recursive: true, force: true });

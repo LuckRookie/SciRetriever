@@ -147,7 +147,7 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 | ------------------------------------------------------------- | ------------------------------------------------------------ |
 | `GET status`                                                  | 能不能编译，缺什么                                           |
 | `GET manuscripts`、`GET manuscripts?deleted=1`                | 本人能打开的稿件；最近删除的                                 |
-| `POST manuscripts`                                            | 新建（空白、英文论文、中文论文）                             |
+| `POST manuscripts`                                            | 新建一份空白稿                                               |
 | `POST manuscripts/import?title=`                              | 导入 zip，请求体是原始字节                                   |
 | `GET manuscripts/:id`、`POST manuscripts/:id`                 | 一份稿件与它的文件；改名、指定主文件或引擎                   |
 | `POST manuscripts/:id/delete`、`/restore`                     | 移到最近删除；恢复                                           |

@@ -247,7 +247,6 @@ describe("behind the portal", () => {
     // The page's own fetch sends the library's credentials along; they mean nothing here.
     const made = await call(admin.cookie, "POST", "manuscripts?client_id=x", {
       title: "Ours",
-      template: "blank",
     });
     expect(made.status).toBe(201);
     const manuscript = (await made.json()) as WritingManuscript;
@@ -358,7 +357,6 @@ describe("behind the portal", () => {
     const own = (await (
       await call(bob, "POST", "manuscripts", {
         title: "Bob's",
-        template: "blank",
       })
     ).json()) as WritingManuscript;
     const bobs = new WritingPage(

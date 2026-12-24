@@ -19,7 +19,7 @@ import {
   type WritingCompiler,
 } from "../src/writing/compile/index.js";
 import { runInSandbox } from "../src/writing/compile/sandbox.js";
-import { templateFiles } from "../src/writing/templates.js";
+import { NEW_MANUSCRIPT } from "../src/writing/manuscripts.js";
 
 // Real LaTeX in the real isolated environment, on small manuscripts written
 // here. Skipped where either is missing, as on CI, which has no TeX Live.
@@ -150,18 +150,23 @@ describe.skipIf(!status.available)(
       ).resolves.toEqual([]);
     }, 60_000);
 
-    it.each(["article-en", "article-zh"] as const)(
-      "makes a PDF of a new %s, which cites nothing yet",
-      async (template) => {
-        const files = templateFiles(template, "Edges & 100% {new}");
-        const { state, problems, pdf } = await compile(
-          Object.fromEntries(files.map(({ path, text }) => [path, text])),
-        );
-        expect(problems.filter((p) => p.severity === "error")).toEqual([]);
-        expect([state, pdf?.pages]).toEqual(["succeeded", 1]);
-      },
-      60_000,
-    );
+    it("makes a PDF of a new manuscript once there is a word in it, of any language", async () => {
+      const write = (words: string) =>
+        compile({
+          "main.tex": NEW_MANUSCRIPT.replace(
+            "}\n\n\\end",
+            `}\n${words}\n\\end`,
+          ),
+        });
+      const { state, problems } = await write("");
+      expect([state, problems[0]?.message]).toEqual([
+        "failed",
+        "没有生成 PDF：稿件里没有可以排出来的内容。",
+      ]);
+      const made = await write("\\section{Gaps}\nEdge states 边缘态");
+      expect(made.problems.filter((p) => p.severity === "error")).toEqual([]);
+      expect([made.state, made.pdf?.pages]).toEqual(["succeeded", 1]);
+    }, 60_000);
 
     it("sets Chinese with XeLaTeX", async () => {
       const made = await compile({

@@ -66,13 +66,15 @@ export function headings(source: string): Heading[] {
   return found.map(({ title, rank, at }) => ({ title, level: rank - top, at }));
 }
 
-/** Where the paper itself begins: its title, abstract or first section, past what sets LaTeX up. */
+/** Where the paper itself begins: its title, abstract or first section, else its first line, past what sets LaTeX up. */
 export function paperStart(text: string): number {
   const found =
     /^[^%\n]*?\\(?:(?:title|part|chapter|section)\*?\s*[[{]|begin\{abstract\}|maketitle)/mu.exec(
       text,
-    ) ?? /^[ \t]*\\begin\{document\}[^\n]*\n?/mu.exec(text);
-  return found?.index ?? 0;
+    );
+  if (found) return found.index;
+  const body = /^[ \t]*\\begin\{document\}[^\n]*\n?/mu.exec(text);
+  return body ? body.index + body[0].length : 0;
 }
 
 /** The heading a place is under; -1 before the first. */

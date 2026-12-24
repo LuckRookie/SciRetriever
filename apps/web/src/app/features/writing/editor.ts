@@ -341,6 +341,8 @@ export function createEditor(
           effects: EditorView.scrollIntoView(top, { y: "start", yMargin: 14 }),
           annotations: jumped.of(true),
         });
+      // Ready to write in, unless something else on the page is in use.
+      if (!place && document.activeElement === document.body) view.focus();
     },
     place() {
       if (!shown) return null;

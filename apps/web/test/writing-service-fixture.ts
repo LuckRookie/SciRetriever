@@ -416,11 +416,9 @@ export class WritingService {
       });
     }
     if (path === "/manuscripts") {
-      const { title, template } = parseWritingCreate(request.postDataJSON());
+      const { title } = parseWritingCreate(request.postDataJSON());
       const text =
-        template === "blank"
-          ? "\\documentclass{article}\n\\begin{document}\n\n\\end{document}\n"
-          : (await fixture("main.tex")).toString();
+        "\\documentclass{article}\n\n\\begin{document}\n\n\\end{document}\n";
       return json(this.whole(this.add(title, { "main.tex": text })), 201);
     }
     if (path === "/manuscripts/import") {

@@ -44,9 +44,6 @@ export type WritingRole = (typeof WRITING_ROLES)[number];
 export const WRITING_ENGINES = ["pdflatex", "xelatex", "lualatex"] as const;
 export type WritingEngine = (typeof WRITING_ENGINES)[number];
 
-export const WRITING_TEMPLATES = ["blank", "article-en", "article-zh"] as const;
-export type WritingTemplate = (typeof WRITING_TEMPLATES)[number];
-
 /**
  * A path inside a manuscript: `/` between names, no leading one, no `.` or
  * `..`, no name starting with a dot, no control character or backslash.
@@ -72,10 +69,7 @@ export function writingPath(value: unknown): string | null {
 const title = str({ min: 1, max: 500 });
 const path = str({ min: 1, max: 512 });
 
-const createSchema = obj({
-  title,
-  template: enumOf(WRITING_TEMPLATES),
-});
+const createSchema = obj({ title });
 export type WritingCreateRequest = Infer<typeof createSchema>;
 export const parseWritingCreate = (value: unknown): WritingCreateRequest =>
   parseSchema(createSchema, value);

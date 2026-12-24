@@ -137,11 +137,6 @@
     flex: none;
     color: var(--fg2);
   }
-  .writing-new {
-    display: grid;
-    gap: var(--space-5);
-    min-width: min(440px, 80vw);
-  }
 
   .writing-manuscript {
     display: flex;

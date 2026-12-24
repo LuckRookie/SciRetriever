@@ -122,11 +122,8 @@ export class WritingAccount {
     });
   }
 
-  async create(
-    template = "blank",
-    title = "A paper",
-  ): Promise<WritingManuscript> {
-    const answer = await this.call("POST", "manuscripts", { title, template });
+  async create(title = "A paper"): Promise<WritingManuscript> {
+    const answer = await this.call("POST", "manuscripts", { title });
     expect(answer.status).toBe(201);
     return answer.json as WritingManuscript;
   }

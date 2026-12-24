@@ -53,16 +53,19 @@ it("lists, creates, imports, deletes and restores manuscripts", () =>
     await page.goto(`${w.origin}/?view=write`);
     await page.getByText("还没有稿件。").waitFor();
     await page.getByRole("button", { name: "新建稿件" }).first().click();
-    await page.getByRole("textbox", { name: "题名" }).fill("Ribbons");
-    await page.keyboard.press("Enter");
+    // An empty page at once, with the cursor in it.
     await editor(page).waitFor();
-    // The paper itself comes first, not what sets LaTeX up.
-    const title = (await page
-      .locator(".cm-line", { hasText: "\\title{" })
-      .boundingBox())!;
-    const pane = (await page.locator(".writing-source").boundingBox())!;
-    expect(title.y - pane.y).toBeGreaterThanOrEqual(0);
-    expect(title.y - pane.y).toBeLessThan(20);
+    await page.locator(".cm-editor.cm-focused").waitFor();
+    await page.keyboard.type("Ribbons 纳米带");
+    await expect
+      .poll(() =>
+        [...service.manuscripts.values()].map((one) =>
+          service.text(one, "main.tex").toString(),
+        ),
+      )
+      .toEqual([
+        "\\documentclass{article}\n\n\\begin{document}\nRibbons 纳米带\n\\end{document}\n",
+      ]);
 
     await page
       .getByRole("button", { name: "写作", exact: true })
@@ -85,7 +88,7 @@ it("lists, creates, imports, deletes and restores manuscripts", () =>
       .click();
     const rows = page.getByRole("table", { name: "稿件" }).getByRole("row");
     await expect.poll(() => rows.count()).toBe(3);
-    await page.getByRole("button", { name: "Ribbons的操作" }).click();
+    await page.getByRole("button", { name: "未命名稿件的操作" }).click();
     await page.getByRole("menuitem", { name: "删除" }).click();
     await expect.poll(() => rows.count()).toBe(2);
     // Its tab goes with it.

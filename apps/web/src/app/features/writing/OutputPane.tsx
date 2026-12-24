@@ -181,6 +181,24 @@ function CompileState({
   return pdf ? <Compiled at={pdf.at} pages={pdf.pages} /> : null;
 }
 
+/** What stands where the PDF will be, before there is one. */
+function notYet(
+  { latest }: WritingCompileStatus,
+  problems: readonly LocatedProblem[],
+): string {
+  if (!latest) return "还没有编译。停笔 2 秒后自动编译，也可以按 Ctrl+S。";
+  if (latest.state !== "failed" && latest.state !== "timed-out")
+    return "成稿出来后显示在这里。";
+  // An error of no one place, such as a page with nothing on it yet, is said here.
+  const errors = problems.filter((one) => one.problem.severity === "error");
+  return (
+    (errors.some((one) => one.at)
+      ? null
+      : errors.find((one) => one.problem.message)?.problem.message) ??
+    "还没有编译成功过，改好标出的地方后会自动再编译。"
+  );
+}
+
 /** 成稿 (page specs “稿件页”): how the compile stands, over the last PDF that came of it. */
 export function OutputPane({
   session,
@@ -274,14 +292,7 @@ export function OutputPane({
           handle={handle}
         />
       ) : cannot || !compile ? null : (
-        <p className="writing-note">
-          {compile.latest?.state === "failed" ||
-          compile.latest?.state === "timed-out"
-            ? "还没有编译成功过，改好标出的地方后会自动再编译。"
-            : compile.latest
-              ? "成稿出来后显示在这里。"
-              : "还没有编译。停笔 2 秒后自动编译，也可以按 Ctrl+S。"}
-        </p>
+        <p className="writing-note">{notYet(compile, problems)}</p>
       )}
       <Dialog
         title="编译记录"

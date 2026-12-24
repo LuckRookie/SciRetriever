@@ -235,10 +235,7 @@ describe("importing", () => {
 
 describe("files", () => {
   it("are made, moved and deleted, and no two have one path", async () => {
-    const { manuscript_id: id, files } = await ann.create(
-      "article-en",
-      "50% & more_",
-    );
+    const { manuscript_id: id, files } = await ann.create();
     const main = files.find((f) => f.path === "main.tex")!;
     const change = (operation: Record<string, unknown>) =>
       ann.call("POST", `manuscripts/${id}/files`, operation);
@@ -250,16 +247,12 @@ describe("files", () => {
       );
 
     expect(
-      (
-        await ann.call("GET", `manuscripts/${id}/files/${main.file_id}`)
-      ).bytes.toString(),
-    ).toContain("\\title{50\\% \\& more\\_}");
-    expect(
       paths(
         (await change({ operation: "create", path: "Main.tex" }))
           .json as WritingManuscript,
       ),
     ).toContain("Main.tex");
+    await change({ operation: "create", path: "refs.bib" });
     for (const [path, status] of [
       ["main.tex", 409],
       ["main.tex/a.tex", 409],

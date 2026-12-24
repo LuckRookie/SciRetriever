@@ -24,7 +24,7 @@ it("opens at the paper, past what sets LaTeX up", () => {
     "\\section*{One}",
   );
   expect(start(`${setup}\\begin{document}\n\\input{body}\n`)).toBe(
-    "\\begin{document}",
+    "\\input{body}",
   );
   expect(start("Only words.")).toBe("Only words.");
 });

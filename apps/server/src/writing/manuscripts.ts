@@ -33,7 +33,6 @@ import { bibliographyPath, isBib, isTex, mainFile } from "./latex.js";
 import { pathTaken } from "./paths.js";
 import type { Rooms } from "./rooms.js";
 import type { WritingStore } from "./store.js";
-import { templateFiles } from "./templates.js";
 
 type Row = NonNullable<ReturnType<WritingStore["row"]>>;
 
@@ -52,6 +51,18 @@ function validPath(value: string): string {
   if (path === null) throw new WritingError("writing-path-invalid");
   return path;
 }
+
+/**
+ * What a new manuscript starts with: an empty page. `ctex` lets Chinese be
+ * written at once; its plain scheme leaves an English paper as it would be.
+ */
+export const NEW_MANUSCRIPT = `\\documentclass{article}
+\\usepackage[scheme=plain]{ctex}
+
+\\begin{document}
+
+\\end{document}
+`;
 
 /** What can be done with manuscripts, each time for one account. */
 export class Manuscripts {
@@ -126,14 +137,10 @@ export class Manuscripts {
   }
 
   create(accountId: string, request: WritingCreateRequest): WritingManuscript {
-    const title = titleOf(request.title);
     return this.add(
       accountId,
-      title,
-      templateFiles(request.template, title).map(({ path, text }) => ({
-        path,
-        content: { kind: "text", text },
-      })),
+      titleOf(request.title),
+      [{ path: "main.tex", content: { kind: "text", text: NEW_MANUSCRIPT } }],
       [],
     );
   }

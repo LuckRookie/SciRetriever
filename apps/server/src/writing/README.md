@@ -14,7 +14,7 @@
 - [assets.ts](assets.ts)：附件的接收与按内容存放；[mirror.ts](mirror.ts)：`files/` 下的普通文件；[paths.ts](paths.ts)：路径是否已被占用。
 - [archive.ts](archive.ts)、[zip-read.ts](zip-read.ts)：导入与导出。
 - [bibtex.ts](bibtex.ts)、[citations.ts](citations.ts)、[surnames.ts](surnames.ts)：书目条目、认同一篇、起引用键。
-- [latex.ts](latex.ts)：主文件、书目文件与引用数；[templates.ts](templates.ts)：新稿件的内容。
+- [latex.ts](latex.ts)：主文件、书目文件与引用数。
 - [compiling.ts](compiling.ts)：什么时候编译、排队与取消、记录结果；[lines.ts](lines.ts)：行号随后来的改动换算。
 - [compile/](compile/README.md)：编译一次：隔离环境、引擎、日志与位置对应。
 

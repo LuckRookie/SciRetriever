@@ -9,7 +9,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   WritingImportResult,
   WritingManuscriptSummary,
-  WritingTemplate,
 } from "@sciretriever/contracts";
 import {
   Button,
@@ -20,10 +19,7 @@ import {
   LocalTime,
   Menu,
   PageHeader,
-  Radio,
-  RadioGroup,
   Skeleton,
-  TextField,
 } from "../../components/index.js";
 import {
   createManuscript,
@@ -113,13 +109,24 @@ function ManuscriptList({
   onImported: (result: WritingImportResult) => void;
 }) {
   const list = useQuery(manuscriptsQuery(false)),
-    deleted = useQuery(manuscriptsQuery(true)),
     actions = useManuscriptActions(),
     shell = useShell();
   const [creating, setCreating] = useState(false),
     [importing, setImporting] = useState<string | null>(null),
     [over, setOver] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const create = async () => {
+    if (creating) return;
+    setCreating(true);
+    try {
+      const made = await createManuscript({ title: "未命名稿件" });
+      onOpen(made.manuscript_id, made.title);
+    } catch (error) {
+      shell.notify(`没有新建：${errorMessage(error)}`);
+    } finally {
+      setCreating(false);
+    }
+  };
   const take = async (file: File | undefined) => {
     if (!file || importing) return;
     if (!/\.zip$/iu.test(file.name))
@@ -161,7 +168,7 @@ function ManuscriptList({
       >
         导入 Overleaf 项目
       </Button>
-      <Button variant="primary" onPress={() => setCreating(true)}>
+      <Button variant="primary" isPending={creating} onPress={create}>
         新建稿件
       </Button>
     </div>
@@ -218,41 +225,48 @@ function ManuscriptList({
         <EmptyState
           title="还没有稿件。"
           description="也可以导入从 Overleaf 下载的项目。"
-          action={<Button onPress={() => setCreating(true)}>新建稿件</Button>}
+          action={
+            <Button isPending={creating} onPress={create}>
+              新建稿件
+            </Button>
+          }
         />
       )}
-      {deleted.data?.length ? (
-        <div className="writing-deleted">
-          <Disclosure title={`最近删除（${deleted.data.length}）`}>
-            <ul>
-              {deleted.data.map((item) => (
-                <li key={item.manuscript_id}>
-                  <span className="writing-title">{item.title}</span>
-                  <small>
-                    <LocalTime value={item.deleted_at} /> 删除
-                  </small>
-                  <Button
-                    size="compact"
-                    aria-label={`恢复：${item.title}`}
-                    onPress={() => actions.restore(item.manuscript_id)}
-                  >
-                    恢复
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          </Disclosure>
-        </div>
-      ) : null}
-      {creating ? (
-        <NewManuscript
-          onClose={() => setCreating(false)}
-          onCreated={(item) => onOpen(item.manuscript_id, item.title)}
-        />
-      ) : null}
+      <Deleted actions={actions} />
       {actions.dialog}
     </section>
   );
+}
+
+function Deleted({
+  actions,
+}: {
+  actions: ReturnType<typeof useManuscriptActions>;
+}) {
+  const deleted = useQuery(manuscriptsQuery(true));
+  return deleted.data?.length ? (
+    <div className="writing-deleted">
+      <Disclosure title={`最近删除（${deleted.data.length}）`}>
+        <ul>
+          {deleted.data.map((item) => (
+            <li key={item.manuscript_id}>
+              <span className="writing-title">{item.title}</span>
+              <small>
+                <LocalTime value={item.deleted_at} /> 删除
+              </small>
+              <Button
+                size="compact"
+                aria-label={`恢复：${item.title}`}
+                onPress={() => actions.restore(item.manuscript_id)}
+              >
+                恢复
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </Disclosure>
+    </div>
+  ) : null;
 }
 
 function ManuscriptRow({
@@ -294,77 +308,5 @@ function ManuscriptRow({
         />
       </span>
     </div>
-  );
-}
-
-function NewManuscript({
-  onClose,
-  onCreated,
-}: {
-  onClose: () => void;
-  onCreated: (item: WritingManuscriptSummary) => void;
-}) {
-  const [title, setTitle] = useState(""),
-    [template, setTemplate] = useState<WritingTemplate>("article-en"),
-    [failure, setFailure] = useState<string | null>(null),
-    [pending, setPending] = useState(false);
-  const create = async () => {
-    if (!title.trim() || pending) return;
-    setPending(true);
-    try {
-      onCreated(await createManuscript({ title: title.trim(), template }));
-    } catch (error) {
-      setFailure(errorMessage(error));
-      setPending(false);
-    }
-  };
-  return (
-    <Dialog
-      title="新建稿件"
-      isOpen
-      onOpenChange={(open) => {
-        if (!open && !pending) onClose();
-      }}
-      footer={
-        <>
-          <Button onPress={onClose} isDisabled={pending}>
-            取消
-          </Button>
-          <Button
-            variant="primary"
-            isPending={pending}
-            isDisabled={!title.trim()}
-            onPress={create}
-          >
-            新建
-          </Button>
-        </>
-      }
-    >
-      <div className="writing-new">
-        <TextField
-          label="题名"
-          width="full"
-          value={title}
-          onChange={setTitle}
-          autoFocus
-          {...(failure ? { errorMessage: failure } : {})}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing)
-              void create();
-          }}
-        />
-        <RadioGroup
-          label="从什么开始"
-          segmented
-          value={template}
-          onChange={(value) => setTemplate(value as WritingTemplate)}
-        >
-          <Radio value="article-en">英文论文</Radio>
-          <Radio value="article-zh">中文论文</Radio>
-          <Radio value="blank">空白</Radio>
-        </RadioGroup>
-      </div>
-    </Dialog>
   );
 }
