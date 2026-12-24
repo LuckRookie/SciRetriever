@@ -1,0 +1,175 @@
+import {
+  closeSync,
+  constants,
+  fsyncSync,
+  openSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
+import { dirname } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+
+const SCHEMA_VERSION = 2;
+
+const MEMBERS = `
+CREATE TABLE members(
+  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
+  account_id TEXT NOT NULL REFERENCES people(account_id),
+  role TEXT NOT NULL CHECK(role IN ('owner','editor','reviewer','viewer')),
+  added_at TEXT NOT NULL,
+  PRIMARY KEY(manuscript_id, account_id)
+) STRICT;
+CREATE INDEX members_account ON members(account_id);
+`;
+
+/** A version has a row in `version_files` for each file that differs from the one before it. */
+const HISTORY = `
+CREATE TABLE versions(
+  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
+  version INTEGER NOT NULL,
+  began TEXT NOT NULL,
+  at TEXT NOT NULL,
+  name TEXT,
+  reason TEXT NOT NULL CHECK(reason IN ('created','imported','written','restored')),
+  restored TEXT,
+  by TEXT NOT NULL,
+  PRIMARY KEY(manuscript_id, version)
+) STRICT;
+CREATE TABLE version_files(
+  manuscript_id TEXT NOT NULL,
+  file_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('text','asset')),
+  sha256 TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  deleted INTEGER NOT NULL CHECK(deleted IN (0,1)),
+  by TEXT,
+  steps BLOB NOT NULL,
+  state TEXT CHECK(state IN ('added','changed','deleted')),
+  inserted_chars INTEGER NOT NULL,
+  deleted_chars INTEGER NOT NULL,
+  PRIMARY KEY(manuscript_id, file_id, version),
+  FOREIGN KEY(manuscript_id, version) REFERENCES versions(manuscript_id, version)
+) STRICT;
+CREATE INDEX version_files_version ON version_files(manuscript_id, version);
+CREATE TABLE version_texts(
+  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
+  sha256 TEXT NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY(manuscript_id, sha256)
+) STRICT;
+`;
+
+const TABLES = `
+CREATE TABLE people(
+  account_id TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL
+) STRICT;
+CREATE TABLE manuscripts(
+  manuscript_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  main_file TEXT,
+  engine TEXT CHECK(engine IN ('pdflatex','xelatex','lualatex')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT REFERENCES people(account_id),
+  deleted_at TEXT,
+  cited INTEGER NOT NULL DEFAULT 0,
+  missing_citations INTEGER NOT NULL DEFAULT 0,
+  settled_seq INTEGER NOT NULL DEFAULT 0
+) STRICT;
+${MEMBERS}
+CREATE TABLE document_updates(
+  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
+  seq INTEGER NOT NULL,
+  account_id TEXT NOT NULL REFERENCES people(account_id),
+  at TEXT NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY(manuscript_id, seq)
+) STRICT;
+CREATE TABLE document_merged(
+  manuscript_id TEXT PRIMARY KEY REFERENCES manuscripts(manuscript_id),
+  seq INTEGER NOT NULL,
+  data BLOB NOT NULL
+) STRICT;
+CREATE TABLE assets(
+  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
+  sha256 TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  added_at TEXT NOT NULL,
+  added_by TEXT NOT NULL REFERENCES people(account_id),
+  PRIMARY KEY(manuscript_id, sha256)
+) STRICT;
+CREATE TABLE compiles(
+  compile_id TEXT PRIMARY KEY,
+  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
+  state TEXT NOT NULL CHECK(state IN ('succeeded','failed','timed-out')),
+  engine TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL,
+  problems TEXT NOT NULL,
+  content_sha256 TEXT NOT NULL,
+  pdf_path TEXT,
+  pdf_pages INTEGER,
+  pdf_bytes INTEGER,
+  bbl_path TEXT,
+  sources TEXT
+) STRICT;
+CREATE INDEX compiles_manuscript ON compiles(manuscript_id, finished_at);
+${HISTORY}`;
+
+const FROM_1 = `
+ALTER TABLE members RENAME TO members_1;
+DROP INDEX members_account;
+${MEMBERS}
+INSERT INTO members SELECT * FROM members_1 ORDER BY rowid;
+DROP TABLE members_1;
+${HISTORY}`;
+
+/** A new name in a folder survives a power cut only once the folder is synced. */
+export function syncFolder(path: string): void {
+  const fd = openSync(path, constants.O_RDONLY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The tables as this version needs them; a database of version 1 is copied before it is touched. */
+export function prepareSchema(
+  db: DatabaseSync,
+  path: string,
+  transaction: (run: () => void) => void,
+): void {
+  const { user_version: version } = db.prepare("PRAGMA user_version").get() as {
+    user_version: number;
+  };
+  if (version === SCHEMA_VERSION) return;
+  if (version > 1) throw new Error(`writing-schema-unsupported: ${version}`);
+  if (version === 1) copyAside(db, `${path}.v1`);
+  transaction(() =>
+    db.exec(
+      `${version ? FROM_1 : TABLES} PRAGMA user_version=${SCHEMA_VERSION};`,
+    ),
+  );
+}
+
+/**
+ * By SQLite itself: opening and closing the file beside it would give up the
+ * lock that keeps other processes out.
+ */
+function copyAside(db: DatabaseSync, copy: string): void {
+  const unfinished = `${copy}.tmp`;
+  rmSync(unfinished, { force: true });
+  const file = openSync(unfinished, "wx", 0o600);
+  try {
+    db.prepare("VACUUM INTO ?").run(unfinished);
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+  renameSync(unfinished, copy);
+  syncFolder(dirname(copy));
+}

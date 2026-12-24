@@ -10,7 +10,11 @@
 - [manuscripts.ts](manuscripts.ts)：稿件能做的每件事，每次都先核对这个账号的身份；[errors.ts](errors.ts) 是拒绝的代码与状态。
 - [rooms.ts](rooms.ts)：正在用的稿件。改动的接收、落盘、转发与“已保存”。
 - [document.ts](document.ts)：Yjs 文档里的文件：读出、改动，以及页面的一次改动是否只动了文字。
-- [store.ts](store.ts)：`writing.sqlite`，表与全部读写。
+- [presence.ts](presence.ts)：谁开着稿件、光标在哪里；[message.ts](message.ts)：发给页面的一条消息。
+- [store.ts](store.ts)：`writing.sqlite` 的读写；[schema.ts](schema.ts)：表，以及从版本 1 升级。
+- [history.ts](history.ts)：什么时候留一版、比较、恢复；[history-store.ts](history-store.ts)：历史的表。
+- [versions.ts](versions.ts)：逐条重放，得出一版里每个文件的改动；两版之间一个文件的改动。
+- [changes.ts](changes.ts)：一段文字的改动怎样合成、撤回一处时换算位置，纯函数。
 - [assets.ts](assets.ts)：附件的接收与按内容存放；[mirror.ts](mirror.ts)：`files/` 下的普通文件；[paths.ts](paths.ts)：路径是否已被占用。
 - [archive.ts](archive.ts)、[zip-read.ts](zip-read.ts)：导入与导出。
 - [bibtex.ts](bibtex.ts)、[citations.ts](citations.ts)、[surnames.ts](surnames.ts)：书目条目、认同一篇、起引用键。
@@ -22,6 +26,8 @@
 
 - **先落盘，再告诉别人**：改动提交到 `writing.sqlite` 之后，才转给其他页面、才回报条数。提交失败的稿件整份移出内存，页面断开，重连时补发。
 - 页面只能改文件里的文字；增删改名只由本进程做。不合规的改动不留在内存里。
+- 逐条的改动只在留成一版的同一个事务里并掉；历史失败不影响保存。
+- 身份能做什么只在 `manuscripts.ts` 判断；身份一变，那个人的页面立刻断开。
 - 附件先写好、同步到磁盘，再写引用它的那条记录。
 - `files/` 不作为读取来源，写它失败不影响保存。
 

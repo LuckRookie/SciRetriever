@@ -1,7 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import type { WritingPeople } from "@sciretriever/contracts";
 import type { PortalIdentity } from "./access.js";
-import type { PortalProxy } from "./portal-proxy.js";
+import type { AccountStore } from "./account-store.js";
+import type { ForwardedIdentity, PortalProxy } from "./portal-proxy.js";
 
 export interface PortalWriting {
   /**
@@ -19,7 +21,7 @@ const refusal = (status: string, code: string) => {
   return `HTTP/1.1 ${status}\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
 };
 
-function refuse(response: ServerResponse, status: number, code: string): void {
+function answer(response: ServerResponse, status: number, body: unknown): void {
   if (response.destroyed || response.writableEnded) return;
   if (response.headersSent) {
     response.destroy();
@@ -30,8 +32,11 @@ function refuse(response: ServerResponse, status: number, code: string): void {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
   });
-  response.end(JSON.stringify({ code }));
+  response.end(JSON.stringify(body));
 }
+
+const refuse = (response: ServerResponse, status: number, code: string) =>
+  answer(response, status, { code });
 
 interface Forward {
   readonly writing: PortalWriting;
@@ -46,9 +51,11 @@ export async function forwardWritingHttp(
   params: Forward & {
     readonly response: ServerResponse;
     readonly origin: string;
+    readonly accounts: Pick<AccountStore, "listAccounts" | "findAccountById">;
   },
 ): Promise<void> {
-  const { writing, proxy, request, response, identity } = params;
+  const { writing, proxy, request, response, accounts } = params;
+  let identity: ForwardedIdentity = params.identity;
   if (
     request.method !== "GET" &&
     request.method !== "HEAD" &&
@@ -56,6 +63,30 @@ export async function forwardWritingHttp(
   ) {
     refuse(response, 403, "origin-not-allowed");
     return;
+  }
+  // The writing process reads no accounts: who there is, is answered here.
+  const { pathname } = new URL(request.url ?? "/", "http://portal");
+  if (request.method === "GET" && pathname === "/api/writing/people") {
+    answer(response, 200, {
+      people: accounts
+        .listAccounts()
+        .filter((account) => account.status === "active")
+        .map(({ account_id, display_name }) => ({ account_id, display_name })),
+    } satisfies WritingPeople);
+    return;
+  }
+  const other =
+    request.method === "PUT" &&
+    /^\/api\/writing\/manuscripts\/[^/]+\/members\/([^/]+)$/u.exec(
+      pathname,
+    )?.[1];
+  if (other) {
+    const account = accounts.findAccountById(other);
+    if (account?.status !== "active") {
+      refuse(response, 404, "writing-person-not-found");
+      return;
+    }
+    identity = { ...identity, personName: account.display_name };
   }
   // A process that has just died is found out by connecting to it: once more.
   for (let attempt = 0; attempt < 2; attempt++) {

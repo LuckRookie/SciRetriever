@@ -1,11 +1,4 @@
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-} from "node:fs";
+import { chmodSync, closeSync, constants, mkdirSync, openSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
@@ -15,73 +8,8 @@ import type {
   WritingProblem,
   WritingRole,
 } from "@sciretriever/contracts";
-
-const SCHEMA_VERSION = 1;
-
-const DDL = `
-CREATE TABLE people(
-  account_id TEXT PRIMARY KEY,
-  display_name TEXT NOT NULL
-) STRICT;
-CREATE TABLE manuscripts(
-  manuscript_id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
-  main_file TEXT,
-  engine TEXT CHECK(engine IN ('pdflatex','xelatex','lualatex')),
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  updated_by TEXT REFERENCES people(account_id),
-  deleted_at TEXT,
-  cited INTEGER NOT NULL DEFAULT 0,
-  missing_citations INTEGER NOT NULL DEFAULT 0,
-  settled_seq INTEGER NOT NULL DEFAULT 0
-) STRICT;
-CREATE TABLE members(
-  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
-  account_id TEXT NOT NULL REFERENCES people(account_id),
-  role TEXT NOT NULL CHECK(role IN ('owner','editor','viewer')),
-  added_at TEXT NOT NULL,
-  PRIMARY KEY(manuscript_id, account_id)
-) STRICT;
-CREATE INDEX members_account ON members(account_id);
-CREATE TABLE document_updates(
-  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
-  seq INTEGER NOT NULL,
-  account_id TEXT NOT NULL REFERENCES people(account_id),
-  at TEXT NOT NULL,
-  data BLOB NOT NULL,
-  PRIMARY KEY(manuscript_id, seq)
-) STRICT;
-CREATE TABLE document_merged(
-  manuscript_id TEXT PRIMARY KEY REFERENCES manuscripts(manuscript_id),
-  seq INTEGER NOT NULL,
-  data BLOB NOT NULL
-) STRICT;
-CREATE TABLE assets(
-  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
-  sha256 TEXT NOT NULL,
-  bytes INTEGER NOT NULL,
-  added_at TEXT NOT NULL,
-  added_by TEXT NOT NULL REFERENCES people(account_id),
-  PRIMARY KEY(manuscript_id, sha256)
-) STRICT;
-CREATE TABLE compiles(
-  compile_id TEXT PRIMARY KEY,
-  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
-  state TEXT NOT NULL CHECK(state IN ('succeeded','failed','timed-out')),
-  engine TEXT NOT NULL,
-  started_at TEXT NOT NULL,
-  finished_at TEXT NOT NULL,
-  problems TEXT NOT NULL,
-  content_sha256 TEXT NOT NULL,
-  pdf_path TEXT,
-  pdf_pages INTEGER,
-  pdf_bytes INTEGER,
-  bbl_path TEXT,
-  sources TEXT
-) STRICT;
-CREATE INDEX compiles_manuscript ON compiles(manuscript_id, finished_at);
-`;
+import { HistoryStore } from "./history-store.js";
+import { prepareSchema, syncFolder } from "./schema.js";
 
 interface ManuscriptRow {
   readonly manuscript_id: string;
@@ -169,23 +97,17 @@ function compileRecord(row: Record<string, unknown>): CompileRecord {
   };
 }
 
-/** A new name in a folder survives a power cut only once the folder is synced. */
-export function syncFolder(path: string): void {
-  const fd = openSync(path, constants.O_RDONLY);
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /**
  * `writing.sqlite`: every manuscript, whose it is and what is in it. Only the
  * writing process opens it, with an exclusive lock, so that one left over from
  * a killed service cannot write beside its successor.
  */
 export class WritingStore {
-  private constructor(private readonly db: DatabaseSync) {}
+  readonly history: HistoryStore;
+
+  private constructor(private readonly db: DatabaseSync) {
+    this.history = new HistoryStore(db, (run) => this.transaction(run));
+  }
 
   static open(root: string): WritingStore {
     mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -206,15 +128,7 @@ export class WritingStore {
         "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
       );
       const store = new WritingStore(db);
-      store.transaction(() => {
-        const { user_version: version } = db
-          .prepare("PRAGMA user_version")
-          .get() as { user_version: number };
-        if (version === 0)
-          db.exec(`${DDL} PRAGMA user_version=${SCHEMA_VERSION};`);
-        else if (version !== SCHEMA_VERSION)
-          throw new Error(`writing-schema-unsupported: ${version}`);
-      });
+      prepareSchema(db, path, (run) => store.transaction(run));
       return store;
     } catch (error) {
       db.close();
@@ -247,6 +161,14 @@ export class WritingStore {
          WHERE display_name <> excluded.display_name`,
       )
       .run(accountId, displayName);
+  }
+
+  /** The display name of someone who was here. */
+  nameOf(accountId: string): string {
+    const row = this.db
+      .prepare("SELECT display_name FROM people WHERE account_id = ?")
+      .get(accountId) as { display_name: string } | undefined;
+    return row?.display_name ?? accountId;
   }
 
   create(input: {
@@ -312,9 +234,33 @@ export class WritingStore {
     return this.db
       .prepare(
         `SELECT account_id, display_name, role FROM members JOIN people USING(account_id)
-         WHERE manuscript_id = ? ORDER BY role = 'owner' DESC, added_at, account_id`,
+         WHERE manuscript_id = ? ORDER BY added_at, members.rowid`,
       )
       .all(manuscriptId) as unknown as WritingMember[];
+  }
+
+  /** Someone new, or what they may do now; a new owner makes an editor of the one before. */
+  setMember(manuscriptId: string, accountId: string, role: WritingRole): void {
+    this.transaction(() => {
+      if (role === "owner")
+        this.db
+          .prepare(
+            "UPDATE members SET role = 'editor' WHERE manuscript_id = ? AND role = 'owner'",
+          )
+          .run(manuscriptId);
+      this.db
+        .prepare(
+          `INSERT INTO members VALUES(?, ?, ?, ?)
+           ON CONFLICT DO UPDATE SET role = excluded.role`,
+        )
+        .run(manuscriptId, accountId, role, new Date().toISOString());
+    });
+  }
+
+  removeMember(manuscriptId: string, accountId: string): void {
+    this.db
+      .prepare("DELETE FROM members WHERE manuscript_id = ? AND account_id = ?")
+      .run(manuscriptId, accountId);
   }
 
   setDetails(
@@ -351,7 +297,8 @@ export class WritingStore {
   /** The document as the updates that make it up, oldest first. */
   document(manuscriptId: string): {
     readonly seq: number;
-    readonly loose: number;
+    /** The last one a version has taken in. */
+    readonly kept: number;
     readonly updates: readonly Uint8Array[];
   } {
     const merged = this.db
@@ -364,7 +311,7 @@ export class WritingStore {
       .all(manuscriptId) as unknown as { seq: number; data: Uint8Array }[];
     return {
       seq: rows.at(-1)?.seq ?? merged?.seq ?? 0,
-      loose: rows.length,
+      kept: merged?.seq ?? 0,
       updates: [...(merged ? [merged.data] : []), ...rows.map((r) => r.data)],
     };
   }
@@ -412,20 +359,6 @@ export class WritingStore {
       )
       .run(at, by, manuscriptId);
     return seq;
-  }
-
-  /** One update in place of all up to `seq`. */
-  merge(manuscriptId: string, seq: number, data: Uint8Array): void {
-    this.transaction(() => {
-      this.db
-        .prepare("INSERT OR REPLACE INTO document_merged VALUES(?, ?, ?)")
-        .run(manuscriptId, seq, data);
-      this.db
-        .prepare(
-          "DELETE FROM document_updates WHERE manuscript_id = ? AND seq <= ?",
-        )
-        .run(manuscriptId, seq);
-    });
   }
 
   settled(

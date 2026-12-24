@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import type {
   WritingManuscript,
   WritingManuscriptList,
+  WritingPeople,
 } from "@sciretriever/contracts";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -106,6 +107,50 @@ describe("killed at any moment", () => {
     }
   });
 
+  it("has a history without a gap or a repetition", async () => {
+    const at = await home();
+    const ann = new WritingAccount(join(at, "w.sock"), "Ann");
+    let child = await launch(at);
+    const { manuscript_id: id, files } = await ann.create();
+    let written = "";
+    for (let round = 0; round < 8; round++) {
+      const page = await ann.open(id).ready();
+      const text = page.text();
+      if (round === 0) text.delete(0, text.length);
+      for (let i = 0; i < 40; i++) text.insert(text.length, `${round}.${i} `);
+      written = text.toString();
+      await page.allSaved();
+      // Killed while a version is being made, at one moment or another.
+      const asked = ann.history(id).catch(() => null);
+      await new Promise((done) => setTimeout(done, round));
+      await kill(child);
+      await asked;
+      child = await launch(at);
+    }
+    const versions = await ann.history(id);
+    const newest = versions[0]!.version;
+    expect(versions.map((v) => v.version)).toEqual(
+      Array.from({ length: newest }, (_, i) => newest - i),
+    );
+    let before = "";
+    for (let v = 1; v <= newest; v++) {
+      const { files: changed } = await ann.changes(id, v - 1, v);
+      const pieces = (not: string) =>
+        changed[0]!
+          .changes!.filter((change) => change.kind !== not)
+          .map((change) => change.text)
+          .join("");
+      expect(pieces("insert")).toBe(before);
+      before = pieces("delete");
+    }
+    expect(before).toBe(written);
+    const now = await ann.call(
+      "GET",
+      `manuscripts/${id}/files/${files[0]!.file_id}`,
+    );
+    expect(now.bytes.toString()).toBe(written);
+  });
+
   it("is sound also when nothing was said yet, and takes what the page still has", async () => {
     const at = await home();
     const ann = new WritingAccount(join(at, "w.sock"), "Ann");
@@ -188,13 +233,18 @@ describe("behind the portal", () => {
       proxy: {
         forwardHttp: () => Promise.reject(new Error("forwarded")),
       } as unknown as PortalProxy,
-      request: { method: "GET", headers: {} } as IncomingMessage,
+      request: {
+        method: "GET",
+        url: "/api/writing/status",
+        headers: {},
+      } as IncomingMessage,
       response: {
         writeHead: (status: number) => statuses.push(status),
         end: () => undefined,
       } as unknown as ServerResponse,
       origin: "http://x",
       identity: { accountId: "a", role: "member", actor: "a" },
+      accounts: { listAccounts: () => [], findAccountById: () => null },
       allowed: () => false,
     });
     expect(statuses).toEqual([401]);
@@ -319,6 +369,39 @@ describe("behind the portal", () => {
     const theirs = connect(bob);
     await expect.poll(() => theirs.closed).toBe(4404);
 
+    // Who there is, the portal says; a name sent along vouches for nobody.
+    const people = async (cookie: string) =>
+      ((await (await call(cookie, "GET", "people")).json()) as WritingPeople)
+        .people;
+    const both = [
+      { account_id: server.accountId, display_name: "管理员" },
+      { account_id: bobId, display_name: "鲍勃" },
+    ];
+    expect(await people(bob)).toHaveLength(2);
+    expect(await people(bob)).toEqual(expect.arrayContaining(both));
+    const share = (accountId: string, role = "editor") =>
+      call(
+        admin.cookie,
+        "PUT",
+        `manuscripts/${id}/members/${accountId}`,
+        { role },
+        { Origin: origin, "X-Sciretriever-Person-Name": "x" },
+      );
+    const joined = (await (await share(bobId)).json()) as WritingManuscript;
+    expect(joined.members.map((m) => [m.display_name, m.role])).toEqual([
+      ["管理员", "owner"],
+      ["鲍勃", "editor"],
+    ]);
+    expect((await call(bob, "GET", `manuscripts/${id}`)).status).toBe(200);
+    const nobody = await share("00000000-0000-4000-8000-000000000000");
+    expect([nobody.status, await nobody.json()]).toEqual([
+      404,
+      { code: "writing-person-not-found" },
+    ]);
+    expect(
+      (await call(bob, "DELETE", `manuscripts/${id}/members/${bobId}`)).status,
+    ).toBe(200);
+
     // The library hangs: a manuscript is still listed, opened, written and saved.
     process.kill(server.ready.pid, "SIGSTOP");
     expect(
@@ -375,6 +458,8 @@ describe("behind the portal", () => {
       (await later.call(`/api/accounts/${bobId}/disable`, {})).status,
     ).toBe(200);
     await expect.poll(() => bobs.closed).not.toBeNull();
+    expect(await people(admin.cookie)).toEqual([both[0]]);
+    expect((await share(bobId)).status).toBe(404);
     expect(back.closed).toBeNull();
     const logout = await fetch(`${origin}/auth/logout`, {
       method: "POST",

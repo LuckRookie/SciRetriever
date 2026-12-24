@@ -1,5 +1,6 @@
 import { WRITING_DOC, WRITING_LIMITS } from "@sciretriever/contracts";
 import * as Y from "yjs";
+import type { Run } from "./changes.js";
 
 /** One file of a manuscript, read out of the shared document. */
 export type ManuscriptFile =
@@ -27,26 +28,47 @@ export type FileContent =
 
 const filesOf = (doc: Y.Doc) => doc.getMap<Y.Map<unknown>>(WRITING_DOC.files);
 
-export function readFiles(doc: Y.Doc): readonly ManuscriptFile[] {
+/** A file that was deleted stays in the document, so that it can come back. */
+export type AnyFile = ManuscriptFile & {
+  readonly deleted: { readonly at: string; readonly by: string } | null;
+};
+
+export function readAllFiles(doc: Y.Doc): readonly AnyFile[] {
   return [...filesOf(doc)]
-    .map(([file_id, file]): ManuscriptFile => {
+    .map(([file_id, file]): AnyFile => {
       const path = String(file.get(WRITING_DOC.path));
       const text = file.get(WRITING_DOC.text);
+      const at = file.get(WRITING_DOC.deleted);
+      const deleted =
+        at === undefined
+          ? null
+          : { at: String(at), by: String(file.get(WRITING_DOC.deletedBy)) };
       return text instanceof Y.Text
-        ? { file_id, path, kind: "text", text: text.toString() }
+        ? { file_id, path, kind: "text", text: text.toString(), deleted }
         : {
             file_id,
             path,
             kind: "asset",
             sha256: String(file.get(WRITING_DOC.sha256)),
             bytes: Number(file.get(WRITING_DOC.bytes)),
+            deleted,
           };
     })
     .sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
+/** The files there are; the deleted ones count nowhere. */
+export const readFiles = (doc: Y.Doc): readonly ManuscriptFile[] =>
+  readAllFiles(doc).filter((file) => !file.deleted);
+
 export const fileBytes = (file: FileContent): number =>
   file.kind === "text" ? Buffer.byteLength(file.text) : file.bytes;
+
+/** Whether these are more than a manuscript may hold. */
+export const tooMuch = (files: readonly FileContent[]): boolean =>
+  files.length > WRITING_LIMITS.files ||
+  files.reduce((sum, file) => sum + fileBytes(file), 0) >
+    WRITING_LIMITS.manuscript_bytes;
 
 export function putFile(
   doc: Y.Doc,
@@ -107,8 +129,42 @@ export function movePath(doc: Y.Doc, fileId: string, path: string): void {
   filesOf(doc).get(fileId)!.set(WRITING_DOC.path, path);
 }
 
-export function deleteFile(doc: Y.Doc, fileId: string): void {
-  filesOf(doc).delete(fileId);
+export function deleteFile(doc: Y.Doc, fileId: string, by: string): void {
+  const file = filesOf(doc).get(fileId)!;
+  file.set(WRITING_DOC.deleted, new Date().toISOString());
+  file.set(WRITING_DOC.deletedBy, by);
+}
+
+export function reviveFile(doc: Y.Doc, fileId: string): void {
+  const file = filesOf(doc).get(fileId)!;
+  file.delete(WRITING_DOC.deleted);
+  file.delete(WRITING_DOC.deletedBy);
+}
+
+export function replaceAt(
+  doc: Y.Doc,
+  fileId: string,
+  at: number,
+  length: number,
+  next: string,
+): void {
+  const text = filesOf(doc).get(fileId)!.get(WRITING_DOC.text) as Y.Text;
+  text.delete(at, length);
+  text.insert(at, next);
+}
+
+/** Undoes `run`, which led to the text as it is, and touches nothing it kept. */
+export function takeBack(doc: Y.Doc, fileId: string, run: Run): void {
+  const text = filesOf(doc).get(fileId)!.get(WRITING_DOC.text) as Y.Text;
+  let at = 0;
+  for (const piece of run) {
+    if (piece.kind === "insert") {
+      text.delete(at, piece.text.length);
+      continue;
+    }
+    if (piece.kind === "delete") text.insert(at, piece.text);
+    at += piece.text.length;
+  }
 }
 
 /**

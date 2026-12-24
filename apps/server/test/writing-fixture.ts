@@ -7,10 +7,19 @@ import {
   WRITING_DOC,
   WRITING_SYNC,
   type WritingCompileStatus,
+  type WritingHistory,
   type WritingManuscript,
+  type WritingPresence,
+  type WritingRole,
+  type WritingVersionChanges,
 } from "@sciretriever/contracts";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
+import {
+  Awareness,
+  applyAwarenessUpdate,
+  encodeAwarenessUpdate,
+} from "y-protocols/awareness";
 import { readSyncMessage, writeSyncStep1, writeUpdate } from "y-protocols/sync";
 import { expect } from "vitest";
 import { WebSocket } from "ws";
@@ -37,6 +46,7 @@ export async function startWriting(
   options: {
     readonly compiler?: WritingCompiler;
     readonly quietMs?: number;
+    readonly versionMs?: number;
     readonly home?: string;
   } = {},
 ) {
@@ -48,12 +58,16 @@ export async function startWriting(
     socketPath,
     compiler: options.compiler ?? noCompiler,
     ...(options.quietMs === undefined ? {} : { quietMs: options.quietMs }),
+    ...(options.versionMs === undefined
+      ? {}
+      : { versionMs: options.versionMs }),
   });
   return {
     home,
     root: join(home, ".sciretriever", "writing"),
     socketPath,
-    account: (name: string) => new WritingAccount(socketPath, name),
+    account: (name: string, id?: string) =>
+      new WritingAccount(socketPath, name, id),
     stop: () => server.close(),
     async close() {
       await server.close();
@@ -63,12 +77,12 @@ export async function startWriting(
 }
 
 export class WritingAccount {
-  readonly id = randomUUID();
   readonly headers: Record<string, string>;
 
   constructor(
     readonly socketPath: string,
-    name: string,
+    readonly name: string,
+    readonly id: string = randomUUID(),
   ) {
     this.headers = {
       "x-sciretriever-account": this.id,
@@ -128,10 +142,42 @@ export class WritingAccount {
     return answer.json as WritingManuscript;
   }
 
-  open(manuscriptId: string, doc = new Y.Doc()): WritingPage {
+  /** As the portal sends it on, once it knows the other account. */
+  share(manuscriptId: string, other: WritingAccount, role: WritingRole) {
+    return this.call(
+      "PUT",
+      `manuscripts/${manuscriptId}/members/${other.id}`,
+      { role },
+      { "x-sciretriever-person-name": encodePortalHeaderValue(other.name) },
+    );
+  }
+
+  async history(manuscriptId: string): Promise<WritingHistory["versions"]> {
+    const answer = await this.call(
+      "GET",
+      `manuscripts/${manuscriptId}/history`,
+    );
+    expect(answer.status).toBe(200);
+    return (answer.json as WritingHistory).versions;
+  }
+
+  async changes(manuscriptId: string, from: number, to: number) {
+    const answer = await this.call(
+      "GET",
+      `manuscripts/${manuscriptId}/history/changes?from=${from}&to=${to}`,
+    );
+    expect(answer.status).toBe(200);
+    return answer.json as WritingVersionChanges;
+  }
+
+  open(
+    manuscriptId: string,
+    doc = new Y.Doc(),
+    account: string = this.id,
+  ): WritingPage {
     return new WritingPage(
       new WebSocket(
-        `ws+unix://${this.socketPath}:/api/writing/manuscripts/${manuscriptId}/sync`,
+        `ws+unix://${this.socketPath}:/api/writing/manuscripts/${manuscriptId}/sync?account=${account}`,
         { headers: this.headers },
       ),
       doc,
@@ -147,6 +193,8 @@ export class WritingPage {
   closed: number | null = null;
   synced = false;
   readonly statuses: WritingCompileStatus[] = [];
+  present: readonly WritingPresence[] = [];
+  readonly awareness: Awareness;
   private readonly forward = (update: Uint8Array, origin: unknown) => {
     if (origin === this || !this.synced) return;
     this.sent++;
@@ -157,6 +205,11 @@ export class WritingPage {
     readonly socket: WebSocket,
     readonly doc: Y.Doc,
   ) {
+    this.awareness = new Awareness(doc);
+    clearInterval(this.awareness._checkInterval as unknown as NodeJS.Timeout);
+    this.awareness.on("update", (_: unknown, origin: unknown) => {
+      if (origin === "local") this.sendAwareness([doc.clientID]);
+    });
     socket.on("open", () =>
       this.send((encoder) => writeSyncStep1(encoder, doc)),
     );
@@ -173,6 +226,25 @@ export class WritingPage {
     this.socket.send(encoding.toUint8Array(encoder));
   }
 
+  sendAwareness(clients: number[]): void {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, WRITING_SYNC.awareness);
+    encoding.writeVarUint8Array(
+      encoder,
+      encodeAwarenessUpdate(this.awareness, clients),
+    );
+    this.socket.send(encoding.toUint8Array(encoder));
+  }
+
+  /** The cursors of the others, by client id. */
+  cursors(): Record<string, unknown> {
+    return Object.fromEntries(
+      [...this.awareness.getStates()].filter(
+        ([id, state]) => id !== this.doc.clientID && "cursor" in state,
+      ),
+    );
+  }
+
   private receive(data: Buffer): void {
     const decoder = decoding.createDecoder(data);
     const kind = decoding.readVarUint(decoder);
@@ -180,6 +252,16 @@ export class WritingPage {
     else if (kind === WRITING_SYNC.compile)
       this.statuses.push(
         JSON.parse(decoding.readVarString(decoder)) as WritingCompileStatus,
+      );
+    else if (kind === WRITING_SYNC.present)
+      this.present = JSON.parse(
+        decoding.readVarString(decoder),
+      ) as WritingPresence[];
+    else if (kind === WRITING_SYNC.awareness)
+      applyAwarenessUpdate(
+        this.awareness,
+        decoding.readVarUint8Array(decoder),
+        "server",
       );
     else if (kind === WRITING_SYNC.sync) {
       const answer = encoding.createEncoder();

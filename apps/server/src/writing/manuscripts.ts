@@ -10,6 +10,7 @@ import {
   type WritingImportResult,
   type WritingManuscript,
   type WritingManuscriptSummary,
+  type WritingPerson,
   type WritingRole,
   type WritingUpdateRequest,
 } from "@sciretriever/contracts";
@@ -25,10 +26,13 @@ import {
   fileBytes,
   movePath,
   putFile,
+  reviveFile,
+  tooMuch,
   type FileContent,
   type ManuscriptFile,
 } from "./document.js";
 import { WritingError } from "./errors.js";
+import type { History } from "./history.js";
 import { bibliographyPath, isBib, isTex, mainFile } from "./latex.js";
 import { pathTaken } from "./paths.js";
 import type { Rooms } from "./rooms.js";
@@ -72,6 +76,7 @@ export class Manuscripts {
     private readonly rooms: Rooms,
     private readonly assets: AssetFiles,
     private readonly compiling: Compiling,
+    private readonly history: History,
   ) {}
 
   /** Another's manuscript, a deleted one and none at all look the same. */
@@ -86,11 +91,12 @@ export class Manuscripts {
     return mayWrite(this.role(accountId, id));
   }
 
-  private toWrite(accountId: string, id: string): void {
+  toWrite(accountId: string, id: string): void {
     if (!this.canWrite(accountId, id))
       throw new WritingError("writing-forbidden");
   }
 
+  /** A deleted manuscript is still its owner's. */
   private own(accountId: string, id: string): void {
     const role = this.store.role(id, accountId);
     if (!role) throw new WritingError("writing-not-found");
@@ -134,8 +140,58 @@ export class Manuscripts {
       main_file: mainFile(files, row.main_file)?.file_id ?? null,
       engine: row.engine,
       files: files.map(listed),
-      deleted_files: [],
+      deleted_files: this.rooms
+        .allFiles(id)
+        .flatMap(({ file_id, path, deleted }) =>
+          deleted
+            ? {
+                file_id,
+                path,
+                deleted_at: deleted.at,
+                deleted_by: this.store.nameOf(deleted.by),
+              }
+            : [],
+        )
+        .sort((a, b) => (a.deleted_at < b.deleted_at ? 1 : -1)),
     };
+  }
+
+  /** Adds someone, changes what they may do, or hands the manuscript over to them. */
+  setMember(
+    accountId: string,
+    id: string,
+    person: WritingPerson,
+    role: WritingRole,
+  ): WritingManuscript {
+    this.role(accountId, id);
+    this.own(accountId, id);
+    const { account_id: other, display_name } = person;
+    if (other === accountId && role !== "owner")
+      throw new WritingError("writing-owner-needed");
+    if (this.store.role(id, other) !== role) {
+      this.store.remember(other, display_name);
+      this.store.setMember(id, other, role);
+      this.rooms.dismiss(id, WRITING_CLOSE.role, other);
+      if (role === "owner")
+        this.rooms.dismiss(id, WRITING_CLOSE.role, accountId);
+    }
+    return this.read(accountId, id);
+  }
+
+  /** Null to someone who left by themselves. */
+  removeMember(
+    accountId: string,
+    id: string,
+    other: string,
+  ): WritingManuscript | null {
+    const role = this.role(accountId, id);
+    if (other !== accountId) this.own(accountId, id);
+    else if (role === "owner") throw new WritingError("writing-owner-needed");
+    if (!this.store.role(id, other))
+      throw new WritingError("writing-person-not-found");
+    this.store.removeMember(id, other);
+    this.rooms.dismiss(id, WRITING_CLOSE.gone, other);
+    return other === accountId ? null : this.read(accountId, id);
   }
 
   create(accountId: string, request: WritingCreateRequest): WritingManuscript {
@@ -144,6 +200,7 @@ export class Manuscripts {
       titleOf(request.title),
       [{ path: "main.tex", content: { kind: "text", text: NEW_MANUSCRIPT } }],
       [],
+      "created",
     );
   }
 
@@ -158,7 +215,7 @@ export class Manuscripts {
       this.assets,
     );
     return {
-      manuscript: this.add(accountId, title, files, received),
+      manuscript: this.add(accountId, title, files, received, "imported"),
       skipped,
     };
   }
@@ -168,6 +225,7 @@ export class Manuscripts {
     title: string,
     files: readonly { readonly path: string; readonly content: FileContent }[],
     received: readonly ReceivedFile[],
+    reason: "created" | "imported",
   ): WritingManuscript {
     const id = randomUUID();
     const doc = new Y.Doc();
@@ -185,6 +243,7 @@ export class Manuscripts {
     });
     doc.destroy();
     void this.rooms.settle(id);
+    void this.history.keep(id, { reason, restored: null });
     return this.read(accountId, id);
   }
 
@@ -194,6 +253,7 @@ export class Manuscripts {
     request: WritingUpdateRequest,
   ): WritingManuscript {
     this.toWrite(accountId, id);
+    if (request.title !== undefined) this.own(accountId, id);
     if (request.main_file !== undefined) {
       const file = this.file(id, request.main_file);
       if (!isTex(file)) throw new WritingError("writing-main-file-needed");
@@ -276,7 +336,23 @@ export class Manuscripts {
             ? [this.file(id, operation.file_id)]
             : below(validPath(operation.path));
         this.rooms.change(id, accountId, (doc) => {
-          for (const file of gone) deleteFile(doc, file.file_id);
+          for (const file of gone) deleteFile(doc, file.file_id, accountId);
+        });
+        break;
+      }
+      case "restore": {
+        const file = this.rooms
+          .allFiles(id)
+          .find((item) => item.deleted && item.file_id === operation.file_id);
+        if (!file) throw new WritingError("writing-not-found");
+        const path = validPath(operation.path ?? file.path);
+        if (pathTaken(new Set(files.map((item) => item.path)), path))
+          throw new WritingError("writing-path-taken");
+        if (tooMuch([...files, file]))
+          throw new WritingError("writing-too-large");
+        this.rooms.change(id, accountId, (doc) => {
+          reviveFile(doc, file.file_id);
+          if (path !== file.path) movePath(doc, file.file_id, path);
         });
         break;
       }
@@ -353,12 +429,7 @@ export class Manuscripts {
     const others = files.filter((file) => file !== present);
     if (pathTaken(new Set(others.map((file) => file.path)), path))
       throw new WritingError("writing-path-taken");
-    if (
-      others.length >= WRITING_LIMITS.files ||
-      others.reduce((sum, file) => sum + fileBytes(file), 0) +
-        fileBytes(content) >
-        WRITING_LIMITS.manuscript_bytes
-    )
+    if (tooMuch([...others, content]))
       throw new WritingError("writing-too-large");
     const kept = content.kind === "asset" && received ? [received] : [];
     this.assets.keep(kept);

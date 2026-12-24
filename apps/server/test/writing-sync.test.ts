@@ -159,6 +159,7 @@ describe("the shared document", () => {
     const peers = heard.map(
       (messages): Peer => ({
         accountId: "ann",
+        displayName: "Ann",
         canWrite: true,
         send: (message) => messages.push(message),
         close: (code) => codes.push(code),
@@ -187,21 +188,22 @@ describe("the shared document", () => {
     store.close();
   });
 
-  it("makes many small changes one, and reads the same back", async () => {
+  it("makes a version's changes one, and reads the same back", async () => {
     const writing = await start();
     const ann = writing.account("Ann");
     const { manuscript_id } = await ann.create();
     const page = await ann.open(manuscript_id).ready();
-    for (let i = 0; i < 520; i++) {
+    for (let i = 0; i < 60; i++) {
       page.text().insert(0, String(i % 10));
       await page.allSaved();
     }
     const written = page.text().toString();
     await page.goOffline();
+    await ann.history(manuscript_id);
     await writing.stop();
     const store = WritingStore.open(writing.root);
-    const { updates, loose } = store.document(manuscript_id);
-    expect(loose).toBeLessThan(100);
+    const { updates } = store.document(manuscript_id);
+    expect(updates).toHaveLength(1);
     const doc = new Y.Doc();
     for (const update of updates) Y.applyUpdate(doc, update);
     const [file] = doc.getMap<Y.Map<unknown>>("files").values();

@@ -16,6 +16,7 @@ import { Compiling } from "./compiling.js";
 import type { WritingCompiler } from "./compile/index.js";
 import { WritingError } from "./errors.js";
 import { handleWriting, sendError, type WritingServices } from "./http.js";
+import { History } from "./history.js";
 import { Manuscripts } from "./manuscripts.js";
 import { FileMirror } from "./mirror.js";
 import {
@@ -35,6 +36,7 @@ interface WritingServerOptions {
   /** Test seams. */
   readonly quietMs?: number;
   readonly idleMs?: number;
+  readonly versionMs?: number;
 }
 
 /** Who asks, as the portal says; it lets no key through, and neither does this. */
@@ -71,10 +73,16 @@ export async function startWritingServer(
     options.compiler,
     options.quietMs,
   );
-  rooms.onChange = (id) => compiling.soon(id);
+  const history = new History(store, rooms, options.versionMs);
+  rooms.onChange = (id) => {
+    compiling.soon(id);
+    history.soon(id);
+  };
+  rooms.onKeep = (id) => void history.keep(id);
   const services: WritingServices = {
-    manuscripts: new Manuscripts(store, rooms, assets, compiling),
+    manuscripts: new Manuscripts(store, rooms, assets, compiling, history),
     compiling,
+    history,
     assets,
   };
 
@@ -114,9 +122,15 @@ export async function startWritingServer(
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
     }
-    sockets.handleUpgrade(request, socket, head, (page) =>
-      openPage(services, rooms, page, account, id),
+    // The page keeps what it has; under another name it must not arrive here.
+    const whose = new URL(request.url!, "http://writing").searchParams.get(
+      "account",
     );
+    sockets.handleUpgrade(request, socket, head, (page) => {
+      if (whose !== null && whose !== account)
+        page.close(WRITING_CLOSE.account);
+      else openPage(services, store, rooms, page, account, id);
+    });
   });
   const pings = setInterval(() => {
     for (const page of sockets.clients) {
@@ -152,6 +166,7 @@ export async function startWritingServer(
         const stopped = new Promise<void>((done) => server.close(() => done()));
         // First, since a compile that ends reads the documents once more.
         await compiling.close();
+        await history.close();
         await rooms.close();
         server.closeAllConnections();
         await Promise.allSettled([...requests]);
@@ -166,7 +181,8 @@ export async function startWritingServer(
 const silent = new WeakSet<WebSocket>();
 
 function openPage(
-  { manuscripts, compiling }: WritingServices,
+  { manuscripts, compiling, history }: WritingServices,
+  store: WritingStore,
   rooms: Rooms,
   page: WebSocket,
   accountId: string,
@@ -178,6 +194,7 @@ function openPage(
     // A browser cannot read why a handshake failed, but it can read this.
     peer = {
       accountId,
+      displayName: store.nameOf(accountId),
       canWrite: manuscripts.canWrite(accountId, id),
       send: (message) => page.send(message),
       close: (code) => page.close(code),
@@ -195,4 +212,6 @@ function openPage(
   page.on("close", () => rooms.leave(id, peer));
   peer.send(compileMessage(compiling.status(id)));
   compiling.soon(id);
+  // What a killed process left without a version.
+  history.soon(id);
 }

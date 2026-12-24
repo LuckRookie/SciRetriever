@@ -15,6 +15,12 @@ import {
   type PortalIdentity,
 } from "./access.js";
 
+/** The display name of the account in use that a request is about; for the writing process. */
+export const PORTAL_PERSON_NAME_HEADER = "x-sciretriever-person-name";
+export interface ForwardedIdentity extends PortalIdentity {
+  readonly personName?: string;
+}
+
 const HTTP_HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -47,7 +53,7 @@ function connectionListedHeaders(
 export function buildUpstreamHeaders(
   request: IncomingMessage,
   authCookieName: string,
-  identity: PortalIdentity | null,
+  identity: ForwardedIdentity | null,
   mode: "http" | "websocket",
 ): Record<string, string | string[]> {
   const drop = new Set(mode === "http" ? HTTP_HOP_BY_HOP : WS_DROP_HEADERS);
@@ -64,7 +70,8 @@ export function buildUpstreamHeaders(
     if (
       drop.has(key) ||
       key === "authorization" ||
-      PORTAL_IDENTITY_HEADER_SET.has(key)
+      PORTAL_IDENTITY_HEADER_SET.has(key) ||
+      key === PORTAL_PERSON_NAME_HEADER
     )
       continue;
     if (key === "cookie") {
@@ -83,6 +90,10 @@ export function buildUpstreamHeaders(
     if (identity.displayName !== undefined)
       out[PORTAL_DISPLAY_NAME_HEADER] = encodePortalHeaderValue(
         identity.displayName,
+      );
+    if (identity.personName !== undefined)
+      out[PORTAL_PERSON_NAME_HEADER] = encodePortalHeaderValue(
+        identity.personName,
       );
     if (identity.keyTier) {
       out["x-sciretriever-bearer"] = "1";
@@ -257,7 +268,7 @@ export class PortalProxy {
     request: IncomingMessage,
     response: ServerResponse,
     socketPath: string,
-    identity: PortalIdentity | null,
+    identity: ForwardedIdentity | null,
     options?: { readonly deferError?: boolean },
   ): Promise<ForwardHttpOutcome> {
     return new Promise<ForwardHttpOutcome>((done) => {

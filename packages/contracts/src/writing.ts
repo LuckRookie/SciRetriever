@@ -241,7 +241,7 @@ export interface WritingFileChange {
  */
 export interface WritingVersion {
   readonly version: number;
-  /** When what is new in it began, and when it was taken. */
+  /** When the first and the last of what is new in it was written. */
   readonly from: string;
   readonly at: string;
   readonly name: string | null;
@@ -254,7 +254,10 @@ export interface WritingVersion {
   } | null;
   /** Who changed something since the version before it. */
   readonly by: readonly WritingPerson[];
-  /** The files that differ from the version before it. */
+  /**
+   * The files that differ from the version before it; empty when only deleted
+   * ones do, which others wrote in apart.
+   */
   readonly files: readonly {
     readonly file_id: string;
     readonly path: string;

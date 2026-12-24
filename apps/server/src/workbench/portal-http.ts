@@ -1917,6 +1917,7 @@ export async function startPortalHttp(
         request,
         response,
         origin: address.origin,
+        accounts: options.store,
         identity: { ...identity, displayName: auth.account.display_name },
         allowed: () => options.store.lookupSession(rawToken!).state === "ok",
       });

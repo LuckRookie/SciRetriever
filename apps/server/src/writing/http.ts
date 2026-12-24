@@ -10,7 +10,10 @@ import {
   parseWritingCite,
   parseWritingCreate,
   parseWritingFileOperation,
+  parseWritingMember,
+  parseWritingRestore,
   parseWritingUpdate,
+  parseWritingVersionName,
   type WritingErrorCode,
   type WritingManuscriptList,
   type WritingPdfPlace,
@@ -18,12 +21,16 @@ import {
   type WritingStatus,
 } from "@sciretriever/contracts";
 import { createLogger } from "../logging/index.js";
+import { decodePortalHeaderValue } from "../workbench/access.js";
 import { byteRange } from "../workbench/conditional-bytes.js";
 import { contentDisposition } from "../workbench/content-disposition.js";
+import { PORTAL_PERSON_NAME_HEADER } from "../workbench/portal-proxy.js";
 import { writeArchive } from "./archive.js";
 import type { AssetFiles } from "./assets.js";
 import type { Compiling } from "./compiling.js";
+import type { ManuscriptFile } from "./document.js";
 import { WritingError } from "./errors.js";
+import type { History } from "./history.js";
 import type { Manuscripts } from "./manuscripts.js";
 
 const log = createLogger("writing.http");
@@ -45,6 +52,7 @@ const TYPES: Readonly<Record<string, string>> = {
 export interface WritingServices {
   readonly manuscripts: Manuscripts;
   readonly compiling: Compiling;
+  readonly history: History;
   readonly assets: AssetFiles;
 }
 
@@ -191,6 +199,7 @@ async function oneManuscript(
     return true;
   };
   const [what = "", which] = rest;
+  if (what === "history") return ofHistory(services, call, id, rest.slice(1));
   if (rest.length > 2) return false;
   switch (`${request.method} ${what}${which === undefined ? "" : "/*"}`) {
     case "GET ":
@@ -228,8 +237,24 @@ async function oneManuscript(
         ),
       );
     case "GET files/*":
-      await sendFile(services, call, id, which!);
+      await sendFile(
+        services,
+        response,
+        manuscripts.readFile(account, id, which!),
+      );
       return true;
+    case "PUT members/*":
+      manuscripts.role(account, id);
+      return answer(
+        manuscripts.setMember(
+          account,
+          id,
+          { account_id: which!, display_name: nameOfPerson(request) },
+          parseWritingMember(await json(request)).role,
+        ),
+      );
+    case "DELETE members/*":
+      return answer(manuscripts.removeMember(account, id, which!) ?? {});
     case "POST cite":
       return answer(
         manuscripts.cite(
@@ -242,8 +267,7 @@ async function oneManuscript(
       manuscripts.role(account, id);
       return answer(compiling.status(id));
     case "POST compile":
-      if (!manuscripts.canWrite(account, id))
-        throw new WritingError("writing-forbidden");
+      manuscripts.role(account, id);
       await compiling.now(id);
       return answer(compiling.status(id));
     case "GET pdf/*":
@@ -276,6 +300,65 @@ async function oneManuscript(
   }
 }
 
+/** Whom the request is about: the portal says so only of an account in use. */
+function nameOfPerson(request: IncomingMessage): string {
+  const name = request.headers[PORTAL_PERSON_NAME_HEADER];
+  if (typeof name !== "string")
+    throw new WritingError("writing-person-not-found");
+  return decodePortalHeaderValue(name);
+}
+
+async function ofHistory(
+  services: WritingServices,
+  { request, response, url, account }: Call,
+  id: string,
+  rest: readonly string[],
+): Promise<boolean> {
+  const { manuscripts, history } = services;
+  manuscripts.role(account, id);
+  const [first = "", what = "", fileId, more] = rest;
+  if (more !== undefined) return false;
+  const version = Number(first);
+  switch (
+    `${request.method} ${Number.isInteger(version) ? "version" : first}/${what}`
+  ) {
+    case "GET version/":
+      if (first) return false;
+      send(response, 200, await history.list(id));
+      return true;
+    case "GET changes/":
+      send(
+        response,
+        200,
+        history.changes(id, numberIn(url, "from"), numberIn(url, "to")),
+      );
+      return true;
+    case "GET version/files":
+      if (!fileId) return false;
+      await sendFile(services, response, history.file(id, version, fileId));
+      return true;
+    case "POST version/": {
+      manuscripts.toWrite(account, id);
+      const { name } = parseWritingVersionName(await json(request));
+      send(response, 200, history.name(id, version, name));
+      return true;
+    }
+    case "POST version/restore":
+      manuscripts.toWrite(account, id);
+      await history.restore(
+        account,
+        id,
+        version,
+        parseWritingRestore(await json(request)),
+        () => manuscripts.toWrite(account, id),
+      );
+      send(response, 200, manuscripts.read(account, id));
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** A stored file, never what a link in its place points to. */
 async function ours(path: string) {
   try {
@@ -291,12 +374,10 @@ async function ours(path: string) {
 }
 
 async function sendFile(
-  { manuscripts, assets }: WritingServices,
-  { response, account }: Call,
-  id: string,
-  fileId: string,
+  { assets }: WritingServices,
+  response: ServerResponse,
+  file: ManuscriptFile,
 ): Promise<void> {
-  const file = manuscripts.readFile(account, id, fileId);
   const name = file.path.split("/").at(-1)!;
   // Someone's SVG or HTML must not run as a page of this service.
   const headers = {

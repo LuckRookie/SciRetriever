@@ -387,6 +387,13 @@ describe("another's manuscript", () => {
       ["GET", "/pdf/x"],
       ["GET", `/place?compile_id=x&file_id=${file}&line=1`],
       ["GET", "/source?compile_id=x&page=1&x=1&y=1"],
+      ["PUT", `/members/${eve.id}`, { role: "owner" }],
+      ["DELETE", `/members/${ann.id}`],
+      ["GET", "/history"],
+      ["GET", "/history/changes?from=0&to=1"],
+      ["GET", `/history/1/files/${file}`],
+      ["POST", "/history/1", { name: "mine" }],
+      ["POST", "/history/1/restore", {}],
     ];
     for (const [method, path, body] of calls)
       for (const manuscript of [id, "00000000-0000-4000-8000-000000000000"]) {

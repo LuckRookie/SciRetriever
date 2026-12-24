@@ -3,7 +3,7 @@ import { mkdirSync, renameSync, rmSync } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { WritingError } from "./errors.js";
-import { syncFolder } from "./store.js";
+import { syncFolder } from "./schema.js";
 
 export interface ReceivedFile {
   readonly path: string;

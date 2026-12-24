@@ -14,15 +14,23 @@ import {
 } from "y-protocols/sync";
 import * as Y from "yjs";
 import { createLogger } from "../logging/index.js";
-import { changedOnlyText, readFiles, type ManuscriptFile } from "./document.js";
+import {
+  changedOnlyText,
+  readAllFiles,
+  readFiles,
+  type AnyFile,
+  type ManuscriptFile,
+} from "./document.js";
 import { countCitations } from "./latex.js";
+import { message } from "./message.js";
 import type { FileMirror } from "./mirror.js";
+import { Presence } from "./presence.js";
 import type { DocumentChange, StoredAsset, WritingStore } from "./store.js";
 
 const log = createLogger("writing.rooms");
 
-/** Stored updates of one manuscript before they are made one. */
-const MERGE_AFTER = 500;
+/** Stored updates of one manuscript that no version has, before one is due at once. */
+const KEEP_AFTER = 5000;
 /** The plain files and the counts follow a change this much later. */
 const SETTLE_MS = 500;
 const IDLE_MS = 60_000;
@@ -30,6 +38,7 @@ const IDLE_MS = 60_000;
 /** One page with the manuscript open. */
 export interface Peer {
   readonly accountId: string;
+  readonly displayName: string;
   readonly canWrite: boolean;
   send(message: Uint8Array): void;
   close(code: number): void;
@@ -46,13 +55,6 @@ interface PeerState {
   behind: boolean;
 }
 
-function message(kind: number, write: (encoder: encoding.Encoder) => void) {
-  const encoder = encoding.createEncoder();
-  encoding.writeVarUint(encoder, kind);
-  write(encoder);
-  return encoding.toUint8Array(encoder);
-}
-
 export function compileMessage(status: unknown): Uint8Array {
   return message(WRITING_SYNC.compile, (encoder) =>
     encoding.writeVarString(encoder, JSON.stringify(status)),
@@ -65,10 +67,12 @@ export function compileMessage(status: unknown): Uint8Array {
  */
 class Room {
   readonly peers = new Map<Peer, PeerState>();
+  private readonly presence = new Presence(this.peers);
   idle: ReturnType<typeof setTimeout> | undefined;
   private doc!: Y.Doc;
-  private seq = 0;
-  private loose = 0;
+  /** The last change on disk, and the last that a version was asked for or has. */
+  seq = 0;
+  kept = 0;
   private pending: (DocumentChange & { readonly from: Peer | null })[] = [];
   private produced: Uint8Array[] = [];
   private sound = true;
@@ -85,7 +89,7 @@ class Room {
   }
 
   private load(): void {
-    const { seq, loose, updates } = this.owner.store.document(this.id);
+    const { seq, kept, updates } = this.owner.store.document(this.id);
     const doc = new Y.Doc();
     doc.transact(() => {
       for (const update of updates) Y.applyUpdate(doc, update);
@@ -98,11 +102,15 @@ class Room {
     (this.doc as Y.Doc | undefined)?.destroy();
     this.doc = doc;
     this.seq = seq;
-    this.loose = loose;
+    this.kept = kept;
   }
 
   files(): readonly ManuscriptFile[] {
     return readFiles(this.doc);
+  }
+
+  allFiles(): readonly AnyFile[] {
+    return readAllFiles(this.doc);
   }
 
   /** A change of this process's own; on return it is on disk. */
@@ -133,11 +141,17 @@ class Room {
         writeSyncStep1(encoder, this.doc),
       ),
     );
+    this.presence.join(peer);
   }
 
   leave(peer: Peer): void {
     this.flush();
+    this.remove(peer);
+  }
+
+  private remove(peer: Peer): void {
     this.peers.delete(peer);
+    this.presence.leave(peer);
   }
 
   receive(peer: Peer, bytes: Uint8Array): void {
@@ -147,8 +161,7 @@ class Room {
       const decoder = decoding.createDecoder(bytes);
       const kind = decoding.readVarUint(decoder);
       if (kind === WRITING_SYNC.awareness) {
-        for (const other of this.peers.keys())
-          if (other !== peer) other.send(bytes);
+        this.presence.hear(peer, decoding.readVarUint8Array(decoder));
         return;
       }
       if (kind !== WRITING_SYNC.sync) throw new Error("unknown message");
@@ -206,7 +219,7 @@ class Room {
 
   /** The document in memory may be spoilt; what came before this message is not. */
   private reject(peer: Peer): void {
-    this.peers.delete(peer);
+    this.remove(peer);
     peer.close(WRITING_CLOSE.invalid);
     if (this.gone) return;
     try {
@@ -218,7 +231,7 @@ class Room {
       if (!this.gone) this.owner.drop(this, error);
       return;
     }
-    this.owner.left(this);
+    this.owner.wentAway(this);
   }
 
   /** `commit` where nobody waits for the outcome: `write` has dealt with a failure. */
@@ -236,23 +249,9 @@ class Room {
     this.flushing = undefined;
     const written = this.write(assets);
     this.announce(written);
-    if (this.loose > MERGE_AFTER) this.merge();
-  }
-
-  private merge(): void {
-    this.loose = 0;
-    try {
-      this.owner.store.merge(
-        this.id,
-        this.seq,
-        Y.encodeStateAsUpdate(this.doc),
-      );
-    } catch (error) {
-      // All of it is on disk as it was; a later merge takes it in.
-      log.warn("merge-failed", {
-        manuscript_id: this.id,
-        code: (error as { code?: string }).code ?? "unknown",
-      });
+    if (this.seq - this.kept > KEEP_AFTER) {
+      this.kept = this.seq;
+      this.owner.onKeep(this.id);
     }
   }
 
@@ -279,7 +278,6 @@ class Room {
       throw error;
     }
     this.pending = [];
-    this.loose += changes.length;
     return written;
   }
 
@@ -349,6 +347,8 @@ export class Rooms {
   private closed = false;
   /** Told of every change that is on disk. */
   onChange: (manuscriptId: string) => void = () => undefined;
+  /** Told when a version is due: the last page is gone, or much is written. */
+  onKeep: (manuscriptId: string) => void = () => undefined;
 
   constructor(
     readonly store: WritingStore,
@@ -369,6 +369,23 @@ export class Rooms {
 
   files(id: string): readonly ManuscriptFile[] {
     return this.room(id).files();
+  }
+
+  allFiles(id: string): readonly AnyFile[] {
+    return this.room(id).allFiles();
+  }
+
+  /** The number of the last change; all that was received is on disk. */
+  seq(id: string): number {
+    const room = this.rooms.get(id);
+    room?.commit();
+    return room?.seq ?? this.store.row(id)?.seq ?? 0;
+  }
+
+  /** A version has taken in all up to `seq`. */
+  kept(id: string, seq: number): void {
+    const room = this.rooms.get(id);
+    if (room) room.kept = seq;
   }
 
   change(
@@ -396,7 +413,7 @@ export class Rooms {
     const room = this.rooms.get(id);
     if (!room?.peers.has(peer)) return;
     room.leave(peer);
-    this.left(room);
+    this.wentAway(room);
   }
 
   isOpen(id: string): boolean {
@@ -407,15 +424,25 @@ export class Rooms {
     for (const peer of this.rooms.get(id)?.peers.keys() ?? []) peer.send(bytes);
   }
 
-  /** Its pages close, and what they sent is kept. */
-  dismiss(id: string, code: number): void {
+  /** Its pages close, or those of one account, and what they sent is kept. */
+  dismiss(id: string, code: number, accountId?: string): void {
     const room = this.rooms.get(id);
     if (!room) return;
     room.commit();
-    for (const peer of [...room.peers.keys()]) {
+    const pages = [...room.peers.keys()].filter(
+      (peer) => accountId === undefined || peer.accountId === accountId,
+    );
+    if (!pages.length) return;
+    for (const peer of pages) {
       room.leave(peer);
       peer.close(code);
     }
+    this.wentAway(room);
+  }
+
+  /** A page of it is gone. */
+  wentAway(room: Room): void {
+    if (!room.peers.size) this.onKeep(room.id);
     this.left(room);
   }
 
