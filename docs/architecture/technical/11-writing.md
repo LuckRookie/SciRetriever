@@ -104,7 +104,14 @@
 - 只能加本服务里在用的账号。人名单与“这个账号在不在用”由门户回答，写作进程不读账号库：加人的请求把账号 ID 放在路径里，门户核对后附上它的显示名再转发，账号不存在或已停用时回 404 `writing-person-not-found`。
 - 身份改变或被移出时，那个人打开着的页面立刻断开：移出的用 `WRITING_CLOSE.gone`，身份变了的用 `WRITING_CLOSE.role`，页面重新读身份再连。
 - 指定主文件与引擎、给历史起名算“改正文与文件”。手动编译人人都能。
-- 停用的账号仍是成员，名字照常显示；由管理员转交他的稿件（计划 30 第 07 块）。
+- 停用的账号仍是成员，名字照常显示。
+- **管理员转交停用账号的稿件**：只对已停用的账号，只转给在用的账号，一次一份。
+  - 管理员因此看得到这个账号拥有的稿件的题名、成员与最后修改时间，看不到内容；要看内容，就转给自己。在用账号的稿件，管理员什么也看不到。
+  - 转交后与拥有者自己转交一样：停用的账号变成可编辑，新的拥有者打开着的页面重新读身份。
+  - 管理员身份、账号停没停用、新的拥有者在不在用，都由门户核对，写作进程只管这份稿件现在是不是这个账号拥有的。
+  - 成功后门户在账号库记一行审计（`account.hand-over-manuscript`，对象是停用的账号；`detail` 记稿件 ID、新拥有者的账号 ID 与显示名，不记题名）。
+  - 他自己移到“最近删除”的稿件不列出，也不转交。
+  - 账号删除后不能再转交；稿件与其余成员的身份不变。
 
 **谁在哪里**
 
@@ -228,6 +235,8 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 | `GET manuscripts/:id/source?compile_id=&page=&x=&y=`          | PDF 上的一点在源码的哪一行                                              |
 | `GET people`                                                  | 在用的账号，由门户回答                                                  |
 | `PUT`、`DELETE manuscripts/:id/members/:account_id`           | 加人、改身份、转交；移出或自己退出，返回整份稿件（退出时返回 `{}`）     |
+| `GET accounts/:account_id/manuscripts`                        | 管理员：停用的账号拥有的稿件（`WritingOwnedManuscripts`）               |
+| `PUT accounts/:account_id/manuscripts/:id/owner/:to`          | 管理员：转交一份，返回还剩下的                                          |
 | `GET manuscripts/:id/history`                                 | 各版；先把还没留的改动留成一版                                          |
 | `GET manuscripts/:id/history/changes?from=&to=`               | 两版之间改了什么                                                        |
 | `GET manuscripts/:id/history/:version/files/:file_id`         | 那一版的一个文件                                                        |
@@ -238,6 +247,7 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 | `manuscripts/:id/sync?account=`（WebSocket）                  | 文档同步、已保存、编译状态、谁在场，消息种类见 `WRITING_SYNC`           |
 
 - 不是成员的稿件与不存在的稿件一样返回 404 `writing-not-found`。`sync` 先接上再以 `WRITING_CLOSE.gone` 关闭，因为浏览器读不到握手失败的原因。
+- `accounts/` 下的两条：不是管理员时门户返回 403；账号不存在 404 `account-not-found`，没有停用 409 `account-not-disabled`；新的拥有者不在用 404 `writing-person-not-found`；稿件不是这个账号拥有的 404 `writing-not-found`。
 - 新建与导入返回 201，其余成功返回 200；PDF 的 Range 返回 206 或 416。
 - 列表返回 `WritingManuscriptList`；新建、改稿件、改文件返回整份 `WritingManuscript`；删除与恢复返回 `WritingManuscriptSummary`；上传返回 `WritingFile`；两条编译接口都返回 `WritingCompileStatus`，`sync` 接上时也先推一次。
 - `main_file` 是实际会编译的那一个；`updated_by` 是显示名。
@@ -259,7 +269,6 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 
 以下尚未实现。
 
-- **第二步余下的**：管理员转交停用账号的稿件。
 - **每日备份**：Owner 2026-12-24 决定先不做。稿件与历史都在 `writing.sqlite` 里，防得住误删误改，防不住这块盘坏掉。
 - **第三步**：右边读文献，从引用处打开原文，引用选中的一处。
 - **以后**：引文核对，Agent 经 MCP 参与，只提修改建议。
