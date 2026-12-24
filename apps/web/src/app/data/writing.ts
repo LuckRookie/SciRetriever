@@ -44,6 +44,7 @@ const failures: Record<WritingErrorCode, string> = {
   "writing-owner-needed": "拥有者要先把稿件转交给别人，才能退出。",
   "writing-version-not-found": "没有这一版历史。",
   "writing-changed-since": "这一处后来又改过，没有撤回；可以恢复整个文件。",
+  "writing-note-not-found": "这条批注已删除。",
 };
 
 async function send(path: string, init: RequestInit = {}): Promise<Response> {

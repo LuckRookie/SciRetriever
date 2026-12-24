@@ -92,12 +92,12 @@
 
 **谁能做什么**
 
-| 身份   | 看、编译、导出 | 改正文与文件、写书目、恢复历史 | 分享、改名、删除稿件、转交 |
-| ------ | -------------- | ------------------------------ | -------------------------- |
-| 拥有者 | 能             | 能                             | 能                         |
-| 可编辑 | 能             | 能                             | 不能                       |
-| 审阅   | 能             | 不能；批注与修改建议做好后可用 | 不能                       |
-| 只读   | 能             | 不能                           | 不能                       |
+| 身份   | 看、编译、导出 | 改正文与文件、写书目、恢复历史        | 分享、改名、删除稿件、转交 |
+| ------ | -------------- | ------------------------------------- | -------------------------- |
+| 拥有者 | 能             | 能                                    | 能                         |
+| 可编辑 | 能             | 能                                    | 不能                       |
+| 审阅   | 能             | 不能；能批注（[3.5](#35-批注第二步)） | 不能                       |
+| 只读   | 能             | 不能                                  | 不能                       |
 
 - 一份稿件只有一个拥有者。转交后，原来的拥有者变成可编辑。拥有者以外的人可以自己退出。
 - 只能加本服务里在用的账号。人名单与“这个账号在不在用”由门户回答，写作进程不读账号库：加人的请求把账号 ID 放在路径里，门户核对后附上它的显示名再转发，账号不存在或已停用时回 404 `writing-person-not-found`。
@@ -128,6 +128,19 @@
   - 一个文件：只动它。
   - 一处改动：撤回那一处。那一处后来又有人改过时不动，回 409 `writing-changed-since`。
   - 恢复时只改不同的地方，别人的光标与正在写的字不受影响。
+
+### 3.5 批注（第二步）
+
+批注和修改建议是同一样东西：一条批注挂在正文的一段字上，写意见，也可以附上“改成什么”。两样至少有一样。
+
+- **存在正文之外**：批注在 `writing.sqlite` 里，不写进 Yjs 文档，也不写进导出的文件，所以不影响编译与投稿；谁写的由写作进程按登录的账号记。
+- **位置**用 Yjs 相对位置记首尾，别处改了字不会错位；另存当时那段原文。新建时，写作进程核对这段位置上现在的字与原文相同，不同时回 409 `writing-changed-since`。所以页面要先等自己的改动落盘，再发批注。
+- **采用**：能改正文的人才行。那段字与批注时的原文仍然相同才换进去，不同时回 409 `writing-changed-since`；换字与记下“已采用”在一个事务里。历史里这处改动记在采用的人名下，批注里留着是谁提的。
+- **不用、标为已解决、重新打开**：能改正文的人，或写这条批注的人。
+- **修改、删除**：只能动自己写的，且只在还没处理时；别人回复过的不能删，只能标为已解决。
+- 只读的人看得见批注，不能写。
+- 原文被删掉或文件被删，批注仍在，标明原文已不在；文件恢复后重新对上。
+- 批注不进历史，恢复旧版时不变。
 
 ## 4. 编译
 
@@ -186,31 +199,33 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 
 路径都在 `/api/writing/` 下，请求与返回的类型见合同。
 
-| 路径                                                          | 作用                                                                |
-| ------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `GET status`                                                  | 能不能编译，缺什么                                                  |
-| `GET manuscripts`、`GET manuscripts?deleted=1`                | 本人能打开的稿件；最近删除的                                        |
-| `POST manuscripts`                                            | 新建一份空白稿                                                      |
-| `POST manuscripts/import?title=`                              | 导入 zip，请求体是原始字节                                          |
-| `GET manuscripts/:id`、`POST manuscripts/:id`                 | 一份稿件与它的文件；改名、指定主文件或引擎                          |
-| `POST manuscripts/:id/delete`、`/restore`                     | 移到最近删除；恢复                                                  |
-| `GET manuscripts/:id/export`                                  | 下载 zip                                                            |
-| `POST manuscripts/:id/files`                                  | 新建文本、改名、删除（`WritingFileOperation`）                      |
-| `PUT manuscripts/:id/files?path=`                             | 上传一个文件，请求体是原始字节；同路径已有文件时替换它的内容        |
-| `GET manuscripts/:id/files/:file_id`                          | 读一个文件                                                          |
-| `POST manuscripts/:id/cite`                                   | 写进一条书目，返回引用键                                            |
-| `GET manuscripts/:id/compile`、`POST manuscripts/:id/compile` | 编译状态；立即编译                                                  |
-| `GET manuscripts/:id/pdf/:compile_id`                         | 那一次的 PDF，支持单段 Range                                        |
-| `GET manuscripts/:id/place?compile_id=&file_id=&line=`        | 源码的一行在 PDF 上的框                                             |
-| `GET manuscripts/:id/source?compile_id=&page=&x=&y=`          | PDF 上的一点在源码的哪一行                                          |
-| `GET people`                                                  | 在用的账号，由门户回答                                              |
-| `PUT`、`DELETE manuscripts/:id/members/:account_id`           | 加人、改身份、转交；移出或自己退出，返回整份稿件（退出时返回 `{}`） |
-| `GET manuscripts/:id/history`                                 | 各版；先把还没留的改动留成一版                                      |
-| `GET manuscripts/:id/history/changes?from=&to=`               | 两版之间改了什么                                                    |
-| `GET manuscripts/:id/history/:version/files/:file_id`         | 那一版的一个文件                                                    |
-| `POST manuscripts/:id/history/:version`                       | 给一版起名或去掉名字，返回这一版                                    |
-| `POST manuscripts/:id/history/:version/restore`               | 恢复整份、一个文件或一处改动，返回整份稿件                          |
-| `manuscripts/:id/sync?account=`（WebSocket）                  | 文档同步、已保存、编译状态、谁在场，消息种类见 `WRITING_SYNC`       |
+| 路径                                                          | 作用                                                                    |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `GET status`                                                  | 能不能编译，缺什么                                                      |
+| `GET manuscripts`、`GET manuscripts?deleted=1`                | 本人能打开的稿件；最近删除的                                            |
+| `POST manuscripts`                                            | 新建一份空白稿                                                          |
+| `POST manuscripts/import?title=`                              | 导入 zip，请求体是原始字节                                              |
+| `GET manuscripts/:id`、`POST manuscripts/:id`                 | 一份稿件与它的文件；改名、指定主文件或引擎                              |
+| `POST manuscripts/:id/delete`、`/restore`                     | 移到最近删除；恢复                                                      |
+| `GET manuscripts/:id/export`                                  | 下载 zip                                                                |
+| `POST manuscripts/:id/files`                                  | 新建文本、改名、删除（`WritingFileOperation`）                          |
+| `PUT manuscripts/:id/files?path=`                             | 上传一个文件，请求体是原始字节；同路径已有文件时替换它的内容            |
+| `GET manuscripts/:id/files/:file_id`                          | 读一个文件                                                              |
+| `POST manuscripts/:id/cite`                                   | 写进一条书目，返回引用键                                                |
+| `GET manuscripts/:id/compile`、`POST manuscripts/:id/compile` | 编译状态；立即编译                                                      |
+| `GET manuscripts/:id/pdf/:compile_id`                         | 那一次的 PDF，支持单段 Range                                            |
+| `GET manuscripts/:id/place?compile_id=&file_id=&line=`        | 源码的一行在 PDF 上的框                                                 |
+| `GET manuscripts/:id/source?compile_id=&page=&x=&y=`          | PDF 上的一点在源码的哪一行                                              |
+| `GET people`                                                  | 在用的账号，由门户回答                                                  |
+| `PUT`、`DELETE manuscripts/:id/members/:account_id`           | 加人、改身份、转交；移出或自己退出，返回整份稿件（退出时返回 `{}`）     |
+| `GET manuscripts/:id/history`                                 | 各版；先把还没留的改动留成一版                                          |
+| `GET manuscripts/:id/history/changes?from=&to=`               | 两版之间改了什么                                                        |
+| `GET manuscripts/:id/history/:version/files/:file_id`         | 那一版的一个文件                                                        |
+| `POST manuscripts/:id/history/:version`                       | 给一版起名或去掉名字，返回这一版                                        |
+| `POST manuscripts/:id/history/:version/restore`               | 恢复整份、一个文件或一处改动，返回整份稿件                              |
+| `GET`、`POST manuscripts/:id/notes`                           | 全部批注；写一条批注，返回这一条                                        |
+| `POST`、`DELETE manuscripts/:id/notes/:note_id`               | 回复、修改、处理（`WritingNoteOperation`），返回这一条；删除，返回 `{}` |
+| `manuscripts/:id/sync?account=`（WebSocket）                  | 文档同步、已保存、编译状态、谁在场，消息种类见 `WRITING_SYNC`           |
 
 - 不是成员的稿件与不存在的稿件一样返回 404 `writing-not-found`。`sync` 先接上再以 `WRITING_CLOSE.gone` 关闭，因为浏览器读不到握手失败的原因。
 - 新建与导入返回 201，其余成功返回 200；PDF 的 Range 返回 206 或 416。
@@ -233,6 +248,6 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 
 以下尚未实现。
 
-- **第二步余下的**：每日备份到另一个目录；管理员转交停用账号的稿件；批注与修改建议。
+- **第二步余下的**：每日备份到另一个目录；管理员转交停用账号的稿件。
 - **第三步**：右边读文献，从引用处打开原文，引用选中的一处。
 - **以后**：引文核对，Agent 经 MCP 参与，只提修改建议。

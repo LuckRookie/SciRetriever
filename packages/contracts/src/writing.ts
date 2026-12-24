@@ -145,6 +145,78 @@ export type WritingMemberRequest = Infer<typeof memberSchema>;
 export const parseWritingMember = (value: unknown): WritingMemberRequest =>
   parseSchema(memberSchema, value);
 
+/**
+ * A note on some words of a text, and what was said to it. With
+ * `replacement` it also proposes other words for them, which stay out of the
+ * text until someone who may write accepts them.
+ */
+export interface WritingNote {
+  readonly note_id: string;
+  readonly file_id: string;
+  /** Yjs relative positions as JSON, the ends of what it is about. */
+  readonly start: string;
+  readonly end: string;
+  /** Those words as they were. */
+  readonly quote: string;
+  /** May be empty when there is a replacement. */
+  readonly text: string;
+  readonly replacement: string | null;
+  readonly by: WritingPerson;
+  readonly at: string;
+  readonly edited_at: string | null;
+  readonly state: (typeof WRITING_NOTE_STATES)[number];
+  readonly settled_by: WritingPerson | null;
+  readonly settled_at: string | null;
+  readonly replies: readonly {
+    readonly reply_id: string;
+    readonly by: WritingPerson;
+    readonly at: string;
+    readonly text: string;
+  }[];
+}
+/** `accepted` and `declined` are for notes with a replacement, `resolved` for the others. */
+export const WRITING_NOTE_STATES = [
+  "open",
+  "resolved",
+  "accepted",
+  "declined",
+] as const;
+/** `GET manuscripts/:id/notes`: all, oldest first. */
+export interface WritingNotes {
+  readonly notes: readonly WritingNote[];
+}
+const said = str({ min: 1, max: 10_000 });
+const words = str({ max: 100_000 });
+const place = str({ min: 1, max: 1_000 });
+/** `POST manuscripts/:id/notes`; one of `text` and `replacement` at least. */
+const noteSchema = obj({
+  file_id: uuid(),
+  start: place,
+  end: place,
+  quote: str({ min: 1, max: 100_000 }),
+  text: str({ max: 10_000 }),
+  replacement: nullable(words),
+});
+export type WritingNoteRequest = Infer<typeof noteSchema>;
+export const parseWritingNote = (value: unknown): WritingNoteRequest =>
+  parseSchema(noteSchema, value);
+/** `POST manuscripts/:id/notes/:note_id`. */
+const noteOperationSchema = discriminatedUnion("operation", [
+  obj({ operation: lit("reply"), text: said }),
+  /** Only who wrote it, and only while it is open. */
+  obj({
+    operation: lit("edit"),
+    text: str({ max: 10_000 }),
+    replacement: nullable(words),
+  }),
+  /** `open` takes it up again; what was accepted stays in the text. */
+  obj({ operation: lit("settle"), state: enumOf(WRITING_NOTE_STATES) }),
+]);
+export type WritingNoteOperation = Infer<typeof noteOperationSchema>;
+export const parseWritingNoteOperation = (
+  value: unknown,
+): WritingNoteOperation => parseSchema(noteOperationSchema, value);
+
 /** What changed from one version to the next, or over several. */
 export interface WritingChange {
   readonly kind: "keep" | "insert" | "delete";
@@ -174,6 +246,12 @@ export interface WritingVersion {
   readonly at: string;
   readonly name: string | null;
   readonly reason: "created" | "imported" | "written" | "restored";
+  /** With `restored`: to which version, of one file or all, or one place taken back. */
+  readonly restored: {
+    readonly version: number;
+    readonly file_id: string | null;
+    readonly change: boolean;
+  } | null;
   /** Who changed something since the version before it. */
   readonly by: readonly WritingPerson[];
   /** The files that differ from the version before it. */
@@ -233,6 +311,7 @@ export interface WritingManuscriptSummary {
   readonly manuscript_id: string;
   readonly title: string;
   readonly role: WritingRole;
+  /** In the order they joined, whoever owns it now: a colour goes by it. */
   readonly members: readonly WritingMember[];
   readonly created_at: string;
   readonly updated_at: string;
@@ -375,7 +454,8 @@ export const WRITING_SYNC = {
   sync: 0,
   /**
    * Where each page's cursor is: `{ cursor: { file_id, anchor, head } | null }`,
-   * the two as JSON relative positions. A page may speak only for its own
+   * the two as JSON relative positions, sent as y-protocols'
+   * `encodeAwarenessUpdate` in a varUint8Array. A page may speak only for its own
    * client id; who that is comes from `present`, never from the page.
    */
   awareness: 1,
@@ -391,6 +471,12 @@ export const WRITING_SYNC = {
   compile: 3,
   /** Server to page: varString, `WritingPresence[]` as JSON: all who have it open now. */
   present: 4,
+  /**
+   * Server to page: varString, JSON `{ note_id, note: WritingNote | null }`:
+   * a note as it is now, null when it was deleted. A page reads all of them
+   * on every connection.
+   */
+  note: 5,
 } as const;
 export interface WritingPresence extends WritingPerson {
   /** The page's Yjs client id. */
@@ -426,5 +512,6 @@ export const WRITING_ERROR_CODES = [
   "writing-owner-needed",
   "writing-version-not-found",
   "writing-changed-since",
+  "writing-note-not-found",
 ] as const;
 export type WritingErrorCode = (typeof WRITING_ERROR_CODES)[number];

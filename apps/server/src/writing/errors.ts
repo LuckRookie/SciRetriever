@@ -17,6 +17,7 @@ const STATUS: Record<WritingErrorCode, number> = {
   "writing-owner-needed": 409,
   "writing-version-not-found": 404,
   "writing-changed-since": 409,
+  "writing-note-not-found": 404,
 };
 
 /** What a request is refused with; the page reads the code. */
