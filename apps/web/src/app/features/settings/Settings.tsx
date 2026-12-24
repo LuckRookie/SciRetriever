@@ -246,6 +246,8 @@ export default function Settings() {
           );
         }
         const saved = record(result.snapshot, "snapshot");
+        // A reading that began before would put the values of then back.
+        await queries.cancelQueries({ queryKey: ["configuration", "read"] });
         latest.current = saved;
         setSnapshot(saved);
         setRuntime(result);
@@ -273,7 +275,6 @@ export default function Settings() {
     try {
       const response = await read.refetch();
       if (response.error) throw response.error;
-      if (response.data) accept(response.data);
       await readiness.refetch();
       setMessage("已重新读取保存的配置。");
     } catch (error) {

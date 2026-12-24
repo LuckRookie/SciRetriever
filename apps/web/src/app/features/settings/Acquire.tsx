@@ -38,14 +38,19 @@ function ResultLimit() {
         suffix="条 / 来源"
         value={pending ?? saved}
         onChange={(value) => {
-          if (!Number.isSafeInteger(value) || value < 1 || value === saved)
+          // Against what is being saved: going back to the saved one is a change.
+          if (
+            !Number.isSafeInteger(value) ||
+            value < 1 ||
+            value === (pending ?? saved)
+          )
             return;
           setPending(value);
           void save
             .run(() =>
               configuration.saveFields([["sources", "metadata.limit", value]]),
             )
-            .then(() => setPending(undefined));
+            .then(() => setPending((now) => (now === value ? undefined : now)));
         }}
       />
     </Row>

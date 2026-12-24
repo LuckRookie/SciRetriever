@@ -153,6 +153,29 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
     // Below one is not a limit: the box keeps to its least, one.
     await limit("0", 1);
     await limit("37");
+    // Changed and put back while the first is still being saved: both go.
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    await page.route(/configuration\/publish-json/u, async (route) => {
+      await held;
+      await route.continue();
+    });
+    const box = page.getByRole("textbox", {
+      name: "书目结果上限",
+      exact: true,
+    });
+    const first = page.waitForRequest(/configuration\/publish-json/u);
+    await box.fill("52");
+    await page.keyboard.press("Enter");
+    await first;
+    const second = page.waitForRequest(/configuration\/publish-json/u);
+    await box.fill("37");
+    await page.keyboard.press("Enter");
+    release();
+    await second;
+    await page.unrouteAll({ behavior: "wait" });
+    await expect.poll(async () => (await sources()).metadata.limit).toBe(37);
+    expect(await box.inputValue()).toBe("37");
     // A source missing a required value says so on its row until it is filled.
     await expect
       .poll(() => row("Unpaywall").textContent())

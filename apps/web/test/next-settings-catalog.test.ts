@@ -114,6 +114,8 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
   });
   try {
     const page = w.page;
+    // Pressed as its editor unfolds, a button moves away from under the press.
+    await page.emulateMedia({ reducedMotion: "reduce" });
     expect((await owner!.read()).configuration.providers).toEqual({});
     expect((await owner!.read()).configuration.models).toEqual({});
     const tab = async (name: string) =>
@@ -301,9 +303,21 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     // Reading the saved values again is under 系统 → 配置; nothing on the
     // page is a draft, so it asks nothing.
     await tab("系统");
+    // What it read comes back only after the save below.
+    let release = () => {},
+      got = () => {};
+    const late = new Promise<void>((done) => (release = done)),
+      reading = new Promise<void>((done) => (got = done));
+    await page.route(/configuration\/read/u, async (route) => {
+      const response = await route.fetch();
+      got();
+      await late;
+      await route.fulfill({ response }).catch(() => undefined);
+    });
     await page
       .getByRole("button", { name: "重新读取配置", exact: true })
       .click();
+    await reading;
     expect(await page.getByRole("dialog").count()).toBe(0);
     await tab("模型");
     // The service's address is edited from 编辑服务 under its name.
@@ -322,6 +336,10 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     expect(
       (await owner!.read()).configuration.providers["vision-fixture"]?.base_url,
     ).toBe("https://provider.example.test/v2");
+    // The older values do not take the place of the saved ones; the next
+    // save goes on from these.
+    release();
+    await page.unrouteAll({ behavior: "wait" });
     // A model chosen for a work cannot go, nor can its service.
     expect(
       await settings
@@ -527,7 +545,7 @@ it("offers each model its own reasoning levels, fills a new model from what the 
   try {
     const page = w.page;
     const segments = (scope: Locator) =>
-      scope.getByRole("tab").allTextContents();
+      scope.getByRole("tab", { includeHidden: true }).allTextContents();
     const published = () =>
       page.waitForResponse(
         (r) => new URL(r.url()).pathname === "/api/configuration/publish-json",
@@ -581,8 +599,15 @@ it("offers each model its own reasoning levels, fills a new model from what the 
       name: "claude 的新模型 的模型名",
       exact: true,
     });
+    // Hidden: what is around an open list is, for assistive tools.
     const checked = (label: string) =>
-      adding.getByRole("checkbox", { name: label, exact: true }).isChecked();
+      adding
+        .getByRole("checkbox", {
+          name: label,
+          exact: true,
+          includeHidden: true,
+        })
+        .isChecked();
     await name.fill("claude-haiku-9");
     release();
     expect((await listing).status()).toBe(200);
@@ -600,7 +625,9 @@ it("offers each model its own reasoning levels, fills a new model from what the 
       "很高",
       "最高",
     ]);
-    await adding.getByRole("tab", { name: "最高", exact: true }).click();
+    await adding
+      .getByRole("tab", { name: "最高", exact: true, includeHidden: true })
+      .click();
     // A long list draws its first 200 and asks for more letters.
     await adding.getByRole("button", { name: "全部选项" }).click();
     const options = page.getByRole("listbox").getByRole("option");

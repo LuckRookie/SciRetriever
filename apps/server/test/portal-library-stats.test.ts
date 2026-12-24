@@ -608,6 +608,16 @@ describe("Portal Phase 5 integration: routes, library-stats IPC, usage-history, 
 
     // 4. Write a file in Alice's library while closed, trigger POST /api/accounts/<aliceId>/measure-disk
     //    twice (testing idempotency while measuring/queued), and verify disk_bytes updates.
+    //    Listing the accounts measures what is due; one under way may be past
+    //    the file already, and is not begun again.
+    await waitForCondition(async () => {
+      const { accounts } = (await (
+        await admin.call("/api/accounts")
+      ).json()) as {
+        accounts: Array<{ id: string; library_stats: AccountLibraryStats }>;
+      };
+      return accounts.every((row) => !row.library_stats.measuring);
+    });
     const aliceLibHome = join(oldDataRoot, aliceId);
     const aliceBlob = join(aliceLibHome, ".sciretriever", "dummy-asset.bin");
     await writeFile(aliceBlob, Buffer.alloc(16 * 1024, 0x77));

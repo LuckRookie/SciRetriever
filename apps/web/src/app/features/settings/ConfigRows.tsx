@@ -77,13 +77,14 @@ export function ConfigNumberRow({
         {...(unit ? { suffix: unit } : {})}
         value={shown === null ? Number.NaN : shown}
         onChange={(value) => {
-          const next = Number.isFinite(value) ? value : empty ? null : saved;
-          if (next === saved) return;
+          const next = Number.isFinite(value) ? value : empty ? null : shown;
+          // Against what is being saved: going back to the saved one is a change.
+          if (next === shown) return;
           setPending(next);
           void save
             .run(() => configuration.saveFields([[section, keyName, next]]))
             .then((ok) => {
-              setPending(undefined);
+              setPending((now) => (now === next ? undefined : now));
               if (ok) onSaved?.();
             });
         }}
@@ -126,7 +127,7 @@ export function ConfigSwitchRow({
           setPending(next);
           void save
             .run(() => configuration.saveFields([[section, keyName, next]]))
-            .then(() => setPending(undefined));
+            .then(() => setPending((now) => (now === next ? undefined : now)));
         }}
       />
     </Row>
