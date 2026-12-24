@@ -117,7 +117,6 @@ import {
   type LibraryRowsPage,
   type LibraryPageStart,
   type LibraryPageWindow,
-  type PassageOnlyPaper,
   type SearchSnapshotRow,
 } from "../../literature/query.js";
 import { MetadataTextNormalization } from "../../literature/unicode-casefold.js";
@@ -4159,9 +4158,8 @@ export class SqliteWorker {
       ranking_id?: string;
       relevance_scored_count?: number;
       search_window?: unknown;
-      unjudged?: readonly PassageOnlyPaper[];
-      partial?: LibraryRowsPage["partial"];
-    } & Record<string, unknown>;
+    } & Pick<LibraryRowsPage, "unjudged" | "partial" | "peer_reviews"> &
+      Record<string, unknown>;
     const result = await this.run<Page | { defer: true }>(
       {
         kind: "library_search_page",
@@ -4192,6 +4190,7 @@ export class SqliteWorker {
       search_window,
       unjudged,
       partial,
+      peer_reviews,
       ...summary
     } = page;
     let total: LibrarySearchTotal;
@@ -4247,12 +4246,11 @@ export class SqliteWorker {
       ...total,
       ...(tag_backfill_pending === undefined ? {} : { tag_backfill_pending }),
       ...(ranking_id === undefined ? {} : { ranking_id }),
-      ...(relevance_scored_count === undefined
-        ? {}
-        : { relevance_scored_count }),
+      ...(relevance_scored_count !== undefined && { relevance_scored_count }),
       ...(window ? { search_window: window } : {}),
       ...(unjudged ? { unjudged } : {}),
       ...(partial ? { partial } : {}),
+      ...(peer_reviews === undefined ? {} : { peer_reviews }),
     };
   }
   async librarySnapshot(

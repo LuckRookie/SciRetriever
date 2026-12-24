@@ -31,7 +31,7 @@ describe("find and check_quote", () => {
   let e: Awaited<ReturnType<typeof archiveFixture>>,
     mcp: Awaited<ReturnType<typeof connectOfflineMcp>>;
   const id = {} as Record<
-    "pdf" | "scan" | "bare" | "candidate" | "gone",
+    "pdf" | "scan" | "bare" | "candidate" | "gone" | "magnet" | "review",
     string
   >;
   const folder = {} as Record<"surfaces" | "one" | "two", string>;
@@ -130,6 +130,10 @@ describe("find and check_quote", () => {
         "We predict a new intermediate for the (111) surface of diamond.",
     });
     id.candidate = await add(4, "Perovskite candidates", { collect: false });
+    id.magnet = await add(7, "Kagome lattice magnets", { collect: false });
+    id.review = await add(8, 'Review for "Kagome lattice magnets"', {
+      collect: false,
+    });
     id.gone = await add(5, "Perovskite discarded");
     await executeMaintenance(e.app, "library-trash", {
       operation: "delete",
@@ -369,6 +373,42 @@ describe("find and check_quote", () => {
     } finally {
       await q.close();
     }
+  });
+
+  it("leaves out reviews and decision letters among the candidates, and says so", async () => {
+    const LEFT_OUT = "1 条审稿意见、决定信或作者回复没有列出";
+    const kagome = (args: Record<string, unknown>) =>
+      find({ which: "candidates", ...args });
+    for (const args of [
+      { query: "kagome magnets" },
+      { query: "kagome" },
+      { query: "kagome", sort: "title" },
+      { query: "kagome", look_in: "bibliography" },
+      { query: "nickel", also: ["kagome lattice"] },
+      { query: "kagome magnets", as: "titles" },
+    ]) {
+      const { text } = await kagome(args);
+      expect(text, JSON.stringify(args)).toContain(LEFT_OUT);
+      expect(text).toContain("共 1 篇，列出第 1–1 篇");
+      expect(text).toContain(id.magnet);
+      expect(text).not.toContain(id.review);
+    }
+    for (const args of [
+      { query: 'Review for "Kagome lattice magnets"' },
+      { query: "kagome magnets peer review" },
+      { query: "kagome magnets", also: ["kagome decision letter"] },
+      { query: "10.1000/find.8" },
+      {},
+    ]) {
+      const { text } = await kagome(args);
+      expect(text, JSON.stringify(args)).toContain(id.review);
+      expect(text).not.toContain("审稿意见");
+    }
+    const named = await find({ papers: [id.review] });
+    expect(named.text).toContain("1 篇的摘要");
+    expect((await kagome({ query: "perovskite" })).text).not.toContain(
+      "审稿意见",
+    );
   });
 
   it("goes straight to a paper by its identifier", async () => {

@@ -78,10 +78,11 @@ interface Gathered {
   readonly kept: ReadonlySet<string>;
   readonly flags: MatchFlags;
   readonly incomplete: boolean;
+  readonly peer_reviews: number | undefined;
 }
 /** What the pages of a ranking show. */
 export interface PartialRanking
-  extends Pick<Gathered, "flags" | "incomplete">,
+  extends Pick<Gathered, "flags" | "incomplete" | "peer_reviews">,
     Pick<PartialMatches, "full_count" | "absent"> {
   readonly rows: readonly (FoundBy & { readonly relevance: number })[];
   /** What to rank again, while the reader judges its references. */
@@ -91,6 +92,8 @@ export interface PartialScope {
   keep(papers: readonly string[]): readonly string[];
   /** The papers of a small workset, as JSON. */
   members(): string | undefined;
+  /** Counts what `keep` left out. */
+  readonly peerReviews: { readonly found: number } | undefined;
 }
 
 /** Hits out of date come last, then those with more of the words come first. */
@@ -273,9 +276,10 @@ function gather(
     ...one.passages.keys(),
     ...one.results.keys(),
   ]);
+  const kept = new Set(scope.keep([...new Set(ids)]));
   return {
-    ...{ found, flags, incomplete },
-    kept: new Set(scope.keep([...new Set(ids)])),
+    ...{ found, flags, incomplete, kept },
+    peer_reviews: scope.peerReviews?.found,
   };
 }
 
@@ -352,7 +356,7 @@ function rankPhrasing(
  * (RRF), which counts as much as the paper bears on that phrasing.
  */
 function rank(
-  { found, kept, flags, incomplete }: Gathered,
+  { found, kept, flags, incomplete, peer_reviews }: Gathered,
   references: ReadonlySet<string> = new Set(),
 ): PartialRanking {
   const papers = new Map<
@@ -394,7 +398,7 @@ function rank(
       a.relevance - b.relevance || b.share - a.share || (a.id < b.id ? -1 : 1),
   );
   return {
-    ...{ flags, incomplete, absent },
+    ...{ flags, incomplete, absent, peer_reviews },
     rows: ranked
       .slice(0, RELEVANCE_RESULT_LIMIT)
       .map(({ id, relevance, phrasings, phrasing, mask, held }) => {
@@ -475,7 +479,7 @@ export function partialPage(
     true,
     query.deleted === true,
   );
-  const { full_count, absent, incomplete, flags } = ranking;
+  const { full_count, absent, incomplete, flags, peer_reviews } = ranking;
   return {
     total_count: ranking.rows.length,
     ...flags,
@@ -487,6 +491,7 @@ export function partialPage(
     partial: {
       ...{ full_count, absent, papers },
       ...(incomplete ? { incomplete } : {}),
+      ...(peer_reviews === undefined ? {} : { peer_reviews }),
     } satisfies PartialMatches,
   };
 }

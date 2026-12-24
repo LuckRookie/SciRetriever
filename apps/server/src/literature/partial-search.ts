@@ -33,6 +33,8 @@ export interface PartialMatches {
   readonly incomplete?: true;
   /** Of each phrasing, the words found nowhere the search looked. */
   readonly absent: readonly (readonly number[])[];
+  /** Records of peer reviews found and left out, when that was asked. */
+  readonly peer_reviews?: number;
   /** Of the page's rows. */
   readonly papers: readonly FoundBy[];
 }
@@ -43,6 +45,7 @@ export interface PartialSearchRequest {
   readonly texts: readonly string[];
   readonly limit: number;
   readonly cursor?: string | undefined;
+  readonly leaveOutPeerReviews?: boolean;
 }
 export interface PartlyFound {
   readonly item: LiteratureSearchItem;
@@ -54,7 +57,7 @@ export interface PartlyFound {
   readonly held: readonly QueryWord[] | null;
 }
 export interface PartialSearchPage
-  extends Pick<PartialMatches, "full_count" | "incomplete"> {
+  extends Pick<PartialMatches, "full_count" | "incomplete" | "peer_reviews"> {
   readonly papers: readonly PartlyFound[];
   /** All papers that can be listed. */
   readonly total_count: number;

@@ -8,7 +8,14 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { contentWords, wordAsTyped } from "../src/literature/content-words.js";
-import { phrasingsOf } from "../src/literature/partial-search.js";
+import {
+  phrasingsOf,
+  type PartialSearchRequest,
+} from "../src/literature/partial-search.js";
+import {
+  asksForPeerReviews,
+  isPeerReview,
+} from "../src/literature/peer-review.js";
 import {
   ftsMatchQuery,
   type LibraryPageQuery,
@@ -71,6 +78,45 @@ describe("the words of a question that count", () => {
   });
 });
 
+describe("records of a peer review", () => {
+  it.each([
+    'Review for "A paper"',
+    "Decision letter for “A paper”",
+    'Author response for "A paper"',
+    'Peer Review #12 of "A paper"',
+    "Decision letter: A paper",
+    "Author response: A paper",
+    "eLife Assessment: A paper",
+    "Peer Review Report For: A paper [version 1]",
+  ])("%s", (title) => {
+    expect(isPeerReview(title)).toBe(true);
+    // Whoever searches for the very title wants it.
+    expect(asksForPeerReviews([title])).toBe(true);
+  });
+
+  it.each([
+    "Peer Reviewed: Design Through the 12 Principles of Green Engineering",
+    "Peer Reviewed: Applying Green Chemistry",
+    "Review for metal and organocatalysis of heterocyclic C-H functionalization",
+    "A review of nitration",
+    'Comment on "A paper"',
+  ])("%s", (title) => {
+    expect(isPeerReview(title)).toBe(false);
+    expect(asksForPeerReviews([title])).toBe(false);
+  });
+
+  it("knows a search for them", () => {
+    for (const query of [
+      "decision letter nitration",
+      "peer reviews of C-H activation",
+      "author responses",
+      "硝化反应的审稿意见",
+    ])
+      expect(asksForPeerReviews(["nitration", query]), query).toBe(true);
+    expect(asksForPeerReviews(["nitration", "author of a letter"])).toBe(false);
+  });
+});
+
 /** Common and rare words, for titles put together at random. */
 const VOCABULARY = "oxide film growth energy layer phase laser cubic argon";
 
@@ -91,7 +137,7 @@ describe("a search that does without some of the words", () => {
   const find = async (
     texts: string | readonly string[],
     conditions: Partial<LibraryQuery> = {},
-    rest: { limit?: number; cursor?: string } = {},
+    rest: Partial<PartialSearchRequest> = {},
   ) => {
     const page = await query.query!.searchPartly({
       query: { collection_scope: "all", match_in: "all", ...conditions },
@@ -161,6 +207,20 @@ describe("a search that does without some of the words", () => {
       });
       add("synonym", "Exfoliated phosphorene");
       add("twice", "Phosphorene, or black phosphorus monolayer");
+      const kagome = "Kagome lattice magnets";
+      for (const [name, title, collected] of [
+        ["paper", kagome, false],
+        ["kept", `Decision letter for "${kagome}"`, true],
+        ["not one", `Peer Reviewed: ${kagome}`, false],
+        ["no quotes", `Review for ${kagome}`, false],
+        ["review", `Review for "${kagome}"`, false],
+        ["decision", `Decision letter for “${kagome}”`, false],
+        ["answer", `Author response: ${kagome}`, false],
+        ["numbered", `Peer Review #2 of "${kagome}"`, false],
+        ["assessment", `eLife Assessment: ${kagome}`, false],
+        ["report", `Peer Review Report For: ${kagome}`, false],
+      ] as const)
+        add(name, title, { collected });
       const gone = add("gone", "Diamond surface thrown away");
       db.prepare(
         "INSERT INTO library_trash(literature_id,deleted_at,deleted_by) VALUES(?,'2026-01-01T00:00:00.000Z','test')",
@@ -306,6 +366,83 @@ describe("a search that does without some of the words", () => {
     });
   });
 
+  const SHOWN = ["kept", "no quotes", "not one", "paper"];
+  it("leaves out candidates that are records of a peer review, and counts them", async () => {
+    const all = await find("kagome magnets");
+    expect(all.found).toHaveLength(10);
+    expect(all.peer_reviews).toBeUndefined();
+    for (const texts of [
+      "kagome magnets",
+      ["kagome magnets", "kagome lattice"],
+    ]) {
+      const page = await find(texts, {}, { leaveOutPeerReviews: true });
+      expect([...page.found].sort()).toEqual(SHOWN);
+      expect(page).toMatchObject({
+        ...{ total_count: 4, full_count: 4, peer_reviews: 6 },
+      });
+    }
+    expect(
+      await find("tellurium", {}, { leaveOutPeerReviews: true }),
+    ).toMatchObject({ total_count: 2, peer_reviews: 0 });
+  });
+
+  it("leaves them out of every page, also after a restart", async () => {
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 4; page++) {
+      if (page === 2) {
+        await query.close();
+        query = await createQueryApplication(e.home);
+      }
+      const { found, next_cursor, total_count } = await find(
+        ["kagome magnets", "lattice"],
+        {},
+        {
+          ...{ limit: 1, leaveOutPeerReviews: true },
+          ...(cursor ? { cursor } : {}),
+        },
+      );
+      expect(total_count).toBe(4);
+      seen.push(...found);
+      cursor = next_cursor ?? undefined;
+    }
+    expect(cursor).toBeUndefined();
+    expect(seen.map((name) => name.split(" -")[0]).sort()).toEqual(SHOWN);
+  });
+
+  it.each(["bibliography", "all"] as const)(
+    "leaves them out of a list in any order too, looking in %s",
+    async (match_in) => {
+      const list = async (
+        sort: string,
+        leaveOut: boolean,
+        cursor?: string | null,
+      ) =>
+        query.query!.search(
+          {
+            query: { text: "kagome", collection_scope: "all", match_in },
+            ...{ sort, limit: 3 },
+            ...(cursor ? { cursor } : {}),
+          },
+          undefined,
+          "browse",
+          leaveOut,
+        );
+      const named = ({ items }: Awaited<ReturnType<typeof list>>) =>
+        items.map((i) => names.get(i.literature.literature_id));
+      for (const sort of ["relevance", "title-asc"]) {
+        const page = await list(sort, true);
+        expect(page).toMatchObject({ total_count: 4, peer_reviews: 6 });
+        const next = await list(sort, true, page.next_cursor);
+        expect([...named(page), ...named(next)].sort()).toEqual(SHOWN);
+        // The library's own lists stay as they are.
+        const own = await list(sort, false);
+        expect(own.total_count).toBe(10);
+        expect(own).not.toHaveProperty("peer_reviews");
+      }
+    },
+  );
+
   const direct = (
     texts: string | readonly string[],
     cache = new LibraryRelevanceCache(),
@@ -411,7 +548,10 @@ describe("a search that does without some of the words", () => {
     const cache = new LibraryRelevanceCache();
     const kept = (id: string | undefined) =>
       Object.keys(cache.get(id!, "key")!.partial!).sort();
-    const listed = ["absent", "flags", "full_count", "incomplete", "rows"];
+    const listed = [
+      ...["absent", "flags", "full_count", "incomplete"],
+      ...["peer_reviews", "rows"],
+    ];
     expect(kept(direct("oxide film", cache).ranking_id)).toEqual(listed);
     const judge = (papers: readonly PassageOnlyPaper[], id?: string) =>
       direct("yttria scandia", cache, {

@@ -182,6 +182,8 @@ export type Ranking = {
   relevance_scored_count?: number;
   /** Of a `match_in` search: its count, papers not judged yet, what it could not read. */
   counted?: LibrarySearchTotal;
+  /** Records of peer reviews it left out. */
+  peer_reviews?: number | undefined;
   unjudged?: Map<string, PassageOnlyPaper>;
   flags?: MatchFlags;
   window?: LibraryRoutesWindow;

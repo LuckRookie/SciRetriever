@@ -144,6 +144,8 @@ export interface LibraryRowsPage extends LibrarySearchTotal, Unjudged {
   readonly search_window?: LibraryPageWindow;
   /** Of a search by `phrasings`. */
   readonly partial?: PartialMatches;
+  /** How many a search with `leaveOutPeerReviews` had found. */
+  readonly peer_reviews?: number;
 }
 export interface LibraryQueryRepository {
   literatureBibliographies?(
@@ -448,6 +450,8 @@ export interface LibraryPageQuery {
   };
   /** Papers that lack some of the words are found too (`findPartly`). */
   readonly phrasings?: readonly Phrasing[];
+  /** Without the candidates that are records of a peer review. */
+  readonly leaveOutPeerReviews?: boolean;
 }
 /** A paper found by its full text alone, with every passage that matched. */
 export interface PassageOnlyPaper {
@@ -854,6 +858,8 @@ export async function verifyLiteratureDetailSnapshot(
     metadata_observations: Object.freeze(metadata_observations),
   });
 }
+const leftOut = ({ peer_reviews }: Pick<LibraryRowsPage, "peer_reviews">) =>
+  peer_reviews === undefined ? {} : { peer_reviews };
 const matchIndexFlags = (page: LibraryRowsPage) => ({
   ...(page.match_index_stale && { match_index_stale: true as const }),
   ...(page.match_index_unavailable && {
@@ -1199,7 +1205,13 @@ export class LiteratureQueryService {
    * itself keep asking for every word.
    */
   async searchPartly(
-    { query: conditions, texts, limit, cursor }: PartialSearchRequest,
+    {
+      query: conditions,
+      texts,
+      limit,
+      cursor,
+      leaveOutPeerReviews = false,
+    }: PartialSearchRequest,
     signal?: AbortSignal,
   ): Promise<PartialSearchPage> {
     signal?.throwIfAborted();
@@ -1226,25 +1238,29 @@ export class LiteratureQueryService {
           ftsQuery: phrasings[0]!.phrasing.words[0]!,
         },
         phrasings: phrasings.map(({ phrasing }) => phrasing),
+        leaveOutPeerReviews,
         after: cursor ? decodePlace(cursor) : null,
-        rankingKey: digest([queryFingerprint(query), texts]),
+        rankingKey: digest([
+          queryFingerprint(query),
+          texts,
+          leaveOutPeerReviews,
+        ]),
       },
       signal,
     );
     signal?.throwIfAborted();
     const page = result.rows.slice(0, limit);
     const last = page.at(-1);
+    const { full_count, incomplete } = result.partial!;
     return {
       ...inTypedWords(
         phrasings,
         result.partial!,
         page.map((row) => row.item),
       ),
-      ...{
-        total_count: result.total_count,
-        full_count: result.partial!.full_count,
-      },
-      ...(result.partial!.incomplete ? { incomplete: true } : {}),
+      ...{ total_count: result.total_count, full_count },
+      ...(incomplete ? { incomplete } : {}),
+      ...leftOut(result.partial!),
       ...matchIndexFlags(result),
       next_cursor:
         last && result.rows.length > limit
@@ -1256,7 +1272,8 @@ export class LiteratureQueryService {
     value: unknown,
     signal?: AbortSignal,
     mode: "page" | "browse" | "selection" = "page",
-  ): Promise<LibrarySearchPage> {
+    leaveOutPeerReviews = false,
+  ): Promise<LibrarySearchPage & Pick<LibraryRowsPage, "peer_reviews">> {
     signal?.throwIfAborted();
     const rawInput =
       value && typeof value === "object" && !Array.isArray(value)
@@ -1330,10 +1347,7 @@ export class LiteratureQueryService {
       return Object.freeze({ items: [], total_count: 0, next_cursor: null });
     const result = await this.repository.librarySearchPage(
       {
-        query,
-        ftsQuery,
-        sort,
-        after,
+        ...{ query, ftsQuery, sort, after },
         limit: request.limit,
         ...(windowStart === undefined ? {} : { windowStart }),
         ...(relevanceForLargeScope
@@ -1343,6 +1357,7 @@ export class LiteratureQueryService {
           ? { rankingKey: queryFingerprint(query) }
           : {}),
         ...(mode === "selection" ? { fullRelevance: true as const } : {}),
+        ...(leaveOutPeerReviews ? { leaveOutPeerReviews } : {}),
       },
       signal,
     );
@@ -1376,6 +1391,7 @@ export class LiteratureQueryService {
         ? {}
         : { relevance_scored_count: result.relevance_scored_count }),
       ...(incomplete ? { scan_incomplete: true as const } : {}),
+      ...leftOut(result),
       ...matchIndexFlags(result),
       ...(ftsQuery && window?.scan_incomplete
         ? nextWindow(query, ftsQuery, window)

@@ -7,6 +7,7 @@ import {
 import type { QueryApplication } from "../../bootstrap/application.js";
 import { contentWords, wordAsTyped } from "../../literature/content-words.js";
 import type { PartlyFound } from "../../literature/partial-search.js";
+import { asksForPeerReviews } from "../../literature/peer-review.js";
 import { queryWords } from "../../literature/query-words.js";
 import { clip, inWords, lines } from "../agent-tool.js";
 import { ReadProblem } from "../agent-arguments.js";
@@ -54,6 +55,8 @@ const without = (
 
 /** A page of papers; with `partly` also of those that lack some words. */
 interface FindPage extends LibrarySearchPage {
+  /** Candidates left out: reviews, decision letters and replies. */
+  readonly peer_reviews?: number;
   readonly partly?: {
     readonly papers: readonly PartlyFound[];
     /** Papers with every word of a phrasing. */
@@ -159,11 +162,16 @@ class Finder {
     { query, sort, limit, partly, words, also = [] }: FindList,
     from: Readonly<Record<string, string>> = {},
   ): Promise<FindPage> {
+    const leaveOutPeerReviews =
+      !!words && !query.deleted && !asksForPeerReviews([words, ...also]);
     try {
       if (partly) {
         const { papers, full_count, absent, incomplete, ...page } =
           await this.q.query!.searchPartly(
-            { query, texts: [words!, ...also], limit, cursor: from.cursor },
+            {
+              ...{ query, limit, cursor: from.cursor, leaveOutPeerReviews },
+              texts: [words!, ...also],
+            },
             this.signal,
           );
         return {
@@ -179,6 +187,7 @@ class Finder {
         { query, limit, ...(sort ? { sort } : {}), ...from },
         this.signal,
         "browse",
+        leaveOutPeerReviews,
       );
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
@@ -250,7 +259,11 @@ class Finder {
       ]),
       absent =
         !!page.partly?.absent.length &&
-        `${NOWHERE[look_in]}没有这些词，不算在内：${page.partly.absent.map(named).join("、")}。`;
+        `${NOWHERE[look_in]}没有这些词，不算在内：${page.partly.absent.map(named).join("、")}。`,
+      leftOut =
+        !!page.peer_reviews &&
+        !(listed || later) &&
+        `${partial || page.partly?.incomplete ? "至少 " : ""}${page.peer_reviews} 条审稿意见、决定信或作者回复没有列出（都是候选），也不算在篇数里；要看就在检索词里写明，如 peer review、decision letter、author response。`;
     if (!items.length)
       return {
         head: lines([
@@ -260,6 +273,7 @@ class Finder {
             : goOn
               ? `这一部分里没有，更早的还没有查。接着查：${goOn}`
               : "更早的部分里没有了，都查完了。",
+          leftOut,
           unread,
         ]),
       };
@@ -270,6 +284,7 @@ class Finder {
             ? this.held(page.partly, total, list)
             : `${later ? "更早的一部分里" : partial ? "先查了一部分，里面" : ""}${page.count_truncated ? "至少有" : later || partial ? "有" : "共"} ${total} 篇`
         }，列出第 ${listed + 1}–${listed + items.length} 篇。`,
+        leftOut,
         !listed && absent,
         page.partly?.incomplete &&
           "有的词太常见，只读了一部分文献：词全的也许还有，缺词的会漏掉一些。",

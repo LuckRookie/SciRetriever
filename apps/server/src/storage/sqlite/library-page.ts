@@ -84,6 +84,10 @@ const {
 }: typeof import("./library-search-window.js") = await import(
   new URL("./library-search-window" + suffix, import.meta.url).href
 );
+const { PeerReviews }: typeof import("./library-peer-reviews.js") =
+  await import(
+    new URL("./library-peer-reviews" + suffix, import.meta.url).href
+  );
 const { partialPage }: typeof import("./library-partial-matches.js") =
   await import(
     new URL("./library-partial-matches" + suffix, import.meta.url).href
@@ -267,6 +271,8 @@ type LibraryFilterOptions = {
   textScope?: boolean;
   allowDeleted?: boolean;
   extraPredicate?: ExtraSqlPredicate;
+  /** What a text search is to leave out, and count. */
+  peerReviews?: InstanceType<typeof PeerReviews>;
 };
 
 /** SQL read projection of LibraryQuery; full domain rows are read only for this page. */
@@ -638,6 +644,7 @@ function matchScope(
     ids,
     scope: {
       recent,
+      peerReviews: options.peerReviews,
       keep(papers: readonly string[]) {
         const rows = papers.map((literature_id) => ({
           literature_id,
@@ -647,12 +654,13 @@ function matchScope(
           ...options,
           found: { rows, flags: {} },
         });
-        return ids({
+        const kept = ids({
           sql: `SELECT l.literature_id ${from}
             ${recent ? "CROSS JOIN reading_history h ON h.literature_id=l.literature_id" : ""} ${where}
             ${recent ? "AND h.last_opened_at>=? ORDER BY h.last_opened_at DESC,l.literature_id" : ""}`,
           args: [...args, ...(recent ? [cutoff] : [])],
         });
+        return options.peerReviews?.leaveOut(kept) ?? kept;
       },
       members() {
         if (!scope.source) return undefined;
@@ -1620,6 +1628,7 @@ type Page = LibrarySearchTotal & {
   readonly search_window?: LibraryPageWindow;
   readonly unjudged?: readonly PassageOnlyPaper[];
   readonly partial?: NonNullable<LibraryRowsPage["partial"]>;
+  readonly peer_reviews?: number;
 };
 
 function tagBackfillField(
@@ -1638,11 +1647,10 @@ function tagBackfillField(
     : {};
 }
 
-type TextPageExtra = {
-  readonly countStatuses?: boolean;
-  readonly allowDeleted?: boolean;
-  readonly extraPredicate?: ExtraSqlPredicate;
-};
+type TextPageExtra = Pick<
+  LibraryFilterOptions,
+  "countStatuses" | "allowDeleted" | "extraPredicate" | "peerReviews"
+>;
 
 /**
  * One page of a `match_in` search beyond the bibliography, one row per paper.
@@ -1696,13 +1704,18 @@ function textMatchPage(
       else sortScopeLimit();
     }
     if (sort === "relevance" && !ranking) {
-      ranking = { ...matchRanking(routes, found), counted: total };
+      ranking = {
+        ...{ ...matchRanking(routes, found), counted: total },
+        peer_reviews: options.peerReviews?.found,
+      };
       rankingId = rankingKey && cache?.put(rankingKey, ranking);
     }
   }
   const filter = queryFilter(db, query, null, { ...options, found });
+  const peer_reviews = ranking?.peer_reviews ?? options.peerReviews?.found;
   const summary = {
     ...total,
+    ...(peer_reviews === undefined ? {} : { peer_reviews }),
     ...countReadFlags(storedLibraryState(db), filter.updating),
     ...tagBackfillField(db, filter, query),
     ...found.flags,
@@ -2182,12 +2195,29 @@ export function libraryPageIds(
   cache?: LibraryRelevanceCache,
 ): Page {
   const { query: q, after, limit, ftsQuery } = request;
+  const peerReviews =
+    request.leaveOutPeerReviews && !q.deleted
+      ? new PeerReviews(db, (id) =>
+          notCollectedSql(
+            id,
+            storedLibraryState(db).readPlan().collectionReady,
+          ),
+        )
+      : undefined;
+  const scoped = { allowDeleted: true, ...(peerReviews && { peerReviews }) };
   if (request.phrasings) {
-    const { scope } = matchScope(db, q, ftsQuery!, { allowDeleted: true });
+    const { scope } = matchScope(db, q, ftsQuery!, scoped);
     return partialPage(db, request, scope, cache);
   }
+  if (ftsQuery && peerReviews && !searchesFullText(q)) {
+    const { scope } = matchScope(db, q, ftsQuery, scoped);
+    scope.keep(peerReviews.matching(db, ftsQuery));
+    const { found: peer_reviews, predicate: extraPredicate } = peerReviews;
+    const page = textLibraryPage(db, request, cache, { extraPredicate });
+    return { ...page, peer_reviews };
+  }
   if (ftsQuery && !request.fullRelevance)
-    return textLibraryPage(db, request, cache);
+    return textLibraryPage(db, request, cache, scoped);
   let { sort } = request;
   const allowDeleted = !request.fullRelevance;
   const workset = orderedWorkset(q);
