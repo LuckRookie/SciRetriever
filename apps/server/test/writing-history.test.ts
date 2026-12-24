@@ -554,6 +554,8 @@ describe("a database of version 1", () => {
       ["insert", "% loose, by ann\n", "安妮"],
       ["insert", "% loose, by bob\n", "鲍勃"],
     ]);
+    const notes = await ann.call("GET", `manuscripts/${second}/notes`);
+    expect(notes.json).toEqual({ notes: [] });
     const page = await ann.open(second!).ready();
     page.text().insert(0, "Zero.\n");
     await page.allSaved();

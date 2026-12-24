@@ -9,6 +9,7 @@ import {
   type WritingCompileStatus,
   type WritingHistory,
   type WritingManuscript,
+  type WritingNote,
   type WritingPresence,
   type WritingRole,
   type WritingVersionChanges,
@@ -194,6 +195,8 @@ export class WritingPage {
   synced = false;
   readonly statuses: WritingCompileStatus[] = [];
   present: readonly WritingPresence[] = [];
+  /** As they were pushed, by note id. */
+  readonly notes = new Map<string, WritingNote | null>();
   readonly awareness: Awareness;
   private readonly forward = (update: Uint8Array, origin: unknown) => {
     if (origin === this || !this.synced) return;
@@ -257,7 +260,13 @@ export class WritingPage {
       this.present = JSON.parse(
         decoding.readVarString(decoder),
       ) as WritingPresence[];
-    else if (kind === WRITING_SYNC.awareness)
+    else if (kind === WRITING_SYNC.note) {
+      const { note_id, note } = JSON.parse(decoding.readVarString(decoder)) as {
+        note_id: string;
+        note: WritingNote | null;
+      };
+      this.notes.set(note_id, note);
+    } else if (kind === WRITING_SYNC.awareness)
       applyAwarenessUpdate(
         this.awareness,
         decoding.readVarUint8Array(decoder),
@@ -282,6 +291,38 @@ export class WritingPage {
       if (file.get(WRITING_DOC.path) === path)
         return file.get(WRITING_DOC.text) as Y.Text;
     throw new Error(`no ${path}`);
+  }
+
+  /** A note on the first `quote` in a text, as a page asks for it. */
+  noteOn(quote: string, said: object = { text: "Why?" }, path = "main.tex") {
+    const text = this.text(path);
+    const at = text.toString().indexOf(quote);
+    const place = (index: number) =>
+      JSON.stringify(Y.createRelativePositionFromTypeIndex(text, index));
+    const [file_id] = [...this.doc.getMap("files")].find(
+      ([, file]) => (file as Y.Map<unknown>).get(WRITING_DOC.text) === text,
+    )!;
+    return {
+      file_id,
+      start: place(at),
+      end: place(at + quote.length),
+      quote,
+      text: "",
+      replacement: null,
+      ...said,
+    };
+  }
+
+  /** What a note's words are now in this page. */
+  wordsOf(note: { readonly start: string; readonly end: string }): string {
+    const [start, end] = [note.start, note.end].map((position) =>
+      Y.createAbsolutePositionFromRelativePosition(
+        Y.createRelativePositionFromJSON(JSON.parse(position)),
+        this.doc,
+        false,
+      ),
+    );
+    return String(start!.type).slice(start!.index, end!.index);
   }
 
   /** Everything this page wrote is on disk. */

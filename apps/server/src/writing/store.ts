@@ -9,6 +9,7 @@ import type {
   WritingRole,
 } from "@sciretriever/contracts";
 import { HistoryStore } from "./history-store.js";
+import { NoteStore } from "./note-store.js";
 import { prepareSchema, syncFolder } from "./schema.js";
 
 interface ManuscriptRow {
@@ -104,9 +105,11 @@ function compileRecord(row: Record<string, unknown>): CompileRecord {
  */
 export class WritingStore {
   readonly history: HistoryStore;
+  readonly notes: NoteStore;
 
   private constructor(private readonly db: DatabaseSync) {
     this.history = new HistoryStore(db, (run) => this.transaction(run));
+    this.notes = new NoteStore(db);
   }
 
   static open(root: string): WritingStore {
@@ -316,22 +319,27 @@ export class WritingStore {
     };
   }
 
-  /** On return the changes are on disk. Answers the last one's number. */
+  /**
+   * On return the changes are on disk, and what `also` wrote with them.
+   * Answers the last one's number.
+   */
   append(
     manuscriptId: string,
     after: number,
     changes: readonly DocumentChange[],
     assets: readonly StoredAsset[] = [],
+    also?: () => void,
   ): number {
-    return this.transaction(() =>
-      this.write(
+    return this.transaction(() => {
+      also?.();
+      return this.write(
         manuscriptId,
         after,
         changes,
         assets,
         new Date().toISOString(),
-      ),
-    );
+      );
+    });
   }
 
   private write(

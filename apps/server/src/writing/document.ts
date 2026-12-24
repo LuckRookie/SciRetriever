@@ -80,7 +80,7 @@ export function putFile(
   const present = files.get(fileId);
   const text = present?.get(WRITING_DOC.text);
   if (content.kind === "text" && text instanceof Y.Text) {
-    replaceText(text, content.text);
+    rewrite(text, 0, text.length, content.text);
     return;
   }
   const file = present ?? new Y.Map<unknown>();
@@ -100,9 +100,19 @@ export function putFile(
   if (!present) files.set(fileId, file);
 }
 
-/** Only what differs is changed, so that cursors and others' edits stay. */
-function replaceText(text: Y.Text, next: string): void {
-  const now = text.toString();
+/** The text of a file; a deleted one has it still. */
+export function textIn(doc: Y.Doc, fileId: string): Y.Text | null {
+  const text = filesOf(doc).get(fileId)?.get(WRITING_DOC.text);
+  return text instanceof Y.Text ? text : null;
+}
+
+/** Whether a text would be more than one may be with `added` in it. */
+export const textTooLong = (file: FileContent, added: string): boolean =>
+  fileBytes(file) + Buffer.byteLength(added) > WRITING_LIMITS.text_bytes;
+
+/** `next` for `length` characters; only what differs is changed, so that cursors and others' edits stay. */
+function rewrite(text: Y.Text, at: number, length: number, next: string): void {
+  const now = text.toString().slice(at, at + length);
   let head = 0;
   while (head < now.length && head < next.length && now[head] === next[head])
     head++;
@@ -116,12 +126,12 @@ function replaceText(text: Y.Text, next: string): void {
   // Never between the halves of a surrogate pair.
   if (/[\uD800-\uDBFF]/u.test(now[head - 1] ?? "")) head--;
   if (/[\uDC00-\uDFFF]/u.test(now[now.length - tail] ?? "")) tail--;
-  text.delete(head, now.length - tail - head);
-  text.insert(head, next.slice(head, next.length - tail));
+  text.delete(at + head, now.length - tail - head);
+  text.insert(at + head, next.slice(head, next.length - tail));
 }
 
 export function appendText(doc: Y.Doc, fileId: string, added: string): void {
-  const text = filesOf(doc).get(fileId)!.get(WRITING_DOC.text) as Y.Text;
+  const text = textIn(doc, fileId)!;
   text.insert(text.length, added);
 }
 
@@ -148,14 +158,12 @@ export function replaceAt(
   length: number,
   next: string,
 ): void {
-  const text = filesOf(doc).get(fileId)!.get(WRITING_DOC.text) as Y.Text;
-  text.delete(at, length);
-  text.insert(at, next);
+  rewrite(textIn(doc, fileId)!, at, length, next);
 }
 
 /** Undoes `run`, which led to the text as it is, and touches nothing it kept. */
 export function takeBack(doc: Y.Doc, fileId: string, run: Run): void {
-  const text = filesOf(doc).get(fileId)!.get(WRITING_DOC.text) as Y.Text;
+  const text = textIn(doc, fileId)!;
   let at = 0;
   for (const piece of run) {
     if (piece.kind === "insert") {

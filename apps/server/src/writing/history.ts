@@ -1,6 +1,5 @@
 import { setImmediate as pause } from "node:timers/promises";
 import {
-  WRITING_LIMITS,
   type WritingHistory,
   type WritingPerson,
   type WritingRestoreRequest,
@@ -12,12 +11,12 @@ import { createLogger } from "../logging/index.js";
 import { placeAfter, placeAt, settled } from "./changes.js";
 import {
   deleteFile,
-  fileBytes,
   movePath,
   putFile,
   replaceAt,
   reviveFile,
   takeBack,
+  textTooLong,
   tooMuch,
   type AnyFile,
   type FileContent,
@@ -338,8 +337,7 @@ export class History {
           );
     if (at === null || now?.kind !== "text")
       throw new WritingError("writing-changed-since");
-    const size = Buffer.byteLength(place.was) + fileBytes(now);
-    if (size > WRITING_LIMITS.text_bytes)
+    if (textTooLong(now, place.was))
       throw new WritingError("writing-too-large");
     return (doc) => replaceAt(doc, fileId, at, place.now.length, place.was);
   }

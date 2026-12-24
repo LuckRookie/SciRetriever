@@ -394,6 +394,10 @@ describe("another's manuscript", () => {
       ["GET", `/history/1/files/${file}`],
       ["POST", "/history/1", { name: "mine" }],
       ["POST", "/history/1/restore", {}],
+      ["GET", "/notes"],
+      ["POST", "/notes", {}],
+      ["POST", "/notes/x", { operation: "reply", text: "x" }],
+      ["DELETE", "/notes/x"],
     ];
     for (const [method, path, body] of calls)
       for (const manuscript of [id, "00000000-0000-4000-8000-000000000000"]) {

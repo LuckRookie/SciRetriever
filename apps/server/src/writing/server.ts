@@ -19,6 +19,7 @@ import { handleWriting, sendError, type WritingServices } from "./http.js";
 import { History } from "./history.js";
 import { Manuscripts } from "./manuscripts.js";
 import { FileMirror } from "./mirror.js";
+import { Notes } from "./notes.js";
 import {
   MAX_MESSAGE_BYTES,
   Rooms,
@@ -79,8 +80,12 @@ export async function startWritingServer(
     history.soon(id);
   };
   rooms.onKeep = (id) => void history.keep(id);
+  const manuscripts = new Manuscripts(store, rooms, assets, compiling, history);
+  const notes = new Notes(store, rooms, manuscripts);
+  rooms.onInserted = (id, words) => notes.returned(id, words);
   const services: WritingServices = {
-    manuscripts: new Manuscripts(store, rooms, assets, compiling, history),
+    manuscripts,
+    notes,
     compiling,
     history,
     assets,

@@ -10,6 +10,8 @@ import { promisify } from "node:util";
 import type {
   WritingManuscript,
   WritingManuscriptList,
+  WritingNote,
+  WritingNotes,
   WritingPeople,
 } from "@sciretriever/contracts";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -149,6 +151,43 @@ describe("killed at any moment", () => {
       `manuscripts/${id}/files/${files[0]!.file_id}`,
     );
     expect(now.bytes.toString()).toBe(written);
+  });
+
+  it("has an accepted note with its words in the text, or neither", async () => {
+    const at = await home();
+    const ann = new WritingAccount(join(at, "w.sock"), "Ann");
+    let child = await launch(at);
+    const { manuscript_id: id } = await ann.create();
+    for (let round = 0; round < 10; round++) {
+      const page = await ann.open(id).ready();
+      page.text().insert(0, `old${round} `);
+      await page.allSaved();
+      const { note_id } = (
+        await ann.call(
+          "POST",
+          `manuscripts/${id}/notes`,
+          page.noteOn(`old${round}`, { replacement: `new${round}` }),
+        )
+      ).json as WritingNote;
+      const asked = ann
+        .call("POST", `manuscripts/${id}/notes/${note_id}`, {
+          operation: "settle",
+          state: "accepted",
+        })
+        .catch(() => null);
+      await new Promise((done) => setTimeout(done, round / 2));
+      await kill(child);
+      const answered = (await asked)?.status === 200;
+      child = await launch(at);
+      const { notes } = (await ann.call("GET", `manuscripts/${id}/notes`))
+        .json as WritingNotes;
+      const { state } = notes.find((note) => note.note_id === note_id)!;
+      const text = (await ann.open(id).ready()).text().toString();
+      const accepted = state === "accepted";
+      expect(text.includes(`new${round} `)).toBe(accepted);
+      expect(text.includes(`old${round} `)).toBe(!accepted);
+      if (answered) expect(accepted).toBe(true);
+    }
   });
 
   it("is sound also when nothing was said yet, and takes what the page still has", async () => {

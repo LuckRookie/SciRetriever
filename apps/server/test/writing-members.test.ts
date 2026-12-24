@@ -1,6 +1,7 @@
 import {
   WRITING_CLOSE,
   type WritingManuscript,
+  type WritingNote,
   type WritingRole,
 } from "@sciretriever/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -27,6 +28,17 @@ describe("what each may do", () => {
   it("is as the table of the design says, on every path", async () => {
     const { id, file } = await shared();
     await ann!.history(id);
+    const page = await ann!.open(id).ready();
+    const add = async (who: WritingAccount, said?: object) =>
+      (
+        (
+          await who.call(
+            "POST",
+            `manuscripts/${id}/notes`,
+            page.noteOn("begin", said),
+          )
+        ).json as WritingNote
+      ).note_id;
     const read: [string, string, unknown?][] = [
       ["GET", ""],
       ["GET", "/export"],
@@ -36,7 +48,9 @@ describe("what each may do", () => {
       ["GET", "/history"],
       ["GET", "/history/changes?from=0&to=1"],
       ["GET", `/history/1/files/${file}`],
+      ["GET", "/notes"],
     ];
+    const review: typeof read = [["POST", "/notes", page.noteOn("begin")]];
     const write: typeof read = [
       ["POST", "", { engine: "xelatex" }],
       ["POST", "/files", { operation: "create", path: "a.tex" }],
@@ -54,15 +68,63 @@ describe("what each may do", () => {
     ];
     const allowed: Record<WritingRole, (typeof read)[]> = {
       viewer: [read],
-      reviewer: [read],
-      editor: [read, write],
-      owner: [read, write, own],
+      reviewer: [read, review],
+      editor: [read, review, write],
+      owner: [read, review, write, own],
     };
     for (const role of ["viewer", "reviewer", "editor", "owner"] as const) {
       if (role !== "owner") await ann!.share(id, bob!, role);
       await ann!.share(id, cy!, "viewer");
       const who = role === "owner" ? ann! : bob!;
-      for (const calls of [read, write, own])
+      // Another's note, and then the one of who asks.
+      for (const mine of [false, true]) {
+        if (mine && role === "viewer") continue;
+        const on = (operation: object, said?: object) =>
+          add(mine ? who : cy!, said).then((note) =>
+            who.call("POST", `manuscripts/${id}/notes/${note}`, operation),
+          );
+        await ann!.share(id, cy!, "reviewer");
+        const other = { text: "", replacement: "start" };
+        const writes = role === "editor" || role === "owner";
+        const notes = role !== "viewer";
+        const removed = add(mine ? who : cy!).then((note) =>
+          who.call("DELETE", `manuscripts/${id}/notes/${note}`),
+        );
+        const settle = (state: string) => ({ operation: "settle", state });
+        for (const [name, answer, may] of [
+          ["reply", on({ operation: "reply", text: "So." }), notes],
+          [
+            "edit",
+            on({ operation: "edit", text: "x", replacement: null }),
+            mine,
+          ],
+          ["delete", removed, mine],
+          ["resolve", on(settle("resolved")), writes || mine],
+          ["decline", on(settle("declined"), other), writes || mine],
+        ] as const)
+          expect([role, mine, name, (await answer).status]).toEqual([
+            role,
+            mine,
+            name,
+            may ? 200 : 403,
+          ]);
+        const accepted = await on(settle("accepted"), other);
+        expect([role, "accept", accepted.status]).toEqual([
+          role,
+          "accept",
+          writes ? 200 : 403,
+        ]);
+        if (writes) {
+          await expect.poll(() => page.text().toString()).toContain("start");
+          const text = page.text();
+          const at = text.toString().indexOf("start");
+          text.delete(at, 5);
+          text.insert(at, "begin");
+          await page.allSaved();
+        }
+        await ann!.share(id, cy!, "viewer");
+      }
+      for (const calls of [read, review, write, own])
         for (const [method, path, body] of calls) {
           const answer = await who.call(
             method,

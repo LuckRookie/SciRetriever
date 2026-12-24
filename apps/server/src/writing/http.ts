@@ -11,11 +11,14 @@ import {
   parseWritingCreate,
   parseWritingFileOperation,
   parseWritingMember,
+  parseWritingNote,
+  parseWritingNoteOperation,
   parseWritingRestore,
   parseWritingUpdate,
   parseWritingVersionName,
   type WritingErrorCode,
   type WritingManuscriptList,
+  type WritingNotes,
   type WritingPdfPlace,
   type WritingSourceAnswer,
   type WritingStatus,
@@ -32,6 +35,7 @@ import type { ManuscriptFile } from "./document.js";
 import { WritingError } from "./errors.js";
 import type { History } from "./history.js";
 import type { Manuscripts } from "./manuscripts.js";
+import type { Notes } from "./notes.js";
 
 const log = createLogger("writing.http");
 
@@ -53,6 +57,7 @@ export interface WritingServices {
   readonly manuscripts: Manuscripts;
   readonly compiling: Compiling;
   readonly history: History;
+  readonly notes: Notes;
   readonly assets: AssetFiles;
 }
 
@@ -192,7 +197,7 @@ async function oneManuscript(
   id: string,
   rest: readonly string[],
 ): Promise<boolean> {
-  const { manuscripts, compiling } = services;
+  const { manuscripts, compiling, notes } = services;
   const { request, response, url, account } = call;
   const answer = (value: unknown) => {
     send(response, 200, value);
@@ -263,6 +268,28 @@ async function oneManuscript(
           parseWritingCite(await json(request)).bibtex,
         ),
       );
+    case "GET notes":
+      return answer({
+        notes: notes.list(account, id),
+      } satisfies WritingNotes);
+    case "POST notes":
+      manuscripts.toNote(account, id);
+      return answer(
+        notes.add(account, id, parseWritingNote(await json(request))),
+      );
+    case "POST notes/*":
+      manuscripts.toNote(account, id);
+      return answer(
+        notes.change(
+          account,
+          id,
+          which!,
+          parseWritingNoteOperation(await json(request)),
+        ),
+      );
+    case "DELETE notes/*":
+      notes.remove(account, id, which!);
+      return answer({});
     case "GET compile":
       manuscripts.role(account, id);
       return answer(compiling.status(id));

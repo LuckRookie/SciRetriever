@@ -1,5 +1,6 @@
 import {
   WRITING_CLOSE,
+  WRITING_DOC,
   WRITING_LIMITS,
   WRITING_SYNC,
 } from "@sciretriever/contracts";
@@ -24,6 +25,7 @@ import {
 import { countCitations } from "./latex.js";
 import { message } from "./message.js";
 import type { FileMirror } from "./mirror.js";
+import { insertedWords, type Inserted } from "./places.js";
 import { Presence } from "./presence.js";
 import type { DocumentChange, StoredAsset, WritingStore } from "./store.js";
 
@@ -75,6 +77,7 @@ class Room {
   kept = 0;
   private pending: (DocumentChange & { readonly from: Peer | null })[] = [];
   private produced: Uint8Array[] = [];
+  private inserted: Inserted[] = [];
   private sound = true;
   private flushing: ReturnType<typeof setImmediate> | undefined;
   private settling: ReturnType<typeof setTimeout> | undefined;
@@ -99,6 +102,10 @@ class Room {
       if (transaction.origin === "page")
         this.sound &&= changedOnlyText(doc, transaction);
     });
+    this.inserted = [];
+    doc.getMap(WRITING_DOC.files).observeDeep((events, transaction) => {
+      this.inserted.push(...insertedWords(events, transaction));
+    });
     (this.doc as Y.Doc | undefined)?.destroy();
     this.doc = doc;
     this.seq = seq;
@@ -113,11 +120,17 @@ class Room {
     return readAllFiles(this.doc);
   }
 
-  /** A change of this process's own; on return it is on disk. */
+  look<T>(read: (doc: Y.Doc) => T): T {
+    this.commit();
+    return read(this.doc);
+  }
+
+  /** A change of this process's own; on return it is on disk, with what `also` stored. */
   change(
     accountId: string,
     write: (doc: Y.Doc) => void,
     assets?: readonly StoredAsset[],
+    also?: () => void,
   ): void {
     this.commit();
     this.produced = [];
@@ -129,7 +142,7 @@ class Room {
     }
     for (const update of this.produced)
       this.pending.push({ account_id: accountId, update, from: null });
-    this.commit(assets);
+    this.commit(assets, also);
   }
 
   join(peer: Peer): void {
@@ -244,18 +257,21 @@ class Room {
   }
 
   /** Everything received is on disk, and everyone knows it. */
-  commit(assets?: readonly StoredAsset[]): void {
+  commit(assets?: readonly StoredAsset[], also?: () => void): void {
     clearImmediate(this.flushing);
     this.flushing = undefined;
-    const written = this.write(assets);
+    const written = this.write(assets, also);
     this.announce(written);
+    const { inserted } = this;
+    this.inserted = [];
+    if (inserted.length) this.owner.onInserted(this.id, inserted);
     if (this.seq - this.kept > KEEP_AFTER) {
       this.kept = this.seq;
       this.owner.onKeep(this.id);
     }
   }
 
-  private write(assets?: readonly StoredAsset[]) {
+  private write(assets?: readonly StoredAsset[], also?: () => void) {
     const written = this.pending;
     if (!written.length) return written;
     // By account, so that it stays known who wrote what.
@@ -271,7 +287,13 @@ class Room {
       });
     }
     try {
-      this.seq = this.owner.store.append(this.id, this.seq, changes, assets);
+      this.seq = this.owner.store.append(
+        this.id,
+        this.seq,
+        changes,
+        assets,
+        also,
+      );
     } catch (error) {
       // The pages still hold what is lost here, and send it again.
       this.owner.drop(this, error);
@@ -349,6 +371,9 @@ export class Rooms {
   onChange: (manuscriptId: string) => void = () => undefined;
   /** Told when a version is due: the last page is gone, or much is written. */
   onKeep: (manuscriptId: string) => void = () => undefined;
+  /** Told of the words that changes on disk put into texts. */
+  onInserted: (manuscriptId: string, words: readonly Inserted[]) => void = () =>
+    undefined;
 
   constructor(
     readonly store: WritingStore,
@@ -388,13 +413,19 @@ export class Rooms {
     if (room) room.kept = seq;
   }
 
+  /** Reads the document as it is on disk. */
+  look<T>(id: string, read: (doc: Y.Doc) => T): T {
+    return this.room(id).look(read);
+  }
+
   change(
     id: string,
     accountId: string,
     write: (doc: Y.Doc) => void,
     assets?: readonly StoredAsset[],
+    also?: () => void,
   ): void {
-    this.room(id).change(accountId, write, assets);
+    this.room(id).change(accountId, write, assets, also);
   }
 
   settle(id: string): Promise<void> {

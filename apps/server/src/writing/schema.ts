@@ -61,6 +61,35 @@ CREATE TABLE version_texts(
 ) STRICT;
 `;
 
+/** `starts` and `ends` are Yjs relative positions; a note is no part of the document. */
+const NOTES = `
+CREATE TABLE notes(
+  note_id TEXT PRIMARY KEY,
+  manuscript_id TEXT NOT NULL REFERENCES manuscripts(manuscript_id),
+  file_id TEXT NOT NULL,
+  starts TEXT NOT NULL,
+  ends TEXT NOT NULL,
+  quote TEXT NOT NULL,
+  text TEXT NOT NULL,
+  replacement TEXT,
+  account_id TEXT NOT NULL REFERENCES people(account_id),
+  at TEXT NOT NULL,
+  edited_at TEXT,
+  state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','resolved','accepted','declined')),
+  settled_by TEXT REFERENCES people(account_id),
+  settled_at TEXT
+) STRICT;
+CREATE INDEX notes_file ON notes(manuscript_id, file_id);
+CREATE TABLE note_replies(
+  reply_id TEXT PRIMARY KEY,
+  note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL REFERENCES people(account_id),
+  at TEXT NOT NULL,
+  text TEXT NOT NULL
+) STRICT;
+CREATE INDEX note_replies_note ON note_replies(note_id);
+`;
+
 const TABLES = `
 CREATE TABLE people(
   account_id TEXT PRIMARY KEY,
@@ -117,7 +146,8 @@ CREATE TABLE compiles(
   sources TEXT
 ) STRICT;
 CREATE INDEX compiles_manuscript ON compiles(manuscript_id, finished_at);
-${HISTORY}`;
+${HISTORY}
+${NOTES}`;
 
 const FROM_1 = `
 ALTER TABLE members RENAME TO members_1;
@@ -125,7 +155,8 @@ DROP INDEX members_account;
 ${MEMBERS}
 INSERT INTO members SELECT * FROM members_1 ORDER BY rowid;
 DROP TABLE members_1;
-${HISTORY}`;
+${HISTORY}
+${NOTES}`;
 
 /** A new name in a folder survives a power cut only once the folder is synced. */
 export function syncFolder(path: string): void {

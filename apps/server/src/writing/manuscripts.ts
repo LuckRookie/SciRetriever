@@ -43,6 +43,10 @@ type Row = NonNullable<ReturnType<WritingStore["row"]>>;
 const mayWrite = (role: WritingRole): boolean =>
   role === "owner" || role === "editor";
 
+/** Notes leave the text alone: who reviews writes them too. */
+const mayNote = (role: WritingRole): boolean =>
+  mayWrite(role) || role === "reviewer";
+
 const listed = (file: ManuscriptFile): WritingFile => ({
   file_id: file.file_id,
   path: file.path,
@@ -93,6 +97,11 @@ export class Manuscripts {
 
   toWrite(accountId: string, id: string): void {
     if (!this.canWrite(accountId, id))
+      throw new WritingError("writing-forbidden");
+  }
+
+  toNote(accountId: string, id: string): void {
+    if (!mayNote(this.role(accountId, id)))
       throw new WritingError("writing-forbidden");
   }
 
