@@ -8,7 +8,7 @@ import { useToast } from "../../components/index.js";
 import { markIn } from "./marks.js";
 import type { OtherCursor } from "./others.js";
 import type { Present } from "./People.js";
-import { mayWrite, personColours } from "./persons.js";
+import { mayNote, mayWrite, personColours } from "./persons.js";
 import { useSession, type DocFile, type WritingSession } from "./session.js";
 import type { SourceHandle } from "./SourcePane.js";
 
@@ -90,17 +90,20 @@ export function usePeople(
 /** Says so when what this person may do here changed while the page was open. */
 export function useRoleChange(about: WritingManuscript | null) {
   const toast = useToast(),
-    before = useRef<boolean | null>(null),
-    writes = about && mayWrite(about.role);
+    before = useRef<string | null>(null),
+    now =
+      about &&
+      (mayWrite(about.role)
+        ? "你现在可以编辑这份稿件"
+        : mayNote(about.role)
+          ? "你现在可以批注这份稿件，不能改正文"
+          : "你现在只能看这份稿件");
   useEffect(() => {
-    if (writes === null) return;
-    if (before.current !== null && before.current !== writes)
-      toast({
-        message: writes ? "你现在可以编辑这份稿件" : "你现在只能看这份稿件",
-        replace: "writing-role",
-      });
-    before.current = writes;
-  }, [writes, toast]);
+    if (now === null) return;
+    if (before.current !== null && before.current !== now)
+      toast({ message: now, replace: "writing-role" });
+    before.current = now;
+  }, [now, toast]);
 }
 
 /** Says so when somebody else deletes the file on screen and another takes its place. */

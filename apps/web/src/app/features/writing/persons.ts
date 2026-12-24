@@ -7,6 +7,9 @@ export const accountOf = (actor: string): string =>
 export const mayWrite = (role: WritingRole): boolean =>
   role === "owner" || role === "editor";
 
+/** Notes on the text; a reviewer writes them and leaves the text alone. */
+export const mayNote = (role: WritingRole): boolean => role !== "viewer";
+
 export const ROLES: Record<WritingRole, string> = {
   owner: "拥有者",
   editor: "可编辑",

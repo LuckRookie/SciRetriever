@@ -199,6 +199,46 @@ function notYet(
   );
 }
 
+function OutputMenu({
+  session,
+  title,
+  compile,
+  onRecord,
+}: {
+  session: WritingSession;
+  title: string;
+  compile: WritingCompileStatus | null;
+  onRecord: () => void;
+}) {
+  const pdf = compile?.pdf;
+  return (
+    <Menu
+      label="成稿的操作"
+      iconOnly
+      items={[
+        {
+          id: "record",
+          label: "编译记录",
+          disabled: !compile?.latest,
+          onAction: onRecord,
+        },
+        {
+          id: "download",
+          label: "下载 PDF",
+          disabled: !pdf,
+          onAction: () =>
+            void readPdf(session.id, pdf!.compile_id).then((bytes) =>
+              download(
+                new Blob([bytes], { type: "application/pdf" }),
+                `${title.replace(/[\\/:*?"<>|]+/gu, " ").trim()}.pdf`,
+              ),
+            ),
+        },
+      ]}
+    />
+  );
+}
+
 /** 成稿 (page specs “稿件页”): how the compile stands, over the last PDF that came of it. */
 export function OutputPane({
   session,
@@ -208,6 +248,8 @@ export function OutputPane({
   onProblem,
   onPoint,
   handle,
+  sides,
+  notes,
 }: {
   session: WritingSession;
   title: string;
@@ -216,6 +258,10 @@ export function OutputPane({
   onProblem: (problem: LocatedProblem) => void;
   onPoint: (point: PagePoint) => void;
   handle: Ref<PdfHandle>;
+  /** Chooses between this and the notes. */
+  sides: ReactNode;
+  /** The notes, over the PDF, which stays as it is under them; null shows it. */
+  notes: { readonly menu: ReactNode; readonly list: ReactNode } | null;
 }) {
   const status = useQuery(writingStatusQuery);
   const compile = useSession(session, (state) => state.compile),
@@ -228,72 +274,64 @@ export function OutputPane({
     [session, pdf],
   );
   return (
-    <section className="writing-output" aria-label="成稿">
+    <section className="writing-output" aria-label={notes ? "批注" : "成稿"}>
       <div className="writing-bar">
-        <div className="writing-compile" role="status">
-          {compile && !cannot ? (
-            <CompileState
+        {sides}
+        {notes ? (
+          notes.menu
+        ) : (
+          <>
+            <div className="writing-compile" role="status">
+              {compile && !cannot ? (
+                <CompileState
+                  compile={compile}
+                  problems={problems}
+                  mainPath={mainPath}
+                  onProblem={onProblem}
+                  onRecord={() => setRecord(true)}
+                />
+              ) : null}
+            </div>
+            {cannot ? null : (
+              <Button
+                variant="text"
+                size="compact"
+                className="writing-link"
+                onPress={onCompile}
+              >
+                {compile?.latest ? "重新编译" : "编译"}
+              </Button>
+            )}
+            <OutputMenu
+              session={session}
+              title={title}
               compile={compile}
-              problems={problems}
-              mainPath={mainPath}
-              onProblem={onProblem}
               onRecord={() => setRecord(true)}
             />
-          ) : null}
-        </div>
-        {cannot ? null : (
-          <Button
-            variant="text"
-            size="compact"
-            className="writing-link"
-            onPress={onCompile}
-          >
-            {compile?.latest ? "重新编译" : "编译"}
-          </Button>
+          </>
         )}
-        <Menu
-          label="成稿的操作"
-          iconOnly
-          items={[
-            {
-              id: "record",
-              label: "编译记录",
-              disabled: !compile?.latest,
-              onAction: () => setRecord(true),
-            },
-            {
-              id: "download",
-              label: "下载 PDF",
-              disabled: !pdf,
-              onAction: () =>
-                void readPdf(session.id, pdf!.compile_id).then((bytes) =>
-                  download(
-                    new Blob([bytes], { type: "application/pdf" }),
-                    `${title.replace(/[\\/:*?"<>|]+/gu, " ").trim()}.pdf`,
-                  ),
-                ),
-            },
-          ]}
-        />
       </div>
-      {cannot ? (
-        <p className="writing-note">
-          这台服务器还不能编译，缺{" "}
-          {status.data.compile.missing.map((one) => PROGRAMS[one]).join("、")}
-          。请管理员安装；写作和保存不受影响。
-        </p>
-      ) : null}
-      {pdf ? (
-        <PdfPane
-          name={pdf.compile_id}
-          load={load}
-          memory={`writing:pdf:v1:${session.id}`}
-          onPoint={onPoint}
-          handle={handle}
-        />
-      ) : cannot || !compile ? null : (
-        <p className="writing-note">{notYet(compile, problems)}</p>
-      )}
+      <div className="writing-under" inert={!!notes}>
+        {cannot ? (
+          <p className="writing-note">
+            这台服务器还不能编译，缺{" "}
+            {status.data.compile.missing.map((one) => PROGRAMS[one]).join("、")}
+            。请管理员安装；写作和保存不受影响。
+          </p>
+        ) : null}
+        {pdf ? (
+          <PdfPane
+            name={pdf.compile_id}
+            load={load}
+            memory={`writing:pdf:v1:${session.id}`}
+            onPoint={onPoint}
+            handle={handle}
+          />
+        ) : cannot || !compile ? null : (
+          <p className="writing-note">{notYet(compile, problems)}</p>
+        )}
+      </div>
+      {notes?.list}
       <Dialog
         title="编译记录"
         isOpen={record}

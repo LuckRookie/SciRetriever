@@ -20,6 +20,7 @@ import {
 import { defaultKeymap } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import type { WritingChange } from "@sciretriever/contracts";
+import { changeLook, pressTip, pressTipLook } from "./change-look.js";
 import { pageLook, phrases, shadowParent } from "./editor.js";
 import { editorTheme } from "./editor-theme.js";
 import {
@@ -181,16 +182,7 @@ const chosenPlace = (
           ? {
               pos: place.from,
               above: true,
-              create: () => {
-                const dom = document.createElement("div"),
-                  button = document.createElement("button");
-                dom.className = "cm-take-back";
-                button.type = "button";
-                button.textContent = "撤回这处改动";
-                button.onclick = () => takeBack(place);
-                dom.append(button);
-                return { dom };
-              },
+              create: () => pressTip("撤回这处改动", () => takeBack(place)),
             }
           : null;
       }),
@@ -199,19 +191,6 @@ const chosenPlace = (
 
 const theme = EditorView.theme({
   ".cm-content": { cursor: "text" },
-  ".cm-came": {
-    backgroundColor: "var(--status-done-bg)",
-    textDecoration: "underline 2px var(--person, var(--fg3))",
-    textUnderlineOffset: "5px",
-    textDecorationSkipInk: "none",
-  },
-  ".cm-gone, &.cm-words .cm-gone *, &.cm-mono .cm-gone *": {
-    color: "var(--fg3)",
-    borderBottomColor: "transparent",
-  },
-  ".cm-gone": {
-    textDecoration: "line-through 1.5px var(--person, var(--fg3))",
-  },
   ".cm-chosen-change": {
     borderRadius: "2px",
     outline: "1.5px solid var(--fg3)",
@@ -230,25 +209,6 @@ const theme = EditorView.theme({
     font: "13px/1.5 var(--sans)",
     cursor: "pointer",
     "&:hover": { background: "var(--active)" },
-    "&:focus-visible": { outline: "2px solid var(--focus)" },
-  },
-  ".cm-tooltip.cm-take-back": {
-    marginBottom: "6px",
-    border: "0",
-    borderRadius: "8px",
-    backgroundColor: "var(--surface-raised)",
-    boxShadow: "0 0 0 1px var(--line), var(--shadow-pop)",
-  },
-  ".cm-take-back button": {
-    height: "30px",
-    padding: "0 11px",
-    border: "0",
-    borderRadius: "8px",
-    background: "transparent",
-    color: "var(--fg)",
-    font: "14px/1.4 var(--sans)",
-    cursor: "pointer",
-    "&:hover": { background: "var(--hover)" },
     "&:focus-visible": { outline: "2px solid var(--focus)" },
   },
 });
@@ -281,6 +241,8 @@ export function createChangesView(
         }),
         editorTheme,
         personTheme,
+        changeLook,
+        pressTipLook,
         theme,
         mono.of(pageLook(shown.path, shown.mono)),
         look(shown.path),

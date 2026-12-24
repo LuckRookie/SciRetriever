@@ -132,6 +132,7 @@ export function ShareDialog({
                   indicator
                   items={[
                     choice("editor"),
+                    choice("reviewer"),
                     choice("viewer"),
                     {
                       id: "owner",

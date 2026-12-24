@@ -4,7 +4,7 @@ import { Button, ErrorNotice } from "../../components/index.js";
 import { navigate } from "../../data/url.js";
 import { errorMessage } from "../../strings.js";
 import { useRestoreFiles } from "./DeletedFiles.js";
-import { mayWrite } from "./persons.js";
+import { mayNote, mayWrite } from "./persons.js";
 import { useSession, type WritingSession } from "./session.js";
 
 const COPY = "需要的话先从下面的源码里复制出来。";
@@ -67,7 +67,7 @@ function Over({
         <ErrorNotice
           message={
             role && !mayWrite(role)
-              ? "你现在只能看这份稿件，刚写的改动没有保存。"
+              ? `你现在${mayNote(role) ? "只能批注" : "只能看"}这份稿件，刚写的改动没有保存。`
               : "服务器没有接受刚才的改动，已停止保存。"
           }
           retained={`重新载入后，没有保存的改动会丢掉；${COPY}`}

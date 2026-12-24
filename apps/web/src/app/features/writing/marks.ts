@@ -9,10 +9,17 @@ export interface Place {
 }
 export const markAt = (text: Y.Text, index: number): Mark =>
   Y.createRelativePositionFromTypeIndex(text, Math.min(index, text.length));
-/** Where a mark is now; null when it is not in this text. */
-export function markIn(text: Y.Text, mark: Mark): number | null {
+/**
+ * Where a mark is now; null when it is not in this text. An undo on this page
+ * makes new characters of the ones it brings back; `followUndone` goes to those.
+ */
+export function markIn(
+  text: Y.Text,
+  mark: Mark,
+  followUndone = true,
+): number | null {
   const place = text.doc
-    ? Y.createAbsolutePositionFromRelativePosition(mark, text.doc)
+    ? Y.createAbsolutePositionFromRelativePosition(mark, text.doc, followUndone)
     : null;
   return place?.type === text ? place.index : null;
 }

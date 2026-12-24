@@ -93,7 +93,6 @@ export function returned(
   const moved = new Map<string, Place>();
   if (anchors.none) return moved;
   const written: Y.Item[] = [];
-  let size = 0;
   const isNew = (item: Y.Item) =>
     item.id.clock >= (transaction.beforeState.get(item.id.client) ?? 0);
   for (const [client, clock] of transaction.afterState) {
@@ -106,12 +105,8 @@ export function returned(
       if (!(item instanceof Y.Item) || item.deleted) continue;
       if (!(item.content instanceof Y.ContentString)) continue;
       written.push(item);
-      size += item.length;
     }
   }
-  // One character is typing.
-  if (size < 2) return moved;
-
   const seen = new Set<Y.Item>();
   for (const item of written) {
     if (seen.has(item)) continue;

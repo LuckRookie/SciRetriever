@@ -27,6 +27,8 @@ import {
   type Heading,
 } from "./latex.js";
 import { markIndex } from "./marks.js";
+import type { Reader } from "./NoteCard.js";
+import { NoteHere, useNoteEvents } from "./NoteHere.js";
 import type { OtherCursor } from "./others.js";
 import { ROLES, mayWrite } from "./persons.js";
 import { lastPlace, rememberPlace } from "./place-memory.js";
@@ -106,7 +108,7 @@ function placeOf(
 /** The source's own menu. */
 function menuItems(
   editor: Editor,
-  readOnly: boolean,
+  may: { readonly write: boolean; readonly note: boolean },
   showInPdf: () => void,
 ): ContextMenuRequest["items"] {
   const { view } = editor,
@@ -127,7 +129,18 @@ function menuItems(
       shortcut: "Ctrl+Enter",
       onAction: showInPdf,
     },
-    ...(readOnly
+    ...(may.note
+      ? [
+          {
+            id: "note",
+            label: "批注",
+            shortcut: "Ctrl+Alt+M",
+            disabled: !chosen,
+            onAction: () => editor.annotate(),
+          },
+        ]
+      : []),
+    ...(!may.write
       ? []
       : [
           {
@@ -151,7 +164,7 @@ function menuItems(
       onAction: () => command("copy"),
     },
     // Reading the clipboard needs HTTPS; without it Ctrl+V still pastes.
-    ...(!readOnly && "clipboard" in navigator
+    ...(may.write && "clipboard" in navigator
       ? [{ id: "paste", label: "粘贴", onAction: paste }]
       : []),
   ];
@@ -269,6 +282,47 @@ function SourceMenu({
   );
 }
 
+/** Where the editor is drawn, with its menu; what stands in its slots are its children. */
+function EditorHost({
+  host,
+  editor,
+  may,
+  onShowInPdf,
+  children,
+}: {
+  host: Ref<HTMLDivElement>;
+  editor: RefObject<Editor | null>;
+  may: Parameters<typeof menuItems>[1];
+  onShowInPdf: (line: number) => void;
+  children: ReactNode;
+}) {
+  const [menu, setMenu] = useState<Point | null>(null);
+  return (
+    <>
+      <div
+        className="writing-editor"
+        ref={host}
+        onContextMenu={(event) => {
+          if (event.shiftKey) return;
+          event.preventDefault();
+          setMenu({ x: event.clientX, y: event.clientY });
+        }}
+      >
+        {children}
+      </div>
+      <SourceMenu
+        at={menu}
+        items={() =>
+          menuItems(editor.current!, may, () =>
+            onShowInPdf(editor.current!.line()),
+          )
+        }
+        onMove={setMenu}
+      />
+    </>
+  );
+}
+
 /** One file's errors, where they are in its text now. */
 const errorsIn = (
   problems: readonly LocatedProblem[],
@@ -335,8 +389,10 @@ export function SourcePane({
   mono,
   problems,
   others,
+  reader,
   onOutline,
   onShowInPdf,
+  onGoToNote,
   handle,
 }: {
   session: WritingSession;
@@ -351,8 +407,10 @@ export function SourcePane({
   problems: readonly LocatedProblem[];
   /** The other people's cursors in this file. */
   others: readonly OtherCursor[];
+  reader: Reader;
   onOutline: (outline: readonly Heading[], section: number) => void;
   onShowInPdf: (line: number) => void;
+  onGoToNote: (id: string) => void;
   handle: Ref<SourceHandle>;
 }): ReactNode {
   const pane = useRef<HTMLDivElement>(null),
@@ -360,10 +418,10 @@ export function SourcePane({
     editor = useRef<Editor | null>(null),
     dismiss = useRef<(at: number) => void>(() => {}),
     listKeys: ListKeys = useRef(null);
-  const [citing, setCiting] = useState<CitePlace | null>(null),
-    [menu, setMenu] = useState<Point | null>(null);
+  const [citing, setCiting] = useState<CitePlace | null>(null);
   const citingNow = useRef(citing);
   citingNow.current = citing;
+  const noting = useNoteEvents(session, file, text, onGoToNote);
   const latest = useRef({ onOutline, onShowInPdf });
   latest.current = { onOutline, onShowInPdf };
   const tex = /\.tex$/iu.test(file.path);
@@ -395,6 +453,7 @@ export function SourcePane({
       },
       listKey: (key) => listKeys.current?.(key) ?? false,
       showInPdf: () => latest.current.onShowInPdf(made.line()),
+      ...noting,
     });
     editor.current = made;
     dismiss.current = (at) => {
@@ -426,7 +485,8 @@ export function SourcePane({
     // A file by its id and kind of look; the rest is read when it is used.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, file.id, text, tex, readOnly]);
-  useShown(editor, handle, [session, file.id, text, tex, readOnly], {
+  const bound = [session, file.id, text, tex, readOnly];
+  useShown(editor, handle, bound, {
     mono,
     others,
     errors: () => errorsIn(problems, file.id, text),
@@ -435,15 +495,22 @@ export function SourcePane({
 
   return (
     <div className="writing-source" ref={pane}>
-      <div
-        className="writing-editor"
-        ref={host}
-        onContextMenu={(event) => {
-          if (event.shiftKey) return;
-          event.preventDefault();
-          setMenu({ x: event.clientX, y: event.clientY });
-        }}
-      />
+      <EditorHost
+        host={host}
+        editor={editor}
+        may={{ write: !readOnly, note: reader.mayNote }}
+        onShowInPdf={onShowInPdf}
+      >
+        <NoteHere
+          session={session}
+          file={file}
+          text={text}
+          editor={editor}
+          made={bound}
+          reader={reader}
+          mono={mono}
+        />
+      </EditorHost>
       {citing ? (
         <Citations
           at={citing}
@@ -460,15 +527,6 @@ export function SourcePane({
           }}
         />
       ) : null}
-      <SourceMenu
-        at={menu}
-        items={() =>
-          menuItems(editor.current!, readOnly, () =>
-            onShowInPdf(editor.current!.line()),
-          )
-        }
-        onMove={setMenu}
-      />
     </div>
   );
 }

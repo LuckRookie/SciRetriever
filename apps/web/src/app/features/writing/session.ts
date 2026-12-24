@@ -14,6 +14,7 @@ import {
   WRITING_DOC,
   WRITING_SYNC,
   type WritingCompileStatus,
+  type WritingNote,
   type WritingPresence,
   type WritingProblem,
 } from "@sciretriever/contracts";
@@ -21,6 +22,7 @@ import { beforeLogin } from "../../data/login.js";
 import { syncAddress } from "../../data/writing.js";
 import { bibEntries, type BibEntry } from "./latex.js";
 import { lineStart, markAt, type Mark } from "./marks.js";
+import { NoteBook, noNotes, type NotesState } from "./notes.js";
 import { Presence, type Other } from "./presence.js";
 import { unsentChanges, type Unsent } from "./unsent.js";
 import { writtenIn, writtenSince, type Written } from "./written.js";
@@ -51,6 +53,7 @@ interface SessionState {
   readonly compile: WritingCompileStatus | null;
   /** What the last compile found wrong, held to its place in the text. */
   readonly problems: readonly LocatedProblem[];
+  readonly notes: NotesState;
 }
 export interface LocatedProblem {
   readonly problem: WritingProblem;
@@ -87,6 +90,7 @@ export class WritingSession {
   private readonly listeners = new Set<() => void>();
   private readonly unsent: Unsent;
   readonly presence: Presence;
+  readonly notes = new NoteBook(this, (notes) => this.set({ notes }));
   private state: SessionState = {
     save: "saving",
     ready: false,
@@ -97,6 +101,7 @@ export class WritingSession {
     signedOut: false,
     compile: null,
     problems: [],
+    notes: noNotes,
   };
   private socket: WebSocket | null = null;
   /** On this line: changes sent, and how many of them are on disk. */
@@ -393,6 +398,12 @@ export class WritingSession {
       this.presence.here(
         JSON.parse(decoding.readVarString(decoder)) as WritingPresence[],
       );
+    } else if (kind === WRITING_SYNC.note) {
+      const { note_id, note } = JSON.parse(decoding.readVarString(decoder)) as {
+        note_id: string;
+        note: WritingNote | null;
+      };
+      this.notes.heard(note_id, note);
     } else if (kind === WRITING_SYNC.awareness) {
       this.presence.heard(decoding.readVarUint8Array(decoder));
     } else if (kind === WRITING_SYNC.sync) {
@@ -406,6 +417,8 @@ export class WritingSession {
         this.sent++;
       } else if (type !== messageYjsUpdate) {
         this.received = true;
+        // From here on this page is told of each: none is missed between.
+        void this.notes.read();
         const into = writtenIn(this.files, this.written);
         if (into.length)
           this.set({

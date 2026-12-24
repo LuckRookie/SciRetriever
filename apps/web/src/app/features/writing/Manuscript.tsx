@@ -34,6 +34,7 @@ import type { Heading } from "./latex.js";
 import { useLayout } from "./layout.js";
 import { ManuscriptTools } from "./ManuscriptTools.js";
 import { Notices } from "./Notices.js";
+import { NotesList, useNotesFilter } from "./NotesList.js";
 import { dropSession, sessionOf, useFiles } from "./open-sessions.js";
 import { OutputPane, type PdfHandle } from "./OutputPane.js";
 import type { Present } from "./People.js";
@@ -43,6 +44,7 @@ import { useSession, type DocFile, type WritingSession } from "./session.js";
 import { SaveLabel, SourcePane, type SourceHandle } from "./SourcePane.js";
 import { useTravel } from "./travel.js";
 import { useHistory } from "./use-history.js";
+import { useNotes, type Notes } from "./use-notes.js";
 import { useDeletedOnScreen, usePeople, useRoleChange } from "./use-people.js";
 
 const MONO_KEY = "writing:mono:v1";
@@ -67,7 +69,8 @@ function usePage(id: string) {
   }>({ list: [], section: -1 });
   const root = useRef<HTMLDivElement>(null),
     source = useRef<SourceHandle>(null),
-    pdf = useRef<PdfHandle>(null);
+    pdf = useRef<PdfHandle>(null),
+    showPdf = useRef(() => {});
   const layout = useLayout(root),
     { turnTo } = layout;
   const travel = useTravel({
@@ -75,10 +78,21 @@ function usePage(id: string) {
     file,
     source,
     pdf,
-    turnTo,
+    turnTo: (to) => {
+      if (to === "pdf") showPdf.current();
+      turnTo(to);
+    },
     open: (target) => setWanted({ id: target }),
   });
   const people = usePeople(session, about, files, file, me);
+  const notes = useNotes({
+    session,
+    about,
+    ended: !!opened.ended,
+    persons: { ...people, me },
+    goTo: travel.goTo,
+  });
+  showPdf.current = () => notes.setBeside("pdf");
   useRoleChange(about);
   useDeletedOnScreen(session, about, file, me);
   const [past, setPast] = useHistoryOpen(turnTo),
@@ -98,6 +112,7 @@ function usePage(id: string) {
     layout,
     travel,
     people,
+    notes,
     past,
     setPast,
     history,
@@ -111,7 +126,8 @@ function usePage(id: string) {
 export default function Manuscript({ id }: { id: string }) {
   const page = usePage(id),
     { session, about, files, file, ready, ended, unsent, over } = page,
-    { canWrite, people, past, setPast, history, setWanted, outline } = page,
+    { canWrite, people, notes, past, setPast, history, setWanted, outline } =
+      page,
     { narrow, filesOpen, toggleFiles, turnTo, side, split } = page.layout,
     { goTo, toProblem, toPdf, toSource } = page.travel;
   const [mono, setMono] = useMono();
@@ -178,30 +194,17 @@ export default function Manuscript({ id }: { id: string }) {
             edge="left"
             {...split}
             side={
-              <>
-                <div className="writing-under" inert={past}>
-                  <OutputPane
-                    session={session}
-                    title={about?.title ?? "成稿"}
-                    mainPath={
-                      files.find((one) => one.id === mainId)?.path ?? null
-                    }
-                    onCompile={compile}
-                    onProblem={toProblem}
-                    onPoint={(point) => void toSource(point)}
-                    handle={page.pdf}
-                  />
-                </div>
-                {past ? (
-                  <HistoryList
-                    history={history}
-                    persons={people}
-                    canWrite={canWrite}
-                    onPick={() => turnTo("source")}
-                    onClose={() => setPast(false)}
-                  />
-                ) : null}
-              </>
+              <Beside
+                page={page}
+                mono={mono}
+                session={session}
+                title={about?.title ?? "成稿"}
+                mainPath={files.find((one) => one.id === mainId)?.path ?? null}
+                onCompile={compile}
+                onProblem={toProblem}
+                onPoint={(point) => void toSource(point)}
+                handle={page.pdf}
+              />
             }
           >
             <section className="writing-text" aria-label="源码">
@@ -225,10 +228,12 @@ export default function Manuscript({ id }: { id: string }) {
                   readOnly={!!ended || (!!about && !canWrite)}
                   mono={mono}
                   others={people.cursors}
+                  reader={notes.reader}
                   onOutline={(next, section) =>
                     page.setOutline({ list: next, section })
                   }
                   onShowInPdf={(line) => void toPdf(line)}
+                  onGoToNote={notes.go}
                   handle={page.source}
                 />
               </div>
@@ -249,6 +254,7 @@ export default function Manuscript({ id }: { id: string }) {
             <NarrowSwitch
               side={side}
               past={past}
+              notes={notes}
               turnTo={turnTo}
               {...(filesOpen ? { onFilesAway: toggleFiles } : {})}
             />
@@ -256,6 +262,70 @@ export default function Manuscript({ id }: { id: string }) {
         </div>
       )}
     </div>
+  );
+}
+
+const notesLabel = ({ waiting }: Notes) =>
+  `批注${waiting ? ` ${waiting}` : ""}`;
+
+/** 成稿, or 批注 or 历史 over it, which leave it where it was. */
+function Beside({
+  page: { files, notes, layout, people, past, setPast, history, canWrite },
+  mono,
+  ...output
+}: Omit<ComponentProps<typeof OutputPane>, "sides" | "notes"> & {
+  page: ReturnType<typeof usePage>;
+  mono: boolean;
+}) {
+  const { filter, menu } = useNotesFilter();
+  return (
+    <>
+      <div className="writing-under" inert={past}>
+        <OutputPane
+          {...output}
+          sides={
+            // The switch over the page chooses then.
+            layout.narrow ? null : (
+              <SegmentedControl
+                label="成稿或批注"
+                value={notes.beside}
+                onChange={(value) => notes.setBeside(value as Notes["beside"])}
+                items={[
+                  { id: "pdf", label: "成稿" },
+                  { id: "notes", label: notesLabel(notes) },
+                ]}
+              />
+            )
+          }
+          notes={
+            notes.beside === "notes"
+              ? {
+                  menu,
+                  list: (
+                    <NotesList
+                      session={output.session}
+                      files={files}
+                      filter={filter}
+                      reader={notes.reader}
+                      mono={mono}
+                      onGo={notes.go}
+                    />
+                  ),
+                }
+              : null
+          }
+        />
+      </div>
+      {past ? (
+        <HistoryList
+          history={history}
+          persons={people}
+          canWrite={canWrite}
+          onPick={() => layout.turnTo("source")}
+          onClose={() => setPast(false)}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -444,12 +514,14 @@ function SourceBar({
 function NarrowSwitch({
   side,
   past,
+  notes,
   turnTo,
   onFilesAway,
 }: {
   side: "source" | "pdf";
   /** The history is open: what changed, and the list of it. */
   past: boolean;
+  notes: Notes;
   turnTo: (side: "source" | "pdf") => void;
   onFilesAway?: () => void;
 }) {
@@ -466,12 +538,24 @@ function NarrowSwitch({
       <div className="writing-switch">
         <SegmentedControl
           label="看哪一边"
-          value={side}
-          onChange={(value) => turnTo(value as "source" | "pdf")}
-          items={[
-            { id: "source", label: past ? "改动" : "源码" },
-            { id: "pdf", label: past ? "历史" : "成稿" },
-          ]}
+          value={past || side === "source" ? side : notes.beside}
+          onChange={(value) => {
+            if (!past && value !== "source")
+              notes.setBeside(value as Notes["beside"]);
+            turnTo(value === "source" ? "source" : "pdf");
+          }}
+          items={
+            past
+              ? [
+                  { id: "source", label: "改动" },
+                  { id: "pdf", label: "历史" },
+                ]
+              : [
+                  { id: "source", label: "源码" },
+                  { id: "pdf", label: "成稿" },
+                  { id: "notes", label: notesLabel(notes) },
+                ]
+          }
         />
       </div>
     </>

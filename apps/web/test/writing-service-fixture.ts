@@ -45,6 +45,7 @@ import {
   type WritingStatus,
   type WritingVersion,
 } from "@sciretriever/contracts";
+import { NotesInMemory } from "./writing-notes-fixture.js";
 
 /**
  * The writing process in memory, for tests of the page (technical 11): real
@@ -76,6 +77,7 @@ interface Manuscript {
   changes: Record<string, readonly WritingFileChange[]>;
   /** An asset as a version had it, by “version/file id”. */
   readonly kept: Map<string, Buffer>;
+  readonly notes: NotesInMemory;
 }
 interface Line {
   readonly socket: WebSocketRoute;
@@ -170,6 +172,7 @@ export class WritingService {
       versions: [],
       changes: {},
       kept: new Map(),
+      notes: this.notesOn(() => item),
       ...more,
     };
     for (const [path, content] of Object.entries(files))
@@ -177,6 +180,30 @@ export class WritingService {
     this.pass(item);
     this.manuscripts.set(item.id, item);
     return item;
+  }
+  private notesOn(item: () => Manuscript) {
+    const file = (id: string) => this.files(item()).get(id);
+    return new NotesInMemory({
+      doc: () => item().doc,
+      text: (id) => (file(id)?.get(WRITING_DOC.text) as Y.Text) ?? null,
+      deleted: (id) => !!file(id)?.has(WRITING_DOC.deleted),
+      person: (account) =>
+        this.people.find((one) => one.account_id === account)!,
+      role: (account) =>
+        item().members.find((one) => one.account_id === account)!.role,
+      tell: (note_id, note) => {
+        for (const line of item().lines)
+          line.socket.send(
+            message(WRITING_SYNC.note, (encoder) =>
+              encoding.writeVarString(
+                encoder,
+                JSON.stringify({ note_id, note }),
+              ),
+            ),
+          );
+      },
+      refuse: (code, status) => new Refused(code, status),
+    });
   }
   /** Every change goes to the other pages that are open. */
   private pass(item: Manuscript) {
@@ -680,6 +707,16 @@ export class WritingService {
       }
       return json(who === account ? {} : this.whole(item, account));
     }
+    const note = /^\/notes\/?(.*)$/u.exec(rest);
+    if (note)
+      return json(
+        item.notes.answer(
+          method,
+          note[1]!,
+          method === "POST" ? request.postDataJSON() : null,
+          account,
+        ),
+      );
     const old = /^\/history\/(\d+\/)files\/(.+)$/u.exec(rest);
     if (old)
       return bytes(

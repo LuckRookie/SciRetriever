@@ -546,8 +546,8 @@ describe("a deleted file", () => {
     expect((await change({ operation: "restore", file_id: main })).status).toBe(
       404,
     );
-    await ann.history(id);
-    const { files: changed } = await ann.changes(id, 1, 2);
+    const now = (await ann.history(id))[0]!.version;
+    const { files: changed } = await ann.changes(id, 1, now);
     expect(
       said(
         changed.find((file) => file.file_id === main),
@@ -614,10 +614,12 @@ describe("a database of version 1", () => {
     const page = await ann.open(second!).ready();
     page.text().insert(0, "Zero.\n");
     await page.allSaved();
-    await ann.history(second!);
-    expect(said((await ann.changes(second!, 0, 1)).files[0], ann, bob)).toEqual(
-      [["insert", "Zero.\nOne.\nTwo.\n", "安妮"]],
-    );
+    // What was there before the page came is a version of its own.
+    expect(await ann.history(second!)).toHaveLength(2);
+    const of = async (from: number, to: number) =>
+      said((await ann.changes(second!, from, to)).files[0], ann, bob);
+    expect(await of(0, 1)).toEqual([["insert", "One.\nTwo.\n", "安妮"]]);
+    expect(await of(0, 2)).toEqual([["insert", "Zero.\nOne.\nTwo.\n", "安妮"]]);
   });
 
   it("is left as it was when it cannot be changed", async () => {

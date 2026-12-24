@@ -199,6 +199,14 @@ describe("a note", () => {
     expect(page.text().toString()).toBe(TEXT);
     await expect.poll(() => words(second)).toBe("two four");
     await expect.poll(() => words(gap)).toBe("gap");
+    // One character alone, which its place begins at.
+    undo.stopCapturing();
+    page.text().delete(at, 1);
+    await page.allSaved();
+    expect(await words(second)).toBe("wo four");
+    undo.undo();
+    await page.allSaved();
+    await expect.poll(() => words(second)).toBe("two four");
 
     // Of two who wrote, each with its own characters.
     const other = await ann.open(id).ready();

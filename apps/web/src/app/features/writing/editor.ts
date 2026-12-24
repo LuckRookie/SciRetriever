@@ -33,6 +33,14 @@ import { citingAt, paperStart, type Citing } from "./latex.js";
 import { editorTheme } from "./editor-theme.js";
 import { markAt, markIndex, type Place } from "./marks.js";
 import {
+  annotate,
+  noteMarks,
+  tellNotes,
+  underLine,
+  type NoteEvents,
+  type NoteMarks,
+} from "./note-marks.js";
+import {
   otherCursors,
   othersTheme,
   personTheme,
@@ -81,28 +89,21 @@ interface PlacedProblem {
   readonly at: number;
 }
 const setProblems = StateEffect.define<readonly PlacedProblem[]>();
-/**
- * The notes as they stand in this text. Each is drawn before the next line,
- * not after its own: CodeMirror 6.44 loses the line break behind a block at
- * the end of a line when something is typed on that line.
- */
-const placeNotes = (list: readonly PlacedProblem[], { doc }: EditorState) => ({
+/** The errors as they stand in this text. */
+const placeProblems = (
+  list: readonly PlacedProblem[],
+  { doc }: EditorState,
+) => ({
   list,
-  notes: Decoration.set(
-    list.map(({ problem, at }) => {
-      const { to } = doc.lineAt(at),
-        last = to === doc.length;
-      return Decoration.widget({
-        widget: new ProblemWidget(problem),
-        block: true,
-        side: last ? 1 : -1,
-      }).range(last ? to : to + 1);
-    }),
+  drawn: Decoration.set(
+    list.map(({ problem, at }) =>
+      underLine(doc, at, new ProblemWidget(problem)),
+    ),
     true,
   ),
 });
-const problemField = StateField.define<ReturnType<typeof placeNotes>>({
-  create: (state) => placeNotes([], state),
+const problemField = StateField.define<ReturnType<typeof placeProblems>>({
+  create: (state) => placeProblems([], state),
   update(shown, { changes, docChanged, effects, state }) {
     let { list } = shown;
     if (docChanged)
@@ -112,9 +113,9 @@ const problemField = StateField.define<ReturnType<typeof placeNotes>>({
       }));
     for (const effect of effects)
       if (effect.is(setProblems)) list = effect.value;
-    return list === shown.list ? shown : placeNotes(list, state);
+    return list === shown.list ? shown : placeProblems(list, state);
   },
-  provide: (field) => EditorView.decorations.from(field, ({ notes }) => notes),
+  provide: (field) => EditorView.decorations.from(field, ({ drawn }) => drawn),
 });
 
 /** A citation's braces come and go in pairs, so its place has an end. */
@@ -146,7 +147,7 @@ const citeBraces = EditorView.inputHandler.of((view, from, to, typed) => {
 /** Made by the page, not the person: a jump does not open the citation list. */
 const jumped = Annotation.define<boolean>();
 
-interface EditorEvents {
+interface EditorEvents extends NoteEvents {
   /** The cursor moved or the text changed. */
   moved(view: EditorView, changed: boolean): void;
   /** Whether the cursor is in a citation, and whether this was typed there. */
@@ -173,6 +174,9 @@ export interface Editor {
   bring(at: number): void;
   others(list: readonly OtherCursor[]): void;
   problems(list: readonly PlacedProblem[]): void;
+  notes(shown: NoteMarks): void;
+  /** Asks for a note on what is chosen. */
+  annotate(): void;
   mono(on: boolean): void;
   /** Takes the words of a citation's place out for its key. */
   cite(citing: Citing, key: string): void;
@@ -224,7 +228,7 @@ function editing(on: EditorEvents, readOnly: boolean): Extension {
         { key: "ArrowDown", ...take("down") },
         { key: "Enter", ...take("enter") },
         { key: "Tab", ...take("enter") },
-        { key: "Escape", ...take("escape") },
+        { key: "Escape", run: () => on.listKey("escape") || on.shut() },
         {
           key: "Mod-Enter",
           run: () => {
@@ -253,6 +257,7 @@ function editing(on: EditorEvents, readOnly: boolean): Extension {
     }),
     citeBraces,
     problemField,
+    noteMarks(on),
     editorTheme,
     keymap.of([
       ...yUndoManagerKeymap,
@@ -395,6 +400,8 @@ export function createEditor(
         ),
       });
     },
+    notes: (shown) => tellNotes(view, shown),
+    annotate: () => void annotate(view, on),
     mono(on_) {
       monoOn = on_;
       if (shown) view.dispatch({ effects: mono.reconfigure(page(path)) });

@@ -194,6 +194,7 @@ function openPage(
   id: string,
 ): void {
   page.on("error", () => page.terminate());
+  const first = !rooms.isOpen(id);
   let peer: Peer;
   try {
     // A browser cannot read why a handshake failed, but it can read this.
@@ -217,6 +218,7 @@ function openPage(
   page.on("close", () => rooms.leave(id, peer));
   peer.send(compileMessage(compiling.status(id)));
   compiling.soon(id);
-  // What a killed process left without a version.
-  history.soon(id);
+  // What was left without a version, by a killed process or before there were
+  // any, is one of its own, apart from what is written now.
+  if (first) void history.keep(id);
 }

@@ -246,6 +246,16 @@ it("keeps the PDF's place through a new version, and goes between it and the sou
       return { blank: seen.blank, at: [...seen.at] };
     });
     expect(seen).toEqual({ blank: 0, at: [130] });
+    // The notes come over it and go: neither read nor drawn again.
+    const reads = () =>
+      service.requests.filter((one) => one.includes("/pdf/")).length;
+    const before = reads();
+    await page.getByRole("tab", { name: "批注" }).click();
+    await page.getByText("还没有批注。选中一段字就能写。").waitFor();
+    await page.getByRole("tab", { name: "成稿" }).click();
+    await picture.waitFor();
+    expect(await scroll.evaluate((body) => body.scrollTop)).toBe(130);
+    expect(reads()).toBe(before);
 
     // A point of the PDF → its line, and back to a lit place.
     service.source = { file_id: service.fileId(item, "main.tex"), line: 19 };

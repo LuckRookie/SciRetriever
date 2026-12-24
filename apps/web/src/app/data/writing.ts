@@ -11,6 +11,10 @@ import type {
   WritingManuscript,
   WritingManuscriptList,
   WritingManuscriptSummary,
+  WritingNote,
+  WritingNoteOperation,
+  WritingNoteRequest,
+  WritingNotes,
   WritingPdfPlace,
   WritingPeople,
   WritingRestoreRequest,
@@ -248,6 +252,19 @@ export const restoreVersion = (
   version: number,
   request: WritingRestoreRequest,
 ) => post<WritingManuscript>(of(id, `/history/${version}/restore`), request);
+
+export const readNotes = async (id: string) =>
+  (await read<WritingNotes>(of(id, "/notes"))).notes;
+export const addNote = (id: string, request: WritingNoteRequest) =>
+  post<WritingNote>(of(id, "/notes"), request);
+export const changeNote = (
+  id: string,
+  noteId: string,
+  operation: WritingNoteOperation,
+) => post<WritingNote>(of(id, `/notes/${noteId}`), operation);
+export const removeNote = (id: string, noteId: string) =>
+  send(of(id, `/notes/${noteId}`), { method: "DELETE" });
+
 export function syncAddress(id: string, account: string): string {
   const url = new URL(
     `${ROOT}${of(id, `/sync?account=${encodeURIComponent(account)}`)}`,

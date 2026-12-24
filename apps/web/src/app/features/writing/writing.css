@@ -755,6 +755,248 @@
     text-underline-offset: 3px;
   }
 
+  /* 批注. The card stands in a slot under its line, in the source's text. */
+  .writing-note-place {
+    border-radius: var(--radius-lg);
+    outline: none;
+    background: var(--surface-raised);
+    box-shadow:
+      var(--shadow-1),
+      0 0 0 1px var(--line);
+    color: var(--fg);
+    font: var(--text-control) / 1.6 var(--sans);
+    animation: writing-note-in var(--dur-2) var(--ease-out);
+  }
+  @keyframes writing-note-in {
+    from {
+      opacity: 0;
+    }
+  }
+  .writing-note-message {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr);
+    gap: 0 10px;
+    padding: var(--space-3) var(--space-4) 0;
+  }
+  .writing-note-message > :not(.writing-avatar) {
+    grid-column: 2;
+  }
+  .writing-note-message > header {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 26px;
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .writing-note-message b,
+  .writing-notes-by b {
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .writing-note-message .ui-icon-button {
+    margin-inline-start: auto;
+  }
+  .writing-note-message > p {
+    margin: 0;
+    font: 17px / 1.6 var(--kai);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .writing-note-original {
+    margin-top: var(--space-1);
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .writing-note-original > span {
+    margin-inline-end: var(--space-2);
+  }
+  .writing-note-original q,
+  .writing-note-failure q {
+    color: var(--fg);
+    font: 15px / 1.6 var(--serif);
+    overflow-wrap: anywhere;
+    quotes: none;
+  }
+  :is(.writing-note-original, .writing-notes) del {
+    color: var(--fg3);
+  }
+  :is(.writing-note-original, .writing-notes) ins {
+    color: var(--fg);
+    text-decoration: none;
+  }
+  .writing-note-settled {
+    margin: var(--space-3) var(--space-4) 0;
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  :is(.writing-note-card, .writing-note-writer) > footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+  }
+  .writing-note-card > :last-child:not(footer) {
+    padding-bottom: var(--space-3);
+  }
+  .writing-note-card > footer {
+    margin-top: var(--space-3);
+    border-top: 1px solid var(--line);
+  }
+  .writing-note-card > footer > p,
+  .writing-note-failure {
+    flex: 1 0 100%;
+    margin: 0;
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .writing-note-failure {
+    color: var(--status-problem);
+  }
+  .writing-note-failure > .ui-button {
+    margin-inline-start: var(--space-2);
+  }
+  .writing-note-card > footer > .writing-note-text {
+    flex: 1 1 200px;
+  }
+  .writing-note-writer > :not(footer) {
+    margin-inline: var(--space-4);
+  }
+  .writing-note-label {
+    display: block;
+    padding: var(--space-3) 0 6px;
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  /* As high as what is in it: its words again, unseen, in the same cell. */
+  .writing-note-text {
+    display: grid;
+    min-width: 0;
+  }
+  .writing-note-text::after {
+    content: attr(data-value);
+    visibility: hidden;
+    border: 1px solid transparent;
+  }
+  .writing-note-text::after,
+  .writing-note-text > textarea {
+    grid-area: 1 / 1;
+    box-sizing: border-box;
+    min-width: 0;
+    height: auto;
+    min-height: var(--control-height);
+    max-height: 200px;
+    padding: 3px var(--space-3);
+    overflow: auto;
+    font: 17px / 26px var(--kai);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    resize: none;
+  }
+  .writing-note-words {
+    overflow: hidden;
+    border: 1px solid var(--control-edge);
+    border-radius: var(--radius-sm);
+    background: var(--field-fill);
+    transition: var(--feedback);
+  }
+  .writing-note-words:focus-within {
+    border-color: var(--focus);
+    background: var(--surface);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+
+  /* Over the PDF, which stays where it was. */
+  .writing-notes {
+    position: absolute;
+    z-index: 2;
+    inset: 46px 0 0;
+    box-sizing: border-box;
+    overflow: auto;
+    padding: 0 var(--space-4) var(--space-6);
+    background: var(--reader-desk);
+  }
+  .writing-bar > .writing-notes-filter {
+    min-height: var(--control-small-height);
+    margin-inline-start: auto;
+    color: var(--fg2);
+  }
+  .writing-notes h3 {
+    margin: var(--space-3) 0 var(--space-1);
+    padding-inline: var(--space-3);
+    color: var(--fg2);
+    font: 500 var(--text-caption) / 1.5 var(--sans);
+  }
+  .writing-notes ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .writing-notes-line {
+    border-radius: var(--radius-md);
+    transition: var(--feedback);
+  }
+  .writing-notes-line:hover {
+    background: var(--hover-soft);
+    transition: var(--feedback-hot);
+  }
+  .writing-notes-line[data-current] {
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-1);
+  }
+  .writing-notes-line > button {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr);
+    gap: 0 10px;
+    width: 100%;
+    padding: 10px var(--space-3);
+    border: 0;
+    border-radius: inherit;
+    background: none;
+    color: var(--fg);
+    font: var(--text-control) / 1.5 var(--sans);
+    text-align: start;
+    cursor: pointer;
+  }
+  .writing-notes-line > button:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .writing-notes-line .writing-avatar {
+    grid-row: 1 / 4;
+  }
+  .writing-notes-line > button > :not(.writing-avatar) {
+    grid-column: 2;
+  }
+  .writing-notes-by {
+    display: flex;
+    gap: var(--space-2);
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .writing-notes-by small {
+    margin-inline-start: auto;
+    font-size: inherit;
+  }
+  .writing-notes-line q {
+    overflow: hidden;
+    color: var(--fg2);
+    font: 15px / 1.6 var(--serif);
+    quotes: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .writing-notes-text {
+    display: -webkit-box;
+    overflow: hidden;
+    font: 16px / 1.55 var(--kai);
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
   .cite-place {
     position: absolute;
     z-index: 5;
