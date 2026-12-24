@@ -9,7 +9,7 @@ import {
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const MEMBERS = `
 CREATE TABLE members(
@@ -160,6 +160,17 @@ DROP TABLE members_1;
 ${HISTORY}
 ${NOTES}`;
 
+/**
+ * Agents (technical 11 §3.6). `cites` is a `StoredCites`. Every database has
+ * these columns from here, a new one too.
+ */
+const AGENTS = `
+ALTER TABLE manuscripts ADD COLUMN agents INTEGER NOT NULL DEFAULT 0 CHECK(agents IN (0,1));
+ALTER TABLE notes ADD COLUMN agent TEXT;
+ALTER TABLE notes ADD COLUMN cites TEXT;
+ALTER TABLE note_replies ADD COLUMN agent TEXT;
+`;
+
 /** A new name in a folder survives a power cut only once the folder is synced. */
 export function syncFolder(path: string): void {
   const fd = openSync(path, constants.O_RDONLY);
@@ -170,7 +181,7 @@ export function syncFolder(path: string): void {
   }
 }
 
-/** The tables as this version needs them; a database of version 1 is copied before it is touched. */
+/** The tables as this version needs them; an older database is copied before it is touched. */
 export function prepareSchema(
   db: DatabaseSync,
   path: string,
@@ -180,12 +191,12 @@ export function prepareSchema(
     user_version: number;
   };
   if (version === SCHEMA_VERSION) return;
-  if (version > 1) throw new Error(`writing-schema-unsupported: ${version}`);
-  if (version === 1) copyAside(db, `${path}.v1`);
+  const before = [TABLES, FROM_1, ""][version];
+  if (before === undefined)
+    throw new Error(`writing-schema-unsupported: ${version}`);
+  if (version) copyAside(db, `${path}.v${version}`);
   transaction(() =>
-    db.exec(
-      `${version ? FROM_1 : TABLES} PRAGMA user_version=${SCHEMA_VERSION};`,
-    ),
+    db.exec(`${before}${AGENTS} PRAGMA user_version=${SCHEMA_VERSION};`),
   );
 }
 

@@ -25,7 +25,7 @@ import { countCitations } from "./latex.js";
 import { message } from "./message.js";
 import type { FileMirror } from "./mirror.js";
 import { Anchors, returned, type Place } from "./places.js";
-import { Presence } from "./presence.js";
+import { Presence, type PageCursor } from "./presence.js";
 import type { DocumentChange, StoredAsset, WritingStore } from "./store.js";
 
 const log = createLogger("writing.rooms");
@@ -68,7 +68,7 @@ export function compileMessage(status: unknown): Uint8Array {
  */
 class Room {
   readonly peers = new Map<Peer, PeerState>();
-  private readonly presence = new Presence(this.peers);
+  readonly presence = new Presence(this.peers);
   idle: ReturnType<typeof setTimeout> | undefined;
   private doc!: Y.Doc;
   /** The last change on disk, and the last that a version was asked for or has. */
@@ -469,6 +469,19 @@ export class Rooms {
 
   isOpen(id: string): boolean {
     return (this.rooms.get(id)?.peers.size ?? 0) > 0;
+  }
+
+  /** What an account has open, and its cursors there; the last used first. */
+  openBy(accountId: string): readonly {
+    readonly id: string;
+    readonly cursors: readonly PageCursor[];
+  }[] {
+    return [...this.rooms.values()]
+      .filter((room) =>
+        [...room.peers.keys()].some((peer) => peer.accountId === accountId),
+      )
+      .map(({ id, presence }) => ({ id, cursors: presence.of(accountId) }))
+      .sort((a, b) => (b.cursors[0]?.moved ?? 0) - (a.cursors[0]?.moved ?? 0));
   }
 
   broadcast(id: string, bytes: Uint8Array): void {

@@ -1,4 +1,5 @@
 import {
+  bool,
   discriminatedUnion,
   enumOf,
   int,
@@ -11,6 +12,8 @@ import {
   uuid,
   type Infer,
 } from "./schema.js";
+
+export * from "./writing-agent.js";
 
 /**
  * Writing papers together (technical 11-writing.md). Everything here is
@@ -84,6 +87,8 @@ const updateSchema = obj({
   main_file: optional(uuid()),
   /** null: chosen from the manuscript itself. */
   engine: optional(nullable(enumOf(WRITING_ENGINES))),
+  /** Whether the members' Agents may read it and write notes; the owner's to say, as the title is. */
+  agents: optional(bool()),
 });
 export type WritingUpdateRequest = Infer<typeof updateSchema>;
 export const parseWritingUpdate = (value: unknown): WritingUpdateRequest =>
@@ -179,6 +184,10 @@ export interface WritingNote {
   readonly text: string;
   readonly replacement: string | null;
   readonly by: WritingPerson;
+  /** The name of the Agent of `by` that wrote it; null when they did themselves. */
+  readonly agent: string | null;
+  /** Papers that accepting it adds to the manuscript's bibliography, or that it has added. */
+  readonly cites: readonly WritingNoteCite[];
   readonly at: string;
   readonly edited_at: string | null;
   readonly state: (typeof WRITING_NOTE_STATES)[number];
@@ -187,9 +196,19 @@ export interface WritingNote {
   readonly replies: readonly {
     readonly reply_id: string;
     readonly by: WritingPerson;
+    /** As the note's own. */
+    readonly agent: string | null;
     readonly at: string;
     readonly text: string;
   }[];
+}
+export interface WritingNoteCite {
+  /** In the replacement; another one if it is taken by the time of accepting. */
+  readonly key: string;
+  /** For people: “Son 2006”. */
+  readonly label: string;
+  /** Its path; made when it is not there. */
+  readonly bib_file: string;
 }
 /** `accepted` and `declined` are for notes with a replacement, `resolved` for the others. */
 export const WRITING_NOTE_STATES = [
@@ -233,6 +252,21 @@ export type WritingNoteOperation = Infer<typeof noteOperationSchema>;
 export const parseWritingNoteOperation = (
   value: unknown,
 ): WritingNoteOperation => parseSchema(noteOperationSchema, value);
+
+/**
+ * `POST manuscripts/:id/notes/withdraw`: deletes what one Agent wrote that is
+ * open and that nobody answered; for whose Agent it is, and who may write.
+ */
+const withdrawSchema = obj({
+  account_id: uuid(),
+  agent: str({ min: 1, max: 1_000 }),
+});
+export type WritingWithdrawRequest = Infer<typeof withdrawSchema>;
+export const parseWritingWithdraw = (value: unknown): WritingWithdrawRequest =>
+  parseSchema(withdrawSchema, value);
+export interface WritingWithdrawn {
+  readonly withdrawn: number;
+}
 
 /** What changed from one version to the next, or over several. */
 export interface WritingChange {
@@ -343,6 +377,8 @@ export interface WritingManuscriptSummary {
   readonly cited: number;
   /** Keys cited that no `.bib` file has. */
   readonly missing_citations: number;
+  /** Whether the members' Agents may read it and write notes. */
+  readonly agents: boolean;
   readonly deleted_at: string | null;
 }
 
@@ -533,5 +569,6 @@ export const WRITING_ERROR_CODES = [
   "writing-version-not-found",
   "writing-changed-since",
   "writing-note-not-found",
+  "writing-notes-full",
 ] as const;
 export type WritingErrorCode = (typeof WRITING_ERROR_CODES)[number];

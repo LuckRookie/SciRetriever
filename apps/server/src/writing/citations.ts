@@ -79,7 +79,11 @@ function samePaper(a: BibEntry, b: BibEntry): boolean {
 const ascii = (value: string): string =>
   value.replace(/[^A-Za-z0-9]+/gu, "").slice(0, 40);
 
-function surname(authors: string): string {
+/** The family name of the first author; an institution has only the whole. */
+function firstAuthor(authors: string): {
+  readonly name: string;
+  readonly person: boolean;
+} {
   let depth = 0;
   let end = 0;
   for (; end < authors.length; end++) {
@@ -90,11 +94,13 @@ function surname(authors: string): string {
   }
   const first = authors.slice(0, end).trim();
   // A name wholly in braces is an institution's.
-  if (/^\{[^{}]*\}$/u.test(first)) return ascii(plain(first));
+  if (/^\{[^{}]*\}$/u.test(first)) return { name: plain(first), person: false };
   const name = plain(first);
   const comma = name.indexOf(",");
-  const family = comma < 0 ? name.split(" ").at(-1)! : name.slice(0, comma);
-  return ascii(surnameInLatin(family) ?? family);
+  return {
+    name: comma < 0 ? name.split(" ").at(-1)! : name.slice(0, comma).trim(),
+    person: true,
+  };
 }
 
 const SMALL_WORDS = new Set(
@@ -107,10 +113,23 @@ function keyStem(entry: BibEntry): string {
   const word = plain(entry.fields.get("title") ?? "")
     .split(/[^A-Za-z0-9]+/u)
     .find((w) => /[A-Za-z]/u.test(w) && !SMALL_WORDS.has(w.toLowerCase()));
-  const name =
-    surname(entry.fields.get("author") ?? "") || ascii(word ?? "") || "ref";
-  return name + yearOf(entry);
+  const { name, person } = firstAuthor(entry.fields.get("author") ?? "");
+  const latin = (person && surnameInLatin(name)) || name;
+  return (ascii(latin) || ascii(word ?? "") || "ref") + yearOf(entry);
 }
+
+/** What people call it: “Son 2006”, or by its title when nobody is named. */
+const labelOf = (entry: BibEntry): string =>
+  [
+    (
+      firstAuthor(entry.fields.get("author") ?? "").name ||
+      plain(entry.fields.get("title") ?? "") ||
+      entry.key
+    ).slice(0, 80),
+    yearOf(entry),
+  ]
+    .join(" ")
+    .trim();
 
 function freeKey(stem: string, taken: ReadonlySet<string>): string {
   // BibTeX takes keys that differ only in case for one.
@@ -133,8 +152,10 @@ export function planCitation(
   bibtex: string,
   bibliographies: readonly { readonly path: string; readonly text: string }[],
 ):
-  | { readonly key: string; readonly path: string }
-  | { readonly key: string; readonly text: string }
+  | ({ readonly key: string; readonly label: string } & (
+      | { readonly path: string }
+      | { readonly text: string }
+    ))
   | null {
   const source = bibtex.replace(/\r\n?/gu, "\n");
   const entries = [...bibEntries(source)];
@@ -145,15 +166,17 @@ export function planCitation(
     (source.slice(0, entry.start) + source.slice(entry.end)).trim()
   )
     return null;
+  const label = labelOf(entry);
   const taken = new Set<string>();
   for (const { path, text } of bibliographies)
     for (const present of bibEntries(text)) {
-      if (samePaper(present, entry)) return { key: present.key, path };
+      if (samePaper(present, entry)) return { key: present.key, label, path };
       taken.add(present.key.toLowerCase());
     }
   const key = freeKey(keyStem(entry), taken);
   return {
     key,
+    label,
     text: `${source.slice(entry.start, entry.keyAt)}${key}${source.slice(
       entry.keyAt + entry.key.length,
       entry.end,

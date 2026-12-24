@@ -1,9 +1,21 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  request as httpRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import type { Duplex } from "node:stream";
 import type { WritingPeople } from "@sciretriever/contracts";
-import type { PortalIdentity } from "./access.js";
-import type { AccountStore } from "./account-store.js";
-import type { ForwardedIdentity, PortalProxy } from "./portal-proxy.js";
+import {
+  PORTAL_DISPLAY_NAME_HEADER,
+  encodePortalHeaderValue,
+  type PortalIdentity,
+} from "./access.js";
+import { normalizeAgentKeyName, type AccountStore } from "./account-store.js";
+import {
+  PORTAL_AGENT_NAME_HEADER,
+  type ForwardedIdentity,
+  type PortalProxy,
+} from "./portal-proxy.js";
 
 export interface PortalWriting {
   /**
@@ -99,6 +111,12 @@ export async function forwardWritingHttp(
 ): Promise<void> {
   const { writing, proxy, request, response, accounts } = params;
   let identity: ForwardedIdentity = params.identity;
+  const { pathname } = new URL(request.url ?? "/", "http://portal");
+  // Only `askWritingForAgent` asks there.
+  if (/^\/api\/writing\/agent(?:\/|$)/u.test(pathname)) {
+    refuse(response, 404, "writing-not-found");
+    return;
+  }
   if (
     request.method !== "GET" &&
     request.method !== "HEAD" &&
@@ -108,7 +126,6 @@ export async function forwardWritingHttp(
     return;
   }
   // The writing process reads no accounts: who there is, is answered here.
-  const { pathname } = new URL(request.url ?? "/", "http://portal");
   if (request.method === "GET" && pathname === "/api/writing/people") {
     answer(response, 200, {
       people: accounts
@@ -209,4 +226,119 @@ export function forwardWritingWebSocket(
     });
   };
   void connect(true);
+}
+
+/** More than a manuscript an Agent could make anything of. */
+const AGENT_ANSWER_BYTES = 32 * 1024 * 1024;
+const AGENT_TIMEOUT_MS = 60_000;
+
+interface AgentAnswer {
+  readonly status: number;
+  /** What the contract says of the path, or `{ code }`. */
+  readonly body: unknown;
+}
+
+/**
+ * One request to the writing process for an account's Agent (technical 11
+ * §3.6). Whose it is, the caller knows for itself: it must not be taken from
+ * who asks. The path is spelt `agent/…`; no other is asked for.
+ */
+export async function askWritingForAgent(params: {
+  readonly writing: PortalWriting;
+  readonly accounts: Pick<AccountStore, "findAccountById">;
+  readonly accountId: string;
+  /** The name of its key. */
+  readonly agent: string;
+  readonly method: "GET" | "POST" | "DELETE";
+  readonly path: string;
+  readonly body?: unknown;
+}): Promise<AgentAnswer> {
+  const { writing, accounts, accountId, agent, method, path, body } = params;
+  const refused = (status: number, code: string) => ({
+    status,
+    body: { code },
+  });
+  if (!/^agent(?:\/[A-Za-z0-9-]+)+$/u.test(path))
+    return refused(404, "writing-not-found");
+  if (!normalizeAgentKeyName(agent)) return refused(403, "writing-forbidden");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const socketPath = await writing.socket(attempt > 0);
+    if (!socketPath) break;
+    // After the wait: it may have been disabled meanwhile.
+    const account = accounts.findAccountById(accountId);
+    if (account?.status !== "active") return refused(403, "writing-forbidden");
+    const outcome = await askOnce(
+      {
+        socketPath,
+        method,
+        path: `/api/writing/${path}`,
+        headers: {
+          "x-sciretriever-account": accountId,
+          [PORTAL_DISPLAY_NAME_HEADER]: encodePortalHeaderValue(
+            account.display_name,
+          ),
+          [PORTAL_AGENT_NAME_HEADER]: encodePortalHeaderValue(agent),
+        },
+      },
+      body,
+    );
+    if (outcome === "too-large") return refused(413, "writing-too-large");
+    if (typeof outcome === "object") return outcome;
+    // It may have been carried out, so that it is not sent again.
+    if (outcome === "broken" && method !== "GET") break;
+  }
+  return refused(503, "writing-unavailable");
+}
+
+function askOnce(
+  options: {
+    readonly socketPath: string;
+    readonly method: string;
+    readonly path: string;
+    readonly headers: Readonly<Record<string, string>>;
+  },
+  body: unknown,
+): Promise<AgentAnswer | "not-connected" | "broken" | "too-large"> {
+  return new Promise((done) => {
+    let connected = false;
+    const failed = () => done(connected ? "broken" : "not-connected");
+    const request = httpRequest(
+      {
+        ...options,
+        agent: false,
+        signal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        response.on("data", (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > AGENT_ANSWER_BYTES) {
+            done("too-large");
+            response.destroy();
+          } else chunks.push(chunk);
+        });
+        response.once("error", failed);
+        response.once("end", () => {
+          try {
+            done({
+              status: response.statusCode ?? 502,
+              body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+            });
+          } catch {
+            failed();
+          }
+        });
+      },
+    );
+    request.once("error", failed);
+    request.once("socket", (socket) => {
+      const start = () => {
+        connected = true;
+        request.end(body === undefined ? undefined : JSON.stringify(body));
+      };
+      if (socket.connecting) socket.once("connect", start);
+      else start();
+    });
+  });
 }

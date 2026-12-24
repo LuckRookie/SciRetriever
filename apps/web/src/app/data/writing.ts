@@ -56,6 +56,7 @@ const failures: Record<WritingErrorCode, string> = {
   "writing-version-not-found": "没有这一版历史。",
   "writing-changed-since": "这一处后来又改过，没有撤回；可以恢复整个文件。",
   "writing-note-not-found": "这条批注已删除。",
+  "writing-notes-full": "Agent 没处理的批注已满 100 条，请先处理或收回一些。",
 };
 
 async function send(path: string, init: RequestInit = {}): Promise<Response> {

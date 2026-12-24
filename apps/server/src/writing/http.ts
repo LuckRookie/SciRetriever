@@ -16,6 +16,7 @@ import {
   parseWritingRestore,
   parseWritingUpdate,
   parseWritingVersionName,
+  parseWritingWithdraw,
   type WritingErrorCode,
   type WritingManuscriptList,
   type WritingNotes,
@@ -29,12 +30,14 @@ import { byteRange } from "../workbench/conditional-bytes.js";
 import { contentDisposition } from "../workbench/content-disposition.js";
 import { PORTAL_PERSON_NAME_HEADER } from "../workbench/portal-proxy.js";
 import { writeArchive } from "./archive.js";
+import type { Agents } from "./agents.js";
 import type { AssetFiles } from "./assets.js";
 import type { Compiling } from "./compiling.js";
 import type { ManuscriptFile } from "./document.js";
 import { WritingError } from "./errors.js";
 import type { History } from "./history.js";
 import type { Manuscripts } from "./manuscripts.js";
+import type { Writer } from "./note-store.js";
 import type { Notes } from "./notes.js";
 
 const log = createLogger("writing.http");
@@ -58,6 +61,7 @@ export interface WritingServices {
   readonly compiling: Compiling;
   readonly history: History;
   readonly notes: Notes;
+  readonly agents: Agents;
   readonly assets: AssetFiles;
 }
 
@@ -65,6 +69,7 @@ interface Call {
   readonly request: IncomingMessage;
   readonly response: ServerResponse;
   readonly url: URL;
+  readonly who: Writer;
   readonly account: string;
 }
 
@@ -107,12 +112,36 @@ export async function handleWriting(
   services: WritingServices,
   request: IncomingMessage,
   response: ServerResponse,
-  account: string,
+  who: Writer,
 ): Promise<void> {
   try {
     const url = new URL(request.url ?? "/", "http://writing");
-    const call: Call = { request, response, url, account };
+    const call: Call = {
+      request,
+      response,
+      url,
+      who,
+      account: who.account_id,
+    };
     const parts = url.pathname.replace(/^\/api\/writing\//u, "").split("/");
+    // An Agent has these paths alone, and nobody else has them.
+    if (parts[0] === "agent" || who.agent !== null) {
+      if (parts[0] !== "agent" || who.agent === null)
+        throw new WritingError("writing-not-found");
+      const { agent, account_id } = who;
+      const [, ...path] = parts;
+      send(
+        response,
+        200,
+        await services.agents.answer(
+          { account_id, agent },
+          `${request.method}`,
+          path,
+          () => json(request),
+        ),
+      );
+      return;
+    }
     const handled =
       parts[0] === "manuscripts" && parts[1] && parts[1] !== "import"
         ? await oneManuscript(services, call, parts[1], parts.slice(2))
@@ -200,7 +229,7 @@ async function oneManuscript(
   rest: readonly string[],
 ): Promise<boolean> {
   const { manuscripts, compiling, notes } = services;
-  const { request, response, url, account } = call;
+  const { request, response, url, who, account } = call;
   const answer = (value: unknown) => {
     send(response, 200, value);
     return true;
@@ -276,21 +305,27 @@ async function oneManuscript(
       } satisfies WritingNotes);
     case "POST notes":
       manuscripts.toNote(account, id);
-      return answer(
-        notes.add(account, id, parseWritingNote(await json(request))),
-      );
+      return answer(notes.add(who, id, parseWritingNote(await json(request))));
     case "POST notes/*":
       manuscripts.toNote(account, id);
+      if (which === "withdraw")
+        return answer(
+          notes.withdraw(
+            account,
+            id,
+            parseWritingWithdraw(await json(request)),
+          ),
+        );
       return answer(
         notes.change(
-          account,
+          who,
           id,
           which!,
           parseWritingNoteOperation(await json(request)),
         ),
       );
     case "DELETE notes/*":
-      notes.remove(account, id, which!);
+      notes.remove(who, id, which!);
       return answer({});
     case "GET compile":
       manuscripts.role(account, id);

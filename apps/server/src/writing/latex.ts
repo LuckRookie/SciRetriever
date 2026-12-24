@@ -42,6 +42,23 @@ const CITE =
 /** Commands with “cite” in the name whose argument is not a key. */
 const NOT_CITING = /style|font|alias|command|package/iu;
 
+/** `source` with other keys in its citations: `keyOf` says which, or null to keep one. */
+export const withKeys = (
+  source: string,
+  keyOf: (key: string) => string | null,
+): string =>
+  source.replace(
+    CITE,
+    (all: string, _command: string, keys: string) =>
+      `${all.slice(0, -keys.length - 1)}${keys
+        .split(",")
+        .map((key) => {
+          const name = key.trim();
+          return name ? key.replace(name, () => keyOf(name) ?? name) : key;
+        })
+        .join(",")}}`,
+  );
+
 /** Papers cited in the text, and keys that no bibliography has. */
 export function countCitations(files: readonly ManuscriptFile[]): {
   readonly cited: number;

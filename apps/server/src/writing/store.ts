@@ -24,6 +24,7 @@ interface ManuscriptRow {
   readonly deleted_at: string | null;
   readonly cited: number;
   readonly missing_citations: number;
+  readonly agents: boolean;
   /** The last change the counts and the plain files take in. */
   readonly settled_seq: number;
   readonly seq: number;
@@ -70,7 +71,11 @@ FROM manuscripts m LEFT JOIN people p ON p.account_id = m.updated_by`;
 
 function manuscriptRow(row: Record<string, unknown>): ManuscriptRow {
   const { updated_name, ...rest } = row;
-  return { ...rest, updated_by: updated_name } as unknown as ManuscriptRow;
+  return {
+    ...rest,
+    updated_by: updated_name,
+    agents: rest.agents === 1,
+  } as unknown as ManuscriptRow;
 }
 
 function compileRecord(row: Record<string, unknown>): CompileRecord {
@@ -273,18 +278,20 @@ export class WritingStore {
       readonly title?: string | undefined;
       readonly main_file?: string | undefined;
       readonly engine?: WritingEngine | null | undefined;
+      readonly agents?: boolean | undefined;
     },
   ): void {
     const row = this.row(manuscriptId)!;
     this.db
       .prepare(
-        `UPDATE manuscripts SET title = ?, main_file = ?, engine = ?,
+        `UPDATE manuscripts SET title = ?, main_file = ?, engine = ?, agents = ?,
          updated_at = ?, updated_by = ? WHERE manuscript_id = ?`,
       )
       .run(
         details.title ?? row.title,
         details.main_file ?? row.main_file,
         details.engine === undefined ? row.engine : details.engine,
+        Number(details.agents ?? row.agents),
         new Date().toISOString(),
         accountId,
         manuscriptId,

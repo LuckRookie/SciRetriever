@@ -17,6 +17,8 @@ import {
 
 /** The display name of the account in use that a request is about; for the writing process. */
 export const PORTAL_PERSON_NAME_HEADER = "x-sciretriever-person-name";
+/** The Agent an account's request comes from; for the writing process, and never from a browser. */
+export const PORTAL_AGENT_NAME_HEADER = "x-sciretriever-agent-name";
 export interface ForwardedIdentity extends PortalIdentity {
   readonly personName?: string;
 }
@@ -71,7 +73,8 @@ export function buildUpstreamHeaders(
       drop.has(key) ||
       key === "authorization" ||
       PORTAL_IDENTITY_HEADER_SET.has(key) ||
-      key === PORTAL_PERSON_NAME_HEADER
+      key === PORTAL_PERSON_NAME_HEADER ||
+      key === PORTAL_AGENT_NAME_HEADER
     )
       continue;
     if (key === "cookie") {

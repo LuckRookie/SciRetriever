@@ -3,6 +3,7 @@ import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import {
   WRITING_CLOSE,
+  type WritingAgentManuscript,
   type WritingManuscript,
   type WritingNote,
   type WritingOwnedManuscripts,
@@ -12,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { AccountStore } from "../src/workbench/account-store.js";
 import { startPortalHttp } from "../src/workbench/portal-http.js";
+import { askWritingForAgent } from "../src/workbench/writing-forward.js";
 import { loginAndChangeInitialPassword } from "./portal-client-fixture.js";
 import {
   portalLogin,
@@ -72,6 +74,7 @@ describe("what each may do", () => {
     ];
     const own: typeof read = [
       ["POST", "", { title: "Another" }],
+      ["POST", "", { agents: false }],
       ["PUT", `/members/${bob!.id}`, { role: "editor" }],
       ["DELETE", `/members/${cy!.id}`],
       ["POST", "/delete"],
@@ -443,6 +446,7 @@ async function behindPortal() {
   };
   return {
     store,
+    origin,
     admin,
     raw,
     audits,
@@ -465,12 +469,145 @@ async function behindPortal() {
   };
 }
 
-describe("the manuscripts of a disabled account", () => {
-  let p: Awaited<ReturnType<typeof behindPortal>>;
-  beforeAll(async () => {
-    p = await behindPortal();
+let p: Awaited<ReturnType<typeof behindPortal>>;
+beforeAll(async () => {
+  p = await behindPortal();
+});
+afterAll(() => p?.close());
+
+describe("what is there for Agents", () => {
+  it("is asked for by the portal alone, for an account in use", async () => {
+    const third = p.members[2];
+    const { manuscript_id: id } = await third.as.create("给 Agent 看的");
+    await third.as.call("POST", `manuscripts/${id}`, { agents: true });
+    let sockets: (string | null)[] = [];
+    const ask = (
+      path: string,
+      accountId = third.id,
+      agent = "Claude 代码",
+      said: Pick<
+        Parameters<typeof askWritingForAgent>[0],
+        "method" | "body"
+      > = { method: "GET" },
+    ) =>
+      askWritingForAgent({
+        writing: {
+          socket: () =>
+            Promise.resolve(
+              sockets.length ? sockets.shift()! : writing.socketPath,
+            ),
+        },
+        accounts: p.store,
+        accountId,
+        agent,
+        path,
+        ...said,
+      });
+    const listed = await ask("agent/manuscripts");
+    expect(listed).toMatchObject({
+      status: 200,
+      body: { manuscripts: [{ manuscript_id: id }], not_open: 0 },
+    });
+    const { files } = (
+      (await ask(`agent/manuscripts/${id}`)).body as WritingAgentManuscript
+    ).manuscript;
+    const note = {
+      file_id: files[0]!.file_id,
+      quote: "article",
+      at: 0,
+      text: "为什么？",
+      replacement: null,
+    };
+    const post = { method: "POST", body: note } as const;
+    const path = `agent/manuscripts/${id}/notes`;
+    expect(await ask(path, third.id, "Claude 代码", post)).toMatchObject({
+      status: 200,
+      body: { agent: "Claude 代码", by: { display_name: "第三人" } },
+    });
+
+    // The process was gone and is there again; or is not.
+    sockets = ["/nowhere/w.sock"];
+    expect((await ask(path, third.id, "Codex", post)).status).toBe(200);
+    sockets = ["/nowhere/w.sock", null];
+    expect(await ask("agent/here")).toEqual({
+      status: 503,
+      body: { code: "writing-unavailable" },
+    });
+
+    for (const other of [
+      "manuscripts",
+      "agent",
+      "agent/",
+      "agent/../manuscripts",
+      "agent/%2e%2e/manuscripts",
+      "/agent/manuscripts",
+      "agent/manuscripts?deleted=1",
+      "agent//manuscripts",
+    ])
+      expect([other, (await ask(other)).status]).toEqual([other, 404]);
+    for (const [account, agent] of [
+      [randomUUID(), "Claude"],
+      [third.id, ""],
+      [third.id, "x".repeat(2_000)],
+    ] as const)
+      expect(await ask("agent/manuscripts", account, agent)).toEqual({
+        status: 403,
+        body: { code: "writing-forbidden" },
+      });
   });
-  afterAll(() => p?.close());
+
+  it("is not there for a browser or a key, however they ask", async () => {
+    const { cookie, as, id: account } = p.members[2];
+    const { manuscript_id: id } = await as.create("只给 Agent");
+    await as.call("POST", `manuscripts/${id}`, { agents: true });
+    const name = {
+      Origin: p.origin,
+      "X-Sciretriever-Agent-Name": "Claude",
+      "X-Sciretriever-Account": account,
+    };
+    const before = p.asked();
+    for (const method of ["GET", "POST", "DELETE"])
+      for (const path of [
+        "agent",
+        "agent/manuscripts",
+        `agent/manuscripts/${id}`,
+        "agent/here?x=1",
+        "manuscripts/../agent/here",
+        "%2e%2e/writing/agent/here",
+        "agent\\here",
+      ]) {
+        const answer = await p.raw(
+          cookie,
+          method,
+          `/api/writing/${path}`,
+          name,
+        );
+        expect([method, path, answer.status, answer.code]).toEqual([
+          method,
+          path,
+          404,
+          "writing-not-found",
+        ]);
+      }
+    expect(p.asked()).toBe(before);
+    for (const path of ["%61gent/here", "Agent/here", "/agent/here"]) {
+      const answer = await p.raw(cookie, "GET", `/api/writing/${path}`, name);
+      expect([path, answer.status]).toEqual([path, 404]);
+    }
+    // The name is taken off: this is the person's own request.
+    const own = await p.raw(cookie, "GET", "/api/writing/manuscripts", name);
+    expect(own.status).toBe(200);
+    expect(own.text).toContain("只给 Agent");
+    for (const path of ["agent/manuscripts", "manuscripts"])
+      expect(
+        await p.raw("", "GET", `/api/writing/${path}`, {
+          Authorization: "Bearer sra_x",
+        }),
+      ).toMatchObject({ status: 403, code: "bearer-not-allowed" });
+  });
+});
+
+describe("the manuscripts of a disabled account", () => {
   const of = (account: string, rest = "") =>
     `/api/writing/accounts/${account}/manuscripts${rest}`;
 

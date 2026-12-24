@@ -4,6 +4,12 @@ import * as encoding from "lib0/encoding";
 import { message } from "./message.js";
 import type { Peer } from "./rooms.js";
 
+/** A cursor as a page says it, and when that was, on this process's clock. */
+export interface PageCursor {
+  readonly cursor: unknown;
+  readonly moved: number;
+}
+
 /**
  * Who has a manuscript open and where their cursors are. A page is one of
  * them once it has said where its cursor is, or that it has none. Nothing of
@@ -12,7 +18,7 @@ import type { Peer } from "./rooms.js";
 export class Presence {
   private readonly pages = new Map<
     Peer,
-    { readonly clientId: number; cursor: string }
+    { readonly clientId: number; cursor: string; moved: number }
   >();
   private clock = 0;
 
@@ -36,7 +42,9 @@ export class Presence {
       if (!this.owns(peer, clientId)) continue;
       // Only the cursor: whose it is, `present` says.
       const cursor = JSON.stringify(said && { cursor: said.cursor ?? null });
-      this.pages.get(peer)!.cursor = cursor;
+      const page = this.pages.get(peer)!;
+      page.cursor = cursor;
+      page.moved = performance.now();
       this.tell(this.cursor(clientId, cursor), peer);
     }
   }
@@ -50,7 +58,7 @@ export class Presence {
         if (other.accountId !== peer.accountId) return false;
         this.pages.delete(other);
       }
-    this.pages.set(peer, { clientId, cursor: "null" });
+    this.pages.set(peer, { clientId, cursor: "null", moved: 0 });
     this.tell(this.present());
     return true;
   }
@@ -61,6 +69,19 @@ export class Presence {
     this.pages.delete(peer);
     this.tell(this.cursor(page.clientId, "null"), peer);
     this.tell(this.present(), peer);
+  }
+
+  /** What the pages of an account last said of their cursors, the last moved first. */
+  of(accountId: string): readonly PageCursor[] {
+    return [...this.pages]
+      .filter(([peer]) => peer.accountId === accountId)
+      .map(([, { cursor, moved }]) => ({
+        moved,
+        cursor:
+          (JSON.parse(cursor) as { readonly cursor: unknown } | null)?.cursor ??
+          null,
+      }))
+      .sort((a, b) => b.moved - a.moved);
   }
 
   private tell(bytes: Uint8Array, except?: Peer): void {

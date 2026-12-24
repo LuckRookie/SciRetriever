@@ -18,10 +18,9 @@ import {
 import * as Y from "yjs";
 import { isTextPath, readArchive } from "./archive.js";
 import type { AssetFiles, ReceivedFile } from "./assets.js";
-import { planCitation } from "./citations.js";
+import { planCitations, type Citing } from "./bibliography.js";
 import type { Compiling } from "./compiling.js";
 import {
-  appendText,
   decodeText,
   deleteFile,
   fileBytes,
@@ -34,7 +33,7 @@ import {
 } from "./document.js";
 import { WritingError } from "./errors.js";
 import type { History } from "./history.js";
-import { bibliographyPath, isBib, isTex, mainFile } from "./latex.js";
+import { isTex, mainFile } from "./latex.js";
 import { pathTaken } from "./paths.js";
 import type { Rooms } from "./rooms.js";
 import type { WritingStore } from "./store.js";
@@ -101,6 +100,14 @@ export class Manuscripts {
       throw new WritingError("writing-forbidden");
   }
 
+  /** What an account's Agent may see: a member's, where the owner lets Agents in. */
+  forAgents(accountId: string, id: string): Row | null {
+    const row = this.store.row(id);
+    return row?.agents && !row.deleted_at && this.store.role(id, accountId)
+      ? row
+      : null;
+  }
+
   toNote(accountId: string, id: string): void {
     if (!mayNote(this.role(accountId, id)))
       throw new WritingError("writing-forbidden");
@@ -137,6 +144,7 @@ export class Manuscripts {
       pages: row.pages,
       cited: row.cited,
       missing_citations: row.missing_citations,
+      agents: row.agents,
       deleted_at: row.deleted_at,
     };
   }
@@ -294,7 +302,8 @@ export class Manuscripts {
     request: WritingUpdateRequest,
   ): WritingManuscript {
     this.toWrite(accountId, id);
-    if (request.title !== undefined) this.own(accountId, id);
+    if (request.title !== undefined || request.agents !== undefined)
+      this.own(accountId, id);
     if (request.main_file !== undefined) {
       const file = this.file(id, request.main_file);
       if (!isTex(file)) throw new WritingError("writing-main-file-needed");
@@ -486,34 +495,20 @@ export class Manuscripts {
 
   cite(accountId: string, id: string, bibtex: string): WritingCiteResult {
     this.toWrite(accountId, id);
+    const { papers, write } = this.citing(id, [bibtex]);
+    if (write) this.rooms.change(id, accountId, write);
+    const { key, added, bib_file } = papers[0]!;
+    return { key, added, bib_file };
+  }
+
+  /** What citing these papers takes, as the manuscript is now. */
+  citing(id: string, entries: readonly string[]): Citing {
     const files = this.rooms.files(id);
-    const plan = planCitation(bibtex, files.filter(isBib));
-    if (!plan) throw new WritingError("writing-citation-invalid");
-    if ("path" in plan)
-      return { key: plan.key, added: false, bib_file: plan.path };
-    const main = mainFile(files, this.store.row(id)!.main_file);
-    const path = validPath(bibliographyPath(files, main));
-    const target = files.find((file) => file.path === path);
-    if (!target)
-      this.put(accountId, id, path, { kind: "text", text: plan.text }, false);
-    else if (target.kind === "asset")
-      throw new WritingError("writing-path-taken");
-    else {
-      const before = target.text.trim()
-        ? target.text.endsWith("\n")
-          ? "\n"
-          : "\n\n"
-        : "";
-      if (
-        fileBytes(target) + Buffer.byteLength(plan.text) + 2 >
-        WRITING_LIMITS.text_bytes
-      )
-        throw new WritingError("writing-too-large");
-      this.rooms.change(id, accountId, (doc) =>
-        appendText(doc, target.file_id, before + plan.text),
-      );
-    }
-    return { key: plan.key, added: true, bib_file: path };
+    return planCitations(
+      files,
+      mainFile(files, this.store.row(id)!.main_file),
+      entries,
+    );
   }
 
   /** What `export` puts in the archive, and what to call it. */

@@ -57,6 +57,7 @@ export class NotesInMemory {
           {
             reply_id: randomUUID(),
             by: on.person(account),
+            agent: null,
             at: now,
             text: operation.text,
           },
@@ -126,6 +127,8 @@ export class NotesInMemory {
       state: "open",
       settled_by: null,
       settled_at: null,
+      agent: null,
+      cites: [],
       replies: [],
     });
   }

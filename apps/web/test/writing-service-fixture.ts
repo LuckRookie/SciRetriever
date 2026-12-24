@@ -520,6 +520,7 @@ export class WritingService {
       pages: item.pages,
       cited: cited.size,
       missing_citations: item.missing,
+      agents: false,
       deleted_at: item.deleted,
     };
   }

@@ -25,6 +25,20 @@ export function indexOf(
   return at.type === text ? at.index : null;
 }
 
+/** A position as pages send it, parsed; null when it is none in a text. */
+export function positionOf(value: unknown): Y.RelativePosition | null {
+  try {
+    const position = Y.createRelativePositionFromJSON(value);
+    // By name it is no place in a file, and asking for it would make one.
+    const id = position.tname === null && (position.item ?? position.type);
+    return id && [id.client, id.clock].every(Number.isSafeInteger)
+      ? position
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** From where to where a place is now; null when it is not in the file's text. */
 export function rangeOf(
   doc: Y.Doc,

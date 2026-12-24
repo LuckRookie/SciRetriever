@@ -11,6 +11,8 @@ import {
   PORTAL_DISPLAY_NAME_HEADER,
   decodePortalHeaderValue,
 } from "../workbench/access.js";
+import { PORTAL_AGENT_NAME_HEADER } from "../workbench/portal-proxy.js";
+import { Agents } from "./agents.js";
 import { AssetFiles } from "./assets.js";
 import { Compiling } from "./compiling.js";
 import type { WritingCompiler } from "./compile/index.js";
@@ -19,6 +21,7 @@ import { handleWriting, sendError, type WritingServices } from "./http.js";
 import { History } from "./history.js";
 import { Manuscripts } from "./manuscripts.js";
 import { FileMirror } from "./mirror.js";
+import type { Writer } from "./note-store.js";
 import { Notes } from "./notes.js";
 import {
   MAX_MESSAGE_BYTES,
@@ -41,16 +44,21 @@ interface WritingServerOptions {
 }
 
 /** Who asks, as the portal says; it lets no key through, and neither does this. */
-function accountOf(headers: IncomingHttpHeaders, store: WritingStore): string {
+function writerOf(headers: IncomingHttpHeaders, store: WritingStore): Writer {
   const account = headers["x-sciretriever-account"];
   if (typeof account !== "string" || headers["x-sciretriever-bearer"])
     throw new WritingError("writing-forbidden");
+  const agent = headers[PORTAL_AGENT_NAME_HEADER];
+  if (agent === "") throw new WritingError("writing-forbidden");
   const name = headers[PORTAL_DISPLAY_NAME_HEADER];
   store.remember(
     account,
     typeof name === "string" ? decodePortalHeaderValue(name) : account,
   );
-  return account;
+  return {
+    account_id: account,
+    agent: typeof agent === "string" ? decodePortalHeaderValue(agent) : null,
+  };
 }
 
 /** The writing process: its database, its private socket, its pages. */
@@ -86,6 +94,7 @@ export async function startWritingServer(
   const services: WritingServices = {
     manuscripts,
     notes,
+    agents: new Agents(rooms, manuscripts, notes, compiling),
     compiling,
     history,
     assets,
@@ -95,15 +104,15 @@ export async function startWritingServer(
   const server = createServer(
     { requestTimeout: 0, maxHeaderSize: 32 * 1024 },
     (request, response) => {
-      let account: string;
+      let who: Writer;
       try {
-        account = accountOf(request.headers, store);
+        who = writerOf(request.headers, store);
       } catch (error) {
         request.resume();
         sendError(response, error);
         return;
       }
-      const work = handleWriting(services, request, response, account)
+      const work = handleWriting(services, request, response, who)
         .catch(() => void response.destroy())
         .finally(() => requests.delete(work));
       requests.add(work);
@@ -122,7 +131,9 @@ export async function startWritingServer(
     socket.on("error", () => socket.destroy());
     try {
       if (!id) throw new WritingError("writing-not-found");
-      account = accountOf(request.headers, store);
+      const who = writerOf(request.headers, store);
+      if (who.agent !== null) throw new WritingError("writing-forbidden");
+      account = who.account_id;
     } catch {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
