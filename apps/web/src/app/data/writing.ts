@@ -15,6 +15,7 @@ import type {
   WritingNoteOperation,
   WritingNoteRequest,
   WritingNotes,
+  WritingOwnedManuscripts,
   WritingPdfPlace,
   WritingPeople,
   WritingRestoreRequest,
@@ -101,6 +102,7 @@ export const writingKeys = {
   list: ["writing", "list"],
   manuscript: (id: string) => ["writing", "manuscript", id],
   history: (id: string) => ["writing", "history", id],
+  owned: (account: string) => ["writing", "owned", account],
 } as const;
 export const writingStatusQuery = queryOptions({
   queryKey: ["writing", "status"],
@@ -216,6 +218,28 @@ export const removeMember = async (id: string, account: string) =>
   ).json() as Promise<WritingManuscript>;
 export const leaveManuscript = (id: string, account: string) =>
   send(of(id, `/members/${encodeURIComponent(account)}`), { method: "DELETE" });
+
+/** What a disabled account still owns, for an administrator to hand over. */
+export const ownedQuery = (account: string) =>
+  queryOptions({
+    queryKey: writingKeys.owned(account),
+    queryFn: async ({ signal }) =>
+      (
+        await read<WritingOwnedManuscripts>(
+          `/accounts/${account}/manuscripts`,
+          signal,
+        )
+      ).manuscripts,
+  });
+/** Answers what the account still owns. */
+export const handOver = async (from: string, id: string, to: string) =>
+  (
+    (await (
+      await send(`/accounts/${from}/manuscripts/${id}/owner/${to}`, {
+        method: "PUT",
+      })
+    ).json()) as WritingOwnedManuscripts
+  ).manuscripts;
 
 /** Reading it also keeps what is new as a version, so it is read when asked for only. */
 export const historyQuery = (id: string) =>

@@ -283,7 +283,11 @@ describe("behind the portal", () => {
       } as unknown as ServerResponse,
       origin: "http://x",
       identity: { accountId: "a", role: "member", actor: "a" },
-      accounts: { listAccounts: () => [], findAccountById: () => null },
+      accounts: {
+        listAccounts: () => [],
+        findAccountById: () => null,
+        recordAudit: () => undefined,
+      },
       allowed: () => false,
     });
     expect(statuses).toEqual([401]);

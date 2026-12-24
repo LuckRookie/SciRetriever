@@ -501,6 +501,10 @@ export function auditText(
         text: `允许 Agent「${text(item.detail.key_name)}」连接，档位 ${TIERS[tier].name}`,
       };
   }
+  if (item.action === "account.hand-over-manuscript")
+    return {
+      text: `管理员把你的一份稿件转交给了 ${text(item.detail.to_display_name)}`,
+    };
   if (item.action === "maintenance-enter") {
     const command = text(item.detail.command);
     return {

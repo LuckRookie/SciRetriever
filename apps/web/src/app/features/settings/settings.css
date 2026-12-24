@@ -157,6 +157,34 @@
     color: var(--fg);
     background: var(--hover);
   }
+  /* “转交 … 的稿件”: a manuscript a line, its title over who writes in it. */
+  .settings-handover ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .settings-handover li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--line);
+    font-size: var(--text-control);
+  }
+  .settings-handover li:last-child {
+    border-bottom: 0;
+  }
+  .settings-handover li > div {
+    display: grid;
+    flex: 1;
+    gap: var(--space-1);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .settings-handover li small {
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
   .settings-mono,
   .settings-path code {
     font-family: var(--mono);

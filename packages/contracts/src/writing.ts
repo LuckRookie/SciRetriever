@@ -146,6 +146,23 @@ export const parseWritingMember = (value: unknown): WritingMemberRequest =>
   parseSchema(memberSchema, value);
 
 /**
+ * `GET accounts/:account_id/manuscripts`, for an administrator: what a
+ * disabled account still owns, to hand over; nothing of what is in it. `PUT
+ * accounts/:account_id/manuscripts/:id/owner/:to` hands one over and answers
+ * what is left.
+ */
+export interface WritingOwnedManuscript {
+  readonly manuscript_id: string;
+  readonly title: string;
+  readonly updated_at: string;
+  /** All of them, the owner too, in the order they joined. */
+  readonly members: readonly WritingMember[];
+}
+export interface WritingOwnedManuscripts {
+  readonly manuscripts: readonly WritingOwnedManuscript[];
+}
+
+/**
  * A note on some words of a text, and what was said to it. With
  * `replacement` it also proposes other words for them, which stay out of the
  * text until someone who may write accepts them.

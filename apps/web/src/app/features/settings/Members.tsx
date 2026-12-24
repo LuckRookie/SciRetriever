@@ -53,6 +53,7 @@ import {
   MemberActions,
   useNameDraft,
 } from "./MemberAccount.js";
+import { ManuscriptsLine } from "./MemberManuscripts.js";
 import { NewLibraryPlace } from "./NewLibraryPlace.js";
 
 const CATEGORIES: readonly QuotaCategory[] = ["agents", "parsing"];
@@ -484,6 +485,7 @@ function MemberEditor({
               </Button>
             ) : null}
           </FormLine>
+          <ManuscriptsLine account={account} />
           {account.library.failed ? (
             <FormLine label="文献库">
               <span className="settings-member-problem">

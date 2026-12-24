@@ -10,6 +10,7 @@ import {
   type WritingImportResult,
   type WritingManuscript,
   type WritingManuscriptSummary,
+  type WritingOwnedManuscripts,
   type WritingPerson,
   type WritingRole,
   type WritingUpdateRequest,
@@ -174,17 +175,48 @@ export class Manuscripts {
   ): WritingManuscript {
     this.role(accountId, id);
     this.own(accountId, id);
-    const { account_id: other, display_name } = person;
-    if (other === accountId && role !== "owner")
+    if (person.account_id === accountId && role !== "owner")
       throw new WritingError("writing-owner-needed");
-    if (this.store.role(id, other) !== role) {
-      this.store.remember(other, display_name);
-      this.store.setMember(id, other, role);
-      this.rooms.dismiss(id, WRITING_CLOSE.role, other);
-      if (role === "owner")
-        this.rooms.dismiss(id, WRITING_CLOSE.role, accountId);
-    }
+    this.give(accountId, id, person, role);
     return this.read(accountId, id);
+  }
+
+  /** Whose pages are open read again what they may do. */
+  private give(
+    owner: string,
+    id: string,
+    { account_id: other, display_name }: WritingPerson,
+    role: WritingRole,
+  ): void {
+    if (this.store.role(id, other) === role) return;
+    this.store.remember(other, display_name);
+    this.store.setMember(id, other, role);
+    this.rooms.dismiss(id, WRITING_CLOSE.role, other);
+    if (role === "owner") this.rooms.dismiss(id, WRITING_CLOSE.role, owner);
+  }
+
+  /**
+   * What an account owns and has not deleted, for the administrator who hands
+   * it over: that the account is disabled is the portal's to know.
+   */
+  owned(owner: string): WritingOwnedManuscripts {
+    return {
+      manuscripts: this.store
+        .list(owner, false)
+        .filter((row) => this.store.role(row.manuscript_id, owner) === "owner")
+        .map(({ manuscript_id, title, updated_at }) => ({
+          manuscript_id,
+          title,
+          updated_at,
+          members: this.store.members(manuscript_id),
+        })),
+    };
+  }
+
+  handOver(owner: string, id: string, to: WritingPerson): void {
+    if (this.role(owner, id) !== "owner")
+      throw new WritingError("writing-not-found");
+    this.give(owner, id, to, "owner");
   }
 
   /** Null to someone who left by themselves. */

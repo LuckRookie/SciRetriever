@@ -38,6 +38,49 @@ function answer(response: ServerResponse, status: number, body: unknown): void {
 const refuse = (response: ServerResponse, status: number, code: string) =>
   answer(response, status, { code });
 
+type Accounts = Pick<
+  AccountStore,
+  "listAccounts" | "findAccountById" | "recordAudit"
+>;
+
+/** A manuscript of a disabled account on its way to another (technical 11 §3.3). */
+interface HandOver {
+  readonly from: string;
+  readonly manuscript: string;
+  readonly to: { readonly account_id: string; readonly display_name: string };
+}
+
+/**
+ * What an administrator asks about another account's manuscripts. The writing
+ * process answers whoever comes: nothing under `accounts/` goes on to it but
+ * these two paths, spelt just so.
+ */
+function ofAnAccount(
+  method: string | undefined,
+  pathname: string,
+  role: PortalIdentity["role"],
+  accounts: Accounts,
+):
+  | { readonly refused: readonly [status: number, code: string] }
+  | { readonly handOver: HandOver | null } {
+  if (role !== "admin") return { refused: [403, "admin-only"] };
+  const [, from, manuscript, to] =
+    /^\/api\/writing\/accounts\/([0-9a-f-]{36})\/manuscripts(?:\/([0-9a-f-]{36})\/owner\/([0-9a-f-]{36}))?$/u.exec(
+      pathname,
+    ) ?? [];
+  if (!from || method !== (to ? "PUT" : "GET"))
+    return { refused: [404, "writing-not-found"] };
+  const owner = accounts.findAccountById(from);
+  if (!owner) return { refused: [404, "account-not-found"] };
+  if (owner.status !== "disabled")
+    return { refused: [409, "account-not-disabled"] };
+  if (!manuscript || !to) return { handOver: null };
+  const person = accounts.findAccountById(to);
+  return person?.status === "active"
+    ? { handOver: { from, manuscript, to: person } }
+    : { refused: [404, "writing-person-not-found"] };
+}
+
 interface Forward {
   readonly writing: PortalWriting;
   readonly proxy: PortalProxy;
@@ -51,7 +94,7 @@ export async function forwardWritingHttp(
   params: Forward & {
     readonly response: ServerResponse;
     readonly origin: string;
-    readonly accounts: Pick<AccountStore, "listAccounts" | "findAccountById">;
+    readonly accounts: Accounts;
   },
 ): Promise<void> {
   const { writing, proxy, request, response, accounts } = params;
@@ -88,6 +131,22 @@ export async function forwardWritingHttp(
     }
     identity = { ...identity, personName: account.display_name };
   }
+  let handOver: HandOver | null = null;
+  if (/^\/api\/writing\/accounts(?:\/|$)/u.test(pathname)) {
+    const asked = ofAnAccount(
+      request.method,
+      pathname,
+      identity.role,
+      accounts,
+    );
+    if ("refused" in asked) {
+      refuse(response, ...asked.refused);
+      return;
+    }
+    handOver = asked.handOver;
+    if (handOver)
+      identity = { ...identity, personName: handOver.to.display_name };
+  }
   // A process that has just died is found out by connecting to it: once more.
   for (let attempt = 0; attempt < 2; attempt++) {
     const socket = await writing.socket(attempt > 0);
@@ -103,7 +162,20 @@ export async function forwardWritingHttp(
       identity,
       { deferError: true },
     );
-    if (outcome === "ok") return;
+    if (outcome === "ok") {
+      if (handOver && response.headersSent && response.statusCode === 200)
+        accounts.recordAudit({
+          actorAccountId: identity.accountId,
+          action: "account.hand-over-manuscript",
+          targetAccountId: handOver.from,
+          detail: {
+            manuscript_id: handOver.manuscript,
+            to_account_id: handOver.to.account_id,
+            to_display_name: handOver.to.display_name,
+          },
+        });
+      return;
+    }
     // It may have been carried out, so that it is not sent again.
     if (outcome === "upstream-error") break;
   }

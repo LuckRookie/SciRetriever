@@ -2,7 +2,15 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { WORKBENCH_TEST_PASSWORD } from "../../server/test/workbench-auth-fixture.js";
+import type { WritingManuscript } from "@sciretriever/contracts";
+import {
+  WORKBENCH_TEST_PASSWORD,
+  portalLogin,
+} from "../../server/test/workbench-auth-fixture.js";
+import {
+  attachPortalClient,
+  loginAndChangeInitialPassword,
+} from "../../server/test/portal-client-fixture.js";
 import { startPortal, type Portal } from "./portal-fixture.js";
 
 /**
@@ -327,7 +335,11 @@ it("signs in by user name, lets the administrator make a member who sets a new p
       .getByRole("button", { name: "停用", exact: true })
       .click();
     const ask = admin.getByRole("dialog");
-    await ask.getByText("停用后此人立即退出登录，文献库原样保留。").waitFor();
+    await ask
+      .getByText(
+        "停用后此人立即退出登录，文献库原样保留；他拥有的稿件可以转交给别人。",
+      )
+      .waitFor();
     await ask.getByRole("button", { name: "停用", exact: true }).click();
     await people
       .locator('[data-item="member:reader"]', { hasText: "已停用" })
@@ -737,6 +749,206 @@ it("changes one's own display name, renames a member and says when the user name
     await notice.getByRole("button", { name: "复制路径" }).waitFor();
     await notice.getByRole("button", { name: "关闭这条提示" }).click();
     await notice.waitFor({ state: "detached" });
+    expect(errors).toEqual([]);
+  } finally {
+    await portal.close();
+  }
+}, 300_000);
+
+it("hands the manuscripts of a disabled account over to others, one at a time, and says before the account is deleted how many are left (page specs “设置 → 成员”; technical 11, 3.3)", async () => {
+  const portal = await startPortal();
+  const errors: string[] = [];
+  try {
+    const { origin } = portal;
+    const owner = await attachPortalClient(origin, await portalLogin(origin));
+    const member = async (username: string, displayName: string) => {
+      const made = await owner.call("/api/accounts", {
+        username,
+        display_name: displayName,
+        role: "member",
+        initial_password: "initial-pass-1",
+      });
+      expect(made.status).toBe(201);
+      const { account } = (await made.json()) as { account: { id: string } };
+      return account.id;
+    };
+    await member("zhao", "赵一鸣");
+    const zhou = await member("zhou", "周琳");
+    const chen = await member("chen", "陈伟");
+    const cookie = await loginAndChangeInitialPassword(
+      origin,
+      "zhao",
+      "initial-pass-1",
+      "member-pass-22",
+    );
+    const write = (method: string, path: string, body: unknown) =>
+      fetch(`${origin}/api/writing/${path}`, {
+        method,
+        headers: { Cookie: cookie, Origin: origin },
+        body: JSON.stringify(body),
+      });
+    const TITLES = [
+      "激发态分子内质子转移的溶剂效应",
+      "Edge states and energy gaps in graphene nanoribbons: a revised account with many-body corrections",
+      "基金申请书 2027",
+    ];
+    for (const [title, people] of [
+      [TITLES[0]!, [chen]],
+      [TITLES[1]!, [zhou, chen]],
+      [TITLES[2]!, []],
+    ] as const) {
+      const made = await write("POST", "manuscripts", { title });
+      const { manuscript_id: id } = (await made.json()) as WritingManuscript;
+      for (const one of people)
+        expect(
+          (
+            await write("PUT", `manuscripts/${id}/members/${one}`, {
+              role: "editor",
+            })
+          ).status,
+        ).toBe(200);
+    }
+
+    const admin = await signedInAdmin(portal, errors);
+    await admin.setViewportSize({ width: 1600, height: 1000 });
+    const asked: string[] = [];
+    admin.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith("/api/writing/accounts/")) asked.push(pathname);
+    });
+    await settings(admin, origin, "members");
+    const people = admin.getByRole("group", { name: "成员", exact: true });
+    const show = () =>
+      people.getByRole("button", { name: "zhao", exact: true }).click();
+    await show();
+    const editor = admin.getByRole("group", { name: "成员：zhao" });
+    const act = (name: string) =>
+      editor.getByRole("button", { name, exact: true });
+    // In use: nothing of his manuscripts is shown, or asked.
+    await editor.getByText("磁盘占用").waitFor();
+    expect(await editor.getByText("稿件", { exact: true }).count()).toBe(0);
+    await act("停用").click();
+    await admin
+      .getByRole("dialog")
+      .getByRole("button", { name: "停用", exact: true })
+      .click();
+    await editor.getByText("拥有 3 份").waitFor();
+    expect(asked).toHaveLength(1);
+    await people
+      .locator('[data-item="member:zhao"]')
+      .evaluate((row) => row.scrollIntoView({ block: "start" }));
+    await shoot(admin, "handover-row");
+
+    await act("转交…").click();
+    const dialog = admin.getByRole("dialog", { name: "转交 赵一鸣 的稿件" });
+    const line = (title: string) =>
+      dialog.getByRole("listitem").filter({ hasText: title });
+    await line(TITLES[2]!).getByText("只有他自己").waitFor();
+    expect(await line(TITLES[1]!).textContent()).toContain("周琳、陈伟 · ");
+    await line(TITLES[0]!).getByRole("button", { name: "转交给…" }).waitFor();
+    await shoot(admin, "handover-dialog");
+    // Those who write in it first, then the others in use; never himself.
+    const choose = async (title: string, name: string) => {
+      await line(title).getByRole("button", { name: "转交给…" }).click();
+      await admin.getByRole("menuitem", { name }).click();
+    };
+    await line(TITLES[0]!).getByRole("button", { name: "转交给…" }).click();
+    const names = await admin.getByRole("menuitem").allTextContents();
+    expect(names[0]).toBe("陈伟");
+    expect(names.slice(1).sort()).toEqual(["管理员（你）", "周琳"].sort());
+    expect(
+      await admin.locator(".ui-menu-item[data-divider]").textContent(),
+    ).toBe(names[1]);
+    await shoot(admin, "handover-menu");
+    await admin.keyboard.press("Escape");
+
+    await choose(TITLES[1]!, "周琳");
+    const confirm = admin.getByRole("dialog", {
+      name: `把「${TITLES[1]}」转交给 周琳？`,
+    });
+    await confirm
+      .getByText("此后由他管理这份稿件，可以修改、分享和删除。")
+      .waitFor();
+    await shoot(admin, "handover-confirm");
+    // Refused: the reason is said, and nothing has gone.
+    const refuse = (url: URL) => url.pathname.includes("/owner/");
+    await admin.route(refuse, (route) =>
+      route.fulfill({
+        status: 404,
+        json: { code: "writing-person-not-found" },
+      }),
+    );
+    const hand = confirm.getByRole("button", { name: "转交", exact: true });
+    await hand.click();
+    await confirm.getByText("对方的账号已停用或已删除，没有转交。").waitFor();
+    await admin.unroute(refuse);
+    await hand.click();
+    await confirm.waitFor({ state: "detached" });
+    await line(TITLES[1]!).waitFor({ state: "detached" });
+    expect(await dialog.getByRole("listitem").count()).toBe(2);
+    await dialog.getByRole("button", { name: "完成" }).click();
+    await editor.getByText("拥有 2 份").waitFor();
+
+    // Deleting says what would be left behind.
+    const LEFT = "他拥有的 2 份稿件还没有转交，删除账号后不能再转交。";
+    await act("删除账号").click();
+    const removing = admin.getByRole("dialog", { name: /^删除 赵一鸣/u });
+    await removing.getByText(LEFT).waitFor();
+    await shoot(admin, "handover-delete");
+    await removing.getByRole("button", { name: "取消" }).click();
+
+    // Not read: why, and the rest of the row works.
+    const unread = (url: URL) => url.pathname.endsWith("/manuscripts");
+    await admin.route(unread, (route) =>
+      route.fulfill({ status: 404, json: { code: "account-not-found" } }),
+    );
+    await admin.reload();
+    await show();
+    await editor.getByText("这个账号已删除，不能再转交他的稿件。").waitFor();
+    expect(await act("删除账号").isDisabled()).toBe(false);
+    await admin.unroute(unread);
+    await admin.reload();
+    await show();
+
+    await act("转交…").click();
+    for (const [title, name] of [
+      [TITLES[0]!, "陈伟"],
+      [TITLES[2]!, "管理员（你）"],
+    ] as const) {
+      await choose(title, name);
+      await admin
+        .getByRole("dialog", { name: /^把「/u })
+        .getByRole("button", { name: "转交", exact: true })
+        .click();
+      await line(title).waitFor({ state: "detached" });
+    }
+    await dialog.getByText("都已转交", { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "完成" }).click();
+    await editor.getByText("没有他拥有的稿件").waitFor();
+    await act("删除账号").click();
+    await removing.getByLabel("输入用户名以确认").waitFor();
+    expect(await removing.getByText("还没有转交").count()).toBe(0);
+    await removing.getByRole("button", { name: "取消" }).click();
+    // What was handed to oneself is in one's own list, to be opened.
+    await admin.goto(`${origin}/?view=write`);
+    await admin.getByText(TITLES[2]!).first().waitFor();
+    expect(await admin.getByText(TITLES[0]!).count()).toBe(0);
+
+    // Back in use, he finds it in 维护记录.
+    await settings(admin, origin, "members");
+    await show();
+    await act("启用").click();
+    await act("停用").waitFor();
+    const context = await portal.browser.newContext();
+    const his = await context.newPage();
+    await his.goto(origin);
+    await signIn(his, "zhao", "member-pass-22");
+    await his.waitForURL((url) => url.pathname === "/");
+    await settings(his, origin, "account");
+    await his
+      .getByRole("group", { name: "维护记录" })
+      .getByText("管理员把你的一份稿件转交给了 周琳", { exact: true })
+      .waitFor();
     expect(errors).toEqual([]);
   } finally {
     await portal.close();

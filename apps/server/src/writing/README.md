@@ -7,7 +7,7 @@
 - [main.ts](main.ts)：子进程入口。门户经 IPC 发 `start` 与 `stop`；门户不在了，它写完也退出。
 - [server.ts](server.ts)：私有 Unix socket 上的 HTTP 与 WebSocket，进程的组装与关闭。
 - [http.ts](http.ts)：`/api/writing/*` 的路由、错误代码、文件与 PDF 的发送。
-- [manuscripts.ts](manuscripts.ts)：稿件能做的每件事，每次都先核对这个账号的身份；[errors.ts](errors.ts) 是拒绝的代码与状态。
+- [manuscripts.ts](manuscripts.ts)：稿件能做的每件事，每次都先核对这个账号的身份；[errors.ts](errors.ts) 是拒绝的代码与状态。管理员看、转交停用账号的稿件也在这里，管理员身份由门户核对。
 - [rooms.ts](rooms.ts)：正在用的稿件。改动的接收、落盘、转发与“已保存”。
 - [document.ts](document.ts)：Yjs 文档里的文件：读出、改动，以及页面的一次改动是否只动了文字。
 - [presence.ts](presence.ts)：谁开着稿件、光标在哪里；[message.ts](message.ts)：发给页面的一条消息。

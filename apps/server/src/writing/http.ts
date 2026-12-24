@@ -116,7 +116,9 @@ export async function handleWriting(
     const handled =
       parts[0] === "manuscripts" && parts[1] && parts[1] !== "import"
         ? await oneManuscript(services, call, parts[1], parts.slice(2))
-        : await allManuscripts(services, call, parts);
+        : parts[0] === "accounts"
+          ? ofAccount(services, call, parts.slice(1))
+          : await allManuscripts(services, call, parts);
     if (!handled) throw new WritingError("writing-not-found");
   } catch (error) {
     // What is still coming is read to its end, or the answer would be lost.
@@ -325,6 +327,23 @@ async function oneManuscript(
     default:
       return false;
   }
+}
+
+/** Another account's, for an administrator: the portal lets nobody else come here. */
+function ofAccount(
+  { manuscripts }: WritingServices,
+  { request, response }: Call,
+  [owner, what, id, change, to, ...more]: readonly string[],
+): boolean {
+  if (!owner || what !== "manuscripts" || more.length) return false;
+  if (request.method === "PUT" && id && change === "owner" && to)
+    manuscripts.handOver(owner, id, {
+      account_id: to,
+      display_name: nameOfPerson(request),
+    });
+  else if (request.method !== "GET" || id !== undefined) return false;
+  send(response, 200, manuscripts.owned(owner));
+  return true;
 }
 
 /** Whom the request is about: the portal says so only of an account in use. */

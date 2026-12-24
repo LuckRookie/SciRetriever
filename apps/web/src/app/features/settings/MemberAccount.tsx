@@ -25,6 +25,7 @@ import { ApiError } from "../../data/api.js";
 import { useApi } from "../../data/query.js";
 import { useShell } from "../../shell/context.js";
 import { accountsKey, failureText } from "./Account.js";
+import { useOwned } from "./MemberManuscripts.js";
 
 /**
  * The 账号 lines atop a member's editor and the actions at its bottom left
@@ -249,7 +250,8 @@ export function MemberActions({
           isPending={pending === "disable"}
           confirm={{
             title: `停用「${account.username}」？`,
-            description: "停用后此人立即退出登录，文献库原样保留。",
+            description:
+              "停用后此人立即退出登录，文献库原样保留；他拥有的稿件可以转交给别人。",
             confirmLabel: "停用",
           }}
           onPress={() => onAct("disable")}
@@ -292,6 +294,7 @@ function DeleteAccount({
     },
   });
   const active = account.status !== "disabled";
+  const owned = useOwned(account).data?.length;
   const name = nameOf(account);
   return (
     <>
@@ -339,6 +342,9 @@ function DeleteAccount({
         <p className="ui-confirm-description">
           删除后此人不能再登录，Agent
           钥匙全部作废，这不能撤销。文献库的文件会留在服务器上。
+          {owned
+            ? `他拥有的 ${owned} 份稿件还没有转交，删除账号后不能再转交。`
+            : null}
         </p>
         <TextField
           label="输入用户名以确认"

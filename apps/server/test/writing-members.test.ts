@@ -1,11 +1,22 @@
+import { randomUUID } from "node:crypto";
+import { request as httpRequest } from "node:http";
+import { join } from "node:path";
 import {
   WRITING_CLOSE,
   type WritingManuscript,
   type WritingNote,
+  type WritingOwnedManuscripts,
   type WritingRole,
 } from "@sciretriever/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { AccountStore } from "../src/workbench/account-store.js";
+import { startPortalHttp } from "../src/workbench/portal-http.js";
+import { loginAndChangeInitialPassword } from "./portal-client-fixture.js";
+import {
+  portalLogin,
+  WORKBENCH_TEST_PASSWORD,
+} from "./workbench-auth-fixture.js";
 import { startWriting, type WritingAccount } from "./writing-fixture.js";
 
 let writing: Awaited<ReturnType<typeof startWriting>>;
@@ -333,5 +344,321 @@ describe("who is where", () => {
     expect(
       c.present.find((one) => one.client_id === b.doc.clientID)?.display_name,
     ).toBe("鲍勃");
+  });
+});
+
+/** The portal over the writing process: an administrator, and four members signed in. */
+async function behindPortal() {
+  const { home, socketPath } = writing;
+  const store = await AccountStore.open(join(home, "accounts"), {
+    initialKey: WORKBENCH_TEST_PASSWORD,
+    keySource: "configured-password",
+  });
+  /** How often something was about to be asked of the writing process. */
+  let asked = 0;
+  const portal = await startPortalHttp({
+    home,
+    host: "127.0.0.1",
+    port: 0,
+    store,
+    adminKey: WORKBENCH_TEST_PASSWORD,
+    authAssets: new Map([["/auth", { contentType: "text/html", body: "x" }]]),
+    resolveLibrarySocket: () => Promise.resolve(null),
+    verifyClient: () => Promise.resolve({ ok: true }),
+    onSessionRevoked: () => undefined,
+    writing: {
+      socket: () => {
+        asked++;
+        return Promise.resolve(socketPath);
+      },
+    },
+  });
+  const { origin } = portal;
+  const admin = {
+    id: store.findAdminAccount()!.account_id,
+    cookie: await portalLogin(origin),
+  };
+  const member = async (username: string, displayName: string) => {
+    const id = randomUUID();
+    await store.createAccount({
+      accountId: id,
+      username,
+      usernameKey: username,
+      displayName,
+      role: "member",
+      libraryHome: join(home, id),
+      initialPassword: "first-password-1",
+      actorAccountId: admin.id,
+    });
+    const cookie = await loginAndChangeInitialPassword(
+      origin,
+      username,
+      "first-password-1",
+      "second-password-2",
+    );
+    // What the portal says of it to the writing process.
+    return { id, cookie, as: writing.account(displayName, id) };
+  };
+  /** The path as it is written: nothing here tidies it first. */
+  const raw = (
+    cookie: string,
+    method: string,
+    path: string,
+    headers: Record<string, string> = { Origin: origin },
+  ) =>
+    new Promise<{ status: number; code: string; text: string }>(
+      (done, fail) => {
+        const { hostname, port } = new URL(origin);
+        const request = httpRequest(
+          {
+            hostname,
+            port,
+            method,
+            path,
+            headers: { Cookie: cookie, ...headers },
+            agent: false,
+          },
+          (response) => {
+            let text = "";
+            response.setEncoding("utf8");
+            response.on("data", (chunk: string) => (text += chunk));
+            response.on("end", () =>
+              done({
+                status: response.statusCode!,
+                code: /"code":"([^"]+)"/u.exec(text)?.[1] ?? "",
+                text,
+              }),
+            );
+          },
+        );
+        request.on("error", fail);
+        request.end();
+      },
+    );
+  const audits = (accountId: string) => {
+    const read = store.listAuditForAccount(accountId);
+    return read.ok
+      ? read.page.items.filter((one) => one.action.includes("hand-over"))
+      : [];
+  };
+  return {
+    store,
+    admin,
+    raw,
+    audits,
+    asked: () => asked,
+    members: [
+      await member("gone", "离开的人"),
+      await member("next", "接手的人"),
+      await member("third", "第三人"),
+      await member("former", "也停用了"),
+    ] as const,
+    disable: (id: string) =>
+      expect(
+        store.disableAccount({ targetAccountId: id, actorAccountId: admin.id })
+          .ok,
+      ).toBe(true),
+    async close() {
+      await portal.close();
+      store.close();
+    },
+  };
+}
+
+describe("the manuscripts of a disabled account", () => {
+  let p: Awaited<ReturnType<typeof behindPortal>>;
+  beforeAll(async () => {
+    p = await behindPortal();
+  });
+  afterAll(() => p?.close());
+  const of = (account: string, rest = "") =>
+    `/api/writing/accounts/${account}/manuscripts${rest}`;
+
+  it("are handed over by an administrator alone, one at a time, to someone in use", async () => {
+    const [gone, next, third, former] = p.members;
+    const { cookie } = p.admin;
+    const one = (await gone.as.create("机密的题名")).manuscript_id;
+    const other = (await gone.as.create("另一份")).manuscript_id;
+    const deleted = (await gone.as.create("删掉的")).manuscript_id;
+    await gone.as.call("POST", `manuscripts/${deleted}/delete`);
+    // Someone else's that he only writes in.
+    const theirs = (await third.as.create("别人的")).manuscript_id;
+    await third.as.share(theirs, gone.as, "editor");
+    await gone.as.share(one, third.as, "reviewer");
+    await gone.as.share(one, next.as, "viewer");
+    const hand = (id: string, to: string, from = gone.id, who = cookie) =>
+      p.raw(who, "PUT", of(from, `/${id}/owner/${to}`));
+
+    // In use, his manuscripts are his own business.
+    const before = p.asked();
+    for (const answer of [
+      await p.raw(cookie, "GET", of(gone.id)),
+      await hand(one, next.id),
+    ])
+      expect([answer.status, answer.code]).toEqual([
+        409,
+        "account-not-disabled",
+      ]);
+    p.disable(gone.id);
+    p.disable(former.id);
+    const nobody = randomUUID();
+    for (const [answer, status, code] of [
+      [await p.raw(cookie, "GET", of(nobody)), 404, "account-not-found"],
+      [await hand(one, next.id, nobody), 404, "account-not-found"],
+      [await hand(one, former.id), 404, "writing-person-not-found"],
+      [await hand(one, gone.id), 404, "writing-person-not-found"],
+      [await hand(one, nobody), 404, "writing-person-not-found"],
+      [await p.raw(cookie, "POST", of(gone.id)), 404, "writing-not-found"],
+      [
+        await p.raw(cookie, "GET", of(gone.id, `/${one}`)),
+        404,
+        "writing-not-found",
+      ],
+      [
+        await p.raw(cookie, "PUT", of(gone.id, `/${one}/owner/${next.id}`), {
+          Origin: "http://evil.example",
+        }),
+        403,
+        "origin-not-allowed",
+      ],
+    ] as const)
+      expect([answer.status, answer.code]).toEqual([status, code]);
+    expect(p.asked()).toBe(before);
+
+    // Titles, members and times; neither the deleted one nor another's.
+    const listed = await p.raw(cookie, "GET", of(gone.id));
+    expect(listed.status).toBe(200);
+    const { manuscripts } = JSON.parse(listed.text) as WritingOwnedManuscripts;
+    expect(manuscripts.map((item) => item.manuscript_id).sort()).toEqual(
+      [one, other].sort(),
+    );
+    const shown = manuscripts.find((item) => item.manuscript_id === one)!;
+    expect(shown).toEqual({
+      manuscript_id: one,
+      title: "机密的题名",
+      updated_at: expect.any(String),
+      members: [
+        { account_id: gone.id, display_name: "离开的人", role: "owner" },
+        { account_id: third.id, display_name: "第三人", role: "reviewer" },
+        { account_id: next.id, display_name: "接手的人", role: "viewer" },
+      ],
+    });
+    // Seeing the title opens nothing.
+    expect(
+      (await p.raw(cookie, "GET", `/api/writing/manuscripts/${one}`)).status,
+    ).toBe(404);
+
+    // What is not his is not handed over, deleted or another's or none.
+    for (const id of [theirs, deleted, nobody]) {
+      const answer = await hand(id, next.id);
+      expect([answer.status, answer.code]).toEqual([404, "writing-not-found"]);
+    }
+    expect(p.audits(gone.id)).toEqual([]);
+
+    // Handed over: the new owner's open page reads again what it may do.
+    const page = await next.as.open(one).ready();
+    const left = await hand(one, next.id);
+    expect(left.status).toBe(200);
+    expect(
+      (JSON.parse(left.text) as WritingOwnedManuscripts).manuscripts.map(
+        (item) => item.manuscript_id,
+      ),
+    ).toEqual([other]);
+    await expect.poll(() => page.closed).toBe(WRITING_CLOSE.role);
+    const now = (await next.as.share(one, third.as, "editor"))
+      .json as WritingManuscript;
+    expect(now.members.map((m) => [m.display_name, m.role])).toEqual([
+      ["离开的人", "editor"],
+      ["第三人", "editor"],
+      ["接手的人", "owner"],
+    ]);
+    expect((await hand(one, third.id)).code).toBe("writing-not-found");
+
+    // One line of it, on his account, without the title.
+    const said = p.audits(gone.id);
+    expect(said).toMatchObject([
+      {
+        action: "account.hand-over-manuscript",
+        actor_name: p.store.findAccountById(p.admin.id)!.display_name,
+        detail: {
+          manuscript_id: one,
+          to_account_id: next.id,
+          to_display_name: "接手的人",
+        },
+      },
+    ]);
+    expect(JSON.stringify(said)).not.toContain("机密");
+
+    // To oneself, who was not in it, to read what is there.
+    expect((await hand(other, p.admin.id)).status).toBe(200);
+    expect(
+      (await p.raw(cookie, "GET", `/api/writing/manuscripts/${other}`)).status,
+    ).toBe(200);
+  });
+
+  it("are out of anyone else's reach, however the path is written", async () => {
+    const third = p.members[2];
+    const owner = writing.account("早就走了", randomUUID());
+    const { manuscript_id: id } = await owner.create("看不到的题名");
+    await p.store.createAccount({
+      accountId: owner.id,
+      username: "early",
+      usernameKey: "early",
+      displayName: owner.name,
+      role: "member",
+      libraryHome: join(writing.home, owner.id),
+      initialPassword: "first-password-1",
+      actorAccountId: p.admin.id,
+    });
+    p.disable(owner.id);
+    const list = `${owner.id}/manuscripts`;
+    const hand = `${list}/${id}/owner/${third.id}`;
+    const { cookie } = third;
+    for (const [method, rest] of [
+      ["GET", list],
+      ["PUT", hand],
+    ] as const) {
+      const before = p.asked();
+      for (const path of [
+        `/api/writing/accounts/${rest}`,
+        `/api/writing/accounts/${rest}/`,
+        `/api/writing/accounts//${rest}`,
+        `/api/writing/accounts/${rest}?deleted=1`,
+        `/api/writing/accounts\\${rest}`,
+        `/api/writing/manuscripts/../accounts/${rest}`,
+        `/api/writing/manuscripts/%2e%2e/accounts/${rest}`,
+        `/api/writing/./accounts/${rest}`,
+        `/api/writing/accounts/x/%2E./${rest}`,
+        `/api/writing/accounts/${rest.replace("manuscripts", "%6danuscripts")}`,
+      ]) {
+        const answer = await p.raw(cookie, method, path);
+        expect([path, answer.status, answer.code]).toEqual([
+          path,
+          403,
+          "admin-only",
+        ]);
+      }
+      expect(p.asked()).toBe(before);
+      // Not those paths at all: nothing answers there, for an administrator either.
+      for (const path of [
+        `/api/writing/%61ccounts/${rest}`,
+        `/api/writing/accounts%2f${rest}`,
+        `/api/writing/Accounts/${rest}`,
+        `/api/writing//accounts/${rest}`,
+        `/api/v1/writing/accounts/${rest}`,
+        `/api/writing/accounts`,
+      ])
+        for (const who of [cookie, p.admin.cookie]) {
+          const answer = await p.raw(who, method, path);
+          expect([path, answer.status >= 403]).toEqual([path, true]);
+          expect(answer.text).not.toContain("题名");
+        }
+    }
+    expect(p.audits(owner.id)).toEqual([]);
+    const { members } = (await owner.call("GET", `manuscripts/${id}`))
+      .json as WritingManuscript;
+    expect(members).toEqual([
+      { account_id: owner.id, display_name: owner.name, role: "owner" },
+    ]);
   });
 });
