@@ -292,6 +292,8 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     await settings(admin, portal.origin, "members");
     await people.getByRole("button", { name: "reader", exact: true }).click();
     const reset = admin.getByRole("group", { name: "成员：reader" });
+    // What is still being read moves the buttons below it when it arrives.
+    await reset.getByText("正在读取…").waitFor({ state: "detached" });
     await reset.getByRole("button", { name: "重置密码", exact: true }).click();
     await reset.getByLabel("新密码", { exact: true }).fill("reset-pass-33");
     await reset.getByLabel("再输一次").fill("reset-pass-33");

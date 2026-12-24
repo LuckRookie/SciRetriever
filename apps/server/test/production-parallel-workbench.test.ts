@@ -955,3 +955,58 @@ it.each([
     }
   },
 );
+
+it("opens an article to watch at once while its page cannot be drawn yet", async () => {
+  const drawn = gate<void>(),
+    slow = page(articleA, 1),
+    snapshot = slow.snapshot;
+  let stuck = false;
+  slow.snapshot = async (...given) => {
+    if (!stuck) return snapshot(...given);
+    await drawn.promise;
+    return { ...(await snapshot(...given)), title: "Drawn at last" };
+  };
+  const workbench = new ProductionWorkbenchSession(articleA, async () => {
+    throw new Error("no model here");
+  });
+  const flow = createBrowserArticleFlow({
+    session_id: "slow",
+    observations: new BrowserObservationStore(),
+    collaboration: workbench,
+    pages: {
+      openPage: async (incoming) => ({
+        page: slow,
+        session_id: incoming.session_identity!.session_id,
+        stopNetwork: async () => undefined,
+        close: () => slow.close(),
+      }),
+    },
+    candidateSource: emptyCandidateSource,
+    decide: async () => ({ kind: "go-back", revision: 1 }),
+  });
+  const session = await flow.open!(request(articleA, "article-session-a"));
+  const { http, client, post } = await openWorkbenchHttpClient(workbench);
+  try {
+    stuck = true;
+    const began = performance.now(),
+      selected = await post("/api/sessions/select", {
+        session_id: session.session_id,
+      });
+    expect(selected.status).toBe(200);
+    expect(performance.now() - began).toBeLessThan(3_000);
+    expect(parseWorkbenchView(selected.value.view)).toMatchObject({
+      session_id: session.session_id,
+      observation: { observation_revision: 1 },
+    });
+    drawn.resolve();
+    await workbench.refresh(client.client_id);
+    expect(workbench.view(client.client_id).observation!.title).toBe(
+      "Drawn at last",
+    );
+  } finally {
+    drawn.resolve();
+    await http.close();
+    await workbench.close();
+    await session.close({ kind: "cancelled" });
+  }
+}, 20_000);

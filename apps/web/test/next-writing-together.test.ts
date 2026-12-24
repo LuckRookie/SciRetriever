@@ -119,7 +119,7 @@ it("shows two people each other's words and cursors, and none once one leaves", 
     await expect.poll(() => here(page).count()).toBe(0);
   }));
 
-it("shares, changes what somebody may do, and hands over", () =>
+it("shares, and changes what somebody may do", () =>
   withWriting(w, async ({ page, service, as }) => {
     service.people = PEOPLE;
     const item = service.add("Ribbons", LINES, {
@@ -154,7 +154,18 @@ it("shares, changes what somebody may do, and hands over", () =>
     expect(service.text(item, "main.tex").toString()).toBe(
       LINES["main.tex"].replace("First line.", "First line. Hers"),
     );
+  }));
 
+it("hands a manuscript over, after which the first owner may leave", () =>
+  withWriting(w, async ({ page, service, as }) => {
+    const item = shared(service);
+    await open(page, item.id);
+    const other = await as("b");
+    await open(other, item.id);
+    expect(await other.getByRole("button", { name: "分享" }).count()).toBe(0);
+    await page.getByRole("button", { name: "分享" }).click();
+    const dialog = page.getByRole("dialog", { name: "分享这份稿件" }),
+      row = dialog.getByRole("listitem").filter({ hasText: "周琳" });
     await row.getByRole("button", { name: "可编辑" }).click();
     await page.getByRole("menuitem", { name: "转交给他…" }).click();
     await page

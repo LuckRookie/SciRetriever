@@ -23,6 +23,7 @@ import { reclamationFixture as setup } from "./reclamation-fixture.js";
 import { createApplication } from "../src/bootstrap/application.js";
 import {
   acquireCatalogWriteLock,
+  acquireRestartLock,
   CatalogWriteAdmission,
 } from "../src/storage/write-admission.js";
 async function probe(path: string) {
@@ -806,5 +807,28 @@ it("application shutdown waits for an admitted file registration to commit", asy
     release();
     await reopened?.close();
     await env.close();
+  }
+});
+
+it("lets work that shares a new library's lock start at once together", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-shared-first-"));
+  try {
+    for (let round = 0; round < 40; round++) {
+      const identity = join(home, `runtime-${round}`),
+        locks = await Promise.all(
+          // One after another, so that some come while the first makes the file.
+          Array.from({ length: 12 }, async (_, i) => {
+            await delay(i * 1.5);
+            return acquireRestartLock(identity, "intent", "shared");
+          }),
+        );
+      if (!round)
+        await expect(
+          acquireRestartLock(identity, "intent", "exclusive"),
+        ).rejects.toMatchObject({ code: "write-admission-conflict" });
+      for (const lock of locks) await lock.release();
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
   }
 });

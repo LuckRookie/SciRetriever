@@ -40,6 +40,7 @@ export class WriteAdmissionError extends Error {
 const DIRECTORY =
   constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const FILE = constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const NEW_FILE = FILE | constants.O_CREAT | constants.O_EXCL;
 function fail(): never {
   throw new WriteAdmissionError("write-admission-security");
 }
@@ -118,11 +119,12 @@ async function openDirectory(path: string) {
   }
   return open(path, DIRECTORY);
 }
-/** Publish a fully initialized marker. Readers never observe a zero-byte sentinel. */
+/** Publish a fully initialized marker, held in `mode`. Readers never observe a zero-byte sentinel. */
 async function protocolFile(
   path: string,
   marker: Buffer,
   directory: FileHandle,
+  mode: "shared" | "exclusive",
 ): Promise<FileHandle> {
   try {
     return await open(path, FILE);
@@ -130,14 +132,10 @@ async function protocolFile(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const temporary = `${path}.${randomUUID()}.tmp`;
-  const file = await open(
-    temporary,
-    FILE | constants.O_CREAT | constants.O_EXCL,
-    0o600,
-  );
+  const file = await open(temporary, NEW_FILE, 0o600);
   let published = false;
   try {
-    await flock(file, "exclusive");
+    await flock(file, mode);
     await file.writeFile(marker);
     await file.sync();
     try {
@@ -195,7 +193,7 @@ async function acquireProtocolLock(
     const hash = createHash("sha256").update(path).digest("hex");
     const lockPath = `/proc/self/fd/${directory.fd}/catalog-${hash}.lock`;
     const marker = Buffer.from(`sciretriever-catalog-lock-v1\n${hash}\n`);
-    const file = await protocolFile(lockPath, marker, directory);
+    const file = await protocolFile(lockPath, marker, directory, mode);
     handles.push(file);
     await flock(file, mode, waitMs);
     const fileStat = await file.stat({ bigint: true });
