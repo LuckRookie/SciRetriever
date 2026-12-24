@@ -1,18 +1,16 @@
 import { createHash } from "node:crypto";
-import {
-  WRITING_DOC,
-  type WritingChange,
-  type WritingFileChange,
-} from "@sciretriever/contracts";
+import { WRITING_DOC, type WritingFileChange } from "@sciretriever/contracts";
 import * as Y from "yjs";
 import {
   compose,
+  composeAll,
   isChanged,
   lengthAfter,
+  runOf,
   settled,
   stepsOf,
-  type Run,
   type Step,
+  type Steps,
 } from "./changes.js";
 import { fileBytes, readAllFiles, type AnyFile } from "./document.js";
 
@@ -29,10 +27,13 @@ export interface FileThen {
 /** A file in a version that changed it. */
 export interface FileVersion extends FileThen {
   readonly file_id: string;
-  /** Who moved, replaced, deleted or restored it, when someone did. */
-  readonly by: string | null;
+  /** Who made, deleted or restored it, when that is new in this version. */
+  readonly turned_by: string | null;
+  /** Likewise who gave it its path, and who its content, but for what is typed. */
+  readonly moved_by: string | null;
+  readonly filled_by: string | null;
   /** From the text it had in the version before, none when there was none. */
-  readonly steps: readonly Step[];
+  readonly steps: Steps;
 }
 
 export interface NewFileVersion {
@@ -76,16 +77,20 @@ export function* replay(
   const before = new Map(
     (known ? readAllFiles(doc) : []).map((file) => [file.file_id, file]),
   );
-  const runs = new Map<string, Run>();
+  const runs = new Map<string, Steps>();
   for (const file of readAllFiles(doc))
     if (file.kind === "text" && file.text)
       runs.set(file.file_id, [
-        { kind: known ? "keep" : "insert", text: file.text, by: null },
+        known
+          ? { kind: "keep", length: file.text.length }
+          : { kind: "insert", text: file.text, by: null },
       ]);
+  const turnedBy = new Map<string, string>();
   const movedBy = new Map<string, string>();
+  const filledBy = new Map<string, string>();
   const files = doc.getMap<Y.Map<unknown>>(WRITING_DOC.files);
   let by = "";
-  const add = (fileId: string, steps: readonly Step[]) =>
+  const add = (fileId: string, steps: Steps) =>
     runs.set(fileId, compose(runs.get(fileId) ?? [], steps));
   /** The file is new, or has another text than the one it had. */
   const rewritten = (fileId: string) => {
@@ -108,10 +113,24 @@ export function* replay(
         continue;
       }
       const { keys } = event.changes;
-      for (const id of fileId === undefined ? keys.keys() : [fileId])
-        movedBy.set(id, by);
-      if (fileId === undefined) for (const id of keys.keys()) rewritten(id);
-      else if (keys.has(WRITING_DOC.text)) rewritten(fileId);
+      if (fileId === undefined) {
+        for (const id of keys.keys()) {
+          turnedBy.set(id, by);
+          filledBy.set(id, by);
+          rewritten(id);
+        }
+        continue;
+      }
+      const file = event.target as Y.Map<unknown>;
+      const isNew = (key: string) =>
+        keys.has(key) && keys.get(key)!.oldValue !== file.get(key);
+      if (isNew(WRITING_DOC.deleted)) turnedBy.set(fileId, by);
+      if (isNew(WRITING_DOC.path)) movedBy.set(fileId, by);
+      if (isNew(WRITING_DOC.sha256)) filledBy.set(fileId, by);
+      if (keys.has(WRITING_DOC.text)) {
+        filledBy.set(fileId, by);
+        rewritten(fileId);
+      }
     }
   });
 
@@ -126,34 +145,32 @@ export function* replay(
     yield;
   }
 
-  return readAllFiles(doc).flatMap((file) => {
-    const was = before.get(file.file_id);
-    const run = settled(runs.get(file.file_id) ?? []);
+  const found: NewFileVersion[] = [];
+  for (const file of readAllFiles(doc)) {
+    const { file_id } = file;
+    const was = before.get(file_id);
+    const text = was?.kind === "text" ? was.text : "";
+    const run = settled(runOf(text, runs.get(file_id) ?? []));
     const [old, now] = [was && then(was), then(file)];
-    if (
-      old &&
-      !isChanged(run) &&
-      old.path === now.path &&
-      old.sha256 === now.sha256 &&
-      old.deleted === now.deleted
-    )
-      return [];
+    const turned = old?.deleted !== now.deleted;
+    const moved = old?.path !== now.path;
+    const filled = old?.kind !== now.kind || old.sha256 !== now.sha256;
+    if (!turned && !moved && !filled && !isChanged(run)) continue;
     const version: FileVersion = {
-      file_id: file.file_id,
+      file_id,
       ...now,
-      by: movedBy.get(file.file_id) ?? null,
+      turned_by: (turned && turnedBy.get(file_id)) || null,
+      moved_by: (moved && movedBy.get(file_id)) || null,
+      filled_by: (filled && filledBy.get(file_id)) || null,
       steps: stepsOf(run),
     };
-    return [
-      {
-        file: version,
-        text: file.kind === "text" ? file.text : null,
-        change: compareFile(old, was?.kind === "text" ? was.text : "", [
-          version,
-        ]),
-      },
-    ];
-  });
+    found.push({
+      file: version,
+      text: file.kind === "text" ? file.text : null,
+      change: yield* compareFile(old, text, [version]),
+    });
+  }
+  return found;
 }
 
 function stepOf(change: Y.YTextEvent["delta"][number], by: string): Step {
@@ -164,26 +181,15 @@ function stepOf(change: Y.YTextEvent["delta"][number], by: string): Step {
     : { kind: "delete", length: change.delete, by };
 }
 
-/** What became of the text a file had, over the versions after it. */
-export const runOver = (
-  text: string,
-  later: readonly FileVersion[],
-  first: Pick<WritingChange, "kind" | "by"> = { kind: "keep", by: null },
-): Run =>
-  later.reduce(
-    (run, version) => compose(run, version.steps),
-    text ? [{ ...first, text }] : ([] as Run),
-  );
-
 /**
  * What a page is shown of a file between two versions; null when it is the
  * same in both. `was` is missing when there was no such file yet.
  */
-export function compareFile(
+export function* compareFile(
   was: FileThen | undefined,
   text: string,
   later: readonly FileVersion[],
-): WritingFileChange | null {
+): Generator<void, WritingFileChange | null> {
   const now = later.at(-1);
   if (!now) return null;
   const [there, here] = [was?.deleted === false, !now.deleted];
@@ -192,18 +198,19 @@ export function compareFile(
   let turnedBy: string | null = null;
   for (const [i, version] of later.entries())
     if (version.deleted !== (later[i - 1] ?? was)?.deleted)
-      turnedBy = version.by;
+      turnedBy = version.turned_by;
   // All of the text of a deleted file is gone, and comes back with it.
-  let run = runOver(
-    text,
-    later,
-    there ? undefined : { kind: "insert", by: turnedBy },
-  );
+  const first: Steps = !text
+    ? []
+    : there
+      ? [{ kind: "keep", length: text.length }]
+      : [{ kind: "insert", text, by: turnedBy }];
+  let steps = yield* composeAll([first, ...later.map((file) => file.steps)]);
   if (!here)
-    run = compose(run, [
-      { kind: "delete", length: lengthAfter(run), by: turnedBy },
+    steps = compose(steps, [
+      { kind: "delete", length: lengthAfter(steps), by: turnedBy },
     ]);
-  run = settled(run);
+  const run = settled(runOf(there ? text : "", steps));
   const shown = here ? now : was!;
   if (
     there &&

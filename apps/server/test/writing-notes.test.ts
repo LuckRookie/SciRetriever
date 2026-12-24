@@ -14,6 +14,7 @@ const code = (answer: { readonly json: unknown }) =>
 
 const open: { close(): Promise<void> }[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const item of open.splice(0)) await item.close();
 });
 
@@ -177,7 +178,7 @@ describe("a note", () => {
   });
 
   it("finds its words again when they are put back, by going back or undoing", async () => {
-    const { ann, page, post, add, words, edit } = await paper();
+    const { ann, id, page, post, add, words, edit } = await paper();
     const second = await add("two four");
     const gap = await add("gap");
     // Each in a longer stretch that goes.
@@ -199,11 +200,43 @@ describe("a note", () => {
     await expect.poll(() => words(second)).toBe("two four");
     await expect.poll(() => words(gap)).toBe("gap");
 
+    // Of two who wrote, each with its own characters.
+    const other = await ann.open(id).ready();
+    other.text().insert(at, "A new ");
+    await other.allSaved();
+    await expect.poll(() => page.text().toString()).toContain("A new two");
+    const both = await add("new two four");
+    page.text().delete(at - 2, 24);
+    await page.allSaved();
+    expect(await words(both)).toBe("");
+    undo.undo();
+    await page.allSaved();
+    await expect.poll(() => words(both)).toBe("new two four");
+    await expect.poll(() => words(second)).toBe("two four");
+
     // The same words elsewhere are not the ones it was about.
     await edit("The gap", "");
     page.text().insert(0, "A gap. ");
     await page.allSaved();
     expect(await words(gap)).toBe("");
+  });
+});
+
+describe("writing where there are notes", () => {
+  it("does not go through them, however much is put in at once", async () => {
+    const { page, add } = await paper();
+    await add("gap");
+    const read = [
+      vi.spyOn(NoteStore.prototype, "notes"),
+      vi.spyOn(NoteStore.prototype, "quote"),
+      vi.spyOn(NoteStore.prototype, "anchors"),
+    ];
+    page.text().insert(5, "写作");
+    await page.allSaved();
+    page.text().delete(5, 2);
+    page.text().insert(5, "a longer passage, pasted");
+    await page.allSaved();
+    for (const spy of read) expect(spy).not.toHaveBeenCalled();
   });
 });
 

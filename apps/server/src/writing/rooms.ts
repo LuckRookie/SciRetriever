@@ -1,6 +1,5 @@
 import {
   WRITING_CLOSE,
-  WRITING_DOC,
   WRITING_LIMITS,
   WRITING_SYNC,
 } from "@sciretriever/contracts";
@@ -25,7 +24,7 @@ import {
 import { countCitations } from "./latex.js";
 import { message } from "./message.js";
 import type { FileMirror } from "./mirror.js";
-import { insertedWords, type Inserted } from "./places.js";
+import { Anchors, returned, type Place } from "./places.js";
 import { Presence } from "./presence.js";
 import type { DocumentChange, StoredAsset, WritingStore } from "./store.js";
 
@@ -77,7 +76,9 @@ class Room {
   kept = 0;
   private pending: (DocumentChange & { readonly from: Peer | null })[] = [];
   private produced: Uint8Array[] = [];
-  private inserted: Inserted[] = [];
+  /** Where the notes on it are, and those that a change not yet on disk moved. */
+  private anchors!: Anchors;
+  private moved = new Map<string, Place>();
   private sound = true;
   private flushing: ReturnType<typeof setImmediate> | undefined;
   private settling: ReturnType<typeof setTimeout> | undefined;
@@ -101,11 +102,16 @@ class Room {
     doc.on("afterTransaction", (transaction: Y.Transaction) => {
       if (transaction.origin === "page")
         this.sound &&= changedOnlyText(doc, transaction);
+      if (!this.sound) return;
+      const { notes } = this.owner.store;
+      const places = returned(doc, transaction, this.anchors, (note) =>
+        notes.quote(note),
+      );
+      for (const [note, place] of places) this.anchor(note, place, true);
     });
-    this.inserted = [];
-    doc.getMap(WRITING_DOC.files).observeDeep((events, transaction) => {
-      this.inserted.push(...insertedWords(events, transaction));
-    });
+    this.anchors = this.owner.store.notes.anchors(this.id);
+    this.moved = new Map();
+    this.sound = true;
     (this.doc as Y.Doc | undefined)?.destroy();
     this.doc = doc;
     this.seq = seq;
@@ -118,6 +124,13 @@ class Room {
 
   allFiles(): readonly AnyFile[] {
     return readAllFiles(this.doc);
+  }
+
+  /** Where a note is now, or that it is no more. */
+  anchor(noteId: string, place: Place | null, unsaved = false): void {
+    this.anchors.set(noteId, place);
+    if (unsaved && place) this.moved.set(noteId, place);
+    else this.moved.delete(noteId);
   }
 
   look<T>(read: (doc: Y.Doc) => T): T {
@@ -262,9 +275,9 @@ class Room {
     this.flushing = undefined;
     const written = this.write(assets, also);
     this.announce(written);
-    const { inserted } = this;
-    this.inserted = [];
-    if (inserted.length) this.owner.onInserted(this.id, inserted);
+    const { moved } = this;
+    this.moved = new Map();
+    if (moved.size) this.owner.onNotesMoved(this.id, moved);
     if (this.seq - this.kept > KEEP_AFTER) {
       this.kept = this.seq;
       this.owner.onKeep(this.id);
@@ -371,9 +384,11 @@ export class Rooms {
   onChange: (manuscriptId: string) => void = () => undefined;
   /** Told when a version is due: the last page is gone, or much is written. */
   onKeep: (manuscriptId: string) => void = () => undefined;
-  /** Told of the words that changes on disk put into texts. */
-  onInserted: (manuscriptId: string, words: readonly Inserted[]) => void = () =>
-    undefined;
+  /** Told where notes are now whose words a change brought back. */
+  onNotesMoved: (
+    manuscriptId: string,
+    places: ReadonlyMap<string, Place>,
+  ) => void = () => undefined;
 
   constructor(
     readonly store: WritingStore,
@@ -411,6 +426,11 @@ export class Rooms {
   kept(id: string, seq: number): void {
     const room = this.rooms.get(id);
     if (room) room.kept = seq;
+  }
+
+  /** A note was made, or is no more. */
+  anchor(id: string, noteId: string, place: Place | null): void {
+    this.rooms.get(id)?.anchor(noteId, place);
   }
 
   /** Reads the document as it is on disk. */

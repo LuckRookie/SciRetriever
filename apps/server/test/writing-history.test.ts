@@ -264,6 +264,61 @@ describe("the versions of a manuscript", () => {
     expect(code(await name(9, "x"))).toBe("writing-version-not-found");
   });
 
+  it("name all who had a part in a file, not the last alone", async () => {
+    const writing = await start();
+    const [ann, bob] = [writing.account("Ann"), writing.account("Bob")];
+    const { manuscript_id: id, files } = await ann.create();
+    await ann.share(id, bob, "editor");
+    const main = files[0]!.file_id;
+    const change = (who: WritingAccount, operation: Record<string, unknown>) =>
+      who.call("POST", `manuscripts/${id}/files`, operation);
+    const put = (who: WritingAccount, path: string, byte: number) =>
+      who.call(
+        "PUT",
+        `manuscripts/${id}/files?path=${path}`,
+        Buffer.from([byte, 0xff]),
+      );
+    /** Who had a part in the newest version, and whose its changes are said to be. */
+    const newest = async () => {
+      const [now] = await ann.history(id);
+      const { files: changed, people } = await ann.changes(
+        id,
+        now!.version - 1,
+        now!.version,
+      );
+      expect(people).toEqual(now!.by);
+      return [
+        now!.by.map((person) => person.display_name).sort(),
+        ...changed.map((file) =>
+          said(file, ann, bob)?.map(([kind, , by]) => [kind, by]),
+        ),
+      ];
+    };
+    await change(ann, { operation: "delete", file_id: main });
+    await newest();
+    await change(ann, { operation: "restore", file_id: main });
+    await change(bob, { operation: "rename", file_id: main, path: "p.tex" });
+    expect(await newest()).toEqual([["Ann", "Bob"], [["insert", "Ann"]]]);
+    await put(ann, "a.png", 1);
+    const { file_id } = (await put(ann, "b.png", 1)).json as {
+      file_id: string;
+    };
+    await change(bob, { operation: "rename", file_id, path: "c.png" });
+    expect((await newest())[0]).toEqual(["Ann", "Bob"]);
+    // Bob moves it, then Ann gives it other content where it is.
+    await change(bob, { operation: "rename", file_id, path: "d.png" });
+    await put(ann, "d.png", 2);
+    expect((await newest())[0]).toEqual(["Ann", "Bob"]);
+    await change(bob, { operation: "rename", file_id: main, path: "q.tex" });
+    await change(ann, { operation: "delete", file_id: main });
+    expect(await newest()).toEqual([["Ann", "Bob"], [["delete", "Ann"]]]);
+    // There and back again is no part in it.
+    await change(bob, { operation: "rename", file_id, path: "e.png" });
+    await change(bob, { operation: "rename", file_id, path: "d.png" });
+    await put(ann, "a.png", 2);
+    expect((await newest())[0]).toEqual(["Ann"]);
+  });
+
   it("wait when one cannot be kept, and writing does not", async () => {
     const writing = await start();
     const ann = writing.account("Ann");

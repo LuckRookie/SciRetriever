@@ -357,7 +357,7 @@ async function ofHistory(
       send(
         response,
         200,
-        history.changes(id, numberIn(url, "from"), numberIn(url, "to")),
+        await history.changes(id, numberIn(url, "from"), numberIn(url, "to")),
       );
       return true;
     case "GET version/files":
@@ -365,8 +365,9 @@ async function ofHistory(
       await sendFile(services, response, history.file(id, version, fileId));
       return true;
     case "POST version/": {
-      manuscripts.toWrite(account, id);
       const { name } = parseWritingVersionName(await json(request));
+      // What they may do may have changed while it came.
+      manuscripts.toWrite(account, id);
       send(response, 200, history.name(id, version, name));
       return true;
     }

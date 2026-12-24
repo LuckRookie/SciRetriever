@@ -7,7 +7,11 @@ import type { WritingChange } from "@sciretriever/contracts";
  */
 export type Run = readonly WritingChange[];
 
-/** One further change of a text, by lengths alone; what it leaves out at the end is kept. */
+/**
+ * The same by lengths alone, without the text it began from; what is left out
+ * at the end is kept.
+ */
+export type Steps = readonly Step[];
 export type Step =
   | { readonly kind: "keep"; readonly length: number }
   | {
@@ -21,19 +25,28 @@ export type Step =
       readonly by: string | null;
     };
 
-class RunBuilder {
-  private readonly done: WritingChange[] = [];
-  private deletes: WritingChange[] = [];
-  private inserts: WritingChange[] = [];
+/** Puts pieces in the one form, by how two of a kind become one. */
+class Joined<T extends Step | WritingChange> {
+  private readonly done: T[] = [];
+  private deletes: T[] = [];
+  private inserts: T[] = [];
 
-  add(piece: WritingChange): void {
-    if (!piece.text) return;
-    if (piece.kind === "delete") join(this.deletes, piece);
-    else if (piece.kind === "insert") join(this.inserts, piece);
+  constructor(private readonly join: (a: T, b: T) => T | null) {}
+
+  add(piece: T): void {
+    if (piece.kind === "delete") this.push(this.deletes, piece);
+    else if (piece.kind === "insert") this.push(this.inserts, piece);
     else {
       this.flush();
-      join(this.done, piece);
+      this.push(this.done, piece);
     }
+  }
+
+  private push(pieces: T[], piece: T): void {
+    const last = pieces.at(-1);
+    const one = last?.kind === piece.kind ? this.join(last, piece) : null;
+    if (one) pieces[pieces.length - 1] = one;
+    else pieces.push(piece);
   }
 
   private flush(): void {
@@ -42,62 +55,126 @@ class RunBuilder {
     this.inserts = [];
   }
 
-  run(): Run {
+  all(): readonly T[] {
     this.flush();
     return this.done;
   }
 }
 
-function join(pieces: WritingChange[], piece: WritingChange): void {
-  const last = pieces.at(-1);
-  if (last?.kind === piece.kind && last.by === piece.by)
-    pieces[pieces.length - 1] = { ...last, text: last.text + piece.text };
-  else pieces.push(piece);
-}
+const joinSteps = (a: Step, b: Step): Step | null => {
+  if (a.kind === "keep")
+    return b.kind === "keep" ? { ...a, length: a.length + b.length } : null;
+  if (b.kind === "keep" || a.by !== b.by) return null;
+  return a.kind === "insert"
+    ? b.kind === "insert"
+      ? { ...a, text: a.text + b.text }
+      : null
+    : b.kind === "delete"
+      ? { ...a, length: a.length + b.length }
+      : null;
+};
 
-/** `run`, then `steps`, as one run. What was inserted and deleted again leaves no trace. */
-export function compose(run: Run, steps: readonly Step[]): Run {
-  const out = new RunBuilder();
+/** `first`, which tells of its whole text, then `next`. What was inserted and deleted again leaves no trace. */
+export function compose(first: Steps, next: Steps): Steps {
+  const out = new Joined<Step>(joinSteps);
   let at = 0;
   let used = 0;
-  for (const step of steps) {
+  /** Passes on up to `most` characters of what stands after `first`. */
+  const take = (most: number, step: Step | null): number => {
+    const piece = first[at];
+    if (!piece) throw new Error("change does not fit its text");
+    if (piece.kind === "delete") {
+      out.add(piece);
+      at++;
+      return 0;
+    }
+    const size = piece.kind === "insert" ? piece.text.length : piece.length;
+    const length = Math.min(size - used, most);
+    if (step?.kind !== "delete")
+      out.add(
+        piece.kind === "insert"
+          ? { ...piece, text: piece.text.slice(used, used + length) }
+          : { kind: "keep", length },
+      );
+    else if (piece.kind === "keep")
+      out.add({ kind: "delete", length, by: step.by });
+    used += length;
+    if (used === size) {
+      at++;
+      used = 0;
+    }
+    return length;
+  };
+  for (const step of next) {
     if (step.kind === "insert") {
-      out.add(step);
-      continue;
-    }
-    for (let left = step.length; left > 0; ) {
-      const piece = run[at];
-      if (!piece) throw new Error("change does not fit its text");
-      if (piece.kind === "delete") {
-        out.add(piece);
-        at++;
-        continue;
-      }
-      const text = piece.text.slice(used, used + left);
-      if (step.kind === "keep") out.add({ ...piece, text });
-      else if (piece.kind === "keep")
-        out.add({ kind: "delete", text, by: step.by });
-      left -= text.length;
-      used += text.length;
-      if (used === piece.text.length) {
-        at++;
-        used = 0;
-      }
-    }
+      if (step.text) out.add(step);
+    } else for (let left = step.length; left > 0; ) left -= take(left, step);
   }
-  for (; at < run.length; at++, used = 0)
-    out.add({ ...run[at]!, text: run[at]!.text.slice(used) });
-  return out.run();
+  while (at < first.length) take(Infinity, null);
+  return out.all();
 }
 
-/** A run without its kept and deleted text, which the text before it has. */
-export const stepsOf = (run: Run): readonly Step[] =>
+/**
+ * Many as one. Neighbours first, so that each is gone over a few times and
+ * not once for every one after it. It can stop after each two.
+ */
+export function* composeAll(all: readonly Steps[]): Generator<void, Steps> {
+  let left = all;
+  while (left.length > 1) {
+    const pairs: Steps[] = [];
+    for (let i = 0; i < left.length; i += 2) {
+      const next = left[i + 1];
+      pairs.push(next ? compose(left[i]!, next) : left[i]!);
+      yield;
+    }
+    left = pairs;
+  }
+  return left[0] ?? [];
+}
+
+const joinChanges = (a: WritingChange, b: WritingChange) =>
+  a.by === b.by ? { ...a, text: a.text + b.text } : null;
+
+/** Steps with the text they began from. */
+export function runOf(text: string, steps: Steps): Run {
+  const run: WritingChange[] = [];
+  let at = 0;
+  for (const step of steps) {
+    if (step.kind === "insert") {
+      run.push(step);
+      continue;
+    }
+    run.push({
+      kind: step.kind,
+      text: text.slice(at, (at += step.length)),
+      by: step.kind === "keep" ? null : step.by,
+    });
+  }
+  if (at < text.length)
+    run.push({ kind: "keep", text: text.slice(at), by: null });
+  return run;
+}
+
+/** A run without its kept and deleted text. */
+export const stepsOf = (run: Run): Steps =>
   run.map((piece) =>
     piece.kind === "insert"
       ? { kind: "insert", text: piece.text, by: piece.by }
       : piece.kind === "delete"
         ? { kind: "delete", length: piece.text.length, by: piece.by }
         : { kind: "keep", length: piece.text.length },
+  );
+
+export const lengthAfter = (steps: Steps): number =>
+  steps.reduce(
+    (sum, step) =>
+      sum +
+      (step.kind === "insert"
+        ? step.text.length
+        : step.kind === "keep"
+          ? step.length
+          : 0),
+    0,
   );
 
 export const isChanged = (run: Run): boolean =>
@@ -107,8 +184,6 @@ const length = (run: Run, kind: WritingChange["kind"]): number =>
   run.reduce((sum, p) => sum + (p.kind === kind ? p.text.length : 0), 0);
 export const inserted = (run: Run): number => length(run, "insert");
 export const deleted = (run: Run): number => length(run, "delete");
-export const lengthAfter = (run: Run): number =>
-  length(run, "keep") + inserted(run);
 
 /** The changes around `index` up to the kept text on either side: one place. */
 function placeAround(run: Run, index: number): readonly [number, number] {
@@ -127,7 +202,7 @@ const textOf = (run: Run, kind: WritingChange["kind"]): string =>
 
 /** What was deleted and put back as it was, by undoing or restoring, counts as kept. */
 export function settled(run: Run): Run {
-  const out = new RunBuilder();
+  const out = new Joined<WritingChange>(joinChanges);
   for (let i = 0; i < run.length; ) {
     if (run[i]!.kind === "keep") {
       out.add(run[i++]!);
@@ -141,7 +216,7 @@ export function settled(run: Run): Run {
     else for (const piece of place) out.add(piece);
     i = end;
   }
-  return out.run();
+  return out.all();
 }
 
 /** One place of a run: where it is in the text after it, what stands there and what stood. */
@@ -153,7 +228,7 @@ export function placeAt(
   const [first, end] = placeAround(run, index);
   const place = run.slice(first, end);
   return {
-    at: lengthAfter(run.slice(0, first)),
+    at: lengthAfter(stepsOf(run.slice(0, first))),
     now: textOf(place, "insert"),
     was: textOf(place, "delete"),
   };

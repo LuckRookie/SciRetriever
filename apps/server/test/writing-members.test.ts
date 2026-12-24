@@ -224,6 +224,33 @@ describe("members", () => {
     await expect.poll(() => theirsNow.closed).toBe(WRITING_CLOSE.role);
   });
 
+  it("who may no longer write do not, by what was still on its way", async () => {
+    const { id, file } = await shared();
+    const page = await bob!.open(id).ready();
+    await ann!.history(id);
+    let arrive!: () => void;
+    const until = new Promise<void>((done) => (arrive = done));
+    const calls: [string, string, unknown][] = [
+      ["POST", "", { main_file: file }],
+      ["POST", "/files", { operation: "create", path: "z.tex" }],
+      ["PUT", "/files?path=u.tex", Buffer.from("text")],
+      ["POST", "/cite", { bibtex: "@misc{a, title={T}}" }],
+      ["POST", "/history/1", { name: "Bob's" }],
+      ["POST", "/history/1/restore", {}],
+      ["POST", "/notes", page.noteOn("begin")],
+    ];
+    const answers = calls.map(([method, path, body]) =>
+      bob!.call(method, `manuscripts/${id}${path}`, body, {}, until),
+    );
+    // One that waits for nothing has gone through after the others began.
+    await bob!.call("GET", `manuscripts/${id}`);
+    await ann!.share(id, bob!, "viewer");
+    arrive();
+    expect((await Promise.all(answers)).map((a) => a.status)).toEqual(
+      calls.map(() => 403),
+    );
+  });
+
   it("are not taken for each other in one browser", async () => {
     const { id } = await shared();
     const doc = new Y.Doc();

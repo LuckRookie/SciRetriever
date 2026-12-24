@@ -96,6 +96,8 @@ export class WritingAccount {
     path: string,
     body?: unknown,
     headers: Record<string, string> = {},
+    /** The last of the body is sent only then. */
+    until?: Promise<unknown>,
   ): Promise<{
     readonly status: number;
     readonly headers: NodeJS.Dict<string | string[]>;
@@ -129,11 +131,14 @@ export class WritingAccount {
         },
       );
       request.on("error", fail);
-      request.end(
+      const bytes =
         body === undefined || Buffer.isBuffer(body)
           ? body
-          : JSON.stringify(body),
-      );
+          : JSON.stringify(body);
+      if (until) {
+        request.write(bytes!.slice(0, 1));
+        void until.then(() => request.end(bytes!.slice(1)));
+      } else request.end(bytes);
     });
   }
 

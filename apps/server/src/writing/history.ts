@@ -1,5 +1,6 @@
 import { setImmediate as pause } from "node:timers/promises";
 import {
+  type WritingFileChange,
   type WritingHistory,
   type WritingPerson,
   type WritingRestoreRequest,
@@ -8,7 +9,15 @@ import {
 } from "@sciretriever/contracts";
 import * as Y from "yjs";
 import { createLogger } from "../logging/index.js";
-import { placeAfter, placeAt, settled } from "./changes.js";
+import {
+  compose,
+  composeAll,
+  placeAfter,
+  placeAt,
+  runOf,
+  settled,
+  type Steps,
+} from "./changes.js";
 import {
   deleteFile,
   movePath,
@@ -30,10 +39,8 @@ import type { WritingStore } from "./store.js";
 import {
   compareFile,
   replay,
-  runOver,
   type FileThen,
   type FileVersion,
-  type NewFileVersion,
 } from "./versions.js";
 
 const log = createLogger("writing.history");
@@ -100,16 +107,7 @@ export class History {
     const known = history.latest(id) > 0;
     if (!updates.length && (known || !base)) return;
     const doc = documentOf(base);
-    const work = replay(doc, known, updates);
-    let since = performance.now();
-    let step = work.next();
-    while (!step.done) {
-      if (performance.now() - since > SLICE_MS) {
-        await pause();
-        since = performance.now();
-      }
-      step = work.next();
-    }
+    const files = await unhurried(replay(doc, known, updates));
     const row = this.store.row(id)!;
     await history.keep(
       id,
@@ -120,7 +118,7 @@ export class History {
         from: (known && updates[0]?.at) || row.created_at,
         at: updates.at(-1)?.at ?? row.updated_at,
       },
-      step.value,
+      files,
     );
     doc.destroy();
     this.rooms.kept(id, seq);
@@ -163,26 +161,64 @@ export class History {
     return this.version(id, version);
   }
 
-  changes(id: string, from: number, to: number): WritingVersionChanges {
+  async changes(
+    id: string,
+    from: number,
+    to: number,
+  ): Promise<WritingVersionChanges> {
     if (from > to) throw new WritingError("writing-input-invalid");
     if (from) this.version(id, from);
     this.version(id, to);
-    const was = this.store.history.filesAt(id, from);
-    const by = new Set<string>();
-    for (const version of this.store.history.versions(id))
-      if (version.version > from && version.version <= to)
-        for (const account of version.by) by.add(account);
     return {
       from,
       to,
-      people: this.people([...by]),
-      files: [...byFile(this.store.history.filesBetween(id, from, to))]
-        .flatMap(([fileId, later]) => {
-          const then = was.get(fileId);
-          return compareFile(then, this.textThen(id, then), later) ?? [];
-        })
-        .sort((a, b) => (a.path < b.path ? -1 : 1)),
+      people: this.people(this.store.history.authors(id, from, to)),
+      files: await unhurried(this.compared(id, from, to)),
     };
+  }
+
+  private *compared(
+    id: string,
+    from: number,
+    to: number,
+  ): Generator<void, readonly WritingFileChange[]> {
+    const was = this.store.history.filesAt(id, from);
+    const files = yield* this.byFile(id, from, to);
+    const changes: WritingFileChange[] = [];
+    for (const [fileId, later] of files) {
+      const then = was.get(fileId);
+      const change = yield* compareFile(then, this.textThen(id, then), later);
+      if (change) changes.push(change);
+      yield;
+    }
+    return changes.sort((a, b) => (a.path < b.path ? -1 : 1));
+  }
+
+  private *byFile(
+    id: string,
+    from: number,
+    to: number,
+  ): Generator<void, ReadonlyMap<string, readonly FileVersion[]>> {
+    const files = new Map<string, FileVersion[]>();
+    for (const version of this.store.history.filesBetween(id, from, to)) {
+      const of = files.get(version.file_id);
+      if (of) of.push(version);
+      else files.set(version.file_id, [version]);
+      yield;
+    }
+    return files;
+  }
+
+  /** What became of the text of each file that some version after `from` touched. */
+  private *stepsBetween(
+    id: string,
+    from: number,
+    to: number,
+  ): Generator<void, Map<string, Steps>> {
+    const files = new Map<string, Steps>();
+    for (const [fileId, later] of yield* this.byFile(id, from, to))
+      files.set(fileId, yield* composeAll(later.map((file) => file.steps)));
+    return files;
   }
 
   private textThen(id: string, then: FileThen | undefined): string {
@@ -217,20 +253,19 @@ export class History {
     allowed: () => void,
   ): Promise<void> {
     this.version(id, version);
-    // Leaves little to read between here and the change, where nobody can write.
+    const place =
+      request.change &&
+      (await this.placeOf(id, version, request.file_id, request.change));
+    // What is kept is gone through while others write on, which leaves little
+    // to read between here and the change.
     await this.keep(id);
+    const kept = this.store.history.latest(id);
+    const later = await unhurried(this.stepsBetween(id, version, kept));
     allowed();
     const before = this.rooms.seq(id);
-    const later = byFile([
-      ...this.store.history.filesBetween(
-        id,
-        version,
-        this.store.history.latest(id),
-      ),
-      ...this.unkept(id, before).map(({ file }) => file),
-    ]);
-    const write = request.change
-      ? this.placeBack(id, version, request.file_id, request.change, later)
+    this.addNewer(later, id, kept, before);
+    const write = place
+      ? this.placeBack(id, version, place, later)
       : this.filesBack(accountId, id, version, request.file_id, later);
     this.rooms.change(id, accountId, write);
     const after = this.rooms.seq(id);
@@ -252,16 +287,25 @@ export class History {
     ]);
   }
 
-  /** What no version has yet, read at once. */
-  private unkept(id: string, seq: number): readonly NewFileVersion[] {
-    const { base, updates } = this.store.history.unkept(id, seq);
-    if (!updates.length) return [];
-    const doc = documentOf(base);
-    const work = replay(doc, true, updates);
-    let step = work.next();
-    while (!step.done) step = work.next();
-    doc.destroy();
-    return step.value;
+  /** Adds the versions after `kept`, and what no version has yet, up to `seq`. */
+  private addNewer(
+    later: Map<string, Steps>,
+    id: string,
+    kept: number,
+    seq: number,
+  ): void {
+    const { history } = this.store;
+    const newer = [...history.filesBetween(id, kept, history.latest(id))];
+    const { base, updates } = history.unkept(id, seq);
+    if (updates.length) {
+      const doc = documentOf(base);
+      newer.push(...atOnce(replay(doc, true, updates)).map(({ file }) => file));
+      doc.destroy();
+    }
+    for (const { file_id, steps } of newer) {
+      const before = later.get(file_id);
+      later.set(file_id, before ? compose(before, steps) : steps);
+    }
   }
 
   private filesBack(
@@ -269,7 +313,7 @@ export class History {
     id: string,
     version: number,
     only: string | undefined,
-    later: ReadonlyMap<string, readonly FileVersion[]>,
+    later: ReadonlyMap<string, Steps>,
   ): (doc: Y.Doc) => void {
     const files = this.rooms.allFiles(id);
     const wanted = new Map(
@@ -285,20 +329,23 @@ export class History {
     const back = [...wanted].map(([fileId, then]) => {
       if (pathTaken(paths, then.path))
         throw new WritingError("writing-path-taken");
-      return { fileId, then, content: this.contentThen(id, then) };
+      const now = files.find((file) => file.file_id === fileId)!;
+      // Nothing came after: it is as it was, and need not be unpacked.
+      const content = later.has(fileId) ? this.contentThen(id, then) : now;
+      return { now, then, content };
     });
     if (tooMuch([...others, ...back.map(({ content }) => content)]))
       throw new WritingError("writing-too-large");
     return (doc) => {
-      for (const { fileId, then, content } of back) {
-        const now = files.find((file) => file.file_id === fileId)!;
+      for (const { now, then, content } of back) {
+        const fileId = now.file_id;
         if (now.deleted) reviveFile(doc, fileId);
         if (now.path !== then.path) movePath(doc, fileId, then.path);
         if (content.kind === "text" && now.kind === "text")
           takeBack(
             doc,
             fileId,
-            settled(runOver(content.text, later.get(fileId) ?? [])),
+            settled(runOf(content.text, later.get(fileId) ?? [])),
           );
         else if (!sameAsset(now, content))
           putFile(doc, fileId, then.path, content);
@@ -310,37 +357,64 @@ export class History {
     };
   }
 
-  private placeBack(
+  /** The place asked for by its number, in the text of a version. */
+  private async placeOf(
     id: string,
     version: number,
     fileId: string | undefined,
     { from, index }: NonNullable<WritingRestoreRequest["change"]>,
-    later: ReadonlyMap<string, readonly FileVersion[]>,
-  ): (doc: Y.Doc) => void {
-    const change = this.changes(id, from, version).files.find(
-      (file) => file.file_id === fileId,
-    );
+  ) {
+    const { files } = await this.changes(id, from, version);
+    const change = files.find((file) => file.file_id === fileId);
     const place = change?.changes && placeAt(change.changes, index);
-    if (!fileId || !place) throw new WritingError("writing-input-invalid");
+    if (!place) throw new WritingError("writing-input-invalid");
+    if (change.state === "deleted")
+      throw new WritingError("writing-changed-since");
+    return { ...place, fileId: change.file_id };
+  }
+
+  private placeBack(
+    id: string,
+    version: number,
+    place: Awaited<ReturnType<History["placeOf"]>>,
+    later: ReadonlyMap<string, Steps>,
+  ): (doc: Y.Doc) => void {
+    const { fileId, was } = place;
     const now = this.rooms.files(id).find((file) => file.file_id === fileId);
     const text = this.textThen(
       id,
       this.store.history.filesAt(id, version).get(fileId),
     );
-    const at =
-      change.state === "deleted" || now?.kind !== "text"
-        ? null
-        : placeAfter(
-            settled(runOver(text, later.get(fileId) ?? [])),
-            place.at,
-            place.now.length,
-          );
+    const at = placeAfter(
+      settled(runOf(text, later.get(fileId) ?? [])),
+      place.at,
+      place.now.length,
+    );
     if (at === null || now?.kind !== "text")
       throw new WritingError("writing-changed-since");
-    if (textTooLong(now, place.was))
-      throw new WritingError("writing-too-large");
-    return (doc) => replaceAt(doc, fileId, at, place.now.length, place.was);
+    if (textTooLong(now, was)) throw new WritingError("writing-too-large");
+    return (doc) => replaceAt(doc, fileId, at, place.now.length, was);
   }
+}
+
+/** Lets others in whenever the work has gone on for long. */
+async function unhurried<T>(work: Generator<void, T>): Promise<T> {
+  let since = performance.now();
+  let step = work.next();
+  while (!step.done) {
+    if (performance.now() - since > SLICE_MS) {
+      await pause();
+      since = performance.now();
+    }
+    step = work.next();
+  }
+  return step.value;
+}
+
+function atOnce<T>(work: Generator<void, T>): T {
+  let step = work.next();
+  while (!step.done) step = work.next();
+  return step.value;
 }
 
 function documentOf(base: Uint8Array | null): Y.Doc {
@@ -353,15 +427,3 @@ const sameAsset = (now: AnyFile, content: FileContent): boolean =>
   now.kind === "asset" &&
   content.kind === "asset" &&
   now.sha256 === content.sha256;
-
-function byFile(
-  versions: readonly FileVersion[],
-): ReadonlyMap<string, readonly FileVersion[]> {
-  const files = new Map<string, FileVersion[]>();
-  for (const version of versions) {
-    const of = files.get(version.file_id);
-    if (of) of.push(version);
-    else files.set(version.file_id, [version]);
-  }
-  return files;
-}

@@ -2,12 +2,15 @@ import type { WritingChange } from "@sciretriever/contracts";
 import { describe, expect, it } from "vitest";
 import {
   compose,
+  composeAll,
   placeAfter,
   placeAt,
+  runOf,
   settled,
   stepsOf,
   type Run,
   type Step,
+  type Steps,
 } from "../src/writing/changes.js";
 
 /** The same numbers every time. */
@@ -89,8 +92,10 @@ const joined = (pieces: readonly WritingChange[]) =>
     return run;
   }, []);
 const show = (chars: readonly Char[]) => chars.map((c) => c.text).join("");
-const all = (text: string): Run =>
-  text ? [{ kind: "keep", text, by: null }] : [];
+const all = (text: string): Steps =>
+  text ? [{ kind: "keep", length: text.length }] : [];
+const after = (text: string, steps: Steps): Run =>
+  runOf(text, compose(all(text), steps));
 const side = (run: Run, not: WritingChange["kind"]) =>
   run
     .filter((piece) => piece.kind !== not)
@@ -104,41 +109,40 @@ describe("changes of a text put together", () => {
       const text = new Text();
       for (let i = 0; i < 6; i++) text.edit(roll);
       const states = [text.chars.slice()];
-      const versions: Run[] = [];
+      const versions: Steps[] = [];
       for (let v = 0; v < 5; v++) {
-        let run = all(show(text.chars));
-        for (let i = roll(12); i >= 0; i--) run = compose(run, text.edit(roll));
-        versions.push(run);
+        const then = show(text.chars);
+        let steps = all(then);
+        for (let i = roll(12); i >= 0; i--)
+          steps = compose(steps, text.edit(roll));
+        versions.push(steps);
         states.push(text.chars.slice());
         // Made edit by edit, it is what the characters themselves say.
-        expect(run).toEqual(text.since(states[v]!));
+        expect(runOf(then, steps)).toEqual(text.since(states[v]!));
+        expect(stepsOf(runOf(then, steps))).toEqual(steps);
       }
       const last = states.at(-1)!;
       for (let from = 0; from < versions.length; from++) {
+        const then = show(states[from]!);
         const direct = text.since(states[from]!);
-        const over = versions
-          .slice(from)
-          .reduce(
-            (run, next) => compose(run, stepsOf(next)),
-            all(show(states[from]!)),
-          );
-        expect(over).toEqual(direct);
-        expect(side(over, "insert")).toBe(show(states[from]!));
-        expect(side(over, "delete")).toBe(show(last));
-        // Later ones first is the same.
-        const rest = versions
-          .slice(from + 1)
-          .reduce(
-            (run, next) => compose(run, stepsOf(next)),
-            all(show(states[from + 1]!)),
-          );
-        expect(compose(versions[from]!, stepsOf(rest))).toEqual(direct);
+        const rest = versions.slice(from);
+        const inTurn = rest.reduce(compose, all(then));
+        expect(runOf(then, inTurn)).toEqual(direct);
+        expect(side(direct, "insert")).toBe(then);
+        expect(side(direct, "delete")).toBe(show(last));
+        // Neighbours first is the same, and others can be let in after each two.
+        const work = composeAll(rest);
+        let stops = 0;
+        let step = work.next();
+        for (; !step.done; step = work.next()) stops++;
+        expect(step.value).toEqual(inTurn);
+        expect(stops).toBeGreaterThanOrEqual(rest.length - 1);
       }
     }
   });
 
   it("take what was put back as it was for kept", () => {
-    const run = compose(all("one two three"), [
+    const run = after("one two three", [
       { kind: "keep", length: 4 },
       { kind: "delete", length: 4, by: "ann" },
       { kind: "insert", text: "two ", by: "ann" },
@@ -152,16 +156,16 @@ describe("changes of a text put together", () => {
     ]);
     expect(
       settled(
-        compose(all("one two"), [
+        after("one two", [
           { kind: "delete", length: 4, by: "ann" },
           { kind: "insert", text: "one ", by: "bob" },
         ]),
       ),
-    ).toEqual(all("one two"));
+    ).toEqual([{ kind: "keep", text: "one two", by: null }]);
   });
 
   it("find a place again unless a later change met it", () => {
-    const run = compose(all("The gap is wide."), [
+    const run = after("The gap is wide.", [
       { kind: "keep", length: 11 },
       { kind: "delete", length: 4, by: "ann" },
       { kind: "insert", text: "4.2 eV", by: "bob" },
@@ -171,20 +175,20 @@ describe("changes of a text put together", () => {
     expect(placeAt(run, 1)).toEqual(place);
     expect(placeAt(run, 0)).toBeNull();
     expect(placeAt(run, 9)).toBeNull();
-    const after = (...steps: Step[]) =>
-      placeAfter(compose(all("The gap is 4.2 eV."), steps), 11, 6);
+    const later = (...steps: Step[]) =>
+      placeAfter(after("The gap is 4.2 eV.", steps), 11, 6);
     const keep = (length: number): Step => ({ kind: "keep", length });
     const write: Step = { kind: "insert", text: "xy", by: "cy" };
     const cut: Step = { kind: "delete", length: 1, by: "cy" };
-    expect(after()).toBe(11);
-    expect(after(write)).toBe(13);
-    expect(after(cut)).toBe(10);
-    expect(after(keep(17), cut)).toBeNull();
-    expect(after(keep(18), write)).toBe(11);
-    expect(after(keep(11), write)).toBeNull();
-    expect(after(keep(13), write)).toBeNull();
-    expect(after(keep(12), cut)).toBeNull();
-    expect(after(keep(17), write)).toBeNull();
+    expect(later()).toBe(11);
+    expect(later(write)).toBe(13);
+    expect(later(cut)).toBe(10);
+    expect(later(keep(17), cut)).toBeNull();
+    expect(later(keep(18), write)).toBe(11);
+    expect(later(keep(11), write)).toBeNull();
+    expect(later(keep(13), write)).toBeNull();
+    expect(later(keep(12), cut)).toBeNull();
+    expect(later(keep(17), write)).toBeNull();
     expect(placeAfter([], 0, 0)).toBe(0);
   });
 });

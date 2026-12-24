@@ -13,9 +13,9 @@
 - [presence.ts](presence.ts)：谁开着稿件、光标在哪里；[message.ts](message.ts)：发给页面的一条消息。
 - [store.ts](store.ts)：`writing.sqlite` 的读写；[schema.ts](schema.ts)：表，以及从版本 1 升级。
 - [history.ts](history.ts)：什么时候留一版、比较、恢复；[history-store.ts](history-store.ts)：历史的表。
-- [notes.ts](notes.ts)：批注能做的每件事；[note-store.ts](note-store.ts)：批注的表；[places.ts](places.ts)：一段字在正文里的位置。
+- [notes.ts](notes.ts)：批注能做的每件事；[note-store.ts](note-store.ts)：批注的表；[places.ts](places.ts)：一段字在正文里的位置，以及删掉的字放回来时重新对上。
 - [versions.ts](versions.ts)：逐条重放，得出一版里每个文件的改动；两版之间一个文件的改动。
-- [changes.ts](changes.ts)：一段文字的改动怎样合成、撤回一处时换算位置，纯函数。
+- [changes.ts](changes.ts)：一段文字的改动怎样合成（相邻的先并）、撤回一处时换算位置，纯函数。
 - [assets.ts](assets.ts)：附件的接收与按内容存放；[mirror.ts](mirror.ts)：`files/` 下的普通文件；[paths.ts](paths.ts)：路径是否已被占用。
 - [archive.ts](archive.ts)、[zip-read.ts](zip-read.ts)：导入与导出。
 - [bibtex.ts](bibtex.ts)、[citations.ts](citations.ts)、[surnames.ts](surnames.ts)：书目条目、认同一篇、起引用键。

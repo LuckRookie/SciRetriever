@@ -82,7 +82,7 @@ export async function startWritingServer(
   rooms.onKeep = (id) => void history.keep(id);
   const manuscripts = new Manuscripts(store, rooms, assets, compiling, history);
   const notes = new Notes(store, rooms, manuscripts);
-  rooms.onInserted = (id, words) => notes.returned(id, words);
+  rooms.onNotesMoved = (id, places) => notes.moved(id, places);
   const services: WritingServices = {
     manuscripts,
     notes,

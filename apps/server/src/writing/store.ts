@@ -109,7 +109,7 @@ export class WritingStore {
 
   private constructor(private readonly db: DatabaseSync) {
     this.history = new HistoryStore(db, (run) => this.transaction(run));
-    this.notes = new NoteStore(db);
+    this.notes = new NoteStore(db, (run) => this.transaction(run));
   }
 
   static open(root: string): WritingStore {

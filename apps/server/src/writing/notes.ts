@@ -14,13 +14,7 @@ import { WritingError } from "./errors.js";
 import type { Manuscripts } from "./manuscripts.js";
 import { message } from "./message.js";
 import type { StoredNote } from "./note-store.js";
-import {
-  indexOf,
-  placeOf,
-  rangeOf,
-  type Inserted,
-  type Place,
-} from "./places.js";
+import { indexOf, placeOf, rangeOf, type Place } from "./places.js";
 import type { Rooms } from "./rooms.js";
 import type { WritingStore } from "./store.js";
 
@@ -57,7 +51,7 @@ export class Notes {
   }
 
   private note(id: string, noteId: string): StoredNote {
-    const [note] = this.store.notes.notes(id, { note_id: noteId });
+    const [note] = this.store.notes.notes(id, noteId);
     if (!note) throw new WritingError("writing-note-not-found");
     return note;
   }
@@ -94,17 +88,17 @@ export class Notes {
       if (from > to) throw new WritingError("writing-input-invalid");
       if (text.toString().slice(from, to) !== quote)
         throw new WritingError("writing-changed-since");
-      return stored(placeOf(text, from, to));
+      return placeOf(text, from, to);
     });
     const note_id = randomUUID();
-    this.store.notes.add(id, {
+    this.store.notes.add(id, place, {
       note_id,
       file_id,
       quote,
       account_id: accountId,
-      ...place,
       ...said,
     });
+    this.rooms.anchor(id, note_id, place);
     return this.tell(id, note_id);
   }
 
@@ -165,7 +159,9 @@ export class Notes {
     const file = this.rooms
       .files(id)
       .find((item) => item.file_id === note.file_id);
-    const range = this.rooms.look(id, (doc) => stands(doc, note));
+    const range = this.rooms.look(id, (doc) =>
+      stands(doc, note, this.store.notes.placeOf(note)),
+    );
     if (file?.kind !== "text" || !range)
       throw new WritingError("writing-changed-since");
     if (textTooLong(file, next)) throw new WritingError("writing-too-large");
@@ -185,53 +181,20 @@ export class Notes {
     if (note.replies.some((reply) => reply.account_id !== accountId))
       throw new WritingError("writing-changed-since");
     this.store.notes.remove(noteId);
+    this.rooms.anchor(id, noteId, null);
     this.send(id, noteId, null);
   }
 
-  /**
-   * Words that were deleted and are put back, by undoing or going back to a
-   * version, are new characters. A note whose words are gone takes to them
-   * where they came back in its place, when it is plain which they are.
-   */
-  returned(id: string, inserted: readonly Inserted[]): void {
+  /** Their words came back in other characters. What cannot be stored is found again no more. */
+  moved(id: string, places: ReadonlyMap<string, Place>): void {
     try {
-      for (const words of inserted) {
-        const notes = this.store.notes.notes(id, { file_id: words.file_id });
-        if (notes.length) this.takeTo(id, words, notes);
-      }
+      this.store.notes.move(places);
+      for (const noteId of places.keys()) this.tell(id, noteId);
     } catch (error) {
       log.warn("notes-not-moved", {
         manuscript_id: id,
         code: (error as { code?: string }).code ?? "unknown",
       });
-    }
-  }
-
-  private takeTo(
-    id: string,
-    words: Inserted,
-    notes: readonly StoredNote[],
-  ): void {
-    const moved = this.rooms.look(id, (doc) => {
-      const text = textIn(doc, words.file_id);
-      const put = rangeOf(doc, words.file_id, words);
-      if (!text || !put) return [];
-      const now = text.toString();
-      return notes.flatMap((note) => {
-        const range = rangeOf(doc, note.file_id, parsed(note));
-        if (!range || now.slice(...range) === note.quote) return [];
-        if (!range.some((at) => at >= put[0] && at <= put[1])) return [];
-        const size = note.quote.length;
-        const start = Math.max(0, put[0] - size + 1);
-        const around = now.slice(start, put[1] + size - 1);
-        const at = around.indexOf(note.quote);
-        if (at < 0 || around.includes(note.quote, at + 1)) return [];
-        return [{ note, place: placeOf(text, start + at, start + at + size) }];
-      });
-    });
-    for (const { note, place } of moved) {
-      this.store.notes.move(note.note_id, stored(place));
-      this.tell(id, note.note_id);
     }
   }
 }
@@ -269,22 +232,13 @@ function given(doc: Y.Doc, text: Y.Text, position: string): number {
   return at;
 }
 
-const parsed = (note: Pick<WritingNote, "start" | "end">): Place => ({
-  start: Y.createRelativePositionFromJSON(JSON.parse(note.start)),
-  end: Y.createRelativePositionFromJSON(JSON.parse(note.end)),
-});
-
-const stored = ({ start, end }: Place) => ({
-  start: JSON.stringify(Y.relativePositionToJSON(start)),
-  end: JSON.stringify(Y.relativePositionToJSON(end)),
-});
-
 /** Where its words are, as long as they are the same. */
 function stands(
   doc: Y.Doc,
   note: StoredNote,
+  place: Place,
 ): readonly [number, number] | null {
-  const range = rangeOf(doc, note.file_id, parsed(note));
+  const range = rangeOf(doc, note.file_id, place);
   const text = textIn(doc, note.file_id)?.toString();
   return range && text?.slice(...range) === note.quote ? range : null;
 }

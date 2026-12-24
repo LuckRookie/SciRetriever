@@ -5,7 +5,7 @@ import type {
   WritingFileChange,
   WritingVersion,
 } from "@sciretriever/contracts";
-import { deleted, inserted, type Step } from "./changes.js";
+import { deleted, inserted, type Steps } from "./changes.js";
 import type {
   AuthoredUpdate,
   FileThen,
@@ -35,8 +35,10 @@ const fileThen = (row: Record<string, unknown>): FileThen => ({
 const fileVersion = (row: Record<string, unknown>): FileVersion => ({
   ...fileThen(row),
   file_id: String(row.file_id),
-  by: row.by as string | null,
-  steps: JSON.parse(unpack(row.steps)) as Step[],
+  turned_by: row.turned_by as string | null,
+  moved_by: row.moved_by as string | null,
+  filled_by: row.filled_by as string | null,
+  steps: JSON.parse(unpack(row.steps)) as Steps,
 });
 
 /** The versions of the manuscripts, and the updates that no version has yet. */
@@ -98,7 +100,9 @@ export class HistoryStore {
     );
     const by = new Set(
       files.flatMap(({ file }) => [
-        file.by,
+        file.turned_by,
+        file.moved_by,
+        file.filled_by,
         ...file.steps.map((step) => (step.kind === "keep" ? null : step.by)),
       ]),
     );
@@ -118,7 +122,7 @@ export class HistoryStore {
             JSON.stringify([...by]),
           );
         const row = this.db.prepare(
-          "INSERT INTO version_files VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO version_files VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         );
         const content = this.db.prepare(
           "INSERT OR IGNORE INTO version_texts VALUES(?, ?, ?)",
@@ -133,7 +137,9 @@ export class HistoryStore {
             file.sha256,
             file.bytes,
             file.deleted ? 1 : 0,
-            file.by,
+            file.turned_by,
+            file.moved_by,
+            file.filled_by,
             steps,
             change?.state ?? null,
             inserted(change?.changes ?? []),
@@ -197,6 +203,19 @@ export class HistoryStore {
       }));
   }
 
+  /** Who has a part in the versions after one, up to another. */
+  authors(id: string, from: number, to: number): readonly string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT by FROM versions WHERE manuscript_id = ?
+         AND version > ? AND version <= ? ORDER BY version`,
+      )
+      .all(id, from, to);
+    return [
+      ...new Set(rows.flatMap((row) => JSON.parse(String(row.by)) as string[])),
+    ];
+  }
+
   name(id: string, version: number, name: string | null): void {
     this.db
       .prepare(
@@ -218,15 +237,15 @@ export class HistoryStore {
     return new Map(rows.map((row) => [String(row.file_id), fileThen(row)]));
   }
 
-  /** The versions of files after one version, up to another, in order. */
-  filesBetween(id: string, from: number, to: number): readonly FileVersion[] {
-    return this.db
+  /** The versions of files after one version, up to another, in order; each is unpacked when it is asked for. */
+  *filesBetween(id: string, from: number, to: number): Generator<FileVersion> {
+    for (const row of this.db
       .prepare(
         `SELECT * FROM version_files WHERE manuscript_id = ?
          AND version > ? AND version <= ? ORDER BY version, path`,
       )
-      .all(id, from, to)
-      .map(fileVersion);
+      .all(id, from, to))
+      yield fileVersion(row);
   }
 
   text(id: string, sha256: string): string {
