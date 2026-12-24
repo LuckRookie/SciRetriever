@@ -289,14 +289,14 @@ it.runIf(Boolean(bundle) || existsSync(executable))(
       });
       await expect
         .poll(() =>
-          evidence.some(
-            (event) =>
-              event.kind === "request" &&
-              event.path === "/old-worker-request" &&
-              event.admitted === false,
-          ),
+          evidence
+            .filter(
+              ({ kind, path }) =>
+                kind === "request" && path === "/old-worker-request",
+            )
+            .map(({ admitted }) => admitted),
         )
-        .toBe(true);
+        .toContain(false);
       expect(counts.get("/old-worker-request") ?? 0).toBe(0);
       await raw.evaluate(async () => {
         try {
