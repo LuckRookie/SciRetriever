@@ -2,7 +2,7 @@ import { useState } from "react";
 import { WRITING_DOC, type WritingNote } from "@sciretriever/contracts";
 import { ErrorNotice, LocalTime, Menu } from "../../components/index.js";
 import { errorMessage } from "../../strings.js";
-import { Proposal, type Reader } from "./NoteCard.js";
+import { Proposal, Signed, type Reader } from "./NoteCard.js";
 import { OneNote, closing, openNote, useStandings } from "./NoteHere.js";
 import type { Standing } from "./notes.js";
 import { Avatar } from "./People.js";
@@ -10,8 +10,16 @@ import { useSession, type DocFile, type WritingSession } from "./session.js";
 import { excerpt, proposedRuns } from "./word-changes.js";
 
 const FILTERS = { open: "未处理", settled: "已处理", all: "全部" } as const;
-type Filter = keyof typeof FILTERS;
-const NONE: Record<Filter, string> = {
+const WRITERS = {
+  all: "所有人写的",
+  people: "只看人写的",
+  agents: "只看 Agent 写的",
+} as const;
+interface Filter {
+  readonly state: keyof typeof FILTERS;
+  readonly writers: keyof typeof WRITERS;
+}
+const NONE: Record<Filter["state"], string> = {
   open: "没有未处理的批注。",
   settled: "没有已处理的批注。",
   all: "",
@@ -27,21 +35,36 @@ const LINE = 300,
 
 /** What the notes' side of the page shows, and what chooses it. */
 export function useNotesFilter() {
-  const [filter, setFilter] = useState<Filter>("open");
+  const [filter, setFilter] = useState<Filter>({
+      state: "open",
+      writers: "all",
+    }),
+    { state, writers } = filter;
   return {
     filter,
     menu: (
       <Menu
-        label={FILTERS[filter]}
+        label={
+          FILTERS[state] + (writers === "all" ? "" : ` · ${WRITERS[writers]}`)
+        }
         variant="text"
         indicator
         className="writing-notes-filter"
-        items={(Object.keys(FILTERS) as Filter[]).map((id) => ({
-          id,
-          label: FILTERS[id],
-          checked: id === filter,
-          onAction: () => setFilter(id),
-        }))}
+        items={[
+          ...(Object.keys(FILTERS) as Filter["state"][]).map((id) => ({
+            id,
+            label: FILTERS[id],
+            checked: id === state,
+            onAction: () => setFilter({ ...filter, state: id }),
+          })),
+          ...(Object.keys(WRITERS) as Filter["writers"][]).map((id) => ({
+            id: `by-${id}`,
+            label: WRITERS[id],
+            checked: id === writers,
+            divider: id === "all",
+            onAction: () => setFilter({ ...filter, writers: id }),
+          })),
+        ]}
       />
     ),
   };
@@ -68,8 +91,11 @@ export function NotesList({
     standing = useStandings(session, list),
     open = openNote(notes);
   const shown = list.filter(
-    ({ state }) =>
-      filter === "all" || (state === "open") === (filter === "open"),
+    ({ state, agent }) =>
+      (filter.state === "all" ||
+        (state === "open") === (filter.state === "open")) &&
+      (filter.writers === "all" ||
+        (agent === null) === (filter.writers === "people")),
   );
   const groups = [...new Set(shown.map((note) => note.file_id))]
     .map((id) => ({
@@ -97,7 +123,9 @@ export function NotesList({
       {read && !shown.length ? (
         <p className="writing-note">
           {list.length
-            ? NONE[filter]
+            ? filter.writers === "all"
+              ? NONE[filter.state]
+              : "没有符合筛选的批注。"
             : `还没有批注。${reader.mayNote ? "选中一段字就能写。" : ""}`}
         </p>
       ) : null}
@@ -158,7 +186,7 @@ function Line({
   words: Standing["words"];
   reader: Reader;
 }) {
-  const { by, at, state, text, quote, replies } = note,
+  const { by, agent, at, state, text, quote, replies } = note,
     runs = proposedRuns(note);
   const said = [
     words === "gone" && state !== "accepted" ? "原文已删" : "",
@@ -167,9 +195,13 @@ function Line({
   ].filter(Boolean);
   return (
     <>
-      <Avatar name={by.display_name} colour={reader.colourOf(by.account_id)} />
+      <Avatar
+        name={agent ?? by.display_name}
+        colour={reader.colourOf(by.account_id)}
+        agent={agent !== null}
+      />
       <span className="writing-notes-by">
-        <b>{reader.nameOf(by)}</b>
+        <Signed by={by} agent={agent} reader={reader} />
         <LocalTime value={at} />
         <small>{said.join(" · ")}</small>
       </span>

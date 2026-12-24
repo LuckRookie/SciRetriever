@@ -2,13 +2,17 @@ import * as Y from "yjs";
 import type {
   WritingNote,
   WritingNoteOperation,
+  WritingWithdrawRequest,
 } from "@sciretriever/contracts";
+import { ApiError } from "../../data/api.js";
 import {
   addNote,
   changeNote,
   readNotes,
   removeNote,
+  withdrawNotes,
 } from "../../data/writing.js";
+import { errorMessage } from "../../strings.js";
 import { markAt, markIn, type Mark } from "./marks.js";
 import type { WritingSession } from "./session.js";
 
@@ -185,13 +189,40 @@ export class NoteBook {
     await this.saved();
     await removeNote(this.session.id, id);
   }
+  /** What one Agent wrote, but for what is settled or answered; how many there were. */
+  async withdraw(agent: WritingWithdrawRequest): Promise<number> {
+    await this.saved();
+    return withdrawNotes(this.session.id, agent);
+  }
 }
 
+/** The server's “something changed meanwhile”, which each caller says in its own words. */
+export const changedSince = (error: unknown): boolean =>
+  error instanceof ApiError && error.code === "writing-changed-since";
+export const noteFailure = (error: unknown, meanwhile: string): string =>
+  changedSince(error) ? meanwhile : errorMessage(error);
+
 /** What is asked of the server; words left alone are no replacement. */
-export const asked = ({ text, words }: Said, quote: string) => ({
-  text: text.trim(),
-  replacement: words === quote ? null : words,
-});
+export function asked({ text, words }: Said, quote: string) {
+  // Lines chosen and written over leave an empty one at the end (CodeMirror 6.44).
+  const meant =
+    words.endsWith("\n") && !quote.endsWith("\n") ? words.slice(0, -1) : words;
+  return { text: text.trim(), replacement: meant === quote ? null : meant };
+}
+/** What goes when the Agent that wrote this note has its notes taken back, as the server judges it. */
+export function withdrawable(
+  notes: readonly WritingNote[],
+  { agent, by }: Pick<WritingNote, "agent" | "by">,
+): WritingNote[] {
+  const wrote = (one: Pick<WritingNote, "agent" | "by">) =>
+    one.agent === agent && one.by.account_id === by.account_id;
+  return agent === null
+    ? []
+    : notes.filter(
+        (note) =>
+          note.state === "open" && wrote(note) && note.replies.every(wrote),
+      );
+}
 
 function told(
   list: readonly WritingNote[],

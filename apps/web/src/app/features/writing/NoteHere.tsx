@@ -13,10 +13,11 @@ import type * as Y from "yjs";
 import { Button, useToast } from "../../components/index.js";
 import { errorMessage } from "../../strings.js";
 import type { Editor } from "./editor.js";
-import { NoteCard, changedSince, type Reader } from "./NoteCard.js";
+import { NoteCard, type Reader } from "./NoteCard.js";
 import { CARD, type NoteEvents, type NoteMark } from "./note-marks.js";
 import {
   NEW,
+  changedSince,
   placeOf,
   placeOfNote,
   rangeOf,

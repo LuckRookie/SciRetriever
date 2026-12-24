@@ -139,14 +139,11 @@ function drawn({ notes, open }: NoteMarks, doc: Text): DecorationSet {
       for (const { kind, text } of proposed) {
         if (kind === "insert") show(seen(text), `cm-came${instead}`, at);
         else {
-          // What stays looks as it did, and opens the card as well.
-          mark(
-            kind === "delete" ? "cm-gone" : "cm-note-kept",
-            at,
-            at + text.length,
-          );
-          if (kind === "delete" && seen(text) !== text)
-            show("↵", "cm-gone", at);
+          // What stays is text like any other: a press on it only puts the cursor there.
+          if (kind === "delete") {
+            mark("cm-gone", at, at + text.length);
+            if (seen(text) !== text) show("↵", "cm-gone", at);
+          }
           at += text.length;
         }
         instead = kind === "delete" ? " cm-note-instead" : "";

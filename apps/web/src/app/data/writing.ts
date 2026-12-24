@@ -25,6 +25,8 @@ import type {
   WritingUpdateRequest,
   WritingVersion,
   WritingVersionChanges,
+  WritingWithdrawn,
+  WritingWithdrawRequest,
 } from "@sciretriever/contracts";
 import { ApiError, type ApiClient } from "./api.js";
 import { toLogin } from "./login.js";
@@ -289,6 +291,12 @@ export const changeNote = (
 ) => post<WritingNote>(of(id, `/notes/${noteId}`), operation);
 export const removeNote = (id: string, noteId: string) =>
   send(of(id, `/notes/${noteId}`), { method: "DELETE" });
+/** Takes back what one Agent wrote that nobody has settled or answered; answers how many. */
+export const withdrawNotes = async (
+  id: string,
+  request: WritingWithdrawRequest,
+) =>
+  (await post<WritingWithdrawn>(of(id, "/notes/withdraw"), request)).withdrawn;
 
 export function syncAddress(id: string, account: string): string {
   const url = new URL(

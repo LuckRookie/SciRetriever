@@ -3,18 +3,11 @@ import type {
   WritingNote,
   WritingNoteOperation,
 } from "@sciretriever/contracts";
-import {
-  Button,
-  ConfirmDialog,
-  LocalTime,
-  Menu,
-  useToast,
-} from "../../components/index.js";
-import { ApiError } from "../../data/api.js";
-import { errorMessage } from "../../strings.js";
+import { Button, LocalTime, useToast } from "../../components/index.js";
 import type { Persons } from "./HistoryList.js";
+import { NoteMenu } from "./NoteMenu.js";
 import { NoteText, NoteWriter, useOffline } from "./NoteWriter.js";
-import { asked, type Standing } from "./notes.js";
+import { asked, noteFailure, type Standing } from "./notes.js";
 import { Avatar } from "./People.js";
 import type { WritingSession } from "./session.js";
 import { proposedRuns, seen, type WordRun } from "./word-changes.js";
@@ -25,12 +18,6 @@ export interface Reader extends Persons {
   readonly mayNote: boolean;
   readonly mayWrite: boolean;
 }
-
-/** The server's “something changed meanwhile”, which each caller says in its own words. */
-export const changedSince = (error: unknown): boolean =>
-  error instanceof ApiError && error.code === "writing-changed-since";
-const noteFailure = (error: unknown, meanwhile: string): string =>
-  changedSince(error) ? meanwhile : errorMessage(error);
 
 const SETTLED = {
   accepted: "采用了",
@@ -92,31 +79,31 @@ export function NoteCard({
         onCancel={stopEditing}
       />
     );
-  const open = state === "open",
-    own = note.by.account_id === reader.me && open && reader.mayNote;
   return (
     <div
       className="writing-note-card"
       role="group"
-      aria-label={`${note.by.display_name} 的批注`}
+      aria-label={`${note.agent ?? note.by.display_name} 的批注`}
     >
       <Message
         by={note.by}
+        agent={note.agent}
         at={note.at}
         text={note.text}
         edited={note.edited_at !== null}
         reader={reader}
         menu={
-          own && !removed ? (
-            <OwnMenu
+          removed ? null : (
+            <NoteMenu
               session={session}
               note={note}
+              reader={reader}
               onEdit={() => {
                 book.unsent.set(editKey, said);
                 setEditing(true);
               }}
             />
-          ) : null
+          )
         }
       >
         <Original
@@ -124,6 +111,15 @@ export function NoteCard({
           words={words}
           colour={reader.colourOf(note.by.account_id)}
         />
+        {state === "open" && words === "same" && note.cites.length ? (
+          <ul className="writing-note-cites">
+            {note.cites.map(({ key, label, bib_file }) => (
+              <li key={key}>
+                采用时把 {label} 写进 {bib_file}
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </Message>
       {note.replies.map((reply) => (
         <Message key={reply.reply_id} {...reply} reader={reader} />
@@ -148,15 +144,31 @@ export function NoteCard({
   );
 }
 
+/** Who wrote it: a person, or an Agent and whose it is. */
+export function Signed({
+  by,
+  agent,
+  reader,
+}: Pick<WritingNote, "by" | "agent"> & { reader: Reader }) {
+  const name = reader.nameOf(by);
+  if (agent === null) return <b>{name}</b>;
+  return (
+    <>
+      <b title={agent}>{agent}</b>
+      <span className="writing-note-whose">{name}的 Agent</span>
+    </>
+  );
+}
 function Message({
   by,
+  agent,
   at,
   text,
   edited = false,
   reader,
   menu,
   children,
-}: Pick<WritingNote, "by" | "at" | "text"> & {
+}: Pick<WritingNote, "by" | "agent" | "at" | "text"> & {
   edited?: boolean;
   reader: Reader;
   menu?: ReactNode;
@@ -164,9 +176,13 @@ function Message({
 }) {
   return (
     <div className="writing-note-message">
-      <Avatar name={by.display_name} colour={reader.colourOf(by.account_id)} />
+      <Avatar
+        name={agent ?? by.display_name}
+        colour={reader.colourOf(by.account_id)}
+        agent={agent !== null}
+      />
       <header>
-        <b>{reader.nameOf(by)}</b>
+        <Signed by={by} agent={agent} reader={reader} />
         <LocalTime value={at} />
         {edited ? <span>改过</span> : null}
         {menu}
@@ -221,60 +237,6 @@ function Original({
       {gone ? <span>原文已删</span> : null}
       <Proposal quote={quote} runs={proposedRuns(note)} colour={colour} />
     </div>
-  );
-}
-
-function OwnMenu({
-  session,
-  note,
-  onEdit,
-}: {
-  session: WritingSession;
-  note: WritingNote;
-  onEdit: () => void;
-}) {
-  const [asking, setAsking] = useState(false),
-    [busy, setBusy] = useState(false),
-    [failure, setFailure] = useState<string | null>(null);
-  const answered = note.replies.some(
-    (reply) => reply.by.account_id !== note.by.account_id,
-  );
-  return (
-    <>
-      <Menu
-        label="这条批注的操作"
-        iconOnly
-        items={[
-          { id: "edit", label: "修改", onAction: onEdit },
-          {
-            id: "delete",
-            label: "删除…",
-            disabled: answered,
-            ...(answered ? { description: "别人回复过，不能删除" } : {}),
-            onAction: () => setAsking(true),
-          },
-        ]}
-      />
-      <ConfirmDialog
-        title="删除这条批注"
-        description="删除后不能恢复。"
-        confirmLabel="删除"
-        isOpen={asking}
-        onOpenChange={setAsking}
-        isPending={busy}
-        {...(failure ? { errorMessage: failure } : {})}
-        onConfirm={async () => {
-          setBusy(true);
-          // Told to every page, it takes this card with it.
-          await session.notes.remove(note.note_id).catch((error: unknown) => {
-            setFailure(
-              noteFailure(error, "已经有人回复或处理过这条批注，不能删除。"),
-            );
-          });
-          setBusy(false);
-        }}
-      />
-    </>
   );
 }
 

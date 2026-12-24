@@ -3,10 +3,23 @@ import { IconButton } from "../../components/index.js";
 import { initial } from "./persons.js";
 import type { DocFile } from "./session.js";
 
-/** Who it is at a glance: the name's first character, ringed in the person's colour. */
-export function Avatar({ name, colour }: { name: string; colour: number }) {
+/** Who it is at a glance: the name's first character, ringed in the person's colour; an Agent's ring is square, in the colour of its person. */
+export function Avatar({
+  name,
+  colour,
+  agent = false,
+}: {
+  name: string;
+  colour: number;
+  agent?: boolean;
+}) {
   return (
-    <span className="writing-avatar" data-person={colour} aria-hidden="true">
+    <span
+      className="writing-avatar"
+      data-person={colour}
+      data-agent={agent || undefined}
+      aria-hidden="true"
+    >
       {initial(name)}
     </span>
   );

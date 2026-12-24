@@ -64,6 +64,18 @@ const words = (page: Page) =>
 const send = (page: Page) => page.getByRole("button", { name: "发表" });
 const noted = (page: Page) => page.locator(".cm-line [data-note]");
 const card = (page: Page) => page.getByRole("group", { name: /的批注$/u });
+/** Begins a note on the first two lines, all of their words chosen to be written over. */
+async function rewriteTwoLines(page: Page) {
+  const line = "The edge decides the gap.";
+  await choose(page, line, line);
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("End");
+  await page.keyboard.up("Shift");
+  await page.keyboard.press("Control+Alt+m");
+  await words(page).click();
+  await page.keyboard.press("Control+a");
+}
 const tab = (page: Page, name: RegExp | string) =>
   page.getByRole("tab", { name, exact: typeof name === "string" });
 const LINE = "We propose a spin splitter here.";
@@ -96,11 +108,7 @@ it("puts a proposal of one person's into the text once another accepts it", () =
     expect(main(service, item)).toBe(TEXT);
     for (const one of [page, other]) {
       await tab(one, "批注 1").waitFor();
-      expect(await noted(one).allInnerTexts()).toEqual([
-        "spin",
-        "ideal ",
-        " splitter",
-      ]);
+      expect(await noted(one).allInnerTexts()).toEqual(["spin", "ideal "]);
     }
 
     await noted(page).first().click();
@@ -137,19 +145,7 @@ it("marks only the words a proposal changes, in the text, on the card and in the
   withWriting(w, async ({ page, service }) => {
     const item = shared(service);
     await open(page, item.id);
-    await choose(
-      page,
-      "The edge decides the gap.",
-      "The edge decides the gap.",
-    );
-    // On into the next line, to the end of its words.
-    await page.keyboard.down("Shift");
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("End");
-    await page.keyboard.up("Shift");
-    await page.keyboard.press("Control+Alt+m");
-    await words(page).click();
-    await page.keyboard.press("Control+a");
+    await rewriteTwoLines(page);
     const after =
       "The edge sets the gap \\cite{Son2006}.\nWe propose a splitter here.";
     await page.keyboard.insertText(after);
@@ -167,8 +163,12 @@ it("marks only the words a proposal changes, in the text, on the card and in the
       inText = (kind: string) => text.locator(kind).allTextContents();
     expect(await inText(".cm-gone")).toEqual(gone);
     expect(await inText(".cm-came")).toEqual(came);
-    // Any of its words opens the card, those that stay too.
-    await noted(page).filter({ hasText: "We propose a" }).click();
+    // What stays is text like any other; what changes opens the card.
+    const at = (words: string) =>
+      text.getByText(words, { exact: false }).first();
+    await at("splitter here.").click({ position: { x: 4, y: 8 } });
+    expect(await card(page).count()).toBe(0);
+    await text.locator(".cm-came").first().click();
     await page.getByRole("button", { name: "采用" }).waitFor();
     // Already seen above it.
     expect(await card(page).locator("del, ins").count()).toBe(0);
@@ -376,4 +376,165 @@ it("lists the notes by file and place, those of a deleted file too", () =>
       .get(service.fileId(item, "methods.tex"))!
       .delete("deleted");
     await expect.poll(() => gone.getByText("原文已删").count()).toBe(0);
+  }));
+
+it("takes away the empty line that writing over chosen lines leaves", () =>
+  withWriting(w, async ({ page, service }) => {
+    const item = shared(service);
+    await open(page, item.id);
+    await rewriteTwoLines(page);
+    await page.keyboard.type("One line.");
+    await send(page).click();
+    await tab(page, "批注 1").waitFor();
+    expect(item.notes.notes[0]!.replacement).toBe("One line.");
+  }));
+
+it("tells an Agent's notes from its person's, and takes them back at once", () =>
+  withWriting(w, async ({ page, service, as }) => {
+    const item = shared(service),
+      file = service.fileId(item, "main.tex");
+    const write = (
+      account: string,
+      agent: string,
+      quote: string,
+      said: Parameters<typeof item.notes.byAgent>[4],
+    ) => item.notes.byAgent(account, agent, file, quote, said);
+    write("b", "Claude Code", "gap", {
+      text: "Say who found it.",
+      replacement: "gap \\cite{Son2006,Yang2007}",
+      cites: [
+        { key: "Son2006", label: "Son 2006", bib_file: "refs.bib" },
+        { key: "Yang2007", label: "Yang 2007", bib_file: "refs.bib" },
+      ],
+    });
+    const answered = write("b", "Claude Code", "edge", { text: "Which?" });
+    write("b", "Claude Code", "last", { text: "Is it?" });
+    write("b", "Codex", "propose", { text: "Another." });
+    write("a", "Claude Code", "spin", { text: "Mine." });
+    await open(page, item.id);
+    await choose(page, "The last line.", "line");
+    await page.keyboard.press("Control+Alt+m");
+    await page.keyboard.type("By hand.");
+    await send(page).click();
+    await tab(page, "批注 6").click();
+    const lines = page.locator(".writing-notes-line"),
+      line = (words: string) => lines.filter({ hasText: words });
+    await line("Say who").getByText("周琳的 Agent").waitFor();
+    await line("Mine.").getByText("你的 Agent").waitFor();
+    expect(await line("By hand.").getByText("Agent").count()).toBe(0);
+    expect(await lines.locator(".writing-avatar[data-agent]").count()).toBe(5);
+
+    const filter = async (now: string, next: string) => {
+      await page.getByRole("button", { name: now, exact: true }).click();
+      await page.getByRole("menuitem", { name: next }).click();
+    };
+    await filter("未处理", "只看人写的");
+    await expect.poll(() => lines.count()).toBe(1);
+    await filter("未处理 · 只看人写的", "只看 Agent 写的");
+    await expect.poll(() => lines.count()).toBe(5);
+
+    // One that brings papers.
+    await line("Say who").click();
+    await card(page).getByText("采用时把 Son 2006 写进 refs.bib").waitFor();
+    await card(page).getByText("采用时把 Yang 2007 写进 refs.bib").waitFor();
+    await page.getByRole("button", { name: "采用" }).click();
+    await expect.poll(() => lines.count()).toBe(4);
+    await filter("未处理 · 只看 Agent 写的", "已处理");
+    await line("Say who").click();
+    await card(page).getByText("采用了").waitFor();
+    expect(await card(page).getByText("采用时把").count()).toBe(0);
+    await filter("已处理 · 只看 Agent 写的", "未处理");
+
+    // One's own Agent's: taken back, and not put otherwise.
+    const more = page.getByRole("button", { name: "这条批注的操作" });
+    await line("Mine.").click();
+    await card(page).getByText("Mine.").waitFor();
+    await more.click();
+    expect(await page.getByRole("menuitem").allInnerTexts()).toEqual([
+      "收回…",
+      "收回这个 Agent 没处理的批注（1）…",
+    ]);
+    await page.getByRole("menuitem", { name: "收回…" }).click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "收回" })
+      .click();
+    await expect.poll(() => line("Mine.").count()).toBe(0);
+
+    // Another's: all of that Agent's at once, but for what was answered.
+    await line("Which?").click();
+    await page.getByRole("textbox", { name: "回复" }).fill("The left one.");
+    await page.getByRole("button", { name: "回复", exact: true }).click();
+    await expect
+      .poll(() => line("Which?").getByText("1 条回复").count())
+      .toBe(1);
+    await line("Is it?").click();
+    await card(page).getByText("Is it?").waitFor();
+    await more.click();
+    expect(await page.getByRole("menuitem").allInnerTexts()).toEqual([
+      "收回这个 Agent 没处理的批注（1）…",
+    ]);
+    await page.getByRole("menuitem").click();
+    await page.getByRole("dialog").getByText("有人回复过的会留下").waitFor();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "收回" })
+      .click();
+    await page.getByText("已收回 1 条批注").waitFor();
+    await expect.poll(() => lines.count()).toBe(2);
+    expect(item.notes.notes.map((one) => one.text)).toEqual([
+      "Say who found it.",
+      "Which?",
+      "Another.",
+      "By hand.",
+    ]);
+    // A reviewer has a say over their own Agent's alone.
+    await service.give(item, "b", "reviewer");
+    write("a", "Claude Code", "decides", { text: "Not yours." });
+    const other = await as("b");
+    await open(other, item.id);
+    await tab(other, "批注 4").click();
+    const theirs = (words: string) =>
+      other.locator(".writing-notes-line").filter({ hasText: words });
+    await theirs("Not yours.").click();
+    await card(other).getByText("Not yours.").waitFor();
+    expect(
+      await other.getByRole("button", { name: "这条批注的操作" }).count(),
+    ).toBe(0);
+    await theirs("Which?").click();
+    await card(other).getByText("Which?").waitFor();
+    await other.getByRole("button", { name: "这条批注的操作" }).click();
+    await other.getByText("别人回复过，不能收回").waitFor();
+    expect(answered.replies).toEqual([]);
+  }));
+
+it("lets the owner alone say whether Agents take part", () =>
+  withWriting(w, async ({ page, service, as }) => {
+    const item = shared(service);
+    await open(page, item.id);
+    const other = await as("b");
+    await open(other, item.id);
+    const says = async (words: string) => {
+      await other.getByRole("button", { name: "稿件的操作" }).click();
+      const row = other.getByRole("menuitem", { name: words });
+      await row.waitFor();
+      expect(await row.getAttribute("aria-disabled")).toBe("true");
+      await other.keyboard.press("Escape");
+    };
+    await says("Agent 不能参与");
+    await page.getByRole("button", { name: "分享" }).click();
+    const dialog = page.getByRole("dialog"),
+      toggle = dialog.getByRole("switch", { name: "让 Agent 参与" });
+    expect(await toggle.isChecked()).toBe(false);
+    // Refused, it goes back and says why.
+    service.refuseUpdate = "writing-unavailable";
+    await dialog.locator(".ui-switch").click();
+    await dialog.getByText("写作服务暂时打不开").waitFor();
+    expect(await toggle.isChecked()).toBe(false);
+    service.refuseUpdate = null;
+    await dialog.locator(".ui-switch").click();
+    await expect.poll(() => item.agents).toBe(true);
+    await expect.poll(() => toggle.isChecked()).toBe(true);
+    expect(await dialog.getByText("写作服务暂时打不开").count()).toBe(0);
+    await says("Agent 可以参与");
   }));

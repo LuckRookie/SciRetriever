@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../../components/index.js";
-import { OFFLINE, type Said } from "./notes.js";
+import { OFFLINE, asked, type Said } from "./notes.js";
 import { useSession, type WritingSession } from "./session.js";
 import { createWordsView } from "./words-view.js";
 
@@ -79,7 +79,8 @@ export function NoteWriter({
 }) {
   const [now, setNow] = useState(said);
   const offline = useOffline(session),
-    empty = !now.text.trim() && now.words === quote;
+    { text, replacement } = asked(now, quote),
+    empty = !text && replacement === null;
   const sending = useRef(false);
   const send = async () => {
     if (sending.current || offline || empty) return;

@@ -3,10 +3,12 @@ import * as Y from "yjs";
 import {
   parseWritingNote,
   parseWritingNoteOperation,
+  parseWritingWithdraw,
   type WritingErrorCode,
   type WritingMember,
   type WritingNote,
   type WritingPerson,
+  type WritingWithdrawRequest,
 } from "@sciretriever/contracts";
 
 /** The process's rules on notes (`apps/server/src/writing/notes.ts`), over one manuscript in memory. */
@@ -32,6 +34,24 @@ export class NotesInMemory {
       writes = role === "owner" || role === "editor";
     if (role === "viewer") throw on.refuse("writing-forbidden", 403);
     if (method === "POST" && !noteId) return this.add(body, account);
+    if (noteId === "withdraw") {
+      const { account_id } = body as WritingWithdrawRequest;
+      // The accounts here are “a” and “b”, which the contract would not have.
+      const { agent } = parseWritingWithdraw({
+        ...(body as object),
+        account_id: randomUUID(),
+      });
+      if (account_id !== account && !writes)
+        throw on.refuse("writing-forbidden", 403);
+      const wrote = (one: Pick<WritingNote, "agent" | "by">) =>
+        one.agent === agent && one.by.account_id === account_id;
+      const gone = this.notes.filter(
+        (one) => one.state === "open" && wrote(one) && one.replies.every(wrote),
+      );
+      this.notes = this.notes.filter((one) => !gone.includes(one));
+      for (const one of gone) on.tell(one.note_id, null);
+      return { withdrawn: gone.length };
+    }
     const note = this.notes.find((one) => one.note_id === noteId);
     if (!note) throw on.refuse("writing-note-not-found", 404);
     const mine = note.by.account_id === account,
@@ -64,7 +84,8 @@ export class NotesInMemory {
         ],
       });
     if (operation.operation === "edit") {
-      if (!mine) throw on.refuse("writing-forbidden", 403);
+      if (!mine || note.agent !== null)
+        throw on.refuse("writing-forbidden", 403);
       if (note.state !== "open") throw changed();
       const { text, replacement } = operation;
       return this.put({ ...note, text, replacement, edited_at: now });
@@ -96,6 +117,34 @@ export class NotesInMemory {
     });
   }
 
+  /** An Agent of this account writes one, as the portal lets it. */
+  byAgent(
+    account: string,
+    agent: string,
+    file_id: string,
+    quote: string,
+    said: Partial<Pick<WritingNote, "text" | "replacement" | "cites">>,
+  ): WritingNote {
+    const text = this.on.text(file_id)!,
+      from = text.toString().indexOf(quote);
+    const at = (index: number, assoc: number) =>
+      JSON.stringify(
+        Y.relativePositionToJSON(
+          Y.createRelativePositionFromTypeIndex(text, index, assoc),
+        ),
+      );
+    return this.put({
+      ...unsettled(this.on.person(account)),
+      file_id,
+      quote,
+      start: at(from, 0),
+      end: at(from + quote.length, -1),
+      text: "",
+      replacement: null,
+      ...said,
+      agent,
+    });
+  }
   private add(body: unknown, account: string): WritingNote {
     const { on } = this,
       asked = parseWritingNote(body),
@@ -120,16 +169,7 @@ export class NotesInMemory {
       ...asked,
       start: at(range[0], 0),
       end: at(range[1], -1),
-      note_id: randomUUID(),
-      by: on.person(account),
-      at: new Date().toISOString(),
-      edited_at: null,
-      state: "open",
-      settled_by: null,
-      settled_at: null,
-      agent: null,
-      cites: [],
-      replies: [],
+      ...unsettled(on.person(account)),
     });
   }
   /** As it is now, to every page and to who asked. */
@@ -167,3 +207,16 @@ export class NotesInMemory {
     return this.on.text(file_id)!.toString().slice(from, to);
   }
 }
+
+const unsettled = (by: WritingPerson) => ({
+  note_id: randomUUID(),
+  by,
+  at: new Date().toISOString(),
+  edited_at: null,
+  state: "open" as const,
+  settled_by: null,
+  settled_at: null,
+  agent: null,
+  cites: [],
+  replies: [],
+});

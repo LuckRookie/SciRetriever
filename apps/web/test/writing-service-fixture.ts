@@ -59,6 +59,7 @@ interface Manuscript {
   title: string;
   main: string | null;
   engine: WritingManuscript["engine"];
+  agents: boolean;
   doc: Y.Doc;
   /** What `crash` comes back with: the document when saving was held. */
   disk: Uint8Array | null;
@@ -141,6 +142,8 @@ export class WritingService {
   readonly restores: ({ version: number } & WritingRestoreRequest)[] = [];
   /** What the next papers cited are refused with. */
   refuseCite: WritingErrorCode | null = null;
+  /** What changes of the title, engine and Agents are refused with. */
+  refuseUpdate: WritingErrorCode | null = null;
   place: readonly WritingPdfBox[] = [];
   source: WritingSourcePlace | null = null;
   compiles = 0;
@@ -158,6 +161,7 @@ export class WritingService {
       title,
       main: null,
       engine: null,
+      agents: false,
       doc: new Y.Doc(),
       disk: null,
       assets: new Map(),
@@ -520,7 +524,7 @@ export class WritingService {
       pages: item.pages,
       cited: cited.size,
       missing_citations: item.missing,
-      agents: false,
+      agents: item.agents,
       deleted_at: item.deleted,
     };
   }
@@ -731,9 +735,11 @@ export class WritingService {
     if (rest === "") {
       if (method === "POST") {
         const change = parseWritingUpdate(request.postDataJSON());
+        if (this.refuseUpdate) throw new Refused(this.refuseUpdate, 403);
         if (change.title) item.title = change.title;
         if (change.main_file) item.main = change.main_file;
         if (change.engine !== undefined) item.engine = change.engine;
+        if (change.agents !== undefined) item.agents = change.agents;
       }
       return json(this.whole(item, account));
     }

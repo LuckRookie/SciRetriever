@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import type {
   WritingEngine,
   WritingManuscript,
   WritingUpdateRequest,
 } from "@sciretriever/contracts";
 import { Button, Icon, IconButton, Menu } from "../../components/index.js";
+import { writingKeys } from "../../data/writing.js";
 import { useShell } from "../../shell/context.js";
 import { useManuscriptActions } from "./manuscript-actions.js";
 import { PresentPeople, type Present } from "./People.js";
@@ -46,7 +48,8 @@ export function ManuscriptTools({
   onChange: (request: WritingUpdateRequest) => void;
 }) {
   const { readerBar } = useShell(),
-    actions = useManuscriptActions();
+    actions = useManuscriptActions(),
+    queries = useQueryClient();
   const [sharing, setSharing] = useState(false);
   const owner = about.role === "owner";
   const engine = (id: WritingEngine | null, label: string) => ({
@@ -112,8 +115,27 @@ export function ManuscriptTools({
                     checked: mono,
                     onAction: () => onMono(!mono),
                   },
-                  ...(owner ? [] : [actions.leave(about)]),
+                  ...(owner
+                    ? []
+                    : [
+                        {
+                          id: "agents",
+                          label: about.agents
+                            ? "Agent 可以参与"
+                            : "Agent 不能参与",
+                          disabled: true,
+                          onAction: () => {},
+                        },
+                        actions.leave(about),
+                      ]),
                 ]}
+                // The owner may have said otherwise since, which no page is told.
+                onOpenChange={(open) => {
+                  if (open && !owner)
+                    void queries.invalidateQueries({
+                      queryKey: writingKeys.manuscript(about.manuscript_id),
+                    });
+                }}
               />
             </>,
             readerBar,

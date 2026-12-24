@@ -226,6 +226,9 @@
     color: var(--fg);
     font: 500 var(--text-caption) / 1 var(--sans);
   }
+  .writing-avatar[data-agent] {
+    border-radius: var(--radius-sm);
+  }
   .writing-people {
     display: inline-flex;
     align-items: center;
@@ -282,6 +285,25 @@
     margin: var(--space-3) 0 0;
     color: var(--fg2);
     font-size: var(--text-caption);
+  }
+
+  .writing-share-agents {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-1) var(--space-4);
+    align-items: center;
+    margin-top: var(--space-4);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--line);
+    font-size: var(--text-control);
+  }
+  .writing-share-agents > :is(small, .ui-error-notice) {
+    grid-column: 1 / -1;
+  }
+  .writing-share-agents > small {
+    color: var(--fg2);
+    font-size: var(--text-caption);
+    line-height: 1.6;
   }
 
   .writing-files {
@@ -791,8 +813,15 @@
   }
   .writing-note-message b,
   .writing-notes-by b {
+    overflow: hidden;
     color: var(--fg);
     font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .writing-note-whose,
+  :is(.writing-note-message > header, .writing-notes-by) > :is(time, small) {
+    flex: none;
   }
   .writing-note-message .ui-icon-button {
     margin-inline-start: auto;
@@ -832,6 +861,14 @@
   }
   :is(.writing-note-original, .writing-notes) del + ins {
     margin-inline-start: 0.25em;
+  }
+  .writing-note-cites {
+    margin: var(--space-1) 0 0;
+    padding: 0;
+    color: var(--fg2);
+    font-size: var(--text-caption);
+    list-style: none;
+    overflow-wrap: anywhere;
   }
   .writing-note-settled {
     margin: var(--space-3) var(--space-4) 0;
