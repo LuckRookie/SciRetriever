@@ -9,7 +9,7 @@ import { bibEntries } from "../../writing/bibtex.js";
 import { doiOf, plain, titleKey, yearOf } from "../../writing/citations.js";
 import { citationsIn, withoutComments } from "../../writing/latex.js";
 import { clip, lines, paperLines } from "../agent-tool.js";
-import { MATERIAL } from "../find/finder.js";
+import { MATERIAL } from "../find/entries.js";
 import { idOf } from "../papers.js";
 import { sentenceAt, sentenceEnds } from "../quote/compare.js";
 import { identifiersIn } from "../read/find.js";

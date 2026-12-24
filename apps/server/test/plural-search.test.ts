@@ -354,7 +354,7 @@ describe("a search takes the singular and the plural for one word", () => {
         ).content[0] as { text: string }
       ).text;
     const found = await find("graphene nanoribbon edge");
-    expect(found).toContain("共 4 篇");
+    expect(found).toContain("全部词都有的 4 篇");
     expect(found).toContain("命中：标题");
     expect(await find("zeolites")).toContain("单数和复数算同一个词");
   });

@@ -232,6 +232,14 @@ function countHighlights(
   }
 }
 
+/** How many entries an index has, without counting them. */
+export function entryCount(db: DatabaseSync, table: string): number {
+  const { block } = db
+    .prepare(`SELECT block FROM ${table}_data WHERE id=1`)
+    .get()!;
+  return (block as Uint8Array).length && lengths(block)[0]!;
+}
+
 /** The ways a word of an FTS5 query may be written. */
 export const waysOf = (word: string) =>
   word.replace(/^\(|\)$/gu, "").split(" OR ");
@@ -250,10 +258,7 @@ function weighWays(
   ftsQuery: string,
   wrap = (match: string) => match,
 ) {
-  const { block } = db
-    .prepare(`SELECT block FROM ${table}_data WHERE id=1`)
-    .get()!;
-  const documents = (block as Uint8Array).length && lengths(block)[0]!;
+  const documents = entryCount(db, table);
   const frequency = db.prepare(
     `SELECT count(*) AS hits,ln((? - count(*) + 0.5) / (count(*) + 0.5)) AS idf
      FROM ${table} WHERE ${table} MATCH ?`,
@@ -287,6 +292,7 @@ function weighWays(
  * has: "water" and "waters" once each would beat "water" twice. bm25() counts
  * nothing for a NOT that does not hold. `join` and `less` take what rarer ways
  * weigh too much from its result; `hits` has the rowids as `doc`, or `table`.
+ * The words come joined by AND, and any one of them will do with `glue` OR.
  */
 export function evenWays(
   db: DatabaseSync,
@@ -295,6 +301,7 @@ export function evenWays(
   hits?: string,
   wrap = (match: string) => match,
   score = `bm25(${table})`,
+  glue: "AND" | "OR" = "AND",
 ) {
   const inside = hits
     ? `AND ${table}.rowid BETWEEN (SELECT min(doc) FROM ${hits}) AND (SELECT max(doc) FROM ${hits})
@@ -316,7 +323,7 @@ export function evenWays(
   });
   const uneven = `(WITH parts AS MATERIALIZED (${parts.join(" UNION ALL ")}) SELECT doc,sum(part) AS part FROM parts GROUP BY doc)`;
   return {
-    match: wrap(match.join(" AND ")),
+    match: wrap(match.join(` ${glue} `)),
     join: parts.length
       ? ` LEFT JOIN ${uneven} uneven ON uneven.doc=${hits ? hits + ".doc" : table + ".rowid"}`
       : "",

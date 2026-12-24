@@ -15,22 +15,35 @@ export interface TextPlace {
   readonly end: number;
   readonly digest: string;
 }
+const DIGITS = 8;
 const digest = (bytes: Uint8Array) =>
-  createHash("sha256").update(bytes).digest("hex").slice(0, 8);
+  createHash("sha256").update(bytes).digest("hex").slice(0, DIGITS);
 
-export function placeOf(
+type Range = Pick<TextPlace, "start" | "end">;
+export const placeOf = (
   kind: TextPlace["kind"],
   page: number | null,
   source: Uint8Array,
-  range: { readonly start: number; readonly end: number },
-): string {
-  return [
-    `${kind === "text" ? "t" : "p"}${page ?? 0}`,
-    range.start.toString(36),
-    range.end.toString(36),
+  range: Range,
+): string =>
+  placeOfText(
+    kind,
+    page,
+    range,
     digest(source.subarray(range.start, range.end)),
+  );
+/** The same of a text whose SHA-256 is known. */
+export const placeOfText = (
+  kind: TextPlace["kind"],
+  page: number | null,
+  { start, end }: Range,
+  sha256: string,
+): string =>
+  [
+    `${kind === "text" ? "t" : "p"}${page ?? 0}`,
+    ...[start, end].map((at) => at.toString(36)),
+    sha256.slice(0, DIGITS),
   ].join(".");
-}
 export function parsePlace(value: string): TextPlace | null {
   const m =
     /^\[?([tp])(\d{1,6})\.([0-9a-z]{1,8})\.([0-9a-z]{1,8})\.([0-9a-f]{8})\]?$/u.exec(

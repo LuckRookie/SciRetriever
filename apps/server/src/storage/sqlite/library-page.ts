@@ -84,6 +84,10 @@ const {
 }: typeof import("./library-search-window.js") = await import(
   new URL("./library-search-window" + suffix, import.meta.url).href
 );
+const { partialPage }: typeof import("./library-partial-matches.js") =
+  await import(
+    new URL("./library-partial-matches" + suffix, import.meta.url).href
+  );
 type Sql = import("./library-search-window.js").Sql;
 type WindowLimits = import("./library-search-window.js").WindowLimits;
 type LibraryRelevanceCache =
@@ -122,6 +126,7 @@ import type {
   LibrarySearchWindow,
   LibraryPageStart,
   LibraryPageWindow,
+  LibraryRowsPage,
   LibraryWindowStart,
   PassageOnlyPaper,
   Position,
@@ -600,13 +605,13 @@ function queryFilter(
   };
 }
 
-function libraryTextRoutes(
+/** What the places of a text search ask of the query's other conditions. */
+function matchScope(
   db: DatabaseSync,
   query: LibraryQuery,
   ftsQuery: string,
-  { limits, windowStart, ...options }: Omit<MatchOptions, "extraPredicate">,
-  at = query.match_in!,
-): TextRoutes {
+  options: LibraryFilterOptions,
+) {
   const plain: { -readonly [K in keyof LibraryQuery]: LibraryQuery[K] } = {
     ...query,
   };
@@ -626,19 +631,14 @@ function libraryTextRoutes(
       .prepare(sql)
       .all(...args)
       .map((row) => String(row.literature_id));
-  return textRoutes(
-    db,
-    { text: query.text!, ftsQuery },
-    at,
-    limits?.windowLimit,
-    typeof windowStart === "object" && "routes" in windowStart
-      ? windowStart.routes
-      : windowStart
-        ? { bibliography: windowStart }
-        : {},
-    {
+  return {
+    text: scope,
+    plain,
+    cutoff,
+    ids,
+    scope: {
       recent,
-      keep(papers) {
+      keep(papers: readonly string[]) {
         const rows = papers.map((literature_id) => ({
           literature_id,
           relevance: 0,
@@ -665,10 +665,39 @@ function libraryTextRoutes(
           ? undefined
           : JSON.stringify(members);
       },
+    },
+  };
+}
+
+function libraryTextRoutes(
+  db: DatabaseSync,
+  query: LibraryQuery,
+  ftsQuery: string,
+  { limits, windowStart, ...options }: Omit<MatchOptions, "extraPredicate">,
+  at = query.match_in!,
+): TextRoutes {
+  const { text, plain, cutoff, ids, scope } = matchScope(
+    db,
+    query,
+    ftsQuery,
+    options,
+  );
+  return textRoutes(
+    db,
+    { text: query.text!, ftsQuery },
+    at,
+    limits?.windowLimit,
+    typeof windowStart === "object" && "routes" in windowStart
+      ? windowStart.routes
+      : windowStart
+        ? { bibliography: windowStart }
+        : {},
+    {
+      ...scope,
       bibliography(start) {
         const read =
-          scope.source &&
-          readWorksetText(db, scope, plain, ftsQuery, cutoff, limits!, start);
+          text.source &&
+          readWorksetText(db, text, plain, ftsQuery, cutoff, limits!, start);
         if (read?.side !== "members") return undefined;
         const ranked = rankLibraryMembers(db, read.matches(true), ftsQuery);
         return {
@@ -1590,6 +1619,7 @@ type Page = LibrarySearchTotal & {
   readonly relevance_scored_count?: number;
   readonly search_window?: LibraryPageWindow;
   readonly unjudged?: readonly PassageOnlyPaper[];
+  readonly partial?: NonNullable<LibraryRowsPage["partial"]>;
 };
 
 function tagBackfillField(
@@ -2152,6 +2182,10 @@ export function libraryPageIds(
   cache?: LibraryRelevanceCache,
 ): Page {
   const { query: q, after, limit, ftsQuery } = request;
+  if (request.phrasings) {
+    const { scope } = matchScope(db, q, ftsQuery!, { allowDeleted: true });
+    return partialPage(db, request, scope, cache);
+  }
   if (ftsQuery && !request.fullRelevance)
     return textLibraryPage(db, request, cache);
   let { sort } = request;

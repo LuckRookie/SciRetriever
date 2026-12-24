@@ -11,7 +11,11 @@ import {
   type UnifiedSearchGap,
 } from "@sciretriever/contracts";
 import { ftsMatchQuery } from "../literature/query.js";
-import { queryWords, wordMatches } from "../literature/query-words.js";
+import {
+  queryWords,
+  wordMatches,
+  type QueryWord,
+} from "../literature/query-words.js";
 import type {
   PaperMatches,
   PassageMatch,
@@ -48,14 +52,20 @@ interface SortedPassages {
 
 const passageKey = (hit: LocatedPassage) =>
   `${hit.document_version_id}\0${hit.unit_ordinal}`;
-const resultEvidence = ({ text, ...result }: ResultMatch, query: string) => ({
-  ...readableExcerpt(text, queryWords(query)),
+const resultEvidence = (
+  { text, ...result }: ResultMatch,
+  words: readonly QueryWord[],
+) => ({
+  ...readableExcerpt(text, words),
   ...result,
 });
 
-function abstractEvidence(abstract: string | null, query: string) {
+function abstractEvidence(
+  abstract: string | null,
+  words: readonly QueryWord[],
+) {
   if (!abstract) return null;
-  const quoted = readableExcerpt(abstract, queryWords(query));
+  const quoted = readableExcerpt(abstract, words);
   return quoted.matches.length ? quoted : null;
 }
 
@@ -112,12 +122,30 @@ export class SearchEvidenceService {
     value: unknown,
     signal?: AbortSignal,
   ): Promise<SearchEvidenceResponse> {
-    return this.searches.run(() => this.page(value, signal), signal);
+    return this.searches.run(async () => {
+      const { query, literature_ids } = parseSearchEvidenceRequest(value);
+      const words = queryWords(query);
+      const found = await this.page(words, words, literature_ids, signal);
+      return { items: found.items, gaps: found.gaps };
+    }, signal);
+  }
+  /**
+   * The same of papers that hold only some of the `words`: a passage or a
+   * result has to hold all of `held`, an abstract any of the words. Also tells
+   * the SHA-256 of the best passage's text, by paper.
+   */
+  searchPartly(
+    words: readonly QueryWord[],
+    held: readonly QueryWord[],
+    ids: readonly string[],
+    signal?: AbortSignal,
+  ): ReturnType<SearchEvidenceService["page"]> {
+    return this.searches.run(() => this.page(words, held, ids, signal), signal);
   }
 
   /** A few papers at a time: a cancelled search stops between them. */
   private async match(
-    query: string,
+    words: readonly QueryWord[],
     ids: readonly string[],
     results: boolean,
     signal?: AbortSignal,
@@ -128,9 +156,9 @@ export class SearchEvidenceService {
         await this.repository.searchEvidence(
           {
             literature_ids: ids.slice(i, i + PAPERS_AT_A_TIME),
-            ftsQuery: ftsMatchQuery(query),
-            words: queryWords(query),
-            resultTokens: results ? wordMatches(queryWords(query), true) : null,
+            ftsQuery: wordMatches(words).join(" AND "),
+            words,
+            resultTokens: results ? wordMatches(words, true) : null,
           },
           signal,
         ),
@@ -216,23 +244,30 @@ export class SearchEvidenceService {
     );
   }
 
-  private reader(query: string, signal?: AbortSignal): PassageReader {
+  private reader(
+    words: readonly QueryWord[],
+    signal?: AbortSignal,
+  ): PassageReader {
     return new PassageReader(
       this.repository,
       this.sources,
-      queryWords(query),
+      words,
       signal,
       this.documents,
     );
   }
 
   private async page(
-    value: unknown,
+    words: readonly QueryWord[],
+    held: readonly QueryWord[],
+    literature_ids: readonly string[],
     signal?: AbortSignal,
-  ): Promise<SearchEvidenceResponse> {
-    const { query, literature_ids } = parseSearchEvidenceRequest(value);
-    const found = await this.match(query, literature_ids, true, signal);
-    const reader = this.reader(query, signal);
+  ): Promise<
+    SearchEvidenceResponse & { readonly texts: ReadonlyMap<string, string> }
+  > {
+    const texts = new Map<string, string>();
+    const found = await this.match(held, literature_ids, true, signal);
+    const reader = this.reader(held, signal);
     const gaps: UnifiedSearchGap[] = [...found.gaps];
     const gap = (code: string, literature_id: string) =>
       gaps.push({ code, literature_id });
@@ -259,6 +294,7 @@ export class SearchEvidenceService {
             // Gone since it was matched: the index has just been refreshed.
             if (!hit) throw new Error("passage missing");
             best = await reader.evidence(hit);
+            texts.set(literature_id, hit.unit_sha256);
             if (best) break;
           }
           if (!passages) throw new Error("passages unreadable");
@@ -273,13 +309,13 @@ export class SearchEvidenceService {
               : null,
           results: results && {
             ...results,
-            best: results.best && resultEvidence(results.best, query),
+            best: results.best && resultEvidence(results.best, held),
           },
-          abstract: abstractEvidence(paper.abstract, query),
+          abstract: abstractEvidence(paper.abstract, words),
         };
       },
     );
-    return { items, gaps };
+    return { items, gaps, texts };
   }
 
   private async passagesOf(
@@ -288,11 +324,12 @@ export class SearchEvidenceService {
   ): Promise<SearchEvidencePassagesResponse> {
     const request = parseSearchEvidencePassagesRequest(value);
     const { query, literature_id, group, limit } = request;
-    const found = await this.match(query, [literature_id], false, signal);
+    const words = queryWords(query);
+    const found = await this.match(words, [literature_id], false, signal);
     const gaps: UnifiedSearchGap[] = [...found.gaps];
     const paper = found.papers[0];
     const abstract = paper?.abstract
-      ? readableExcerpt(paper.abstract, queryWords(query), Infinity)
+      ? readableExcerpt(paper.abstract, words, Infinity)
       : null;
     const none = {
       ...{ literature_id, abstract },
@@ -301,7 +338,7 @@ export class SearchEvidenceService {
     if (!paper) gaps.push({ code: "literature-not-found", literature_id });
     if (!paper || !found.passages_available) return { ...none, gaps };
     const unreadable = { code: "passage-source-unavailable", literature_id };
-    const reader = this.reader(query, signal);
+    const reader = this.reader(words, signal);
     const passages = await this.sort(paper, reader).catch(() => null);
     if (!passages) return { ...none, gaps: [...gaps, unreadable] };
     const start = cursorOffset(request, passages[group]);

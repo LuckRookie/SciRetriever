@@ -99,7 +99,7 @@ export interface TextMatches {
  * first; or, without both, every entry, which only tells the papers and needs
  * no score.
  */
-interface Extent {
+export interface Extent {
   readonly window?: number | undefined;
   readonly before?: string | undefined;
   readonly within?: string;
@@ -116,12 +116,37 @@ export function requireIndex(flags: MatchFlags | undefined) {
 const NOTHING: PassageRoute = { ids: [], flags: {}, passages: new Map() };
 
 /** The entries of `table` that match, as `doc` and `score`. */
-const hitsSql = (table: string, score: string, extent: Extent, within = "") =>
+export const hitsSql = (
+  table: string,
+  score: string,
+  extent: Extent,
+  within = "",
+) =>
   `SELECT ${table}.rowid AS doc,${extent.window || extent.within ? score : "0"} AS score
    FROM ${table} WHERE ${table} MATCH ? AND sr_query_continue()
    ${extent.within ? `AND ${within}` : ""}
    ${extent.before ? `AND ${table}.rowid<CAST(? AS INTEGER)` : ""}
    ${extent.window ? `ORDER BY ${table}.rowid DESC LIMIT ${extent.window + 1}` : ""}`;
+
+/** Entries of the active index that are text of papers, as `within` picks them. */
+const PASSAGE_ENTRY = "generation_id=? AND kind='document' AND is_default=1";
+/** Those of given papers; of the generation, then the papers as JSON. */
+export const passagesOfPapers = (table: string) =>
+  // Looking each entry up by rowid instead would start the MATCH anew.
+  `+${table}.rowid IN (SELECT entry_id FROM retrieval_entries WHERE ${PASSAGE_ENTRY} AND literature_id IN (SELECT value FROM json_each(?)))`;
+/** The passages, headings left out, of hits `raw`; of the generation. */
+export const passageRowsSql = (table: string) => `FROM raw
+    CROSS JOIN ${table}_content t ON t.id=raw.doc
+    LEFT JOIN retrieval_entries e ON e.entry_id=raw.doc AND e.generation_id=?
+      AND e.kind='document' AND e.is_default=1 AND NOT ${headingUnitSql("e", "t")}`;
+/** Results made from given papers, as JSON. */
+export const RESULTS_OF_PAPERS =
+  "processor_result_fts.result_id IN (SELECT result_id FROM processor_result_literatures WHERE literature_id IN (SELECT value FROM json_each(?)))";
+const OWN_RESULT = "FROM processor_result_literatures p WHERE p.result_id=f.c0";
+/** Of a record `f` of a result: the one paper it is about, if there is one. */
+export const RESULT_PAPER = `CASE WHEN f.c1<>'' AND (SELECT count(*) FROM (SELECT 1 ${OWN_RESULT} LIMIT 2))=1
+           THEN (SELECT p.literature_id ${OWN_RESULT}) END AS id,
+         c.state='stale' AS stale`;
 
 /** What evens the scores of hits that are to come best first. */
 const evenly = (
@@ -185,6 +210,22 @@ function bibliographyHits(
   return { ids: rows.map((row) => String(row.id)), ...cut(rows, extent) };
 }
 
+/** The passages' index, and what a search in it has to tell. */
+export function readablePassages(db: DatabaseSync): {
+  readonly index: ReturnType<typeof passageIndex>;
+  readonly flags: MatchFlags;
+} {
+  const gaps: UnifiedSearchGap[] = [];
+  const index = passageIndex(db, gaps);
+  if (!index)
+    return {
+      index,
+      flags: hasDocuments(db) ? { match_index_unavailable: true } : {},
+    };
+  const stale = gaps.some((gap) => gap.code === "passage-index-stale");
+  return { index, flags: stale ? { match_index_stale: true } : {} };
+}
+
 function passageHits(
   db: DatabaseSync,
   ftsQuery: string,
@@ -192,19 +233,9 @@ function passageHits(
   { passage: before, passage_index }: LibraryRouteStarts,
   members: () => string | undefined,
 ): PassageRoute {
-  const gaps: UnifiedSearchGap[] = [];
-  const index = passageIndex(db, gaps);
-  if (!index)
-    return {
-      ...NOTHING,
-      flags: hasDocuments(db) ? { match_index_unavailable: true } : {},
-    };
+  const { index, flags } = readablePassages(db);
+  if (!index) return { ...NOTHING, flags };
   const { table, generationId } = index;
-  const flags: MatchFlags = gaps.some(
-    (gap) => gap.code === "passage-index-stale",
-  )
-    ? { match_index_stale: true }
-    : {};
   if (before === null) return { ...NOTHING, flags };
   if (before && passage_index !== generationId) invalidWindow();
   const body = passageMatch(ftsQuery);
@@ -218,7 +249,6 @@ function passageHits(
     passageMatch,
     score,
   );
-  const entry = "generation_id=? AND kind='document' AND is_default=1";
   const args: SQLInputValue[] = [
     match,
     ...(extent.within ? [generationId, extent.within] : []),
@@ -229,13 +259,9 @@ function passageHits(
     table,
     score,
     extent,
-    // Looking each entry up by rowid instead would start the MATCH anew.
-    `+${table}.rowid IN (SELECT entry_id FROM retrieval_entries WHERE ${entry} AND literature_id IN (SELECT value FROM json_each(?)))`,
+    passagesOfPapers(table),
   )})`;
-  const from = `FROM raw
-    CROSS JOIN ${table}_content t ON t.id=raw.doc
-    LEFT JOIN retrieval_entries e ON e.entry_id=raw.doc AND e.generation_id=?
-      AND e.kind='document' AND e.is_default=1 AND NOT ${headingUnitSql("e", "t")}`;
+  const from = passageRowsSql(table);
   if (!extent.window && !extent.within)
     return {
       ...NOTHING,
@@ -296,18 +322,15 @@ function resultHits(
   if (!words || before === null) return NOTHING;
   const extent = extentOf(db, table, words, window, before, members);
   const { match, join, less } = evenly(db, table, words, extent);
-  const own = "FROM processor_result_literatures p WHERE p.result_id=f.c0";
   const rows = db
     .prepare(
       `WITH raw AS MATERIALIZED (${hitsSql(
         table,
         `bm25(${table})`,
         extent,
-        `${table}.result_id IN (SELECT result_id FROM processor_result_literatures WHERE literature_id IN (SELECT value FROM json_each(?)))`,
+        RESULTS_OF_PAPERS,
       )})
-       SELECT CASE WHEN f.c1<>'' AND (SELECT count(*) FROM (SELECT 1 ${own} LIMIT 2))=1
-           THEN (SELECT p.literature_id ${own}) END AS id,
-         c.state='stale' AS stale,${OLDEST}
+       SELECT ${RESULT_PAPER},${OLDEST}
        FROM raw
        CROSS JOIN ${table}_content f ON f.id=raw.doc
        LEFT JOIN processor_result_currentness c ON c.result_id=f.c0${join}
@@ -442,7 +465,7 @@ export function fuseRoutes(
 }
 
 /** Papers of one search whose passages are looked up in the reference list. */
-const JUDGED_PAPERS_LIMIT = 200;
+export const JUDGED_PAPERS_LIMIT = 200;
 
 export function matchRanking(
   { bibliography, passage, result }: TextRoutes,

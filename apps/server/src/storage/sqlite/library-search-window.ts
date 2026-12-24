@@ -17,6 +17,7 @@ import type {
   LibraryRoutesWindow,
 } from "../../literature/library-workset-order.js";
 import type { LibraryRelevanceRow } from "./library-search-rank.js";
+import type { PartialRanking } from "./library-partial-matches.js";
 import type { MatchFlags } from "./library-text-matches.js";
 
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
@@ -184,6 +185,8 @@ export type Ranking = {
   unjudged?: Map<string, PassageOnlyPaper>;
   flags?: MatchFlags;
   window?: LibraryRoutesWindow;
+  /** Of a search that does without some of the words. */
+  partial?: PartialRanking;
 };
 
 /** One worker owns each text page and its continuation. Same-file reconnects keep this cache. */
@@ -220,6 +223,9 @@ export class LibraryRelevanceCache {
 
   put(key: string, ranking: Ranking) {
     const id = randomUUID();
+    // Large, and wanted once more at most: the last one stays.
+    for (const { ranking } of this.windows.values())
+      delete ranking.partial?.gathered;
     this.windows.set(id, { key, ranking });
     if (this.windows.size > 16)
       this.windows.delete(this.windows.keys().next().value!);
@@ -231,9 +237,9 @@ export class LibraryRelevanceCache {
   }
 }
 
-export function relevancePage(
+export function relevancePage<Row extends LibraryRelevanceRow>(
   db: DatabaseSync,
-  ranked: LibraryRelevanceRow[],
+  ranked: readonly Row[],
   after: Position | null,
   limit: number,
   cached: boolean,
@@ -282,7 +288,7 @@ export function relevancePage(
         WHERE l.literature_id=? AND sr_query_continue() AND ${visibleLiteratureSql("l.literature_id")}`,
       )
     : undefined;
-  const rows: LibraryRelevanceRow[] = [];
+  const rows: Row[] = [];
   for (let i = start; i < ranked.length && rows.length <= limit; i++) {
     const row = ranked[i]!;
     if (!visible || visible.get(row.literature_id)) rows.push(row);

@@ -71,6 +71,16 @@ import {
   parseLibrarySearchWindow,
   unique,
 } from "./library-cursor.js";
+import {
+  decodePlace,
+  encodePlace,
+  inTypedWords,
+  phrasingsOf,
+  type PartialMatches,
+  type PartialSearchPage,
+  type PartialSearchRequest,
+  type Phrasing,
+} from "./partial-search.js";
 import { queryWords, wordMatches } from "./query-words.js";
 export {
   LiteratureQueryError,
@@ -132,6 +142,8 @@ export interface LibraryRowsPage extends LibrarySearchTotal, Unjudged {
   readonly ranking_id?: string;
   readonly relevance_scored_count?: number;
   readonly search_window?: LibraryPageWindow;
+  /** Of a search by `phrasings`. */
+  readonly partial?: PartialMatches;
 }
 export interface LibraryQueryRepository {
   literatureBibliographies?(
@@ -430,8 +442,12 @@ export interface LibraryPageQuery {
     readonly papers: readonly {
       readonly literature_id: string;
       readonly references_only: boolean;
+      /** Those of its passages that stand in the reference list. */
+      readonly in_references?: PassageOnlyPaper["passages"];
     }[];
   };
+  /** Papers that lack some of the words are found too (`findPartly`). */
+  readonly phrasings?: readonly Phrasing[];
 }
 /** A paper found by its full text alone, with every passage that matched. */
 export interface PassageOnlyPaper {
@@ -1176,6 +1192,65 @@ export class LiteratureQueryService {
         facets: { ...result.facets, collection_scope: scope },
       };
     return result;
+  }
+  /**
+   * Papers that hold most of the words of one of several phrasings, those with
+   * all of them first (retrieval 4.13). Lists and selections of the library
+   * itself keep asking for every word.
+   */
+  async searchPartly(
+    { query: conditions, texts, limit, cursor }: PartialSearchRequest,
+    signal?: AbortSignal,
+  ): Promise<PartialSearchPage> {
+    signal?.throwIfAborted();
+    const phrasings = phrasingsOf(texts);
+    const { query } = parseLibrarySearchRequest({
+      query: { ...conditions, text: texts[0] },
+      sort: "relevance",
+      limit,
+    });
+    if (!phrasings.length)
+      return {
+        papers: [],
+        total_count: 0,
+        full_count: 0,
+        absent: [],
+        next_cursor: null,
+      };
+    const result = await this.repository.librarySearchPage(
+      {
+        ...{
+          query,
+          limit,
+          sort: "relevance",
+          ftsQuery: phrasings[0]!.phrasing.words[0]!,
+        },
+        phrasings: phrasings.map(({ phrasing }) => phrasing),
+        after: cursor ? decodePlace(cursor) : null,
+        rankingKey: digest([queryFingerprint(query), texts]),
+      },
+      signal,
+    );
+    signal?.throwIfAborted();
+    const page = result.rows.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      ...inTypedWords(
+        phrasings,
+        result.partial!,
+        page.map((row) => row.item),
+      ),
+      ...{
+        total_count: result.total_count,
+        full_count: result.partial!.full_count,
+      },
+      ...(result.partial!.incomplete ? { incomplete: true } : {}),
+      ...matchIndexFlags(result),
+      next_cursor:
+        last && result.rows.length > limit
+          ? encodePlace(position(last, "relevance"), result.ranking_id)
+          : null,
+    };
   }
   async search(
     value: unknown,

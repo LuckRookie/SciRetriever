@@ -11,7 +11,7 @@ import { LiteratureNotFoundError } from "../../literature/query.js";
 import { activityContext } from "../../logging/activity.js";
 import { takeArguments } from "../agent-arguments.js";
 import { inWords, lines, paperLines, type AgentWork } from "../agent-tool.js";
-import { MATERIAL } from "../find/finder.js";
+import { MATERIAL } from "../find/entries.js";
 import { placeOf } from "../place.js";
 import { compareQuote } from "../quote/compare.js";
 import type { Source } from "../read/material.js";

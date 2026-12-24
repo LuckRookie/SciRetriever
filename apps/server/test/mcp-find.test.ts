@@ -3,6 +3,7 @@ import { parseLiterature } from "@sciretriever/contracts";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
+import { findPapers } from "../src/mcp/find/finder.js";
 import { checkQuote } from "../src/mcp/quote/checker.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { archiveFixture, syntheticTextPagesPdf } from "./archive-fixture.js";
@@ -240,6 +241,134 @@ describe("find and check_quote", () => {
     const wrong = await find({ more: "abc" });
     expect(wrong.error).toBe(true);
     expect(wrong.text).toContain("重新找时就不写 more");
+  });
+
+  it("lists papers that lack some words after those with all, and says which", async () => {
+    const some = await find({ query: "how does the nickel zeolite growth" });
+    expect(some.text).toContain("没有一篇词是全的，都缺一部分，列出第 1–");
+    expect(idsIn(some.text)[0]).toBe(id.pdf);
+    expect(some.text).toMatch(/Growth of nickel films\n.*\n▌没有：zeolite\n/u);
+    const all = await find({ query: "nickel Growth xylophones" });
+    expect(all.text).toContain("库里哪儿都没有这些词，不算在内：xylophones。");
+    for (const [conditions, place] of [
+      [{ look_in: "bibliography" }, "书目里"],
+      [{ which: "deleted" }, "书目里"],
+      [{ look_in: "text" }, "解析过的正文里"],
+    ] as const) {
+      const { text } = await find({
+        query: "nickel xylophones",
+        ...conditions,
+      });
+      expect(text).toContain(`${place}没有这些词，不算在内：`);
+      expect(text).not.toContain("库里哪儿");
+    }
+    // It has all the words that are anywhere.
+    expect(all.text).toMatch(/Growth of nickel films\n.*\n▌命中：标题。/u);
+    const ordered = await find({
+      query: "nickel zeolite growth",
+      sort: "newest",
+    });
+    expect(ordered.text).toContain("没有找到");
+    expect(ordered.text).toContain(
+      "说明：按 newest 排时只列词全都有的；缺一部分的也要，就去掉 sort。",
+    );
+  });
+
+  it("asks in several ways at once, and says which found a paper", async () => {
+    const both = await find({
+      query: "nickel growth",
+      also: ["diamond intermediate", "Perovskite candidates"],
+      which: "both",
+    });
+    expect(both.text).toContain("3 种说法各找一遍再合并");
+    expect(both.text).toContain("至少一种说法的词都有的 3 篇");
+    expect(idsIn(both.text).slice(0, 3).sort()).toEqual(
+      [id.pdf, id.bare, id.candidate].sort(),
+    );
+    for (const n of [1, 2, 3])
+      expect(both.text).toContain(`▌找到它的说法：${n}\n`);
+    const single = await find({
+      also: ["nickel", "Perovskite"],
+      which: "both",
+    });
+    expect(single.text).toContain(
+      "2 种说法各找一遍再合并（按 also 里的次序编号）。共 2 篇，列出第 1–2 篇",
+    );
+    const six = await find({
+      query: "a",
+      also: ["1", "2", "3", "4", "5", "6"],
+    });
+    expect(six.text).toContain("also 一次最多写 5 个");
+  });
+
+  it("shows a line per paper to choose from, then the abstracts of some", async () => {
+    const titles = await find({ query: "zeolite sample", as: "titles" }),
+      rows = titles.text.split("\n").filter((l) => /^\d+\. /u.test(l));
+    expect(rows).toHaveLength(13);
+    expect(rows).toContainEqual(
+      expect.stringMatching(
+        /^\d+\. [0-9a-f-]{36} · 2011 · 摘要 \| Zeolite sample 11 · Journal of Films$/u,
+      ),
+    );
+    expect(rows).toContainEqual(
+      expect.stringContaining("· 只有题目 | Zeolite"),
+    );
+    const chosen = await find({ papers: [id.bare, id.pdf, "10.1000/none"] });
+    expect(chosen.error).toBe(false);
+    expect(idsIn(chosen.text)).toEqual([id.bare, id.pdf]);
+    expect(chosen.text).toContain("We predict a new intermediate for the");
+    expect(chosen.text).toContain("▌书目里没有摘要。");
+    expect(chosen.text).toContain("没有找到这几个，id 要写全：10.1000/none");
+    const both = await find({ papers: [id.bare], query: "nickel", limit: 3 });
+    expect(both.text).toContain(
+      "说明：写了 papers，就只给这几篇的摘要，没有用 query、limit。",
+    );
+    expect((await find({ query: "zeolite", as: "abstracts" })).error).toBe(
+      true,
+    );
+  });
+
+  it("reads of a full text only what it quotes", async () => {
+    const q = await createQueryApplication(e.home),
+      whole = vi.spyOn(q.documentRead!, "withVerifiedTextVersion");
+    try {
+      const { content } = await findPapers(
+        q,
+        { query: "symmetric dimers bond" },
+        AbortSignal.timeout(30_000),
+      );
+      expect((content[0] as { text: string }).text).toMatch(
+        /^▌\[t\d+\.\w+\.\w+\.[0-9a-f]{8}\]$/mu,
+      );
+      expect(whole).not.toHaveBeenCalled();
+    } finally {
+      await q.close();
+    }
+  });
+
+  it("takes no count for the last word when the words are too common", async () => {
+    const q = await createQueryApplication(e.home),
+      search = q.query!.searchPartly.bind(q.query);
+    vi.spyOn(q.query!, "searchPartly").mockImplementation(async (...asked) => ({
+      ...(await search(...asked)),
+      incomplete: true,
+    }));
+    try {
+      const said = async (query: string) => {
+        const { content } = await findPapers(
+          q,
+          { query },
+          AbortSignal.timeout(30_000),
+        );
+        return (content[0] as { text: string }).text;
+      };
+      expect(await said("nickel growth")).toContain("全部词都有的至少 1 篇");
+      const none = await said("nickel zeolite");
+      expect(none).toContain("读到的里面没有一篇词是全的");
+      expect(none).toContain("有的词太常见，只读了一部分文献");
+    } finally {
+      await q.close();
+    }
   });
 
   it("goes straight to a paper by its identifier", async () => {

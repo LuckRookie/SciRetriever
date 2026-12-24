@@ -3,20 +3,15 @@ import {
   LIBRARY_SORT_SCOPE_LIMIT,
   RELEVANCE_RESULT_LIMIT,
   type LibrarySearchPage,
-  type LiteratureSearchItem,
-  type SearchEvidenceItem,
-  type SearchExcerpt,
 } from "@sciretriever/contracts";
 import type { QueryApplication } from "../../bootstrap/application.js";
+import { contentWords, wordAsTyped } from "../../literature/content-words.js";
+import type { PartlyFound } from "../../literature/partial-search.js";
 import { queryWords } from "../../literature/query-words.js";
-import { readableExcerpt } from "../../retrieval/unified-search-passages.js";
-import { clip, inWords, lines, paperLines } from "../agent-tool.js";
-import { placeOf } from "../place.js";
+import { clip, inWords, lines } from "../agent-tool.js";
 import { ReadProblem } from "../agent-arguments.js";
-import { NO_PDF } from "../read/card.js";
-import { identifiersIn } from "../read/find.js";
-import { LEVELS } from "../read/material.js";
-import { args, named, quoted, said, type Answer } from "../read/voice.js";
+import { findPaper, identifiersIn } from "../read/find.js";
+import { args, named, type Answer } from "../read/voice.js";
 import {
   moreOf,
   parseFindArguments,
@@ -24,20 +19,13 @@ import {
   type FindPosition,
   type FindQuery,
   type FindRequest,
+  type GivenPapers,
 } from "./arguments.js";
+import { abstractEntry, Entries } from "./entries.js";
 import { folderNamed, tagNamed } from "./names.js";
 
-const QUOTE_BYTES = 230;
 /** Of a search in vain, how long other conditions are tried. */
 const WAYS_MS = 4_000;
-/** `read` says more of each kind of material; its name is what comes first. */
-const kind = (level: string) => level.split(/[：。]/u)[0]!;
-export const MATERIAL = {
-  proofread: kind(LEVELS.proofread),
-  text: kind(LEVELS.draft),
-  original: kind(LEVELS.pdf),
-  none: kind(NO_PDF),
-} as const;
 const SCOPES = {
   collected: "文献库",
   candidates: "候选",
@@ -49,6 +37,13 @@ const LOOKED = {
   text: "正文",
   results: "加工结果",
 } as const;
+/** Where a word is not, of the places looked in. */
+const NOWHERE = {
+  everywhere: "库里哪儿都",
+  bibliography: "书目里",
+  text: "解析过的正文里",
+  results: "加工结果里",
+} as const;
 const without = (
   query: FindQuery,
   keys: readonly (keyof FindQuery)[],
@@ -57,20 +52,45 @@ const without = (
     Object.entries(query).filter(([k]) => !(keys as string[]).includes(k)),
   );
 
+/** A page of papers; with `partly` also of those that lack some words. */
+interface FindPage extends LibrarySearchPage {
+  readonly partly?: {
+    readonly papers: readonly PartlyFound[];
+    /** Papers with every word of a phrasing. */
+    readonly full: number;
+    readonly absent: readonly string[];
+    /** The words are too common to read all papers that have them. */
+    readonly incomplete: boolean;
+  };
+}
+/** Words that may be missed: one alone is there or not, as in other lists. */
+function wordsOf(list: FindList): FindList {
+  const { words, also, sort } = list;
+  if (!words || sort !== "relevance") return list;
+  const [only, more] = contentWords(words);
+  if (also || more) return { ...list, partly: true };
+  if (queryWords(words).length < 2) return list;
+  const word = wordAsTyped(words, only ?? [[words]]);
+  return queryWords(word).length > 1
+    ? { ...list, partly: true }
+    : { ...list, words: word, query: { ...list.query, text: word } };
+}
+
 class Finder {
   constructor(
     private readonly q: QueryApplication,
     private readonly signal: AbortSignal,
   ) {}
 
-  async find(asked: FindRequest | FindPosition) {
+  async find(asked: FindRequest | FindPosition | GivenPapers): Promise<Answer> {
+    if ("papers" in asked) return this.given(asked);
     if ("at" in asked) {
       const { list, at, cursor } = asked;
       return this.answer(asked, await this.page(list, { [at]: cursor }), []);
     }
     const { which, folder, tags, remarks } = asked,
-      query: FindQuery = { ...asked.list.query },
-      list: FindList = { ...asked.list, query };
+      query: FindQuery = { ...asked.list.query };
+    let list: FindList = { ...asked.list, query };
     if (folder)
       query.folder = {
         id: (await folderNamed(this.q, folder, this.signal)).folder_id,
@@ -82,11 +102,12 @@ class Finder {
         ids.push(await tagNamed(this.q, tag, this.signal));
       query.tags = { ids, mode: "any" };
     }
-    const start = { list, listed: 0, later: false },
+    const start = { listed: 0, later: false },
       known = list.words ? identifiersIn(list.words) : [];
     for (const [i, identifiers] of known.entries()) {
       const exact: FindList = {
-          ...{ words: null, look_in: list.look_in, limit: list.limit },
+          ...{ words: null, look_in: list.look_in },
+          ...{ limit: list.limit, as: list.as },
           query: {
             ...without(query, ["text", "match_in"]),
             identifiers,
@@ -101,14 +122,59 @@ class Finder {
       )
         return this.answer({ ...start, list: exact }, page, remarks);
     }
-    return this.answer(start, await this.page(list), remarks);
+    list = wordsOf(list);
+    return this.answer({ ...start, list }, await this.page(list), remarks);
+  }
+
+  /** The abstracts of papers whose titles were promising. */
+  private async given({ papers, unused }: GivenPapers): Promise<Answer> {
+    const missing: string[] = [],
+      found = await Promise.all(
+        papers.map((paper) =>
+          findPaper(this.q, paper).catch((error: unknown) => {
+            if (!(error instanceof ReadProblem)) throw error;
+            missing.push(paper);
+            return null;
+          }),
+        ),
+      ),
+      items = found.filter((paper) => !!paper);
+    return {
+      head: lines([
+        unused.length > 0 &&
+          `说明：写了 papers，就只给这几篇的摘要，没有用 ${unused.join("、")}。`,
+        `${items.length} 篇的摘要。`,
+        missing.length > 0 &&
+          `没有找到这几个，id 要写全：${missing.map(named).join("、")}`,
+      ]),
+      ...(items.length
+        ? {
+            body: items.map((item, i) => abstractEntry(item, i + 1)).join("\n"),
+          }
+        : {}),
+    };
   }
 
   private async page(
-    { query, sort, limit }: FindList,
+    { query, sort, limit, partly, words, also = [] }: FindList,
     from: Readonly<Record<string, string>> = {},
-  ): Promise<LibrarySearchPage> {
+  ): Promise<FindPage> {
     try {
+      if (partly) {
+        const { papers, full_count, absent, incomplete, ...page } =
+          await this.q.query!.searchPartly(
+            { query, texts: [words!, ...also], limit, cursor: from.cursor },
+            this.signal,
+          );
+        return {
+          ...page,
+          items: papers.map(({ item }) => item),
+          partly: {
+            ...{ papers, absent, full: full_count },
+            incomplete: !!incomplete,
+          },
+        };
+      }
       return await this.q.query!.search(
         { query, limit, ...(sort ? { sort } : {}), ...from },
         this.signal,
@@ -145,7 +211,7 @@ class Finder {
 
   private async answer(
     { list, listed, later }: Omit<FindPosition, "at" | "cursor">,
-    page: LibrarySearchPage,
+    page: FindPage,
     remarks: readonly string[],
   ): Promise<Answer> {
     const { items, total_count: total, next_cursor, next_window_cursor } = page,
@@ -174,151 +240,84 @@ class Finder {
           !(cursor || listed || later) &&
           "检索词是中文，查到的很少；文献多半是英文的，换成英文词再查一次。",
       ]),
-      [unread, evidence] = await Promise.all([
+      [unread, body] = await Promise.all([
         bodies && !later && !listed && this.unread(query, look_in),
-        words && items.length
-          ? this.q.unifiedSearch!.evidence.search(
-              {
-                query: words,
-                literature_ids: items.map((i) => i.literature.literature_id),
-              },
-              this.signal,
-            )
-          : null,
-      ]);
+        new Entries(this.q, list, this.signal).write(
+          items,
+          page.partly?.papers ?? [],
+          listed,
+        ),
+      ]),
+      absent =
+        !!page.partly?.absent.length &&
+        `${NOWHERE[look_in]}没有这些词，不算在内：${page.partly.absent.map(named).join("、")}。`;
     if (!items.length)
       return {
         head: lines([
           notes,
           !(partial || later || listed)
-            ? await this.nothing(list)
+            ? lines([await this.nothing(list), absent])
             : goOn
               ? `这一部分里没有，更早的还没有查。接着查：${goOn}`
               : "更早的部分里没有了，都查完了。",
           unread,
         ]),
       };
-    const entries = await Promise.all(
-      items.map((item, i) =>
-        this.entry(
-          list,
-          item,
-          evidence?.items.find(
-            (e) => e.literature_id === item.literature.literature_id,
-          ),
-          listed + i + 1,
-        ),
-      ),
-    );
     return {
       head: lines([
-        `${later ? "更早的一部分里" : partial ? "先查了一部分，里面" : ""}${page.count_truncated ? "至少有" : later || partial ? "有" : "共"} ${total} 篇，列出第 ${listed + 1}–${listed + items.length} 篇。`,
+        `${
+          page.partly
+            ? this.held(page.partly, total, list)
+            : `${later ? "更早的一部分里" : partial ? "先查了一部分，里面" : ""}${page.count_truncated ? "至少有" : later || partial ? "有" : "共"} ${total} 篇`
+        }，列出第 ${listed + 1}–${listed + items.length} 篇。`,
+        !listed && absent,
+        page.partly?.incomplete &&
+          "有的词太常见，只读了一部分文献：词全的也许还有，缺词的会漏掉一些。",
+        page.partly?.papers.some((p) => p.lacks.length && p.held) &&
+          "“没有”对照的是书目和最合的一段正文或加工结果，别的段落里也许有。",
         later && "前面列过的可能再出现。",
         partial &&
           "库里更早的还没有查，全部有多少篇还不知道；接着查用最后一行的 more。",
         unread,
         notes,
       ]),
-      body: entries.join("\n"),
+      body,
       next: lines([
         goOn && `${next_cursor ? "接着看" : "接着查更早的"}：${goOn}`,
-        page.relevance_limit &&
-          !next_cursor &&
-          total > RELEVANCE_RESULT_LIMIT &&
+        !next_cursor &&
+          (page.partly
+            ? total === RELEVANCE_RESULT_LIMIT
+            : page.relevance_limit && total > RELEVANCE_RESULT_LIMIT) &&
           `按相关度只列前 ${RELEVANCE_RESULT_LIMIT} 篇。要看其余的，加条件缩小范围。`,
       ]),
     };
   }
 
-  private async entry(
-    list: FindList,
-    item: LiteratureSearchItem,
-    found: SearchEvidenceItem | undefined,
-    n: number,
-  ): Promise<string> {
-    const { literature_id } = item.literature,
-      state = item.deleted_at
-        ? " · 在“最近删除”里"
-        : item.collected === false
-          ? " · 候选，还没收进文献库"
-          : "";
-    return lines([
-      said(
-        `${n}. id ${literature_id} · ${MATERIAL[item.material_level ?? "none"]}${state}`,
-      ),
-      paperLines(item),
-      list.words && (await this.why(list, item, found)),
-    ]);
-  }
-
-  /** Where the words are, and the most telling of these places, quoted. */
-  private async why(
-    { words, look_in }: FindList,
-    item: LiteratureSearchItem,
-    found: SearchEvidenceItem | undefined,
-  ): Promise<string> {
-    const { title } = item.literature.metadata,
-      inTitle =
-        title &&
-        readableExcerpt(title, queryWords(words!), Infinity).matches.length,
-      looks = (place: string) => ["everywhere", place].includes(look_in),
-      { abstract, passages, results } = found ?? {},
-      body = looks("text") && passages?.total ? passages : null,
-      made = looks("results") && results?.total ? results : null,
-      count = (n: number, cut: boolean) => `${cut ? "至少 " : ""}${n} 处`,
-      where = [
-        looks("bibliography") && inTitle && "标题",
-        looks("bibliography") && abstract && "摘要",
-        body && `正文 ${count(body.total, body.truncated)}`,
-        made && `加工结果 ${count(made.total, made.truncated)}`,
-      ].filter(Boolean),
-      best = body?.best,
-      quote = (
-        from: string,
-        { snippet, matches }: SearchExcerpt,
-        place?: string | null,
-      ) =>
-        lines([
-          said(`命中：${where.join("、")}；引自${from}：`),
-          place && said(`[${place}]`),
-          quoted(clip(snippet, QUOTE_BYTES, matches[0]?.[0])),
-        ]);
-    if (!where.length)
-      return said(
-        `命中：${looks("bibliography") ? "作者、刊名、关键词等书目项" : "原文现在读不了"}。`,
-      );
-    if (best && !(best.in_references && abstract && looks("bibliography"))) {
-      const place = await this.place(item, best).catch(() => null);
-      return quote(
-        `${best.in_references ? "参考文献" : "正文"}${best.page ? `第 ${best.page} 页` : ""}${best.document_version_id === item.document_version_id ? "" : "（在补充材料里，没有位置）"}${best.matched === "translation" ? "，这是机器译文，引用要读原文" : ""}`,
-        best,
-        place,
-      );
-    }
-    if (abstract && looks("bibliography")) return quote("摘要", abstract);
-    if (made?.best) return quote("加工结果（模型写的，不是原文）", made.best);
-    return said(`命中：${where.join("、")}。`);
-  }
-  /** Places are of the main PDF's text. */
-  private async place(
-    { document_version_id: main }: LiteratureSearchItem,
-    {
-      document_version_id: version,
-      page,
-      unit_start_utf8: start,
-      unit_end_utf8: end,
-    }: NonNullable<NonNullable<SearchEvidenceItem["passages"]>["best"]>,
-  ): Promise<string | null> {
-    if (version !== main) return null;
-    return this.q.documentRead!.withVerifiedTextVersion(
-      version,
-      async (_document, bytes) => placeOf("text", page, bytes, { start, end }),
-      this.signal,
-    );
+  /** How many have all the words; how many have some would tell nothing. */
+  private held(
+    { full, incomplete }: NonNullable<FindPage["partly"]>,
+    total: number,
+    { words, also = [], noQuery }: FindList,
+  ): string {
+    const several = also.length > 0,
+      how = several
+        ? `${also.length + 1} 种说法各找一遍再合并（${noQuery ? "按 also 里的次序编号" : "说法 1 是 query，往后依次是 also"}）。`
+        : "",
+      whole =
+        full === total ||
+        [words!, ...also].every((text) => contentWords(text).length < 2);
+    return `${how}${
+      whole
+        ? `${incomplete ? "至少有" : "共"} ${full} 篇`
+        : full
+          ? `${several ? "至少一种说法的词都有的" : "全部词都有的"}${incomplete ? "至少" : ""} ${full} 篇，其余缺一部分`
+          : `${incomplete ? "读到的里面" : ""}没有一篇${several ? "占全任何一种说法的词" : "词是全的"}，都缺一部分`
+    }`;
   }
 
   /** What was looked at, and what to change, with what each change finds. */
-  private async nothing({ words, look_in, query }: FindList): Promise<string> {
+  private async nothing(list: FindList): Promise<string> {
+    const { words, look_in, query, partly } = list;
     const scope = query.deleted
         ? "最近删除"
         : SCOPES[query.collection_scope ?? "all"],
@@ -336,14 +335,11 @@ class Finder {
       began = performance.now(),
       count = async (changed: FindQuery, what: string) => {
         if (performance.now() - began > WAYS_MS) return null;
-        const found = await this.page({
-          words,
-          look_in,
-          query: changed,
-          limit: 1,
-        });
+        const found = await this.page({ ...list, query: changed, limit: 1 });
+        if (found.total_count && partly && !found.partly!.full)
+          return `- ${what}：有的，但都缺几个词`;
         return found.total_count
-          ? `- ${what}：${found.scan_incomplete || found.count_truncated ? "至少 " : ""}有 ${found.total_count} 篇`
+          ? `- ${what}：${partly ? `词都全的有 ${found.partly!.full} 篇` : `${found.scan_incomplete || found.count_truncated ? "至少 " : ""}有 ${found.total_count} 篇`}`
           : null;
       },
       ways: (string | null)[] = [];
@@ -362,7 +358,7 @@ class Finder {
       );
     const known = lines(ways);
     return lines([
-      `没有找到。查的是${scope}${words ? `的${LOOKED[look_in]}，“${clip(named(words), 200)}”里的词要全部出现，单数和复数算同一个词` : ""}${given.length ? `，同时满足 ${given.map(([name]) => name).join("、")}` : ""}。`,
+      `没有找到。查的是${scope}${words ? `的${LOOKED[look_in]}，${partly ? `没有一篇有“${clip(named(words), 200)}”里要紧的词` : `“${clip(named(words), 200)}”里的词要全部出现，单数和复数算同一个词`}` : ""}${given.length ? `，同时满足 ${given.map(([name]) => name).join("、")}` : ""}。`,
       known && `可以这样改：\n${known}`,
       words
         ? "- 少写几个词，或换个说法"

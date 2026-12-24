@@ -231,6 +231,7 @@ export function queryWords(
   ]);
 }
 
+const CJK = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u;
 /**
  * Each word as an FTS5 expression. A run of CJK characters is adjacent words
  * in the indexes this product writes the words of, and one word (`joined`) in
@@ -239,7 +240,7 @@ export function queryWords(
 export const wordMatches = (words: readonly QueryWord[], joined = false) =>
   words.map(([typed, ...others]) => {
     const any = [
-      `"${typed!.join(joined ? "" : " ")}"`,
+      `"${typed!.join(joined && CJK.test(typed![0]!) ? "" : " ")}"`,
       ...others.map((phrase) => `"${phrase.join(" ")}"`),
     ];
     return any.length > 1 ? `(${any.join(" OR ")})` : any[0]!;

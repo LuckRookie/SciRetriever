@@ -534,6 +534,7 @@ export interface QueryApplication {
   readonly query: Pick<
     LiteratureQueryService,
     | "search"
+    | "searchPartly"
     | "counts"
     | "exactCount"
     | "detail"

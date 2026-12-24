@@ -4157,6 +4157,7 @@ export class SqliteWorker {
       relevance_scored_count?: number;
       search_window?: unknown;
       unjudged?: readonly PassageOnlyPaper[];
+      partial?: LibraryRowsPage["partial"];
     } & Record<string, unknown>;
     const result = await this.run<Page | { defer: true }>(
       {
@@ -4187,6 +4188,7 @@ export class SqliteWorker {
       relevance_scored_count,
       search_window,
       unjudged,
+      partial,
       ...summary
     } = page;
     let total: LibrarySearchTotal;
@@ -4247,6 +4249,7 @@ export class SqliteWorker {
         : { relevance_scored_count }),
       ...(window ? { search_window: window } : {}),
       ...(unjudged ? { unjudged } : {}),
+      ...(partial ? { partial } : {}),
     };
   }
   async librarySnapshot(

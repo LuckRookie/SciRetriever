@@ -32,26 +32,32 @@ async function judge<T extends Answer>(
   read: (judged: Judged) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  const referencesOnly = async ({ passages }: PassageOnlyPaper) => {
+  const referencesOf = async ({ passages }: PassageOnlyPaper) => {
+    const found: (typeof passages)[number][] = [];
     for (const version of new Set(passages.map((p) => p.document_version_id))) {
       const annotation = await annotations.current(version).catch(() => null);
-      const body = passages.some(
-        (p) =>
-          p.document_version_id === version &&
-          !inReferences(annotation, p.unit_ordinal),
+      found.push(
+        ...passages.filter(
+          (p) =>
+            p.document_version_id === version &&
+            inReferences(annotation, p.unit_ordinal),
+        ),
       );
-      if (body) return false;
     }
-    return true;
+    return found;
   };
   let judged: Judged = { ranking_id: null, papers: [] };
   for (;;) {
     const answer = await read(judged);
     if (!answer.unjudged) return answer;
-    const papers = await fewAtATime(answer.unjudged, async (paper) => ({
-      literature_id: paper.literature_id,
-      references_only: await referencesOnly(paper),
-    }));
+    const papers = await fewAtATime(answer.unjudged, async (paper) => {
+      const in_references = await referencesOf(paper);
+      return {
+        literature_id: paper.literature_id,
+        references_only: in_references.length === paper.passages.length,
+        in_references,
+      };
+    });
     judged = {
       ranking_id: answer.ranking_id ?? null,
       papers: [...judged.papers, ...papers],
