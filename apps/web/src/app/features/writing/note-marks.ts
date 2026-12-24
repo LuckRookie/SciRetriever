@@ -17,6 +17,7 @@ import {
 } from "@codemirror/view";
 import { changeLook, pressTip, pressTipLook } from "./change-look.js";
 import { NEW } from "./notes.js";
+import { seen, type WordRun } from "./word-changes.js";
 
 /** The slot the open note's card stands in: a child of the editor's own host, so that the page draws it and its styles hold. */
 export const CARD = "note";
@@ -28,8 +29,8 @@ export interface NoteMark {
   readonly from: number;
   readonly to: number;
   readonly quote: string;
-  /** Other words to show for these; null shows the words as they are. */
-  readonly replacement: string | null;
+  /** The words to show gone and come among these; null shows them as they are. */
+  readonly proposed: readonly WordRun[] | null;
   readonly colour: number;
 }
 export interface NoteMarks {
@@ -86,7 +87,8 @@ class CardRoom extends WidgetType {
     return room;
   }
 }
-class NewWords extends WidgetType {
+/** Words shown that the text has not. */
+class ShownWords extends WidgetType {
   constructor(
     private readonly words: string,
     private readonly id: string,
@@ -94,7 +96,7 @@ class NewWords extends WidgetType {
   ) {
     super();
   }
-  override eq(other: NewWords) {
+  override eq(other: ShownWords) {
     return (
       other.words === this.words &&
       other.id === this.id &&
@@ -106,7 +108,7 @@ class NewWords extends WidgetType {
   }
   toDOM() {
     const words = document.createElement("span");
-    words.className = `cm-note-new cm-came ${this.look}`;
+    words.className = `cm-note-shown ${this.look}`;
     words.dataset.note = this.id;
     words.textContent = this.words;
     return words;
@@ -115,24 +117,42 @@ class NewWords extends WidgetType {
 
 function drawn({ notes, open }: NoteMarks, doc: Text): DecorationSet {
   const marks: Range<Decoration>[] = [];
-  for (const { id, from, to, quote, replacement, colour } of notes) {
-    const look = `cm-person-${colour}${id === open ? " cm-note-open" : ""}`,
-      proposes =
-        replacement !== null && doc.sliceString(from, to, "\n") === quote;
-    if (from < to)
+  for (const { id, from, to, quote, proposed, colour } of notes) {
+    const look = `cm-person-${colour}${id === open ? " cm-note-open" : ""}`;
+    const mark = (kind: string, start: number, end: number) =>
       marks.push(
         Decoration.mark({
-          class: `${proposes ? "cm-gone" : id === NEW ? "cm-note-begun" : "cm-note"} ${look}`,
+          class: `${kind} ${look}`,
           attributes: { "data-note": id },
-        }).range(from, to),
+        }).range(start, end),
       );
-    if (proposes && replacement)
+    const show = (words: string, kind: string, at: number) =>
       marks.push(
         Decoration.widget({
-          widget: new NewWords(replacement, id, look),
+          widget: new ShownWords(words, id, `${kind} ${look}`),
           side: 1,
-        }).range(to),
+        }).range(at),
       );
+    if (proposed && doc.sliceString(from, to, "\n") === quote) {
+      let at = from,
+        instead = "";
+      for (const { kind, text } of proposed) {
+        if (kind === "insert") show(seen(text), `cm-came${instead}`, at);
+        else {
+          // What stays looks as it did, and opens the card as well.
+          mark(
+            kind === "delete" ? "cm-gone" : "cm-note-kept",
+            at,
+            at + text.length,
+          );
+          if (kind === "delete" && seen(text) !== text)
+            show("↵", "cm-gone", at);
+          at += text.length;
+        }
+        instead = kind === "delete" ? " cm-note-instead" : "";
+      }
+    } else if (from < to)
+      mark(id === NEW ? "cm-note-begun" : "cm-note", from, to);
     if (id === open)
       marks.push(underLine(doc, Math.max(from, to - 1), new CardRoom()));
   }
@@ -206,7 +226,8 @@ const noteLook = EditorView.theme({
   ".cm-note.cm-note-open, .cm-came.cm-note-open": {
     textDecorationThickness: "3px",
   },
-  ".cm-note-new": { marginInlineStart: "0.25em", whiteSpace: "pre-wrap" },
+  ".cm-note-shown": { whiteSpace: "pre-wrap" },
+  ".cm-note-instead": { marginInlineStart: "0.25em" },
   ".cm-note-room": {
     boxSizing: "border-box",
     maxWidth: "calc(46 * 17.5px + 28px)",

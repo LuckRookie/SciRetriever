@@ -9,7 +9,7 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import { HEADING_COMMANDS } from "./latex.js";
+import { CODE_COMMANDS, HEADING_COMMANDS } from "./latex.js";
 
 /**
  * How a `.tex` file looks (page specs “源码的样子”): the author's words as on
@@ -58,9 +58,6 @@ const MATH =
   /^(?:equation|align|alignat|flalign|gather|multline|eqnarray|math|displaymath|subequations)\*?$/u;
 const VERBATIM =
   /^(?:verbatim|lstlisting|minted|tikzpicture|pgfplots|filecontents|comment)\*?$/u;
-/** Commands whose arguments are names, sizes and files, not words to read. */
-const CODE =
-  /^(?:documentclass|usepackage|RequirePackage|label|(?:eq|page|auto|name|c|C|v)?ref|bibliography|bibliographystyle|addbibresource|input|include|includeonly|includegraphics|graphicspath|begin|end|url|(?:re)?newcommand|providecommand|def|let|newenvironment|setlength|addtolength|setcounter|[hv]space|pagestyle|thispagestyle|pgfplotsset|usetikzlibrary|hypersetup|geometry|definecolor|color|hyphenation|input|vskip|hskip|rule|resizebox|scalebox|SI|si|num|qty|ce)\*?$/u;
 const WORDS_IN_PREAMBLE =
   /^(?:title|author|affiliation|address|institute|date|abstract|keywords|thanks|email)\*?$/u;
 
@@ -74,7 +71,7 @@ function argumentOf(
   const heading = HEADING_COMMANDS.indexOf(command.replace(/\*$/u, ""));
   if (heading >= 0) return heading < 3 ? "h1" : heading === 3 ? "h2" : "h3";
   if (/cite/u.test(command)) return "key";
-  if (CODE.test(command)) return "code";
+  if (CODE_COMMANDS.test(command)) return "code";
   if (command === "href") return nth === 0 ? "code" : "words";
   if (state.preamble && !WORDS_IN_PREAMBLE.test(command)) return "code";
   return around;

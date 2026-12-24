@@ -820,10 +820,18 @@
   }
   :is(.writing-note-original, .writing-notes) del {
     color: var(--fg3);
+    text-decoration: line-through 1.5px var(--person);
   }
+  /* As in the text (`change-look.ts`). */
   :is(.writing-note-original, .writing-notes) ins {
+    background: var(--status-done-bg);
     color: var(--fg);
-    text-decoration: none;
+    text-decoration: underline 2px var(--person);
+    text-decoration-skip-ink: none;
+    text-underline-offset: 4px;
+  }
+  :is(.writing-note-original, .writing-notes) del + ins {
+    margin-inline-start: 0.25em;
   }
   .writing-note-settled {
     margin: var(--space-3) var(--space-4) 0;

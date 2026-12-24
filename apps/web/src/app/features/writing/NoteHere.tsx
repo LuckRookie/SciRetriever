@@ -27,6 +27,7 @@ import {
 } from "./notes.js";
 import { NoteWriter } from "./NoteWriter.js";
 import { useSession, type DocFile, type WritingSession } from "./session.js";
+import { proposedRuns } from "./word-changes.js";
 
 /** Read again once writing pauses. */
 const PAUSE_MS = 300;
@@ -77,7 +78,7 @@ function marksIn(
   const mark = (
     id: string,
     place: NotePlace,
-    replacement: string | null,
+    proposed: NoteMark["proposed"],
     account: string,
   ): NoteMark[] => {
     const range = place.file_id === fileId ? rangeOf(text, place) : null;
@@ -88,7 +89,7 @@ function marksIn(
             from: range[0],
             to: range[1],
             quote: place.quote,
-            replacement,
+            proposed,
             colour: colourOf(account),
           },
         ]
@@ -100,7 +101,7 @@ function marksIn(
         ? mark(
             note.note_id,
             placeOfNote(note),
-            note.state === "open" ? note.replacement : null,
+            note.state === "open" ? proposedRuns(note) : null,
             note.by.account_id,
           )
         : [],

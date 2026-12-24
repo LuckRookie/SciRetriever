@@ -1,11 +1,10 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
-  ChangeSet,
   EditorState,
   Prec,
   StateField,
-  Text,
   type Range,
+  type Text,
 } from "@codemirror/state";
 import {
   Decoration,
@@ -19,75 +18,57 @@ import { pageLook, shadowParent } from "./editor.js";
 import { editorTheme } from "./editor-theme.js";
 import { personTheme } from "./others.js";
 import { look } from "./tex-look.js";
+import { seen, wordRuns } from "./word-changes.js";
 
 class GoneWords extends WidgetType {
-  constructor(private readonly words: string) {
+  constructor(
+    private readonly words: string,
+    private readonly look: string,
+  ) {
     super();
   }
   override eq(other: GoneWords) {
-    return other.words === this.words;
+    return other.words === this.words && other.look === this.look;
   }
   toDOM() {
     const words = document.createElement("span");
-    words.className = "cm-gone";
+    words.className = `cm-gone ${this.look}`;
     words.textContent = this.words;
     return words;
   }
 }
 
-/** One change from these words to those, as short as it can be. */
-function between(before: string, after: string): ChangeSet {
-  const most = Math.min(before.length, after.length);
-  let head = 0,
-    tail = 0;
-  while (head < most && before[head] === after[head]) head++;
-  while (
-    tail < most - head &&
-    before[before.length - 1 - tail] === after[after.length - 1 - tail]
-  )
-    tail++;
-  return ChangeSet.of(
-    {
-      from: head,
-      to: before.length - tail,
-      insert: Text.of(after.slice(head, after.length - tail).split("\n")),
-    },
-    before.length,
-  );
-}
-
 /** The quoted words as they are being changed: what went is struck through where it was, what came is marked. */
-function changesOn(quote: string) {
-  const original = Text.of(quote.split("\n"));
-  const drawn = (changes: ChangeSet, doc: Text) => {
+function changesOn(quote: string, colour: number) {
+  const look = `cm-person-${colour}`,
+    came = Decoration.mark({ class: `cm-came ${look}` });
+  const drawn = (doc: Text) => {
     const marks: Range<Decoration>[] = [];
-    changes.iterChanges((fromA, toA, fromB, toB) => {
-      const went = original.sliceString(fromA, toA);
-      if (went === doc.sliceString(fromB, toB)) return;
-      if (went)
+    let at = 0;
+    const runs = wordRuns(quote, doc.toString());
+    for (const [i, { kind, text }] of runs.entries()) {
+      if (kind === "delete")
         marks.push(
-          Decoration.widget({ widget: new GoneWords(went), side: -1 }).range(
-            fromB,
-          ),
+          Decoration.widget({
+            widget: new GoneWords(
+              seen(text),
+              runs[i + 1]?.kind === "insert" ? `${look} cm-gone-for` : look,
+            ),
+            side: -1,
+          }).range(at),
         );
-      if (fromB < toB)
-        marks.push(Decoration.mark({ class: "cm-came" }).range(fromB, toB));
-    });
-    return { changes, marks: Decoration.set(marks, true) };
+      else {
+        if (kind === "insert") marks.push(came.range(at, at + text.length));
+        at += text.length;
+      }
+    }
+    return Decoration.set(marks);
   };
-  return StateField.define<{ changes: ChangeSet; marks: DecorationSet }>({
-    create: ({ doc }) => drawn(between(quote, doc.toString()), doc),
-    update: (value, { docChanged, changes, newDoc }) =>
-      !docChanged
-        ? value
-        : drawn(
-            newDoc.eq(original)
-              ? ChangeSet.empty(original.length)
-              : value.changes.compose(changes),
-            newDoc,
-          ),
-    provide: (field) =>
-      Prec.low(EditorView.decorations.from(field, ({ marks }) => marks)),
+  return StateField.define<DecorationSet>({
+    create: ({ doc }) => drawn(doc),
+    update: (marks, { docChanged, newDoc }) =>
+      docChanged ? drawn(newDoc) : marks,
+    provide: (field) => Prec.low(EditorView.decorations.from(field)),
   });
 }
 
@@ -101,6 +82,7 @@ const theme = EditorView.theme({
   },
   ".cm-content": { padding: "8px 12px" },
   ".cm-line": { padding: "0" },
+  ".cm-gone-for": { marginInlineEnd: "0.25em" },
 });
 
 /** “原文，可以直接改”: the words themselves, each change to them seen as it is made. */
@@ -128,12 +110,9 @@ export function createWordsView(
         changeLook,
         pageLook(shown.path, shown.mono),
         look(shown.path),
-        changesOn(shown.quote),
+        changesOn(shown.quote, shown.colour),
         history(),
         EditorView.lineWrapping,
-        EditorView.editorAttributes.of({
-          class: `cm-person-${shown.colour}`,
-        }),
         EditorView.contentAttributes.of({
           "aria-label": shown.label,
           spellcheck: "false",

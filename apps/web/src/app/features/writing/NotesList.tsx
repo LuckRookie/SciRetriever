@@ -7,6 +7,7 @@ import { OneNote, closing, openNote, useStandings } from "./NoteHere.js";
 import type { Standing } from "./notes.js";
 import { Avatar } from "./People.js";
 import { useSession, type DocFile, type WritingSession } from "./session.js";
+import { excerpt, proposedRuns } from "./word-changes.js";
 
 const FILTERS = { open: "未处理", settled: "已处理", all: "全部" } as const;
 type Filter = keyof typeof FILTERS;
@@ -20,8 +21,9 @@ const STATES = {
   declined: "未采用",
   resolved: "已解决",
 } as const;
-/** As much of the words as a line may show. */
-const LINE = 300;
+/** As much of the words as a line may show, and how much of it before the first change. */
+const LINE = 300,
+  LEAD = 24;
 
 /** What the notes' side of the page shows, and what chooses it. */
 export function useNotesFilter() {
@@ -156,7 +158,8 @@ function Line({
   words: Standing["words"];
   reader: Reader;
 }) {
-  const { by, at, state, text, quote, replacement, replies } = note;
+  const { by, at, state, text, quote, replies } = note,
+    runs = proposedRuns(note);
   const said = [
     words === "gone" && state !== "accepted" ? "原文已删" : "",
     state === "open" ? "" : STATES[state],
@@ -170,12 +173,11 @@ function Line({
         <LocalTime value={at} />
         <small>{said.join(" · ")}</small>
       </span>
-      <q>
-        <Proposal
-          quote={quote.slice(0, LINE)}
-          replacement={replacement && replacement.slice(0, LINE)}
-        />
-      </q>
+      <Proposal
+        quote={quote.slice(0, LINE)}
+        runs={runs && excerpt(runs, LEAD, LINE)}
+        colour={reader.colourOf(by.account_id)}
+      />
       {text ? <span className="writing-notes-text">{text}</span> : null}
     </>
   );

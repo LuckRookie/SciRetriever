@@ -17,6 +17,7 @@ import { NoteText, NoteWriter, useOffline } from "./NoteWriter.js";
 import { asked, type Standing } from "./notes.js";
 import { Avatar } from "./People.js";
 import type { WritingSession } from "./session.js";
+import { proposedRuns, seen, type WordRun } from "./word-changes.js";
 
 /** Who reads the notes, and what that person may do about them. */
 export interface Reader extends Persons {
@@ -118,7 +119,11 @@ export function NoteCard({
           ) : null
         }
       >
-        <Original note={note} words={words} />
+        <Original
+          note={note}
+          words={words}
+          colour={reader.colourOf(note.by.account_id)}
+        />
       </Message>
       {note.replies.map((reply) => (
         <Message key={reply.reply_id} {...reply} reader={reader} />
@@ -172,36 +177,49 @@ function Message({
   );
 }
 
-/** “原字 → 改成的字”. */
+/** The words a note is on, with those it would take out and put in. */
 export function Proposal({
   quote,
-  replacement,
-}: Pick<WritingNote, "quote" | "replacement">) {
-  if (replacement === null) return <>{quote}</>;
+  runs,
+  colour,
+}: {
+  quote: string;
+  /** Null for a note that proposes nothing. */
+  runs: readonly WordRun[] | null;
+  colour: number;
+}) {
   return (
-    <>
-      <del>{quote}</del> → <ins>{replacement || "（删去）"}</ins>
-    </>
+    <q data-person={colour}>
+      {runs?.map(({ kind, text }, i) =>
+        kind === "keep" ? (
+          text
+        ) : kind === "delete" ? (
+          <del key={i}>{seen(text)}</del>
+        ) : (
+          <ins key={i}>{seen(text)}</ins>
+        ),
+      ) ?? quote}
+    </q>
   );
 }
 /** The words as they were, where the text above does not show them any more. */
 function Original({
   note,
   words,
+  colour,
 }: {
   note: WritingNote;
   words: Standing["words"];
+  colour: number;
 }) {
-  const { state, replacement } = note,
+  const { quote, state, replacement } = note,
     gone = words === "gone" && state !== "accepted";
   if (!gone && (replacement === null || (state === "open" && words === "same")))
     return null;
   return (
     <div className="writing-note-original">
       {gone ? <span>原文已删</span> : null}
-      <q>
-        <Proposal {...note} />
-      </q>
+      <Proposal quote={quote} runs={proposedRuns(note)} colour={colour} />
     </div>
   );
 }

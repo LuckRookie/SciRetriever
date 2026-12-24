@@ -15,6 +15,9 @@ const LEVELS = [
   "subsubsection",
 ] as const;
 export const HEADING_COMMANDS: readonly string[] = LEVELS;
+/** Commands whose arguments are names, sizes and files, not words to read. */
+export const CODE_COMMANDS =
+  /^(?:documentclass|usepackage|RequirePackage|label|(?:eq|page|auto|name|c|C|v)?ref|bibliography|bibliographystyle|addbibresource|input|include|includeonly|includegraphics|graphicspath|begin|end|url|(?:re)?newcommand|providecommand|def|let|newenvironment|setlength|addtolength|setcounter|[hv]space|pagestyle|thispagestyle|pgfplotsset|usetikzlibrary|hypersetup|geometry|definecolor|color|hyphenation|input|vskip|hskip|rule|resizebox|scalebox|SI|si|num|qty|ce)\*?$/u;
 
 /** Up to the brace that closes the one before `from`; null when none does within `limit`. */
 function untilClosed(text: string, from: number, limit = 2000): string | null {

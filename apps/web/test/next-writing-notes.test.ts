@@ -97,8 +97,9 @@ it("puts a proposal of one person's into the text once another accepts it", () =
     for (const one of [page, other]) {
       await tab(one, "批注 1").waitFor();
       expect(await noted(one).allInnerTexts()).toEqual([
-        "spin splitter",
-        "ideal  splitter",
+        "spin",
+        "ideal ",
+        " splitter",
       ]);
     }
 
@@ -132,6 +133,72 @@ it("puts a proposal of one person's into the text once another accepts it", () =
     await tab(page, "批注 1").waitFor();
   }));
 
+it("marks only the words a proposal changes, in the text, on the card and in the list", () =>
+  withWriting(w, async ({ page, service }) => {
+    const item = shared(service);
+    await open(page, item.id);
+    await choose(
+      page,
+      "The edge decides the gap.",
+      "The edge decides the gap.",
+    );
+    // On into the next line, to the end of its words.
+    await page.keyboard.down("Shift");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("End");
+    await page.keyboard.up("Shift");
+    await page.keyboard.press("Control+Alt+m");
+    await words(page).click();
+    await page.keyboard.press("Control+a");
+    const after =
+      "The edge sets the gap \\cite{Son2006}.\nWe propose a splitter here.";
+    await page.keyboard.insertText(after);
+    const gone = ["decides", " spin"],
+      came = ["sets", " \\cite{Son2006}"];
+    expect(await words(page).locator(".cm-gone").allTextContents()).toEqual(
+      gone,
+    );
+    const inPreview = await words(page).locator(".cm-came").allTextContents();
+    expect(inPreview.join("")).toBe(came.join(""));
+    await send(page).click();
+    await tab(page, "批注 1").waitFor();
+
+    const text = editor(page).first(),
+      inText = (kind: string) => text.locator(kind).allTextContents();
+    expect(await inText(".cm-gone")).toEqual(gone);
+    expect(await inText(".cm-came")).toEqual(came);
+    // Any of its words opens the card, those that stay too.
+    await noted(page).filter({ hasText: "We propose a" }).click();
+    await page.getByRole("button", { name: "采用" }).waitFor();
+    // Already seen above it.
+    expect(await card(page).locator("del, ins").count()).toBe(0);
+    await page.keyboard.press("Escape");
+    // Writing beside it, and going back over it by the keyboard.
+    await endOf(page, "We propose");
+    await page.keyboard.type(" Now.");
+    const back = " splitter here. Now.".length;
+    for (let i = 0; i < back; i++) await page.keyboard.press("ArrowLeft");
+    expect(await inText(".cm-came")).toEqual(came);
+    await page.keyboard.type("X");
+    expect(main(service, item)).toContain("a spinX splitter here. Now.");
+    // Other words now: nothing is proposed among them.
+    await expect.poll(() => inText(".cm-gone, .cm-came")).toEqual([]);
+    const line = page.locator(".writing-notes-line");
+    await tab(page, "批注 1").click();
+    expect(await line.locator("del").allTextContents()).toEqual(gone);
+    expect(await line.locator("ins").allTextContents()).toEqual(came);
+    await tab(page, "成稿").click();
+    await endOf(page, "We propose");
+    for (let i = 0; i < back; i++) await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => inText(".cm-gone")).toEqual(gone);
+
+    await noted(page).first().click();
+    await page.getByRole("button", { name: "采用" }).click();
+    await expect.poll(() => noted(page).count()).toBe(0);
+    expect(main(service, item)).toBe(`${after} Now.\nThe last line.\n`);
+  }));
+
 it("keeps what was written when the words changed meanwhile or the line is down", () =>
   withWriting(w, async ({ page, service }) => {
     const item = shared(service);
@@ -159,9 +226,7 @@ it("keeps what was written when the words changed meanwhile or the line is down"
     await page.context().setOffline(false);
     await page.getByRole("button", { name: "换成现在的原文" }).click();
     expect(await comment(page).inputValue()).toBe("Say what it is.");
-    expect(await words(page).locator(".cm-gone").innerText()).toBe(
-      "wave splitter",
-    );
+    expect(await words(page).locator(".cm-gone").innerText()).toBe("wave ");
     // Put away unsent and come back to: another one has to wait.
     await page.keyboard.press("Escape");
     await comment(page).press("Escape");

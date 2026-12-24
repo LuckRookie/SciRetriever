@@ -8,7 +8,7 @@
 - `SourcePane.tsx` 接起编辑器、大纲、右键菜单与 `CiteList.tsx`（引用列表；焦点留在编辑器，它把上下、回车与 Esc 借给列表）。
 - 一起写：`presence.ts` 报出自己的光标、收下别人的（谁是谁只听服务器的 `present`），`use-people.ts` 把它变成页面上的人，`others.ts` 把别人的光标画在编辑器上面一层（不用 `y-codemirror.next` 自带的，原因写在文件里），`persons.ts` 定颜色与身份的叫法，`People.tsx` 是头像，`ShareDialog.tsx` 是分享。`written.ts` 记下哪些字还没落盘，由此知道离线写的字进了已删的文件。
 - 历史：`history.ts` 是全部规则（并条、摘要、行号、收起），纯函数；`use-history.ts` 读取与恢复，只在打开时读，因为读一次就留一版；`HistoryList.tsx` 与 `HistoryText.tsx` 盖在成稿与源码上，下面的两栏原样留着；`changes-view.ts` 是只读的编辑器，删掉的字留在文字里，才能查找和复制。
-- 批注：`notes.ts` 是一份稿件的全部批注与没发出去的话，归 `session.ts` 管，切走再回来还在；连上并收到整份文档后读一次，之后按服务器告诉的整条替换。`note-marks.ts` 把它们画在源码上：位置只在批注变了时从 Yjs 换算，打字时随编辑器的改动移动。`NoteHere.tsx` 放展开的那一条：卡片是编辑器外壳的子元素，经 `<slot>` 显示在那一行下面，所以由页面画、用页面的样式，编辑器重画那一行时它不动，焦点与输入法不断。`NoteCard.tsx` 是一条批注与能做的事，`NoteWriter.tsx` 是写与修改，`words-view.ts` 是“原文，可以直接改”的小编辑器（改动由它自己的编辑步骤合成，不做文字比较）。`NotesList.tsx` 盖在成稿上，`use-notes.ts` 管右边看哪一样、怎样走到一条批注。`change-look.ts` 是加的字与删的字的样子，与历史共用。
+- 批注：`notes.ts` 是一份稿件的全部批注与没发出去的话，归 `session.ts` 管，切走再回来还在；连上并收到整份文档后读一次，之后按服务器告诉的整条替换。`note-marks.ts` 把它们画在源码上：位置只在批注变了时从 Yjs 换算，打字时随编辑器的改动移动。`NoteHere.tsx` 放展开的那一条：卡片是编辑器外壳的子元素，经 `<slot>` 显示在那一行下面，所以由页面画、用页面的样式，编辑器重画那一行时它不动，焦点与输入法不断。`NoteCard.tsx` 是一条批注与能做的事，`NoteWriter.tsx` 是写与修改，`words-view.ts` 是“原文，可以直接改”的小编辑器。`word-changes.ts` 比较原字与改成的字，得出哪些词留着、划掉、加上，正文、卡片、列表与写的时候都照它显示；纯函数，已发表的批注每条只算一次，打字时不重算。`NotesList.tsx` 盖在成稿上，`use-notes.ts` 管右边看哪一样、怎样走到一条批注。`change-look.ts` 是加的字与删的字的样子，与历史共用。
 - `DeletedFiles.tsx` 是删除的文件与恢复，位置被占时问新名字。
 - `OutputPane.tsx` 是成稿栏与编译记录，`pdf-view.ts` 用阅读页的 `reading/pdf.ts` 画 PDF：新的一版先在看不见处画好，再换上。
 - `FilePane.tsx` 是文件与大纲，`AssetPane.tsx` 显示图与其他附件。
