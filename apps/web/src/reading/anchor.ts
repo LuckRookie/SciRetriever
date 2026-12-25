@@ -141,6 +141,26 @@ export function pdfToText(
   return earlier >= 0 ? { index: earlier, ratio: 1, exact: false } : null;
 }
 
+/** A region this high (of 1000) names its page, not a place on it. */
+const WHOLE_PAGE = 900;
+/**
+ * The place being read, as another version of the text finds it again
+ * (reading-experience 5.2): on the PDF, as far down the block's region as
+ * the reading line is in the block. Null for a block without a region of
+ * its own; the offset, close in both texts, is then the better guide.
+ */
+export function carriedPlace(at: {
+  readonly ratio: number;
+  readonly page: number | null;
+  readonly region: readonly [number, number, number, number] | null;
+}): { kind: "pdf"; page: number; ratio: number; label: string } | null {
+  if (at.page === null || !at.region) return null;
+  const [, top, , bottom] = at.region;
+  if (bottom - top > WHOLE_PAGE) return null;
+  const ratio = (top + at.ratio * (bottom - top)) / 1000;
+  return { kind: "pdf", page: at.page, ratio, label: "" };
+}
+
 /**
  * A remembered offset in a new text version (spec 4.5): the block that starts
  * at or before it. -1 when the offset lies past the new text: open from the top.

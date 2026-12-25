@@ -3,6 +3,8 @@ import {
   activeLive,
   liveShort,
   livePhrase,
+} from "../src/app/data/live-steps.js";
+import {
   liveSteps,
   paperElapsed,
   stepLines,

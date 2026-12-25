@@ -221,6 +221,16 @@ export interface ReaderFrame {
    */
   setTextMode?: (mode: DocumentTextMode) => Promise<boolean>;
   /**
+   * Set by the full-text engine: the version's translation grew or was
+   * finished (ADR 0089); the paragraphs newly translated show in the
+   * reading chosen, the place kept (spec 5.2).
+   */
+  refreshTranslation?: (
+    summary: import("@sciretriever/contracts").DocumentTranslationSummary,
+  ) => Promise<void>;
+  /** “校对全文” on the note above an unproofread text; absent, no button. */
+  onProofread?: () => void;
+  /**
    * Set by the full-text engine: switch to 对照 and put the block starting at
    * this UTF-8 offset on the reading line, as a jump (a marked paragraph read
    * in translation, spec 9).

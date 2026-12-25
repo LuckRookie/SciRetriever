@@ -278,10 +278,9 @@ it("says why there is no translation, reads the original meanwhile without forge
     await page.goto(`${w.origin}/?literature=${id}&reader=doc`);
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
     await page.evaluate((key) => localStorage.setItem(key, "translation"), KEY);
-    // The fixture's text is proofread: parsed before translating was a step.
-    const parsedBefore = "解析全文时尚未翻译；重新解析全文后可生成译文";
+    const untranslated = "本文献尚无简体中文译文，可在“更多 → 译文语言”中翻译";
     for (const [state, reason] of [
-      ["none", parsedBefore],
+      ["none", untranslated],
       ["same-language", "本文献原文即为简体中文"],
       ["stale", "全文已修改，译文尚未更新；重新解析全文后可更新译文"],
     ] as const) {
@@ -319,7 +318,7 @@ it("says why there is no translation, reads the original meanwhile without forge
     await expect
       .poll(() => ball(page).getAttribute("aria-disabled"))
       .toBe("true");
-    expect(await ball(page).getAttribute("title")).toBe(parsedBefore);
+    expect(await ball(page).getAttribute("title")).toBe(untranslated);
     const panel = await readerPanel(page, "翻译");
     expect(
       await panel

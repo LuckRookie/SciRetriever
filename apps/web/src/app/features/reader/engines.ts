@@ -1,5 +1,8 @@
 import type { TranslationLanguage } from "@sciretriever/contracts";
 import type { ReadingLayer } from "../../../reading/layers/model.js";
+import { readMotionTokens } from "./motion-tokens.js";
+import { createViewFades } from "./view-fades.js";
+import { carriedPlace } from "../../../reading/anchor.js";
 import { pdfZoom } from "./input/scale.js";
 import {
   parsePageRegion,
@@ -210,6 +213,8 @@ export interface ReaderBindings {
   offer(update: ReaderUpdate | null): void;
   /** A one-line explanation under the page header (spec 1.2), or null. */
   note(text: string | null): void;
+  /** “校对全文” above an unproofread text; null or absent where it cannot be asked for. */
+  proofread?(): (() => void) | null;
   /** The way back after a jump (spec 4.4), when its place is off screen. */
   history(back: { label: string } | null): void;
   /** Puts the loading skeleton on screen now, before a view that is not ready replaces the old one. */
@@ -275,8 +280,15 @@ interface ReaderEngine {
   /** Builds or switches the view while off screen, ready to show. */
   prepare(kind: ViewKind | null): void;
   activate(kind: ViewKind | null): void;
-  /** The full text found after the PDF opened (`ReaderSources.pending`). */
+  /**
+   * The full text found after the PDF opened (`ReaderSources.pending`), or
+   * formed while the paper was open (spec 5.2).
+   */
   complete(request: EngineRequest): void;
+  /** Where the text on screen is, by its place in the PDF when that is known: it holds in another version. */
+  place(): ReadingAnchor | null;
+  /** The full text opens at this place rather than where it was last left. */
+  arrive(place: ReadingAnchor): void;
   settled(): boolean;
   onSettled: (() => void) | null;
   /** Spec 4.4: back and forward through this paper's jumps; false when there is none. */
@@ -288,6 +300,14 @@ interface ReaderEngine {
 }
 
 /**
+ * Whether `now` only adds to what an engine opened with: the sources found
+ * after its PDF opened, or a full text formed since (spec 5.2). Nothing on
+ * screen gives way to it.
+ */
+const completes = (was: ReaderSources, now: ReaderSources) =>
+  !now.pending && (!!was.pending || (!was.document && !!now.document));
+
+/**
  * The live reader engines of one reader page (spec 5.1): the current tab's
  * and the previous tab's. A third material releases the least recently used
  * engine first, so at most two PDF workers exist. A new engine prepares off
@@ -296,14 +316,7 @@ interface ReaderEngine {
  * the switch never shows an empty frame.
  */
 export function createReaderEngines(b: ReaderBindings) {
-  for (const name of [
-    "--dur-1",
-    "--dur-2",
-    "--dur-3",
-    "--ease-in",
-    "--ease-out",
-  ])
-    token(name);
+  readMotionTokens();
   const engines = new Map<string, ReaderEngine>();
   let current: ReaderEngine | null = null,
     pending: ReaderEngine | null = null,
@@ -317,7 +330,12 @@ export function createReaderEngines(b: ReaderBindings) {
         ? {
             kind: "text-version",
             apply: () => {
-              if (current === engine && engine.offered) replace(engine.offered);
+              if (current !== engine || !engine.offered) return;
+              // The two texts count their bytes apart: the PDF's place
+              // carries the reading place over (spec 4.5).
+              const place = engine.place();
+              replace(engine.offered);
+              if (place) (pending ?? current)?.arrive(place);
             },
           }
         : null,
@@ -397,9 +415,8 @@ export function createReaderEngines(b: ReaderBindings) {
           request.material.material?.asset_sha256;
         // A new PDF replaces the view; a new text version is only offered.
         if (!same) return replace(request);
-        // The sources found after the PDF opened complete its engine; a
-        // material whose full text is still being found changes nothing.
-        if (engine.request.material.pending && !request.material.pending)
+        // A material whose full text is still being found changes nothing.
+        if (completes(engine.request.material, request.material))
           engine.complete(request);
         else if (!request.material.pending) {
           const changed =
@@ -445,31 +462,6 @@ export function createReaderEngines(b: ReaderBindings) {
 }
 export type ReaderEngines = ReturnType<typeof createReaderEngines>;
 
-/**
- * A motion token of tokens.css (spec 6.1 takes every value from there), read
- * once: reading it in the middle of a switch would restyle the page early.
- */
-const tokens = new Map<string, string>();
-function token(name: string) {
-  let value = tokens.get(name);
-  if (value === undefined) {
-    value = getComputedStyle(document.documentElement)
-      .getPropertyValue(name)
-      .trim();
-    if (value) tokens.set(name, value);
-  }
-  return value;
-}
-/** A duration token in ms. */
-export function duration(name: string, fallback: number): number {
-  const value = token(name),
-    n = Number.parseFloat(value);
-  if (!Number.isFinite(n)) return fallback;
-  return value.endsWith("ms") ? n : value.endsWith("s") ? n * 1000 : n;
-}
-export const easing = (name: string, fallback: string) =>
-  token(name) || fallback;
-
 function build(
   request: EngineRequest,
   b: ReaderBindings,
@@ -479,7 +471,7 @@ function build(
   // Completed once the full text is found, when the PDF opened before it.
   let material = request.material,
     textFound: (document: DocumentReadingRef | null) => void = () => {};
-  const text = material.pending
+  let text = material.pending
     ? new Promise<DocumentReadingRef | null>((found) => {
         textFound = found;
       })
@@ -691,17 +683,13 @@ function build(
         : {}),
       documentTitle: request.title,
       textMode: b.textMode(),
-      textLabels: {
-        untranslated: fullTextStrings.untranslated,
-        marks: fullTextStrings.marks,
-        marksAction: fullTextStrings.marksAction,
-        loadFailed: fullTextStrings.loadFailed,
-      },
+      textLabels: fullTextStrings,
       onTextMode: (mode) => {
         if (shows(view)) b.textModeChanged(mode);
       },
       readingLayer: b.layer(),
       translationLanguage: b.translationLanguage(),
+      ...(b.proofread?.() ? { onProofread: () => b.proofread?.()?.() } : {}),
       onLayer: (shown) => {
         if (shows(view)) b.layerChanged(shown);
       },
@@ -969,55 +957,18 @@ function build(
     publishHistory();
     return true;
   };
-  /**
-   * Spec 6.1: switching views, the old one fades out (--dur-1, --ease-in)
-   * over the new one fading in (--dur-2, --ease-out). The old layer stays
-   * where it was on screen while the shared scroll area moves for the new
-   * one; only opacity animates, so reduced motion keeps it.
-   */
-  const fades = new Map<ReaderView, () => void>();
-  const fadeOut = (view: ReaderView) => {
-    const layer = view.layer,
-      before = host.scrollTop;
-    layer.dataset.leaving = "true";
-    const follow = () => {
-      layer.style.transform = `translateY(${host.scrollTop - before}px)`;
-    };
-    host.addEventListener("scroll", follow, { passive: true });
-    const animation = layer.animate([{ opacity: 1 }, { opacity: 0 }], {
-      duration: duration("--dur-1", 120),
-      easing: easing("--ease-in", "ease-in"),
-      fill: "forwards",
-    });
-    const done = () => {
-      if (!fades.has(view)) return;
-      fades.delete(view);
-      host.removeEventListener("scroll", follow);
-      animation.cancel();
-      delete layer.dataset.leaving;
-      layer.style.removeProperty("transform");
-    };
-    fades.set(view, done);
-    animation.onfinish = done;
-  };
-  const fadeIn = (view: ReaderView) => {
-    fades.get(view)?.();
-    view.layer.animate([{ opacity: 0 }, { opacity: 1 }], {
-      duration: duration("--dur-2", 180),
-      easing: easing("--ease-out", "ease-out"),
-    });
-  };
+  const fades = createViewFades(host);
   /** Hides the active view; a hidden engine keeps no canvases (spec 5.3). */
   const leave = (view: ReaderView, release: boolean, fade = false) => {
     view.frame.hide(release);
-    if (fade) fadeOut(view);
-    else fades.get(view)?.();
+    if (fade) fades.out(view.layer);
+    else fades.end(view.layer);
     view.layer.hidden = true;
     view.surface?.destroy();
     view.surface = null;
   };
   const enter = (view: ReaderView) => {
-    fades.get(view)?.();
+    fades.end(view.layer);
     view.layer.hidden = false;
     b.frame.current = view.frame;
     b.twins.current = view.twins;
@@ -1066,7 +1017,7 @@ function build(
     active = next;
     if (!next) return clearPage();
     enter(next);
-    if (from) fadeIn(next);
+    if (from) fades.in(next.layer);
     if (kind) rememberReading(catalog, id, { view: kind });
     const back = returning;
     returning = null;
@@ -1127,10 +1078,28 @@ function build(
     back: () => travel(past, future),
     canBack: () => past.length > 0,
     forward: () => travel(future, past),
+    place() {
+      const at = active?.kind === "doc" ? active.frame.anchor?.() : null;
+      return at?.kind === "doc" ? carriedPlace(at) : null;
+    },
+    arrive(place) {
+      void views.get("doc")?.frame.follow?.(place);
+    },
     complete(next) {
+      const waited = !!material.pending;
       material = next.material;
       engine.request = { ...engine.request, ...next };
-      textFound(material.document);
+      if (waited) textFound(material.document);
+      else {
+        text = Promise.resolve(material.document);
+        // The full text's view, asked for before there was one, is empty.
+        const bare = views.get("doc");
+        if (bare) {
+          views.delete("doc");
+          bare.layer.remove();
+          if (active === bare) active = null;
+        }
+      }
       if (target === "doc" && !views.has("doc")) {
         if (visible) engine.activate("doc");
         else engine.prepare("doc");
@@ -1166,7 +1135,7 @@ function build(
       visible = false;
       controller.abort();
       textFound(null);
-      for (const done of [...fades.values()]) done();
+      fades.end();
       for (const view of views.values()) {
         view.surface?.destroy();
         view.twins?.destroy();

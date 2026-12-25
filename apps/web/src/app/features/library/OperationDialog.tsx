@@ -23,12 +23,7 @@ import { AcquireDialog } from "./AcquireDialog.js";
 import { errorMessage } from "../../strings.js";
 import { track } from "../../data/progress.js";
 import { paperSubject } from "../../data/progress-tasks.js";
-import {
-  ArchiveChoice,
-  archiveAction,
-  startArchive,
-  type ArchiveMode,
-} from "./ArchiveChoice.js";
+import { ArchiveDialog, type ArchiveMode } from "./ArchiveDialog.js";
 import { supplementActions, supplementPdf } from "../../data/supplement.js";
 import { download } from "../../data/download.js";
 
@@ -37,7 +32,6 @@ import { download } from "../../data/download.js";
 export { download };
 const labels: Record<string, string> = {
   analyze: "生成总结",
-  archive: "解析全文",
   identity: "核验文章身份",
   export: "导出书目",
   upload: "补充 PDF",
@@ -48,9 +42,19 @@ type OperationProps = {
   file?: File;
   /** The paper's name for “进行中” (“《题名》”); “n 篇” without it. */
   label?: string;
+  /** “解析全文”: the way chosen first, 解析并翻译 without it. */
+  mode?: ArchiveMode;
   onClose: () => void;
 };
 export function OperationDialog(props: OperationProps) {
+  if (props.kind === "archive")
+    return (
+      <ArchiveDialog
+        scope={{ kind: "literatures", ids: props.ids, label: props.label }}
+        {...(props.mode ? { initial: props.mode } : {})}
+        onClose={props.onClose}
+      />
+    );
   // Getting PDFs states its scope first; it has its own dialog.
   return props.kind === "acquire" ? (
     <AcquireDialog
@@ -77,7 +81,6 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
     [purpose, setPurpose] = useState("overview"),
     [question, setQuestion] = useState(""),
     [format, setFormat] = useState("bibtex"),
-    [mode, setMode] = useState<ArchiveMode>("full"),
     [selectedFile, setSelectedFile] = useState<File | null>(file ?? null);
   const [status, setStatus] = useState(""),
     [skipped, setSkipped] = useState<string[]>([]),
@@ -146,17 +149,6 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
           }),
           (error) => ({ reason: `补充 PDF 失败：${errorMessage(error)}` }),
         ).then(changed);
-        return null;
-      }
-      if (kind === "archive") {
-        void startArchive(operationContext, {
-          mode,
-          ids: unique,
-          idempotencyKey: key,
-          label,
-        })
-          .then(changed)
-          .catch(() => undefined);
         return null;
       }
       if (kind === "analyze") {
@@ -248,16 +240,13 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
                 ? `导出 ${count} 篇`
                 : kind === "upload"
                   ? "上传 PDF"
-                  : `${kind === "archive" ? archiveAction(mode) : (labels[kind] ?? "处理")} ${count} 篇`}
+                  : `${labels[kind] ?? "处理"} ${count} 篇`}
             </Button>
           )}
         </>
       }
     >
       <p>范围已固定：{ids.length} 篇文献。</p>
-      {kind === "archive" ? (
-        <ArchiveChoice ids={[...new Set(ids)]} mode={mode} onChange={setMode} />
-      ) : null}
       {kind === "analyze" && !done ? (
         // The estimate for the whole task, said before it starts, as the
         // translation dialog does (ADR 0072).
@@ -281,15 +270,13 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
           }}
         />
       ) : null}
-      {kind === "archive" ? null : (
-        <p className="muted">
-          {kind === "export"
-            ? "导出已有书目信息，不改动文献库。"
-            : kind === "upload"
-              ? "将该文件补充为所选文献的 PDF，现有主 PDF 不会被覆盖。"
-              : "将使用已配置的模型处理已有材料；缺少的材料逐项说明，不会自动生成。"}
-        </p>
-      )}
+      <p className="muted">
+        {kind === "export"
+          ? "导出已有书目信息，不改动文献库。"
+          : kind === "upload"
+            ? "将该文件补充为所选文献的 PDF，现有主 PDF 不会被覆盖。"
+            : "将使用已配置的模型处理已有材料；缺少的材料逐项说明，不会自动生成。"}
+      </p>
       {kind === "export" && (
         <Select
           label="导出格式"

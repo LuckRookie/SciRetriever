@@ -71,6 +71,8 @@ export interface ProgressItem {
     readonly total: number;
     /** “全文 n” after the count: papers whose full text is published. */
     readonly published?: number;
+    /** The count in its own words, in place of the stage and “a / n”. */
+    readonly text?: string;
   } | null;
   /** After the count: the step within the stage (“认篇 2 / 5 · 用标题找”). */
   readonly detail: string;

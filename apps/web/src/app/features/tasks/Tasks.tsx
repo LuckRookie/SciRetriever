@@ -25,7 +25,8 @@ import {
 } from "../../components/index.js";
 import { copyText } from "../../../browser-platform.js";
 import { useApi } from "../../data/query.js";
-import { publishedCount } from "../../data/progress-tasks.js";
+import { taskCount } from "../../data/task-words.js";
+import { useAccount } from "../../data/accounts.js";
 import { pacedInterval } from "../../data/polling.js";
 import { ApiError } from "../../data/api.js";
 import {
@@ -47,6 +48,8 @@ import {
   parseTaskDetail,
   taskTitle,
   taskActions,
+  parserPaused,
+  PARSER_PAUSE_NOTE,
   quotaPaused,
   QUOTA_PAUSE_NOTE,
   taskPaperId,
@@ -89,10 +92,16 @@ function isProcessor(task: TaskDetail) {
  */
 export function TaskBadge({ job }: { job: JsonRecord }) {
   const value = String(job.status);
-  // 额度已用完 says, hovered, how it goes on (page specs “任务与 Agent 会话”).
-  if (quotaPaused(job))
+  // 额度已用完 and 等待解析服务 say, hovered, how they go on (page specs
+  // “任务与 Agent 会话”).
+  const note = quotaPaused(job)
+    ? QUOTA_PAUSE_NOTE
+    : parserPaused(job)
+      ? PARSER_PAUSE_NOTE
+      : null;
+  if (note)
     return (
-      <span className="task-quota-paused" title={QUOTA_PAUSE_NOTE}>
+      <span className="task-quota-paused" title={note}>
         <Badge status="metadata">{taskStateLabel(job)}</Badge>
       </span>
     );
@@ -568,31 +577,27 @@ function TaskProgress({ job }: { job: JsonRecord }) {
     done = Number(progress?.done);
   if (!progress || !Number.isFinite(done) || total === 1)
     return <span className="task-time task-empty">—</span>;
-  if (!Number.isFinite(total) || total <= 0)
-    return <span className="task-time">已处理 {done}</span>;
-  return (
-    <ProgressBar
-      done={done}
-      total={total}
-      published={publishedCount(progress, done)}
-      status={String(job.status)}
-    />
-  );
+  const count = taskCount(job);
+  if (!count) return <span className="task-time">已处理 {done}</span>;
+  return <ProgressBar {...count} status={String(job.status)} />;
 }
 function ProgressBar({
   done,
   total,
-  published = null,
+  published,
+  text,
   status,
 }: {
   done: number;
   total: number;
-  /** “全文 n” after the numbers (page specs “任务”); null leaves it out. */
-  published?: number | null;
+  /** “全文 n” after the numbers (page specs “任务”); absent leaves it out. */
+  published?: number;
+  /** The numbers in their own words (“全文 8 · 已译 5 / 20”). */
+  text?: string;
   status: string;
 }) {
   return (
-    <span className="task-progress">
+    <span className="task-progress" data-lanes={text ? "" : undefined}>
       <span className="task-progress-track" aria-hidden="true">
         <i
           className="ui-tone-fill"
@@ -601,10 +606,30 @@ function ProgressBar({
         />
       </span>
       <span className="task-time">
-        {done}/{total}
-        {published !== null ? ` · 全文 ${published}` : null}
+        {text ??
+          `${done}/${total}${published !== undefined ? ` · 全文 ${published}` : ""}`}
       </span>
     </span>
+  );
+}
+/** Why a task waits for the parsing service, with the way to it for who runs it. */
+function ParserPause() {
+  const member = useAccount().data?.role === "member";
+  return (
+    <p className="task-notice" role="status">
+      {PARSER_PAUSE_NOTE}
+      {member ? null : (
+        <Button
+          variant="text"
+          size="inline"
+          onPress={() =>
+            navigate({ view: "set", setting: "fulltext", literature: null })
+          }
+        >
+          前往设置
+        </Button>
+      )}
+    </p>
   );
 }
 /** What a refused control means, in words (31.6). */
@@ -736,6 +761,7 @@ export function TaskDetails({ id }: { id: string }) {
           {notice}
         </p>
       ) : null}
+      {parserPaused(state) ? <ParserPause /> : null}
       {task.runtime_failure ? (
         <ErrorNotice message={task.runtime_failure} />
       ) : null}
@@ -788,7 +814,7 @@ export function TaskDetails({ id }: { id: string }) {
           </ul>
         </Card>
       ) : null}
-      <TaskRun id={id} targets={rowsShown} />
+      <TaskRun id={id} targets={rowsShown} at={task.targets} />
       {processor &&
       collection &&
       typeof collection.collection_id === "string" ? (

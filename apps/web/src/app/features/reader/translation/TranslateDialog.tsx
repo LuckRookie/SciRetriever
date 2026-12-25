@@ -18,7 +18,7 @@ import {
 } from "../../../data/progress-tasks.js";
 
 const refusals: Readonly<Record<string, string>> = {
-  "translation-needs-proofread": "本文献尚无已校对的全文，解析全文后可翻译。",
+  "translation-needs-text": "本文献尚无全文，请先解析。",
   "archive-busy": "全文正在解析，完成后即可翻译。",
 };
 const numbers = (range: unknown) =>

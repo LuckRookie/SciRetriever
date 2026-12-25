@@ -35,7 +35,6 @@ import {
   rememberReading,
 } from "../../../reading/state.js";
 import {
-  describeVersion,
   openReading,
   readDocument,
   resolveReadingSources,
@@ -107,9 +106,17 @@ import {
   translationLanguage,
 } from "./input/translation-language.js";
 import { useProgressOf } from "../../data/progress.js";
+import {
+  translatedFromDraft,
+  translationRunning,
+  translationStamp,
+} from "../../../reading/translation-state.js";
+import type { ArchiveMode } from "../library/ArchiveDialog.js";
+import { usePaperTranslation } from "./translation/use-paper-translation.js";
 import { TranslateDialog } from "./translation/TranslateDialog.js";
 import { useReferenceAdded } from "./ReferenceAdded.js";
 import {
+  TRANSLATION_DEFAULT_LANGUAGE,
   TRANSLATION_LANGUAGES,
   type TranslationLanguage,
 } from "@sciretriever/contracts";
@@ -154,8 +161,6 @@ import "./attachments/attachments.css";
 import { DraftDoubt } from "./DraftDoubt.js";
 import {
   createReaderEngines,
-  duration,
-  easing,
   loadProgress,
   viewOf,
   type ReaderIssue,
@@ -163,6 +168,7 @@ import {
   type ReaderUpdate,
   type ViewUi,
 } from "./engines.js";
+import { duration, easing } from "./motion-tokens.js";
 import { createPreparingStore, ReaderPreparing } from "./ReaderPreparing.js";
 import { ReaderPageHeader, type HeaderLine } from "./ReaderPageHeader.js";
 import { pageColumn, sheetGeometry, topBarLayout } from "./geometry.js";
@@ -291,6 +297,7 @@ export default function Reader() {
     [textLevel, setTextLevel] = useState<ViewUi["textLevel"]>(null),
     [ready, setReady] = useState(false),
     [operation, setOperation] = useState<string | null>(null),
+    [archiveMode, setArchiveMode] = useState<ArchiveMode>("translate"),
     [runner, setRunner] = useState(false),
     [zoomImage, setZoomImage] = useState<{ src: string; alt: string } | null>(
       null,
@@ -363,6 +370,7 @@ export default function Reader() {
    * wherever such a control is drawn; restoring brings them back in place.
    */
   const readOnly = !!detail.data?.deleted_at;
+  const canArchive = !!api.workspace.capabilities.maintenance && !readOnly;
   const restoration = useRestore(() => "已恢复");
   // A reference added from the PDF's preview (spec 3.5): its prompt.
   const referenceAdded = useReferenceAdded(detail.data?.folder_ids ?? []);
@@ -509,43 +517,24 @@ export default function Reader() {
   const [readerPage] = useState(() => ++readerPages);
   const openingName = `${readerPage}|${id}|${materialKey}|${revision}`;
   useLayoutEffect(() => openReading(openingName), [openingName]);
-  const summaryRead = useRef("");
-  const translationQuery = useQuery({
-    queryKey: [
-      "document",
-      "translation-summary",
-      documentRef?.document_version_id ?? null,
-      chosenLanguage,
-    ],
-    enabled: !!documentRef,
-    retry: false,
-    // Asked anew on every opening, as the engines ask: what is published
-    // after the version (translation, layers) may have come meanwhile.
-    staleTime: 0,
-    refetchOnMount: "always",
-    queryFn: async ({ signal }) => {
-      const request = {
-        document_version_id: documentRef!.document_version_id,
-        ...(chosenLanguage ? { target_language: chosenLanguage } : {}),
-      };
-      // The opening's answer the first time; asked anew after it (while a
-      // translation is being made, the state is read again and again).
-      const read = `${openingName}|${JSON.stringify(request)}`,
-        fresh = summaryRead.current === read;
-      summaryRead.current = read;
-      const described = await describeVersion(
-        { api, signal },
-        request,
-        "asked",
-        fresh,
-      );
-      return {
-        translation: described.translation ?? null,
-        level: described.text_level ?? ("proofread" as const),
-        layers: described.layers ?? null,
-        languages: described.translation_languages ?? [],
-      };
-    },
+  // This paper's work in “进行中”, whoever started it: its menu items and
+  // the line under the page header say how it goes.
+  const translatingItem = useProgressOf(id, "translate"),
+    acquiringItem = useProgressOf(id, "acquire"),
+    parsingItem = useProgressOf(id, "parse");
+  const [update, setUpdate] = useState<ReaderUpdate | null>(null);
+  const {
+    query: translationQuery,
+    summary: translationSummary,
+    shownVersion,
+  } = usePaperTranslation({
+    api,
+    document: documentRef,
+    language: chosenLanguage,
+    opening: openingName,
+    working: !!parsingItem || !!translatingItem,
+    offered: update !== null,
+    onPublished: () => retry((value) => value + 1),
   });
   // Reading-experience 3: a proofread text with layers is an annotated copy,
   // unless its layers could not be read.
@@ -570,7 +559,8 @@ export default function Reader() {
   versionRef.current = documentRef?.document_version_id ?? null;
   const routeLayer = useRef<ReadingLayer>(route.layer);
   routeLayer.current = route.layer;
-  const translationSummary = translationQuery.data?.translation ?? null;
+  /** The translation is still being made, and how far it is. */
+  const translationMade = translationRunning(translationSummary);
   const translationKnown =
     !documentRef || translationQuery.isSuccess || translationQuery.isError;
   // Why there is nothing to read in translation: by the state, and for none
@@ -582,24 +572,20 @@ export default function Reader() {
     ? null
     : translationUnread
       ? "无法读取译文状态"
-      : chosenLanguage &&
-          translationSummary?.state === "none" &&
-          translationQuery.data?.level === "proofread"
-        ? `本文献尚无${languageName(chosenLanguage)}译文，可在“更多 → 译文语言”中翻译。`
-        : translationUnavailable(
-            translationSummary?.state ?? null,
-            translationSummary?.target_language ?? "zh-Hans",
-            translationQuery.data?.level ?? null,
-          );
+      : translationUnavailable(
+          translationSummary?.state ?? null,
+          translationSummary?.target_language ??
+            chosenLanguage ??
+            TRANSLATION_DEFAULT_LANGUAGE,
+          translationQuery.data?.level ?? null,
+          canArchive,
+        );
   const [translateTo, setTranslateTo] = useState<TranslationLanguage | null>(
     null,
   );
   // A translation asked for here: until it can be read, the paper's
   // translation state is read again now and then.
   const [translating, setTranslating] = useState<string | null>(null);
-  // This paper's work in “进行中”: its menu items say “翻译中”, “获取中”.
-  const translatingItem = useProgressOf(id, "translate"),
-    acquiringItem = useProgressOf(id, "acquire");
   // Another language: the text is read again in it, the PDF's pages too.
   const languageSeen = useRef(chosenLanguage);
   useEffect(() => {
@@ -607,37 +593,6 @@ export default function Reader() {
     languageSeen.current = chosenLanguage;
     retry((value) => value + 1);
   }, [chosenLanguage]);
-  // Building the paper publishes its translation and reading layers after
-  // the version (technical 04 §9.3): when they come while it is open, the
-  // engines read the version again so the notes and layers are there, not
-  // only the depth bar.
-  const publishedKey = translationQuery.data
-    ? [
-        documentRef?.document_version_id,
-        translationQuery.data.translation?.state,
-        translationQuery.data.layers?.state,
-        translationQuery.data.layers?.points,
-      ].join("|")
-    : null;
-  const publishedSeen = useRef<string | null>(null);
-  // While a new text version is only offered (“有新版本文本。”), the text on
-  // screen is the older one: what is published for the new version waits
-  // for “切换”, and background refresh never replaces the text shown
-  // (reading-experience 5.2).
-  const offering = useRef(false);
-  useEffect(() => {
-    if (publishedKey === null) return;
-    const before = publishedSeen.current;
-    publishedSeen.current = publishedKey;
-    // The same version, something new published: read it again.
-    if (
-      before !== null &&
-      before !== publishedKey &&
-      before.split("|")[0] === publishedKey.split("|")[0] &&
-      !offering.current
-    )
-      retry((value) => value + 1);
-  }, [publishedKey]);
   useEffect(() => {
     if (!translating) return;
     const timer = setInterval(() => void translationQuery.refetch(), 5000);
@@ -991,7 +946,7 @@ export default function Reader() {
       translationSummary?.target_language ??
       translation.settings.language,
     notify,
-    documentRef?.document_version_id ?? null,
+    shownVersion,
   );
   const fullTextLayer = useRef<FullTextLayer | null>(null),
     fullTextMode = useRef(fullText.mode),
@@ -1056,6 +1011,8 @@ export default function Reader() {
   marksActive.current = marks.active;
   const detailRef = useRef(detail.data);
   detailRef.current = detail.data;
+  const canArchiveRef = useRef(canArchive);
+  canArchiveRef.current = canArchive;
   // The latest step of whichever view is being prepared, shown or still off screen.
   const [preparingStore] = useState(createPreparingStore);
   const [shown, setShown] = useState<ViewUi["shown"]>(null),
@@ -1070,12 +1027,44 @@ export default function Reader() {
   useEffect(() => {
     if (prepared) window.dispatchEvent(new Event(READER_PAINTED));
   }, [prepared]);
-  const [update, setUpdate] = useState<ReaderUpdate | null>(null),
-    [note, setNote] = useState<string | null>(null),
+  const [note, setNote] = useState<string | null>(null),
     [historyBack, setHistoryBack] = useState<{ label: string } | null>(null);
-  offering.current = update !== null;
   const changeModeRef = useRef<(value: string) => void>(() => {});
   const coverRef = useRef<() => void>(() => {});
+  // ADR 0089: what is newly translated shows in its place, in the reading
+  // copy and on the PDF's translated pages, those in view first; the others
+  // when they come into view.
+  const madeStamp = translationStamp(translationSummary),
+    twinPage = (paired && mode === "doc" ? besidePdf?.page : pdf?.page) ?? null,
+    refreshPages = fullText.refresh;
+  const summaryNow = useRef(translationSummary);
+  summaryNow.current = translationSummary;
+  useEffect(() => {
+    const summary = summaryNow.current,
+      current = frame.current;
+    if (!summary || !current?.refreshTranslation) return;
+    let again: ReturnType<typeof setTimeout> | null = null;
+    const read = (last: boolean) =>
+      void current.refreshTranslation!(summary).catch(() => {
+        // Read once more in a while; what shows stays.
+        if (!last) again = setTimeout(() => read(true), 3000);
+      });
+    read(false);
+    return () => {
+      if (again) clearTimeout(again);
+    };
+  }, [madeStamp, ready, viewToken]);
+  useEffect(() => {
+    fullTextLayer.current?.setRunning(translationMade);
+  }, [translationMade, ready, viewToken]);
+  useEffect(() => {
+    if (!madeStamp) return;
+    const n = twinPage;
+    void refreshPages(
+      n === null ? [] : [n, n + 1, n - 1].filter((v) => v >= 1),
+      madeStamp,
+    );
+  }, [madeStamp, twinPage, refreshPages]);
   // ADR 0071: the PDF beside the reading copy is an engine of its own, in a
   // scroll area of its own; it reads the same material and shows its PDF.
   const companionFrame = useRef<ReaderFrame | null>(null),
@@ -1172,6 +1161,8 @@ export default function Reader() {
       marksActive: () => marksActive.current,
       attachMarks: (host, material, onJump) =>
         marksAttach.current(host, material, onJump),
+      proofread: () =>
+        canArchiveRef.current ? () => askArchive.current("proofread") : null,
       // “在原文里看” on the translated page (spec 3.5): beside the original
       // the place is shown at once; over it, the original comes back first.
       openMark: (markId) => {
@@ -1446,16 +1437,28 @@ export default function Reader() {
   // the way to make it where this deployment can.
   const withoutText =
     mode === "pdf" && !!sources.data?.material && !sources.data.document;
-  const canArchive = !!api.workspace.capabilities.maintenance && !readOnly;
-  // ADR 0072: the reader asked for a translation this paper lacks, in a
-  // language it can be translated into.
+  // ADR 0072: a full text without a translation in the language read here;
+  // where the reader reads translations, the line under the header offers it.
   const missingLanguage =
-    chosenLanguage &&
-    chosenText !== "original" &&
-    translationSummary?.state === "none" &&
-    translationQuery.data?.level === "proofread" &&
-    (mode === "doc" || mode === "pdf")
-      ? chosenLanguage
+      translationSummary?.state === "none" && (mode === "doc" || mode === "pdf")
+        ? translationSummary.target_language
+        : null,
+    offeredLanguage = chosenText === "original" ? null : missingLanguage;
+  /** “解析全文” opened on one of its ways; while it runs, how it goes. */
+  const askArchive = useRef<(mode: ArchiveMode) => void>(() => {});
+  askArchive.current = (way) => {
+    if (parsingItem) return shell.notify(parsingItem.stage);
+    setArchiveMode(way);
+    setOperation("archive");
+  };
+  const parsingLine = parsingItem
+    ? parsingItem.count
+      ? "正在解析全文"
+      : parsingItem.stage
+    : null;
+  const madeLine =
+    translationMade && translationSummary
+      ? `正在翻译 ${translationSummary.translated.toLocaleString()} / ${translationSummary.units.toLocaleString()} 段`
       : null;
   const deletedAt = detail.data?.deleted_at ?? null;
   const restoreRef = useRef(() => {});
@@ -1494,38 +1497,41 @@ export default function Reader() {
                       run: () => void refetchTranslation(),
                     },
                   }
-                : missingLanguage
-                  ? {
-                      transient: false,
-                      text:
-                        translating === missingLanguage
-                          ? `正在翻译为${languageName(missingLanguage)}`
-                          : `本文献尚无${languageName(missingLanguage)}译文。`,
-                      ...(canArchive &&
-                      translating !== missingLanguage &&
-                      !translateRunning
-                        ? {
-                            action: {
-                              label: "翻译本文献",
-                              run: () => setTranslateTo(missingLanguage),
-                            },
-                          }
-                        : {}),
-                    }
-                  : withoutText
+                : madeLine
+                  ? { transient: false, text: madeLine }
+                  : offeredLanguage &&
+                      (!parsingLine || translating === offeredLanguage)
                     ? {
                         transient: false,
-                        text: "尚未生成读本",
-                        ...(canArchive
+                        text:
+                          translating === offeredLanguage
+                            ? `正在翻译为${languageName(offeredLanguage)}`
+                            : `本文献尚无${languageName(offeredLanguage)}译文。`,
+                        ...(canArchive &&
+                        translating !== offeredLanguage &&
+                        !translateRunning
                           ? {
                               action: {
-                                label: "解析全文",
-                                run: () => setOperation("archive"),
+                                label: "翻译本文献",
+                                run: () => setTranslateTo(offeredLanguage),
                               },
                             }
                           : {}),
                       }
-                    : null,
+                    : withoutText
+                      ? {
+                          transient: false,
+                          text: parsingLine ?? "尚未生成读本",
+                          ...(canArchive && !parsingLine
+                            ? {
+                                action: {
+                                  label: "解析并翻译",
+                                  run: () => askArchive.current("translate"),
+                                },
+                              }
+                            : {}),
+                        }
+                      : null,
     [
       deletedAt,
       note,
@@ -1534,7 +1540,9 @@ export default function Reader() {
       sourceNote,
       withoutText,
       canArchive,
-      missingLanguage,
+      madeLine,
+      parsingLine,
+      offeredLanguage,
       translating,
       translateRunning,
       translationUnread,
@@ -2533,6 +2541,7 @@ export default function Reader() {
     if (!twins || !left) return;
     twins.setLayout(fullText.layout);
     twins.setPages(fullText.pages);
+    twins.setRunning(translationMade);
     twins.setMarks([]);
     const want = fullText.mode === "only" ? "only" : "off";
     if (companionApplied.current.get(twins) === want) return;
@@ -2546,6 +2555,7 @@ export default function Reader() {
     fullText.pages,
     fullText.layout,
     fullText.mode,
+    translationMade,
     companionToken,
   ]);
   // Spec 1.6: a proofread text's figures, listed after the headings of the
@@ -4328,6 +4338,16 @@ export default function Reader() {
                     narrow={barWidth > 0 ? narrowBar : narrowTop}
                     pdf={pdf}
                     level={textLevel}
+                    fromDraft={
+                      shown.kind === "pdf" &&
+                      fullText.mode !== "off" &&
+                      translatedFromDraft(translationSummary)
+                    }
+                    onProofread={
+                      canArchive && !parsingItem
+                        ? () => askArchive.current("proofread")
+                        : null
+                    }
                     reading={shown.kind === "doc" ? readingText : "original"}
                     back={
                       historyBack
@@ -4385,8 +4405,10 @@ export default function Reader() {
                   {...(canArchive
                     ? {
                         action: (
-                          <Button onPress={() => setOperation("archive")}>
-                            解析全文
+                          <Button
+                            onPress={() => askArchive.current("translate")}
+                          >
+                            解析并翻译
                           </Button>
                         ),
                       }
@@ -4471,6 +4493,7 @@ export default function Reader() {
       {operation && (
         <OperationDialog
           kind={operation}
+          mode={archiveMode}
           ids={[id]}
           {...(detail.data ? { label: `《${paperTitle(detail.data)}》` } : {})}
           onClose={() => setOperation(null)}

@@ -536,6 +536,22 @@
     line-height: 1.5;
     color: var(--fg2);
   }
+  /* “校对全文” ends the note: an action in a line is in the pen's colour
+     (design core rule 10). */
+  .react-reader .reading-draft-proofread {
+    margin-inline-start: var(--space-2);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--blue);
+    font: inherit;
+    cursor: pointer;
+  }
+  .react-reader .reading-draft-proofread:focus-visible {
+    outline: none;
+    border-radius: var(--radius-xs);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
   .react-reader .reading-resource img {
     display: block;
     max-width: 100%;

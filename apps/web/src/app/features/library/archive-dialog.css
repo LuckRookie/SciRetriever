@@ -1,0 +1,12 @@
+@layer pages {
+  /* The way chosen, and under it what that way does. */
+  .archive-way {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-3);
+    margin-block: var(--space-4);
+  }
+  .archive-way > p {
+    margin: 0;
+  }
+}

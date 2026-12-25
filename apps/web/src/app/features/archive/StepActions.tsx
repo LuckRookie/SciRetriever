@@ -13,7 +13,7 @@ import { record } from "../../data/wire.js";
 import { errorMessage } from "../../strings.js";
 
 const stepLabels = {
-  proofread: "校订",
+  proofread: "校对",
   render: "全文发布",
   structure: "章节注释",
   references: "引用关系",

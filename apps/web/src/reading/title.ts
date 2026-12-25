@@ -74,3 +74,14 @@ export function appendTitle(target: HTMLElement, parts: readonly TitlePart[]) {
     target.append(element);
   }
 }
+/** Titles compared as a reader sees them: case, spacing, a final stop aside. */
+export const sameTitle = (a: string, b: string) => {
+  const plain = (text: string) =>
+    text
+      .normalize("NFKC")
+      .replace(/\s+/gu, " ")
+      .trim()
+      .replace(/[.。:：]$/u, "")
+      .toLowerCase();
+  return !!plain(a) && plain(a) === plain(b);
+};

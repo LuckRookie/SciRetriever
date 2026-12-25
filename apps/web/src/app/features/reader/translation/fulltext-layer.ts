@@ -25,8 +25,9 @@ import {
 } from "../../../../reading/mark-locate.js";
 import type { PdfPageView } from "../../../../reading/contract.js";
 import { markdown } from "../../../../reading/markdown.js";
-import { originalPdfText } from "../../../../reading/marks.js";
 import { acquireCleanPdf, warmCleanPdf } from "./clean-pdf.js";
+import { createPageSwaps } from "./page-swaps.js";
+import { watchTwinSelection } from "./twin-selection.js";
 import type {
   TranslatedPageState,
   TranslatedPages,
@@ -237,10 +238,6 @@ const blockInfo = new WeakMap<Element, TranslatedBlock>();
  * whose words lie there.
  */
 const partOf = new WeakMap<Element, readonly [number, number]>();
-/** The text a selection may begin in on the PDF: a translated page, or an original's text layer. */
-const TEXT = ".ft-twin, .textLayer";
-const elementOf = (node: Node) =>
-  node instanceof Element ? node : node.parentElement;
 /** The translated block an element of the page lies in, if any. */
 export function translatedBlock(el: Element | null): {
   element: HTMLElement;
@@ -392,6 +389,14 @@ function notes(
   pop.style.top = `${Math.max(8, Math.min(at.top, innerHeight - size.height - 8))}px`;
   pop.querySelector<HTMLElement>(".ft-mark-go")?.focus();
 }
+/** “n 段未放置”, the translations left out on hover. */
+function unplacedNote(blocks: readonly FullTextBlock[]) {
+  const note = document.createElement("div");
+  note.className = "ft-unplaced";
+  note.textContent = `${blocks.length} 段未放置`;
+  note.title = blocks.map((b) => b.translation).join("\n\n");
+  return note;
+}
 /**
  * The translated page beside each PDF page (ADR 0051, ADR 0083): the clean
  * PDF's page (the paper's own page with the translated lines' text
@@ -412,9 +417,12 @@ export function createFullTextLayer(
   let marks: readonly ReadingMark[] = [],
     mode: FullTextMode = "off",
     pageWidth = "",
+    /** The translation is still being made (ADR 0089). */
+    running = false,
     source: TranslatedPageSource = { state: "pending" },
     /** Stops listening to the pages' reader. */
     unlisten: (() => void) | null = null;
+  const swaps = createPageSwaps();
   /** Each drawn page's clean PDF, open while the page is drawn. */
   const cleanDocs = new Map<
     number,
@@ -459,75 +467,7 @@ export function createFullTextLayer(
     painting = new Map<number, { scale: number; cancel: () => void }>(),
     /** Whether each twin's translation is set (or has nothing to wait for). */
     contentReady = new Map<number, boolean>();
-  /*
-   * Spec 3.5: a selection stays on the translated pages or off them. Where
-   * the press falls decides which text can be selected until the next
-   * press: the translated blocks, or the original's text layers.
-   */
-  const pressed = (event: PointerEvent) => {
-    const root = container(),
-      target = event.target as Element | null;
-    if (!root || !target?.closest || !root.contains(target)) return;
-    const twin = !!target.closest(".ft-twin");
-    if (twin === (root.dataset.selectIn === "twin")) return;
-    if (twin) root.dataset.selectIn = "twin";
-    else delete root.dataset.selectIn;
-  };
-  document.addEventListener("pointerdown", pressed, true);
-  /*
-   * Text that cannot be selected still lies inside a range that passes it:
-   * dragged from an original page over its translated page, the browser
-   * puts the selection's end past the page (in the spine), the translation
-   * inside it. So the end is kept where it may be: on the kind of text the
-   * selection began on (translated pages, or text layers), else at the edge
-   * of the block of text it began in.
-   */
-  const keep = () => {
-    const root = container(),
-      s = getSelection();
-    if (mode === "off" || !root || !s?.anchorNode || !s.focusNode) return;
-    if (s.isCollapsed) return;
-    const from = elementOf(s.anchorNode);
-    const own = from && root.contains(from) && from.closest(TEXT);
-    if (!own) return;
-    const kind = own.classList.contains("ft-twin") ? ".ft-twin" : ".textLayer";
-    const to = elementOf(s.focusNode);
-    if (to && root.contains(to) && to.closest(kind)) return;
-    const start = document.createRange();
-    start.setStart(s.anchorNode, s.anchorOffset);
-    const forward = start.comparePoint(s.focusNode, s.focusOffset) >= 0;
-    // A translated page's text is its blocks; not its count of blocks left out.
-    const blocks =
-      kind === ".ft-twin"
-        ? own.querySelectorAll(".ft-block[data-leaf-id]")
-        : null;
-    const edge = document.createRange();
-    edge.selectNodeContents(
-      blocks?.length ? blocks[forward ? blocks.length - 1 : 0]! : own,
-    );
-    s.setBaseAndExtent(
-      s.anchorNode,
-      s.anchorOffset,
-      forward ? edge.endContainer : edge.startContainer,
-      forward ? edge.endOffset : edge.startOffset,
-    );
-  };
-  document.addEventListener("selectionchange", keep);
-  // Copied from the original across a page break, the translated page the
-  // selection passes stays out (spec 3.5); the menu's “复制” reads the same.
-  const onCopy = (event: ClipboardEvent) => {
-    const root = container(),
-      s = getSelection();
-    if (mode === "off" || !root || !event.clipboardData) return;
-    if (!s?.rangeCount || s.isCollapsed) return;
-    const range = s.getRangeAt(0);
-    if (!root.contains(range.startContainer)) return;
-    const text = originalPdfText(range);
-    if (text === null) return;
-    event.clipboardData.setData("text/plain", text);
-    event.preventDefault();
-  };
-  document.addEventListener("copy", onCopy);
+  const letSelection = watchTwinSelection(container, () => mode !== "off");
   /** This layer's marks drawn on aligned translated words, by page (ADR 0076). */
   const drawnMarks = new Map<number, TwinMark[]>();
   twinMarks.add(drawnMarks);
@@ -736,6 +676,7 @@ export function createFullTextLayer(
     bases.delete(view.page);
     contentReady.delete(view.page);
     stopPainting(view.page);
+    swaps.end(view.page);
     letClean(view.page);
     sourcePlaces.delete(view.page);
     if (drawnMarks.delete(view.page)) paintTwinMarks();
@@ -880,11 +821,14 @@ export function createFullTextLayer(
         await render.promise;
         if (stopped || !twin.isConnected) return;
         painting.delete(n);
-        setPicture(twin, canvas);
-        bases.set(n, { kind: "clean", scale, key });
-        settle(n, twin);
+        swaps.paint(n, key, () => {
+          setPicture(twin, canvas);
+          bases.set(n, { kind: "clean", scale, key });
+          settle(n, twin);
+        });
       } catch {
         if (stopped) return;
+        swaps.end(n);
         // The clean page cannot be drawn: the original, said so.
         painting.delete(n);
         built.delete(n);
@@ -1017,8 +961,9 @@ export function createFullTextLayer(
       for (const el of stale) el.remove();
       twin.append(flow, dots);
     };
-    const known = fitted.get(fitKey);
-    if (known && known.length === sets.length) {
+    const known = fitted.get(fitKey),
+      swap = swaps.to(n, key);
+    if (known && known.length === sets.length && !swap) {
       sets.forEach((set, i) => refitGroup(set, known[i]!));
       mark(known);
       put();
@@ -1039,9 +984,13 @@ export function createFullTextLayer(
         facesIn = all;
         return alive() ? fitLater(n, alive, fitPageSteps(sets)) : null;
       })
-      .then((got) => {
+      .then(async (got) => {
         if (!got || !alive()) return false;
         fitted.set(fitKey, got);
+        const show = await swap?.painted;
+        if (!alive()) return false;
+        if (swap) swaps.done(n, swap);
+        show?.();
         mark(got);
         put();
         return true;
@@ -1130,6 +1079,9 @@ export function createFullTextLayer(
     const layout = what.kind === "clean" ? what.layout : null;
     // The picture underneath, drawn again only when the page's size changed.
     // A page not ready shows neither an older drawing nor its original.
+    const was = bases.get(n),
+      from = was?.kind === "clean" && data.has(n) ? was.key : null;
+    swaps.turn(n, from, what.kind === "clean" ? what.key : null);
     if (what.kind === "pending") {
       stopPainting(n);
       twin.querySelector(":scope > canvas")?.remove();
@@ -1313,13 +1265,8 @@ export function createFullTextLayer(
         );
         return inPrint(b.source, printed);
       });
-      if (unplaced.length) {
-        const badge = document.createElement("div");
-        badge.className = "ft-unplaced";
-        badge.textContent = `${unplaced.length} 段未放置`;
-        badge.title = unplaced.map((b) => b.translation).join("\n\n");
-        twin.append(badge);
-      }
+      // Being translated, a page's words may be ahead of its layout.
+      if (unplaced.length && !running) twin.append(unplacedNote(unplaced));
       contentReady.set(n, true);
       settle(n, twin);
     };
@@ -1519,6 +1466,13 @@ export function createFullTextLayer(
       takeSource(next);
       for (const n of inView()) draw(n);
     },
+    /** Whether the translation is still being made; once it is not, what could not be placed is said. */
+    setRunning(next: boolean) {
+      if (next === running) return;
+      running = next;
+      built.clear();
+      if (mode !== "off") for (const n of inView()) draw(n);
+    },
     setMarks(next: readonly ReadingMark[]) {
       marks = next;
       if (mode !== "off") for (const n of inView()) draw(n);
@@ -1541,9 +1495,7 @@ export function createFullTextLayer(
       drawnMarks.clear();
       paintTwinMarks();
       sourcePlaces.clear();
-      document.removeEventListener("pointerdown", pressed, true);
-      document.removeEventListener("selectionchange", keep);
-      document.removeEventListener("copy", onCopy);
+      letSelection();
       for (const view of views.values()) clear(view);
       views.clear();
       data.clear();
@@ -1564,7 +1516,6 @@ export function createFullTextLayer(
       const root = container();
       if (root) {
         delete root.dataset.fulltext;
-        delete root.dataset.selectIn;
       }
     },
   };

@@ -76,7 +76,7 @@ export function runningJournal(paper: LiteratureSearchItem): string | null {
 }
 
 /**
- * What shows and on which text (spec 1.2): the text's grade (初稿, 校订稿)
+ * What shows and on which text (spec 1.2): the text's grade (未校对, 已校对)
  * comes with plan 21's 10.3; no version number is written. In the PDF the
  * page number is a text button: pressed, it becomes a field, and the page
  * typed there is opened.
@@ -89,6 +89,8 @@ export function ViewText({
   scaleText,
   pageEdit,
   layer,
+  fromDraft = false,
+  onProofread = null,
 }: {
   kind: "doc" | "pdf";
   pdf: PdfControls | null;
@@ -97,6 +99,8 @@ export function ViewText({
   scaleText: string | null;
   pageEdit: number;
   layer: HeaderLayer | null;
+  fromDraft?: boolean;
+  onProofread?: (() => void) | null;
 }) {
   const [editing, setEditing] = useState(false);
   // `G` and “跳到页码…” put the focus in the page field (spec 1.8.4).
@@ -177,6 +181,20 @@ export function ViewText({
         </button>
       )}{" "}
       · {zoom}
+      {fromDraft ? (
+        <>
+          {" · 译自未校对的全文"}
+          {onProofread ? (
+            <button
+              type="button"
+              className="reader-page-header-action"
+              onClick={onProofread}
+            >
+              校对全文
+            </button>
+          ) : null}
+        </>
+      ) : null}
     </span>
   );
 }
@@ -212,6 +230,8 @@ export function ReaderPageHeader({
   reading = "original",
   layer = null,
   head = null,
+  fromDraft = false,
+  onProofread = null,
 }: {
   kind: "doc" | "pdf";
   /** The full text's level, once read (reading-experience 1.2, 3.4). */
@@ -236,6 +256,10 @@ export function ReaderPageHeader({
    * section at the reading place, centred, and its PDF page, at the right.
    */
   head?: { section: string | null; page: number | null } | null;
+  /** The PDF's translated pages come from a text nobody proofread (ADR 0089). */
+  fromDraft?: boolean;
+  /** “校对全文” beside it; null where it cannot be asked for. */
+  onProofread?: (() => void) | null;
 }) {
   const [faded, setFaded] = useState<HeaderLine | null>(null);
   useEffect(() => {
@@ -298,6 +322,8 @@ export function ReaderPageHeader({
           scaleText={scaleText}
           pageEdit={pageEdit}
           layer={layer}
+          fromDraft={fromDraft}
+          onProofread={onProofread}
         />
       </span>
       {kind === "doc" ? (

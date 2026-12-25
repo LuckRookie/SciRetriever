@@ -858,14 +858,15 @@ it("reads a draft as the default text: its level, its note, no editing, its doub
         w.page.locator(`${shown} .reader-page-header-view`).innerText(),
       )
       .toBe("全文 · 未校对");
+    // It ends in the way to have it proofread (ADR 0089).
     expect(
       await w.page.locator(`${shown} .reading-long-document`).innerText(),
-    ).toBe("全文 · 未校对：文字可能含解析错误；以 PDF 为准");
+    ).toMatch(/^全文 · 未校对：文字可能含解析错误；以 PDF 为准\s*校对全文$/u);
     // The information panel: each part's level, and why there is no editing.
     const information = w.page.locator(".reader-information");
     await expect.poll(() => information.innerText()).toContain("全文未校对");
     expect(await information.innerText()).toContain(
-      "未校对的全文不接受改字，解析全文并校对后再修改",
+      "未校对的全文不接受改字，校对后再修改",
     );
     await w.page.getByRole("button", { name: "更多", exact: true }).click();
     expect(

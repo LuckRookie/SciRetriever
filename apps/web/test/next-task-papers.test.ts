@@ -94,7 +94,7 @@ it("lists a parse task's paper with its step times, links its Agent sessions nar
     for (const name of [
       "解析",
       "整理",
-      "校订",
+      "校对",
       "全文发布",
       "书目",
       "引用关系",
@@ -150,12 +150,12 @@ it("lists a parse task's paper with its step times, links its Agent sessions nar
       .waitFor();
     await expect.poll(() => filter.innerText()).toMatch(/^解析全文 · /u);
     const list = p.locator(".agent-session-list");
-    const proofread = list.getByRole("region", { name: "校订", exact: true });
+    const proofread = list.getByRole("region", { name: "校对", exact: true });
     await proofread.waitFor();
-    // The run's own calls (one each for 整理, 校订 and 书目) and the three
+    // The run's own calls (one each for 整理, 校对 and 书目) and the three
     // pages above: a step with several calls folds under its name and count.
     const toggle = proofread.getByRole("button", { expanded: false });
-    expect(await toggle.innerText()).toMatch(/^校订\s*4 次$/u);
+    expect(await toggle.innerText()).toMatch(/^校对\s*4 次$/u);
     await toggle.click();
     const pages = await proofread
       .locator(".ui-master-item-open")
@@ -395,7 +395,7 @@ it("says which step a running parse task is on, for one paper and for many, with
     await open();
     await expect
       .poll(() => headline.innerText(), { timeout: 20_000 })
-      .toBe("正在校订 · 第 5 / 18 页");
+      .toBe("正在校对 · 第 5 / 18 页");
     const bar = summary.locator(".task-summary-progress");
     expect(await bar.getAttribute("data-indeterminate")).toBe(null);
     expect(
@@ -405,7 +405,7 @@ it("says which step a running parse task is on, for one paper and for many, with
     ).toBeCloseTo((4 / 18) * 100, 2);
     const steps = summary.getByLabel("各步", { exact: true });
     expect(await steps.innerText()).toBe(
-      "解析 › 整理 57 秒 › 校订（18 页） › 全文发布 › 书目 › 引用关系 › 文献标签",
+      "解析 › 整理 57 秒 › 校对（18 页） › 全文发布 › 书目 › 引用关系 › 文献标签",
     );
     expect(
       await steps
@@ -423,7 +423,7 @@ it("says which step a running parse task is on, for one paper and for many, with
       .getByRole("listitem");
     const outcome = row.locator(".task-paper-outcome"),
       time = row.locator(".task-paper-time");
-    expect(await outcome.innerText()).toBe("正在校订 · 第 5 / 18 页");
+    expect(await outcome.innerText()).toBe("正在校对 · 第 5 / 18 页");
     const before = await time.innerText();
     await expect.poll(() => time.innerText()).not.toBe(before);
     const text = await panel.innerText();
@@ -445,14 +445,14 @@ it("says which step a running parse task is on, for one paper and for many, with
     ).toBe(1);
     await expect
       .poll(() => outcome.innerText(), { timeout: 20_000 })
-      .toBe("正在校订 · 第 5 / 18 页 · 可以先读：未校对的全文");
+      .toBe("正在校对 · 第 5 / 18 页 · 可以先读：未校对的全文");
     levels = { [paper]: "proofread" };
     await expect
       .poll(() => readable.innerText(), { timeout: 20_000 })
       .toMatch(/^可以先读：已校对的全文\s*打开阅读$/u);
     await expect
       .poll(() => outcome.innerText(), { timeout: 20_000 })
-      .toBe("正在校订 · 第 5 / 18 页 · 可以先读：已校对的全文");
+      .toBe("正在校对 · 第 5 / 18 页 · 可以先读：已校对的全文");
     await p.screenshot({ path: join(shots, "one-paper-readable.png") });
     const settled = reads.length;
     levels = { [paper]: "draft" };
@@ -482,7 +482,7 @@ it("says which step a running parse task is on, for one paper and for many, with
     await expect.poll(() => headline.innerText()).not.toBe(first);
     expect(await bar.getAttribute("data-indeterminate")).toBe("");
     expect(await steps.innerText()).toBe(
-      "解析 › 整理 › 校订 › 全文发布 › 书目 › 引用关系 › 文献标签",
+      "解析 › 整理 › 校对 › 全文发布 › 书目 › 引用关系 › 文献标签",
     );
     await p.screenshot({ path: join(shots, "one-paper-arrange.png") });
 
@@ -519,16 +519,16 @@ it("says which step a running parse task is on, for one paper and for many, with
     await expect
       .poll(() => outcomes.allInnerTexts(), { timeout: 20_000 })
       .toEqual([
-        "正在校订 · 第 5 / 18 页 · 可以先读：未校对的全文",
+        "正在校对 · 第 5 / 18 页 · 可以先读：未校对的全文",
         expect.stringMatching(/^正在整理 · 已 .+ · 可以先读：已校对的全文$/u),
-        "正在校订 · 第 3 / 9 页",
+        "正在校对 · 第 3 / 9 页",
         expect.stringMatching(/^正在整理 · 已 .+ · 可以先读：未校对的全文$/u),
         "完成",
       ]);
     await expect
       .poll(() => summary.locator(".task-summary-doing").innerText())
       .toBe(
-        "正在：《进行中的文献 1》 校订 5 / 18 页 · 《进行中的文献 2》 整理 · 《进行中的文献 3》 校订 3 / 9 页 · 等 1 篇",
+        "正在：《进行中的文献 1》 校对 5 / 18 页 · 《进行中的文献 2》 整理 · 《进行中的文献 3》 校对 3 / 9 页 · 等 1 篇",
       );
     expect(await summary.getByLabel("各步", { exact: true }).count()).toBe(0);
     await p.screenshot({ path: join(shots, "many-papers.png") });
@@ -545,7 +545,7 @@ it("says which step a running parse task is on, for one paper and for many, with
       .poll(() => summary.locator(".task-summary-doing").innerText(), {
         timeout: 20_000,
       })
-      .toBe("正在：《进行中的文献 51》 校订 5 / 18 页");
+      .toBe("正在：《进行中的文献 51》 校对 5 / 18 页");
 
     // The second lane translating and aligning together (batch review
     // 2026-12-15 M09): both steps named, in the task's line and on the row.

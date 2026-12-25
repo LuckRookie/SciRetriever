@@ -46,7 +46,7 @@ it("offers archiving for an unparsed paper, and archiving parses it first", asyn
     await expect.poll(() => info.innerText()).toContain("尚无全文");
     await expect
       .poll(() =>
-        info.getByRole("button", { name: "解析全文", exact: true }).count(),
+        info.getByRole("button", { name: "解析并翻译", exact: true }).count(),
       )
       .toBe(1);
     expect(
@@ -101,7 +101,8 @@ it("archives a paper straight from its PDF, then exposes ready state and metadat
         .count(),
     ).toBe(0);
     const build = await openArchive(p);
-    await build.getByRole("button", { name: /^解析全文 \d+ 篇$/u }).click();
+    await build.getByRole("tab", { name: "解析并校对", exact: true }).click();
+    await build.getByRole("button", { name: /^解析并校对 \d+ 篇$/u }).click();
     // The dialog closes; the run goes on in “进行中”.
     await build.waitFor({ state: "detached" });
     await p
@@ -141,36 +142,85 @@ it("archives a paper straight from its PDF, then exposes ready state and metadat
     await w.close();
   }
 }, 60000);
-it("parses into an unproofread full text only when that is chosen; full processing stays the default", async () => {
+it("offers three ways to parse, 解析并翻译 first, each with what it does, its own request and what it will use (ADR 0089)", async () => {
   const w = await unparsedWorkspace();
   try {
     const p = w.page;
     await libraryStatus(p, "有 PDF");
     await selectAllLoaded(p);
     const initial = w.env.parseCalls;
+    // The estimate of “解析并翻译”, as the server gives it (ADR 0089).
+    const estimated: unknown[] = [];
+    await p.route(
+      (url) => url.pathname === "/api/v1/query/usage-estimate",
+      async (route) => {
+        const { request } = route.request().postDataJSON() as {
+          request: { kind: string };
+        };
+        if (request.kind !== "parse-documents") return route.continue();
+        estimated.push(request);
+        await route.fulfill({
+          json: {
+            protocol_version: 1,
+            result: {
+              schema_version: 1,
+              kind: "parse-documents",
+              count: 1,
+              total_pdf_pages: 3,
+              total: {
+                input_tokens: { median: 11_250, p90: 11_250 },
+                output_tokens: { median: 5_700, p90: 5_700 },
+              },
+            },
+          },
+        });
+      },
+    );
     const build = await openArchive(p);
     const way = (name: string) => build.getByRole("tab", { name, exact: true });
-    expect(await way("完整处理").getAttribute("aria-selected")).toBe("true");
-    await build.getByRole("button", { name: /^解析全文 \d+ 篇$/u }).waitFor();
-    // Every step it will do is named, and the estimate lists how much of
-    // each before the one total (2-B4).
-    expect(await build.innerText()).toContain("并将译文与原文逐段对应");
+    expect(await build.getByRole("tab").allInnerTexts()).toEqual([
+      "解析并翻译",
+      "解析并校对",
+      "只解析",
+    ]);
+    // Reading it in one's own language soon is what most papers are parsed for.
+    expect(await way("解析并翻译").getAttribute("aria-selected")).toBe("true");
+    const estimate = build.getByLabel("启动前用量预估");
+    await estimate
+      .getByText("翻译约用 输入 11,250 / 输出 5,700 token")
+      .waitFor();
+    expect(await estimate.innerText()).toContain("1 篇文献 · 约 3 页");
+    expect(estimated).toEqual([
+      {
+        kind: "parse-documents",
+        request: {
+          selector: { kind: "literatures", literature_ids: [missingId] },
+          translate: { target_language: "zh-Hans" },
+        },
+      },
+    ]);
+    expect(await build.innerText()).toContain("译为简体中文");
+    await build.getByRole("button", { name: /^解析并翻译 \d+ 篇$/u }).waitFor();
+    // Proofreading does every step, and says how much of each (2-B4).
+    await way("解析并校对").click();
+    await build.getByRole("button", { name: /^解析并校对 \d+ 篇$/u }).waitFor();
     const steps = build.getByRole("list", { name: "各步工作量", exact: true });
-    await expect.poll(() => steps.innerText()).toContain("校订");
+    await expect.poll(() => steps.innerText()).toContain("校对");
     expect(await steps.innerText()).toContain("翻译");
-    await way("只形成未校对的全文").click();
+    await way("只解析").click();
     await expect.poll(() => build.innerText()).toContain("不调用模型");
     expect(await build.getByLabel("启动前用量预估").count()).toBe(0);
     const sent = p.waitForRequest(
       (r) =>
         r.method() === "POST" && new URL(r.url()).pathname === "/api/tasks",
     );
-    await build.getByRole("button", { name: /^解析 \d+ 篇$/u }).click();
-    const body: unknown = (await sent).postDataJSON();
+    await build.getByRole("button", { name: /^只解析 \d+ 篇$/u }).click();
+    const body = (await sent).postDataJSON() as Record<string, unknown>;
     expect(body).toMatchObject({
       kind: "parse-documents",
       selector: { kind: "literatures", literature_ids: [missingId] },
     });
+    expect(body).not.toHaveProperty("translate");
     await build.waitFor({ state: "detached" });
     // The parsing service reads the PDF; the full processing does not run.
     await expect

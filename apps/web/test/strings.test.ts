@@ -209,17 +209,20 @@ it("names the full text's readings and the translation step, and says why a pape
   ]);
   for (const state of ["complete", "partial"] as const)
     expect(translationUnavailable(state, "zh-Hans")).toBeNull();
-  expect(translationUnavailable("none", "zh-Hans")).toBe(
-    "译文在解析全文时产生",
+  // No full text yet: parsing gives both.
+  expect(translationUnavailable(null, "zh-Hans")).toBe(
+    "尚无全文，解析后可读译文",
   );
-  expect(translationUnavailable(null, "zh-Hans")).toBe("译文在解析全文时产生");
-  expect(translationUnavailable("none", "zh-Hans", "draft")).toBe(
-    "译文在解析全文时产生",
-  );
-  // A proofread text parsed before translating was a step.
-  expect(translationUnavailable("none", "zh-Hans", "proofread")).toBe(
-    "解析全文时尚未翻译；重新解析全文后可生成译文",
-  );
+  // A full text, proofread or not (ADR 0089), can be translated.
+  for (const level of ["draft", "proofread"] as const) {
+    expect(translationUnavailable("none", "zh-Hans", level, true)).toBe(
+      "本文献尚无简体中文译文，可在“更多 → 译文语言”中翻译",
+    );
+    // Where nothing can be asked for here, only that there is none.
+    expect(translationUnavailable("none", "zh-Hans", level)).toBe(
+      "本文献尚无简体中文译文",
+    );
+  }
   expect(translationUnavailable("stale", "zh-Hans", "proofread")).toBe(
     "全文已修改，译文尚未更新；重新解析全文后可更新译文",
   );
