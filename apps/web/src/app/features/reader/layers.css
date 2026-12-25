@@ -656,7 +656,7 @@
   }
   .rl-mu-s.rl-fig span {
     min-width: 0;
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     color: var(--fg2);
   }
@@ -1018,7 +1018,7 @@
     top: calc(100% + 3px * var(--mz));
     width: max-content;
     max-width: calc(180px * var(--mz));
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     font: 400 calc(12px * var(--mz)) / 1.35 var(--kai);
     color: var(--fg3);
@@ -1050,7 +1050,7 @@
   }
   .rl-mn-leaf .rl-t {
     min-width: 0;
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
   }
   .rl-mn-leaf .rl-no {

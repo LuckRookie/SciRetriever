@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { clippedText, clippedTextRemedy, isStyled } from "./clipped-text.mjs";
 import {
   ALGORITHM,
   baselineOf,
@@ -27,22 +28,26 @@ const git = (args) =>
   });
 
 // Tracked files and new ones not ignored: a file about to be added counts.
-const files = new Map(
-  git([
-    "ls-files",
-    "-z",
-    "--cached",
-    "--others",
-    "--exclude-standard",
-    "--",
-    "apps",
-    "packages",
-    "scripts",
-  ])
-    .split("\0")
-    .filter((file) => isCode(file) && existsSync(join(root, file)))
-    .map((file) => [file, readFileSync(join(root, file), "utf8")]),
-);
+const listed = git([
+  "ls-files",
+  "-z",
+  "--cached",
+  "--others",
+  "--exclude-standard",
+  "--",
+  "apps",
+  "packages",
+  "scripts",
+])
+  .split("\0")
+  .filter((file) => file && existsSync(join(root, file)));
+const read = (wanted) =>
+  new Map(
+    listed
+      .filter(wanted)
+      .map((file) => [file, readFileSync(join(root, file), "utf8")]),
+  );
+const files = read(isCode);
 
 // Merge-conflict lines (a lone “=======” is a Markdown heading, not one):
 // only the place and the kind are printed.
@@ -88,6 +93,13 @@ const loosen = process.argv.includes("--loosen");
 if (markers.length) {
   warn(`ratchet: merge-conflict lines (${seconds}s)`);
   for (const line of markers) warn(`  ${line}`);
+  process.exit(1);
+}
+const clipped = clippedText(read(isStyled));
+if (clipped.length) {
+  warn(`ratchet: an ellipsis that also cuts above and below (${seconds}s)`);
+  for (const line of clipped) warn(`  ${line}`);
+  warn(`  ${clippedTextRemedy}`);
   process.exit(1);
 }
 const baseline = existsSync(baselinePath)

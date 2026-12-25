@@ -43,7 +43,7 @@
     gap: var(--space-3);
   }
   .source-bar-name {
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
   }

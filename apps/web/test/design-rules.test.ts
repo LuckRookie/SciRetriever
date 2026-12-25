@@ -8,13 +8,14 @@ import {
   reachDesignSample,
 } from "./design-samples-pages.js";
 import { designSamplesAssets } from "./design-samples-assets.js";
+import { collectCutLetters, letterKinds } from "./clipped-letters.js";
 import { loginWorkbenchPage } from "../../server/test/workbench-auth-fixture.js";
 
 /**
  * Checks the design-core rules on every design-sample page: the fixed type
  * scale, token font families, one primary action per surface, a single tab
- * level and readable text contrast in all seven themes, and one colour per
- * status (rule 5) across the pages.
+ * level, no letter cut below its line and readable text contrast in all seven
+ * themes, and one colour per status (rule 5) across the pages.
  */
 // Design core “主题”: 纸墨 first, as the pages open in it.
 const themes = [
@@ -272,6 +273,7 @@ function collectStatusColours(): StatusColour[] {
   return out;
 }
 const statusColours = new Map<string, Map<string, Set<string>>>();
+const measuredKinds = new Set<string>();
 
 /**
  * Known page-level violations scheduled in plan 14 block 05. Each entry must be
@@ -283,6 +285,9 @@ async function violations(page: Page, entryId: string) {
   // Colours still easing in (an action enabled a moment ago) settle first.
   await page.evaluate(wearTheme, "light");
   const found = await page.evaluate(collectViolations);
+  const letters = await page.evaluate(collectCutLetters, letterKinds);
+  for (const kind of letters.kinds) measuredKinds.add(kind);
+  for (const detail of letters.cut) found.push({ rule: "cut-letters", detail });
   // Contrast and status colours in every theme (design core “主题”).
   for (const theme of themes) {
     if (theme !== "light") {
@@ -349,6 +354,7 @@ it(
         report.join("\n") + "\n",
       );
     expect([...report].sort()).toEqual([...pending].sort());
+    expect([...measuredKinds].sort()).toEqual(Object.keys(letterKinds).sort());
     // Rule 5: in each theme a status has one colour on every page.
     const mixed = [...statusColours].flatMap(([theme, tones]) =>
       [...tones]

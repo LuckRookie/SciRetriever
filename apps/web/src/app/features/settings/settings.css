@@ -204,7 +204,7 @@
   .settings-path code,
   .ui-row-value > .settings-mono {
     min-width: 0;
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
     direction: rtl;
@@ -348,7 +348,7 @@
     }
     .settings-keys .ui-row:not([data-add]) > .ui-row-name {
       display: block;
-      overflow: hidden;
+      overflow-x: clip;
       text-overflow: ellipsis;
     }
     .settings-keys .ui-row:not([data-press]) > .ui-row-value {
@@ -559,7 +559,7 @@
   }
   .settings-model-uses {
     min-width: 0;
-    overflow: hidden;
+    overflow-x: clip;
     color: var(--fg3);
     font-size: var(--text-caption);
     text-overflow: ellipsis;

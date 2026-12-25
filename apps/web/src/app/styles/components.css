@@ -122,14 +122,20 @@
     color: var(--disabled-fg);
     box-shadow: none;
   }
-  /* The label is cut where it is too long, never where a letter hangs
-     below the line: the box that clips it reaches past g, y and p without
-     taking any more room. */
-  .ui-button-label {
-    overflow: hidden;
+  /* One line, cut where it is too long and never where a letter hangs below
+     it: only the sides clip (`overflow: hidden` would cut g, y and p). */
+  .ui-button-label,
+  .ui-button-pending-label,
+  .ui-select > span,
+  .ui-file-picker-name {
+    min-width: 0;
+    overflow-x: clip;
     text-overflow: ellipsis;
-    padding-block: 0.25em;
-    margin-block: -0.25em;
+  }
+  /* A button says itself whether its label wraps. */
+  .ui-select > span,
+  .ui-file-picker-name {
+    white-space: nowrap;
   }
   /* A trailing menu chevron sits on the text's optical centre, not its baseline. */
   .ui-button-label > svg:last-child {
@@ -151,11 +157,6 @@
     gap: var(--space-1);
     padding: 0 var(--space-2);
     pointer-events: none;
-  }
-  .ui-button-pending-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .ui-button-pending .ui-spinner {
     flex-shrink: 0;
@@ -366,12 +367,6 @@
   }
   .ui-select[data-hovered] {
     background: var(--hover);
-  }
-  .ui-select > span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .ui-select [data-placeholder] {
     color: var(--placeholder);
@@ -1732,10 +1727,6 @@
     min-width: 0;
   }
   .ui-file-picker-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     color: var(--fg2);
     font-size: var(--text-secondary);
   }

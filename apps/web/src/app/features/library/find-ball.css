@@ -181,7 +181,7 @@
   .find-line-text {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
+    overflow-x: clip;
     color: var(--fg2);
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -262,6 +262,7 @@
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    overflow: hidden;
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -294,7 +295,7 @@
     color: var(--fg2);
     font-size: 12px;
     /* One line always: a second would move the box above it. */
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
   }

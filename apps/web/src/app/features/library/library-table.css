@@ -162,7 +162,7 @@
     font: inherit;
     white-space: nowrap;
     max-width: 100%;
-    overflow: hidden;
+    overflow-x: clip;
     cursor: pointer;
   }
   .library-head-sort[data-on] {
@@ -181,7 +181,8 @@
     outline-offset: 1px;
   }
   .library-head-name {
-    overflow: hidden;
+    min-width: 0;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
   }

@@ -188,7 +188,8 @@
     font-weight: 500;
   }
   .drag-ghost span {
-    overflow: hidden;
+    min-width: 0;
+    overflow-x: clip;
     white-space: nowrap;
     text-overflow: ellipsis;
     font-family: var(--serif);
@@ -263,7 +264,7 @@
   }
   .folder-name {
     min-width: 0;
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -379,7 +380,7 @@
     min-width: 0;
   }
   .trash-detail {
-    overflow: hidden;
+    overflow-x: clip;
     color: var(--fg3);
     font-size: var(--text-caption);
     text-overflow: ellipsis;
@@ -477,6 +478,8 @@
       .ui-button:not(.ui-icon-button)
       .ui-button-label {
       mask-image: linear-gradient(to left, transparent 14px, #000 34px);
+      /* A mask cuts at its box, so the box takes in what hangs below. */
+      padding-block: 0.25em;
     }
   }
   .paper-tab .ui-button:not(.ui-icon-button) {
@@ -486,10 +489,6 @@
   }
   .paper-tab .ui-button:not(.ui-icon-button) .ui-button-label {
     display: block;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   /* The one top bar of every page (page specs “顶栏”, reading experience
      1.3): 48 px in the sidebar's tone; the current tab is a sheet of the
@@ -971,7 +970,7 @@
   }
   .library-table-cell {
     min-width: 0;
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -985,7 +984,8 @@
   }
   .paper-row[data-display="table"] .paper-title {
     display: block;
-    overflow: hidden;
+    /* Both axes: the list's two-line title clips both. */
+    overflow: clip visible;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--fg);
@@ -1100,7 +1100,7 @@
   }
   .paper-child-name {
     min-width: 0;
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -1424,7 +1424,6 @@
     color: var(--fg2);
     line-height: 1.5;
     overflow: hidden;
-    text-overflow: ellipsis;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
@@ -2141,7 +2140,7 @@
     margin-top: 2px;
     color: var(--fg3);
     font-size: var(--text-caption);
-    overflow: hidden;
+    overflow-x: clip;
     white-space: nowrap;
     text-overflow: ellipsis;
   }

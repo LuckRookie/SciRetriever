@@ -89,13 +89,13 @@
     color: var(--fg3);
   }
   .attachments-name {
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .attachments-detail {
     grid-column: 2;
-    overflow: hidden;
+    overflow-x: clip;
     color: var(--fg3);
     font-size: var(--text-caption);
     text-overflow: ellipsis;

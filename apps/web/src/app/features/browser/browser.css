@@ -52,7 +52,7 @@
     flex: 1;
     min-width: 0;
     font-family: var(--title-face);
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -132,7 +132,7 @@
     color: var(--surface);
     font-size: var(--text-caption);
     white-space: nowrap;
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
   }
   @media (prefers-reduced-motion: reduce) {

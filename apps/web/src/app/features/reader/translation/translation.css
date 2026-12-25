@@ -82,7 +82,8 @@
   .translation-meta {
     color: var(--fg3);
     font-size: var(--text-secondary);
-    overflow: hidden;
+    min-width: 0;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -459,7 +460,7 @@
     color: white;
     font: 500 11px / 1.6 var(--sans);
     white-space: nowrap;
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     cursor: help;
     user-select: none;
