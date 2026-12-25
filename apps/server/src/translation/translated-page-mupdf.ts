@@ -8,6 +8,7 @@ import type {
   TranslatedPageStatus,
 } from "@sciretriever/contracts";
 import type { MupdfRuntime } from "../proofread/mupdf.js";
+import { VISIBLE_IMAGES_SCRIPT } from "./translated-page-images.js";
 import { PAINTED_TEXT_SHARE_SCRIPT } from "./translated-page-ocr.js";
 
 /** Maximum pages processed in one `mutool run` extraction batch. */
@@ -330,6 +331,7 @@ function rectFromUnitCtm(ctm) {
     round2(Math.max(p0[1], p1[1], p2[1], p3[1]))
   ];
 }
+${VISIBLE_IMAGES_SCRIPT}
 function recordRule(rules, path, ctm, stroke) {
   var bb = stroke ? path.getBounds(stroke, ctm) : path.getBounds(null, ctm);
   if (!bb) return;
@@ -455,28 +457,14 @@ for (var li = 0; li < pageList.length; li++) {
   var rules = [];
   var images = [];
   try {
-    page.run({
-      fillPath: function (path, evenOdd, ctm) {
-        recordRule(rules, path, ctm, null);
-      },
-      strokePath: function (path, stroke, ctm) {
-        recordRule(rules, path, ctm, stroke);
-      },
-      fillImage: function (_image, ctm) {
-        var r = rectFromUnitCtm(ctm);
-        var rw = r[2] - r[0], rh = r[3] - r[1];
-        if (rw >= 8 && rh >= 8 && !(rw > W * 0.92 && rh > H * 0.92)) {
-          images.push(r);
-        }
-      },
-      fillImageMask: function (_image, ctm) {
-        var r = rectFromUnitCtm(ctm);
-        var rw = r[2] - r[0], rh = r[3] - r[1];
-        if (rw >= 8 && rh >= 8 && !(rw > W * 0.92 && rh > H * 0.92)) {
-          images.push(r);
-        }
-      }
-    }, Matrix.identity);
+    var device = visibleImages(bounds, images);
+    device.fillPath = function (path, evenOdd, ctm) {
+      recordRule(rules, path, ctm, null);
+    };
+    device.strokePath = function (path, stroke, ctm) {
+      recordRule(rules, path, ctm, stroke);
+    };
+    page.run(device, Matrix.identity);
   } catch (_err) {
     // Ignore optional non-text device extraction issues; text extraction stays intact.
   }
