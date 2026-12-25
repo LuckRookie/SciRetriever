@@ -306,7 +306,7 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 
 扩展收藏当前网页只用三个请求；弹窗打开时另用 `/folders` 取文件夹树，供使用者选择放进哪个文件夹。`/folders` 只读，接受 Web 密钥与网页登录，按文件夹服务的 `list` 返回全部文件夹。单篇收藏只接受凭 Web 密钥的请求：所有扩展每天共用一个开放批次，重放幂等以 `web-key` 为单位。网页登录调用 `/pages/preview`、`/pages/save` 返回 403 `intake-key-required`；网页上的单篇补充走补 PDF 的路由。
 
-1. `/pages/preview`：返回库里有没有这一篇、它在文献库还是只是候选、按什么认定、读出的书目、是否已有 PDF 与页面上的 PDF 地址。它不建批次，不写库。
+1. `/pages/preview`：返回库里有没有这一篇、它在文献库还是文献池、按什么认定、读出的书目、是否已有 PDF 与页面上的 PDF 地址。它不建批次，不写库。
 2. `/pages/save`：追加一条并立即入库。服务端自动归入当天共用的开放批次（`opener = "web-key"`、`initiated_by = "web-key"`），客户端不必先建批次。这一条引起的任务与日志记为请求实际的 actor：多账号服务是钥匙的 `account:<id>/agent:<钥匙名>`（[账号与门户 9.2](10-accounts.md#92-核对与转发)），单库服务是 `web-key`；批次本身照旧为 `web-key`。标识相同或疑似重复时不新增一篇，当作库里最相似的那一篇，不请人选择；规则见[文献与材料 6.1“网页收藏”](03-literature-materials.md#网页收藏)与 [6.4.8](03-literature-materials.md#648-入库时的疑似重复)。
 3. 交文件：用返回的 `file.file_id` 调 `/batches/:batch_id/files/:file_id/bytes` 或 `/hash`。当前页就是 PDF 时，`/pages/save` 必须带 `file`，回执里的 `literature_id` 为空；文件交齐、认出之后，用同一请求再调一次 `/pages/save` 得到最终回执。文件自身认不出是哪一篇时，按页面给出的标识（地址里的、页面标签里的，以及使用者手填、扩展以 `citation_doi`/`citation_arxiv_id` 标签交来的）认。
 
@@ -321,9 +321,9 @@ WebPageData                         # 规则见文献与材料 6.4.5
                                     # 页面上像 PDF 的链接，最多 50 条；0.2.0 及更早的扩展不交，视为空
 
 IntakePagePreview
-  found: bool                       # 库里有这一篇（文献库或候选），仅严格身份命中时为 true
-  collected: bool                   # found 且在文献库；候选为 false，收藏会把它收进文献库（ADR 0067 第 3 节）
-  folder_ids?: tuple[FolderId, ...] # collected 时它直接所在的文件夹（不含上级，撤回的文件夹与成员不算）；候选与没找到为空；2026-12-15 之前的服务不返回
+  found: bool                       # 库里有这一篇（文献库或文献池），仅严格身份命中时为 true
+  collected: bool                   # found 且在文献库；在文献池里为 false，收藏会把它加入文献库（ADR 0067 第 3 节）
+  folder_ids?: tuple[FolderId, ...] # collected 时它直接所在的文件夹（不含上级，撤回的文件夹与成员不算）；在文献池里与没找到为空；2026-12-15 之前的服务不返回
   matched_by: "identity" | None     # 已在库时：仅按严格标识（含严格后备键）
   literature_id: LiteratureId | None
   library_title: str | None         # 已在库时为库里那一篇的当前标题
@@ -358,7 +358,7 @@ IntakePageResult
 
 **补 PDF**
 
-`/literatures/:literature_id/pdf` 为一篇已在库的文献补主 PDF，接受网页登录与 Web 密钥，走同一条文件通道，没有大小上限。它是逐条确认的，归入发起入口或 `web-key` 当天的开放批次（Web 密钥侧 `opener = "supplement:web-key"`、`initiated_by = "web-key"`），规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。已有主 PDF 时不替换：sha256 相同记 existing；不同时挂成这篇的附件，记 `attached`，这时用附件的单个文件上限 200 MiB，超过返回 413 `attachment-too-large`（[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)；规则见[文献与材料 5.6.3](03-literature-materials.md#563-上限) 与 6.1“文件清单”）。候选文献补上 PDF 后进入文献库。
+`/literatures/:literature_id/pdf` 为一篇已在库的文献补主 PDF，接受网页登录与 Web 密钥，走同一条文件通道，没有大小上限。它是逐条确认的，归入发起入口或 `web-key` 当天的开放批次（Web 密钥侧 `opener = "supplement:web-key"`、`initiated_by = "web-key"`），规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。已有主 PDF 时不替换：sha256 相同记 existing；不同时挂成这篇的附件，记 `attached`，这时用附件的单个文件上限 200 MiB，超过返回 413 `attachment-too-large`（[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)；规则见[文献与材料 5.6.3](03-literature-materials.md#563-上限) 与 6.1“文件清单”）。文献池里的文献补上 PDF 后进入文献库。
 
 **限制**
 
@@ -555,7 +555,7 @@ sciretriever config test --all
 
 命令语义为：
 
-- `maintenance fill-abstracts [--limit N] [--preview]` 给没有摘要的候选补摘要（[任务协调 10.3](02-task-coordination.md#103-成批补摘要)）：`--preview` 只数不做；在 CLI 进程里做到结束或来源额度用完才返回；上次没做完的，再运行就接着做；
+- `maintenance fill-abstracts [--limit N] [--preview]` 给文献池里没有摘要的文献补摘要（[任务协调 10.3](02-task-coordination.md#103-成批补摘要)）：`--preview` 只数不做；在 CLI 进程里做到结束或来源额度用完才返回；上次没做完的，再运行就接着做；
 - `import metadata` 读取 BibTeX/BibLaTeX、RIS 或 CSL JSON，经入库过程一次完成建批次、交数据与认篇入库，允许创建或命中 Literature。它在 CLI 进程里同步跑完，命令名与结果格式不变（[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)）；
 - `import lookup --request FILE|-` 同步按行指定文献，请求 JSON 为 `{text}`、`{lines}`（可带 `folder_ids`，最多 100 个已有文件夹 UUID；重复或不存在时整个请求失败返回 `intake-folder-target-missing`，不认篇、不入库）或单条参考文献 `{from_reference}`（不接受 `folder_ids`）三选一，与 MCP 的 `add_literatures` 共用同一处理（[文献与材料 6.4.12](03-literature-materials.md#6412-指定文献逐行给出标识或标题)）；
 - `import pdf` 必须指定一个已经存在的具体 Literature，复制、检查并接纳用户 PDF，不隐式继续 Parsing/Analysis。它是[补 PDF](#242-入库-http)的包装，没有大小上限，归入 CLI 当天的“补充文件”开放批次；命令名与结果格式不变。另提供 `import supplement-pdf ID SOURCE`，返回与补 PDF HTTP 一致的 `{batch_id, file}`（`uploaded`/`existing`/`conflict`，不覆盖已有主 PDF）。MCP 的 `begin_pdf_upload`、`append_pdf_upload`、`commit_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload` 同样是它的包装，其中 `commit_pdf_upload` 仅在 stdio 保留既有 receipt 格式，`supplement_pdf_upload` 在 stdio 与 HTTP 版 MCP 均返回 `{batch_id, file}`。这些命令与工具的说明文字称“入库”，不称“导入会话”；
@@ -1538,23 +1538,24 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 **`find`**：找文献。检索词多于一个、按相关度排时，缺一部分词的也找，规则见[查询 4.13](06-retrieval-context.md#413-缺词也找partial-search)；其余情形与网页是同一套列表查询，次序相同。命中的摘录都来自 `search-evidence`。
 
-| 参数                                   | 含义                                                                                                                                                                                                                                                           |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `query`                                | 关键词；词全的在前，缺词的在后，写明没有哪些词；只写了 DOI、arXiv 号、PMID 或 PMCID 时按标识查（照写查不到时去掉末尾标点再查），没写 `which` 就连候选一起查。不写就按条件列出。检索词不翻译，用文献的语言写；词里有汉字而查到不超过 3 篇时，返回里提示换英文词 |
-| `also`                                 | 另外几种问法，最多 5 条：同义词、全称或缩写、化学式、换个角度的问法。各自找一遍再合并，每篇写明是第几种说法找到的（`query` 是 1；没写 `query` 时按 `also` 里的次序数）                                                                                         |
-| `as`                                   | `matches`（缺省，引一句命中的原文）、`titles`（每篇一行：id、年份、有没有摘要与 PDF、缺的词、题目、刊名，用来筛）                                                                                                                                              |
-| `papers`                               | 不搜索，直接给这几篇的摘要（超过 1,500 字节截断）；最多 30 个 id 或 DOI，找不到的列出来，同时写了的其他参数不用，返回里说明                                                                                                                                    |
-| `look_in`                              | `everywhere`（缺省）、`bibliography`、`text`、`results`，即 `match_in` 的 `all`、`bibliography`、`passage`、`result`                                                                                                                                           |
-| `folder`、`tags`                       | 名字或 id。文件夹含子文件夹，也可写 `上级 / 下级`；标签认同义词，带其中任一个的都算。同名有几个时列出让调用方选，没有时列出相近的                                                                                                                              |
-| `author`、`venue`、`years`、`material` | 筛选；`years` 是起止两个年份，`null` 的一头不限；`material` 是至少有哪种材料                                                                                                                                                                                   |
-| `which`                                | `library`（缺省）、`candidates`、`both`、`deleted`（最近删除，只查书目）                                                                                                                                                                                       |
-| `sort`、`limit`                        | 有 `query` 时缺省按相关度，否则按所查范围的缺省次序；按别的次序排时只列词全的，`also` 不用，返回里说明。`matches` 每次最多 50 篇、缺省 10，`titles` 最多 200、缺省 100                                                                                         |
-| `more`                                 | 上一次返回里给的串，单独就能接着看。它包住翻页与续查更早两种游标，调用方不用分辨                                                                                                                                                                               |
+| 参数                                   | 含义                                                                                                                                                                                                                                                             |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `query`                                | 关键词；词全的在前，缺词的在后，写明没有哪些词；只写了 DOI、arXiv 号、PMID 或 PMCID 时按标识查（照写查不到时去掉末尾标点再查），没写 `which` 就连文献池一起查。不写就按条件列出。检索词不翻译，用文献的语言写；词里有汉字而查到不超过 3 篇时，返回里提示换英文词 |
+| `also`                                 | 另外几种问法，最多 5 条：同义词、全称或缩写、化学式、换个角度的问法。各自找一遍再合并，每篇写明是第几种说法找到的（`query` 是 1；没写 `query` 时按 `also` 里的次序数）                                                                                           |
+| `as`                                   | `matches`（缺省，引一句命中的原文）、`titles`（每篇一行：id、年份、有没有摘要与 PDF、缺的词、题目、刊名，用来筛）                                                                                                                                                |
+| `papers`                               | 不搜索，直接给这几篇的摘要（超过 1,500 字节截断）；最多 30 个 id 或 DOI，找不到的列出来，同时写了的其他参数不用，返回里说明                                                                                                                                      |
+| `look_in`                              | `everywhere`（缺省）、`bibliography`、`text`、`results`，即 `match_in` 的 `all`、`bibliography`、`passage`、`result`                                                                                                                                             |
+| `folder`、`tags`                       | 名字或 id。文件夹含子文件夹，也可写 `上级 / 下级`；标签认同义词，带其中任一个的都算。同名有几个时列出让调用方选，没有时列出相近的                                                                                                                                |
+| `author`、`venue`、`years`、`material` | 筛选；`years` 是起止两个年份，`null` 的一头不限；`material` 是至少有哪种材料                                                                                                                                                                                     |
+| `which`                                | `library`（缺省）、`pool`（文献池）、`both`、`deleted`（最近删除，只查书目）                                                                                                                                                                                     |
+| `sort`、`limit`                        | 有 `query` 时缺省按相关度，否则按所查范围的缺省次序；按别的次序排时只列词全的，`also` 不用，返回里说明。`matches` 每次最多 50 篇、缺省 10，`titles` 最多 200、缺省 100                                                                                           |
+| `more`                                 | 上一次返回里给的串，单独就能接着看。它包住翻页与续查更早两种游标，调用方不用分辨                                                                                                                                                                                 |
 
 - 每篇给标题、作者（最多三位）、刊名、年份、id、材料种类（与 `read` 同词）、命中在哪些地方，和最说明问题的一句原文；正文命中带 `place`，可以交给 `read`。补充材料里的命中不带 `place`。
 - 缺词也找时，开头写词全的有几篇、其余缺一部分，不写总数；词太常见、没有读全时写“至少”，并说明；缺词的每条写“没有：……”，对照的是书目和最合的一段正文或加工结果；所查的地方都没有的词单独写明是哪里没有，不算在内。
 - 一窗没查完时，写明先查了一部分、全部有多少篇还不知道，`more` 接着查更早的；更早的部分里可能再出现列过的文献，返回里会说明。按相关度最多列 1,000 篇。
-- 查了正文时，第一页在篇数下面写明范围里有几篇只有 PDF、正文没有查。零条时写明查了哪里，逐个试过去掉条件、到处都查和查候选（合计最多 4 秒），列出能找到东西的改法与篇数。
+- 查了正文时，第一页在篇数下面写明范围里有几篇只有 PDF、正文没有查。零条时写明查了哪里，逐个试过去掉条件和到处都查（合计最多 4 秒），列出能找到东西的改法与篇数；下一步去哪里见下一条。
+- **先文献库，再文献池，最后联网**（[产品需求](../requirements.md)）。写了检索词、没写 `which`、`folder` 和 `tags`，第一页就写明文献池里同样的条件有几篇词全的（没有词全的，说有没有缺词的），以及怎样接着查。文献池与文献库同时查，从开始起最多等 1.5 秒；到时没有结果或出错，只说文献池还没有查，不影响文献库的结果。写了 `which` 就是调用方自己选的，不加这句。只查了文献库而零条时，不论写没写 `which` 都先指向文献池；两边都没有，才指向 `discover`，并说明文献池里没有不等于没有这篇文献。
 
 **`check_quote`**：一句话是不是原话，出自哪里。工具只负责找到原文、绝不错说“一字不差”；两句话差在哪、要不要紧，由调用方对着原文自己看。
 
@@ -1569,13 +1570,13 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 - 前两种都给出文献、页、所在小节的标题（解析过的全文才有）、`place` 和原文里的整句；空行和标题行是句子的边界，标题不会并进整句。不是一字不差时附上看那一页图像的写法。
 - 写了 `paper`（id、DOI 等，与 `read` 相同）：核对主 PDF（有解析过的全文用全文，否则用 PDF 自带文字）和书目里的摘要；最多 600 页、45 秒。
 - 没写 `paper`：只查文献库。用整句和最多 5 个片段各做一次统一检索，取最像的 8 篇（两轮，共 16 篇）逐篇比对；最多 10 秒。
-- 没能核对的都写明：附件、补充材料和候选，只有 PDF 而没有解析过的篇数，没有文字的页，超时。
+- 没能核对的都写明：附件、补充材料和文献池，只有 PDF 而没有解析过的篇数，没有文字的页，超时。
 - 实现：`apps/server/src/mcp/quote/`；引文、原文与应有结论的对照表在 `apps/server/test/quote-cases.ts`。
 
 **`look`**：使用者此刻在网页上看什么，没有参数，只读；只在 HTTP 上有。数据就是 [4.6](#46-共同视野) 的视野。
 
 - 以最近操作的网页为准，写明最后操作的时间（服务器的时区）和距现在多久，超过 30 分钟提示可能不在电脑前；另外开着的各一两行。
-- **列表**：文件夹（完整路径）、候选或最近删除，篇数，次序，有值的筛选条件（用网页上的叫法，没有叫法的只写有几个）；勾选的文献最多列 10 篇；右栏停着的那一篇写明“不等于正在读”。
+- **列表**：文件夹（完整路径）、文献池或最近删除，篇数，次序，有值的筛选条件（用网页上的叫法，没有叫法的只写有几个）；勾选的文献最多列 10 篇；右栏停着的那一篇写明“不等于正在读”。
 - **论文**：哪一篇、材料种类、在看 PDF 还是全文、原文还是译文。选中了文字就给原文，逐字对得上、那一页又只有一处时才给 `place`；在全文里选中、读的是原文时，用网页报来的字节区间，不再逐字核对。阅读器里打开的是补充材料等另一份 PDF 时写明，页码与读法都是那一份的。没有选中时，全文给屏幕上那一段（总是原文）和它的 `place`，PDF 没有段落坐标，只给页码和读那一页的写法。
 - 没有打开着的网页、开关关着，各自说明，并给出下一步。
 
@@ -1604,19 +1605,19 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 **`organize`**：一次整理最多 200 篇，写操作。
 
-| 参数                             | 含义                                                                                                                                                                                      |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `papers`（必填）                 | 文献 id 或 DOI；同一篇写几次只算一次                                                                                                                                                      |
-| `into_folders`、`out_of_folders` | 文件夹，写法同 `folders`；不存在就拒绝，不新建                                                                                                                                            |
-| `add_tags`、`remove_tags`        | 标签名、同义词或 id；`add_tags` 里没有的名字新建自由标签并在返回里写明，写成 id 而库里没有的不当成名字                                                                                    |
-| `status`                         | `keep` 收进文献库，`drop` 移回候选并离开所有文件夹（再收进来也不恢复），`trash` 移到最近删除，`restore` 恢复                                                                              |
-| `bibliography`                   | 只限一篇：`title`、`authors`、`year`、`venue`、`volume`、`pages`、`doi`、`abstract`，只写要改的；改过的字段锁定。`authors` 写全部作者，`doi` 只替换第一个。空着的字段整次拒绝，不提供清空 |
-| `confirm`                        | 只在 `trash` 或 `drop` 真正涉及的超过 10 篇时用：第一次只说明会移走哪些（文献库与候选各几篇）、`drop` 会失去哪些文件夹归属、同一次里还有哪些改动，并给确认码；这几样有变化，确认码就失效  |
+| 参数                             | 含义                                                                                                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `papers`（必填）                 | 文献 id 或 DOI；同一篇写几次只算一次                                                                                                                                                       |
+| `into_folders`、`out_of_folders` | 文件夹，写法同 `folders`；不存在就拒绝，不新建                                                                                                                                             |
+| `add_tags`、`remove_tags`        | 标签名、同义词或 id；`add_tags` 里没有的名字新建自由标签并在返回里写明，写成 id 而库里没有的不当成名字                                                                                     |
+| `status`                         | `keep` 加入文献库，`drop` 移回文献池并离开所有文件夹（再加入也不恢复），`trash` 移到最近删除，`restore` 恢复                                                                               |
+| `bibliography`                   | 只限一篇：`title`、`authors`、`year`、`venue`、`volume`、`pages`、`doi`、`abstract`，只写要改的；改过的字段锁定。`authors` 写全部作者，`doi` 只替换第一个。空着的字段整次拒绝，不提供清空  |
+| `confirm`                        | 只在 `trash` 或 `drop` 真正涉及的超过 10 篇时用：第一次只说明会移走哪些（文献库与文献池各几篇）、`drop` 会失去哪些文件夹归属、同一次里还有哪些改动，并给确认码；这几样有变化，确认码就失效 |
 
 - 先核对全部参数、文献、文件夹和标签，有一处不对就什么都不改，说明是哪一处。互相矛盾的写法（同一个文件夹或标签写两处、`drop` 同时放进文件夹、对最近删除里的文献只写 `restore` 以外的改动）同样拒绝。
 - 次序是 `restore` 或 `keep`、文件夹、标签、书目，最后 `drop` 或 `trash`。每项改动对整批一次写完；其中几篇做不成时其余照做，返回列出没成的 id、标题和原因。每项改动写明改变了几篇、原来就是这样的几篇、没成的几篇；一篇都没做成时带 `isError: true`。
 - 只有某一篇的原因（刚被删除、有任务在处理）使整批被拒时才改为逐篇；别的原因整项不做，不重试。整项都因同一个原因没成时只写原因和篇数，否则最多列 20 篇，其余写数。
-- 放进文件夹或加标签会把候选收进文献库：按做完后库里的实际结果写明收了几篇。
+- 放进文件夹或加标签会把文献池里的文献加入文献库：按做完后库里的实际结果写明加入了几篇。
 - 改作者时按姓和名（`Family, Given` 与 `Given Family` 都认）对上原来的作者，保留他的 ORCID 与单位；有对不上、又会丢掉 ORCID 或单位的，什么都不改，写明会丢什么并给出原来的写法。只去掉作者、不加新的，照做。
 - 替换第一个 DOI 后，其余的保留并写明现在共有哪几个；库里另一篇也有新的 DOI 时写明是哪一篇，不拦。
 - 写操作开始后不因取消而中断。`trash` 之后写明怎样恢复；`papers` 里有原来就已删除的，写明恢复时只写这次删掉的几篇。没有永久删除。
@@ -1633,9 +1634,9 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 - 参数、格式和文件夹先核对，有一处不对就什么都不加。空的一律当作没写。
 - 每次调用建一个入库批次，在服务进程里自己做下去；等 8 秒，做完就给出每一行的结果，没做完给任务编号，用 `jobs` 接着看。HTTP 上调用方断开不影响它；stdio 进程退出时它停下，启动网页服务后接着做。没有加成时写明原因。再加一次只会命中已有的，不会多出一份。
-- 每一行写明新加入、本来就在库里、原来是候选现在收进来、从最近删除恢复，或没有加和原因；没有加的列在前面。第几行、第几条照原文数；一行里有几个 DOI 的分开加，多出来的编在最后一行之后，并写明是第几行。标题对上几篇的列出候选，不替他选。
+- 每一行写明新加入、本来就在库里、原来在文献池里现在加入、从最近删除恢复，或没有加和原因；没有加的列在前面。第几行、第几条照原文数；一行里有几个 DOI 的分开加，多出来的编在最后一行之后，并写明是第几行。标题对上几篇的列出候选，不替他选。
 - 不能当作确定的排在没有加的后面，开头写明有几条：按标题认出而题名不完全一样的、按标识认出而题名相差很大的、可能和库里另一篇重复的。
-- “原来是候选”只在能确定时才说：这一篇在这次导入期间收进文献库，不是这次新建的，同一段时间里也没有别的导入涉及它。否则写“本来就在库里”。
+- “原来在文献池里”只在能确定时才说：这一篇在这次导入期间加入文献库，不是这次新建的，同一段时间里也没有别的导入涉及它。否则写“本来就在库里”。
 - 加的过程中文件夹被删掉的，文献照加，写明几篇没有放进去。
 - `upload: true` 只给出 Skill 脚本 `import_files.py` 的命令和大小上限，不含地址和钥匙。
 
@@ -1648,13 +1649,13 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 **`get`、`discover`、`process`**：联网或花钱的三件事，stdio 与 HTTP 都直接列出。都建后台任务，返回任务编号。
 
-| 工具       | 参数                                                                                                                                                                       | 做什么                                                                                                         |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `get`      | `what`（`abstract`、`pdf`、`full_text`、`translation`），`papers` 或 `folder`（最多 200 篇），`language` 只给译文；补摘要还可以写 `candidates: true`（全部候选）和 `limit` | 补材料。`full_text` 就是网页的“解析全文”，全部步骤都做。返回分开写：要做的、已经有的、正在做的、做不了的和原因 |
-| `discover` | `topic`（可加 `years`）或 `from_papers`（可加 `direction`），`limit` 缺省 200                                                                                              | 到外面找，找到的是候选。`limit` 按主题时是每个来源的条数，按引用时是总篇数。6 秒内做完就直接给结果和没成的来源 |
-| `process`  | `operator`、`papers` 或 `folder`、`inputs`                                                                                                                                 | 不写 `operator` 就列出算子和 `inputs` 的写法；`knowledge-synthesis` 把几篇合成一份结果                         |
+| 工具       | 参数                                                                                                                                                                   | 做什么                                                                                                                                                             |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `get`      | `what`（`abstract`、`pdf`、`full_text`、`translation`），`papers` 或 `folder`（最多 200 篇），`language` 只给译文；补摘要还可以写 `pool: true`（整个文献池）和 `limit` | 补材料。`full_text` 就是网页的“解析全文”，全部步骤都做。返回分开写：要做的、已经有的、正在做的、做不了的和原因                                                     |
+| `discover` | `topic`（可加 `years`）或 `from_papers`（可加 `direction`），`limit` 缺省 200                                                                                          | 到外面找，新找到的进文献池；返回写明新进几篇、文献库和文献池里本来就有几篇。`limit` 按主题时是每个来源的条数，按引用时是总篇数。6 秒内做完就直接给结果和没成的来源 |
+| `process`  | `operator`、`papers` 或 `folder`、`inputs`                                                                                                                             | 不写 `operator` 就列出算子和 `inputs` 的写法；`knowledge-synthesis` 把几篇合成一份结果                                                                             |
 
-- **补摘要**（`what: "abstract"`）：向 OpenAlex 与 Semantic Scholar 成批问，不花钱、不用模型。点名的直接开始；全部候选先说明有几篇、约几次请求、至少多久、来源每天的额度，带 `confirm` 才开始；篇数变了，旧码失效。规则见[任务协调 10.3](02-task-coordination.md#103-成批补摘要)。
+- **补摘要**（`what: "abstract"`）：向 OpenAlex 与 Semantic Scholar 成批问，不花钱、不用模型。点名的直接开始；整个文献池先说明有几篇、约几次请求、至少多久、来源每天的额度，带 `confirm` 才开始；篇数变了，旧码失效。规则见[任务协调 10.3](02-task-coordination.md#103-成批补摘要)。
 - **先说明再确认**：会用模型的，第一次调用总是只给说明和 8 位确认码，带 `confirm` 再调用才开始；取 PDF 或 `from_papers` 超过 10 篇、`limit` 超过 200 时也一样，其余只联网的直接开始。码代表同意过的那份钱：要做的篇目、语言、算子和 `inputs`，加上用哪些模型（含思考强度与接口）、各篇 PDF 与全文的版本、要做的页数、哪几篇已有结果可以直接用、文献库的译文语言。任何一样变了，旧码就失效并重新说明。
 - **一个码只开一个任务**：任务编号由码算出，同时来几次、断线或服务重启后再来，都找到同一个，存下而没有启动的会接着启动。任务结束后，同样的事要用新的码。
 - **正在做的不再付一次**：排着队、正在做、暂停着的同一件事分出来，写明在哪个任务里、怎样接着做，不管是谁发起的。`knowledge-synthesis` 遇到同一问题、同一批文献就指向那个任务；问题不同而总结正在别处做时先不开始，等做完可以直接用。
@@ -1682,7 +1683,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 **`annotate`**：划线、写笔记，改、去掉、放回；stdio 与 HTTP 都直接列出，归“整理与导入”档。一次调用只做一件，参数凑不到一起时什么都不做并说明。
 
 - **`place` 或 `words`**：划线，可加 `note` 与 `color`（英文值、中文颜色名或默认含义，缺省蓝色，与网页相同）。`words` 按 `check_quote` 的规则要一字不差；对不上给出核对结果，有几处时列出各处的 `place`。
-- **只有 `note`**：写整篇的笔记（[用户整理 5.9](09-user-organization.md#59-文献笔记)）。候选不能写，说明先收进文献库。
+- **只有 `note`**：写整篇的笔记（[用户整理 5.9](09-user-organization.md#59-文献笔记)）。文献池里的不能写，说明先加入文献库。
 - **`change`**：按 id 改笔记或颜色，返回改前的内容。整篇笔记的修订号由工具自己读；读到之后又被别人改过就不写，给出现在的内容。
 - **`remove`、`remove_note`、`restore`**：按 id 去掉、只去掉划线上的笔记、放回。划线 30 天内能放回，网页上没有恢复它的地方；笔记也可以在网页“最近删除”里恢复。
 - 空字符串一律当作没写，不会清掉笔记。
@@ -1712,7 +1713,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 **`document_read` 与 `document_inspect`**：同一个文档读取合同按读法分成两个工具。`document_read`（`reading`）接受 `describe`、`outline`、`layers`、`slice`、`locate`（按原文片段反查 UTF-8 位置、前后文、所在句及可直接传给 `marks_manage` 的 `document` 锚点，HTTP 对应 `POST /api/v1/query/document-locate`），五种读法均直接接受 `literature_id`（服务端解析默认可读正文并在响应 `document.document_version_id` 回显锁定版本）或原有的 `document_version_id`；`layers(overview)` 支持可选 `detail: "full" | "brief"`，MCP 默认 `"brief"`（只返回全篇总览与各节一句话节旨，逐段批语改由分页 `outline` 读取），HTTP 默认 `"full"` 保持网页兼容。`document_inspect`（`reading`）接受其余的 `segments`、`translation`、`figures`、`reference-texts`（MCP 固定按条分页返回完整 JSON 对象 `{document_version_id,annotation_id,manual_revision,items,total,next_cursor}`；HTTP `POST /api/v1/query/document-reference-texts` 默认同形，传 `max_bytes`/`continuation` 时保留旧字节流接口）、`parts`、`corrections`、`draft-differences`、`parsing-status`、`default`、`resources`、`resource`、`evidence`、`material`。把一种读法交给另一个工具时返回 `mcp-input-invalid`，`data.hint` 写明该用哪个工具。
 
-**MCP 返回体瘦身与默认值（1-D6 第一步、1-D7）**：`search_library` 每条 `LiteratureSearchItem` 带默认可读正文的 `document_version_id`（无则为 `null`）与存储的材料档 `material_level`（`none` / `original` / `text` / `proofread`）；MCP `read_literature` 默认省略原始 `metadata_observations` 并返回 `metadata_observations_count`，显式传 `include:["observations"]` 时返回完整观察列表，HTTP `POST /api/v1/query/read` 不传 `include` 时保持原样返回完整数据；`folders_query` `list` 不带参数时保持原样返回 `{items}`，传 `{name?,limit?,cursor?}` 时按名子串过滤与游标分页并返回 `{items,total,next_cursor}`，游标记住上一页最后一个文件夹，下一页从它后面接着列，它已不在列表里时返回 `folder-list-cursor-invalid`，从头重读；`search_context`（及 HTTP `/api/v1/query/context`、`/api/v1/query/knowledge-context`）仅 `query` 必填，其余字段带默认值且省略 `scope` 时默认 `{kind:"library",collection_scope:"collected"}`（不扩到候选，显式 `scope.collection_scope:"all"` 才含候选），校验错误在 `fields` 中给出失败字段路径；`search_unified`（`reading` 按需只读工具，HTTP 对应 `POST /api/v1/query/unified-search`，共享合同 `packages/contracts/src/unified-search.ts`）以纯 RRF（`rrf-v1`，`k=60`、三路等权、过时加工结果 `×0.7`）跨书目、正文片段与加工结果统一检索，默认 `scope.collection_scope:"collected"`、支持按类型筛选（`kinds` 为真子集时只跑选中分支）、融合前 300 条游标翻页与单路超出 300 条续翻；`marks_manage` `create` 对高亮支持仅传 `quote`（可选 `prefix`/`suffix`、`document_version_id`）由服务端定位并校验 UTF-8 字节区间（单处命中建标、多处未消歧不写库返回候选列表、零命中返回 `mark-quote-not-found` 及最接近片段 `closest`），直接传 `document`/`pdf` 锚点路径不变。
+**MCP 返回体瘦身与默认值（1-D6 第一步、1-D7）**：`search_library` 每条 `LiteratureSearchItem` 带默认可读正文的 `document_version_id`（无则为 `null`）与存储的材料档 `material_level`（`none` / `original` / `text` / `proofread`）；MCP `read_literature` 默认省略原始 `metadata_observations` 并返回 `metadata_observations_count`，显式传 `include:["observations"]` 时返回完整观察列表，HTTP `POST /api/v1/query/read` 不传 `include` 时保持原样返回完整数据；`folders_query` `list` 不带参数时保持原样返回 `{items}`，传 `{name?,limit?,cursor?}` 时按名子串过滤与游标分页并返回 `{items,total,next_cursor}`，游标记住上一页最后一个文件夹，下一页从它后面接着列，它已不在列表里时返回 `folder-list-cursor-invalid`，从头重读；`search_context`（及 HTTP `/api/v1/query/context`、`/api/v1/query/knowledge-context`）仅 `query` 必填，其余字段带默认值且省略 `scope` 时默认 `{kind:"library",collection_scope:"collected"}`（不扩到文献池，显式 `scope.collection_scope:"all"` 才含文献池），校验错误在 `fields` 中给出失败字段路径；`search_unified`（`reading` 按需只读工具，HTTP 对应 `POST /api/v1/query/unified-search`，共享合同 `packages/contracts/src/unified-search.ts`）以纯 RRF（`rrf-v1`，`k=60`、三路等权、过时加工结果 `×0.7`）跨书目、正文片段与加工结果统一检索，默认 `scope.collection_scope:"collected"`、支持按类型筛选（`kinds` 为真子集时只跑选中分支）、融合前 300 条游标翻页与单路超出 300 条续翻；`marks_manage` `create` 对高亮支持仅传 `quote`（可选 `prefix`/`suffix`、`document_version_id`）由服务端定位并校验 UTF-8 字节区间（单处命中建标、多处未消歧不写库返回候选列表、零命中返回 `mark-quote-not-found` 及最接近片段 `closest`），直接传 `document`/`pdf` 锚点路径不变。
 
 **发现类工具提交后返回任务编号与生效上限**：下面三个工具准入后建一个元数据任务（[任务协调 10.1](02-task-coordination.md#101-获取来源记录与统计)），在服务进程里启动，立即返回，不等运行结束。进度、来源结果与新增和已在库的篇数用 `jobs` 读，结构化的用 `inspect_task`。输入不合法、来源未配置等准入错误照常同步返回。
 

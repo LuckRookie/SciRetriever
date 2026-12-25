@@ -531,13 +531,13 @@ describe("get, discover and process", () => {
     expect(refused.text).toContain("“联网与加工”档");
   }, 120_000);
 
-  it("finds candidates outside, by topic or citations, and says which source failed", async () => {
+  it("finds papers outside, for the pool, by topic or citations, and says which source failed", async () => {
     const topic = { topic: "edge-GNR magnetism", years: [2024, 2026] },
       begun = await discover(topic);
     expect(begun.text).toContain("用的来源：Crossref、OpenAlex");
-    expect(begun.text).toContain("已经找完：新的候选 1 篇");
+    expect(begun.text).toContain("已经找完：新进文献池 1 篇");
     expect(begun.text).toMatch(/没有查成.*OpenAlex/u);
-    const seen = await call("find", { which: "candidates", sort: "added" });
+    const seen = await call("find", { which: "pool", sort: "added" });
     expect(seen.text).toContain("Magnetism of zigzag ribbons");
     expect(
       rows("SELECT literature_id FROM library_collected").length,

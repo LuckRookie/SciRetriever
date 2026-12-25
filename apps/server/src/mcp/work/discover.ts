@@ -34,7 +34,7 @@ import {
 const WAIT_MS = 6_000;
 export const DISCOVER_TOOL: Tool = {
   name: "discover",
-  description: `Search bibliographic sources outside the library: for papers on a topic, or citing or cited by papers in it. Finds become candidates, not library papers; keep the good ones with organize. Uses the network, no model. Starts a job. Over limit ${USUAL} or ${UNASKED} from_papers the first call only gives a code: ask the person, then repeat with it. To search the library use find.`,
+  description: `Search sources outside, for papers on a topic, or citing or cited by known ones. Only after find has looked in the library and in the pool (which). Finds go into the pool, not the library; keep the good ones with organize. Uses the network, no model. Starts a job. Over limit ${USUAL} or ${UNASKED} from_papers the first call only gives a code: ask the person, then repeat with it.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -49,7 +49,7 @@ export const DISCOVER_TOOL: Tool = {
       from_papers: listField(
         MOST,
         300,
-        "Ids or DOIs of papers in the library.",
+        "Ids or DOIs of papers in the library or the pool.",
       ),
       direction: {
         type: "string",
@@ -100,7 +100,7 @@ async function outcome(
         !new_literatures &&
         !matched_literatures
           ? "没有查成：来源都没有给出结果，不等于外面没有这样的文献。"
-          : `已经找完：新的候选 ${new_literatures} 篇，本来就知道的 ${matched_literatures} 篇。`,
+          : `已经找完：新进文献池 ${new_literatures} 篇，文献库和文献池里本来就有 ${matched_literatures} 篇。`,
         `各来源给出：${sources.map((s) => `${sourceName(s.source)} ${s.returned} 条`).join("，") || "没有"}。`,
         bad.length > 0 &&
           `没有查成或没有查全的来源：${bad.map((s) => `${sourceName(s.source)}（${WHY[s.problems[0]?.display ?? ""] ?? "对方出错或连不上"}）`).join("、")}。`,
@@ -111,7 +111,7 @@ async function outcome(
   return null;
 }
 
-/** The `discover` tool: candidates from outside the library. */
+/** The `discover` tool: papers from outside, into the pool. */
 export const discoverPapers: AgentWork = (q, input, signal, host) =>
   inWords(
     q,
@@ -215,7 +215,7 @@ export const discoverPapers: AgentWork = (q, input, signal, host) =>
                 { idempotencyKey },
               )
             ).job_id),
-          after: `找到的是候选，还不在文献库里。看有哪些：find 的 ${args({ which: "candidates", sort: "added" })}；要收进来：organize 的 papers 写 id，${args({ status: "keep" })}，收哪些先问使用者。`,
+          after: `新找到的在文献池里，不在文献库里。看有哪些：find 的 ${args({ which: "pool", sort: "added" })}；要加入文献库：organize 的 papers 写 id，${args({ status: "keep" })}，加哪些先问使用者。`,
         },
         confirm,
         host,

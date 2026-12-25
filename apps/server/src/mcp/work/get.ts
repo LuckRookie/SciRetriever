@@ -53,7 +53,7 @@ import {
 
 export const GET_TOOL: Tool = {
   name: "get",
-  description: `Get what papers lack: abstract or PDF (network), full text parsed and proofread from it, or translation (both cost money). Never redoes what is there. Costly work, over ${UNASKED} PDFs or all candidates' abstracts begin on a second call; the first tells the cost and gives a code: ask the person, never split calls to avoid it. Starts a job; see jobs. To just read a paper with a PDF use read.`,
+  description: `Get what papers lack: abstract or PDF (network), full text parsed and proofread from it, or translation (both cost money). Never redoes what is there. Costly work, over ${UNASKED} PDFs or the whole pool's abstracts begin on a second call; the first tells the cost and gives a code: ask the person, never split calls to avoid it. Starts a job; see jobs. To just read a paper with a PDF use read.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -63,15 +63,15 @@ export const GET_TOOL: Tool = {
       },
       papers: PAPERS,
       folder: FOLDER,
-      candidates: {
+      pool: {
         type: "boolean",
         description:
-          "For abstract: all candidates, instead of papers or folder.",
+          "For abstract: the whole pool (see find), instead of papers or folder.",
       },
       limit: {
         type: "integer",
         minimum: 1,
-        description: "With candidates: only so many, to try it.",
+        description: "With pool: only so many, to try it.",
       },
       language: text(
         40,
@@ -441,7 +441,7 @@ interface Given {
   readonly what: "abstract" | "pdf" | "full_text" | "translation";
   readonly papers?: readonly string[];
   readonly folder?: string;
-  readonly candidates?: boolean;
+  readonly pool?: boolean;
   readonly limit?: number;
   readonly language?: string;
   readonly confirm?: string;
@@ -467,9 +467,9 @@ export const getMaterial: AgentWork = (q, input, signal, host) =>
           (await begunWith(given.confirm, host)) ??
           getAbstracts(q, given, signal, host, app)
         );
-      if (given.candidates || given.limit)
+      if (given.pool || given.limit)
         throw new ReadProblem(
-          'candidates 和 limit 只有 what: "abstract" 用得上，什么都没有做。写 papers 或 folder。',
+          'pool 和 limit 只有 what: "abstract" 用得上，什么都没有做。写 papers 或 folder。',
         );
       return new Getter(q, signal, host, app).work({
         ...given,

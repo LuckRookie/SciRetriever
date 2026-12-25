@@ -9,6 +9,7 @@ import { contentWords, wordAsTyped } from "../../literature/content-words.js";
 import type { PartlyFound } from "../../literature/partial-search.js";
 import { asksForPeerReviews } from "../../literature/peer-review.js";
 import { queryWords } from "../../literature/query-words.js";
+import { createLogger } from "../../logging/index.js";
 import { clip, inWords, lines } from "../agent-tool.js";
 import { ReadProblem } from "../agent-arguments.js";
 import { findPaper, identifiersIn } from "../read/find.js";
@@ -24,13 +25,21 @@ import {
 } from "./arguments.js";
 import { abstractEntry, Entries } from "./entries.js";
 import { folderNamed, tagNamed } from "./names.js";
+import {
+  inPoolToo,
+  needsAllWords,
+  OUTSIDE,
+  POOL_MS,
+  type Tally,
+} from "./pool.js";
 
+const logger = createLogger("mcp-find");
 /** Of a search in vain, how long other conditions are tried. */
 const WAYS_MS = 4_000;
 const SCOPES = {
   collected: "文献库",
-  candidates: "候选",
-  all: "文献库和候选",
+  candidates: "文献池",
+  all: "文献库和文献池",
 } as const;
 const LOOKED = {
   everywhere: "书目、摘要、正文和加工结果",
@@ -55,7 +64,7 @@ const without = (
 
 /** A page of papers; with `partly` also of those that lack some words. */
 interface FindPage extends LibrarySearchPage {
-  /** Candidates left out: reviews, decision letters and replies. */
+  /** Papers of the pool left out: reviews, decision letters and replies. */
   readonly peer_reviews?: number;
   readonly partly?: {
     readonly papers: readonly PartlyFound[];
@@ -78,6 +87,8 @@ function wordsOf(list: FindList): FindList {
     ? { ...list, partly: true }
     : { ...list, words: word, query: { ...list.query, text: word } };
 }
+
+type Search = Omit<FindList, "as" | "look_in">;
 
 class Finder {
   constructor(
@@ -126,7 +137,9 @@ class Finder {
         return this.answer({ ...start, list: exact }, page, remarks);
     }
     list = wordsOf(list);
-    return this.answer({ ...start, list }, await this.page(list), remarks);
+    const page = this.page(list),
+      pool = list.words && !which && !folder && !tags && this.inPool(list);
+    return this.answer({ ...start, list }, await page, remarks, pool || null);
   }
 
   /** The abstracts of papers whose titles were promising. */
@@ -159,8 +172,9 @@ class Finder {
   }
 
   private async page(
-    { query, sort, limit, partly, words, also = [] }: FindList,
+    { query, sort, limit, partly, words, also = [] }: Search,
     from: Readonly<Record<string, string>> = {},
+    signal = this.signal,
   ): Promise<FindPage> {
     const leaveOutPeerReviews =
       !!words && !query.deleted && !asksForPeerReviews([words, ...also]);
@@ -172,7 +186,7 @@ class Finder {
               ...{ query, limit, cursor: from.cursor, leaveOutPeerReviews },
               texts: [words!, ...also],
             },
-            this.signal,
+            signal,
           );
         return {
           ...page,
@@ -185,7 +199,7 @@ class Finder {
       }
       return await this.q.query!.search(
         { query, limit, ...(sort ? { sort } : {}), ...from },
-        this.signal,
+        signal,
         "browse",
         leaveOutPeerReviews,
       );
@@ -202,6 +216,53 @@ class Finder {
       throw error;
     }
   }
+
+  /** How many papers a list would have with other conditions. */
+  private async tally(
+    list: FindList,
+    query: FindQuery,
+    signal?: AbortSignal,
+  ): Promise<Tally> {
+    // No order: it does not matter, and a long list cannot be had in every one.
+    const { words, also = [], partly } = list,
+      asked: Search = {
+        words,
+        also,
+        query,
+        limit: 1,
+        ...(partly && { partly }),
+      },
+      found = await this.page(asked, {}, signal),
+      full = found.partly?.full ?? found.total_count;
+    return {
+      ...{ full, lacking: found.total_count > full },
+      incomplete: !!(
+        found.partly?.incomplete ||
+        found.scan_incomplete ||
+        found.count_truncated
+      ),
+    };
+  }
+
+  /** The same list in the pool; the answer goes without when it is slow or fails. */
+  private async inPool(list: FindList): Promise<Tally | null> {
+    const late = AbortSignal.timeout(POOL_MS);
+    try {
+      return await this.tally(
+        list,
+        { ...list.query, collection_scope: "candidates" },
+        AbortSignal.any([this.signal, late]),
+      );
+    } catch (error) {
+      if (!late.aborted && !this.signal.aborted)
+        logger.warn("pool not counted beside the library", {
+          code:
+            error instanceof Error ? error.message.slice(0, 120) : "unknown",
+        });
+      return null;
+    }
+  }
+
   /** Papers whose words are in a PDF that is not parsed, so not in the index. */
   private async unread(
     query: FindQuery,
@@ -222,6 +283,7 @@ class Finder {
     { list, listed, later }: Omit<FindPosition, "at" | "cursor">,
     page: FindPage,
     remarks: readonly string[],
+    pool: Promise<Tally | null> | null = null,
   ): Promise<Answer> {
     const { items, total_count: total, next_cursor, next_window_cursor } = page,
       { words, look_in, query } = list,
@@ -249,13 +311,16 @@ class Finder {
           !(cursor || listed || later) &&
           "检索词是中文，查到的很少；文献多半是英文的，换成英文词再查一次。",
       ]),
-      [unread, body] = await Promise.all([
+      [unread, body, besides] = await Promise.all([
         bodies && !later && !listed && this.unread(query, look_in),
         new Entries(this.q, list, this.signal).write(
           items,
           page.partly?.papers ?? [],
           listed,
         ),
+        pool &&
+          (items.length > 0 || partial) &&
+          pool.then((found) => inPoolToo(found, list, items.length > 0)),
       ]),
       absent =
         !!page.partly?.absent.length &&
@@ -263,16 +328,17 @@ class Finder {
       leftOut =
         !!page.peer_reviews &&
         !(listed || later) &&
-        `${partial || page.partly?.incomplete ? "至少 " : ""}${page.peer_reviews} 条审稿意见、决定信或作者回复没有列出（都是候选），也不算在篇数里；要看就在检索词里写明，如 peer review、decision letter、author response。`;
+        `${partial || page.partly?.incomplete ? "至少 " : ""}${page.peer_reviews} 条审稿意见、决定信或作者回复没有列出（都在文献池里），也不算在篇数里；要看就在检索词里写明，如 peer review、decision letter、author response。`;
     if (!items.length)
       return {
         head: lines([
           notes,
           !(partial || later || listed)
-            ? lines([await this.nothing(list), absent])
+            ? lines([await this.nothing(list, pool), absent])
             : goOn
               ? `这一部分里没有，更早的还没有查。接着查：${goOn}`
               : "更早的部分里没有了，都查完了。",
+          besides,
           leftOut,
           unread,
         ]),
@@ -284,6 +350,7 @@ class Finder {
             ? this.held(page.partly, total, list)
             : `${later ? "更早的一部分里" : partial ? "先查了一部分，里面" : ""}${page.count_truncated ? "至少有" : later || partial ? "有" : "共"} ${total} 篇`
         }，列出第 ${listed + 1}–${listed + items.length} 篇。`,
+        besides,
         leftOut,
         !listed && absent,
         page.partly?.incomplete &&
@@ -330,12 +397,13 @@ class Finder {
     }`;
   }
 
-  /** What was looked at, and what to change, with what each change finds. */
-  private async nothing(list: FindList): Promise<string> {
-    const { words, look_in, query, partly } = list;
-    const scope = query.deleted
-        ? "最近删除"
-        : SCOPES[query.collection_scope ?? "all"],
+  /** What was looked at, and where to look next: the pool, then outside. */
+  private async nothing(
+    list: FindList,
+    pool: Promise<Tally | null> | null,
+  ): Promise<string> {
+    const { words, look_in, query, partly } = list,
+      scope = query.collection_scope ?? "all",
       conditions = {
         folder: ["folder"],
         tags: ["tags"],
@@ -347,39 +415,56 @@ class Finder {
       given = Object.entries(conditions).filter(([, keys]) =>
         keys.some((key) => query[key] !== undefined),
       ),
-      began = performance.now(),
-      count = async (changed: FindQuery, what: string) => {
-        if (performance.now() - began > WAYS_MS) return null;
-        const found = await this.page({ ...list, query: changed, limit: 1 });
-        if (found.total_count && partly && !found.partly!.full)
-          return `- ${what}：有的，但都缺几个词`;
-        return found.total_count
-          ? `- ${what}：${partly ? `词都全的有 ${found.partly!.full} 篇` : `${found.scan_incomplete || found.count_truncated ? "至少 " : ""}有 ${found.total_count} 篇`}`
-          : null;
-      },
-      ways: (string | null)[] = [];
-    for (const [name, keys] of given)
-      ways.push(await count(without(query, keys), `去掉 ${name}`));
-    if (words && look_in !== "everywhere" && !query.deleted)
-      ways.push(
-        await count({ ...query, match_in: "all" }, "去掉 look_in，到处都查"),
-      );
-    if (query.collection_scope === "collected")
-      ways.push(
-        await count(
-          { ...query, collection_scope: "candidates" },
-          '加 which: "candidates"，查找来还没收进文献库的候选',
-        ),
-      );
-    const known = lines(ways);
+      onlyLibrary = !query.deleted && scope === "collected",
+      // No paper of the pool is in a folder.
+      asked = onlyLibrary && !query.folder ? (pool ?? this.inPool(list)) : null,
+      ways = await this.ways(list, given),
+      inPool = await asked,
+      nowhere =
+        !query.deleted &&
+        (scope === "all" ||
+          (!!inPool && !(inPool.full || inPool.lacking || inPool.incomplete)));
     return lines([
-      `没有找到。查的是${scope}${words ? `的${LOOKED[look_in]}，${partly ? `没有一篇有“${clip(named(words), 200)}”里要紧的词` : `“${clip(named(words), 200)}”里的词要全部出现，单数和复数算同一个词`}` : ""}${given.length ? `，同时满足 ${given.map(([name]) => name).join("、")}` : ""}。`,
-      known && `可以这样改：\n${known}`,
-      words
-        ? "- 少写几个词，或换个说法"
-        : query.identifiers &&
-          "库里没有这个标识的文献。可以按标题再找一次，或用 add 加进来（会联网查书目，先问使用者）。",
+      `没有找到。查的是${query.deleted ? "最近删除" : SCOPES[scope]}${words ? `的${LOOKED[look_in]}，${partly ? `没有一篇有“${clip(named(words), 200)}”里要紧的词` : `“${clip(named(words), 200)}”里的词要全部出现，单数和复数算同一个词`}` : ""}${given.length ? `，同时满足 ${given.map(([name]) => name).join("、")}` : ""}。`,
+      onlyLibrary &&
+        (asked
+          ? inPoolToo(inPool, list, false)
+          : `文件夹里只有文献库的文献；要查文献池，去掉 folder，加 ${args({ which: "pool" })}。`),
+      ways.length > 0 && `可以这样改：\n${lines(ways)}`,
+      query.identifiers &&
+        (nowhere || scope === "candidates") &&
+        `${nowhere ? "文献库和文献池里都" : "文献池里"}没有这个标识的文献。可以按标题再找一次，或用 add 加进来（会联网查书目，先问使用者）。`,
+      words &&
+        !needsAllWords(list) &&
+        (nowhere
+          ? OUTSIDE
+          : scope === "candidates" && `文献库里也没有的话：${OUTSIDE}`),
     ]);
+  }
+
+  /** What to change of a search in vain, with what each change finds. */
+  private async ways(
+    list: FindList,
+    given: readonly (readonly [string, readonly (keyof FindQuery)[]])[],
+  ): Promise<string[]> {
+    const { words, look_in, query, partly } = list,
+      began = performance.now(),
+      ways: string[] = [],
+      count = async (changed: FindQuery, what: string) => {
+        if (performance.now() - began > WAYS_MS) return;
+        const { full, lacking, incomplete } = await this.tally(list, changed);
+        if (full)
+          ways.push(
+            `- ${what}：${partly ? "词都全的" : ""}有${incomplete ? "至少" : ""} ${full} 篇`,
+          );
+        else if (lacking) ways.push(`- ${what}：有的，但都缺几个词`);
+      };
+    for (const [name, keys] of given)
+      await count(without(query, keys), `去掉 ${name}`);
+    if (words && look_in !== "everywhere" && !query.deleted)
+      await count({ ...query, match_in: "all" }, "去掉 look_in，到处都查");
+    if (words) ways.push("- 少写几个词，或换个说法");
+    return ways;
   }
 }
 

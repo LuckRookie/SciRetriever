@@ -271,11 +271,14 @@ it("is told to an Agent in plain words, and begins when the person agreed", asyn
   const call = await agent(l),
     jobIn = (text: string) => /processing-[0-9a-f]{32}/u.exec(text)![0];
 
-  expect(await call("get", { what: "abstract" })).toContain("candidates: true");
-  expect(await call("get", { what: "pdf", candidates: true })).toContain(
+  expect(await call("get", { what: "abstract" })).toContain("pool: true");
+  expect(await call("get", { what: "pdf", pool: true })).toContain(
     "什么都没有做",
   );
-  // A few are done at once, all candidates only after asking.
+  expect(await call("get", { what: "abstract", candidates: true })).toMatch(
+    /没有 candidates 这个参数。.*、pool、/u,
+  );
+  // A few are done at once, the whole pool only after asking.
   const small = await call("get", { what: "abstract", papers: [named] });
   expect(small).toContain("开始了：给 1 篇补摘要");
   await l.ended(jobIn(small));
@@ -285,12 +288,12 @@ it("is told to an Agent in plain words, and begins when the person agreed", asyn
   expect(await call("get", { what: "abstract", papers: [named] })).toContain(
     "已经有摘要的 1 篇",
   );
-  const ask = await call("get", { what: "abstract", candidates: true });
+  const ask = await call("get", { what: "abstract", pool: true });
   expect(ask).toContain("还没有开始");
   expect(ask).toContain("没有摘要、可以去问的 1 篇");
   expect(
-    await call("get", { what: "abstract", candidates: true, limit: 1 }),
-  ).toContain("候选里只做前 1 篇");
+    await call("get", { what: "abstract", pool: true, limit: 1 }),
+  ).toContain("文献池里只做前 1 篇");
   expect(
     await call("get", { what: "abstract", papers: [named], limit: 1 }),
   ).toContain("什么都没有做");
@@ -300,7 +303,7 @@ it("is told to an Agent in plain words, and begins when the person agreed", asyn
   // The words are about the real time.
   l.clock.time = Date.now();
   const begun = await call("get", {
-      ...{ what: "abstract", candidates: true },
+      ...{ what: "abstract", pool: true },
       confirm: /confirm: "(\w+)"/u.exec(ask)![1],
     }),
     job = jobIn(begun);
@@ -310,9 +313,7 @@ it("is told to an Agent in plain words, and begins when the person agreed", asyn
   expect(paused).toMatch(/约 14 小时后/u);
   expect(paused).toContain('do: "resume"');
   expect(await call("jobs", {})).toContain("补摘要：已暂停，共 1 篇");
-  expect(await call("get", { what: "abstract", candidates: true })).toContain(
-    job,
-  );
+  expect(await call("get", { what: "abstract", pool: true })).toContain(job);
   l.s.before = undefined;
   await call("jobs", { job, do: "resume" });
   await l.ended(job);

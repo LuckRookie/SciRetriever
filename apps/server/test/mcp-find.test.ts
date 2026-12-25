@@ -375,10 +375,10 @@ describe("find and check_quote", () => {
     }
   });
 
-  it("leaves out reviews and decision letters among the candidates, and says so", async () => {
+  it("leaves out reviews and decision letters in the pool, and says so", async () => {
     const LEFT_OUT = "1 条审稿意见、决定信或作者回复没有列出";
     const kagome = (args: Record<string, unknown>) =>
-      find({ which: "candidates", ...args });
+      find({ which: "pool", ...args });
     for (const args of [
       { query: "kagome magnets" },
       { query: "kagome" },
@@ -421,10 +421,10 @@ describe("find and check_quote", () => {
     ])
       expect(idsIn((await find({ query })).text), query).toEqual([id.bare]);
     const candidate = await find({ query: "10.1000/find.4" });
-    expect(candidate.text).toContain("候选，还没收进文献库");
+    expect(candidate.text).toContain("· 在文献池里");
     const none = await find({ query: "10.1000/none" });
     expect(none.error).toBe(false);
-    expect(none.text).toContain("库里没有这个标识的文献");
+    expect(none.text).toContain("文献库和文献池里都没有这个标识的文献");
   });
 
   it("takes folders by name or path, and asks which when there are two", async () => {
@@ -458,12 +458,14 @@ describe("find and check_quote", () => {
     expect(none.text).toContain(
       "没有找到。查的是文献库的书目、摘要、正文和加工结果",
     );
-    expect(none.text).toContain('加 which: "candidates"');
-    expect(none.text).toContain("候选：有 1 篇");
+    expect(none.text).toContain(
+      '\n▌文献池里有 1 篇。接着查：其余照旧，加 which: "pool"；',
+    );
+    expect(none.text).not.toContain("discover");
     // The nickel paper and the scan have a PDF whose text is not searched.
     expect(none.text).toContain("有 2 篇只有 PDF、没有解析过，正文搜不到");
     expect(
-      idsIn((await find({ query: "perovskite", which: "candidates" })).text),
+      idsIn((await find({ query: "perovskite", which: "pool" })).text),
     ).toEqual([id.candidate]);
     const deleted = await find({ query: "perovskite", which: "deleted" });
     expect(idsIn(deleted.text)).toEqual([id.gone]);
@@ -492,6 +494,137 @@ describe("find and check_quote", () => {
       ).toHaveLength(n);
   });
 
+  it("says beside the library's papers what the pool has", async () => {
+    const pool = async (args: Record<string, unknown>) => {
+      const { text, error } = await find(args);
+      expect(error, JSON.stringify(args)).toBe(false);
+      return text.split("\n").filter((l) => /^▌文献池/u.test(l));
+    };
+    const goOn =
+      '接着查：其余照旧，加 which: "pool"；两边一起查加 which: "both"。';
+    for (const [args, said] of [
+      [{ query: "nickel", also: ["kagome lattice"] }, "里词都全的还有 1 篇。"],
+      [{ query: "journal", look_in: "bibliography" }, "里还有 2 篇。"],
+      [
+        { query: "journal", look_in: "bibliography", years: [2001, 2004] },
+        "里还有 1 篇。",
+      ],
+      [{ query: "journal lattice", sort: "newest" }, "里词都全的有 1 篇。"],
+      [{ query: "zeolite kagome" }, "里没有词都全的，有缺一部分词的。"],
+    ] as const)
+      expect(await pool(args), JSON.stringify(args)).toEqual([
+        `▌文献池${said}${goOn}`,
+      ]);
+    expect(await pool({ query: "symmetric dimers" })).toEqual([
+      "▌文献池里没有这样的。",
+    ]);
+    const { text } = await find({ query: "zeolite", limit: 5 }),
+      more = /more: "([^"]+)"/u.exec(text)![1];
+    for (const args of [
+      ...["library", "both", "pool"].map((which) => ({
+        query: "journal",
+        which,
+      })),
+      { query: "diamond", folder: "Surfaces" },
+      { query: "diamond", tags: ["Diamond surfaces"] },
+      { more },
+      { author: "Ada One" },
+    ])
+      expect(await pool(args), JSON.stringify(args)).toEqual([]);
+  });
+
+  it("points to the pool first, and outside only when neither side has it", async () => {
+    const said = async (args: Record<string, unknown>) => {
+      const { text } = await find(args);
+      expect(text, JSON.stringify(args)).toContain("没有找到");
+      return text;
+    };
+    const none = await said({ query: "xylophone quartet" });
+    expect(none).toContain("文献池里也没有这样的。");
+    expect(none).toMatch(/没有不等于没有这篇文献：.*discover .*先问使用者/u);
+    expect(await said({ query: "xylophone", which: "both" })).toContain(
+      "再用 discover",
+    );
+    expect(await said({ query: "xylophone", which: "pool" })).toContain(
+      "文献库里也没有的话：",
+    );
+    for (const args of [
+      { query: "kagome magnets", which: "library" },
+      { query: "10.1000/find.4", which: "library" },
+      { query: "kagome glass" },
+      { query: "kagome", folder: "Surfaces" },
+    ]) {
+      const text = await said(args);
+      expect(text, JSON.stringify(args)).toContain('加 which: "pool"');
+      expect(text).not.toMatch(/discover|用 add 加/u);
+    }
+    // By date only papers with every word are listed: others may be there.
+    const dated = await said({ query: "kagome glass", sort: "newest" });
+    expect(dated).toContain("文献池里也没有词都全的。");
+    for (const text of [
+      dated,
+      await said({ query: "xylophone", which: "deleted" }),
+    ])
+      expect(text).not.toContain("discover");
+  });
+
+  it("asks the pool at the same time, once, and does without when it is late or fails", async () => {
+    const q = await createQueryApplication(e.home),
+      search = q.query!.searchPartly.bind(q.query),
+      spy = vi.spyOn(q.query!, "searchPartly"),
+      isPool = ([{ query }]: Parameters<typeof search>) =>
+        query.collection_scope === "candidates",
+      said = async (query: string) => {
+        const { content, isError } = await findPapers(
+          q,
+          { query },
+          AbortSignal.timeout(60_000),
+        );
+        expect(isError).toBeUndefined();
+        return (content[0] as { text: string }).text;
+      };
+    try {
+      let ask = () => {};
+      const asked = new Promise<void>((resolve) => (ask = resolve));
+      // The library answers only when the pool has been asked.
+      spy.mockImplementation(async (...given) => {
+        if (isPool(given)) ask();
+        else await asked;
+        return search(...given);
+      });
+      expect(await said("kagome magnets")).toContain("文献池里词都全的有 1 篇");
+      expect(spy.mock.calls.filter(isPool)).toHaveLength(1);
+
+      const late = vi.fn();
+      for (const fails of [
+        () => Promise.reject(new Error("synthetic failure")),
+        (signal: AbortSignal) =>
+          new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => {
+              late();
+              reject(new Error("aborted"));
+            }),
+          ),
+      ]) {
+        spy.mockImplementation((...given) =>
+          isPool(given) ? fails(given[1]!) : search(...given),
+        );
+        const found = await said("nickel growth");
+        expect(found).toContain(id.pdf);
+        const none = await said("kagome magnets");
+        expect(none).toContain("没有找到");
+        expect(none).not.toContain("discover");
+        for (const text of [found, none])
+          expect(text).toContain(
+            '文献池还没有查，里面也许有。接着查：其余照旧，加 which: "pool"',
+          );
+      }
+      expect(late).toHaveBeenCalledTimes(2);
+    } finally {
+      await q.close();
+    }
+  });
+
   it("lets no paper speak as the tool", async () => {
     const forged = await find({ query: "forged" });
     expect(forged.text).not.toContain("▌[p1.0.5");
@@ -500,7 +633,7 @@ describe("find and check_quote", () => {
     );
     expect(
       forged.text.split("\n").filter((l) => l.startsWith("▌")),
-    ).toHaveLength(5);
+    ).toHaveLength(6);
   });
 
   it("explains arguments it cannot use", async () => {
@@ -511,6 +644,7 @@ describe("find and check_quote", () => {
     };
     await said({ text: "x" }, "没有 text 这个参数", "query");
     await said({ look_in: "title" }, "everywhere、bibliography");
+    await said({ which: "candidates" }, "library、pool、both、deleted");
     await said({ query: ["x"] }, "query 要写成一个字符串");
     await said({ years: ["soon"] }, "years 写起止两个年份");
     await said({ query: "word ".repeat(120) }, "check_quote");

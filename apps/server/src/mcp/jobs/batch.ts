@@ -170,7 +170,7 @@ function rowOf(r: IntakeItemResult, known: Known): Row {
           : r.disposition === "restored"
             ? "从“最近删除”或撤回的里面恢复"
             : came.has(r.literature_id)
-              ? "原来是候选，现在收进了文献库"
+              ? "原来在文献池里，现在加入了文献库"
               : "本来就在库里"
     }：id ${r.literature_id}${[
       !doubt && byTitle(r) && "。是按标题认的",
@@ -303,7 +303,7 @@ export async function batchAnswer(
         `${[
           counts.created && `新加入 ${counts.created} 篇`,
           had &&
-            `本来就有 ${had} 篇${turned ? `（其中 ${turned} 篇原来是候选，现在收进了文献库）` : ""}`,
+            `本来就有 ${had} 篇${turned ? `（其中 ${turned} 篇原来在文献池里，现在加入了文献库）` : ""}`,
           counts.restored && `恢复 ${counts.restored} 篇`,
           refused.length && `没有加 ${refused.length} ${unit}`,
         ]

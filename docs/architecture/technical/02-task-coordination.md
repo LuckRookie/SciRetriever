@@ -401,7 +401,7 @@ BatchSelector =
 BatchGoal = "ASSET_READY" | "PARSER_RESULT_READY"
 ```
 
-每个 selector 只接受自己需要的字段；ID 列表非空、去重并保持用户顺序，`QuerySelector.query` 使用 Literature 查询模块的封闭 `LibraryQuery`，不接受裸 SQL 或自由字典。`AllPendingSelector` 只补已收录，不含候选（显式 `collection_scope: "collected"`），选择当前仍可自动推进的对象，不选择需要 PDF 且已有自动获取耗尽事实的对象。`MetaLiteratureSelector` 允许版本选择，`LiteratureSelector` 严格处理明确版本；后者在目标需要 PDF 时也构成用户对该具体 Literature 的明确重试。不得恢复 `ids: tuple[str, ...] + details JSON + include_all_versions`，也不得向 selector 混入 goal、Provider、并发、Parser、LLM、`force`、retry、cursor 或 `details`。
+每个 selector 只接受自己需要的字段；ID 列表非空、去重并保持用户顺序，`QuerySelector.query` 使用 Literature 查询模块的封闭 `LibraryQuery`，不接受裸 SQL 或自由字典。`AllPendingSelector` 只补已收录，不含文献池（显式 `collection_scope: "collected"`），选择当前仍可自动推进的对象，不选择需要 PDF 且已有自动获取耗尽事实的对象。`MetaLiteratureSelector` 允许版本选择，`LiteratureSelector` 严格处理明确版本；后者在目标需要 PDF 时也构成用户对该具体 Literature 的明确重试。不得恢复 `ids: tuple[str, ...] + details JSON + include_all_versions`，也不得向 selector 混入 goal、Provider、并发、Parser、LLM、`force`、retry、cursor 或 `details`。
 
 `ImportReportSelector.meta_literature_ids` 直接使用一次 `ImportReport` 返回的有序去重 `accepted_meta_literature_ids`。它不引用不存在的 ImportRun，也不要求 SciRetriever 保存 Report；同一进程可以直接传递该 tuple，跨进程时用户也可以从自己保留的 JSON Report 中明确提交这些 ID。Entry 每次仍重新验证 ID 并读取 current facts，不能把旧 Report 当成目标状态。该 selector 与手工构造 `MetaLiteratureSelector` 的执行语义相同，只保留“来自本次导入结果”的输入意图。
 
@@ -1596,10 +1596,10 @@ HTTP 任务详情与 task-run、CLI `jobs inspect`、MCP `read_task/inspect_task
 
 ### 10.3 成批补摘要
 
-`fill-abstracts` 给没有摘要的文献补摘要：点名的若干篇，或全部候选。向来源怎样问、摘要怎样存见[文献与材料 3.4.1](03-literature-materials.md#341-成批取摘要)；程序在 `entry/abstract-fill.ts`。
+`fill-abstracts` 给没有摘要的文献补摘要：点名的若干篇，或整个文献池。向来源怎样问、摘要怎样存见[文献与材料 3.4.1](03-literature-materials.md#341-成批取摘要)；程序在 `entry/abstract-fill.ts`。
 
-- **提交**：维护写操作 `abstract-fill`（HTTP `POST /api/v1/maintenance/abstract-fill`，MCP `get` 的 `what: "abstract"`，CLI `maintenance fill-abstracts` 只做候选）。请求 `{scope, limit?, preview?}`：`scope` 为 `{kind: "candidates"}` 或 `{kind: "literatures", literature_ids}`（1–10,000 篇）；`limit` 只做前若干篇；`preview: true` 只数不做。返回 `{job_id, status, plan}`，`plan` 是 `{total, asked_before, without_identifier, requests}`：可以问的、以前问过而没有的、没有来源认得的编号的各几篇，每个来源最多几次请求。没有可问的时 `job_id` 为 null，不建任务。
-- **只有一个**：给全部候选补的任务没有结束（含暂停、中断、失败）时，再提交返回原来那个，不另建；同时提交的依次处理。
+- **提交**：维护写操作 `abstract-fill`（HTTP `POST /api/v1/maintenance/abstract-fill`，MCP `get` 的 `what: "abstract"`，CLI `maintenance fill-abstracts` 只做文献池）。请求 `{scope, limit?, preview?}`：`scope` 为 `{kind: "candidates"}` 或 `{kind: "literatures", literature_ids}`（1–10,000 篇）；`limit` 只做前若干篇；`preview: true` 只数不做。返回 `{job_id, status, plan}`，`plan` 是 `{total, asked_before, without_identifier, requests}`：可以问的、以前问过而没有的、没有来源认得的编号的各几篇，每个来源最多几次请求。没有可问的时 `job_id` 为 null，不建任务。
+- **只有一个**：给整个文献池补的任务没有结束（含暂停、中断、失败）时，再提交返回原来那个，不另建；同时提交的依次处理。
 - **一个目标**：一个任务只有一个执行目标，不按篇建目标。按文献编号的次序走，先用 OpenAlex 走完一遍，再用 Semantic Scholar 走一遍还缺的。
 - **进度**：执行事件 `abstract-fill-progress` 保存到此为止的全部状态：第几个来源、走到哪一篇、每个来源补上与没有的篇数、在等什么。它与这一段写入的摘要在同一事务里提交，所以停在哪里都不会重复计数；最新一条有效，不列入事件摘要。任务详情另带 `abstracts: {scope, sources, total, progress}`，`progress` 的 `done` 为已补上与各来源都没有的篇数之和。
 - **暂停与接着做**：暂停、取消与服务重启都从最近保存的位置接着走。位置按段保存，一段是 2,000 篇：停下时所在的那一段从头再走，其中已经补上的不再问，还没有摘要的重问一次。重启后任务为 `interrupted`，由人或 Agent 接着做，与其他任务相同。
@@ -1608,7 +1608,7 @@ HTTP 任务详情与 task-run、CLI `jobs inspect`、MCP `read_task/inspect_task
   - 来源以不可重试的 HTTP 错误（400、404 等）拒绝：只剩一篇时记为没有。408、425 这类可重试的不拆，照“等来源”等待；401、403 是凭据问题，任务失败。
   - 整批无论怎样分都被拒：Semantic Scholar 对一个也不认识的请求会这样回答，都记为没有；OpenAlex 不会，说明错在问法，任务失败，不把这些文献记为没有。
   - 回答超过响应上限，或 OpenAlex 找到的条数多于一页能装的（同一 DOI 有几条记录）。
-- **问过而没有的不再问**：只对全部候选，由以前各次“全部候选”任务的建立时间和走到的位置判断，不逐篇记录：任务建立前一天就已在库、位置已经走过的，就是那个来源问过的。更晚入库的由下一次任务问，因为发现来的文献可能在找到之后隔一段时间才存进库。后来才得到 DOI 的候选分辨不出来，点名补即可。点名的不看历史，每次都问。
+- **问过而没有的不再问**：只对整个文献池，由以前各次这种任务的建立时间和走到的位置判断，不逐篇记录：任务建立前一天就已在库、位置已经走过的，就是那个来源问过的。更晚入库的由下一次任务问，因为发现来的文献可能在找到之后隔一段时间才存进库。后来才得到 DOI 的分辨不出来，点名补即可。点名的不看历史，每次都问。
 - **不挡别人**：网络请求在写入之外；写入每段至少 16 篇、约 100 毫秒就让出，前台写入先走，检索索引照常逐段跟进。
 - **不计入来源统计**：[10.1](#101-获取来源记录与统计)按逐篇查询计命中率，成批的问法不记在里面。
 

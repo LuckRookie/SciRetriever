@@ -56,7 +56,7 @@ function titleLine(
       ]
         .filter(Boolean)
         .join("、") || "只有题目",
-      mixed && item.collected === false && "候选",
+      mixed && item.collected === false && "文献池",
       several && partly && `说法 ${phrasingsOf(partly)}`,
       partly?.lacks.length && `没有 ${lacksOf(partly)}`,
     ]
@@ -77,7 +77,7 @@ const heading = (item: Listed, n: number) =>
       item.deleted_at
         ? " · 在“最近删除”里"
         : item.collected === false
-          ? " · 候选，还没收进文献库"
+          ? " · 在文献池里"
           : ""
     }`,
   );

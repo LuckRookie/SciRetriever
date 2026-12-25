@@ -11,7 +11,7 @@
 本模块在已有的库里找文献、正文和加工结果，并给出处。它只读：缺 PDF、缺全文或缺索引时说明缺什么，不下载、不解析、不调用模型。
 
 - 搜索词可以查书目、正文、加工结果，或三处一起查；接口上不指明位置时只查书目（[2.1.9](#219-检索词在哪里命中match_in)）。
-- 浏览列表、统一检索与 Agent 的 `find` 默认只看文献库；`search_library` 带搜索词而不写范围时，连候选一起查（[2.1.1](#211-libraryquery)）。
+- 浏览列表、统一检索与 Agent 的 `find` 默认只看文献库；`search_library` 带搜索词而不写范围时，连文献池一起查（[2.1.1](#211-libraryquery)）。
 - 用 SQLite 的全文索引匹配词，没有向量检索，也不用模型重排（[4.3](#43-索引设计与读取一致性)）。
 - 三路结果用同一套规则合并排序（[4.11](#411-统一检索unified-search)）。
 - 每条结果能说明为什么命中，并给出原文片段；只在参考文献里命中的分开计（[4.12](#412-命中证据search-evidence)）。
@@ -93,7 +93,7 @@ LiteratureMissingStep =
   | "document" | "structure" | "metadata" | "references" | "tags"
 ```
 
-`folder` 按使用者的文件夹筛选，`recently_opened` 只取最近阅读过的文献，`deleted` 为 true 时只取“最近删除”（`library_trash`）里的文献；三者的含义和数据归[用户整理](09-user-organization.md#24-作为筛选条件)与[6.5](09-user-organization.md#65-文献的删除与恢复)。`deleted` 缺省或为 false 时排除 `library_trash`；为 true 时不默认收窄 `collection_scope`（文献库与候选都包含，每行按删除前状态标出 `collected` 与候选的 `discovery_origin`），行投影另带 `deleted_at`，且 `QuerySelector`（任务、批量加入/移出文献库、导出与快照）永远不展开删除的文献。
+`folder` 按使用者的文件夹筛选，`recently_opened` 只取最近阅读过的文献，`deleted` 为 true 时只取“最近删除”（`library_trash`）里的文献；三者的含义和数据归[用户整理](09-user-organization.md#24-作为筛选条件)与[6.5](09-user-organization.md#65-文献的删除与恢复)。`deleted` 缺省或为 false 时排除 `library_trash`；为 true 时不默认收窄 `collection_scope`（文献库与文献池都包含，每行按删除前状态标出 `collected`，文献池里的另带 `discovery_origin`），行投影另带 `deleted_at`，且 `QuerySelector`（任务、批量加入/移出文献库、导出与快照）永远不展开删除的文献。
 
 全部可选单值默认为 `None`，全部多值字段默认为空 tuple；完全空的 `LibraryQuery` 表示查询全部具体 `Literature`。字符串去除边界空白后必须非空，多值字段去重并保持调用方顺序。不同字段之间使用 AND；一般多值字段内部使用 OR；`keywords` 与 `subject_terms` 内部使用 AND，即当前 metadata 必须同时具有全部给定的完整词。
 
@@ -142,11 +142,11 @@ READY、EXCLUDED                  -> None
 
 **被撤回的文献**：任何 `LibraryQuery` 的结果、`total_count`、计数（2.1.8）、词频、引用关系的两端、发现原因与 `QuerySelector` 的展开都排除被撤回的文献，详情按不存在处理；字段不变，调用方不能选择包含它们。撤回的规则见[文献与材料 6.4.11](03-literature-materials.md#6411-撤回)。
 
-`collection_scope` 只接受 `collected | all | candidates`，区分文献库里的文献与候选（[ADR 0067](../decisions/0067-library-and-candidates.md)）；`candidates` 只匹配未撤回、不在最近删除里（除非查询同时给了 `deleted: true`）、也不在文献库里的文献，只在显式给出时生效。省略时：浏览列表（查询里没有 text、title、author、venue、publisher、identifiers、author_orcids、discovery_run_ids、intake_batch_ids，也不是 `recently_opened` 或 `deleted`）按 `collected` 处理；最近读过（`recently_opened: true`）、最近删除（`deleted: true`）与其余查询（搜索、按发现或入库批次查看）覆盖全部，最近读过因此包含打开过的候选，最近删除包含删除前的文献库与候选；`QuerySelector` 只按显式给出的值展开，且始终排除已删除文献。每个 `LiteratureSearchItem` 带 `collected`。一篇被导入（`kind='import'` 的批次）、浏览时收藏、手动加标签、放进文件夹或快照、提供或要求 PDF、要求解析全文或发起加工时，在同一事务里加入文献库；登记打开阅读（`reading-open`）只写阅读记录，不加入。移出文献库删去这个标记，之后再有上述任一种使用或“加入文献库”时重新加入。“加入文献库”与“移出文献库”操作见[用户组织 7](09-user-organization.md#7-三个入口)。
+`collection_scope` 只接受 `collected | all | candidates`，区分文献库里的文献与文献池里的文献（[ADR 0067](../decisions/0067-library-and-candidates.md)；文献池在接口里的值是 `candidates`）；`candidates` 只匹配未撤回、不在最近删除里（除非查询同时给了 `deleted: true`）、也不在文献库里的文献，只在显式给出时生效。省略时：浏览列表（查询里没有 text、title、author、venue、publisher、identifiers、author_orcids、discovery_run_ids、intake_batch_ids，也不是 `recently_opened` 或 `deleted`）按 `collected` 处理；最近读过（`recently_opened: true`）、最近删除（`deleted: true`）与其余查询（搜索、按发现或入库批次查看）覆盖全部，最近读过因此包含打开过的文献池里的文献，最近删除包含删除前的文献库与文献池；`QuerySelector` 只按显式给出的值展开，且始终排除已删除文献。每个 `LiteratureSearchItem` 带 `collected`。一篇被导入（`kind='import'` 的批次）、浏览时收藏、手动加标签、放进文件夹或快照、提供或要求 PDF、要求解析全文或发起加工时，在同一事务里加入文献库；登记打开阅读（`reading-open`）只写阅读记录，不加入。移出文献库删去这个标记，之后再有上述任一种使用或“加入文献库”时重新加入。“加入文献库”与“移出文献库”操作见[用户组织 7](09-user-organization.md#7-三个入口)。
 
 `candidates` 可以与其他任何条件组合，每项带 `collected: false` 与 `discovery_origin`。不带文本、批次、文件夹条件时默认 `intake-desc`，按 `literature_intake_order` 倒序扫描，用 `library_collected` 的主键跳过文献库里的行，游标翻页；这也是超过 10,000 篇时唯一的浏览排序。`collected-desc` 对它没有意义，按 `invalid-request` 拒绝。一页多出的代价是跳过的文献库行，上限为文献库的篇数，与全部文献的篇数无关；实测每跳过一行约 0.47 µs（[ADR 0065](../decisions/0065-scale-rules.md) 第 3 节第 1 条按工作集大小）。带文本搜索时在原始命中窗口里筛，带批次或文件夹条件时走那个工作集的成员投影，与其他范围相同。没有其他条件时，总数与各状态计数是计数器里全部文献减文献库的差，常数级；全文篇数按同样的差，即没有任何版本在文献库里的论文。有条件或搜索时照下面的截断规则。不另建投影。
 
-候选（`collected=false`）带 `discovery_origin`：发现过它的主题搜索或引用扩展的入库批次里，`created_at` 最晚的一个（相同时按批次 ID），`kind` 是该批次的发现类型，界面用 `intake_batch_id` 打开那次的发现批次。没有任何发现批次的（例如“早期入库”里缺选用证据的历史文献）为 `null`，不推测来历。文献库里的项不带这个字段。取值在同一读快照里按页批量查，耗时与本页项数和每篇被发现的次数有关，与总篇数无关；不另建投影。
+文献池里的文献（`collected=false`）带 `discovery_origin`：发现过它的主题搜索或引用扩展的入库批次里，`created_at` 最晚的一个（相同时按批次 ID），`kind` 是该批次的发现类型，界面用 `intake_batch_id` 打开那次的发现批次。没有任何发现批次的（例如“早期入库”里缺选用证据的历史文献）为 `null`，不推测来历。文献库里的项不带这个字段。取值在同一读快照里按页批量查，耗时与本页项数和每篇被发现的次数有关，与总篇数无关；不另建投影。
 
 `needs_metadata` 为 true 时，只匹配带“书目待补”标记的版本；为 false 时只匹配不带的；null 或省略时不筛选。省略时不进入规范化的查询，已有请求与 cursor 的字节不变。标记的含义见[文献与材料 8.4](03-literature-materials.md#84-书目待补)。
 
@@ -222,15 +222,15 @@ LibrarySearchPage
 
 `limit >= 1`；cursor 非空时是调用方不得解释或修改的不透明字符串，并与规范化 query、sort 和稳定位置绑定。cursor 不保存查询或数据库 snapshot；后续翻页重新读取当时的 current facts，数据库在两次请求之间变化时结果和 `total_count` 可以相应变化。`relevance` 只允许在 `query.text` 非空时使用。年份或标题缺失的记录在对应排序中排在具有该值的记录之后；所有排序最后使用 `literature_id` 作为稳定 tie-breaker。`total_count >= 0`，表示忽略本节 cursor/limit 后同一 query 的命中数，口径同 2.1.8 的截断：有筛选或搜索且超过 10,000 时只算到 10,000 并带 `count_truncated`；总数在第一页算出，续页沿用游标里的值，不再重算；按 `relevance` 排序时只能翻到相关度最高的前 1,000 条，命中数超过 1,000 或扫描未完（见下文的搜索窗口）时页面带 `relevance_limit: 1000`，翻到第 1,000 条即止。处理范围的展开（`QuerySelector` 与批量选择）不受这个上限影响。`items` 不重复且数量不超过 limit，`next_cursor` 只在仍有下一页时存在。
 
-**添加时间。** `added-desc`/`added-asc` 与行上的 `added_at` 取同一个口径，随查询的范围而定（Owner 2026-12-15）：文献库（`collection_scope` 为文献库）取 `collected_at`；文件夹取放进这个文件夹的时间（`folder_members.added_at`；含下级时取放进其中任一文件夹的最近一次）；入库批次有逐条记录时间（`intake_items.created_at`）的取最早一条，带 `discovery_run_id` 的发现批次按发现批次口径（主题发现取观测的 `observed_at`，引用发现等无逐条记录时间的取该篇的 `intake_at`，仍无则取运行时间），遗留（`legacy`）及其他无逐条记录时间的批次取该篇的 `intake_at`，仍无则取批次创建时间；其余（全库、候选、搜索、最近读过、最近删除）取 `intake_at`；全部时间戳规范化为 UTC 毫秒格式。同时限定多个入库批次或发现批次时，多范围取最新：先确定该篇在这些范围中最新的那次添加时间作为唯一有效时间，再对这个键做排序、游标翻页与成员窗口截断。同时限定了几种范围时，按文件夹、批次、文献库、其余的先后取第一个。`author-*` 按第一作者的姓（没有时取显示名）规范化后的排序键，`venue-*` 按期刊或会议名，`publisher-*` 按出版社名，都不分大小写、忽略首尾空白与开头重复出现的冠词；缺这一项的两个方向都排最后。
+**添加时间。** `added-desc`/`added-asc` 与行上的 `added_at` 取同一个口径，随查询的范围而定（Owner 2026-12-15）：文献库（`collection_scope` 为文献库）取 `collected_at`；文件夹取放进这个文件夹的时间（`folder_members.added_at`；含下级时取放进其中任一文件夹的最近一次）；入库批次有逐条记录时间（`intake_items.created_at`）的取最早一条，带 `discovery_run_id` 的发现批次按发现批次口径（主题发现取观测的 `observed_at`，引用发现等无逐条记录时间的取该篇的 `intake_at`，仍无则取运行时间），遗留（`legacy`）及其他无逐条记录时间的批次取该篇的 `intake_at`，仍无则取批次创建时间；其余（全库、文献池、搜索、最近读过、最近删除）取 `intake_at`；全部时间戳规范化为 UTC 毫秒格式。同时限定多个入库批次或发现批次时，多范围取最新：先确定该篇在这些范围中最新的那次添加时间作为唯一有效时间，再对这个键做排序、游标翻页与成员窗口截断。同时限定了几种范围时，按文件夹、批次、文献库、其余的先后取第一个。`author-*` 按第一作者的姓（没有时取显示名）规范化后的排序键，`venue-*` 按期刊或会议名，`publisher-*` 按出版社名，都不分大小写、忽略首尾空白与开头重复出现的冠词；缺这一项的两个方向都排最后。
 
 `intake-desc` 按最早书目观察的时间（`intake_at`，“最近入库”）；`collected-desc` 按加入文献库的时间（`collected_at`，“最近加入”），在加入的同一事务里写入；已在文献库里的再次加入不改时间，移出文献库时删去，之后再加入时取那一次的时间；历史文献按选用证据自带的最早时间回填，没有时间的排在最后。
 
-**受限排序。** 范围超过 10,000 篇（`count_truncated`，或未截断而 `total_count > 10000`）时只接受有索引支撑、按游标翻页的排序：任何范围的 `added-desc`（各范围的投影或索引以添加时间为键），文献库里的文献另接受 `collected-desc`，全库与候选另接受 `intake-desc`，最近读过 `opened-desc`，最近删除 `deleted-desc`，文本搜索 `relevance`；未指定时用这些默认值。`deleted-desc` 仅在 `query.deleted` 为 true 时有效，否则按 `invalid-request` 拒绝。其他排序返回 `library-sort-scope-limit`（HTTP 400，CLI 与 MCP 同码），提示先缩小范围，不静默改用别的排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 3 条）。不超过 10,000 篇时所有排序照常。文件夹（含下级）、入库批次与发现批次的可见成员由触发器维护成带排序键的投影，排序键是添加时间（2026-12-15 起，此前是 `intake_at`，迁移时重建），翻任意一页只与页大小有关。`relevance` 的第一页在下面的搜索窗口里、或在成员一侧的打分预算之内打分，取前 1,000 条，排名在每个 SQLite worker 内按最近使用缓存（最多 16 份）；续页沿用第一页的排名与总数，只读取仍可见条目的当前事实；缓存不在时重新打分，从游标锚点接续。
+**受限排序。** 范围超过 10,000 篇（`count_truncated`，或未截断而 `total_count > 10000`）时只接受有索引支撑、按游标翻页的排序：任何范围的 `added-desc`（各范围的投影或索引以添加时间为键），文献库里的文献另接受 `collected-desc`，全库与文献池另接受 `intake-desc`，最近读过 `opened-desc`，最近删除 `deleted-desc`，文本搜索 `relevance`；未指定时用这些默认值。`deleted-desc` 仅在 `query.deleted` 为 true 时有效，否则按 `invalid-request` 拒绝。其他排序返回 `library-sort-scope-limit`（HTTP 400，CLI 与 MCP 同码），提示先缩小范围，不静默改用别的排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 3 条）。不超过 10,000 篇时所有排序照常。文件夹（含下级）、入库批次与发现批次的可见成员由触发器维护成带排序键的投影，排序键是添加时间（2026-12-15 起，此前是 `intake_at`，迁移时重建），翻任意一页只与页大小有关。`relevance` 的第一页在下面的搜索窗口里、或在成员一侧的打分预算之内打分，取前 1,000 条，排名在每个 SQLite worker 内按最近使用缓存（最多 16 份）；续页沿用第一页的排名与总数，只读取仍可见条目的当前事实；缓存不在时重新打分，从游标锚点接续。
 
 **搜索窗口与成员窗口。** 带 `text` 的搜索、计数（[2.1.8](#218-文献库计数与全文取得情况)）与分面（[2.1.6](#216-入库批次范围词频与-pdf-获取范围)）不扫完全部命中，而是在一个窗口里筛选、计数与排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 4 条）：
 
-- **原始命中窗口**：按 FTS5 rowid 倒序（最近写入索引的在前）取至多 C = 75,000 条原始命中，再在其中应用其他条件、计数、分面、打分与排序；另做一次 rowid 查找，看窗口之外是否还有更早的原始命中，有就带 `scan_incomplete`。在全部文献或候选里搜索总是走这一侧。
+- **原始命中窗口**：按 FTS5 rowid 倒序（最近写入索引的在前）取至多 C = 75,000 条原始命中，再在其中应用其他条件、计数、分面、打分与排序；另做一次 rowid 查找，看窗口之外是否还有更早的原始命中，有就带 `scan_incomplete`。在全部文献或文献池里搜索总是走这一侧。
 - **成员窗口**：文件夹（含下级）、入库批次、发现批次（任务的产出）、最近读过、最近删除与文献库里的文献这些工作集，也可以从成员一侧查：按工作集自身的顺序逐篇查 FTS。文件夹、批次与任务的产出按添加时间（`added_at`），文献库按加入时间，最近读过按打开时间，最近删除按删除时间（`library_trash_order`），都是倒序。其中最近删除（`deleted: true`）的计数、分页与文本搜索始终从 `library_trash` 一侧走，不探查全库 FTS 命中，耗时只随删除篇数增长。
 - **选边**：工作集按估算的工作量选较便宜的一侧，每条原始命中约 10 µs，每篇成员约 77 µs；检索词有几种写法时（单数和复数、化学式，英文查询大多如此）每篇按 200 µs 计，因为 FTS5 即使只问一个 rowid，也要为每种写法一直找到下一处命中，少见的写法相隔很远。从成员一侧查时有两种做法，取较便宜的：逐篇查，或一次取出全部命中的 rowid（每条约 1 µs）再看成员在不在其中，成员多时用后者。全库命中数由选边时的探查按到达的 rowid 推算，不另外数完。所以小文件夹的耗时只随篇数增长，几千篇的工作集至多再加一遍命中；最近删除始终逐篇查。不超过 10,000 篇的工作集在较便宜的一侧扫完，结果、计数与分面都精确，不带 `scan_incomplete`。超过 10,000 篇的在较便宜的一侧开窗：原始命中取 C 条，或按工作集顺序取最近的 C_m = 8,000 篇成员。
 - **续查**：扫描未完时页面带 `scan_incomplete`、`scan_side`、`scan_limit` 与 `next_window_cursor`，扫描完成时这四项都不出现。把 `next_window_cursor` 作为 `window_cursor` 传给搜索、计数或分面，就在同一侧查更早的一窗。窗口游标只绑定 FTS 查询的指纹与窗口边界（工作集另绑定范围与所走的一侧），所以同一检索词下不同筛选的搜索、计数与分面读的是同一窗；`window_cursor` 与翻页的 `cursor` 不能同时给出。
@@ -475,7 +475,7 @@ AcquirePdfCounts
 - **PDF 与解析范围**：预览与创建任务共用同一套 SQL 资格判定（获取 PDF 跳过已有主 PDF、软件条目与自动获取已耗尽项；解析跳过无主 PDF 与已有当前部署 profile 原始解析项），并将资格判定与 `limit` 下推到 SQL。
   - **预览有界与下界口径**：预览最多扫描 `10,000` 条匹配（带 `text` 时同时受搜索窗口约束），不装载目标列表。未截断时五项计数精确且满足 `matched = process + skipped_* + over_limit`；超出样本上限时带 `count_truncated: true`，搜索窗口未扫完时带 `scan_incomplete: true`。带任一标记时，所有计数字段都是已扫描样本内的**下界**（给出显式 `limit` 且样本内已凑满 `limit` 时，`process = limit` 同时即为上界）；`process = 0` 在截断时**不代表全范围内没有可处理论文**，服务端不会因此跳过查询或拒绝建任务，前端也不得据此提示“无可获取论文”或禁用提交。
   - **创建任务冻结与排序一致性**：
-    - `query` 且 `limit` 为 `None`：有索引支撑的排序（如全库与候选的 `intake-desc`、各范围的 `added-desc`、文献库的 `collected-desc`）仍按 `sort` 走键集分页冻结，保持“最新入库的先处理”等顺序不变；`relevance`、没有索引的排序以及带 `text` 的全量冻结改按主键（`literature_id`）或 FTS `rowid` 游标分页穷尽全部合格命中（不受 1,000 相关度上限与 10,000 预览样本上限影响，全部命中都会处理，顺序不影响结果）。单任务目标超过 `100,000` 时在写满前提前拒绝。
+    - `query` 且 `limit` 为 `None`：有索引支撑的排序（如全库与文献池的 `intake-desc`、各范围的 `added-desc`、文献库的 `collected-desc`）仍按 `sort` 走键集分页冻结，保持“最新入库的先处理”等顺序不变；`relevance`、没有索引的排序以及带 `text` 的全量冻结改按主键（`literature_id`）或 FTS `rowid` 游标分页穷尽全部合格命中（不受 1,000 相关度上限与 10,000 预览样本上限影响，全部命中都会处理，顺序不影响结果）。单任务目标超过 `100,000` 时在写满前提前拒绝。
     - `query` 且给定有限 `limit`：按 `sort` 取前 `limit` 篇合格文献。带 `text` 且 `sort = relevance` 时，仅当 `limit > 1,000` 且实际合格命中超过相关度窗口（超过 1,000 条或 `scan_incomplete` 为真）时，由预览与冻结一致返回 `library-sort-scope-limit`（小命中集传大 `limit` 照常运行）；其余无索引排序在合格项超过 `10,000` 或搜索窗口未扫完时，同样由预览与冻结一致返回 `library-sort-scope-limit`。
     - `literatures`：调用方明确点名的文献全部保留（获取 PDF 含已有 PDF 与已耗尽项，三项跳过都为 0；解析仍跳过无 PDF 与已解析项）。
   - 成员在创建任务时按页冻结写入 `execution_targets`，任务头仅存范围引用与 `scope`（不把目标列表塞进 `selector`），之后入库的文献不加入；任务列表、详情和运行记录返回同一份 `scope`，旧任务为 `None`。
@@ -564,7 +564,7 @@ LibraryCounts
   count_truncated?: true          # 有筛选或搜索且命中超过 10,000 个版本时出现，各数只算到 10,000（显示“1 万以上”）
   scan_incomplete?: true          # 带文本时只数了搜索窗口里的命中，各数是“至少 n”（2.1.2）
   counts_backfill_pending?: true  # 迁移后的计数器回填尚未完成
-  collection_counts?: {collected: int, discovered_only: int}  # 全部文献中文献库与候选的版本数
+  collection_counts?: {collected: int, discovered_only: int}  # 全部文献中文献库与文献池的版本数
 
 FullTextCounts
   total: int                      # 范围内的论文数
@@ -586,7 +586,7 @@ FullTextCounts
 - **关系**：`total = obtained + missing`，`exhausted ≤ missing`。“还可以再试”是 `missing − exhausted`，入口可以这样显示，合同不另设字段。
 - **与状态计数的关系**：状态计数按版本，`full_text` 按论文，两者不能相加相减。例如一篇论文的预印本是 `UNREVIEWED`、正式版是 `READY`，状态计数里两个版本各计一次，`full_text` 里这篇论文只计一次，算已取得。
 
-**计数器与截断。** 没有筛选，或只按文献库或候选筛选时，各数来自写入时维护的计数器（候选为全部文献减文献库），读取是常数级；计数器与文献状态在同一事务里增减，其他写入者的变更由触发器记下、后台按变化量改正，等待改正期间从同一快照精确计算。有筛选或搜索时，计数与分面取到第 10,001 个命中即停：超过时带 `count_truncated`，分面带 `facets_truncated`，表示分面的覆盖与排名来自前 10,000 个版本；全部文献与文献库的总数仍准确（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 2 条）。带文本时，计数与分面只数搜索窗口里的命中（[2.1.2](#212-搜索请求与页面)）；窗口之外还有更早的原始命中或成员时带 `scan_incomplete`，各数表示“至少 n”，两种标记可以同时出现。查询带 `match_in` 时的计数见 [2.1.9](#219-检索词在哪里命中match_in)。
+**计数器与截断。** 没有筛选，或只按文献库或文献池筛选时，各数来自写入时维护的计数器（文献池为全部文献减文献库），读取是常数级；计数器与文献状态在同一事务里增减，其他写入者的变更由触发器记下、后台按变化量改正，等待改正期间从同一快照精确计算。有筛选或搜索时，计数与分面取到第 10,001 个命中即停：超过时带 `count_truncated`，分面带 `facets_truncated`，表示分面的覆盖与排名来自前 10,000 个版本；全部文献与文献库的总数仍准确（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 2 条）。带文本时，计数与分面只数搜索窗口里的命中（[2.1.2](#212-搜索请求与页面)）；窗口之外还有更早的原始命中或成员时带 `scan_incomplete`，各数表示“至少 n”，两种标记可以同时出现。查询带 `match_in` 时的计数见 [2.1.9](#219-检索词在哪里命中match_in)。
 
 **准确数。** `LibraryExactCountRequest {kind: "counts" | "search-total", query} | {kind: "facets", query, limit}` 在长请求道上用一个读快照算出准确数，可取消，返回 `snapshot_at` 与对应结果；每次请求重新计算，不缓存。HTTP `/api/v1/query/library-exact-count` 与 MCP `library_exact_count` 共用这个合同。
 
@@ -724,7 +724,7 @@ content 的 canonical JSON、hash 与生成谱系；ParserResult 也重算规范
 
 ### 2.4 规模与目标耗时
 
-规模规则、人与 Agent 的分工和各处做法见 [ADR 0065](../decisions/0065-scale-rules.md)，工作集见该 ADR 第 2 节；文献库与候选的含义见 [ADR 0067](../decisions/0067-library-and-candidates.md)。下表是目标耗时，在一百万篇书目（其中十万篇有全文）的合成库上、同时每秒写入 100 篇时测量；一千万篇的压力检查中，各项不超过表中的 2 倍。
+规模规则、人与 Agent 的分工和各处做法见 [ADR 0065](../decisions/0065-scale-rules.md)，工作集见该 ADR 第 2 节；文献库与文献池的含义见 [ADR 0067](../decisions/0067-library-and-candidates.md)。下表是目标耗时，在一百万篇书目（其中十万篇有全文）的合成库上、同时每秒写入 100 篇时测量；一千万篇的压力检查中，各项不超过表中的 2 倍。
 
 | 操作                                     | 目标                                        |
 | ---------------------------------------- | ------------------------------------------- |
@@ -1013,7 +1013,7 @@ HTTP 继续使用 protocol_version=1 封套和现有维护认证/Origin/CSRF。�
 - **命中的位置** `matches` 是 `snippet` 内的 `[start, end)`，按 UTF-16 单位，已排序且互不重叠，按索引的规则比较：大小写、变音符号不计，连字符与上下标分词，连续的中日韩文字是一个短语，化学式的几种写法、单数和复数算同一个词。命中落在公式里时标整段公式。
 - **公式**是 `$$…$$`，或 `$…$` 且开头的 `$` 后不是空格、结尾的 `$` 前不是空格；结尾的 `$` 后面紧跟数字时，内容里有 `_`、`^`、`\`、`{`、`}` 之一才算公式。所以 `P2$_{1}$2$_{1}$2$_{1}$` 的每个下标都是公式，两个价格之间的文字不是。网页渲染片段用同一条规则（合同里的 `EXCERPT_FORMULA`）。片段里不会出现半截公式：不长于 300 字符的整段保留或整段略去；更长的整段换成占位“（公式）”（合同常量 `SEARCH_FORMULA_PLACEHOLDER`），前后的文字照常摘取，命中在这种公式里时高亮整个占位，只有一个长公式的段片段就是这个占位。超过 300 字符而没有 `_`、`^`、`\`、`{`、`}` 的 `$…$` 是两个金额之间的正文，不当公式。整段摘要不截断，长公式照样整段给出。片段因此不超过 300 字符加两个“…”。
 - **给人读的文字**：正文、摘要与加工结果的片段去掉三种确定是记号的 Markdown：行首的 `#`、带网址的链接、成对的 `**…**`（`readable-text.ts` 的 `plainText`，只用于摘取，索引里的文字不变）。原则是宁可留下记号，也不改掉内容：`**` 前后不能紧挨字母或数字，同一行里还有别的星号时整行都不动；单个星号、列表符号、`>`、下划线、`~~`、反引号、反斜杠一律保留，因为它们与显著性星号、吸附态、反键轨道、负号、不等号和命名分不开。命中先在带记号的文字上找（与索引的分词一致），再换算到片段里。
-- **摘要** `abstract`：摘要里有检索词中的任何一个词时给片段与高亮，去标记与匹配同正文；只有标题或作者命中时为 `null`。候选文献同样给。取用次序由界面决定。
+- **摘要** `abstract`：摘要里有检索词中的任何一个词时给片段与高亮，去标记与匹配同正文；只有标题或作者命中时为 `null`。文献池里的文献同样给。取用次序由界面决定。
 - **加工结果**的检索词与正文同样切分，标点不计，一串中日韩文字保持整串（`wordMatches`，与 `match_in`、统一检索共用）；片段来自记录的字段，摘取与标位置的规则同正文。
 - **页码** `page` 从 1 起，取该单元第一个结构段的页；结构里没有页时为 `null`。字节区间、文档版本与 `representation_sha256` 用来在阅读页打开那一段。
 - **代价**只与所给文献有关。一份文档的索引条目是连续写入的，原文在译文之前；先由 `retrieval_entries_scope` 取得每份文档的 rowid 区间（FTS5 会越过区间上界找到下一处命中，短语由常见词组成时每个区间多花 1–8 ms，所以只用于至多 50 篇），主 PDF 在前，再在每个区间内做 `MATCH … AND rowid BETWEEN`；不调用 `bm25()`，它要数全库的命中。每篇至多看 1,000 段命中与 500 条结果记录，已在原文命中的译文不占名额；超出时 `truncated: true`，计数为“至少”。目录库每次只查 5 篇，已取消的请求在两次之间停下。一次请求内每份结构只读一次，最近 250 份结构与标注留在内存里（版本不变，标注按 ID 取），原文每次按区间读取并核对。`processor_result_fts` 不能按结果读取，所以每篇的记录各在一张临时内存表里用同一个分词器匹配，最好的一条因此不随同页其他文献变化。没有记录的结果（空结果）不算命中。
@@ -1035,7 +1035,7 @@ HTTP 继续使用 protocol_version=1 封套和现有维护认证/Origin/CSRF。�
 
 **翻页与计数。** 按相关度最多列 1,000 篇。次序留在 worker 的排名缓存里，只存要列出的这些篇、词全的篇数和哪些词没有；游标记排名编号和上一页最后一篇；缓存不在了就重新排一次，从那一篇之后接着给。只报词全的篇数（`full_count`），缺词的有多少篇不报：那个数随 0.3 这条界线变，说明不了什么。
 
-**审稿记录不列。** 有些出版社给每份审稿意见、决定信和作者回复单独登记 DOI，外部检索会把它们带进候选。它们没有类型可认，只能看题目开头：`Review for "`、`Decision letter for "`、`Author response for "`、`Peer Review #1 of "`（直引号、弯引号都算），以及 `Decision letter: `、`Author response: `、`eLife Assessment: `、`Peer Review Report For: `。认法只在 `literature/peer-review.ts`。`find` 写了检索词时，不论按什么次序排、用几种说法，都不列候选里的这类记录，也不算进篇数，返回里写略过了几条；算法是先用书目索引按题目开头找出全部这类候选（真实库 107 条，约 10 毫秒），再从找到的里面去掉。下面几种照旧列出：已收进文献库的；检索词里写明要找这类的（peer review、decision letter、author response、审稿意见等），或检索词就是它的题目、DOI；最近删除；不写检索词的列出。网页的搜索与计数不去掉它们。
+**审稿记录不列。** 有些出版社给每份审稿意见、决定信和作者回复单独登记 DOI，外部检索会把它们带进文献池。它们没有类型可认，只能看题目开头：`Review for "`、`Decision letter for "`、`Author response for "`、`Peer Review #1 of "`（直引号、弯引号都算），以及 `Decision letter: `、`Author response: `、`eLife Assessment: `、`Peer Review Report For: `。认法只在 `literature/peer-review.ts`。`find` 写了检索词时，不论按什么次序排、用几种说法，都不列文献池里的这类记录，也不算进篇数，返回里写略过了几条；算法是先用书目索引按题目开头找出文献池里全部这类记录（真实库 107 条，约 10 毫秒），再从找到的里面去掉。下面几种照旧列出：已收进文献库的；检索词里写明要找这类的（peer review、decision letter、author response、审稿意见等），或检索词就是它的题目、DOI；最近删除；不写检索词的列出。网页的搜索与计数不去掉它们。
 
 **这些数是怎么来的。** 0.3、六折、连字符的算法和合并时乘分量，都是 2026-12-24 用同一组 25 个问题在真实库上比出来的，没有另一组题验证过；六折换成四折到八折，结果相差不大。
 

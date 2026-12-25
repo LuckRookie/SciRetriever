@@ -287,7 +287,7 @@ describe("add and jobs", () => {
     expect(text).toContain("按标识或标题加文献：已完成，有的没有加。");
     expect(text).toContain("新加入 3 篇");
     expect(text).toContain(
-      "本来就有 2 篇（其中 1 篇原来是候选，现在收进了文献库）",
+      "本来就有 2 篇（其中 1 篇原来在文献池里，现在加入了文献库）",
     );
     expect(text).toContain("恢复 1 篇");
     expect(text).toContain("没有加 6 行。");
@@ -295,7 +295,7 @@ describe("add and jobs", () => {
     for (const [n, id, how] of [
       [1, fresh, "新加入"],
       [2, kept, "本来就在库里"],
-      [4, candidate, "原来是候选，现在收进了文献库"],
+      [4, candidate, "原来在文献池里，现在加入了文献库"],
       [8, unique, "新加入"],
       [9, gone, "恢复"],
       [12, last, "新加入"],

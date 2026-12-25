@@ -181,7 +181,7 @@ describe("organize and export", () => {
       });
     expect(again.text).toContain("edge-GNR”：1 篇，原来就是这样的 12 篇。");
     expect(again.text).toContain("“综述”：1 篇，原来就是这样的 12 篇。\n");
-    expect(again.text).toContain("其中 1 篇原来是候选，现在收进了文献库。");
+    expect(again.text).toContain("其中 1 篇原来在文献池里，现在加入了文献库。");
     expect(collected()).toContain(extra);
 
     const back = await organize({
@@ -190,13 +190,15 @@ describe("organize and export", () => {
       remove_tags: ["综述"],
       status: "drop",
     });
-    expect(back.text).toContain("移出文献库，回到候选，也离开所有文件夹：2 篇");
+    expect(back.text).toContain(
+      "移出文献库，回到文献池，也离开所有文件夹：2 篇",
+    );
     expect(members(gnr)).toHaveLength(11);
     expect(tagged("综述")).toHaveLength(11);
     for (const id of ids.slice(0, 2)) expect(collected()).not.toContain(id);
     expect(
       (await organize({ papers: ids.slice(0, 3), status: "keep" })).text,
-    ).toContain("收进文献库：2 篇，原来就是这样的 1 篇。");
+    ).toContain("加入文献库：2 篇，原来就是这样的 1 篇。");
   });
 
   it("finds a folder by the end of its path, and lists them when several end so", async () => {
@@ -237,7 +239,7 @@ describe("organize and export", () => {
         await paper({}, false),
         await paper({}, false),
       ] as const,
-      come = "其中 1 篇原来是候选，现在收进了文献库。";
+      come = "其中 1 篇原来在文献池里，现在加入了文献库。";
     await organize({ papers: [had], add_tags: ["Came in"] });
     await fill([full]);
     await organize({ papers: [had, full], status: "drop" });
@@ -491,7 +493,7 @@ describe("organize and export", () => {
       }),
       confirm = /confirm: "([0-9a-f]{8})"/u.exec(ask.text)![1]!;
     expect(ask.text).toMatch(
-      /^▌还没有做，什么都没有改。会把 11 篇（文献库里的 9 篇，候选 2 篇）移到/u,
+      /^▌还没有做，什么都没有改。会把 11 篇（文献库里的 9 篇，文献池里的 2 篇）移到/u,
     );
     expect(ask.text).toContain("同时对写的 11 篇：加标签“With the rest”。");
     for (const id of ids) expect(ask.text).toContain(id);
@@ -577,7 +579,7 @@ describe("organize and export", () => {
       ask = await organize(args);
     expect(state()).toEqual(before);
     expect(ask.text).toContain(
-      "会把 11 篇移出文献库，回到候选（另外 1 篇本来就是候选）。",
+      "会把 11 篇移出文献库，回到文献池（另外 1 篇本来就在文献池里）。",
     );
     expect(ask.text).toContain(`${one} “Would lose”：11 篇`);
     expect(ask.text).toContain(`${two} “Loses some”：4 篇`);

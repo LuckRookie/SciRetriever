@@ -346,7 +346,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ...AGENT_TOOLS,
   tool(
     "form_drafts_preview",
-    "Preview missing or explicitly older-method drafts from existing current raw parses. Returns mutually exclusive paper counts plus process_parts (query selectors omit collection_scope -> collected only; pass collection_scope:'all' to include candidates; echoes effective collection_scope). Read-only: no PDF inspection, draft formation, parser, model or network. Remote Agents use HTTP MCP /mcp; no direct Bearer query route.",
+    "Preview missing or explicitly older-method drafts from existing current raw parses. Returns mutually exclusive paper counts plus process_parts (query selectors omit collection_scope -> collected only; pass collection_scope:'all' to add the pool; echoes effective collection_scope). Read-only: no PDF inspection, draft formation, parser, model or network. Remote Agents use HTTP MCP /mcp; no direct Bearer query route.",
     object(
       {
         selector: { type: "object" },
@@ -782,7 +782,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   contractTool(
     "search_context",
-    "Search source text (kind:'material') or mixed source + processor results (kind:'knowledge'). Defaults: collected library (scope.collection_scope:'all' for candidates), default versions, 20 items / 32 KiB. Read-only.",
+    "Search source text (kind:'material') or mixed source + processor results (kind:'knowledge'). Defaults: collected library (scope.collection_scope:'all' adds the pool), default versions, 20 items / 32 KiB. Read-only.",
     SEARCH_CONTEXT_TOOL_SCHEMA,
   ),
   tool(
@@ -868,7 +868,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
 export const MAINTENANCE_TOOLS: readonly Tool[] = [
   tool(
     "form_drafts",
-    "Freeze and start a durable draft backfill task from existing raw parses. selector is the same query/literatures scope as PDF acquisition (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes collection_scope); include_older_method defaults false. Does not parse, archive, call models or use network. Returns a saved job with goal draft and scope; inspect_task gives progress and per-part results, control_task can cancel. Committed drafts survive cancellation.",
+    "Freeze and start a durable draft backfill task from existing raw parses. selector is the same query/literatures scope as PDF acquisition (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to add the pool; receipt echoes collection_scope); include_older_method defaults false. Does not parse, archive, call models or use network. Returns a saved job with goal draft and scope; inspect_task gives progress and per-part results, control_task can cancel. Committed drafts survive cancellation.",
     object(
       {
         selector: { type: "object" },
@@ -997,13 +997,13 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   contractTool(
     "collect_literatures",
-    "Collect selected literature versions into the library. An unfiltered query without collection_scope targets collected papers only (set 'candidates' or 'all' to collect candidates). Returns target_count and newly_collected.",
+    "Collect selected literature versions into the library. An unfiltered query without collection_scope targets collected papers only (set 'candidates' for the pool, or 'all'). Returns target_count and newly_collected.",
     COLLECT_LITERATURES_TOOL_SCHEMA,
     WRITE_LOCAL,
   ),
   contractTool(
     "uncollect_literatures",
-    "Move selected papers back to candidates and drop folder memberships (files, text, marks and tags stay). An unfiltered query defaults to collected papers; pass collection_scope:'all' to include candidates. Returns target_count, removed, folder_members_removed and effective scope.",
+    "Move selected papers back to the pool and drop folder memberships (files, text, marks and tags stay). An unfiltered query defaults to collected papers; pass collection_scope:'all' to add the pool. Returns target_count, removed, folder_members_removed and effective scope.",
     COLLECT_LITERATURES_TOOL_SCHEMA,
     DESTRUCTIVE_LOCAL,
   ),
@@ -1015,7 +1015,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "snapshot_create",
-    "Freeze literature IDs meeting min_material_level ('text'|'proofread', default 'proofread') with their part versions and descriptions, independent of organization READY status. Supply {kind:'literatures',literature_ids,min_material_level?} or {kind:'query',query:LibraryQuery,min_material_level?} (omitting collection_scope on an unfiltered query targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes effective collection_scope). Reports exclusions with missing material tier (needs-text/needs-proofread), never builds or analyzes them.",
+    "Freeze literature IDs meeting min_material_level ('text'|'proofread', default 'proofread') with their part versions and descriptions, independent of organization READY status. Supply {kind:'literatures',literature_ids,min_material_level?} or {kind:'query',query:LibraryQuery,min_material_level?} (omitting collection_scope on an unfiltered query targets collected papers only; pass collection_scope:'all' to add the pool; receipt echoes effective collection_scope). Reports exclusions with missing material tier (needs-text/needs-proofread), never builds or analyzes them.",
     object(
       {
         name: nullable(text),
@@ -1054,7 +1054,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   contractTool(
     "archive_manage",
-    "Build, resume, or resolve full-text archiving issues. Estimate first with usage_estimate (kind=archive or archive-issues). Query omits collection_scope -> collected; 'all' for candidates.",
+    "Build, resume, or resolve full-text archiving issues. Estimate first with usage_estimate (kind=archive or archive-issues). Query omits collection_scope -> collected; 'all' adds the pool.",
     ARCHIVE_MANAGE_TOOL_SCHEMA,
     DESTRUCTIVE_EXTERNAL,
   ),
@@ -1189,7 +1189,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "supplement_pdf_upload",
-    "Consume a complete hash-verified upload and attach it as the existing literature's primary PDF through intake supplement. Returns {batch_id, file}: status is uploaded when missing, existing when the primary PDF has the same sha256, or attached when different (keeping the existing primary PDF untouched and storing the uploaded PDF as an attachment). Moves a candidate literature into the library. Available on HTTP MCP and on stdio MCP --maintenance.",
+    "Consume a complete hash-verified upload and attach it as the existing literature's primary PDF through intake supplement. Returns {batch_id, file}: status is uploaded when missing, existing when the primary PDF has the same sha256, or attached when different (keeping the existing primary PDF untouched and storing the uploaded PDF as an attachment). Moves a paper of the pool into the library. Available on HTTP MCP and on stdio MCP --maintenance.",
     object({ upload_id: id }),
     WRITE_LOCAL,
   ),
@@ -1373,7 +1373,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   WR,
   tool(
     "create_task",
-    "Save a durable Web-compatible task without executing it. Estimate model usage with usage_estimate before running paid tasks. request is {kind: processing, request: ProcessingTaskRequest}, {kind: metadata, idempotency_key, request: MetadataTaskRequest (providers optional)}, or {kind: acquire-pdf|parse-documents, idempotency_key, selector, policy?} (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to include candidates; receipt echoes collection_scope). Scoped parsing selects only primary PDFs without the current deployment parse. Call control_task run explicitly after inspecting the saved scope.",
+    "Save a durable Web-compatible task without executing it. Estimate model usage with usage_estimate before running paid tasks. request is {kind: processing, request: ProcessingTaskRequest}, {kind: metadata, idempotency_key, request: MetadataTaskRequest (providers optional)}, or {kind: acquire-pdf|parse-documents, idempotency_key, selector, policy?} (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to add the pool; receipt echoes collection_scope). Scoped parsing selects only primary PDFs without the current deployment parse. Call control_task run explicitly after inspecting the saved scope.",
     object({ request: { type: "object" } }),
     WRITE_LOCAL,
   ),

@@ -247,7 +247,7 @@ class Checker {
       ),
       only = has ? has.original - has.text : 0;
     this.notes.add(
-      `先用索引在文献库 ${total} 篇的书目摘要和其中 ${has?.text ?? 0} 篇解析过的全文里找，再逐篇比对了最像的 ${this.looked.size} 篇。候选没有查。`,
+      `先用索引在文献库 ${total} 篇的书目摘要和其中 ${has?.text ?? 0} 篇解析过的全文里找，再逐篇比对了最像的 ${this.looked.size} 篇。文献池没有查。`,
     );
     if (only > 0)
       this.notes.add(

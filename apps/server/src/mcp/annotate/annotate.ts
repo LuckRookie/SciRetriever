@@ -75,7 +75,7 @@ export const ANNOTATE_TOOL: Tool = {
 const GONE = '没有改。它刚刚被去掉了。用 read 的 part: "notes" 看现在有哪些。';
 const PROBLEMS: Readonly<Record<string, string>> = {
   "attachment-requires-collected":
-    '没有写。这篇还是候选，整篇的笔记只能记在文献库里的文献上。使用者同意的话，先用 organize 的 status: "keep" 收进文献库再写；在某一句上划线、写笔记现在就可以。',
+    '没有写。这篇在文献池里，整篇的笔记只能记在文献库里的文献上。使用者同意的话，先用 organize 的 status: "keep" 加入文献库再写；在某一句上划线、写笔记现在就可以。',
   "attachment-limit": "没有写。这篇的附件和笔记到了上限，请使用者先移除一些。",
 };
 const IS_GONE = /^(?:mark|note)-(?:not-found|deleted|removed)$/u;

@@ -59,9 +59,10 @@ export const FIND_TOOL: Tool = {
       },
       which: {
         type: "string",
-        enum: ["library", "candidates", "both", "deleted"],
+        enum: ["library", "pool", "both", "deleted"],
         default: "library",
-        description: "Candidates were found by a search outside, not kept yet.",
+        description:
+          "library: what the person uses. pool: the many papers that searches outside brought in, stored here to be searched; not every paper there is.",
       },
       sort: {
         type: "string",
@@ -242,11 +243,7 @@ export function parseFindArguments(
   if (which === "deleted") query.deleted = true;
   else
     query.collection_scope =
-      which === "candidates"
-        ? "candidates"
-        : which === "both"
-          ? "all"
-          : "collected";
+      which === "pool" ? "candidates" : which === "both" ? "all" : "collected";
   if (!words && sort === "relevance")
     remarks.push("没有写 query，不能按相关度排，按默认次序列出");
   const order = words ? (sort ?? "relevance") : sort;

@@ -53,7 +53,7 @@ python3 "$SKILL_DIR/scripts/import_files.py" <文件或文件夹>
 
 两条路共用同一套通道与当天的开放批次，返回 `{ batch_id, file }`：
 
-- 原先没有主 PDF：`file.status` 为 `uploaded`，该 PDF 成为这篇文献的主 PDF；若这篇文献原先是候选，补上 PDF 后会进入文献库。
+- 原先没有主 PDF：`file.status` 为 `uploaded`，该 PDF 成为这篇文献的主 PDF；若这篇文献原先在文献池里，补上 PDF 后会进入文献库。
 - 原先已有主 PDF：不会覆盖。逐字节相同时 `file.status` 为 `existing`；内容不同时 `file.status` 为 `attached`，这个 PDF 挂成这篇的附件，这时照附件的单个文件上限。告诉使用者已作为附件保存；要换成主 PDF 时照上文“与主 PDF 不同，已作为附件保存”处理。
 
 ## 手动走批次

@@ -61,7 +61,7 @@ export async function describeQuery(
       ? "最近删除"
       : folder
         ? `文件夹“${place ? named(place.path) : "（已删除）"}”`
-        : { candidates: "候选", all: "文献库和候选", collected: "文献库" }[
+        : { candidates: "文献池", all: "文献库和文献池", collected: "文献库" }[
             kept ?? "all"
           ],
     said.filter((part) => typeof part === "string"),

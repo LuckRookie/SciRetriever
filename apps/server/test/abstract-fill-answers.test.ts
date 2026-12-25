@@ -90,7 +90,7 @@ it("takes the refusal of papers Semantic Scholar does not know for none", async 
   expect((await l.ended(job_id)).job.status).toBe("failed");
   const told = await call("jobs", { job: job_id }),
     row = await call("jobs", {}),
-    again = await call("get", { what: "abstract", candidates: true });
+    again = await call("get", { what: "abstract", pool: true });
   for (const text of [told, row, again]) {
     expect(text).not.toMatch(/一篇也|1 项|没有做成/u);
     expect(text).toContain("没有做完就停了");
@@ -181,7 +181,7 @@ it("asks again when the number of papers agreed to has changed", async () => {
     call = await agent(l),
     get = (confirm?: string) =>
       call("get", {
-        ...{ what: "abstract", candidates: true },
+        ...{ what: "abstract", pool: true },
         ...(confirm ? { confirm } : {}),
       });
   await l.paper("first");

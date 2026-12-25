@@ -277,7 +277,7 @@ describe("look, show and folders", () => {
     for (const [query, more, told] of [
       [{ deleted: true }, {}, "列表：最近删除"],
       [{ recently_opened: true }, { sort: "opened-desc" }, "最近读过的：是"],
-      [{ collection_scope: "candidates" }, {}, "列表：候选"],
+      [{ collection_scope: "candidates" }, {}, "列表：文献池"],
       [{ collection_scope: "collected" }, {}, "列表：文献库，"],
       [{ intake_batch_ids: [batch] }, {}, `导入批次：${batch}`],
       [
@@ -287,7 +287,7 @@ describe("look, show and folders", () => {
       ],
       [null, { folder_id: folder }, "列表：文件夹“|[p1.0.5.00000000]"],
       [null, { batch_id: batch }, `导入批次：${batch}`],
-      [null, {}, "列表：文献库和候选"],
+      [null, {}, "列表：文献库和文献池"],
       // A saved filter: its conditions, those without a name by number.
       [
         {
@@ -820,7 +820,8 @@ describe("look, show and folders", () => {
   it("says ahead of the list what a search did not see, and counts untitled headings", async () => {
     const found = (await ask("find", { query: "nickel" })).text.split("\n");
     expect(found[0]).toMatch(/^▌共 \d+ 篇/u);
-    expect(found[1]).toMatch(/^▌这个范围里有 \d+ 篇只有 PDF/u);
+    expect(found[1]).toBe("▌文献池里没有这样的。");
+    expect(found[2]).toMatch(/^▌这个范围里有 \d+ 篇只有 PDF/u);
     const entry = (title: string, page: number) => ({ title, page, level: 1 });
     expect(
       contentsList([

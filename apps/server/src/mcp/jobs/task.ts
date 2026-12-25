@@ -303,7 +303,7 @@ export async function taskAnswer(
         canRetry(outcomes) &&
         `${task.abstracts ? "接着做" : "把没有做成的再做一次"}：${go({ do: "retry" })}。${costs}`,
       !!found?.new_literatures &&
-        `带回来的是候选，看它们用 find，${args({ which: "candidates" })}`,
+        `新找到的在文献池里，看它们用 find，${args({ which: "pool" })}`,
     ]);
   return {
     head,

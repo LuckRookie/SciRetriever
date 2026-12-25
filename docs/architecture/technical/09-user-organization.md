@@ -11,7 +11,7 @@
 本模块保存使用者自己的整理：文件夹、阅读记录、保存的筛选、批注、笔记和最近删除。它回答需求的[理1](../requirements.md#理1-分组标签与筛选)和[理3](../requirements.md#理3-批注与笔记)，归属依据是 [ADR 0059](../decisions/0059-general-literature-knowledge-base.md) 第 4 节。这些不是文献事实，不改变书目、全文或状态。
 
 - 文件夹可以多级，一篇可以在几个文件夹里；删文件夹不删文献（[2.2](#22-层级多归属与命名)）。
-- 把候选放进文件夹，会同时把它加入文献库（[查询 2.1.1](06-retrieval-context.md#211-libraryquery)）。
+- 把文献池里的文献放进文件夹，会同时把它加入文献库（[查询 2.1.1](06-retrieval-context.md#211-libraryquery)）。
 - 只有明确打开阅读页才记阅读记录（[第 3 节](#3-最近阅读记录)）。
 - 保存的筛选存的是条件，不是名单，最多 200 项（[第 4 节](#4-保存的筛选)）。
 - 批注有高亮和框选，锚在 PDF 或全文上，并保存原文（[5.2](#52-锚点)）。
@@ -144,7 +144,7 @@
 - 只在明确的“打开”操作时写入：Web 在使用者打开一篇文献的阅读页时调用一次，在已打开的文献之间切换标签不记；MCP 为 `reading_open`。查询、读取全文和读取批注都不写它。
 - 写入时 `last_opened_at` 只前进不后退，`open_count` 加一。
 - 筛选 `recently_opened: true` 取最近 30 天内打开过、且满足其它条件的文献，计数最多显示 100；排序 `opened-desc` 按最近打开时间。
-- 它是使用者的阅读足迹，不是文献事实，不影响文献状态和检索投影，也不把候选加入文献库；“最近读过”因此包含打开过的候选（[查询 2.1.1](06-retrieval-context.md#211-libraryquery)）。
+- 它是使用者的阅读足迹，不是文献事实，不影响文献状态和检索投影，也不把文献池里的文献加入文献库；“最近读过”因此包含打开过的这类文献（[查询 2.1.1](06-retrieval-context.md#211-libraryquery)）。
 - 它全库共用一份，不区分是谁打开的。
 
 ## 4. 保存的筛选
@@ -339,7 +339,7 @@
 | `read`       | `{note_id}`                                   | 完整的一条，含正文。只读                                                                                                                                                      |
 | `export`     | `{literature_id, format}`                     | 见下文“读取与导出”。只读                                                                                                                                                      |
 | `export-all` | `{cursor, limit}`                             | 全库的笔记与附件清单，见[第 9 节](#9-分组与筛选的导出)。只读                                                                                                                  |
-| `create`     | `{literature_id, title?, body}`               | 新笔记，`revision` 为 1；会超过每篇 500 个附件时返回 `attachment-limit`；文献是候选时返回 `attachment-requires-collected`，不把它加入文献库                                   |
+| `create`     | `{literature_id, title?, body}`               | 新笔记，`revision` 为 1；会超过每篇 500 个附件时返回 `attachment-limit`；文献在文献池里时返回 `attachment-requires-collected`，不把它加入文献库                               |
 | `update`     | `{note_id, expected_revision, title?, body?}` | 用给出的字段替换；见“版本与并发”                                                                                                                                              |
 | `remove`     | `{note_id}`                                   | 写 `removed_at`；已移除的不算改变                                                                                                                                             |
 | `restore`    | `{note_id}`                                   | 清除 `removed_at`；会超过 500 个时返回 `attachment-limit`                                                                                                                     |
@@ -420,13 +420,13 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 **读。** 两种读法：
 
-- **文献库视图**（[检索与上下文 2.1.1](06-retrieval-context.md#211-libraryquery)）：在 `LibraryQuery` 里给 `deleted: true` 即只看 `library_trash` 里的文献（文献库与候选都包含，按删除前归属标出 `collected`），行的投影与文献库列表相同并带 `deleted_at`；省略排序时按 `deleted-desc`（`deleted_at` 从新到旧，同时间按 `literature_id`）。分页、计数与文本搜索都只走 `library_trash` 及其 `library_trash_order` 索引，耗时随删除篇数增长，不随全库增长。
+- **文献库视图**（[检索与上下文 2.1.1](06-retrieval-context.md#211-libraryquery)）：在 `LibraryQuery` 里给 `deleted: true` 即只看 `library_trash` 里的文献（文献库与文献池都包含，按删除前归属标出 `collected`），行的投影与文献库列表相同并带 `deleted_at`；省略排序时按 `deleted-desc`（`deleted_at` 从新到旧，同时间按 `literature_id`）。分页、计数与文本搜索都只走 `library_trash` 及其 `library_trash_order` 索引，耗时随删除篇数增长，不随全库增长。
 - **专用查询 `library-trash`**：
   - `{operation: "list", request: {limit: 1..100, cursor}}` 返回 `{items, next_cursor}`，每项为 `{literature, deleted_at, deleted_by}`，`literature` 是 `LiteratureBibliographySummary`（ID、已有标识、题名与年份）。按 `deleted_at` 从新到旧，同一时间按 `literature_id`；跟随 `next_cursor` 直到 null。
   - `{operation: "count", request: {}}` 返回 `{total_count, attachments_total}`。
   - 两个读只看 `library_trash`（列表另读本页文献的书目），耗时不随全库篇数增长，都走短读道。
 
-**删除之后。** 列表、计数（含材料状态与文件夹计数）、搜索与候选、全文检索、批注与附件的写入及全库导出、任务范围（含 `QuerySelector`，即使显式给 `deleted: true` 也不展开）与新任务目标都排除它，不能对它新建任务；排除的范围见 6.4.11 的“撤回之后”。按 ID 的单篇只读访问（详情、阅读页所需的文档/PDF/批注/附件与笔记/分层/译文/归档状态读取）对删除的文献照常返回，供用户在恢复前打开阅读与核对；详情另带 `deleted_at` 与 `deleted_folder_paths`（删除前所在文件夹的根到叶名称路径数组，不在文件夹里时为空数组）。删除的文献仍参与身份匹配、sha256 对应与外部编号对应，不进入可能重复的比较范围。与撤回不同，它的文献库检索行保留，由读取排除，所以恢复时不需重建。
+**删除之后。** 列表、计数（含材料状态与文件夹计数）、搜索与文献池、全文检索、批注与附件的写入及全库导出、任务范围（含 `QuerySelector`，即使显式给 `deleted: true` 也不展开）与新任务目标都排除它，不能对它新建任务；排除的范围见 6.4.11 的“撤回之后”。按 ID 的单篇只读访问（详情、阅读页所需的文档/PDF/批注/附件与笔记/分层/译文/归档状态读取）对删除的文献照常返回，供用户在恢复前打开阅读与核对；详情另带 `deleted_at` 与 `deleted_folder_paths`（删除前所在文件夹的根到叶名称路径数组，不在文件夹里时为空数组）。删除的文献仍参与身份匹配、sha256 对应与外部编号对应，不进入可能重复的比较范围。与撤回不同，它的文献库检索行保留，由读取排除，所以恢复时不需重建。
 
 **再次入库。** 在最近删除里的文献又被导入或收藏（按标识、严格后备键、sha256 或外部编号命中）时，移出最近删除，成为新批次的成员，分类为 `restored`，不新建文献，并按导入的规则在文献库里。主题搜索与引用扩展再次找到它时不恢复：它留在最近删除里，来源记录与这一批的成员关系照常写下，恢复之后能在这一批里看到它；既被撤回又被删除的同样不恢复。这与撤回的再次入库走同一处（`restoreWithdrawnLiterature`）。
 
@@ -443,28 +443,28 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 ## 7. 三个入口
 
-| 能力                   | Web                                                    | MCP                                       | HTTP（Web 登录）                                                 |
-| ---------------------- | ------------------------------------------------------ | ----------------------------------------- | ---------------------------------------------------------------- |
-| 读文件夹               | 侧栏目录树、阅读页信息栏                               | `folders`、`folders_query`                | `POST /api/v1/query/folders`                                     |
-| 写文件夹               | 新建、改名、拖动、删除（先预览）、加入与移出、撤销加入 | `folders`、`folders_manage`               | `POST /api/v1/maintenance/folders`                               |
-| 记录打开               | 打开阅读页时                                           | `reading_open`                            | `POST /api/v1/maintenance/reading-open`                          |
-| 加入文献库             | 候选行的“加入文献库”，选择栏“更多”的“加入文献库 n”     | `collect_literatures`                     | `POST /api/v1/maintenance/library-collect`                       |
-| 移出文献库             | 文献操作菜单与选择栏“更多”的“移出文献库…”              | `uncollect_literatures`                   | `POST /api/v1/maintenance/library-uncollect`                     |
-| 删除与恢复文献         | —                                                      | `library_trash_manage`                    | `POST /api/v1/maintenance/library-trash`                         |
-| 读最近删除             | —                                                      | `library_trash_query`                     | `POST /api/v1/query/library-trash`                               |
-| 按文件夹或最近阅读筛选 | 文献库                                                 | 文献库查询工具的 `LibraryQuery`           | 文献库查询                                                       |
-| 读批注                 | 阅读器与批注栏                                         | `read`、`marks_query`                     | `POST /api/v1/query/marks`                                       |
-| 写批注                 | 阅读器中高亮、框选、改色、写笔记、删除与撤销           | `annotate`、`marks_manage`                | `POST /api/v1/maintenance/marks`                                 |
-| 保存的筛选             | 文献库“筛选”菜单                                       | `filters_query`、`filters_manage`         | `POST /api/v1/query/filters`、`POST /api/v1/maintenance/filters` |
-| 导出分组               | 侧栏“文件夹”一组的菜单                                 | `folders_query` 的 `export`               | `POST /api/v1/query/folders-export`                              |
-| 读文献笔记             | 阅读页的附件标签页                                     | `read`、`notes_query`                     | `POST /api/v1/query/notes`                                       |
-| 写文献笔记             | 阅读页的笔记：新建、编辑、移除；最近删除里恢复         | `annotate`、`notes_manage`                | `POST /api/v1/maintenance/notes`                                 |
-| 附件                   | 阅读页的附件标签页                                     | `attachments_query`、`attachments_manage` | 见[产品接口](01-product-interface.md#附件与笔记)                 |
+| 能力                   | Web                                                      | MCP                                       | HTTP（Web 登录）                                                 |
+| ---------------------- | -------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------- |
+| 读文件夹               | 侧栏目录树、阅读页信息栏                                 | `folders`、`folders_query`                | `POST /api/v1/query/folders`                                     |
+| 写文件夹               | 新建、改名、拖动、删除（先预览）、加入与移出、撤销加入   | `folders`、`folders_manage`               | `POST /api/v1/maintenance/folders`                               |
+| 记录打开               | 打开阅读页时                                             | `reading_open`                            | `POST /api/v1/maintenance/reading-open`                          |
+| 加入文献库             | 文献池里的行的“加入文献库”，选择栏“更多”的“加入文献库 n” | `collect_literatures`                     | `POST /api/v1/maintenance/library-collect`                       |
+| 移出文献库             | 文献操作菜单与选择栏“更多”的“移出文献库…”                | `uncollect_literatures`                   | `POST /api/v1/maintenance/library-uncollect`                     |
+| 删除与恢复文献         | —                                                        | `library_trash_manage`                    | `POST /api/v1/maintenance/library-trash`                         |
+| 读最近删除             | —                                                        | `library_trash_query`                     | `POST /api/v1/query/library-trash`                               |
+| 按文件夹或最近阅读筛选 | 文献库                                                   | 文献库查询工具的 `LibraryQuery`           | 文献库查询                                                       |
+| 读批注                 | 阅读器与批注栏                                           | `read`、`marks_query`                     | `POST /api/v1/query/marks`                                       |
+| 写批注                 | 阅读器中高亮、框选、改色、写笔记、删除与撤销             | `annotate`、`marks_manage`                | `POST /api/v1/maintenance/marks`                                 |
+| 保存的筛选             | 文献库“筛选”菜单                                         | `filters_query`、`filters_manage`         | `POST /api/v1/query/filters`、`POST /api/v1/maintenance/filters` |
+| 导出分组               | 侧栏“文件夹”一组的菜单                                   | `folders_query` 的 `export`               | `POST /api/v1/query/folders-export`                              |
+| 读文献笔记             | 阅读页的附件标签页                                       | `read`、`notes_query`                     | `POST /api/v1/query/notes`                                       |
+| 写文献笔记             | 阅读页的笔记：新建、编辑、移除；最近删除里恢复           | `annotate`、`notes_manage`                | `POST /api/v1/maintenance/notes`                                 |
+| 附件                   | 阅读页的附件标签页                                       | `attachments_query`、`attachments_manage` | 见[产品接口](01-product-interface.md#附件与笔记)                 |
 
 - HTTP 的 request 就是 `FolderOperation` / `MarkOperation` 的 `request`；MCP 工具参数为 `{operation, request}`。HTTP 封套与认证见[产品接口 2.4](01-product-interface.md#24-当前只读-api)。
 - 删除与恢复文献：MCP 与 HTTP 传完整的写请求或查询（[6.5](#65-文献的删除与恢复)）。
 - “加入文献库”的 request 是 `{selector}`：`selector` 为 `literatures`（一篇或多篇 ID）或 `QuerySelector`（展开全部命中）。规则与 [查询 2.1.1](06-retrieval-context.md#211-libraryquery) 的加入相同：同一事务写入标记与加入时间，已经在文献库里的不改时间。结果为 `{target_count, newly_collected}`，`target_count` 含已经在文献库里的篇数。错误码为 `invalid-request`、`literature-not-found`、`operation-cancelled`。
-- “移出文献库”的 request 与“加入文献库”相同，校验、取消与按 `QuerySelector` 展开的做法也相同：任一 ID 不存在、已撤回或在最近删除里时整批返回 `literature-not-found`，`QuerySelector` 本来就不含它们。一个写入事务里删去这些文献的标记与加入时间，并删去它们的全部文件夹成员关系（文件夹计数与排序投影随之更新），快照不动；书目、来源记录、文件、全文、批注、标签、阅读记录、加工结果与批次成员关系都保留。结果为 `{target_count, removed, folder_members_removed}`：`removed` 是这次真正移出的篇数，原本就是候选的不算；`folder_members_removed` 是去掉的文件夹成员行数。移出之后它是候选，照常出现在搜索、批次与引用关系里；再次加入时取那一次的时间，原来的文件夹归属不恢复。耗时只与这一批的篇数和它们的文件夹成员数有关。“是否在文献库里”还在由历史证据回填时（`library_state_progress.collection_ready=0`），删行不会生效，请求返回 409 `library-collection-pending`，什么都不改。其余错误码同“加入文献库”。
+- “移出文献库”的 request 与“加入文献库”相同，校验、取消与按 `QuerySelector` 展开的做法也相同：任一 ID 不存在、已撤回或在最近删除里时整批返回 `literature-not-found`，`QuerySelector` 本来就不含它们。一个写入事务里删去这些文献的标记与加入时间，并删去它们的全部文件夹成员关系（文件夹计数与排序投影随之更新），快照不动；书目、来源记录、文件、全文、批注、标签、阅读记录、加工结果与批次成员关系都保留。结果为 `{target_count, removed, folder_members_removed}`：`removed` 是这次真正移出的篇数，原本就在文献池里的不算；`folder_members_removed` 是去掉的文件夹成员行数。移出之后它在文献池里，照常出现在搜索、批次与引用关系里；再次加入时取那一次的时间，原来的文件夹归属不恢复。耗时只与这一批的篇数和它们的文件夹成员数有关。“是否在文献库里”还在由历史证据回填时（`library_state_progress.collection_ready=0`），删行不会生效，请求返回 409 `library-collection-pending`，什么都不改。其余错误码同“加入文献库”。
 - Web 的操作步骤见 [Web 指南](../../guides/web-workbench.md#批注)；Agent 的调用示例见 [Agent 接口指南](../../guides/agent-interface.md#库组织与阅读记录)。
 
 ## 8. 验证

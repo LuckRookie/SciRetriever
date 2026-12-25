@@ -185,7 +185,7 @@ function usage(options: CliOptions): CliResult {
     "  storage retrieval-inspect|schema-inspect|schema-init --catalog PATH\n" +
     "  storage schema-apply --catalog PATH --addition NAME | storage upgrade-libraries [--check]\n" +
     "  maintenance rebuild-index|refresh-index [--full-text]|verify-index|verify-catalog|verify-projections|rebuild-library-search|index-status\n" +
-    "  maintenance fill-abstracts [--limit N] [--preview]  # abstracts of candidates; goes on where it stopped\n" +
+    "  maintenance fill-abstracts [--limit N] [--preview]  # abstracts of papers in the pool; goes on where it stopped\n" +
     "  maintenance publisher-names (--all | --literature-id ID... | --query TEXT) [--ai] [--scan-limit N] [--cursor CURSOR] [--max-ai-requests N] [--output PATH]\n" +
     "  maintenance publisher-names-accept --report FILE|- --name NAME [--name NAME...]\n" +
     "  document parse --literature-id ID --asset-id ID --asset-sha256 SHA256 [--profiles pipeline,vlm-engine] [--force] (default: deployment profile)\n" +

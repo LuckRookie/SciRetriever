@@ -32,13 +32,13 @@ function takes({ requests }: AbstractFillPlan): string {
     )}。每个来源一秒最多问一次，至少要 ${minutes < 90 ? `${minutes} 分钟` : `${(minutes / 60).toFixed(1)} 小时`}。只补摘要，题目、作者等都不动。`;
 }
 
-/** `get` for abstracts: of named papers at once, of all candidates after asking. */
+/** `get` for abstracts: of named papers at once, of the whole pool after asking. */
 export async function getAbstracts(
   q: QueryApplication,
   given: {
     readonly papers?: readonly string[];
     readonly folder?: string;
-    readonly candidates?: boolean;
+    readonly pool?: boolean;
     readonly limit?: number;
     readonly confirm?: string;
   },
@@ -46,30 +46,28 @@ export async function getAbstracts(
   host: AgentHost,
   app: Application | null,
 ): Promise<Answer> {
-  const { papers, folder, candidates, limit = null, confirm } = given;
-  if (candidates && (papers || folder))
+  const { papers, folder, pool, limit = null, confirm } = given;
+  if (pool && (papers || folder))
+    throw new ReadProblem("pool 和 papers、folder 只能写一样，什么都没有做。");
+  if (limit && !pool)
     throw new ReadProblem(
-      "candidates 和 papers、folder 只能写一样，什么都没有做。",
-    );
-  if (limit && !candidates)
-    throw new ReadProblem(
-      "limit 只和 candidates: true 一起用，什么都没有做。去掉它。",
+      "limit 只和 pool: true 一起用，什么都没有做。去掉它。",
     );
   if (!app)
     throw new ReadProblem(
       "没有开始。这个 MCP 是以只读方式启动的。请使用者在启动命令里加上 --maintenance 再连接。",
     );
-  const going = candidates && (await app.abstracts.going());
+  const going = pool && (await app.abstracts.going());
   if (going)
     return going.status === "failed"
-      ? sameAs(going, host.key, "给全部候选补摘要已经有", {
+      ? sameAs(going, host.key, "给整个文献池补摘要已经有", {
           status: "没有做完就停了",
           next: `先看停下的原因，改好后接着做：再加 ${args({ do: "retry" })}。会联网，不花钱。`,
         })
-      : sameAs(going, host.key, "给全部候选补摘要已经有");
-  const named = candidates
+      : sameAs(going, host.key, "给整个文献池补摘要已经有");
+  const named = pool
       ? null
-      : await papersOf(q, papers, folder, signal, "，或写 candidates: true"),
+      : await papersOf(q, papers, folder, signal, "，或写 pool: true"),
     literature_ids = named?.all.map(idOf) ?? [],
     scope = named
       ? ({ kind: "literatures", literature_ids } as const)
@@ -88,7 +86,7 @@ export async function getAbstracts(
     { total, asked_before, without_identifier } = plan,
     left = literature_ids.length - total - asked_before - without_identifier,
     head = lines([
-      `${named ? `${named.from}共 ${literature_ids.length} 篇` : limit ? `候选里只做前 ${each(limit)} 篇` : "全部候选里"}：${[
+      `${named ? `${named.from}共 ${literature_ids.length} 篇` : limit ? `文献池里只做前 ${each(limit)} 篇` : "整个文献池里"}：${[
         `没有摘要、可以去问的 ${each(total)} 篇`,
         named && left > 0 && `已经有摘要的 ${left} 篇`,
         asked_before > 0 &&
@@ -112,7 +110,7 @@ export async function getAbstracts(
         : ["abstract", scope.kind, String(limit), String(total)],
       operation: "abstract-fill",
       papers: literature_ids,
-      what: `给 ${each(total)} 篇${named ? "" : "候选"}补摘要`,
+      what: `给${named ? "" : "文献池里的"} ${each(total)} 篇补摘要`,
       head,
       problems: [],
       unasked: !!named,

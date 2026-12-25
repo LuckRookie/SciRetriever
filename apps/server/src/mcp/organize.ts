@@ -67,7 +67,7 @@ export const ORGANIZE_TOOL: Tool = {
         type: "string",
         enum: ["keep", "drop", "trash", "restore"],
         description:
-          "keep: into the library. drop: back to candidates and out of all folders, which keeping it again does not undo. trash: can be restored.",
+          "keep: into the library. drop: back to the pool and out of all folders, which keeping it again does not undo. trash: can be restored.",
       },
       bibliography: {
         ...BIBLIOGRAPHY,
@@ -121,9 +121,9 @@ const status = (
   }),
 });
 const STATUS: Readonly<Record<string, Step>> = {
-  keep: status("收进文献库", "library-collect", "newly_collected"),
+  keep: status("加入文献库", "library-collect", "newly_collected"),
   drop: status(
-    "移出文献库，回到候选，也离开所有文件夹",
+    "移出文献库，回到文献池，也离开所有文件夹",
     "library-uncollect",
     "removed",
   ),
@@ -229,7 +229,8 @@ class Organizer {
       const ids = fresh.map(idOf),
         now = await this.q.query!.targetedSnapshot({ literature_ids: ids }),
         kept = now.items.filter((p) => p.collected).length;
-      if (kept) this.told.push(`其中 ${kept} 篇原来是候选，现在收进了文献库。`);
+      if (kept)
+        this.told.push(`其中 ${kept} 篇原来在文献池里，现在加入了文献库。`);
     }
     const head = lines([
         this.failed.length > 0 && "有的没有做成，列在下面。",
@@ -491,12 +492,12 @@ class Organizer {
     if (going.length <= UNASKED || confirm === code) return;
     return {
       head: lines([
-        `还没有做，什么都没有改。${confirm ? "确认码对不上：抄错了，或者上次说明之后有变化。现在" : ""}会把 ${going.length} 篇${trash ? `（文献库里的 ${kept} 篇，候选 ${going.length - kept} 篇）移到“最近删除”，可以恢复` : `移出文献库，回到候选${going.length < this.papers.length ? `（另外 ${this.papers.length - going.length} 篇本来就是候选）` : ""}`}。`,
+        `还没有做，什么都没有改。${confirm ? "确认码对不上：抄错了，或者上次说明之后有变化。现在" : ""}会把 ${going.length} 篇${trash ? `（文献库里的 ${kept} 篇，文献池里的 ${going.length - kept} 篇）移到“最近删除”，可以恢复` : `移出文献库，回到文献池${going.length < this.papers.length ? `（另外 ${this.papers.length - going.length} 篇本来就在文献池里）` : ""}`}。`,
         others.length > 0 &&
           `同时对写的 ${this.papers.length} 篇：${others.join("；")}。`,
         !trash &&
           (left.length
-            ? "它们会离开下面的文件夹，以后再收进来也不会回去："
+            ? "它们会离开下面的文件夹，以后再加入也不会回去："
             : "它们现在不在任何文件夹里。"),
         ...left.map((line) => `- ${line}`),
       ]),

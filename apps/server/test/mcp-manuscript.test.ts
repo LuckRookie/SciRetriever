@@ -202,7 +202,7 @@ describe("manuscript and suggest", () => {
     of(new RegExp(`Muller.* · 2010\\n▌↑ 库里有：id ${papers.titled} · `, "u"));
     of(
       new RegExp(
-        `\\nodd .*\\n▌↑ 库里可能是：id ${papers.odd} .*候选.*年份不同`,
+        `\\nodd .*\\n▌↑ 库里可能是：id ${papers.odd} .*在文献池里.*年份不同`,
         "u",
       ),
     );

@@ -244,7 +244,7 @@ function libraryLines(one: Reference, found: Found | undefined): string {
   const { paper, doubt } = found;
   return lines([
     said(
-      `↑ ${doubt ? "库里可能是" : "库里有"}：id ${idOf(paper)} · ${MATERIAL[paper.material_level ?? "none"]}${paper.collected === false ? " · 候选，还没收进文献库" : ""}${doubt && `（${doubt}）`}`,
+      `↑ ${doubt ? "库里可能是" : "库里有"}：id ${idOf(paper)} · ${MATERIAL[paper.material_level ?? "none"]}${paper.collected === false ? " · 在文献池里" : ""}${doubt && `（${doubt}）`}`,
     ),
     doubt && paperLines(paper),
   ]);
