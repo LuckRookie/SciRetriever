@@ -32,9 +32,9 @@ import { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
 import {
   majorityWriting,
   primaryLanguage,
-  unitSpan,
   type DocumentTranslationStore,
 } from "./document.js";
+import { unitSpan } from "./unit-source.js";
 import {
   TranslationError,
   combineTranslationUsage,
@@ -465,7 +465,7 @@ export class DocumentAlignmentService {
       readonly files: FileStore;
       readonly store: DocumentTranslationStore;
       readonly translation: Pick<TranslationService, "structured">;
-      /** `[proofread].max_concurrent_pages`: requests in flight at once. */
+      /** `[translation].max_concurrent_requests`: requests in flight at once. */
       readonly concurrency: number;
       readonly metadata: (
         literatureId: string,

@@ -72,15 +72,15 @@ const estimate = (e: Fixture, target_language: string) =>
     request: { literature_id: e.id, target_language },
   });
 
-it("refuses a paper without a proofread full text, with the reason, and estimates nothing for it", async () => {
+it("refuses a paper without a full text, with the reason, and estimates nothing for it", async () => {
   const e = await fixture();
   try {
     await expect(translate(e, "ja")).rejects.toMatchObject({
-      code: "translation-needs-proofread",
+      code: "translation-needs-text",
     });
     expect(await estimate(e, "ja")).toMatchObject({
       kind: "document-translate",
-      refusal: "translation-needs-proofread",
+      refusal: "translation-needs-text",
       components: [
         { step: "translate", units: 0 },
         { step: "align", units: 0 },
@@ -264,8 +264,8 @@ it("reads the language asked for, translates a paper into another on request, th
     const job = (await e.app.processingTasks!.read(queued.job.job_id)) as Loose;
     expect(job.failures).toEqual([]);
     expect(JSON.stringify(job)).toContain('"outcome":"translated"');
-    // 1 glossary + 1 translate-ja + 1 align-ja batch (16,000 bilingual code points / 60 units).
-    expect(e.modelCalls - calls).toBe(3);
+    // 1 glossary + 2 translate-ja batches (3,000 code points) + 1 align-ja batch.
+    expect(e.modelCalls - calls).toBe(4);
     const state = await e.app.archive.status(e.id);
     expect(state.status).toBe("READY");
     // The Japanese translation keeps its own record; the default's is untouched.
@@ -278,7 +278,7 @@ it("reads the language asked for, translates a paper into another on request, th
       target_language: "ja",
       translation: { status: "complete", missing: 0 },
     });
-    expect(receipt.calls).toBe(2);
+    expect(receipt.calls).toBe(3);
     expect(steps.find((s) => s.step === "translate")!.output).toMatchObject({
       target_language: "zh-Hans",
     });
@@ -348,7 +348,7 @@ it("reads the language asked for, translates a paper into another on request, th
       state: "complete",
       reused_count: 1,
     });
-    expect(e.modelCalls - calls).toBe(3);
+    expect(e.modelCalls - calls).toBe(4);
   } finally {
     await e.close();
   }

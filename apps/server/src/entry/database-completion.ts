@@ -34,10 +34,12 @@ import {
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { CatalogWriteAdmission } from "../storage/write-admission.js";
 import {
+  COMPLETION_FAILURES,
   LiteratureCompletionFailure,
   type LiteratureCompletionService,
 } from "./literature-completion.js";
 import { ParsingFailure } from "../parsing/ports.js";
+import { ParserUnreachableError } from "../parsing/reachability.js";
 import type { PdfAcquisitionPort } from "./pdf-acquisition.js";
 import {
   CompletionSerialExecutor,
@@ -654,6 +656,20 @@ export class DatabaseCompletionTargetRunner {
         commit,
       );
     } catch (error) {
+      if (error instanceof ParserUnreachableError)
+        // The job waits for the service; the paper is not to blame.
+        return {
+          kind: "failed",
+          stage: "parsing",
+          failure: stableFailure(
+            error.code,
+            "The parse service cannot be reached.",
+            "The task goes on by itself once the parse service answers.",
+            true,
+          ),
+          literature_id: id,
+          operation: false,
+        };
       if (
         error instanceof ParsingFailure ||
         error instanceof DocumentProcessingError
@@ -706,41 +722,7 @@ export class DatabaseCompletionTargetRunner {
             ),
             literature_id: id,
           };
-        const table: Record<
-          Exclude<LiteratureCompletionFailure["code"], "completion-cancelled">,
-          {
-            readonly code: string;
-            readonly operation: boolean;
-            readonly retryable: boolean;
-          }
-        > = {
-          "completion-active": {
-            code: "completion-already-active",
-            operation: false,
-            retryable: true,
-          },
-          "completion-command": {
-            code: "completion-command-invalid",
-            operation: true,
-            retryable: false,
-          },
-          "completion-closed": {
-            code: "completion-service-closed",
-            operation: true,
-            retryable: false,
-          },
-          "completion-stale": {
-            code: "completion-stale",
-            operation: false,
-            retryable: true,
-          },
-          "completion-contract": {
-            code: "completion-contract",
-            operation: true,
-            retryable: false,
-          },
-        };
-        const entry = table[error.code];
+        const entry = COMPLETION_FAILURES[error.code];
         return {
           kind: "failed",
           stage: "literature",

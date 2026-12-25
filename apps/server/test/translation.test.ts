@@ -1043,7 +1043,7 @@ it("accepts unbalanced parser parens and LaTeX spacing in formulas on 01396779 V
 });
 
 it("keeps abbreviations unexpanded, unifies proper-noun spelling in glossary, and bumps prompt versions", () => {
-  expect(DOCUMENT_TRANSLATION_PROMPT_VERSION).toBe("document-translation-v4");
+  expect(DOCUMENT_TRANSLATION_PROMPT_VERSION).toBe("document-translation-v5");
   expect(DOCUMENT_TRANSLATION_GLOSSARY_PROMPT_VERSION).toBe(
     "document-glossary-v2",
   );

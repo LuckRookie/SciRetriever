@@ -26,7 +26,7 @@ import {
   lineOf,
   notStarted,
   outcomesNow,
-  quotaOut,
+  waitsFor,
   starter,
   tally,
   tallyWords,
@@ -153,7 +153,8 @@ async function refusal(
   if (doing === "pause") return going ? "" : "它现在没有在做，不用暂停";
   if (doing === "cancel") return over ? "它已经做完了，没有可以取消的" : "";
   if (going) return "它正在做";
-  if (quotaOut(line)) return "额度够了它会自己接着做";
+  const waits = waitsFor(line);
+  if (waits) return waits.then;
   if (doing === "retry")
     return canRetry(await outcomesNow(q, task))
       ? ""

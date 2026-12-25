@@ -11,6 +11,7 @@ import {
   parseAcquirePdfSelector,
   parseMetaLiteratureId,
   parseDiscoveryRunId,
+  parseTaskTranslationRequest,
   parseLiteratureId,
 } from "@sciretriever/contracts";
 import { operationRecord as inputRecord } from "./query-operations.js";
@@ -78,7 +79,12 @@ export function createTaskOperations(app: Application) {
   const repository = app.jobs,
     runtime = app.processingTasks;
   if (!repository || !runtime || !app.jobService) return null;
-  const reader = createTaskReader(repository);
+  const reader = createTaskReader(
+    repository,
+    undefined,
+    undefined,
+    app.translating,
+  );
   const read = reader.read;
   const startOwned = async (id: string) => {
     const task = await repository.getJob(id);
@@ -124,7 +130,7 @@ export function createTaskOperations(app: Application) {
       const r = inputRecord(
         value,
         ["kind"],
-        ["idempotency_key", "selector", "policy", "request"],
+        ["idempotency_key", "selector", "policy", "request", "translate"],
       );
       if (r.kind === "processing") {
         inputRecord(value, ["kind", "request"]);
@@ -145,7 +151,11 @@ export function createTaskOperations(app: Application) {
       }
       if (r.kind !== "acquire-pdf" && r.kind !== "parse-documents")
         throw new ContractValidationError();
-      inputRecord(value, ["kind", "idempotency_key", "selector"], ["policy"]);
+      inputRecord(
+        value,
+        ["kind", "idempotency_key", "selector"],
+        ["policy", ...(r.kind === "parse-documents" ? ["translate"] : [])],
+      );
       if (
         typeof r.idempotency_key !== "string" ||
         !/^[A-Za-z0-9._:-]{1,128}$/u.test(r.idempotency_key)
@@ -187,6 +197,9 @@ export function createTaskOperations(app: Application) {
         selector: parsedSelector,
         goal: r.kind === "acquire-pdf" ? "pdf" : "parser",
         ...(r.kind === "parse-documents" ? { parse_only: true } : {}),
+        ...(r.translate === undefined
+          ? {}
+          : { translate: parseTaskTranslationRequest(r.translate) }),
         policy_version: "workbench-v2",
         policy,
         idempotency_key: r.idempotency_key,

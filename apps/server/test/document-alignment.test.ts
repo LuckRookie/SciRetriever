@@ -1260,10 +1260,11 @@ it("refuses stale align publication when full-text translation is redone while a
   }
 }, 40_000);
 
-it("degrades cleanly to serial execution when shared model concurrency budget is saturated (max_concurrent_pages=1)", async () => {
+it("degrades cleanly to serial execution when shared model concurrency budget is saturated (one request at a time)", async () => {
   const e = await archiveFixture({
     offline: true,
-    configurationText: "[proofread]\nmax_concurrent_pages=1\n",
+    configurationText:
+      "[proofread]\nmax_concurrent_pages=1\n[translation]\nmax_concurrent_requests=1\n",
   });
   try {
     e.setText(LONG_SAMPLE_TEXT);

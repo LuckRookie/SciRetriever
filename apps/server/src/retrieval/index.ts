@@ -32,9 +32,9 @@ import { RetrievalStorageClient } from "../storage/sqlite/retrieval-client.js";
 import type { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
 import {
   currentDocumentTranslation,
-  unitSpan,
   type DocumentTranslationStore,
 } from "../translation/document.js";
+import { unitSpan } from "../translation/unit-source.js";
 import type {
   RetrievalCheckpoint,
   RetrievalLiteratureUpdate,

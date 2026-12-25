@@ -52,6 +52,11 @@ export {
 } from "./document-read-schema.js";
 import { parseSchema } from "./schema.js";
 import {
+  parseTranslationOrigin,
+  translationOriginKeys,
+  type TranslationOrigin,
+} from "./translation-origin.js";
+import {
   ContractValidationError,
   parseAssetId,
   parseLiteratureId,
@@ -980,7 +985,6 @@ function parseResult<K extends DocumentReadOperation>(
           : {
               translation: translationSummary(
                 r.translation,
-                level.text_level === "draft",
                 (req as DocumentReadRequestMap["describe"]).target_language,
               ),
             }),
@@ -989,7 +993,6 @@ function parseResult<K extends DocumentReadOperation>(
           : {
               translation_languages: translationLanguages(
                 r.translation_languages,
-                level.text_level === "draft",
               ),
             }),
         ...(r.layers === undefined
@@ -1043,9 +1046,7 @@ function parseResult<K extends DocumentReadOperation>(
         ((req as DocumentReadRequestMap["slice"]).text ?? "original") !==
         "original";
       const r = object(value, [
-        ...(translated
-          ? ["machine_translation", "target_language", "untranslated_units"]
-          : []),
+        ...(translated ? translatedSliceKeys(value) : []),
         "document",
         "selector",
         "actual_range",
@@ -1155,6 +1156,7 @@ function parseResult<K extends DocumentReadOperation>(
               machine_translation: r.machine_translation as boolean,
               target_language: r.target_language as TranslationLanguage,
               untranslated_units: nonnegative(r.untranslated_units),
+              ...parseTranslationOrigin(r),
             }
           : {}),
       });
@@ -1358,7 +1360,7 @@ export interface DocumentTranslationRequest {
   /** The translation's language (ADR 0072); absent means the library default. */
   readonly target_language?: TranslationLanguage;
 }
-export interface DocumentTranslationResult {
+export interface DocumentTranslationResult extends TranslationOrigin {
   readonly text_level?: TextLevel;
   readonly document: DocumentReadingRef;
   readonly machine_translation: true;
@@ -1411,6 +1413,7 @@ export function parseDocumentTranslationResult(
     "machine_translation",
     "target_language",
     "state",
+    ...translationOriginKeys(value),
     ...(hasAlignmentState ? ["alignment_state"] : []),
     "units",
     "total",
@@ -1485,6 +1488,7 @@ export function parseDocumentTranslationResult(
     machine_translation: true as const,
     target_language: r.target_language,
     state: r.state as DocumentTranslationState,
+    ...parseTranslationOrigin(r),
     ...(hasAlignmentState
       ? { alignment_state: r.alignment_state as DocumentAlignmentState | null }
       : {}),
@@ -1500,9 +1504,14 @@ const TRANSLATION_STATES: readonly DocumentTranslationState[] = [
   "partial",
   "same-language",
 ];
+const translatedSliceKeys = (value: unknown) => [
+  "machine_translation",
+  "target_language",
+  "untranslated_units",
+  ...translationOriginKeys(value),
+];
 function translationSummary(
   value: unknown,
-  draft: boolean,
   requested?: TranslationLanguage,
 ): DocumentTranslationSummary {
   const hasAligned = Boolean(
@@ -1513,36 +1522,32 @@ function translationSummary(
     "state",
     "units",
     "translated",
+    ...translationOriginKeys(value),
     ...(hasAligned ? ["aligned"] : []),
   ]);
   if (
     !isTranslationLanguage(r.target_language) ||
     (requested !== undefined && r.target_language !== requested) ||
-    !TRANSLATION_STATES.includes(r.state as DocumentTranslationState) ||
-    (draft && r.state !== "none")
+    !TRANSLATION_STATES.includes(r.state as DocumentTranslationState)
   )
     fail();
   const units = nonnegative(r.units),
     translated = nonnegative(r.translated);
   if (translated > units) fail();
   const aligned = hasAligned ? nonnegative(r.aligned) : undefined;
-  if (aligned !== undefined && (aligned > translated || (draft && aligned > 0)))
-    fail();
+  if (aligned !== undefined && aligned > translated) fail();
   return Object.freeze({
     target_language: r.target_language,
     state: r.state as DocumentTranslationState,
     units,
     translated,
+    ...parseTranslationOrigin(r),
     ...(aligned !== undefined ? { aligned } : {}),
   });
 }
-function translationLanguages(
-  value: unknown,
-  draft: boolean,
-): readonly TranslationLanguage[] {
+function translationLanguages(value: unknown): readonly TranslationLanguage[] {
   if (
     !Array.isArray(value) ||
-    (draft && value.length) ||
     value.some(
       (v, i) => !isTranslationLanguage(v) || (i > 0 && value[i - 1] >= v),
     )

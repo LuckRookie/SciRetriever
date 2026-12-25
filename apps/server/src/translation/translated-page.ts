@@ -18,28 +18,17 @@ import {
   TranslationInputError,
   isTranslatedPageKey,
   isTranslationLanguage,
-  parseDocumentTranslationFile,
-  parseProofreadBlocksV1,
   parseTranslatedPageLayout,
   parseTranslatedPageLayoutPage,
   type ArrangementSnapshot,
-  type DocumentRef,
   type DocumentTranslationFile,
   type TranslatedPageBox,
   type TranslatedPageLayout,
   type TranslatedPageLayoutPage,
   type TranslationLanguage,
 } from "@sciretriever/contracts";
-import { isArrangedBuilder } from "../archive/render.js";
-import type { DocumentReadService } from "../document/read.js";
 import { resolveMupdfRuntime, type MupdfRuntime } from "../proofread/mupdf.js";
-import type { SqliteArchiveTextStorage } from "../storage/archive-text.js";
-import type { SqliteProofreadStorage } from "../storage/proofread.js";
-import type { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
-import {
-  TRANSLATED_UNIT_TYPES,
-  type DocumentTranslationStore,
-} from "./document.js";
+import { TRANSLATED_UNIT_TYPES } from "./unit-source.js";
 import { splitTranslation } from "./fulltext.js";
 import {
   planPageLayout,
@@ -57,7 +46,6 @@ import {
 
 const DOC_VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u;
 const KEPT_ROLES: ReadonlySet<string> = new Set(["references", "authors"]);
-const MAX_PDF_BYTES = 256 * 1024 * 1024;
 /** Number of pages generated per window on a cache miss: requested page + next 3 pages (spec 9.10). */
 export const TRANSLATED_PAGE_WINDOW_SIZE = 4;
 
@@ -571,6 +559,8 @@ export class TranslatedPageCache {
 export interface TranslatedPageMaterialResolution {
   readonly primary_pdf_sha256: string;
   readonly translation_sha256: string;
+  /** The translation is still being made: its pages are kept briefly, apart from the papers' (spec 9.11). */
+  readonly transient?: true;
   /** Lazily invoked only on cache miss to read primary PDF bytes and per-page blocks. */
   readonly loadInputs: (signal?: AbortSignal) => Promise<{
     readonly pdfBytes: Uint8Array;
@@ -715,173 +705,6 @@ export function mapBlocksByPage(
   return byPage;
 }
 
-/**
- * Default resolver wired in production bootstrap: resolves a fixed document
- * version, its stored translation, its primary PDF bytes and its proofread leaves.
- */
-export function createTranslatedPageResolver(options: {
-  readonly documents: Pick<
-    DocumentReadService,
-    "withVerifiedTextVersion" | "withMaterialFile"
-  >;
-  readonly corrected: Pick<SqliteArchiveTextStorage, "load">;
-  readonly legacy: Pick<SqliteProofreadStorage, "documentSource">;
-  readonly annotations: Pick<SqliteAnnotationStorage, "current">;
-  readonly translations: Pick<DocumentTranslationStore, "lookup" | "load">;
-}): TranslatedPageMaterialResolver {
-  return async (documentVersionId, targetLanguage, signal) => {
-    let version: DocumentRef;
-    try {
-      version = await options.documents.withVerifiedTextVersion(
-        documentVersionId,
-        async (v) => v,
-        signal,
-      );
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      throw new TranslatedPageUnavailableError("document-not-found", {
-        cause: error,
-      });
-    }
-
-    if (version.schema_version !== 2) {
-      throw new TranslatedPageUnavailableError("document-not-proofread");
-    }
-
-    const annotation = await options.annotations.current(
-      version.document_version_id,
-      signal,
-    );
-    const found = await options.translations.lookup(
-      version,
-      annotation?.annotation_id ?? null,
-      signal,
-      targetLanguage,
-    );
-    if (!found.row) {
-      throw new TranslatedPageUnavailableError(
-        found.state === "stale" ? "translation-stale" : "translation-missing",
-      );
-    }
-
-    const row = found.row;
-    return {
-      primary_pdf_sha256: version.source_material_ref.asset_sha256,
-      translation_sha256: row.sha256,
-      loadInputs: async (loadSignal) => {
-        const translationFile = parseDocumentTranslationFile(
-          await options.translations.load(row, loadSignal),
-        );
-
-        const pdfBytes = await options.documents.withMaterialFile(
-          {
-            literature_id: version.source_material_ref.literature_id,
-            asset_id: version.source_material_ref.asset_id,
-            asset_sha256: version.source_material_ref.asset_sha256,
-          },
-          async (material, rangeChunks) => {
-            if (material.byte_size > MAX_PDF_BYTES) {
-              throw new TranslatedPageUnavailableError("pdf-too-large");
-            }
-            const chunks: Uint8Array[] = [];
-            for await (const chunk of rangeChunks(0, material.byte_size)) {
-              loadSignal?.throwIfAborted();
-              chunks.push(chunk);
-            }
-            return Buffer.concat(chunks);
-          },
-          loadSignal,
-        );
-
-        const { blocks, arrangement } =
-          await options.documents.withVerifiedTextVersion(
-            version.document_version_id,
-            async (v, _bytes, structure) => {
-              if (v.schema_version !== 2) {
-                throw new TranslatedPageUnavailableError(
-                  "document-not-proofread",
-                );
-              }
-              if (isArrangedBuilder(v.builder_version)) {
-                const output = await options.corrected.load(
-                  v.proofread_id,
-                  loadSignal,
-                );
-                if (!output) {
-                  throw new TranslatedPageUnavailableError(
-                    "proofread-source-missing",
-                  );
-                }
-                return {
-                  blocks: output.bundle.leaves.flatMap((leaf) =>
-                    leaf.destination.kind === "assigned"
-                      ? [
-                          {
-                            leaf_id: leaf.leaf.leaf_id,
-                            type: leaf.leaf.type,
-                            role: leaf.destination.target.role,
-                            region: leaf.leaf.region,
-                            page_index: leaf.leaf.page_index,
-                            source:
-                              leaf.corrected_text ?? leaf.leaf.original_text,
-                          },
-                        ]
-                      : [],
-                  ),
-                  arrangement: output.bundle.arrangement,
-                };
-              }
-              const legacySource = await options.legacy.documentSource(
-                v.proofread_id,
-                loadSignal,
-              );
-              const parsedBlocks = parseProofreadBlocksV1(
-                JSON.parse(
-                  new TextDecoder("utf-8", { fatal: true }).decode(
-                    legacySource.blocks,
-                  ),
-                ),
-                v.resources.map((r) => r.reference),
-              );
-              const roles = new Map(
-                annotation?.segment_roles.map((s) => [s.segment_id, s.role]),
-              );
-              const segments = new Map(
-                structure.segments.flatMap((s) =>
-                  "block_id" in s ? [[s.block_id, s] as const] : [],
-                ),
-              );
-              return {
-                blocks: parsedBlocks.blocks.flatMap((block) => {
-                  const seg = segments.get(block.block_id);
-                  return seg
-                    ? [
-                        {
-                          leaf_id: block.block_id,
-                          type: block.type,
-                          role: roles.get(seg.segment_id) ?? "",
-                          region: block.region,
-                          page_index: block.page,
-                          source: block.text,
-                        },
-                      ]
-                    : [];
-                }),
-                arrangement: null,
-              };
-            },
-            loadSignal,
-          );
-
-        return {
-          pdfBytes,
-          blocksByPage: mapBlocksByPage(blocks, translationFile, arrangement),
-        };
-      },
-    };
-  };
-}
-
 function awaitWithSignal<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
@@ -922,6 +745,8 @@ function awaitWithSignal<T>(
  */
 export class TranslatedPageService {
   readonly cache: TranslatedPageCache;
+  /** Pages of translations still being made; a few, each soon superseded. */
+  private readonly passing: TranslatedPageCache;
   private readonly inFlight = new Map<string, Promise<TranslatedPageLayout>>();
   private readonly inFlightPages = new Map<
     string,
@@ -966,6 +791,7 @@ export class TranslatedPageService {
       options.cacheDir,
       options.cacheLimit ?? TRANSLATED_PAGE_CACHE_LIMIT,
     );
+    this.passing = new TranslatedPageCache(join(options.cacheDir, "live"), 8);
     this.resolveRuntime = options.resolveRuntime ?? resolveMupdfRuntime;
     this.generate = async (key, resolution) => {
       const runtime = await this.resolveRuntime();
@@ -976,7 +802,7 @@ export class TranslatedPageService {
         return options.generate({
           key,
           resolution,
-          cache: this.cache,
+          cache: this.cacheOf(resolution),
           runtime,
         });
       }
@@ -993,7 +819,7 @@ export class TranslatedPageService {
           blocksByPage,
           runtime,
         });
-        await this.cache.write(key, layout, outPdfPath);
+        await this.cacheOf(resolution).write(key, layout, outPdfPath);
         return layout;
       } catch (error) {
         if (error instanceof TranslatedPageUnavailableError) throw error;
@@ -1014,7 +840,7 @@ export class TranslatedPageService {
           key,
           pageNums,
           resolution,
-          cache: this.cache,
+          cache: this.cacheOf(resolution),
           runtime,
         });
       }
@@ -1030,7 +856,7 @@ export class TranslatedPageService {
           blocksByPage,
           runtime,
         });
-        await this.cache.writePages(
+        await this.cacheOf(resolution).writePages(
           key,
           TRANSLATED_PAGE_RULE_VERSION,
           built.page_count,
@@ -1051,6 +877,10 @@ export class TranslatedPageService {
     };
   }
 
+  private cacheOf(resolution: TranslatedPageMaterialResolution) {
+    return resolution.transient ? this.passing : this.cache;
+  }
+
   private resolveLanguage(value: unknown): TranslationLanguage {
     if (value === null || value === undefined || value === "") {
       if (!this.options.language) throw new TranslationInputError();
@@ -1066,7 +896,8 @@ export class TranslatedPageService {
     range: { readonly start: number; readonly end: number },
     signal?: AbortSignal,
   ): Promise<TranslatedPageLayout> {
-    const meta = await this.cache.readMeta(key);
+    const cache = this.cacheOf(resolution);
+    const meta = await cache.readMeta(key);
     const effectiveEnd = meta
       ? Math.min(range.end, meta.page_count)
       : range.end;
@@ -1086,7 +917,7 @@ export class TranslatedPageService {
     const missing: number[] = [];
 
     const cachedList = await Promise.all(
-      requestedNums.map((n) => this.cache.readPage(key, n)),
+      requestedNums.map((n) => cache.readPage(key, n)),
     );
     for (let i = 0; i < requestedNums.length; i++) {
       const n = requestedNums[i]!;
@@ -1122,7 +953,7 @@ export class TranslatedPageService {
         candNums.push(wp);
       }
       const candCached = await Promise.all(
-        candNums.map((wp) => this.cache.readPage(key, wp)),
+        candNums.map((wp) => cache.readPage(key, wp)),
       );
       const windowNums: number[] = [];
       for (let i = 0; i < candNums.length; i++) {
@@ -1232,7 +1063,8 @@ export class TranslatedPageService {
       return this.layoutPages(key, resolution, range, signal);
     }
 
-    const cached = await this.cache.readLayout(key);
+    const cache = this.cacheOf(resolution),
+      cached = await cache.readLayout(key);
     if (cached) return cached;
 
     let pending = this.inFlight.get(key);
@@ -1240,7 +1072,7 @@ export class TranslatedPageService {
       pending = (async () => {
         try {
           // Double-check cache inside single-flight entry in case another caller just finished.
-          const recheck = await this.cache.readLayout(key);
+          const recheck = await cache.readLayout(key);
           if (recheck) return recheck;
           return await this.generate(key, resolution);
         } finally {
@@ -1263,13 +1095,17 @@ export class TranslatedPageService {
     if (hasPage) {
       if (typeof pageParam !== "string") throw new TranslationInputError();
       const pageNum = parseTranslatedSinglePageParam(pageParam);
-      const bytes = await this.cache.readCleanPdfPage(key, pageNum);
+      const bytes =
+        (await this.cache.readCleanPdfPage(key, pageNum)) ??
+        (await this.passing.readCleanPdfPage(key, pageNum));
       if (!bytes) {
         throw new TranslatedPageUnavailableError("clean-pdf-not-found");
       }
       return { bytes, etag: `"${key}-p${pageNum}"` };
     }
-    const bytes = await this.cache.readCleanPdf(key);
+    const bytes =
+      (await this.cache.readCleanPdf(key)) ??
+      (await this.passing.readCleanPdf(key));
     if (!bytes) {
       throw new TranslatedPageUnavailableError("clean-pdf-not-found");
     }

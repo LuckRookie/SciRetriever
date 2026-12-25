@@ -43,12 +43,8 @@ import {
   type LayersTranslatedDataRow,
   type LayersTranslatedPoint,
 } from "@sciretriever/contracts";
-import {
-  majorityWriting,
-  primaryLanguage,
-  unitSpan,
-  type documentUnits,
-} from "../translation/document.js";
+import { majorityWriting, primaryLanguage } from "../translation/document.js";
+import { unitSpan, type documentUnits } from "../translation/unit-source.js";
 import {
   filterGlossaryForTexts,
   mathSpans,

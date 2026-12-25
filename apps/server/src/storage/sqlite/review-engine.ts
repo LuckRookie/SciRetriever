@@ -795,6 +795,13 @@ export function runReviewStorage(
           "SELECT calls,input_tokens,output_tokens FROM agent_sessions WHERE status='completed' AND calls>0 AND json_extract(subject_json,'$.kind')='read-bibliography-from-text' ORDER BY started_at DESC LIMIT 200",
         )
         .all();
+    if (r.kind === "pages")
+      return db
+        .prepare(
+          "SELECT page_count FROM raw_parse_attempts WHERE status='published' AND page_count>0 ORDER BY attempt_id DESC LIMIT 200",
+        )
+        .all()
+        .map((row) => Number(row.page_count));
     throw new Error("review-invalid");
   }
   if (action === "job-origin-put") {

@@ -82,9 +82,36 @@ export function isArchiveBuildTaskSelector(selector: unknown): boolean {
     )
   );
 }
+/** What a parsing task also does with every paper (spec 9.11). */
+export interface TaskTranslation {
+  readonly target_language: TranslationLanguage;
+}
+export function parseTaskTranslationRequest(value: unknown): TaskTranslation {
+  const r = value as Record<string, unknown> | null;
+  if (
+    !r ||
+    typeof r !== "object" ||
+    Object.keys(r).join() !== "target_language" ||
+    !isTranslationLanguage(r.target_language)
+  )
+    throw new ContractValidationError();
+  return Object.freeze({ target_language: r.target_language });
+}
+/** The language a task that parses also translates into (spec 9.11), or null. */
+export function parseTaskTranslation(
+  selector: unknown,
+): TranslationLanguage | null {
+  const s = selector as {
+    readonly goal?: unknown;
+    readonly translate?: { readonly target_language?: unknown };
+  } | null;
+  const language = s?.goal === "parser" && s.translate?.target_language;
+  return isTranslationLanguage(language) ? language : null;
+}
 /**
  * Build a validated TaskProgress shared by task list and task detail projections.
- * Includes `published` only for full archive build tasks (excluding translate-only).
+ * Includes `published` only for full archive build tasks (excluding
+ * translate-only) and, with `translated`, for tasks that parse and translate.
  */
 export function projectTaskProgress(
   selector: unknown,
@@ -92,8 +119,10 @@ export function projectTaskProgress(
     readonly total: number;
     readonly done: number;
     readonly published: number;
+    readonly translated: number;
   },
 ): TaskProgress {
+  if (parseTaskTranslation(selector)) return parseTaskProgress(counts);
   return parseTaskProgress(
     isArchiveBuildTaskSelector(selector)
       ? { total: counts.total, done: counts.done, published: counts.published }

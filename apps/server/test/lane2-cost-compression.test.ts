@@ -472,7 +472,7 @@ it("Scheme 2: alignment batches by 16,000-code-point bilingual limit and uses de
   expect(split.batchSizes.reduce((a, b) => a + b, 0)).toBe(14);
 }, 30_000);
 
-it("Scheme 3: full-text translation batches up to 12,000 code points and separates glossary/translate cache keys", async () => {
+it("Scheme 3: full-text translation batches up to 3,000 code points and separates glossary/translate cache keys", async () => {
   const runTranslateCase = async (bodyCount: number, tag: string) => {
     const keysByKind = new Map<string, Set<string>>();
     const batchCounts: number[] = [];
@@ -506,26 +506,26 @@ it("Scheme 3: full-text translation batches up to 12,000 code points and separat
     }
   };
 
-  // ~9,500 chars -> 1 full-text batch under 12,000 (was 2 under 6,000).
-  const one = await runTranslateCase(10, "translate-12k-one");
+  // ~9,500 chars, three paragraphs of ~940 to a batch: small batches bring the first pages early.
+  const one = await runTranslateCase(10, "translate-one");
   expect(one.tStep.output.translation).toMatchObject({
     status: "complete",
-    batches: 1,
+    batches: 4,
   });
-  expect(one.batchCounts).toHaveLength(1);
+  expect(one.batchCounts).toHaveLength(4);
   expect(one.keysByKind.get("glossary")?.size).toBe(1);
   expect(one.keysByKind.get("translate")?.size).toBe(1);
   expect([...one.keysByKind.get("glossary")!][0]).not.toBe(
     [...one.keysByKind.get("translate")!][0],
   );
 
-  // ~15,000 chars -> 2 full-text batches under 12,000.
-  const two = await runTranslateCase(16, "translate-12k-two");
+  // ~15,000 chars.
+  const two = await runTranslateCase(16, "translate-two");
   expect(two.tStep.output.translation).toMatchObject({
     status: "complete",
-    batches: 2,
+    batches: 6,
   });
-  expect(two.batchCounts).toHaveLength(2);
+  expect(two.batchCounts).toHaveLength(6);
 }, 30_000);
 
 it("Schemes 1–4 end-to-end on a 10-section paper: call reduction, cache telemetry persistence, substep keys, truncation split, and legacy artifact non-invalidation", async () => {
@@ -576,9 +576,9 @@ it("Schemes 1–4 end-to-end on a 10-section paper: call reduction, cache teleme
     const aStep = steps.find((s) => s.step === "align")!;
 
     // Call reduction on 10 non-empty sections (+ 1 skipped empty heading):
-    // layers = 2 calls (down from 11); translate = 4 calls (down from 14); align = 2 calls (down from 4).
+    // layers = 2 calls (down from 11); translate = 7 calls (glossary, small text batches and the layers part); align = 2 calls (down from 4).
     expect(lStep.calls).toBe(2);
-    expect(tStep.calls).toBe(4);
+    expect(tStep.calls).toBe(7);
     expect(aStep.calls).toBe(2);
     expect(lStep.output.layers).toMatchObject({
       status: "complete",
@@ -598,9 +598,9 @@ it("Schemes 1–4 end-to-end on a 10-section paper: call reduction, cache teleme
       cache_write_tokens: 20,
     });
     expect(tStep.output.usage).toMatchObject({
-      calls: 4,
-      cached_input_tokens: 240,
-      cache_write_tokens: 40,
+      calls: 7,
+      cached_input_tokens: 420,
+      cache_write_tokens: 70,
     });
     expect(aStep.output.usage).toMatchObject({
       calls: 2,

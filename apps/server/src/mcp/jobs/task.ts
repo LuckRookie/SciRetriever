@@ -1,5 +1,6 @@
 import {
   TRANSLATION_LANGUAGES,
+  parseTaskTranslation,
   type StableFailure,
 } from "@sciretriever/contracts";
 import type { QueryApplication } from "../../bootstrap/application.js";
@@ -34,7 +35,7 @@ interface Operation {
 const OPERATIONS: Readonly<Record<string, string>> = {
   "parse-documents": "解析 PDF",
   "assess-article-identity": "核对 PDF 是不是这一篇",
-  "build-archive": "解析全文",
+  "build-archive": "校对全文",
   "backfill-tags": "给已有文献补标签",
   "recognize-literature": "识别书目",
   "read-bibliography-from-text": "从 PDF 正文识别书目",
@@ -57,13 +58,28 @@ export function taskName({ selector }: Pick<TaskLine, "selector">): string {
       first?.operation === "acquire-metadata"
         ? kind
         : (first?.operation ?? (selector as { goal?: string } | null)?.goal);
+  if (parseTaskTranslation(selector)) return "解析并翻译";
   if (into)
     return `翻译成${TRANSLATION_LANGUAGES.find((l) => l.code === into)?.label ?? "别的语言"}`;
   if (processor) return `运行算子“${named(processor.id)}”`;
   return `${OPERATIONS[what ?? ""] ?? "处理文献"}${query ? `“${clip(named(query), 120)}”` : ""}`;
 }
-export const quotaOut = (task: TaskLine) =>
-  task.status === "paused" && task.pause_reason === "quota-exhausted";
+/** What a paused task waits for that comes without anybody doing anything. */
+export const waitsFor = (
+  task: TaskLine,
+): { readonly why: string; readonly then: string } | undefined =>
+  task.status === "paused"
+    ? {
+        "quota-exhausted": {
+          why: "这个月的额度用完了，管理员调高额度或下个月会自己接着做",
+          then: "额度够了它会自己接着做",
+        },
+        "parser-unavailable": {
+          why: "解析服务连不上，每分钟会再试一次，连上后自己接着做；没有做的篇目不算失败",
+          then: "解析服务连上了它会自己接着做；一直这样就请使用者检查解析服务",
+        },
+      }[task.pause_reason ?? ""]
+    : undefined;
 export const notStarted = (task: TaskLine) =>
   task.status === "queued" && !task.start_requested;
 /** In a word; how it went is told by its papers, not by the store. */
@@ -79,17 +95,17 @@ export const taskState = (
       : `已结束，${done ? "有的" : "一篇也"}没有做成`
     : notStarted(task)
       ? "存着，还没有开始"
-      : quotaOut(task)
-        ? "这个月的额度用完了，管理员调高额度或下个月会自己接着做"
-        : ({
-            queued: "排队中",
-            running: "进行中",
-            paused: "已暂停",
-            cancelled: "已取消",
-            completed: "已完成",
-            failed: "已结束",
-            interrupted: "中断了",
-          }[task.status] ?? "状态不明");
+      : (waitsFor(task)?.why ??
+        {
+          queued: "排队中",
+          running: "进行中",
+          paused: "已暂停",
+          cancelled: "已取消",
+          completed: "已完成",
+          failed: "已结束",
+          interrupted: "中断了",
+        }[task.status] ??
+        "状态不明");
 export const lineOf = (task: Task): TaskLine => ({
   ...{ ...task.job, start_requested: task.start_requested },
   pause_reason: task.pause_reason,
@@ -155,7 +171,12 @@ function outcomesOf({ job, ...task }: Task): readonly Outcome[] {
       return {
         paper,
         rank: 2,
-        how: stage === "queued" ? "还没有做到" : "正在做",
+        how:
+          stage === "queued"
+            ? "还没有做到"
+            : stage === "translating"
+              ? `已经能读，正在翻译${"translation" in target && target.translation ? `，译好 ${target.translation.translated}/${target.translation.units} 段` : ""}`
+              : "正在做",
       };
     const gone = stage === "skipped" || short,
       // “Not eligible” is only the outside of what stopped it.
@@ -297,7 +318,7 @@ export async function taskAnswer(
       ["queued", "running"].includes(job.status) &&
         !notStarted(line) &&
         `还没有做完，过一会儿再看：${go({})}。不要重新发起。`,
-      ((stopped && !quotaOut(line)) || notStarted(line)) &&
+      ((stopped && !waitsFor(line)) || notStarted(line)) &&
         `${stopped ? "接着做" : "开始"}：${go({ do: "resume" })}。${task.abstracts ? "" : "可能"}${costs}`,
       ["failed", "completed"].includes(job.status) &&
         canRetry(outcomes) &&

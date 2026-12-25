@@ -113,6 +113,8 @@ export interface PdfSelectionOptions {
   readonly after?: Position | null;
   /** Page size when streaming frozen targets. */
   readonly pageSize?: number;
+  /** For parsing: also what has no whole translation into this language (spec 9.11). */
+  readonly translate?: import("@sciretriever/contracts").TranslationLanguage;
 }
 export interface PdfSelectionRequest extends PdfSelectionOptions {
   readonly selector: import("@sciretriever/contracts").AcquirePdfSelector;

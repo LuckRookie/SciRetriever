@@ -40,6 +40,26 @@ const { requireIndex }: typeof import("./library-text-matches.js") =
 export const CURRENT_PARSE_SQL =
   "EXISTS(SELECT 1 FROM raw_parse_current c WHERE c.source_asset_id=a.asset_id AND c.source_sha256=a.sha256 AND c.profile=? AND c.raw_parse_id IS NOT NULL)";
 
+/** A primary PDF (`a`) a selection has nothing left to do for: parsed, or translated too. */
+interface ReadyDocument {
+  readonly sql: string;
+  readonly args: readonly string[];
+}
+/**
+ * With a language, a paper is ready once its default text has the whole
+ * translation (spec 9.11): one that is only parsed is still to be translated.
+ */
+const readyDocument = (
+  profile: string,
+  language: string | undefined,
+): ReadyDocument =>
+  language === undefined
+    ? { sql: CURRENT_PARSE_SQL, args: [profile] }
+    : {
+        sql: `EXISTS(SELECT 1 FROM document_versions d JOIN document_defaults dd ON dd.document_version_id=d.document_version_id JOIN document_translations t ON t.document_version_id=d.document_version_id AND t.target_language=? AND t.status IN ('complete','same-language') WHERE d.source_asset_id=a.asset_id AND d.source_sha256=a.sha256 AND (d.schema_version=3 OR t.annotation_id=(SELECT s.annotation_id FROM structure_annotation_current s WHERE s.document_version_id=d.document_version_id)))`,
+        args: [language],
+      };
+
 /** Maximum targets allowed for a single frozen selection task (matches execution_budgets.max_attempts). */
 const MAX_SELECTION_TARGETS = 100_000;
 
@@ -136,26 +156,26 @@ function explicitSelection<TCounts>(
   db: DatabaseSync,
   ids: readonly string[],
   request: PdfSelectionRequest,
-  profile: string | null,
+  ready: ReadyDocument | null,
 ): {
   readonly counts: TCounts;
   readonly items: PdfSelection["items"];
   readonly next_cursor?: Position | null;
 } {
   const sql =
-    profile === null
+    ready === null
       ? `SELECT l.literature_id,l.version_role FROM literatures l WHERE ${visibleLiteratureSql("l.literature_id")} AND l.literature_id IN (SELECT value FROM json_each(?))`
-      : `SELECT l.literature_id,l.version_role,a.asset_id AS asset_id,${CURRENT_PARSE_SQL} AS parsed FROM literatures l LEFT JOIN literature_assets la ON la.literature_id=l.literature_id AND la.role='primary-pdf' LEFT JOIN assets a ON a.asset_id=la.asset_id WHERE ${visibleLiteratureSql("l.literature_id")} AND l.literature_id IN (SELECT value FROM json_each(?))`;
+      : `SELECT l.literature_id,l.version_role,a.asset_id AS asset_id,${ready.sql} AS parsed FROM literatures l LEFT JOIN literature_assets la ON la.literature_id=l.literature_id AND la.role='primary-pdf' LEFT JOIN assets a ON a.asset_id=la.asset_id WHERE ${visibleLiteratureSql("l.literature_id")} AND l.literature_id IN (SELECT value FROM json_each(?))`;
   const facts =
-    profile === null
+    ready === null
       ? db.prepare(sql).all(JSON.stringify(ids))
-      : db.prepare(sql).all(profile, JSON.stringify(ids));
+      : db.prepare(sql).all(...ready.args, JSON.stringify(ids));
   if (facts.length !== ids.length)
     throw Object.assign(new Error("literature not found"), {
       code: "literature-not-found",
     });
   const byId = new Map(facts.map((r) => [String(r.literature_id), r]));
-  if (profile === null) {
+  if (ready === null) {
     const counts: AcquirePdfCounts = {
       matched: ids.length,
       process: ids.length,
@@ -207,9 +227,9 @@ function previewCounts(
   support: LibrarySelectionSupport,
   selector: Extract<AcquirePdfSelector, { kind: "query" }>,
   ftsQuery: string | null,
-  profile: string | null,
+  ready: ReadyDocument | null,
 ): AcquirePdfCounts | ParseDocumentCounts {
-  const isPdf = profile === null;
+  const isPdf = ready === null;
   const empty = isPdf
     ? {
         matched: 0,
@@ -260,12 +280,12 @@ function previewCounts(
            SELECT (SELECT count(*) FROM window) AS window_total, ${source.incomplete} AS incomplete,
              count(*) AS matched,
              coalesce(sum(a.asset_id IS NULL), 0) AS skip_a,
-             coalesce(sum(a.asset_id IS NOT NULL AND ${CURRENT_PARSE_SQL}), 0) AS skip_b
+             coalesce(sum(a.asset_id IS NOT NULL AND ${ready.sql}), 0) AS skip_b
            FROM sample s
            LEFT JOIN literature_assets la ON la.literature_id=s.literature_id AND la.role='primary-pdf'
            LEFT JOIN assets a ON a.asset_id=la.asset_id`,
         )
-        .get(...source.args, profile)!;
+        .get(...source.args, ...ready.args)!;
   const matched = Number(row.matched);
   const skipA = Number(row.skip_a);
   const skipB = Number(row.skip_b);
@@ -318,8 +338,8 @@ function alignCounts<T extends AcquirePdfCounts | ParseDocumentCounts>(
   };
 }
 
-function eligibilityPredicate(profile: string | null): ExtraSqlPredicate {
-  if (profile === null)
+function eligibilityPredicate(ready: ReadyDocument | null): ExtraSqlPredicate {
+  if (ready === null)
     return (statusExpr) => ({
       sql: pdfAcquisitionEligibleSql(
         "l.literature_id",
@@ -329,8 +349,8 @@ function eligibilityPredicate(profile: string | null): ExtraSqlPredicate {
       args: [],
     });
   return () => ({
-    sql: `EXISTS(SELECT 1 FROM literature_assets la JOIN assets a ON a.asset_id=la.asset_id WHERE la.literature_id=l.literature_id AND la.role='primary-pdf' AND NOT ${CURRENT_PARSE_SQL})`,
-    args: [profile],
+    sql: `EXISTS(SELECT 1 FROM literature_assets la JOIN assets a ON a.asset_id=la.asset_id WHERE la.literature_id=l.literature_id AND la.role='primary-pdf' AND NOT ${ready.sql})`,
+    args: ready.args,
   });
 }
 
@@ -338,7 +358,7 @@ function runQuerySelection<T extends AcquirePdfCounts | ParseDocumentCounts>(
   db: DatabaseSync,
   support: LibrarySelectionSupport,
   request: PdfSelectionRequest,
-  profile: string | null,
+  ready: ReadyDocument | null,
 ): {
   readonly counts: T;
   readonly items: PdfSelection["items"];
@@ -347,11 +367,11 @@ function runQuerySelection<T extends AcquirePdfCounts | ParseDocumentCounts>(
 } {
   const { selector } = request;
   if (selector.kind === "literatures")
-    return explicitSelection<T>(db, selector.literature_ids, request, profile);
-  const isPdf = profile === null;
+    return explicitSelection<T>(db, selector.literature_ids, request, ready);
+  const isPdf = ready === null;
   const paged = request.pageSize !== undefined;
   const isContinuation = Boolean(request.after && paged);
-  const extraPredicate = eligibilityPredicate(profile);
+  const extraPredicate = eligibilityPredicate(ready);
   const counts = (
     isContinuation
       ? isPdf
@@ -369,7 +389,7 @@ function runQuerySelection<T extends AcquirePdfCounts | ParseDocumentCounts>(
             skipped_parsed: 0,
             over_limit: 0,
           }
-      : previewCounts(db, support, selector, request.ftsQuery, profile)
+      : previewCounts(db, support, selector, request.ftsQuery, ready)
   ) as T;
   if (!isContinuation && selector.query.deleted !== true) {
     support.checkSortAllowed(db, {
@@ -476,5 +496,10 @@ export function runParseDocumentSelection(
   request: PdfSelectionRequest,
   profile: string,
 ): ParseDocumentSelection {
-  return runQuerySelection<ParseDocumentCounts>(db, support, request, profile);
+  return runQuerySelection<ParseDocumentCounts>(
+    db,
+    support,
+    request,
+    readyDocument(profile, request.translate),
+  );
 }

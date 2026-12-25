@@ -52,6 +52,41 @@ export class LiteratureCompletionFailure extends Error {
     super("literature completion failed");
   }
 }
+/** What each way a completion ends without a result means for the run. */
+export const COMPLETION_FAILURES: Record<
+  Exclude<LiteratureCompletionFailure["code"], "completion-cancelled">,
+  {
+    readonly code: string;
+    readonly operation: boolean;
+    readonly retryable: boolean;
+  }
+> = {
+  "completion-active": {
+    code: "completion-already-active",
+    operation: false,
+    retryable: true,
+  },
+  "completion-command": {
+    code: "completion-command-invalid",
+    operation: true,
+    retryable: false,
+  },
+  "completion-closed": {
+    code: "completion-service-closed",
+    operation: true,
+    retryable: false,
+  },
+  "completion-stale": {
+    code: "completion-stale",
+    operation: false,
+    retryable: true,
+  },
+  "completion-contract": {
+    code: "completion-contract",
+    operation: true,
+    retryable: false,
+  },
+};
 /** An explicitly requested completion reaches the raw parser boundary. It never archives, analyzes, or deletes valid input. */
 export class LiteratureCompletionService {
   private readonly stop = new AbortController();

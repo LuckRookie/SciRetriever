@@ -3809,7 +3809,8 @@ function executionJobProgressCteSql(jobIdsSql: string): string {
       ), progress AS (
         SELECT t.job_id, count(*) AS total,
           count(CASE WHEN t.disposition IN ('completed','failed','skipped') THEN 1 END) AS done,
-          count(CASE WHEN t.disposition = 'completed' OR p.target_id IS NOT NULL THEN 1 END) AS published
+          count(CASE WHEN t.disposition = 'completed' OR p.target_id IS NOT NULL THEN 1 END) AS published,
+          count(CASE WHEN t.disposition = 'completed' THEN 1 END) AS translated
         FROM execution_targets t
         LEFT JOIN published_events p ON p.job_id=t.job_id AND p.target_id=t.target_id
         WHERE t.job_id IN (${jobIdsSql}) AND (t.literature_id IS NULL OR ${visibilityModule.visibleLiteratureSql("t.literature_id")})
@@ -3826,7 +3827,8 @@ function getExecutionJobProgress(jobId: Dynamic): Dynamic {
       SELECT job.selector_json,
         COALESCE(progress.total,0) AS progress_total,
         COALESCE(progress.done,0) AS progress_done,
-        COALESCE(progress.published,0) AS progress_published
+        COALESCE(progress.published,0) AS progress_published,
+        COALESCE(progress.translated,0) AS progress_translated
       FROM selected_jobs job
       LEFT JOIN progress ON progress.job_id=job.job_id`,
     )
@@ -3845,6 +3847,7 @@ function taskProgress(jobId: string, selector: Dynamic, row: Dynamic): Dynamic {
     total: row.progress_total,
     done: row.progress_done,
     published: row.progress_published,
+    translated: row.progress_translated,
   });
 }
 function listExecutionJobs(
@@ -3917,6 +3920,7 @@ function listExecutionJobs(
       SELECT job.*, COALESCE(progress.total,0) AS progress_total,
         COALESCE(progress.done,0) AS progress_done,
         COALESCE(progress.published,0) AS progress_published,
+        COALESCE(progress.translated,0) AS progress_translated,
         COALESCE(requested_starts.requested,0) AS start_requested
       FROM selected_jobs job
       LEFT JOIN progress ON progress.job_id=job.job_id

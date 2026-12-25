@@ -13,6 +13,7 @@ import {
   type FullTextPage,
   type FullTextSummary,
   type TranslationLanguage,
+  type TranslationOrigin,
 } from "@sciretriever/contracts";
 import { TranslationError } from "./service.js";
 
@@ -36,6 +37,8 @@ export interface FullTextSource {
   })[];
   /** The fixed default version the blocks come from. */
   readonly document?: DocumentRef;
+  /** The leaves of each merged segment of a draft, which is one segment (spec 9.11). */
+  readonly segments?: ReadonlyMap<string, readonly string[]>;
 }
 type Region = readonly [number, number, number, number];
 /** The share of a's area that b covers. */
@@ -215,7 +218,17 @@ export type StoredTranslation = (
   readonly state: DocumentTranslationState;
   readonly file: DocumentTranslationFile | null;
   readonly alignment?: DocumentAlignmentFile | null;
+  /** Marks added to a page and a summary: being made, and from which text (spec 9.11). */
+  readonly origin?: TranslationOrigin;
 }>;
+/** A unit's leaves: a draft's segment stands for all the leaves merged in it. */
+export const leavesOf = (
+  segment_ids: readonly string[],
+  segments: FullTextSource["segments"],
+): readonly string[] =>
+  segments
+    ? segment_ids.flatMap((id) => segments.get(id) ?? [id])
+    : segment_ids;
 /**
  * The PDF view's in-place translation (ADR 0051 §3, ADR 0068 §1): blocks of
  * the primary PDF's default version with the stored translation of the units
@@ -268,8 +281,9 @@ export class FullTextTranslation {
     if (found.file) {
       const text = new Map(source.blocks.map((b) => [b.leaf_id, b.source]));
       for (const unit of found.file.units) {
+        const leaves = leavesOf(unit.segment_ids, source.segments);
         if (unit.translation === null) {
-          for (const id of unit.segment_ids) {
+          for (const id of leaves) {
             pieces.set(id, null);
             meta.set(id, { unit_id: unit.unit_id });
           }
@@ -277,10 +291,10 @@ export class FullTextTranslation {
         }
         const split = splitTranslation(
           unit.translation,
-          unit.segment_ids.map((id) => [...(text.get(id) ?? "")].length),
+          leaves.map((id) => [...(text.get(id) ?? "")].length),
         );
         let byteOffset = 0;
-        unit.segment_ids.forEach((id, i) => {
+        leaves.forEach((id, i) => {
           const piece = split[i] ?? "";
           const len = Buffer.byteLength(piece);
           pieces.set(id, piece);
@@ -301,6 +315,7 @@ export class FullTextTranslation {
     }
     return {
       state: found.state,
+      origin: found.origin,
       file: found.file,
       pieces,
       meta,
@@ -341,6 +356,7 @@ export class FullTextTranslation {
         };
       }),
       state: stored.state,
+      ...stored.origin,
     };
   }
   async page(value: unknown, signal?: AbortSignal): Promise<FullTextPage> {
@@ -408,6 +424,7 @@ export class FullTextTranslation {
         };
       }),
       state: stored.state,
+      ...stored.origin,
       alignments: pageAlignments,
     };
   }

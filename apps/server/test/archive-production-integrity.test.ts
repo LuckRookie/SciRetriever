@@ -372,8 +372,9 @@ it("estimates no-history and partial text reuse without running a model or creat
     ).toMatchObject({
       unit: "page",
       units: 1,
-      basis: "unknown",
-      unknown_code: "no-matching-history",
+      // Without history, what a page usually takes (spec 9.3).
+      basis: "default",
+      unknown_code: null,
     });
     expect(e.modelCalls).toBe(0);
     await e.app.archiveText!.arrange(e.asset.asset_id, "full");

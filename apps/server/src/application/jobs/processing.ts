@@ -1,8 +1,6 @@
 import { activityContext, withActivity } from "../../logging/activity.js";
 import { NON_RETRYABLE_PDF_SKIP_REASONS } from "../../literature/software-item.js";
 import {
-  isQuotaCategory,
-  isQuotaExhaustedError,
   QuotaExhaustedError,
   type PortalQuotaClient,
   type PortalResourceGate,
@@ -12,12 +10,14 @@ import {
   canonicalJsonBytes,
   ContractValidationError,
   parseProcessingTaskRequest,
+  parseTaskTranslation,
   sha256,
   type AbstractFillOperationRequest,
   type LiteratureRecognizeResult,
   type OriginalTextBibliographyResult,
   type ProcessingOperation,
   type ProcessingTaskRequest,
+  type TranslationLanguage,
 } from "@sciretriever/contracts";
 import { randomUUID } from "node:crypto";
 import type { ArchiveOrchestrator } from "../../archive/orchestrator.js";
@@ -26,8 +26,6 @@ import type { ArticleIdentityService } from "../../parsing/article-identity.js";
 import type { ExecutionRepository } from "../../storage/execution/repository.js";
 import {
   SqliteWorkerError,
-  type ExecutionEvent,
-  type ExecutionJobCursor,
   type ExecutionTarget,
 } from "../../storage/sqlite/worker.js";
 import { WriteAdmissionError } from "../../storage/write-admission.js";
@@ -37,12 +35,21 @@ import { isCompletionJobSelector } from "./selection-freeze.js";
 import {
   ExecutionQueue,
   QueueInterruptedError,
-  QueuePausedError,
   QueueTargetFailureError,
   type ExecutionRunResult,
   type ExecutionTaskService,
 } from "./service.js";
 
+import {
+  inspectJobPauseInfo,
+  ParserRecovery,
+  pausedJobs,
+  pauseFor,
+  WAITING_PAUSES,
+} from "./task-pause.js";
+import { parseTranslateHandler } from "./parse-translate.js";
+
+export { inspectJobPauseInfo };
 export class ProcessingTaskError extends Error {
   readonly retryable: boolean;
   readonly reason: string | undefined;
@@ -78,6 +85,8 @@ export interface ProcessingRuntime {
     finish(jobId: string, request: ProcessingTaskRequest): Promise<void>;
   };
   readonly documents: Pick<DocumentProcessingService, "parseDocuments">;
+  /** Asks the parse service whether it is there; tasks it left waiting go on (spec 9.11). */
+  readonly parser?: import("../../parsing/reachability.js").ParserReachability;
   readonly identity: Pick<ArticleIdentityService, "assess"> | null;
   readonly recognition?: {
     recognize(
@@ -128,85 +137,6 @@ export async function processingEvents(
     after = page.at(-1)!.sequence;
   }
 }
-export interface JobPauseInfo {
-  readonly reason: string;
-  readonly category: QuotaCategory | null;
-}
-
-function pauseControlInfo(
-  event: ExecutionEvent,
-): { readonly decided: true; readonly info: JobPauseInfo | null } | null {
-  if (event.kind === "attempt-paused-for-assistance") {
-    const payload =
-      event.payload && typeof event.payload === "object"
-        ? (event.payload as Record<string, unknown>)
-        : null;
-    const failure =
-      payload?.failure && typeof payload.failure === "object"
-        ? (payload.failure as Record<string, unknown>)
-        : null;
-    const code = typeof failure?.code === "string" ? failure.code : null;
-    const category = isQuotaCategory(payload?.category)
-      ? payload.category
-      : null;
-    return { decided: true, info: code ? { reason: code, category } : null };
-  }
-  if (event.kind === "task-control-requested") {
-    const payload =
-      event.payload && typeof event.payload === "object"
-        ? (event.payload as Record<string, unknown>)
-        : null;
-    if (
-      payload?.action === "pause" ||
-      payload?.action === "resume" ||
-      payload?.action === "retry"
-    ) {
-      return { decided: true, info: null };
-    }
-  }
-  return null;
-}
-
-/**
- * Inspect whether a paused job was paused due to `quota-exhausted` (and for which
- * category) using a bounded reverse lookup without changing catalog schema (spec §11.3, B09).
- */
-export async function inspectJobPauseInfo(
-  repository: ExecutionRepository,
-  jobId: string,
-): Promise<JobPauseInfo | null> {
-  if (typeof repository.latestPauseEvent === "function") {
-    const event = await repository.latestPauseEvent(jobId);
-    return event ? (pauseControlInfo(event)?.info ?? null) : null;
-  }
-  // Fallback for minimal mock repositories without latestPauseEvent: inspect the
-  // newest page first if descending order is supported, otherwise stream forward
-  // in O(1) memory without hitting processingEvents' 100k buffer limit.
-  const first = await repository.listEvents(jobId, -1, 1000, "newest");
-  if (first.length > 1 && first[0]!.sequence > first.at(-1)!.sequence) {
-    for (const event of first) {
-      const decision = pauseControlInfo(event);
-      if (decision) return decision.info;
-    }
-    return null;
-  }
-  let latest: JobPauseInfo | null = null;
-  let page = first;
-  let after = -1;
-  for (let pages = 0; pages < 10_000; pages++) {
-    for (const event of page) {
-      const decision = pauseControlInfo(event);
-      if (decision) latest = decision.info;
-    }
-    if (page.length < 1000) return latest;
-    const nextAfter = page.at(-1)!.sequence;
-    if (nextAfter <= after) return latest;
-    after = nextAfter;
-    page = await repository.listEvents(jobId, after, 1000, "oldest");
-  }
-  return latest;
-}
-
 export async function readProcessingTask(
   repository: ExecutionRepository,
   jobId: string,
@@ -313,7 +243,7 @@ export async function readProcessingTaskWithEvents(
             hasFailure(e.payload) &&
             !(
               e.kind === "attempt-paused-for-assistance" &&
-              isQuotaExhaustedFailure(e.payload)
+              isWaitingFailure(e.payload)
             )),
       )
       .map((e) => e.payload),
@@ -331,7 +261,8 @@ function hasFailure(payload: unknown): boolean {
   );
 }
 
-function isQuotaExhaustedFailure(payload: unknown): boolean {
+/** The failure of a pause that ends by itself is no failure of a paper. */
+function isWaitingFailure(payload: unknown): boolean {
   if (!payload || typeof payload !== "object" || !("failure" in payload))
     return false;
   const failure = payload.failure;
@@ -339,7 +270,7 @@ function isQuotaExhaustedFailure(payload: unknown): boolean {
     !!failure &&
     typeof failure === "object" &&
     "code" in failure &&
-    failure.code === "quota-exhausted"
+    WAITING_PAUSES.has(failure.code)
   );
 }
 
@@ -378,6 +309,7 @@ export class ProcessingTaskService {
   private stopped = false;
   private readonly waiting = new Set<string>();
   private readonly backgroundFailures = new Map<string, string>();
+  private readonly parserRecovery: ParserRecovery | undefined;
   private readonly unsubscribeQuotaAvailable: (() => void) | undefined;
   private resumeChain: Promise<void> = Promise.resolve();
   private readonly quotaWakeAfterRun = new Map<
@@ -414,6 +346,14 @@ export class ProcessingTaskService {
       archiveLane2Concurrent > 100
     )
       throw new TypeError("processing concurrency is invalid");
+    const { parser } = this.runtime;
+    if (parser)
+      this.parserRecovery = new ParserRecovery({
+        repository: this.repository,
+        reachable: () => parser.reachable(),
+        interval_ms: parser.ask_every_ms ?? 60_000,
+        resume: (jobId) => this.resumePaused(jobId),
+      });
     if (this.portalQuota) {
       this.unsubscribeQuotaAvailable = this.portalQuota.client.onQuotaAvailable(
         (category) => {
@@ -501,6 +441,7 @@ export class ProcessingTaskService {
     for (const jobId of await this.repository.listRequestedJobs())
       this.waiting.add(jobId);
     this.drainWaiting();
+    this.parserRecovery?.look();
     if (this.portalQuota) {
       await this.resumeQuotaPaused().catch(() => undefined);
     }
@@ -527,44 +468,33 @@ export class ProcessingTaskService {
   private async resumeQuotaPausedSerialized(
     category?: QuotaCategory,
   ): Promise<number> {
-    if (this.stopped) return 0;
-    let resumed = 0,
-      before: ExecutionJobCursor | null = null;
-    const seen = new Set<string>();
-    for (; !this.stopped; ) {
-      const jobs = await this.repository.listJobs(1000, "newest", before, [
-        "paused",
-      ]);
-      for (const job of jobs) {
-        if (this.stopped) break;
-        if (seen.has(job.job_id) || this.running.has(job.job_id)) continue;
-        seen.add(job.job_id);
-        try {
-          const info = await inspectJobPauseInfo(this.repository, job.job_id);
-          if (!info || info.reason !== "quota-exhausted") continue;
-          if (category && info.category && info.category !== category) continue;
-          const cat = info.category ?? category;
-          if (
-            cat &&
-            this.usesSharedQuota(cat, undefined, true) &&
-            !(await this.portalQuota!.client.checkQuota(cat)).allowed
-          )
-            continue;
-          await this.control(job.job_id, "resume");
-          await this.start(job.job_id, "resume");
-          resumed++;
-        } catch {
-          // One unreadable/failing paused job must not abort resuming others (B09).
-        }
+    let resumed = 0;
+    if (this.stopped) return resumed;
+    for await (const jobId of pausedJobs(this.repository)) {
+      if (this.stopped) break;
+      if (this.running.has(jobId)) continue;
+      try {
+        const info = await inspectJobPauseInfo(this.repository, jobId);
+        if (!info || info.reason !== "quota-exhausted") continue;
+        if (category && info.category && info.category !== category) continue;
+        const cat = info.category ?? category;
+        if (
+          cat &&
+          this.usesSharedQuota(cat, undefined, true) &&
+          !(await this.portalQuota!.client.checkQuota(cat)).allowed
+        )
+          continue;
+        await this.resumePaused(jobId);
+        resumed++;
+      } catch {
+        // One unreadable/failing paused job must not abort resuming others (B09).
       }
-      if (jobs.length < 1000) break;
-      const last = jobs.at(-1)!;
-      const next = { timestamp: last.created_at, job_id: last.job_id };
-      if (before?.timestamp === next.timestamp && before.job_id === next.job_id)
-        break;
-      before = next;
     }
     return resumed;
+  }
+  private async resumePaused(jobId: string): Promise<void> {
+    await this.control(jobId, "resume");
+    await this.start(jobId, "resume");
   }
   /** Whether a step in this category draws on the shared quota; resuming asks
    * about any shared work, a running step about its own. */
@@ -651,6 +581,7 @@ export class ProcessingTaskService {
       .finally(() => {
         this.running.delete(jobId);
         this.drainWaiting();
+        this.parserRecovery?.look();
         const wake = this.quotaWakeAfterRun.get(jobId);
         this.quotaWakeAfterRun.delete(jobId);
         if (!this.stopped && wake)
@@ -785,6 +716,7 @@ export class ProcessingTaskService {
   async close() {
     this.stopped = true;
     this.unsubscribeQuotaAvailable?.();
+    this.parserRecovery?.stop();
     this.quotaWakeAfterRun.clear();
     this.waiting.clear();
     for (const active of this.running.values()) active.controller.abort();
@@ -945,7 +877,7 @@ export class ProcessingTaskService {
       ) ||
       // A translation on request that had nothing to do (spec 9.6.1).
       (operation.operation === "build-archive" &&
-        ["skipped", "translation-needs-proofread", "archive-busy"].includes(
+        ["skipped", "translation-needs-text", "archive-busy"].includes(
           String(result.outcome),
         )) ||
       ((operation.operation === "recognize-literature" ||
@@ -970,22 +902,8 @@ export class ProcessingTaskService {
   }
 
   private translateTargetError(error: unknown, active: AbortSignal): never {
-    if (error instanceof QueuePausedError) throw error;
-    if (isQuotaExhaustedError(error)) {
-      throw new QueuePausedError(
-        {
-          code: "quota-exhausted",
-          reason:
-            error.category === "parsing"
-              ? "Monthly parsing quota has been exhausted."
-              : "Monthly agents quota has been exhausted.",
-          action:
-            "The task will resume automatically when an administrator increases the quota or the next month begins.",
-          retryable: true,
-        },
-        { category: error.category },
-      );
-    }
+    const pause = pauseFor(error);
+    if (pause) throw pause;
     if (active.aborted) throw new QueueInterruptedError();
     if (error instanceof QueueTargetFailureError) throw error;
     const code =
@@ -1028,9 +946,48 @@ export class ProcessingTaskService {
     });
   }
 
+  /** Parse every paper, and translate each as soon as its text is there (spec 9.11). */
+  private parseAndTranslate(
+    jobId: string,
+    language: TranslationLanguage,
+    signal: AbortSignal,
+  ) {
+    const { archive, documents } = this.runtime;
+    if (!archive) throw new ProcessingTaskError("archive-unavailable");
+    return this.queue.runTwoLane(
+      jobId,
+      parseTranslateHandler({
+        jobId,
+        language,
+        archive,
+        documents,
+        repository: this.repository,
+        published: (target) =>
+          this.recordLane1Published(
+            jobId,
+            target.target_id,
+            target.literature_id!,
+          ),
+        fail: (error, active) => this.translateTargetError(error, active),
+      }),
+      {
+        signal,
+        lane1_concurrency: this.maxConcurrent,
+        lane2_concurrency: this.archiveLane2Concurrent,
+        boot_id: this.bootId,
+        workspace_id: `processing:${jobId}`,
+        max_retries: 0,
+        max_targets: Number.MAX_SAFE_INTEGER,
+        stage_for_target: () => "parsing",
+      },
+    );
+  }
+
   private async executeOwned(jobId: string, signal: AbortSignal) {
     const job = await this.repository.getJob(jobId);
     if (!job) throw new ProcessingTaskError("processing-not-found");
+    const language = parseTaskTranslation(job.selector);
+    if (language) return this.parseAndTranslate(jobId, language, signal);
     if (isCompletionJobSelector(job.selector)) {
       if (!this.legacy) throw new ProcessingTaskError("processing-unavailable");
       return this.legacy.runJob(jobId, { signal, boot_id: this.bootId });

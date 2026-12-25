@@ -92,7 +92,7 @@ describe("work that costs money", () => {
     ];
     raw = [await w.paper("Ribbon four."), await w.paper("Ribbon five.")];
     bare = await w.paper();
-    const all = { what: "full_text", papers: done },
+    const all = { what: "proofread", papers: done },
       code = w.codeIn(await w.get(all));
     await w.over(w.jobIn(await w.get({ ...all, confirm: code })));
     expect(done.map(w.level)).toEqual(Array(4).fill("proofread"));
@@ -128,7 +128,7 @@ describe("work that costs money", () => {
   }, 240_000);
 
   it("takes no code for full texts or translations either, once the model, the language set or the text is another", async () => {
-    const full = { what: "full_text", papers: raw },
+    const full = { what: "proofread", papers: raw },
       french = { what: "translation", papers: done, language: "fr" };
     let codes: (string | undefined)[] = [];
     const agree = async () => {
@@ -176,7 +176,7 @@ describe("work that costs money", () => {
   }, 240_000);
 
   it("leaves out what is queued, running or paused elsewhere, and names the job", async () => {
-    const full = { what: "full_text", papers: raw },
+    const full = { what: "proofread", papers: raw },
       one = await archives([raw[0]!], {}),
       waiting = await w.nothing(() => w.get(full));
     expect(waiting.text).toContain(
@@ -185,7 +185,7 @@ describe("work that costs money", () => {
     expect(waiting.text).toContain(`任务 ${one}，排着队`);
     await w.e.app.processingTasks!.control(one, "pause");
     const paused = await w.nothing(() => w.get({ ...full, papers: [raw[0]!] }));
-    expect(paused.text).toContain("没有要解析成全文的");
+    expect(paused.text).toContain("没有要校对全文的");
     expect(paused.text).toContain(`任务 ${one}，暂停着`);
     expect(paused.text).toContain('接着做：再加 do: "resume"，先问使用者');
     await drop(one);
@@ -281,7 +281,7 @@ describe("work that costs money", () => {
   }, 120_000);
 
   it("says that nothing was begun when it failed before that", async () => {
-    const full = { what: "full_text", papers: raw },
+    const full = { what: "proofread", papers: raw },
       code = w.codeIn(await w.get(full)),
       submit = vi
         .spyOn(w.e.app.processingTasks!, "submit")

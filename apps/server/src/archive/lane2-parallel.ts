@@ -4,7 +4,7 @@ import { isQuotaExhaustedError } from "../application/portal-gate.js";
 
 /**
  * One paper's overlapping Lane 2 work (reading-layer translation + chunk
- * alignment) shares the paper's `[proofread].max_concurrent_pages` budget
+ * alignment) shares the paper's `[translation].max_concurrent_requests`
  * without extra model slots; at capacity 1 it degrades to serial order.
  */
 const lane2Gate = new AsyncLocalStorage<ConcurrencyGate>();

@@ -403,7 +403,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "usage_estimate",
-    "Read historical median–P90 token estimates without models or writes. kind=processor with a ProcessorBatchRequest, archive with {selector:SnapshotDefinition}, document-translate with {literature_id,target_language} (the translate step only), bibliography-from-text with {selector:LiteratureRecognizeSelector}, or tags with {operation:backfill|consolidate,tag_ids?}. No history returns unknown; no cost or hard budget is imposed.",
+    "Read historical median–P90 token estimates without models or writes. kind=processor with a ProcessorBatchRequest, archive with {selector:SnapshotDefinition}, document-translate with {literature_id,target_language} (the translation only), parse-documents with {selector,translate?:{target_language}} (papers, pages and translation tokens; usual figures without history), bibliography-from-text with {selector:LiteratureRecognizeSelector}, or tags with {operation:backfill|consolidate,tag_ids?}. No history returns unknown; no cost or hard budget is imposed.",
     object(
       {
         kind: {
@@ -416,6 +416,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
             "archive-issues",
             "processing",
             "document-translate",
+            "parse-documents",
             "bibliography-from-text",
           ],
         },
@@ -1060,7 +1061,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "translate_document",
-    "Translate one paper's proofread full text into a language on request: queues a task that runs only the archive translate step on the current content version, reusing earlier units of the same language, and calls the configured translation model. Returns {literature_id,target_language,outcome:queued|skipped,state,job}; skipped when that content already has a complete or same-language translation; refused with translation-needs-proofread without a proofread full text, or archive-busy while archiving runs. Estimate first with usage_estimate kind=document-translate. Follow the job with task_run. A language other than the library default is recorded as its own step translate-<code in lower case> (e.g. translate-ja, translate-zh-hant), with its own issues that never affect readiness; the library default stays in translate.",
+    "Translate one paper's current full text, draft or proofread, into a language on request: queues a task that only translates, reusing earlier units of the same language, and calls the configured translation model. Returns {literature_id,target_language,outcome:queued|skipped,state,job}; skipped when that content already has a complete or same-language translation; refused with translation-needs-text without a full text, or archive-busy while archiving runs on a proofread one. Estimate first with usage_estimate kind=document-translate. Follow the job with task_run. For a proofread text a language other than the library default is recorded as its own step translate-<code in lower case> (e.g. translate-ja, translate-zh-hant), with its own issues that never affect readiness; the library default stays in translate.",
     object({
       literature_id: id,
       target_language: { enum: TRANSLATION_LANGUAGES.map((l) => l.code) },
@@ -1373,7 +1374,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   WR,
   tool(
     "create_task",
-    "Save a durable Web-compatible task without executing it. Estimate model usage with usage_estimate before running paid tasks. request is {kind: processing, request: ProcessingTaskRequest}, {kind: metadata, idempotency_key, request: MetadataTaskRequest (providers optional)}, or {kind: acquire-pdf|parse-documents, idempotency_key, selector, policy?} (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to add the pool; receipt echoes collection_scope). Scoped parsing selects only primary PDFs without the current deployment parse. Call control_task run explicitly after inspecting the saved scope.",
+    "Save a durable Web-compatible task without executing it. Estimate model usage with usage_estimate before running paid tasks. request is {kind: processing, request: ProcessingTaskRequest}, {kind: metadata, idempotency_key, request: MetadataTaskRequest (providers optional)}, {kind: acquire-pdf|parse-documents, idempotency_key, selector, policy?}; parse-documents takes translate:{target_language} to translate each paper as soon as it is parsed, proofreading being asked for separately (for query selectors, omitting collection_scope targets collected papers only; pass collection_scope:'all' to add the pool; receipt echoes collection_scope). Scoped parsing selects only primary PDFs without the current deployment parse; with translate, those without a whole translation of their full text. Call control_task run explicitly after inspecting the saved scope.",
     object({ request: { type: "object" } }),
     WRITE_LOCAL,
   ),
@@ -1611,7 +1612,7 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "processing",
     title: "加工与翻译",
     summary:
-      "Run or query processors, manage snapshots, translate proofread documents on request, and prepare analysis inputs.",
+      "Run or query processors, manage snapshots, translate full texts on request, and prepare analysis inputs.",
     tools: [
       "processor_query",
       "submit_processor",

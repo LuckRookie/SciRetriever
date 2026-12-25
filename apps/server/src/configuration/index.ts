@@ -45,7 +45,7 @@ export interface PathsConfig {
   readonly catalog_path: string | null;
   readonly artifact_root: string | null;
 }
-export const DEFAULT_ACCOUNTS_MODEL_CONCURRENCY = 8;
+export const DEFAULT_ACCOUNTS_MODEL_CONCURRENCY = 16;
 export const DEFAULT_ACCOUNTS_PARSING_CONCURRENCY = 2;
 export const DEFAULT_ACCOUNTS_BROWSER_SESSIONS = 2;
 export interface AccountsConfig {
@@ -174,8 +174,14 @@ export interface OrdinaryConfiguration {
     readonly model: string | null;
     readonly max_concurrent_pages: number;
   };
-  /** Stored full-text translation (ADR 0068): the language archiving translates into. */
-  readonly translation: { readonly target_language: TranslationLanguage };
+  /**
+   * Stored full-text translation (ADR 0068): the language translated into, and
+   * the requests one paper's translation or alignment has in flight at once.
+   */
+  readonly translation: {
+    readonly target_language: TranslationLanguage;
+    readonly max_concurrent_requests: number;
+  };
   readonly browser: BrowserConfig;
   readonly execution: { readonly max_concurrency: number };
   readonly library: { readonly max_input_bytes: number };
@@ -1038,7 +1044,7 @@ function parseConfigurationObject(
   const translationRaw = exact(
     optionalRecord(raw.translation),
     [],
-    ["target_language"],
+    ["target_language", "max_concurrent_requests"],
   );
   const translation = Object.freeze({
     target_language:
@@ -1048,6 +1054,10 @@ function parseConfigurationObject(
             translationRaw.target_language,
             new Set(TRANSLATION_LANGUAGES.map((l) => l.code)),
           ),
+    max_concurrent_requests:
+      translationRaw.max_concurrent_requests === undefined
+        ? 12
+        : positiveInteger(translationRaw.max_concurrent_requests, 1, 64),
   });
   const defaultsModelRaw = textOrNull(defaultsRaw.model);
   const defaultsModel =

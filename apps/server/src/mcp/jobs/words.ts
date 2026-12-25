@@ -58,7 +58,8 @@ completion-candidate-mismatch | 给的 PDF 不是这一篇的
 needs-pdf no-pdf completion-candidates-exhausted | 尚无 PDF | 先取到 PDF
 // Reading, parsing and models.
 needs-parse | 尚未解析 PDF
-translation-needs-proofread | 尚无已校对的全文，不能翻译
+translation-needs-text | 尚无全文，不能翻译 | 先用 get 的 what: "full_text"
+translation-incomplete translation-unavailable | 译文没有译完，已译的可以读 | ${AGAIN}
 archive-busy | 全文正在解析 | 等它完成再做
 blocked | 前置步骤尚未完成
 excluded | 文章性质为观点、评论、勘误或社论，不解析全文

@@ -410,7 +410,7 @@ class PaperReader {
         target,
         count,
         given,
-        "机器译文，可能有错，没译出的段落是原文；引用要用原文，去掉 as 再读一次",
+        `机器译文，可能有错，没译出的段落是原文${"in_progress" in read && read.in_progress ? "（正在翻译，过一会儿再读会更多）" : ""}；引用要用原文，去掉 as 再读一次`,
       ),
       body: shown(read.text),
       next: this.onward(given, content, "translation") ?? "",

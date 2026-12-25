@@ -37,7 +37,7 @@ describe("get, discover and process", () => {
     await w?.close();
   }, 60_000);
 
-  const all = { what: "full_text", folder: "edge-GNR" };
+  const all = { what: "proofread", folder: "edge-GNR" };
   it("tells what full texts would take, counted as the library has them, and begins nothing without the code for just that", async () => {
     const first = await nothing(() => get(all));
     expect(first.error).toBe(false);
@@ -74,12 +74,12 @@ describe("get, discover and process", () => {
     }
     w.tier = "network-process";
     for (const [args, told] of [
-      [{ what: "full_text" }, "写一个"],
+      [{ what: "proofread" }, "写一个"],
       [{ ...all, papers: [a] }, "不能都写"],
       [{ what: "", papers: [a] }, "缺少 what"],
       [{ ...all, language: "ja" }, "language"],
       [{ what: "translation", papers: [a], language: "火星文" }, "zh-Hans"],
-      [{ what: "full_text", papers: [a, "10.1000/none"] }, "什么都没有做"],
+      [{ what: "proofread", papers: [a, "10.1000/none"] }, "什么都没有做"],
     ] as const) {
       const refused = await nothing(() => get(args));
       expect(refused.error, told).toBe(true);
@@ -98,7 +98,7 @@ describe("get, discover and process", () => {
     start.mockRestore();
     await e.app.jobs!.updateJob(job, "paused", new Date().toISOString());
     const advice = [
-      [() => get({ what: "full_text", papers: [bare] }), 'what: "pdf"'],
+      [() => get({ what: "proofread", papers: [bare] }), 'what: "pdf"'],
       [
         () => get({ what: "translation", papers: [a, bare] }),
         'what: "full_text"',
@@ -147,7 +147,7 @@ describe("get, discover and process", () => {
   });
 
   it("does not take a code for papers that have changed since", async () => {
-    const both = { what: "full_text", papers: [a, b] },
+    const both = { what: "proofread", papers: [a, b] },
       code = codeIn(await get(both))!;
     await w.trash("delete", b);
     const gone = await nothing(() => get({ ...both, confirm: code }));
@@ -177,7 +177,7 @@ describe("get, discover and process", () => {
     expect(replaced.text).toContain("确认码对不上");
 
     // Another has made the full text of one of three meanwhile.
-    const three = { what: "full_text", papers: [a, b, String(e.id)] },
+    const three = { what: "proofread", papers: [a, b, String(e.id)] },
       third = codeIn(await get(three))!;
     await e.submit("made-by-another");
     const fewer = await nothing(() => get({ ...three, confirm: third }));
@@ -193,7 +193,7 @@ describe("get, discover and process", () => {
       get({ ...all, confirm: code }),
       get({ ...all, confirm: code }),
     ]);
-    expect(one.text + two.text).toContain("开始了：给 2 篇解析成全文");
+    expect(one.text + two.text).toContain("开始了：给 2 篇校对全文");
     expect(jobIn(two)).toBe(jobIn(one));
     expect(jobs()).toBe(before + 1);
     expect(one.text).toContain(`jobs 的 job: "${jobIn(one)}"`);
@@ -206,7 +206,7 @@ describe("get, discover and process", () => {
     expect(used.text).toContain("这个确认码用过了");
     expect(used.text).toContain(`${jobIn(one)}，已经做完`);
     const have = await get(all);
-    expect(have.text).toContain("没有要解析成全文的");
+    expect(have.text).toContain("没有要校对全文的");
     expect(have.text).toMatch(
       /要做的 0 篇，已经有了、不用做的 2 篇，做不了的 1 篇/u,
     );
@@ -214,12 +214,40 @@ describe("get, discover and process", () => {
     expect(jobs()).toBe(before + 1);
     // What the like has used is known now.
     const next = await w.paper("Ribbon three."),
-      known = await get({ what: "full_text", papers: [next] });
+      known = await get({ what: "proofread", papers: [next] });
     expect(known.text).toMatch(
       /有几页要解析了才知道：以往平均一篇输入 [1-9][\d,]* token，输出 [1-9][\d,]* token/u,
     );
     expect(known.text).toMatch(/平均一篇 [1-9]\d* 分钟/u);
   }, 180_000);
+
+  it("parses and translates in one go, and leaves proofreading to be asked for", async () => {
+    const c = await w.paper("Ribbon to read."),
+      one = { what: "full_text", papers: [c, bare] },
+      told = await nothing(() => get(one));
+    expect(told.text).toContain("要做的是：给 1 篇解析并翻译");
+    expect(told.text).toContain('没有 PDF，先 what: "pdf"');
+    expect(told.text).toContain('另外用 what: "proofread"');
+    expect(told.text).toMatch(/大约用量：输入 [1-9][\d,]*/u);
+    const begun = await get({ ...one, confirm: codeIn(told) });
+    expect(begun.text).toContain("开始了：给 1 篇解析并翻译");
+    await over(jobIn(begun));
+    await vi.waitFor(() => expect(level(c)).toBe("text"));
+    const { main: part, translated } = await e.app.archive
+      .status(c as never)
+      .then(async (state) => ({
+        main: state.parts.find((p) => p.part === "main")!,
+        translated: rows(
+          "SELECT status FROM document_translations WHERE literature_id=?",
+          c,
+        ),
+      }));
+    expect(part.text_level).toBe("draft");
+    expect(translated).toEqual([{ status: "complete" }]);
+    expect((await nothing(() => get(one))).text).toContain(
+      "已经有了、不用做的 1 篇",
+    );
+  }, 60_000);
 
   it("translates those with a full text into the language agreed to, once", async () => {
     const ja = { what: "translation", papers: [a, b, bare], language: "日语" },

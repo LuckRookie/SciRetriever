@@ -64,7 +64,10 @@ interface McpPublicConfigurationSnapshot {
       readonly model: string | null;
       readonly max_concurrent_pages: number;
     };
-    readonly translation: { readonly target_language: TranslationLanguage };
+    readonly translation: {
+      readonly target_language: TranslationLanguage;
+      readonly max_concurrent_requests: number;
+    };
     readonly browser: {
       readonly model: string | null;
       readonly enabled: boolean;
@@ -182,6 +185,7 @@ function toMcpPublicConfigurationSnapshot(
       }),
       translation: Object.freeze({
         target_language: cfg.translation.target_language,
+        max_concurrent_requests: cfg.translation.max_concurrent_requests,
       }),
       browser: Object.freeze({
         model: cfg.browser.model,

@@ -388,16 +388,12 @@ describe("application composition", () => {
       ]);
       const certificate = await readFile(certificatePath);
       let authorization: string | undefined;
-      let method: string | undefined;
-      let requests = 0;
       const requestPaths: string[] = [];
       const server = createHttpsServer(
         { key: await readFile(keyPath), cert: certificate },
         async (request, response) => {
-          requests += 1;
-          requestPaths.push(request.url!);
+          requestPaths.push(`${request.method} ${request.url}`);
           authorization = request.headers.authorization;
-          method = request.method;
           for await (const _chunk of request) void _chunk;
           if (redirectAt === "submit" && request.url === "/v1/health") {
             response.writeHead(200, { "content-type": "application/json" });
@@ -493,12 +489,12 @@ describe("application composition", () => {
           { status: "failed", failure_code: "parser-unavailable" },
         ]);
         expect(authorization).toBe("Bearer synthetic-parser-token");
-        expect(method).toBe(redirectAt === "health" ? "GET" : "POST");
-        expect(requests).toBe(redirectAt === "health" ? 1 : 2);
+        // Asked once more whether the service is there: it answers, so the
+        // failure is the paper's and no task waits for it.
         expect(requestPaths).toEqual(
           redirectAt === "health"
-            ? ["/v1/health"]
-            : ["/v1/health", "/v1/tasks"],
+            ? ["GET /v1/health", "GET /v1/health"]
+            : ["GET /v1/health", "POST /v1/tasks", "GET /v1/health"],
         );
         expect(
           await application.library.detail(FIXTURE_LITERATURE.literature_id),

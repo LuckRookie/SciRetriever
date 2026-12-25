@@ -3,6 +3,7 @@ import {
   TRANSLATION_DEFAULT_LANGUAGE,
   TRANSLATION_LANGUAGES,
   type LiteratureId,
+  type TaskTranslation,
   type TranslationLanguage,
 } from "@sciretriever/contracts";
 import type { EstimateBasis } from "../../analysis/usage-estimate.js";
@@ -53,13 +54,13 @@ import {
 
 export const GET_TOOL: Tool = {
   name: "get",
-  description: `Get what papers lack: abstract or PDF (network), full text parsed and proofread from it, or translation (both cost money). Never redoes what is there. Costly work, over ${UNASKED} PDFs or the whole pool's abstracts begin on a second call; the first tells the cost and gives a code: ask the person, never split calls to avoid it. Starts a job; see jobs. To just read a paper with a PDF use read.`,
+  description: `Get what papers lack: abstract, pdf; at a cost full_text (parsed and translated), proofread (checked page by page), translation (another language). Never redoes what is there. Costly work, over ${UNASKED} PDFs or the whole pool's abstracts begin on a second call; the first tells the cost and gives a code: ask the person, never split calls to avoid it. Starts a job; see jobs. To just read a PDF use read.`,
   inputSchema: {
     type: "object",
     properties: {
       what: {
         type: "string",
-        enum: ["abstract", "pdf", "full_text", "translation"],
+        enum: ["abstract", "pdf", "full_text", "proofread", "translation"],
       },
       papers: PAPERS,
       folder: FOLDER,
@@ -122,7 +123,28 @@ export async function submitPdfs(
   });
 }
 
-/** The one way of the "full text" of the Web page, or just its translation. */
+/** Parse, and translate each paper as soon as it can be read (spec 9.11). */
+const submitParsing = async (
+  { jobService }: Application,
+  literature_ids: readonly LiteratureId[],
+  idempotency_key: string,
+  translate: TaskTranslation | undefined,
+) =>
+  (
+    await jobService!.create({
+      job_id: await processingJobId(idempotency_key),
+      target_kind: "selector",
+      selector: { kind: "literatures", literature_ids },
+      goal: "parser",
+      parse_only: true,
+      translate,
+      policy_version: "mcp-parse-v1",
+      policy: { max_retries: 0 },
+      idempotency_key,
+    })
+  ).job_id;
+
+/** The one way of the "proofread" of the Web page, or just the translation. */
 async function submitArchives(
   app: Application,
   literature_ids: readonly LiteratureId[],
@@ -183,7 +205,8 @@ class Getter {
           : null,
       name = {
         pdf: "取 PDF",
-        full_text: "解析成全文",
+        full_text: "解析并翻译",
+        proofread: "校对全文",
         translation: `翻译成${spoken.of(language ?? "en")}`,
       }[what],
       groups: Groups = { todo: [], have: [], busy: [], cannot: {} },
@@ -191,7 +214,9 @@ class Getter {
         ? await this.translation(all, groups, language)
         : what === "pdf"
           ? await this.pdf(all, groups)
-          : await this.fullText(all, groups),
+          : what === "full_text"
+            ? await this.fullText(all, groups)
+            : await this.proofread(all, groups),
       { todo, have, busy, cannot } = groups,
       head = lines([
         `${from}共 ${all.length} 篇：${[
@@ -238,7 +263,7 @@ class Getter {
   }
 
   private async pdf(all: readonly NamedPaper[], groups: Groups): Promise<Rest> {
-    await this.findWork("acquire-pdf");
+    await this.findWork(["acquire-pdf"]);
     for (const paper of all)
       if (paper.material_level !== "none") groups.have.push(paper);
       else if (paper.software)
@@ -263,8 +288,81 @@ class Getter {
     all: readonly NamedPaper[],
     groups: Groups,
   ): Promise<Rest> {
+    const { app, q, signal } = this,
+      own =
+        app?.configuration.translation.target_language ??
+        TRANSLATION_DEFAULT_LANGUAGE,
+      translate =
+        app && !app.translation.catalog().default_model
+          ? undefined
+          : { target_language: own },
+      rest: NamedPaper[] = [];
+    // Proofreading a paper parses and translates it too.
+    await this.findWork(["parse-documents", "build-archive"]);
+    for (const paper of all)
+      if (paper.material_level === "none")
+        (groups.cannot[NO_PDF] ??= []).push(paper);
+      else if (this.works.has(idOf(paper))) groups.busy.push(paper);
+      else rest.push(paper);
+    const literatures = (papers: readonly NamedPaper[]) => ({
+        kind: "literatures" as const,
+        literature_ids: papers.map(idOf),
+      }),
+      wanted = new Set<string>(
+        rest.length
+          ? (
+              await q.query!.parseSelection(literatures(rest), signal, {
+                ...(translate ? { translate: own } : {}),
+              })
+            ).items.map((item) => item.literature_id)
+          : [],
+      );
+    for (const paper of rest)
+      groups[wanted.has(idOf(paper)) ? "todo" : "have"].push(paper);
+    const { todo } = groups,
+      ids = todo.map(idOf),
+      basis: EstimateBasis = { facts: [] },
+      request = {
+        selector: literatures(todo),
+        ...(translate ? { translate } : {}),
+      },
+      cost = ids.length
+        ? [await estimate(q, "parse-documents", request, signal, basis)]
+        : [],
+      parsing = todo.some((paper) => paper.material_level === "original"),
+      into = spoken.of(own)!;
+    const costs = translate
+      ? await this.costs(groups, "translation", parsing, basis, cost)
+      : {
+          note: "",
+          problems: await modelProblems(
+            app,
+            { configured: true, missing: [] },
+            undefined,
+            signal,
+            parsing,
+          ),
+        };
+    return {
+      ...costs,
+      note: lines([
+        translate
+          ? `每篇解析完就能读，随后译成${into}。不校对；要逐页校对、整理书目和引用，另外用 what: "proofread"。`
+          : "只解析，不翻译：还没有配置翻译用的模型。",
+        costs.note,
+      ]),
+      operation: "parse-documents",
+      submit: (app, key) => submitParsing(app, ids, key, translate),
+      after: `不用等全部做完：解析完的篇目用 read 就能读${translate ? '，译文陆续出来，用 as: "translation" 读' : ""}。读到的是没有校对过的初稿，引用前核对 PDF。`,
+    };
+  }
+
+  private async proofread(
+    all: readonly NamedPaper[],
+    groups: Groups,
+  ): Promise<Rest> {
     let parsing = false;
-    await this.findWork("build-archive");
+    await this.findWork(["build-archive"]);
     for (const paper of all) {
       const level = paper.material_level;
       if (level === "none") (groups.cannot[NO_PDF] ??= []).push(paper);
@@ -305,9 +403,9 @@ class Getter {
     const own = this.app?.configuration.translation.target_language,
       estimates: Estimate[] = [],
       basis: EstimateBasis = { facts: [] };
-    // Making the full text also translates into the library's own language.
+    // Making the full text and proofreading it also translate into the library's own language.
     await this.findWork(
-      "build-archive",
+      ["build-archive", "parse-documents"],
       ({ language }) => (language ?? own) === target_language,
     );
     for (const paper of all) {
@@ -315,7 +413,7 @@ class Getter {
         working = this.works.has(literature_id),
         one =
           !working &&
-          paper.material_level === "proofread" &&
+          paper.material_level !== "none" &&
           (await estimate(
             this.q,
             "document-translate",
@@ -329,7 +427,7 @@ class Getter {
         (groups.cannot[
           paper.material_level === "none"
             ? NO_PDF
-            : '还没有校对过的全文，先 what: "full_text"'
+            : '还没有全文，先 what: "full_text"'
         ] ??= []).push(paper);
       else if (one.reused_count) groups.have.push(paper);
       else {
@@ -349,11 +447,16 @@ class Getter {
 
   private works: ReadonlyMap<string, UnfinishedWork> = new Map();
   private async findWork(
-    operation: Parameters<typeof unfinished>[1],
+    operations: readonly Parameters<typeof unfinished>[1][],
     same: (work: UnfinishedWork) => boolean = () => true,
   ) {
     this.works = new Map(
-      (await unfinished(this.host, operation))
+      (
+        await Promise.all(
+          operations.map((operation) => unfinished(this.host, operation)),
+        )
+      )
+        .flat()
         .filter(same)
         .map((work) => [work.literature_id!, work]),
     );
@@ -382,7 +485,7 @@ class Getter {
     return {
       note: lines([
         !translating &&
-          "会逐页解析、校对，再整理书目、引用和标签，写导读并译成库里设的语言，和网页上的“解析全文”一样。",
+          "会逐页解析、校对，再整理书目、引用和标签，写导读并译成库里设的语言。",
         models.told,
         usage(estimates, await this.average(translating)),
       ]),
@@ -438,7 +541,7 @@ const MAKING = {
 const NO_PDF = '没有 PDF，先 what: "pdf"';
 
 interface Given {
-  readonly what: "abstract" | "pdf" | "full_text" | "translation";
+  readonly what: "abstract" | "pdf" | "full_text" | "proofread" | "translation";
   readonly papers?: readonly string[];
   readonly folder?: string;
   readonly pool?: boolean;
@@ -455,7 +558,7 @@ export const getMaterial: AgentWork = (q, input, signal, host) =>
       const given = takeArguments(GET_TOOL, input) as unknown as Given;
       if (!given.what)
         throw new ReadProblem(
-          "缺少 what：写 abstract、pdf、full_text 或 translation。什么都没有做。",
+          "缺少 what：写 abstract、pdf、full_text、proofread 或 translation。什么都没有做。",
         );
       if (given.language && given.what !== "translation")
         throw new ReadProblem(

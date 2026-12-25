@@ -227,8 +227,8 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
       ].map((k) => e.count(k as LayersCall["kind"])),
     ).toEqual([1, 0, 1, 1, 1]);
     expect(receipt.calls).toBe(2);
-    // The glossary, the full text in one batch, then the two calls of the translation part.
-    expect(translated_receipt.calls).toBe(1 + 1 + 2);
+    // The glossary, the full text in two batches, then the two calls of the translation part.
+    expect(translated_receipt.calls).toBe(1 + 2 + 2);
     // A packed section call: static title, abstract, outline (without ▶) first, then Current sections with ▶ and paragraphs.
     const methods = e.calls.find(
       (c) => c.kind === "section" && inSection(c, "Methods"),
@@ -1613,10 +1613,12 @@ it("translates last: the full text after the original layers, then the layers' t
   try {
     const order = track(e);
     const run = await e.submit("translate-last");
-    const text = order.indexOf("text");
+    const text = order.indexOf("text"),
+      last = order.lastIndexOf("text");
     expect(text).toBeGreaterThan(0);
     expect(order.slice(0, text).every((k) => ORIGINAL.includes(k))).toBe(true);
-    expect(order.slice(text + 1).every((k) => PART.includes(k))).toBe(true);
+    expect(order.slice(text, last).every((k) => k === "text")).toBe(true);
+    expect(order.slice(last + 1).every((k) => PART.includes(k))).toBe(true);
     expect(order.filter((k) => PART.includes(k))).toHaveLength(2);
     // Two-lane step order (Technical 04 §6.5); align and layers.translate run in parallel once full text is ready.
     const completedSteps = (

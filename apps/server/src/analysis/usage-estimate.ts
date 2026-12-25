@@ -14,7 +14,6 @@ import {
   parseDocumentTranslateRequest,
   parseLiteratureRecognizeRequest,
   isArchiveAlignmentStep,
-  isArchiveTranslationStep,
   type ArchiveState,
   type ArchiveEstimateComponent,
   type EstimateRange,
@@ -25,65 +24,25 @@ import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { LiteratureQueryService } from "../literature/query.js";
 import type { SqliteRawParseStorage } from "../storage/raw-parsing.js";
 import type { TagService } from "../tags/service.js";
-import { translationRefusal } from "../archive/orchestrator.js";
+import { translationRefusal } from "../archive/text-translation.js";
+import { partTranslation } from "../translation/unit-source.js";
+import {
+  range,
+  totals,
+  translationEstimate,
+  type Usage,
+} from "./usage-range.js";
+import { estimateParseTranslate } from "./parse-translate-estimate.js";
 
 type Component =
   | ({ kind: string } & ReturnType<typeof range>)
   | (Omit<ArchiveEstimateComponent, "kind"> & { kind: string });
-interface Usage {
-  calls: number;
-  input_tokens: number;
-  output_tokens: number;
-}
 type ArchiveUsage = Usage & { step: string; stats: Record<string, unknown> };
 /** What several estimates of one caller share. */
 export interface EstimateBasis {
   history?: Promise<ArchiveUsage[]>;
   /** What the cost rests on: versions, models, what is there already. */
   readonly facts: unknown[];
-}
-function totals(components: readonly ArchiveEstimateComponent[]) {
-  const total = (
-    key: "calls" | "input_tokens" | "output_tokens",
-  ): EstimateRange | null =>
-    components.some((c) => c[key] === null)
-      ? null
-      : {
-          median: components.reduce((n, c) => n + c[key]!.median, 0),
-          p90: components.reduce((n, c) => n + c[key]!.p90, 0),
-        };
-  return {
-    calls: total("calls"),
-    input_tokens: total("input_tokens"),
-    output_tokens: total("output_tokens"),
-  };
-}
-function range(samples: readonly Usage[], units: number) {
-  if (units === 0)
-    return {
-      sample_count: samples.length,
-      input_tokens: [0, 0],
-      output_tokens: [0, 0],
-    };
-  if (!samples.length)
-    return { sample_count: 0, input_tokens: null, output_tokens: null };
-  const quantile = (key: "input_tokens" | "output_tokens", q: number) => {
-    const values = samples.map((s) => s[key]).sort((a, b) => a - b);
-    return Math.ceil(
-      values[Math.max(0, Math.ceil(values.length * q) - 1)]! * units,
-    );
-  };
-  return {
-    sample_count: samples.length,
-    input_tokens: [
-      quantile("input_tokens", 0.5),
-      quantile("input_tokens", 0.9),
-    ],
-    output_tokens: [
-      quantile("output_tokens", 0.5),
-      quantile("output_tokens", 0.9),
-    ],
-  };
 }
 export class UsageEstimator {
   constructor(
@@ -135,13 +94,13 @@ export class UsageEstimator {
     units: number | null,
     history: readonly ArchiveUsage[],
   ): ArchiveEstimateComponent & { kind: string } {
+    if (step === "translate") return translationEstimate(units, history);
     const deterministic = step === "render" || step === "references";
     const samples = history
       .filter(
         (s) =>
-          // On-request translations and alignments into another language cost the same per page.
+          // On-request alignments into another language cost the same per page.
           (s.step === step ||
-            (step === "translate" && isArchiveTranslationStep(s.step)) ||
             (step === "align" && isArchiveAlignmentStep(s.step))) &&
           s.stats.workflow === "arranged-v2" &&
           s.stats.status === "done" &&
@@ -150,18 +109,15 @@ export class UsageEstimator {
           s.stats.method_sha256 === this.archiveMethod,
       )
       .flatMap((s) => {
-        // Translation and alignment history count per page of papers that asked the model.
-        if (
-          (step === "translate" || step === "align") &&
-          !Number(s.stats.requested_units ?? 0)
-        )
+        // Alignment history counts per page of papers that asked the model.
+        if (step === "align" && !Number(s.stats.requested_units ?? 0))
           return [];
         // Layers history counts per paper that asked the model.
         if (step === "layers" && s.stats.requested !== true) return [];
         const n =
           step === "proofread"
             ? Number(s.stats.executed_pages ?? 0)
-            : step === "translate" || step === "align"
+            : step === "align"
               ? Number(s.stats.pages ?? 0)
               : 1;
         return n > 0
@@ -304,74 +260,28 @@ export class UsageEstimator {
         stop,
       );
     }
-    if (r.kind === "document-translate") {
-      // Translate one paper on request (ADR 0072, spec 9.6.1, ADR 0076):
-      // translate plus align, by the main PDF's pages and the same history.
-      const request = parseDocumentTranslateRequest(r.request);
-      const state = await this.planner.archiveSource.archive.status(
-          request.literature_id,
-          stop,
-        ),
-        main = state.parts.find((p) => p.part === "main"),
-        refusal = translationRefusal(state);
-      const row =
-        !refusal && main
-          ? await this.db.archive<{
-              status: string;
-              alignment_state?: string | null;
-            } | null>(
-              "translation",
-              {
-                document_version_id: main.document_version_id,
-                content_version: main.content_version,
-                target_language: request.target_language,
-              },
-              stop,
-            )
-          : null;
-      const existing = row?.status ?? null,
-        translateSkipped =
-          existing === "complete" || existing === "same-language",
-        alignSkipped =
-          existing === "same-language" ||
-          (existing === "complete" && row?.alignment_state === "complete"),
-        skipped = translateSkipped && alignSkipped,
-        raw = main ? await this.raw.current(main.asset_id, stop) : [],
-        pdfPages =
-          [this.profile, "vlm-engine-markdown-only"]
-            .map((p) => raw.find((r) => r.profile === p)?.result)
-            .find((result) => result)?.page_count ?? null;
-      basis?.facts.push([state.parts, existing, alignSkipped, pdfPages]);
-      const history = await this.archiveHistory(basis);
-      const translateComponent = this.archiveComponent(
-        "translate",
-        "page",
-        refusal || translateSkipped ? 0 : pdfPages,
-        history,
+    if (r.kind === "document-translate")
+      return this.documentTranslate(r.request, stop, basis);
+    if (r.kind === "parse-documents") {
+      const { archive } = this.planner.archiveSource;
+      return estimateParseTranslate(
+        {
+          library: this.library,
+          parsedPages: () => this.db.review("usage-history", { kind: "pages" }),
+          pagesOf: async (id) => {
+            const { parts } = await archive.status(id, stop),
+              main = parts.find((p) => p.part === "main");
+            return main
+              ? ((await this.raw.current(main.asset_id, stop)).find(
+                  (c) => c.result,
+                )?.result?.page_count ?? null)
+              : null;
+          },
+          history: () => this.archiveHistory(basis),
+        },
+        r.request,
+        stop,
       );
-      const alignComponent = this.archiveComponent(
-        "align",
-        "page",
-        refusal || alignSkipped ? 0 : pdfPages,
-        history,
-      );
-      const components = [translateComponent, alignComponent];
-      return {
-        schema_version: 2,
-        kind: "document-translate",
-        literature_id: request.literature_id,
-        target_language: request.target_language,
-        refusal,
-        state: existing,
-        count: 1,
-        reused_count: skipped ? 1 : 0,
-        total_pdf_pages: pdfPages,
-        components,
-        total: totals(components),
-        estimate_method: "archive-v2-matched-success-per-unit-v1",
-        available: components.every((c) => c.input_tokens !== null),
-        no_hard_limit: true,
-      };
     }
     if (r.kind === "processing") {
       const task = await parseProcessingTaskRequest(r.request);
@@ -639,6 +549,72 @@ export class UsageEstimator {
       };
     }
     throw new Error("estimate-invalid");
+  }
+  /**
+   * Translate one paper on request (ADR 0072, spec 9.6.1, ADR 0076): translate
+   * plus align, by the main PDF's pages and the same history.
+   */
+  private async documentTranslate(
+    value: unknown,
+    stop: AbortSignal,
+    basis?: EstimateBasis,
+  ) {
+    const request = parseDocumentTranslateRequest(value);
+    const state = await this.planner.archiveSource.archive.status(
+        request.literature_id,
+        stop,
+      ),
+      main = state.parts.find((p) => p.part === "main"),
+      refusal = translationRefusal(state);
+    const row =
+      !refusal && main
+        ? await partTranslation(this.db, main, request.target_language, stop)
+        : null;
+    const existing = row?.status ?? null,
+      translateSkipped =
+        existing === "complete" || existing === "same-language",
+      alignSkipped =
+        // A draft has no alignment (spec 9.9).
+        main?.text_level === "draft" ||
+        existing === "same-language" ||
+        (existing === "complete" && row?.alignment_state === "complete"),
+      skipped = translateSkipped && alignSkipped,
+      raw = main ? await this.raw.current(main.asset_id, stop) : [],
+      pdfPages =
+        [this.profile, "vlm-engine-markdown-only"]
+          .map((p) => raw.find((r) => r.profile === p)?.result)
+          .find((result) => result)?.page_count ?? null;
+    basis?.facts.push([state.parts, existing, alignSkipped, pdfPages]);
+    const history = await this.archiveHistory(basis);
+    const translateComponent = this.archiveComponent(
+      "translate",
+      "page",
+      refusal || translateSkipped ? 0 : pdfPages,
+      history,
+    );
+    const alignComponent = this.archiveComponent(
+      "align",
+      "page",
+      refusal || alignSkipped ? 0 : pdfPages,
+      history,
+    );
+    const components = [translateComponent, alignComponent];
+    return {
+      schema_version: 2,
+      kind: "document-translate",
+      literature_id: request.literature_id,
+      target_language: request.target_language,
+      refusal,
+      state: existing,
+      count: 1,
+      reused_count: skipped ? 1 : 0,
+      total_pdf_pages: pdfPages,
+      components,
+      total: totals(components),
+      estimate_method: "archive-v2-matched-success-per-unit-v1",
+      available: components.every((c) => c.input_tokens !== null),
+      no_hard_limit: true,
+    };
   }
   private async processor(
     invocations: readonly ProcessorInvocation[],

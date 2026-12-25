@@ -31,10 +31,8 @@ import { SqliteArchiveTextStorage } from "../storage/archive-text.js";
 import type { FileStore } from "../storage/files/store.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
-import {
-  documentUnits,
-  type DocumentTranslationStore,
-} from "../translation/document.js";
+import { type DocumentTranslationStore } from "../translation/document.js";
+import { documentUnits } from "../translation/unit-source.js";
 import {
   TranslationError,
   waitForTranslationRetry,

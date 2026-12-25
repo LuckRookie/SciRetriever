@@ -124,12 +124,12 @@ it("translates every unit, reads the original, the translation and both, and nev
     const part = await main(e),
       read = await whole(e, part.document_version_id!);
     const total = (receipt.output.translation as { units: number }).units;
-    expect(read.describe.translation).toEqual({
-      target_language: "zh-Hans",
+    expect(read.describe.translation).toMatchObject({
       state: "complete",
       units: total,
       translated: total,
       aligned: total,
+      source_level: "proofread",
     });
     // References and their heading keep the print; a merged paragraph is one unit.
     expect(read.units.state).toBe("complete");

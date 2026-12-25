@@ -664,6 +664,7 @@ async function startProductionWorkbenchOwned(
       configuration: app.configuration,
       ...(app.jobs ? { sourceStatisticsWriter: app.jobs } : {}),
       logger: app.logger,
+      translating: app.translating,
     });
     if (query.readiness.status !== "ready")
       throw new Error("workbench query unavailable");

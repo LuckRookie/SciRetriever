@@ -186,6 +186,7 @@ export class McpHttpService {
         join(this.app.home, "artifacts"),
       ...(this.app.jobs ? { sourceStatisticsWriter: this.app.jobs } : {}),
       logger: this.logger,
+      translating: this.app.translating,
     });
     return this.ownQuery;
   }

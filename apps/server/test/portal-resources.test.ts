@@ -219,7 +219,7 @@ describe("[accounts] concurrency and model_weights settings (spec §11.1)", () =
       browser_sessions: DEFAULT_ACCOUNTS_BROWSER_SESSIONS,
       model_weights: {},
     });
-    expect(defaults.accounts.model_concurrency).toBe(8);
+    expect(defaults.accounts.model_concurrency).toBe(16);
     expect(defaults.accounts.parsing_concurrency).toBe(2);
     expect(defaults.accounts.browser_sessions).toBe(2);
     expect(renderConfigurationText(defaults)).not.toContain("[accounts]");

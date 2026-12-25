@@ -37,6 +37,13 @@ import {
   isQuotaExhaustedError,
   type QuotaCategory,
 } from "../application/portal-gate.js";
+import {
+  DraftTranslation,
+  textTranslationDone,
+  translateText,
+  translationRefusal,
+  type TextTranslationResult,
+} from "./text-translation.js";
 export class ArchiveError extends Error {
   readonly code: string;
   constructor(code: string) {
@@ -70,7 +77,7 @@ export interface ArchiveRuntime {
    */
   readonly translate?: Pick<
     import("../translation/document.js").DocumentTranslationService,
-    "build" | "language" | "existing"
+    "build" | "language" | "existing" | "translateText" | "carryOver"
   > & { readonly concurrency?: number };
   /**
    * The `align` step (ADR 0076, spec 9.9), right after full-text translation
@@ -123,26 +130,6 @@ export type ArchiveStatus = ArchiveState & {
   missing_step: string | null;
   material_level: MaterialLevel;
 };
-/**
- * Why a paper cannot be translated on request (spec 9.6.1): no primary PDF
- * with a proofread, rendered full text, or archiving already running. null
- * when it can.
- */
-export function translationRefusal(
-  state: ArchiveState,
-): "translation-needs-proofread" | "archive-busy" | null {
-  const main = state.parts.find((p) => p.part === "main");
-  if (
-    !main ||
-    main.text_level !== "proofread" ||
-    main.format !== "arranged-v2" ||
-    !main.document_version_id ||
-    !main.structure_annotation_id ||
-    !main.content_version
-  )
-    return "translation-needs-proofread";
-  return state.running || state.lane2_running ? "archive-busy" : null;
-}
 export class ArchiveOrchestrator {
   constructor(
     private readonly database: SqliteWorker,
@@ -167,6 +154,17 @@ export class ArchiveOrchestrator {
       return index < 0 ? [] : applicable.slice(index + 1);
     }
     return [];
+  }
+  /** The parse this deployment makes, and those a mode can start from. */
+  private profilesFor({ mode }: ArchiveBuildRequest) {
+    const profile = this.runtime.archiveProfile ?? "vlm-engine",
+      profiles: string[] = ["vlm-engine-markdown-only"];
+    if (mode === "full") profiles.unshift(profile);
+    return {
+      profile,
+      profiles,
+      parses: mode === "full" && !!this.runtime.parse,
+    };
   }
   private beginRun(
     literature_id: string,
@@ -235,15 +233,7 @@ export class ArchiveOrchestrator {
         ))
     )
       return { complete: false };
-    const profiles =
-      request.mode === "full"
-        ? [
-            this.runtime.archiveProfile ?? "vlm-engine",
-            "vlm-engine-markdown-only",
-          ]
-        : ["vlm-engine-markdown-only"];
-    const profile = this.runtime.archiveProfile ?? "vlm-engine",
-      parses = request.mode === "full" && !!this.runtime.parse;
+    const { profile, profiles, parses } = this.profilesFor(request);
     if (main.format !== "arranged-v2" || !main.structure_satisfied)
       return { complete: false };
     for (const part of state.parts) {
@@ -389,15 +379,7 @@ export class ArchiveOrchestrator {
         published: false,
         result: { outcome: "needs-pdf", literature_id: id },
       };
-    const profiles =
-      request.mode === "full"
-        ? [
-            this.runtime.archiveProfile ?? "vlm-engine",
-            "vlm-engine-markdown-only",
-          ]
-        : ["vlm-engine-markdown-only"];
-    const profile = this.runtime.archiveProfile ?? "vlm-engine",
-      parses = request.mode === "full" && !!this.runtime.parse;
+    const { profile, profiles, parses } = this.profilesFor(request);
     if (!parses && !profiles.some((p) => main.raw_profiles.includes(p)))
       return {
         kind: "done",
@@ -416,7 +398,8 @@ export class ArchiveOrchestrator {
       signal,
     );
     let interrupted = false,
-      mainRendered = false;
+      mainRendered = false,
+      draft: DraftTranslation | null = null;
     try {
       for (let part of [
         main,
@@ -505,6 +488,7 @@ export class ArchiveOrchestrator {
         // (spec 6.8). Step failures follow the dependency table instead of
         // stopping unrelated steps.
         let excluded = false;
+        if (part.part === "main") draft = await this.draftOf(id, part, signal);
         for (const step of ARCHIVE_LANE_1_STEPS) {
           if (
             part.part !== "main" &&
@@ -517,7 +501,11 @@ export class ArchiveOrchestrator {
               { operation: `archive-${step}`, literature_id: id },
               () => this.step(runId, request, part, step, signal),
             );
-            if (part.part === "main" && step === "render") mainRendered = true;
+            if (part.part === "main" && step === "render") {
+              mainRendered = true;
+              const { parts } = await this.status(id, signal);
+              await draft?.carryOver(parts.find((p) => p.part === "main")!);
+            }
             if (
               step === "metadata" &&
               ["correction-or-editorial", "perspective-or-commentary"].includes(
@@ -580,6 +568,7 @@ export class ArchiveOrchestrator {
       interrupted = true;
       throw error;
     } finally {
+      await draft?.end();
       await this.database.archive("finish", {
         literature_id: id,
         run_id: runId,
@@ -601,6 +590,27 @@ export class ArchiveOrchestrator {
       };
     }
     return { kind: "lane2", vocabularyBefore: before, runId };
+  }
+  /** Start translating the draft that archiving replaces, unless that is done. */
+  private async draftOf(id: string, part: ArchivePart, signal?: AbortSignal) {
+    const { translate, checkQuota } = this.runtime,
+      wanted =
+        translate &&
+        part.text_level === "draft" &&
+        !(await textTranslationDone(
+          this.database,
+          part,
+          translate.language,
+          false,
+          signal,
+        ));
+    return new DraftTranslation(
+      translate ?? null,
+      id,
+      wanted ? part : null,
+      checkQuota,
+      signal,
+    );
   }
   /**
    * Lane 2 (spec 6.5): `layers -> translate -> align` serially on the main PDF.
@@ -679,117 +689,74 @@ export class ArchiveOrchestrator {
     }
     return this.summarize(id, vocabularyBefore);
   }
-  /**
-   * Translate one paper into a language on request (ADR 0072, spec 9.6.1):
-   * only the `translate` step, on the current proofread content version, in a
-   * run of its own so attempts, usage, task progress and issues are recorded
-   * as for archiving. A complete (or same-language) translation is skipped.
-   */
-  private async translateOnly(
-    request: ArchiveBuildRequest,
+  /** The primary PDF of a paper, and what its current text has in a language (spec 9.11). */
+  async textState(
+    id: string,
+    language: TranslationLanguage,
+    signal?: AbortSignal,
+  ) {
+    const state = await this.status(id, signal),
+      main = state.parts.find((p) => p.part === "main");
+    return {
+      main: main
+        ? {
+            asset_id: main.asset_id,
+            asset_sha256: main.asset_sha256,
+            profile: this.runtime.archiveProfile ?? "vlm-engine",
+          }
+        : null,
+      readable: translationRefusal(state) !== "translation-needs-text",
+      translated:
+        !!main &&
+        (await textTranslationDone(
+          this.database,
+          main,
+          language,
+          !!this.runtime.align,
+          signal,
+        )) !== null,
+    };
+  }
+  /** Translate a paper's current text, draft or proofread, into a language. */
+  async translate(
+    id: string,
     language: TranslationLanguage,
     signal?: AbortSignal,
     jobId: string | null = null,
-  ): Promise<Record<string, unknown>> {
-    const id = request.literature_id,
-      translate = this.runtime.translate;
-    if (!translate) throw new ArchiveError("archive-runtime-unavailable");
-    const state = await this.status(id, signal),
-      main = state.parts.find((p) => p.part === "main"),
-      base = { literature_id: id, target_language: language };
-    const refusal = translationRefusal(state);
-    if (refusal || !main) return { ...base, outcome: refusal };
-    const row = await this.database.archive<
-      | import("../storage/sqlite/document-translation-engine.js").DocumentTranslationRow
-      | null
-    >(
-      "translation",
-      {
-        document_version_id: main.document_version_id!,
-        content_version: main.content_version!,
-        target_language: language,
-      },
+  ): Promise<TextTranslationResult> {
+    return this.translateOnly(
+      parseArchiveBuildRequest({
+        schema_version: 2,
+        literature_id: id,
+        translate_only: language,
+      }),
+      language,
       signal,
-    );
-    const existing = row?.status ?? null;
-    if (
-      existing === "same-language" ||
-      (existing === "complete" &&
-        (!this.runtime.align || row?.alignment_state === "complete"))
-    )
-      return { ...base, outcome: "skipped", state: existing };
-    const runId = randomUUID();
-    await this.beginRun(
-      id,
-      main.asset_id,
-      state.mode,
-      runId,
       jobId,
-      "lane2",
-      signal,
     );
-    let interrupted = false,
-      failed = false;
-    try {
-      await withActivity(
-        { operation: "archive-translate", literature_id: id },
-        () => this.step(runId, request, main, "translate", signal, language),
-      );
-    } catch (error) {
-      if (signal?.aborted || isQuotaExhaustedError(error)) {
-        interrupted = true;
-        await this.database.archive("finish", {
-          literature_id: id,
-          run_id: runId,
-          interrupted,
-        });
-        throw error;
-      }
-      failed = true;
-    }
-    if (!interrupted && this.runtime.align) {
-      try {
-        await withActivity(
-          { operation: "archive-align", literature_id: id },
-          () => this.step(runId, request, main, "align", signal, language),
-        );
-      } catch (error) {
-        if (signal?.aborted || isQuotaExhaustedError(error)) {
-          interrupted = true;
-          await this.database.archive("finish", {
-            literature_id: id,
-            run_id: runId,
-            interrupted,
-          });
-          throw error;
-        }
-        // Alignment failure is recorded in archive_issues without failing the translation itself (spec 9.9).
-      }
-    }
-    await this.database.archive("finish", {
-      literature_id: id,
-      run_id: runId,
-      interrupted,
-    });
-    const record = archiveTranslationStep(language, translate.language),
-      alignRecord = archiveAlignmentStep(language, translate.language),
-      after = await this.status(id),
-      mainSteps = after.parts.find((p) => p.asset_id === main.asset_id)?.steps,
-      receipt = mainSteps?.find((s) => s.step === record),
-      alignReceipt = mainSteps?.find((s) => s.step === alignRecord);
-    return {
-      ...base,
-      outcome: failed ? "failed" : "translated",
-      translation: receipt?.output.translation ?? null,
-      ...(alignReceipt
-        ? { alignment: alignReceipt.output.alignment ?? null }
-        : {}),
-      issues: after.issues.filter(
-        (i) =>
-          (i.step === record || i.step === alignRecord) &&
-          i.resolution === null,
-      ),
-    };
+  }
+  private translateOnly(
+    request: ArchiveBuildRequest,
+    language: TranslationLanguage,
+    signal: AbortSignal | undefined,
+    jobId: string | null,
+  ): Promise<TextTranslationResult> {
+    const { database, runtime } = this;
+    if (!runtime.translate)
+      throw new ArchiveError("archive-runtime-unavailable");
+    return translateText(
+      {
+        database,
+        runtime,
+        status: this.status.bind(this),
+        beginRun: this.beginRun.bind(this),
+        step: this.step.bind(this),
+      },
+      request,
+      language,
+      signal,
+      jobId,
+    );
   }
   private async input(
     request: ArchiveBuildRequest,

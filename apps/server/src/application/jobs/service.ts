@@ -2,6 +2,7 @@ import type { CatalogWriteAdmission } from "../../storage/write-admission.js";
 import {
   parseAcquirePdfSelector,
   type IntakeTaskScope,
+  type TaskTranslation,
 } from "@sciretriever/contracts";
 import { randomUUID } from "node:crypto";
 import type {
@@ -769,7 +770,7 @@ export class ExecutionQueue {
   ): Promise<readonly ExecutionRunResult[]> {
     const results: ExecutionRunResult[] = [];
     const max = options.max_targets ?? 1000;
-    if (!Number.isSafeInteger(max) || max < 1 || max > 10000)
+    if (!Number.isSafeInteger(max) || max < 1)
       throw new TypeError("execution queue bound is invalid");
     const lane1Concurrency = options.lane1_concurrency ?? 4;
     const lane2Concurrency = options.lane2_concurrency ?? 4;
@@ -1105,6 +1106,8 @@ export class ExecutionJobService {
       readonly goal?: "pdf" | "parser" | "draft";
       readonly include_older_method?: boolean;
       readonly parse_only?: boolean;
+      /** With `parse_only`: translate every paper too (spec 9.11). */
+      readonly translate?: TaskTranslation | undefined;
     },
   ) {
     const goal = input.goal ?? "parser";
@@ -1126,12 +1129,14 @@ export class ExecutionJobService {
       readonly selector: LiteratureSelector;
       readonly goal?: "pdf" | "parser" | "draft";
       readonly parse_only?: boolean;
+      readonly translate?: TaskTranslation | undefined;
     },
   ) {
     const {
       selector,
       goal = "parser",
       parse_only = false,
+      translate,
       ...jobInput
     } = input;
     if (goal !== "pdf" && goal !== "parser")
@@ -1151,7 +1156,8 @@ export class ExecutionJobService {
               ...jobInput.policy,
               max_attempts: Math.max(
                 normalizeExecutionPolicy({}).max_attempts,
-                count,
+                // Papers tried again after waiting for the parse service.
+                parse_only ? Math.min(2 * count, 100_000) : count,
               ),
             }
           : jobInput.policy;
@@ -1185,6 +1191,7 @@ export class ExecutionJobService {
         selector: parseAcquirePdfSelector(selector),
         goal,
         parse_only,
+        translate,
       },
     );
   }
@@ -1601,7 +1608,7 @@ export class ExecutionTaskService {
     let disposition: ExecutionTarget["disposition"];
     let attemptStatus: ExecutionAttempt["status"];
     let eventKind: string;
-    const stopAdmission = !active;
+    let stopAdmission = !active;
     let nextEligibleAt: string | null = null;
     if (outcome.partition === "completed") {
       result = {
@@ -1632,6 +1639,14 @@ export class ExecutionTaskService {
       nextEligibleAt = retry
         ? new Date(Date.now() + retryDelay).toISOString()
         : null;
+    } else if (active && failure?.code === "parser-unavailable") {
+      // The parse service is away: the job waits for it (spec 9.11).
+      result = { target_id: row.target_id, outcome: "interrupted", failure };
+      stage = "queued";
+      disposition = "pending";
+      attemptStatus = "interrupted";
+      eventKind = "attempt-paused-for-assistance";
+      stopAdmission = true;
     } else if (outcome.partition === "skipped" && failure === null) {
       result = { target_id: row.target_id, outcome: "skipped", failure: null };
       stage = "skipped";
@@ -1676,6 +1691,8 @@ export class ExecutionTaskService {
         skipped_reason: outcome.skipped_reason,
       });
     }
+    if (eventKind === "attempt-paused-for-assistance")
+      await this.repository.updateJob(jobId, "paused");
     return { result, stopAdmission };
   }
 

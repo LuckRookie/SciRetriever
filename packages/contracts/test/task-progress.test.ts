@@ -97,6 +97,7 @@ describe("task list progress contract", () => {
         total: 6,
         done: 2,
         published: 5,
+        translated: 1,
       }),
     ).toEqual({ total: 6, done: 2, published: 5 });
     expect(
@@ -104,6 +105,7 @@ describe("task list progress contract", () => {
         total: 6,
         done: 2,
         published: 5,
+        translated: 1,
       }),
     ).toEqual({ total: 6, done: 2 });
     expect(
@@ -111,7 +113,20 @@ describe("task list progress contract", () => {
         total: 6,
         done: 2,
         published: 5,
+        translated: 1,
       }),
     ).toEqual({ total: 6, done: 2 });
+    // A task that parses and translates counts both (spec 9.11).
+    expect(
+      projectTaskProgress(
+        {
+          schema_version: 4,
+          goal: "parser",
+          parse_only: true,
+          translate: { target_language: "zh-Hans" },
+        },
+        { total: 6, done: 2, published: 5, translated: 1 },
+      ),
+    ).toEqual({ total: 6, done: 2, published: 5, translated: 1 });
   });
 });

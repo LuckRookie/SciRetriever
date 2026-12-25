@@ -1,5 +1,5 @@
+import type { TranslationOrigin } from "./translation-origin.js";
 import { ContractValidationError, parseLiteratureId } from "./index.js";
-
 /** Reader translation (ADR 0049): request, result and the closed language list. */
 export const TRANSLATION_LANGUAGES = [
   { code: "zh-Hans", label: "简体中文", name: "Simplified Chinese" },
@@ -111,7 +111,7 @@ export interface FullTextBlock {
   /** UTF-8 byte end of this block's source text in the proofread Markdown. */
   readonly source_end?: number;
 }
-export interface FullTextPage {
+export interface FullTextPage extends TranslationOrigin {
   readonly literature_id: string;
   readonly page_index: number;
   readonly target_language: TranslationLanguage;
@@ -126,7 +126,7 @@ export interface FullTextPage {
     Record<string, readonly import("./alignment.js").DocumentAlignmentPair[]>
   >;
 }
-export interface FullTextSummary {
+export interface FullTextSummary extends TranslationOrigin {
   readonly literature_id: string;
   readonly target_language: TranslationLanguage;
   readonly page_count: number;
@@ -184,7 +184,7 @@ export function parseFullTextPageRequest(value: unknown): FullTextPageRequest {
  * per literature, primary PDF, proofread content version and language; the
  * catalog registers its identity and counts only.
  */
-export const DOCUMENT_TRANSLATION_PROMPT_VERSION = "document-translation-v4";
+export const DOCUMENT_TRANSLATION_PROMPT_VERSION = "document-translation-v5";
 /** Maximum verified entries stored in a document translation's per-paper glossary (spec 9.3). */
 export const TRANSLATION_GLOSSARY_MAX_ENTRIES = 60;
 /** One verified source-to-target terminology pair for a translated document. */
@@ -214,9 +214,9 @@ export const TRANSLATION_FIGURE_WORDS: Readonly<
   es: { figure: "Fig.", table: "Tabla", scheme: "Esquema" },
   ru: { figure: "Рис.", table: "Таблица", scheme: "Схема" },
 };
-/** Batch limits for full-text translation. */
-export const TRANSLATION_BATCH_MAX_CODE_POINTS = 12_000;
-export const TRANSLATION_BATCH_MAX_UNITS = 60;
+/** Batch limits for full-text translation (spec 9.11): small, so that the first pages come first. */
+export const TRANSLATION_BATCH_MAX_CODE_POINTS = 3_000;
+export const TRANSLATION_BATCH_MAX_UNITS = 30;
 export type DocumentTranslationStatus =
   | "complete"
   | "partial"
@@ -242,8 +242,8 @@ export interface DocumentTranslationFile {
   readonly literature_id: string;
   readonly asset_id: string;
   readonly document_version_id: string;
-  readonly annotation_id: string;
-  /** archiveContentVersion(document_version_id, annotation_id). */
+  /** null for a draft, whose content sha256 stands for it in the content version (spec 9.11). */
+  readonly annotation_id: string | null;
   readonly content_version: string;
   readonly target_language: TranslationLanguage;
   readonly status: DocumentTranslationStatus;
@@ -251,7 +251,7 @@ export interface DocumentTranslationFile {
   readonly glossary?: readonly DocumentTranslationGlossaryEntry[];
   readonly units: readonly DocumentTranslationUnit[];
 }
-export interface DocumentTranslationSummary {
+export interface DocumentTranslationSummary extends TranslationOrigin {
   readonly target_language: TranslationLanguage;
   readonly state: DocumentTranslationState;
   readonly units: number;
@@ -300,7 +300,7 @@ export function parseDocumentTranslationFile(
     ![r.literature_id, r.asset_id, r.document_version_id].every(
       (v) => typeof v === "string" && ID.test(v),
     ) ||
-    ![r.annotation_id, r.content_version].every(
+    ![r.annotation_id ?? r.content_version, r.content_version].every(
       (v) => typeof v === "string" && DIGEST.test(v),
     ) ||
     !isTranslationLanguage(r.target_language) ||
@@ -385,7 +385,7 @@ export function parseDocumentTranslationFile(
     literature_id: r.literature_id as string,
     asset_id: r.asset_id as string,
     document_version_id: r.document_version_id as string,
-    annotation_id: r.annotation_id as string,
+    annotation_id: r.annotation_id as string | null,
     content_version: r.content_version as string,
     target_language: r.target_language,
     status: r.status as DocumentTranslationStatus,

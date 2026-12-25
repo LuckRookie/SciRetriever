@@ -562,7 +562,7 @@ data_root = "..."
 default_agents_quota = 20000000       # 折算 token
 default_parsing_quota = 5000          # 页
 # 统一服务的跨库总并发
-model_concurrency = 8                 # 同时进行的统一模型请求
+model_concurrency = 16                # 同时进行的统一模型请求
 parsing_concurrency = 2               # 同时进行的统一解析请求
 browser_sessions = 2                  # 同时打开的浏览器会话
 
@@ -639,7 +639,7 @@ CREATE TABLE usage_entries(
   - 管理员调高额度、清除额度，或到了下个月，门户发 IPC `quota-available {category}`，库进程分页遍历全部暂停任务并恢复因此暂停的任务（不限前 1,000 个）。
   - 库进程没打开时，下次打开会在恢复任务时重新检查。
 - **暂停的记法（不改 catalog schema）**：沿用现有的暂停（任务 `paused`），这次尝试的 `failure_code` 为 `quota-exhausted`，并写一条 `attempt-paused-for-assistance` 事件，载荷带 `failure.code` 与 `category`。任务读取与恢复通过按序号倒序的有界查询读取最近一条暂停/控制事件投影 `pause_reason` 与 `pause_category`，不受 100,000 条历史事件预算影响；单项读取失败时列表按原因未知降级、恢复跳过该项而不中断其余任务。已开始的并行步骤照常做完。
-- 因 `quota-exhausted` 暂停的篇在进度里算未处理，不算失败；任务读取的 `failures` 里也不列这次暂停。
+- 因 `quota-exhausted` 暂停的篇在进度里算未处理，不算失败；任务读取的 `failures` 里也不列这次暂停。解析服务连不上时用同样的记法，原因码 `parser-unavailable`（[04 的 9.11](04-document-evidence.md#911-初稿的译文)）。
 - 每一类的用量带 `limit_source`：`account`（单独设的）或 `default`（用默认值）。
 - `limit` 为 0 时，`exhausted` 为 true、`warning` 为 false。`/api/account/usage` 不需要库进程打开。
 - **提示**：

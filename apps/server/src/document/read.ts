@@ -1,8 +1,7 @@
 import type { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
-import {
-  unitSpan,
-  type DocumentTranslationStore,
-} from "../translation/document.js";
+import { type DocumentTranslationStore } from "../translation/document.js";
+import { translationOrigin } from "../translation/progress.js";
+import { translationBasis, unitSpan } from "../translation/unit-source.js";
 import { segmentLocation, segmentPageRegion, readSegment } from "./location.js";
 import { locateDocumentQuote } from "./quote-locate.js";
 import { buildLayersOverview } from "./layers-overview.js";
@@ -54,6 +53,7 @@ import {
   type DocumentTranslationSummary,
   type DocumentTranslationResult,
   type TranslationLanguage,
+  type TranslationOrigin,
   archiveContentVersion,
 } from "@sciretriever/contracts";
 import {
@@ -407,15 +407,15 @@ export class DocumentReadService {
       language,
     );
     let file: DocumentTranslationFile | null = null;
-    if (found.row && withFile) {
+    if (withFile) {
       try {
-        file = await this.translations.load(found.row, signal);
+        file = await this.translations.read(found, signal);
       } catch (error) {
         throw new DocumentReadError("document-integrity", { cause: error });
       }
     }
     let alignment: DocumentAlignmentFile | null = null;
-    if (found.row?.alignment_sha256) {
+    if (found.row?.alignment_sha256 && !found.live) {
       try {
         alignment = await this.translations.loadAlignment(found.row, signal);
       } catch (error) {
@@ -430,27 +430,32 @@ export class DocumentReadService {
       state: found.state,
       units: found.row?.unit_count ?? 0,
       translated: found.row?.translated_count ?? 0,
+      ...found.live?.counts,
       aligned,
+      ...translationOrigin(document, found),
     };
     // Languages of this content version that have a translation (spec 9.6.1);
     // only describe lists them.
-    const languages =
-      !withFile && document.schema_version === 2 && annotation
-        ? await this.translations.languages(
-            document.document_version_id,
-            await archiveContentVersion(
+    const basis = translationBasis(document, annotation?.annotation_id ?? null),
+      languages =
+        !withFile && basis
+          ? await this.translations.languages(
               document.document_version_id,
-              annotation.annotation_id,
-            ),
-            signal,
-          )
-        : [];
+              await archiveContentVersion(document.document_version_id, basis),
+              signal,
+            )
+          : [];
     return {
       summary,
       file,
       alignment,
-      alignmentState: found.row?.alignment_state ?? null,
+      alignmentState: (!found.live && found.row?.alignment_state) || null,
       languages,
+      origin: { state: found.state, ...translationOrigin(document, found) },
+      language: {
+        target_language: summary.target_language,
+        ...translationOrigin(document, found),
+      },
     };
   }
 
@@ -894,7 +899,7 @@ export class DocumentReadService {
             text_level: textLevel(document),
             machine_translation: true as const,
             target_language: found.summary.target_language,
-            state: found.summary.state,
+            ...found.origin,
             alignment_state: found.alignmentState,
             units: page,
             total: units.length,
@@ -1378,7 +1383,7 @@ export class DocumentReadService {
         const marks = translated
           ? {
               machine_translation: translated.summary.state !== "same-language",
-              target_language: translated.summary.target_language,
+              ...translated.language,
             }
           : null;
         const resource =
@@ -1549,7 +1554,10 @@ export class DocumentReadService {
     r: DocumentReadRequestMap["slice"],
     mode: "translation" | "bilingual",
     file: DocumentTranslationFile,
-    marks: { machine_translation: boolean; target_language: string },
+    marks: TranslationOrigin & {
+      machine_translation: boolean;
+      target_language: string;
+    },
     resource: DocumentResource | undefined,
     signal?: AbortSignal,
   ) {

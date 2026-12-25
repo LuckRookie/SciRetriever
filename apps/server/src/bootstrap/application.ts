@@ -71,9 +71,22 @@ import {
 import { DocumentAlignmentService } from "../translation/alignment.js";
 import { fullTextSource } from "../translation/source.js";
 import {
-  TranslatedPageService,
-  createTranslatedPageResolver,
-} from "../translation/translated-page.js";
+  latestReachability,
+  tellUnreachable,
+  type ParserReachability,
+} from "../parsing/reachability.js";
+import {
+  assembleConfiguredTypeScriptParser,
+  configuredReachability,
+  gateRawParserBackend,
+} from "./parsing.js";
+import { pauseFor } from "../application/jobs/task-pause.js";
+import {
+  translationOrigin,
+  type TranslationProgress,
+} from "../translation/progress.js";
+import { TranslatedPageService } from "../translation/translated-page.js";
+import { createTranslatedPageResolver } from "../translation/translated-page-source.js";
 import {
   DocumentLayersService,
   DocumentLayersStore,
@@ -107,7 +120,6 @@ import {
   readProcessingTask,
 } from "../application/jobs/processing.js";
 import {
-  isQuotaExhaustedError,
   QuotaExhaustedError,
   type PortalQuotaClient,
   type PortalResourceGate,
@@ -253,12 +265,9 @@ import type { BrowserNetworkProxy } from "../network/browser-proxy.js";
 import { NetworkBudgetCoordinator } from "../network/budget.js";
 import { throwCatalogCorruption } from "../storage/sqlite/errors.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
-import type { ConnectionDependencies } from "../network/connection.js";
 import { createAgentTransport, NetworkHttpError } from "../network/http.js";
-import type { Resolver } from "../network/policy.js";
 import { ArticleIdentityService } from "../parsing/article-identity.js";
 import {
-  createMinerUProtocolTransport,
   MinerULoopbackParser,
   MinerUParser,
   type MinerUHttpTransport,
@@ -334,6 +343,8 @@ export interface Application {
   readonly archiveMetadata: ArchiveMetadataService;
   /** The archive step `translate` (ADR 0068). */
   readonly archiveTranslation: DocumentTranslationService;
+  /** The translations being made here, for the reader of the same process (spec 9.11). */
+  readonly translating: TranslationProgress;
   /** The archive step `align` (ADR 0076). */
   readonly archiveAlignment: DocumentAlignmentService;
   /** The archive step `layers` (ADR 0069). */
@@ -548,6 +559,7 @@ export interface QueryApplication {
     | "intakeBatchSummaries"
     | "facets"
     | "pdfSelection"
+    | "parseSelection"
     | "targetedSnapshot"
     | "forEachExportPage"
     | "forEachSelectionPage"
@@ -578,6 +590,8 @@ export interface QueryApplicationOptions {
   readonly sourceStatisticsWriter?: ExecutionRepository;
   /** Optional structured logger for read-side cache persistence diagnostics. */
   readonly logger?: Logger;
+  /** The translations the Application of the same process is making, readable meanwhile. */
+  readonly translating?: TranslationProgress;
 }
 export class QueryApplicationError extends Error {
   readonly code: "query-not-initialized" | "query-unavailable";
@@ -714,6 +728,8 @@ export interface ApplicationOptions {
   readonly parsing?: {
     readonly rawParser: RawParserBackend;
   };
+  /** Whether the parse service answers, for an injected parser. */
+  readonly parserReachability?: ParserReachability;
   /** Optional pure TypeScript owner instance for tests and shared frontends. */
   readonly configurationOwner?: TypeScriptConfigurationOwner;
   /** Offline socket seam; the real credential authorization boundary still runs. */
@@ -723,134 +739,6 @@ export interface ApplicationOptions {
   ) => AgentTransport;
   /** Observes assembly stages without selecting a catalog layout. */
   readonly afterStage?: (stage: ApplicationStage) => void | Promise<void>;
-}
-function serviceOrigin(value: string): string {
-  const parsed = new URL(value);
-  if (
-    parsed.protocol !== "https:" ||
-    parsed.username ||
-    parsed.password ||
-    parsed.search ||
-    parsed.hash
-  )
-    throw new ParsingFailure("parser-unavailable");
-  return parsed.origin;
-}
-function assembleConfiguredTypeScriptParser(
-  configuration: OrdinaryConfiguration,
-  credentials: CredentialBundle,
-  currentCredential: CurrentCredentialReader,
-  coordinator: NetworkBudgetCoordinator,
-  resolver?: Resolver,
-  connection?: ConnectionDependencies,
-  transportFactory?: ApplicationOptions["mineruTransportFactory"],
-): {
-  readonly rawParser: RawParserBackend;
-} | null {
-  const config = configuration.parsing;
-  if (
-    config.connection_mode !== "remote" ||
-    !config.remote_upload_authorized ||
-    !config.base_url ||
-    !config.model_identity
-  )
-    return null;
-  let origin: string;
-  try {
-    origin = serviceOrigin(config.base_url);
-  } catch {
-    return null;
-  }
-  const section = bundlePreview(credentials).sections.find(
-    (item) => item.section === "mineru" && item.origin === origin,
-  );
-  if (
-    !section?.fields.some(
-      (item) => item.field === "bearer_token" && item.present,
-    )
-  )
-    return null;
-  const parsed = new URL(config.base_url);
-  const raw = transportFactory
-    ? null
-    : createAgentTransport({
-        egress: outboundEgress(
-          configuration.network,
-          { kind: "mineru" },
-          credentials,
-          currentCredential,
-        ),
-        resolver:
-          resolver ??
-          (async (hostname) =>
-            (await lookup(hostname, { all: true })).map(
-              (item) => item.address,
-            )),
-        policy: {
-          allowed_schemes: ["https"],
-          allowed_classes: ["public"],
-          allowed_origins: [
-            {
-              scheme: "https",
-              hostname: parsed.hostname,
-              port: Number(parsed.port || 443),
-            },
-          ],
-          allowed_ports: [
-            { scheme: "https", port: Number(parsed.port || 443) },
-          ],
-        },
-        coordinator,
-        scope: "parser",
-        limits: {
-          maxConcurrency: 1,
-          maxHostConcurrency: 1,
-          maxResponseBytes: 128 * 1024 * 1024,
-          maxRedirects: 0,
-          maxRetries: 0,
-        },
-        ...(connection ? { connection } : {}),
-      });
-  const injected = transportFactory?.(origin);
-  const transport: MinerUHttpTransport = {
-    request: async (url, options) => {
-      const token = await currentCredential({
-        namespace: "core",
-        provider: "mineru",
-        field: "bearer_token",
-        origin,
-        operation:
-          options.method === "GET" && new URL(url).pathname.endsWith("/health")
-            ? "parser-health"
-            : "parser-upload",
-      });
-      if (token === null) throw new CredentialBoundaryError();
-      const headers = {
-        ...options.headers,
-        authorization: `Bearer ${token}`,
-      };
-      if (injected) return injected.request(url, { ...options, headers });
-      return raw!({
-        endpoint: url,
-        method: options.method ?? "POST",
-        headers: Object.entries(headers),
-        body: options.body,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-    },
-  };
-  const parser = new MinerUParser(
-    createMinerUProtocolTransport(transport, {
-      baseUrl: config.base_url,
-    }),
-    {
-      baseUrl: config.base_url,
-      modelIdentity: config.model_identity,
-    },
-  );
-  return {
-    rawParser: parser,
-  };
 }
 export async function createApplication(
   homeValue: string,
@@ -1975,6 +1863,21 @@ async function createApplicationOwned(
           options.mineruTransportFactory,
         ) ?? undefined;
     }
+    // An injected parser is not the configured service: it brings its own answer, or none.
+    const parserReachability =
+      options.parserReachability ??
+      (options.parsing ||
+      options.typescriptParserRuntime ||
+      options.mineruTransportFactory
+        ? null
+        : configuredReachability(
+            configuration,
+            credentials,
+            (request) => configurationOwner.authorizeCurrentCredential(request),
+            options.metadataAssembly,
+          ));
+    const parserAnswers =
+      parserReachability && latestReachability(parserReachability);
     const scheduleDocumentIndex = async () => {
       if (!indexRefresh) throw new Error("index-unavailable");
       return indexRefresh.schedule();
@@ -1989,10 +1892,13 @@ async function createApplicationOwned(
           Promise.resolve(),
       );
       if (parsingPorts?.rawParser) {
+        const configuredParser = parserReachability
+          ? tellUnreachable(parsingPorts.rawParser, parserReachability)
+          : parsingPorts.rawParser;
         const rawParser =
           options.portalGate && isParsingShared()
-            ? gateRawParserBackend(parsingPorts.rawParser, options.portalGate)
-            : parsingPorts.rawParser;
+            ? gateRawParserBackend(configuredParser, options.portalGate)
+            : configuredParser;
         rawParsing = new RawParsingService(
           {
             asset: (id) => database!.getAsset(id),
@@ -2357,11 +2263,11 @@ async function createApplicationOwned(
       store: translationStore,
       translation,
       layers: archiveLayers,
-      concurrency: configuration.proofread.max_concurrent_pages,
+      concurrency: configuration.translation.max_concurrent_requests,
       metadata: async (literatureId, signal) => {
         const { metadata } = (await metadataFields.read(literatureId, signal))
           .literature;
-        return { title: metadata.title, language: metadata.language };
+        return metadata;
       },
     });
     const archiveAlignment = new DocumentAlignmentService({
@@ -2369,7 +2275,7 @@ async function createApplicationOwned(
       files,
       store: translationStore,
       translation,
-      concurrency: configuration.proofread.max_concurrent_pages,
+      concurrency: configuration.translation.max_concurrent_requests,
       metadata: async (literatureId, signal) => {
         const { metadata } = (await metadataFields.read(literatureId, signal))
           .literature;
@@ -2406,7 +2312,7 @@ async function createApplicationOwned(
                 : (result?.failure_code ?? "parse-failed"),
           };
         } catch (error) {
-          if (isQuotaExhaustedError(error)) throw error;
+          if (pauseFor(error)) throw error;
           return {
             receipt: null,
             failure_code:
@@ -2445,6 +2351,7 @@ async function createApplicationOwned(
           archive: archiveOrchestrator,
           tags,
           documents: documentProcessing,
+          ...(parserReachability ? { parser: parserReachability } : {}),
           identity: articleIdentity,
           abstracts: { run: (...given) => abstracts.run(...given) },
           duplicates: {
@@ -2772,18 +2679,18 @@ async function createApplicationOwned(
                 )
               : null;
           const found = await translationStore.lookup(
-            document,
-            annotation?.annotation_id ?? null,
-            signal,
-            language,
-          );
+              document,
+              annotation?.annotation_id ?? null,
+              signal,
+              language,
+            ),
+            aligned = !found.live && found.row?.alignment_sha256;
           return {
             state: found.state,
-            file: found.row
-              ? await translationStore.load(found.row, signal)
-              : null,
-            alignment: found.row?.alignment_sha256
-              ? await translationStore.loadAlignment(found.row, signal)
+            origin: translationOrigin(document, found),
+            file: await translationStore.read(found, signal),
+            alignment: aligned
+              ? await translationStore.loadAlignment(found.row!, signal)
               : null,
           };
         },
@@ -2801,6 +2708,7 @@ async function createApplicationOwned(
         language: configuration.translation.target_language,
         resolveMaterial: createTranslatedPageResolver({
           documents: documentRead,
+          drafts: new SqliteDocumentStorage(database, files),
           corrected: new SqliteArchiveTextStorage(database, files),
           legacy: new SqliteProofreadStorage(database, files),
           annotations: new SqliteAnnotationStorage(database, files),
@@ -2823,13 +2731,21 @@ async function createApplicationOwned(
       archiveReferences,
       archiveMetadata,
       archiveTranslation,
+      translating: translationStore.translating,
       archiveAlignment,
       archiveLayers,
       bootId,
       metadata,
       acquisition,
-      configurationStatus: (signal) =>
-        configurationOwner.status(signal, effectiveAcquisitionRoutes()),
+      configurationStatus: async (signal) => {
+        const [status, reachable] = await Promise.all([
+          configurationOwner.status(signal, effectiveAcquisitionRoutes()),
+          parserAnswers?.(),
+        ]);
+        return typeof reachable === "boolean"
+          ? { ...status, parser: { reachable } }
+          : status;
+      },
       configurationAcquisitionRoutes: (snapshot, signal) =>
         configurationOwner.acquisitionRoutes(
           snapshot,
@@ -3148,6 +3064,7 @@ export async function createQueryApplication(
       database,
       files,
       configuration.translation.target_language,
+      options.translating,
     );
     const queryAnnotations = new SqliteAnnotationStorage(database, files);
     const queryLayers = new DocumentLayersStore(database, files);
@@ -3358,6 +3275,7 @@ export async function createQueryApplication(
         new ExecutionRepository(database),
         options.sourceStatisticsWriter,
         options.logger,
+        options.translating,
       ),
       taskRead: (jobId) =>
         readProcessingTask(new ExecutionRepository(database), jobId),
@@ -3402,30 +3320,6 @@ export async function createQueryApplication(
     return unavailable();
   }
 }
-function gateRawParserBackend(
-  inner: RawParserBackend,
-  portalGate: PortalResourceGate,
-): RawParserBackend {
-  return {
-    identity: (profile) => inner.identity(profile),
-    parseRaw: async (request, profile, signal) => {
-      let lease: PortalResourceLease;
-      try {
-        lease = await portalGate.acquire("parsing", signal);
-      } catch {
-        throw new ParsingFailure(
-          signal?.aborted ? "parser-cancelled" : "parser-unavailable",
-        );
-      }
-      try {
-        return await inner.parseRaw(request, profile, signal);
-      } finally {
-        lease.release();
-      }
-    },
-  };
-}
-
 function buildAgentBindings(
   configuration: OrdinaryConfiguration,
   credentials: CredentialBundle,
@@ -3446,13 +3340,13 @@ function buildAgentBindings(
 ): readonly AgentBinding[] {
   const bindings: AgentBinding[] = [];
   const adapters = new Map<string, AgentAdapter>();
-  const localConcurrency = portalGate
-    ? Math.max(
-        2,
-        configuration.proofread.max_concurrent_pages,
-        configuration.accounts.model_concurrency,
-      )
-    : Math.max(2, configuration.proofread.max_concurrent_pages);
+  // Without a portal nothing else counts requests, so as many as it would let.
+  const localConcurrency = Math.max(
+    2,
+    configuration.accounts.model_concurrency,
+    configuration.proofread.max_concurrent_pages,
+    configuration.translation.max_concurrent_requests,
+  );
   for (const {
     role,
     reference,

@@ -488,6 +488,10 @@ async function createTwoLaneEnv(
       translate: {
         language: "zh-Hans",
         existing: async () => null,
+        translateText: async () => {
+          throw new Error("unused");
+        },
+        carryOver: async () => undefined,
         build: async (input, signal) => {
           const lang = input.target_language ?? "zh-Hans";
           await hooks.onStep?.("translate", input.literature_id, signal, lang);

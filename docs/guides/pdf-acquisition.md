@@ -29,7 +29,7 @@ NODE
 
 维护服务不需要 Browser 会话；它的 `POST /api/v1/maintenance/ingest-pdf` 经同源 cookie/CSRF 接收最多 16 MiB 的 `application/pdf` 字节，HTTP 不接受路径字段。公开 TypeScript `ingestPdf({ literature_id, bytes }, signal?)` 也执行同一 16 MiB 限额。程序消费者可直接使用上述 TypeScript API。读取端继续使用独立 `createQueryApplication`/`startQueryOnlyWorkbench`；只读入口不会顺便接纳文件。
 
-获取 PDF 与解析分别发起：先获取主 PDF，再用 MCP `create_task` 的 `{kind:"parse-documents",idempotency_key,selector}` 或 `submit_processing` 的 `parse-documents` 生成部署 profile 的一份原始解析；不生成总结或默认阅读文档。解析不足、失败或取消时，已接纳的 PDF、来源、hash 和成功的原始解析保留。稍后明确重试会复用成功的 profile；解析失败不会把 PDF 当作坏文件重取。Acquisition 对非 PDF、损坏或不可读文件的拒绝仍独立生效，文章身份未验证不阻止接纳。
+获取 PDF 与解析分别发起：先获取主 PDF，再用 MCP `create_task` 的 `{kind:"parse-documents",idempotency_key,selector}`（带 `translate:{target_language}` 时每篇解析完接着翻译） 或 `submit_processing` 的 `parse-documents` 生成部署 profile 的一份原始解析；不生成总结或默认阅读文档。解析不足、失败或取消时，已接纳的 PDF、来源、hash 和成功的原始解析保留。稍后明确重试会复用成功的 profile；解析失败不会把 PDF 当作坏文件重取。Acquisition 对非 PDF、损坏或不可读文件的拒绝仍独立生效，文章身份未验证不阻止接纳。
 
 SciRetriever 对数据库中已经存在的具体 Literature 补全主 PDF。主题发现和引用发现只接纳元数据，
 不会顺带下载全文。自动获取使用以下顺序，认证要求与阶段分别表示：

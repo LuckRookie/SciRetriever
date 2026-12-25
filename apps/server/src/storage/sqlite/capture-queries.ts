@@ -219,18 +219,22 @@ export interface UnfinishedWork {
 /** All of one kind; a job an Agent's code stands for counts before it is started. */
 export function unfinishedWork(
   db: DatabaseSync,
-  operation: "acquire-pdf" | "build-archive" | "run-processor",
+  operation:
+    | "acquire-pdf"
+    | "parse-documents"
+    | "build-archive"
+    | "run-processor",
 ): UnfinishedWork[] {
   const job = `j.job_id,j.status,(j.idempotency_key LIKE 'agent-%' AND NOT EXISTS(SELECT 1 FROM execution_events e
       WHERE e.job_id=j.job_id AND e.kind='task-start-requested')) AS unstarted`,
     active = `(${ACTIVE_JOB} OR (j.status='queued' AND j.idempotency_key LIKE 'agent-%')) AND ${UNFINISHED_TARGET}`;
-  return (operation === "acquire-pdf"
+  return (operation === "acquire-pdf" || operation === "parse-documents"
     ? db
         .prepare(
-          `SELECT ${job},t.literature_id FROM execution_jobs j JOIN execution_targets t USING(job_id)
-             WHERE json_extract(j.selector_json,'$.goal')='pdf' AND ${active}`,
+          `SELECT ${job},t.literature_id,json_extract(j.selector_json,'$.translate.target_language') AS language FROM execution_jobs j JOIN execution_targets t USING(job_id)
+             WHERE json_extract(j.selector_json,'$.goal')=? AND ${active}`,
         )
-        .all()
+        .all(operation === "acquire-pdf" ? "pdf" : "parser")
     : db
         .prepare(
           `SELECT ${job},

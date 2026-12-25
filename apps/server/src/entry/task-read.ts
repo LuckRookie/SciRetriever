@@ -4,6 +4,7 @@ import {
   parseAcquisitionAttempt,
   parseAcquisitionTaskTrace,
   parseIntakeTaskScope,
+  parseTaskTranslation,
   type AcquisitionAttempt,
 } from "@sciretriever/contracts";
 import type { QueryApplication } from "../bootstrap/application.js";
@@ -12,11 +13,13 @@ import type { ExecutionRepository } from "../storage/execution/repository.js";
 import type {
   ExecutionEvent,
   ExecutionJobStatus,
+  ExecutionTarget,
 } from "../storage/sqlite/worker.js";
 import {
   inspectJobPauseInfo,
   readProcessingTaskWithEvents,
 } from "../application/jobs/processing.js";
+import type { TranslationProgress } from "../translation/progress.js";
 import { sourceStatistics } from "../application/source-statistics.js";
 import {
   operationRecord as inputRecord,
@@ -219,7 +222,7 @@ async function readTaskDetail(
     budget,
   };
 }
-export function readTaskQuery(
+export async function readTaskQuery(
   q: QueryApplication,
   _operation: "task-read" | "task-detail",
   value: unknown,
@@ -263,7 +266,7 @@ export function readTaskQuery(
   if (q.taskRead) return q.taskRead(r.job_id);
   throw new ProductOperationError("query-unavailable");
 }
-export function readCliTaskInspect(q: QueryApplication, value: unknown) {
+export async function readCliTaskInspect(q: QueryApplication, value: unknown) {
   const r = inputRecord(
     value,
     ["job_id"],
@@ -288,13 +291,33 @@ export function readCliTaskInspect(q: QueryApplication, value: unknown) {
   if (q.taskRead) return q.taskRead(r.job_id);
   throw new ProductOperationError("query-unavailable");
 }
+/** Targets of a task that parses and translates, with how far each is (spec 9.11). */
+function translatingTargets(
+  selector: unknown,
+  targets: readonly ExecutionTarget[],
+  progress?: TranslationProgress,
+) {
+  const language = parseTaskTranslation(selector);
+  return targets.map((target) => {
+    // The catalog has no stage for it: its second lane is stored as `analysis`.
+    if (!language || target.stage !== "analysis") return target;
+    const translation =
+      target.literature_id && progress?.ofPaper(target.literature_id, language);
+    return {
+      ...target,
+      stage: "translating" as const,
+      ...(translation ? { translation } : {}),
+    };
+  });
+}
 /** Read-only task projections; no recovery or runtime lock is started. */
 export function createTaskReader(
   repository: ExecutionRepository,
   defaultWriter?: ExecutionRepository,
   logger?: Logger,
+  translating?: TranslationProgress,
 ) {
-  const read = (
+  const read = async (
     id: string,
     options?: {
       readonly event_cursor?: number | null | undefined;
@@ -302,7 +325,13 @@ export function createTaskReader(
       readonly target_cursor?: number | null | undefined;
       readonly target_limit?: number | undefined;
     },
-  ) => readTaskDetail(repository, id, options);
+  ) => {
+    const task = await readTaskDetail(repository, id, options);
+    return {
+      ...task,
+      targets: translatingTargets(task.job.selector, task.targets, translating),
+    };
+  };
   return {
     sourceStatistics: (
       value: unknown,

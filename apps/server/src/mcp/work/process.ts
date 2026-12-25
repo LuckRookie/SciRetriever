@@ -207,11 +207,15 @@ const inputLines = (id: string) =>
     ([name, { how, optional }]) =>
       `  ${name}${optional ? "（可以不写）" : ""}：${how}`,
   );
+const LACKS = {
+  text: '还没有全文，先用 get 的 what: "full_text"',
+  proofread: '还没有校对过的全文，先用 get 的 what: "proofread"',
+} as const;
 const LEVELS = { text: "有全文就行", proofread: "要校对过的全文" } as const;
 
 function listed(key: HeldKey): Answer {
   const next =
-    '写上 operator、papers（或 folder）和 inputs 再调用，先得到估算，不会马上开始。没有全文的先用 get 的 what: "full_text"。';
+    '写上 operator、papers（或 folder）和 inputs 再调用，先得到估算，不会马上开始。没有全文的先用 get 的 what: "full_text"，要校对过的用 what: "proofread"。';
   return {
     head: lines([
       "现有的算子，都用模型、要花钱：",
@@ -380,7 +384,7 @@ export const processPapers: AgentWork = (q, input, signal, host) =>
         left = leftOut([
           ...inWork(busy, works),
           ['做不了（没有 PDF，先用 get 的 what: "pdf"）', bare],
-          ['做不了（还没有它要的全文，先用 get 的 what: "full_text"）', raw],
+          [`做不了（${LACKS[level]}）`, raw],
         ]),
         batch = (idempotency_key: string, snapshot_id?: string) => ({
           ...{ schema_version: 1, idempotency_key, spec },

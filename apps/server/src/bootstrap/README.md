@@ -5,6 +5,7 @@
 ## 内容入口
 
 - [application.ts](application.ts)：正式 Application 与独立只读 QueryApplication；统一构造业务 owner、共享运行时和资源关闭顺序。
+- [parsing.ts](parsing.ts)：接上配置的解析服务，包括名额与“现在在不在”。
 - [sqlite-tmpdir.ts](sqlite-tmpdir.ts)：库进程启动时按 `<库目录>/tmp`（权限 `0700`）设置进程级 `process.env.SQLITE_TMPDIR`（若外部已设置则不覆盖，门户进程不调用），使 C 侧 SQLite 的排序与建索引溢出文件（`etilqs_*`）统一落在库目录下。
 - [supervised.ts](supervised.ts)：告诉换代的一方，工作台此刻有哪些请求、画面与导入会被切断。
 - [workbench.ts](workbench.ts)：正式工作台、独立阅读/维护页与 synthetic Browser 预览的组装；把 HTTP 意图交给既有 owner。

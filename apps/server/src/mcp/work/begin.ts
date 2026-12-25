@@ -11,7 +11,10 @@ import type {
 } from "../../bootstrap/application.js";
 import type { AgentRole } from "../../agents/protocol.js";
 import type { EstimateBasis } from "../../analysis/usage-estimate.js";
-import type { UnfinishedWork } from "../../storage/sqlite/capture-queries.js";
+import type {
+  UnfinishedWork,
+  unfinishedWork,
+} from "../../storage/sqlite/capture-queries.js";
 import type { ExecutionJobStatus } from "../../storage/sqlite/worker.js";
 import {
   listField,
@@ -299,7 +302,7 @@ export async function begunWith(
 /** Work of a kind that is agreed to and not done yet, whoever asked for it. */
 export async function unfinished(
   { maintenance, application, key }: AgentHost,
-  operation: "acquire-pdf" | "build-archive" | "run-processor",
+  operation: Parameters<typeof unfinishedWork>[1],
 ): Promise<readonly UnfinishedWork[]> {
   if (!maintenance) return [];
   const app = await application(),

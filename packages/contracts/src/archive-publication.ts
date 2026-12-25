@@ -118,7 +118,7 @@ export interface ArchiveEstimateComponent {
   readonly unit: "part" | "page" | "literature";
   readonly units: number | null;
   readonly sample_count: number;
-  readonly basis: "matching-history" | "deterministic" | "unknown";
+  readonly basis: "matching-history" | "deterministic" | "default" | "unknown";
   readonly calls: EstimateRange | null;
   readonly input_tokens: EstimateRange | null;
   readonly output_tokens: EstimateRange | null;
@@ -512,7 +512,7 @@ export function parseArchiveUsageEstimateV2(
         if (
           !(ARCHIVE_STEPS as readonly unknown[]).includes(q.step) ||
           !["part", "page", "literature"].includes(String(q.unit)) ||
-          !["matching-history", "deterministic", "unknown"].includes(
+          !["matching-history", "deterministic", "default", "unknown"].includes(
             String(q.basis),
           ) ||
           (q.unknown_code !== null &&

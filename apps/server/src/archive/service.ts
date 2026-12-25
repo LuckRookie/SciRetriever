@@ -21,12 +21,8 @@ import {
   browseQuery,
   type LiteratureQueryService,
 } from "../literature/query.js";
-import {
-  ArchiveError,
-  translationRefusal,
-  type ArchiveStatus,
-} from "./orchestrator.js";
-import type { DocumentTranslationRow } from "../storage/sqlite/document-translation-engine.js";
+import { ArchiveError, type ArchiveStatus } from "./orchestrator.js";
+import { textTranslationDone, translationRefusal } from "./text-translation.js";
 export class ArchiveReader {
   constructor(protected readonly database: SqliteWorker) {}
   status(id: string, signal?: AbortSignal) {
@@ -216,9 +212,9 @@ export class ArchiveService extends ArchiveReader {
   }
   /**
    * Translate one paper into a language on request (ADR 0072, spec 9.6.1):
-   * refused without a proofread full text or while archiving runs; skipped
-   * when this content already has the language; otherwise a task that runs
-   * only the `translate` step.
+   * refused without a full text, or while archiving runs on a proofread one; skipped
+   * when this content already has the language; otherwise a task that only
+   * translates.
    */
   async translate(
     value: unknown,
@@ -230,24 +226,18 @@ export class ArchiveService extends ArchiveReader {
     const refusal = translationRefusal(state);
     if (refusal) throw new ArchiveError(refusal);
     const main = state.parts.find((p) => p.part === "main")!;
-    const row = await this.database.archive<DocumentTranslationRow | null>(
-      "translation",
-      {
-        document_version_id: main.document_version_id,
-        content_version: main.content_version,
-        target_language: r.target_language,
-      },
+    const done = await textTranslationDone(
+      this.database,
+      main,
+      r.target_language,
+      true,
       signal,
     );
     const base = {
       literature_id: r.literature_id,
       target_language: r.target_language,
     };
-    if (
-      row?.status === "same-language" ||
-      (row?.status === "complete" && row.alignment_state === "complete")
-    )
-      return { ...base, outcome: "skipped", state: row.status, job: null };
+    if (done) return { ...base, outcome: "skipped", state: done, job: null };
     if (signal?.aborted) throw new ArchiveError("archive-cancelled");
     const job = await this.tasks.submit({
       schema_version: 1,

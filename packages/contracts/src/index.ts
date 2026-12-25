@@ -133,22 +133,28 @@ export interface TaskProgress {
   readonly done: number;
   /**
    * Archive build tasks: targets that completed lane 1 (full text published,
-   * metadata and tags finished). Omitted on non-archive tasks.
+   * metadata and tags finished). Tasks that parse and translate: targets with
+   * a readable full text. Omitted on other tasks.
    */
   readonly published?: number;
+  /** Tasks that parse and translate: targets whose translation is done (spec 9.11). */
+  readonly translated?: number;
 }
 
 export function parseTaskProgress(value: unknown): TaskProgress {
-  const keys =
-    value && typeof value === "object" && "published" in value
-      ? ["total", "done", "published"]
-      : ["total", "done"];
-  const r = exact(value, keys, []);
+  const optional = (["published", "translated"] as const).filter(
+    (key) => value && typeof value === "object" && key in value,
+  );
+  const r = exact(value, ["total", "done", ...optional], []);
   const total = integer(r.total, ["total"], 0, Number.MAX_SAFE_INTEGER);
   const done = integer(r.done, ["done"], 0, total);
-  if (!("published" in r)) return Object.freeze({ total, done });
-  const published = integer(r.published, ["published"], 0, total);
-  return Object.freeze({ total, done, published });
+  return Object.freeze({
+    total,
+    done,
+    ...Object.fromEntries(
+      optional.map((key) => [key, integer(r[key], [key], 0, total)]),
+    ),
+  });
 }
 
 export interface CandidateCapture {
@@ -3327,6 +3333,12 @@ export interface ConfigurationReadinessItem {
 }
 export interface ConfigurationReadiness {
   readonly network?: NetworkReadiness;
+  /**
+   * Whether the configured parse service answers now (spec 9.11), apart from
+   * its item, which only says that it is configured. Absent when that could
+   * not be found out at once.
+   */
+  readonly parser?: { readonly reachable: boolean };
   readonly diagnostics?: readonly {
     readonly code: "configuration-option-removed";
     readonly path: "proofread.max_calls_per_document";
@@ -3357,6 +3369,9 @@ export function parseConfigurationReadiness(
     [
       ...(value && typeof value === "object" && "network" in value
         ? ["network"]
+        : []),
+      ...(value && typeof value === "object" && "parser" in value
+        ? ["parser"]
         : []),
       "version",
       "network_performed",
@@ -3467,6 +3482,15 @@ export function parseConfigurationReadiness(
     ...(r.network === undefined
       ? {}
       : { network: parseNetworkReadiness(r.network) }),
+    ...(r.parser === undefined
+      ? {}
+      : {
+          parser: {
+            reachable: wireBoolean(
+              exact(r.parser, ["reachable"], ["parser"]).reachable,
+            ),
+          },
+        }),
     ...(r.acquisition_routes === undefined
       ? {}
       : {
@@ -4011,6 +4035,7 @@ export * from "./source-results.js";
 export * from "./screencast.js";
 export * from "./index-refresh.js";
 export * from "./translation.js";
+export type { TranslationOrigin } from "./translation-origin.js";
 export * from "./alignment.js";
 export * from "./document-layout.js";
 export * from "./draft-document.js";

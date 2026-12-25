@@ -5,10 +5,27 @@ import { SqliteArchiveTextStorage } from "../src/storage/archive-text.js";
 import { archiveModel } from "./archive-model-fixture.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 export { archiveModel } from "./archive-model-fixture.js";
-export async function archiveFixture(
-  options: Parameters<typeof coreProcessingFixture>[0] = {},
-) {
+export async function archiveFixture({
+  draft_first = false,
+  ...options
+}: Parameters<typeof coreProcessingFixture>[0] & {
+  /**
+   * Translate the draft while it is proofread, as the product does (spec
+   * 9.11). Off, the steps after it do all the translating, for tests that
+   * count what those ask for; `read-first.test.ts` covers it.
+   */
+  readonly draft_first?: boolean;
+} = {}) {
   const e = await coreProcessingFixture(options);
+  const opened = () => {
+    if (!draft_first && e.app.processingTasks)
+      Object.assign(
+        (e.app.processingTasks as unknown as { runtime: { archive: object } })
+          .runtime.archive,
+        { draftOf: async () => null },
+      );
+    return e.app;
+  };
   e.setText(
     "# Abstract\n\nFixture Author studies synthetic spectroscopy.\n\n# Introduction\n\nA complete synthetic study.\n\n# Conclusion\n\nSpectroscopy is the main theme.\n\n# References\n\n[1] Example synthetic reference.\n",
   );
@@ -19,7 +36,7 @@ export async function archiveFixture(
     signal?: AbortSignal,
     from_step: ArchiveStep | null = null,
   ) => {
-    const job = await e.app.processingTasks!.submit({
+    const job = await opened().processingTasks!.submit({
       schema_version: 1,
       idempotency_key: key,
       operations: [
@@ -40,7 +57,7 @@ export async function archiveFixture(
   return {
     ...e,
     get app() {
-      return e.app;
+      return opened();
     },
     get modelCalls() {
       return e.modelCalls;

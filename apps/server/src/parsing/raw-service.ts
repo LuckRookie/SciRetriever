@@ -1,3 +1,4 @@
+import { notThePaper } from "./reachability.js";
 import {
   RAW_PARSE_PROFILES,
   parseAssetId,
@@ -18,7 +19,6 @@ import {
   type ParserRequest,
   type StagedRawParseOutput,
 } from "./ports.js";
-import { isQuotaExhaustedError } from "../application/portal-gate.js";
 
 export interface RawParsingQuotaHooks {
   readonly checkQuota?: (signal?: AbortSignal) => Promise<void>;
@@ -226,7 +226,7 @@ export class RawParsingService {
             let outcome: RawParseAttempt["status"] = "failed",
               failureCode: string | null = null;
             let result: RawParse | null = null;
-            let quotaExhausted = false;
+            let notTried = false;
             try {
               check(signal);
               const current = (
@@ -317,8 +317,8 @@ export class RawParsingService {
                 failure_source_type: null,
               };
             } catch (error) {
-              if (isQuotaExhaustedError(error)) {
-                quotaExhausted = true;
+              if (notThePaper(error)) {
+                notTried = true;
                 throw error;
               }
               const code =
@@ -350,7 +350,7 @@ export class RawParsingService {
                     : null,
               };
             } finally {
-              if (!quotaExhausted) {
+              if (!notTried) {
                 await this.recordAttempt({
                   asset_id: assetId,
                   profile,

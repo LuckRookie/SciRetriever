@@ -1,5 +1,4 @@
 import { parseProofreadBlocksV1 } from "@sciretriever/contracts";
-import { arrangementLeafId } from "../archive/arrangement.js";
 import { isArrangedBuilder } from "../archive/render.js";
 import type { DocumentReadService } from "../document/read.js";
 import type { SqliteDocumentStorage } from "../document/storage.js";
@@ -8,6 +7,7 @@ import type { SqliteArchiveTextStorage } from "../storage/archive-text.js";
 import type { SqliteProofreadStorage } from "../storage/proofread.js";
 import type { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
 import type { FullTextSource } from "./fulltext.js";
+import { draftLeaves, draftSegmentLeaves } from "./unit-source.js";
 
 /** Translation follows one primary default, never an unrelated current proofread. */
 export function fullTextSource(options: {
@@ -48,30 +48,11 @@ export function fullTextSource(options: {
           throw new Error("Translation default material changed");
         if (version.schema_version === 3) {
           const content = await options.drafts.draftContent(version, signal);
-          const retained = new Set(content.leaves.map((leaf) => leaf.leaf_id));
           return {
             document: version,
             page_count: content.pages.length,
-            blocks: content.source_blocks.flatMap((root) => {
-              const leaf_id = arrangementLeafId(
-                root.root_block_id,
-                0,
-                [...root.text].length,
-                content.raw.result_sha256,
-              );
-              return retained.has(leaf_id)
-                ? [
-                    {
-                      leaf_id,
-                      type: root.type,
-                      role: "",
-                      region: root.region_hint,
-                      page_index: root.page_hint,
-                      source: root.text,
-                    },
-                  ]
-                : [];
-            }),
+            blocks: draftLeaves(content),
+            segments: draftSegmentLeaves(content),
           };
         }
         if (isArrangedBuilder(version.builder_version)) {

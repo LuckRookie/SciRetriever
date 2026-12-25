@@ -4,6 +4,7 @@ import {
   parseIntakeTaskScope,
   parseLiteratureId,
   parseMetaLiteratureId,
+  parseTaskTranslation,
   sha256,
   type AcquirePdfCounts,
   type AcquirePdfSelector,
@@ -11,6 +12,7 @@ import {
   type CompletionTarget,
   type IntakeTaskScope,
   type ParseDocumentCounts,
+  type TaskTranslation,
 } from "@sciretriever/contracts";
 import type { FrozenCompletionTarget } from "../../entry/database-completion.js";
 import type {
@@ -39,6 +41,7 @@ interface InFlightFreeze {
   readonly target_kind: string;
   readonly goal: "pdf" | "parser";
   readonly parse_only: boolean;
+  readonly translate: string | null;
   readonly selector_ref_bytes: Uint8Array;
   readonly promise: Promise<ExecutionJob>;
 }
@@ -80,6 +83,8 @@ interface CreateSelectionJobInput {
   readonly selector: AcquirePdfSelector;
   readonly goal: "pdf" | "parser";
   readonly parse_only: boolean;
+  /** Translate what is parsed, and what already was (spec 9.11). */
+  readonly translate?: TaskTranslation | undefined;
 }
 
 type SelectionSelectorRef =
@@ -158,12 +163,14 @@ function buildSelectionHeader(
   selectorRef: SelectionSelectorRef,
   scope: IntakeTaskScope,
   clearExhaustion: boolean,
+  translate: TaskTranslation | undefined,
   freezing = false,
 ) {
   return {
     schema_version: SELECTION_JOB_SCHEMA_VERSION,
     goal,
     ...(parseOnly ? { parse_only: true as const } : {}),
+    ...(translate ? { translate } : {}),
     selector_ref: selectorRef,
     scope,
     clear_exhaustion: clearExhaustion,
@@ -231,6 +238,8 @@ async function reuseExistingSelectionJob(
     existing.policy_version !== savedPolicy.policy_version ||
     saved.goal !== input.goal ||
     Boolean(saved.parse_only) !== input.parse_only ||
+    parseTaskTranslation(saved) !==
+      (input.translate?.target_language ?? null) ||
     !selectorMatches
   )
     throw new TypeError("execution job idempotency conflict");
@@ -263,6 +272,7 @@ export async function createSelectionJob(
       active.target_kind !== input.jobInput.target_kind ||
       active.goal !== input.goal ||
       active.parse_only !== input.parse_only ||
+      active.translate !== (input.translate?.target_language ?? null) ||
       !Buffer.from(active.selector_ref_bytes).equals(
         Buffer.from(selectorRefBytes),
       )
@@ -276,6 +286,7 @@ export async function createSelectionJob(
     target_kind: input.jobInput.target_kind,
     goal: input.goal,
     parse_only: input.parse_only,
+    translate: input.translate?.target_language ?? null,
     selector_ref_bytes: selectorRefBytes,
     promise: runCreateSelectionJob(
       ctx,
@@ -297,7 +308,7 @@ async function runCreateSelectionJob(
   parsedSelector: AcquirePdfSelector,
   selectorRef: SelectionSelectorRef,
 ): Promise<ExecutionJob> {
-  const { jobInput, jobId, goal, parse_only } = input;
+  const { jobInput, jobId, goal, parse_only, translate } = input;
   const clearExhaustion =
     goal === "pdf" && parsedSelector.kind === "literatures";
 
@@ -322,6 +333,7 @@ async function runCreateSelectionJob(
         ? ctx.library.parseSelection!(parsedSelector, undefined, {
             after,
             pageSize,
+            ...(translate ? { translate: translate.target_language } : {}),
           })
         : ctx.library.pdfSelection!(parsedSelector, undefined, {
             after,
@@ -352,6 +364,7 @@ async function runCreateSelectionJob(
     selectorRef,
     firstScope,
     clearExhaustion,
+    translate,
     hasMore,
   );
   if (canonicalJsonBytes(firstHeader).byteLength > SELECTION_SELECTOR_MAX_BYTES)
@@ -418,6 +431,7 @@ async function runCreateSelectionJob(
           selectorRef,
           finalScope,
           clearExhaustion,
+          translate,
           false,
         ),
         finalPolicy.policy_version,

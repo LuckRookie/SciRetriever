@@ -332,6 +332,7 @@ export async function coreProcessingFixture(
     textLayer?: (text: string) => string;
     headerOnly?: boolean;
     rawParser?: RawParserBackend;
+    parserReachability?: ApplicationOptions["parserReachability"];
     archiveProfile?: "pipeline" | "vlm-engine";
     inspectResponseSchema?: (schema: unknown) => void;
     inspectAgentRequest?: (request: {
@@ -508,6 +509,9 @@ export async function coreProcessingFixture(
         };
       },
     },
+    ...(optionsInput.parserReachability
+      ? { parserReachability: optionsInput.parserReachability }
+      : {}),
     parsing: {
       rawParser:
         optionsInput.rawParser ??
