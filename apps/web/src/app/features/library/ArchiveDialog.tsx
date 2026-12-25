@@ -72,8 +72,10 @@ type ArchiveScope =
       readonly kind: "batch";
       readonly query: LibraryQuery;
       readonly label: string;
-      /** Those not parsed yet; translating takes the untranslated ones too. */
+      /** Those not parsed yet: what parsing alone does. */
       readonly unparsed: number;
+      /** Those with a PDF: what proofreading does, less the finished ones. */
+      readonly withPdf: number;
       /** “查看” on the finished item. */
       readonly open: () => void;
     };
@@ -84,6 +86,7 @@ export const batchScope = (
     readonly batch_id: IntakeBatchId;
     readonly label: string;
     readonly estimates: { readonly parse: number };
+    readonly full_text: { readonly obtained: number };
   },
   open: () => void,
 ): ArchiveScope => ({
@@ -91,6 +94,7 @@ export const batchScope = (
   query: { ...emptyQuery(), intake_batch_ids: [batch.batch_id] },
   label: batch.label,
   unparsed: batch.estimates.parse,
+  withPdf: batch.full_text.obtained,
   open,
 });
 /** One scope in the two shapes the operations take it. */
@@ -125,6 +129,31 @@ const expectedUse = (
       ? { kind: "archive", request: { selector: archive } }
       : null;
 
+/** What a batch's counted papers still lack, and that none does. */
+const LEFT: Readonly<Record<ArchiveMode, string>> = {
+  translate: "尚无译文",
+  proofread: "尚未校对完",
+  parse: "尚未解析",
+};
+const NOTHING_LEFT: Readonly<Record<ArchiveMode, string>> = {
+  translate: "本批次无待解析或翻译的文献",
+  proofread: "本批次无待解析或校对的文献",
+  parse: "本批次无待解析的 PDF",
+};
+/**
+ * How many papers of a batch a way still works on, by its estimate. The one
+ * of proofreading counts every paper, without a PDF too, and the finished.
+ */
+function leftToDo(
+  mode: ArchiveMode,
+  estimate: Readonly<Record<string, unknown>> | undefined,
+  withPdf: number,
+): number | null {
+  const value = mode === "translate" ? estimate?.count : estimate?.reused_count;
+  if (typeof value !== "number") return null;
+  return mode === "translate" ? value : Math.max(0, withPdf - value);
+}
+
 export function ArchiveDialog({
   scope,
   initial = "translate",
@@ -158,25 +187,23 @@ export function ArchiveDialog({
     archiveSelector,
     translate,
   );
-  // How many of a batch lack a translation, only the estimate says.
-  const translating = scope.kind === "batch" && mode === "translate",
-    estimate = useUsageEstimate(translating ? estimated : null).data;
-  const count = translating
-    ? typeof estimate?.count === "number"
-      ? estimate.count
-      : null
-    : scope.kind === "batch"
-      ? scope.unparsed
-      : ids.length;
+  // How many of a batch are left to translate or proofread, only the
+  // estimate says; null until it is read.
+  const asked = scope.kind === "batch" && mode !== "parse",
+    estimate = useUsageEstimate(asked ? estimated : null).data;
+  const count =
+    scope.kind === "literatures"
+      ? ids.length
+      : mode === "parse"
+        ? scope.unparsed
+        : leftToDo(mode, estimate, scope.withPdf);
   const papers = count === null ? "" : ` ${count.toLocaleString()} 篇`;
   const refusal =
     scope.kind === "literatures" && (!ids.length || ids.length > 1000)
       ? "一次可选 1–1,000 篇文献"
       : count !== 0
         ? undefined
-        : translating
-          ? "本批次无待解析或翻译的文献"
-          : "本批次无待解析的 PDF";
+        : NOTHING_LEFT[mode];
 
   const start = () => {
     const changed = () => {
@@ -258,7 +285,7 @@ export function ArchiveDialog({
       <p>
         {scope.kind === "literatures"
           ? `范围已固定：${ids.length.toLocaleString()} 篇文献。`
-          : `批次：${scope.label}${papers && `，其中${papers}有 PDF、${translating ? "尚无译文" : "尚未解析"}`}。`}
+          : `批次：${scope.label}${papers && `，其中${papers}有 PDF、${LEFT[mode]}`}。`}
       </p>
       <div className="archive-way">
         <SegmentedControl

@@ -572,8 +572,30 @@ it("parses a batch's PDFs only from its dialog: one parse-documents task scoped 
     await page.route(
       (url) => url.pathname === "/api/v1/query/usage-estimate",
       async (route) => {
-        const count = await estimated;
-        await route.fulfill({
+        const count = await estimated,
+          asked = route.request().postData() ?? "";
+        // Proofreading's counts every paper, without a PDF too, and says how
+        // many are finished: here one of the two with a PDF.
+        if (asked.includes('"kind":"archive"'))
+          return route.fulfill({
+            json: {
+              protocol_version: 1,
+              result: {
+                schema_version: 2,
+                kind: "archive",
+                count: 5,
+                reused_count: 1,
+                total_pdf_pages: 24,
+                expected_proofread_pages: 12,
+                page_basis: "all-pdf-pages",
+                components: [],
+                total: { calls: null, input_tokens: null, output_tokens: null },
+                available: true,
+                no_hard_limit: true,
+              },
+            },
+          });
+        return route.fulfill({
           json: {
             protocol_version: 1,
             result: {
@@ -624,7 +646,17 @@ it("parses a batch's PDFs only from its dialog: one parse-documents task scoped 
     await dialog
       .getByText("批次：library.bib，其中 2 篇有 PDF、尚无译文。")
       .waitFor();
-    // The other ways parse, and nothing is left to parse.
+    // Parsed and not proofread: still to do, though nothing is left to parse.
+    await dialog.getByRole("tab", { name: "解析并校对" }).click();
+    await dialog
+      .getByText("批次：library.bib，其中 1 篇有 PDF、尚未校对完。")
+      .waitFor();
+    expect(
+      await dialog
+        .getByRole("button", { name: "解析并校对 1 篇", exact: true })
+        .isDisabled(),
+    ).toBe(false);
+    // Nothing is left to parse.
     await dialog.getByRole("tab", { name: "只解析" }).click();
     expect(
       await dialog.getByRole("button", { name: "只解析 0 篇" }).isDisabled(),
