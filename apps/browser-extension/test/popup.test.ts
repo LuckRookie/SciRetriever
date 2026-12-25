@@ -697,7 +697,7 @@ it("has the page's item only: no Zotero import (ADR 0063 §6, 2026-12-04)", asyn
   }
 }, 60000);
 
-it("shows a candidate as 候选 and collects it into the library without a folder or a PDF (ADR 0067 §3, E01)", async () => {
+it("shows a candidate as 在文献池 and collects it into the library without a folder or a PDF (ADR 0067 §3, E01)", async () => {
   const { tab, seen } = await popup({
     library: library(
       lookup({
@@ -717,7 +717,7 @@ it("shows a candidate as 候选 and collects it into the library without a folde
     ),
   });
   try {
-    await tab.getByText("候选 · 已有 PDF", { exact: true }).waitFor();
+    await tab.getByText("在文献池 · 已有 PDF", { exact: true }).waitFor();
     expect(await tab.getByText(/已在库/u).count()).toBe(0);
     // Nothing chosen, “收藏” still takes the candidate into the library.
     const collect = tab.getByRole("button", { name: "收藏", exact: true });

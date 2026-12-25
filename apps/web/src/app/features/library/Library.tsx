@@ -113,6 +113,8 @@ import {
   CandidatesHead,
   CountFigure,
   LibrarySectionHead,
+  PoolLink,
+  PoolNote,
   SearchScope,
   SortRefused,
   inScope,
@@ -1014,7 +1016,7 @@ export default function Library() {
     else if (q.recently_opened)
       setOrigin({ scope: { recently_opened: true }, name: "最近读过" });
     else if (q.collection_scope === "candidates")
-      setOrigin({ scope: { collection_scope: "candidates" }, name: "候选" });
+      setOrigin({ scope: { collection_scope: "candidates" }, name: "文献池" });
     else if (q.intake_batch_ids.length)
       setOrigin({
         scope: { intake_batch_ids: q.intake_batch_ids },
@@ -1385,7 +1387,7 @@ export default function Library() {
         .filter((each) => !candidateRef.current(each))
         .slice(0, 1000);
       if (!ids.length) {
-        notifyRef.current("候选加入文献库后可放入文件夹");
+        notifyRef.current("文献池里的文献加入文献库后可放入文件夹");
         return false;
       }
       // A press on the title or its text would otherwise drag that text.
@@ -1456,7 +1458,7 @@ export default function Library() {
     runReason = countReason(withFullText.length, "所选文献均尚无全文");
   // Candidates join the library before they go into a folder.
   const moveReason = discovered.length
-    ? `所选含 ${discovered.length.toLocaleString()} 篇候选，加入文献库后可移动。`
+    ? `所选有 ${discovered.length.toLocaleString()} 篇在文献池里，加入文献库后可移动。`
     : shell.selected.size > 1000
       ? "一次最多移动 1,000 篇，请减少选择。"
       : undefined;
@@ -1962,7 +1964,7 @@ export default function Library() {
         : view === "batch"
           ? (batch.data?.label ?? "批次")
           : route.query.collection_scope === "candidates"
-            ? "候选"
+            ? "文献池"
             : "文献库");
   const inView =
     !!route.query.folder ||
@@ -2401,16 +2403,16 @@ export default function Library() {
                 {searchScope}
                 <SearchIndexLine counts={counts.data} />
               </div>
+            ) : view === "candidates" ? (
+              <PoolNote />
             ) : null
           }
           count={
             candidateCount > 0 ? (
               <>
                 {headerCount}
-                <Button
-                  variant="text"
-                  size="compact"
-                  className="library-candidates"
+                <PoolLink
+                  count={candidateCount}
                   onPress={() =>
                     navigate({
                       query: JSON.stringify({
@@ -2420,9 +2422,7 @@ export default function Library() {
                       sort: null,
                     })
                   }
-                >
-                  候选 {candidateCount.toLocaleString()} 篇
-                </Button>
+                />
               </>
             ) : (
               headerCount
@@ -2472,9 +2472,9 @@ export default function Library() {
           <SortRefused
             part={
               sortRefused && libraryRefused
-                ? "文献库里与候选的结果"
+                ? "文献库与文献池里的结果"
                 : sortRefused
-                  ? "候选"
+                  ? "文献池里的结果"
                   : "文献库里的结果"
             }
             allowed={allowedSort}
@@ -2554,7 +2554,9 @@ export default function Library() {
                   title="文献库中尚无文献"
                   {...((libraryTotals.data?.collection_counts
                     ?.discovered_only ?? 0) > 0
-                    ? { description: "在上方搜索时，结果同时列出候选" }
+                    ? {
+                        description: "在上方搜索时，结果同时列出文献池里的文献",
+                      }
                     : {})}
                   action={
                     mutable ? (
@@ -2609,7 +2611,7 @@ export default function Library() {
                 slots.count === candidatesFrom &&
                 scanIncomplete ? (
                   <p className="library-candidates-none" role="status">
-                    <b>候选</b>
+                    <b>文献池</b>
                     {windowPhrase}里没有，更早的尚未查询
                   </p>
                 ) : null}
@@ -3311,7 +3313,7 @@ const LibraryList = memo(function LibraryList({
                       ? libraryHead
                       : null
               }
-              // Under “候选” the rows need not each say so again.
+              // Under “文献池” the rows need not each say so again.
               underCandidates={
                 candidatesOnly ||
                 (candidatesFrom !== null && row.index >= candidatesFrom)
@@ -3421,13 +3423,13 @@ function Citation({
             className="paper-origin"
             onClick={() => openBatch(origin.intake_batch_id)}
           >
-            {underCandidates ? "" : "候选："}
+            {underCandidates ? "" : "文献池："}
             {ORIGIN_LABELS[origin.kind]}
           </button>
         </span>
       ) : discovered && !underCandidates ? (
         // Without a discovery batch the history is not guessed.
-        <span className="paper-discovered"> · 候选</span>
+        <span className="paper-discovered"> · 文献池</span>
       ) : null}
     </span>
   );
@@ -3480,7 +3482,7 @@ const LibraryRow = memo(function LibraryRow({
   unrankedStart: boolean;
   /** The line that opens a section of the results, above this row. */
   head: ReactNode;
-  /** Listed under the “候选” line: only where it came from is written. */
+  /** Listed under the “文献池” line: only where it came from is written. */
   underCandidates: boolean;
   onCollect: ((ids: readonly string[]) => Promise<unknown>) | undefined;
   selected: boolean;

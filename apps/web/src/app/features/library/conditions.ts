@@ -155,7 +155,7 @@ export function scopeWords(
       : query.deleted
         ? "最近删除"
         : collection_scope === "candidates"
-          ? "候选"
+          ? "文献池"
           : collection_scope === "collected"
             ? "文献库"
             : "全部文献";

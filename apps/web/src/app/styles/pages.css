@@ -801,6 +801,24 @@
       .library-quick > .library-select-all {
         order: 3;
       }
+      /* What the pool is takes the line under the title and the tools. */
+      .library-controls > .ui-page-header:has(.library-pool-note) {
+        & > :first-child {
+          display: contents;
+        }
+        & .ui-page-title {
+          flex: 1 1 auto;
+          min-width: 0;
+        }
+        & .library-pool-note {
+          order: 2;
+          flex: 0 0 100%;
+          margin-top: calc(-1 * var(--space-2));
+        }
+        & .library-quick > :is(.library-status-filters, .library-select-all) {
+          margin-top: 0;
+        }
+      }
     }
   }
   .library-toolbar-actions .ui-label {
@@ -1809,12 +1827,16 @@
   .library-count-pending {
     color: var(--fg3);
   }
+  .library-pool-note,
   .library-relevance-limit,
   .library-status-updating,
   .library-count-at,
   .library-count-running {
     color: var(--fg3);
     font-size: var(--text-secondary);
+  }
+  .library-pool-note {
+    margin-top: var(--space-2);
   }
   .library-status-updating {
     margin-inline-start: var(--space-2);
@@ -1878,6 +1900,12 @@
   .paper-section-head > b {
     color: var(--fg);
     font-weight: 600;
+  }
+  /* Only the note gives way on a narrow screen; the name and number stay whole. */
+  .paper-section-head > :is(b, .paper-section-count),
+  .library-candidates-none > b {
+    flex: none;
+    white-space: nowrap;
   }
   .paper-section-note {
     color: var(--fg3);
@@ -1957,6 +1985,8 @@
   }
   .paper-discovered {
     color: var(--fg3);
+    /* It wraps between words, never inside “文献池”. */
+    word-break: keep-all;
   }
   .paper-origin {
     border: 0;

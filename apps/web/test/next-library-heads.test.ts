@@ -420,7 +420,7 @@ it("keeps the title readable across 720 and 480 px, names a folder by its own na
     // The library's own hits still show; the notice is above them.
     await collected.waitFor();
     expect(await notice.locator("p").textContent()).toBe(
-      `候选未列出：${reason}`,
+      `文献池里的结果未列出：${reason}`,
     );
     refused = "collected";
     await search("workbench");
@@ -461,7 +461,7 @@ it("keeps the title readable across 720 and 480 px, names a folder by its own na
     await dialog.getByRole("button", { name: "创建", exact: true }).click();
     await notice.waitFor();
     expect(await notice.locator("p").textContent()).toBe(
-      `候选未列出：${reason}`,
+      `文献池里的结果未列出：${reason}`,
     );
     await candidate.waitFor({ state: "detached" });
     await collected.waitFor();

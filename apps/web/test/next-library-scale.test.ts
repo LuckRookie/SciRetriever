@@ -121,7 +121,7 @@ it("tops the library with one search box and no band, counts the collected in th
           .textContent(),
       )
       // The candidates' own count follows it, as a way to list them.
-      .toMatch(new RegExp(`^共 ${collected} 篇候选 \\d+ 篇$`, "u"));
+      .toMatch(new RegExp(`^共 ${collected} 篇文献池 \\d+ 篇$`, "u"));
     // At 1440 with the right column open the main area is under 900 px: the
     // tools stand at the title row's right end and the classes have their
     // own line (page specs “文献库” 2-B14). Nothing moves when the count
@@ -166,7 +166,7 @@ it("tops the library with one search box and no band, counts the collected in th
           )
           .textContent(),
       )
-      .toMatch(new RegExp(`^共 ${collected} 篇候选 \\d+ 篇$`, "u"));
+      .toMatch(new RegExp(`^共 ${collected} 篇文献池 \\d+ 篇$`, "u"));
     expect(
       (await page.locator(".library-toolbar-actions").boundingBox())!.y,
     ).toBe(toolsWhileCounting);
@@ -206,7 +206,7 @@ it("tops the library with one search box and no band, counts the collected in th
       .toBe("2 篇符合");
     const heads = page.locator(".paper-section-head");
     await expect.poll(() => heads.count()).toBe(1);
-    expect(await heads.first().textContent()).toMatch(/^候选2 篇/u);
+    expect(await heads.first().textContent()).toMatch(/^文献池2 篇/u);
     expect(
       await page
         .locator(".paper-row")
@@ -362,11 +362,11 @@ it("marks only-discovered rows with where they came from and collects one in pla
     expect(
       await row(DISCOVERED[0][0]).locator(".paper-citation").textContent(),
     ).toMatch(/ · 来自引用扩展$/u);
-    // Under the “候选” line a row says only where it came from; one with no
+    // Under the “文献池” line a row says only where it came from; one with no
     // known origin says nothing more.
     expect(
       await row(DISCOVERED[1][0]).locator(".paper-citation").textContent(),
-    ).not.toContain("候选");
+    ).not.toContain("文献池");
     expect(
       await row(DISCOVERED[1][0])
         .getByRole("button", { name: /^来自/u })
@@ -422,7 +422,7 @@ it("marks only-discovered rows with where they came from and collects one in pla
     expect(await collectOf(DISCOVERED[1][0]).count()).toBe(0);
     expect(
       await row(DISCOVERED[1][0]).locator(".paper-citation").textContent(),
-    ).not.toContain("候选");
+    ).not.toContain("文献池");
     await expect
       .poll(() => sidebarCount(page).textContent())
       .toBe(String(collected + 1));
@@ -544,7 +544,7 @@ it("says “1 万篇以上” beyond 10,000, works the exact number out on reque
     );
     await expect
       .poll(() => count.textContent())
-      .toMatch(/^符合 1 万篇以上 \/ 共 \d+ 篇算出准确数(候选 \d+ 篇)?$/u);
+      .toMatch(/^符合 1 万篇以上 \/ 共 \d+ 篇算出准确数(文献池 \d+ 篇)?$/u);
     // The quick filters were counted from the first 10,000 matches.
     const quick = page.locator(".library-status-filters");
     await expect
@@ -566,7 +566,9 @@ it("says “1 万篇以上” beyond 10,000, works the exact number out on reque
     release();
     await expect
       .poll(() => count.textContent())
-      .toMatch(/^符合 12,345 篇 \/ 共 \d+ 篇 · \d\d:\d\d 算出(候选 \d+ 篇)?$/u);
+      .toMatch(
+        /^符合 12,345 篇 \/ 共 \d+ 篇 · \d\d:\d\d 算出(文献池 \d+ 篇)?$/u,
+      );
     // Asked for exactly this query, the collected papers by an author.
     expect(exact).toEqual([
       expect.objectContaining({
@@ -581,7 +583,7 @@ it("says “1 万篇以上” beyond 10,000, works the exact number out on reque
     await libraryStatus(page, "只有书目");
     await expect
       .poll(() => count.textContent())
-      .toMatch(/^符合 1 万篇以上 \/ 共 \d+ 篇算出准确数(候选 \d+ 篇)?$/u);
+      .toMatch(/^符合 1 万篇以上 \/ 共 \d+ 篇算出准确数(文献池 \d+ 篇)?$/u);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -1119,7 +1121,7 @@ it("says nothing was found in the newest hits, not in the library, and merges th
     // The candidates' head says it the same way, never “至少 … 以上”.
     const candidatesHead = page
       .locator(".paper-section-head")
-      .filter({ hasText: /^候选/u });
+      .filter({ hasText: /^文献池/u });
     await expect
       .poll(() => candidatesHead.locator(".paper-section-count").textContent())
       .toBe("至少 1 万篇");

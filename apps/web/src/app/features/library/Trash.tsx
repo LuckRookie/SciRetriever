@@ -172,7 +172,7 @@ export function deletedPlace(detail: LiteratureDetail): string {
   );
   if (paths.length)
     return paths.map((path) => `「${path.join(" / ")}」`).join("、");
-  return detail.collected === false ? "候选" : "文献库";
+  return detail.collected === false ? "文献池" : "文献库";
 }
 /** “删除于 11月19日 14:28，原在「综述 / 四唑」” for the right column. */
 export function DeletedLine({ detail }: { detail: LiteratureDetail }) {

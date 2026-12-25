@@ -173,7 +173,7 @@ export function Discovery({
             <>
               <Definition
                 term="主题或检索式"
-                description="按已配置的文献来源查找，新找到的列为候选。"
+                description="按已配置的文献来源查找，新找到的存入文献池。"
               >
                 <TextField
                   label="主题或检索式"

@@ -282,7 +282,7 @@ export function LibrarySectionHead({
 }) {
   return (
     <>
-      <b>文献库里</b>
+      <b>文献库</b>
       {page ? (
         <span className="paper-section-count">
           {libraryCount(
@@ -300,7 +300,34 @@ export function LibrarySectionHead({
     </>
   );
 }
-/** The head the candidates begin with; the one place that says what they are. */
+/** What the pool is: beside its head in a search, and under its own page's title. */
+const POOL_NOTE = "发现任务找来和移出文献库的文献，供搜索选取";
+/** The line under the title of the pool's own page. */
+export function PoolNote() {
+  return (
+    <div className="library-search-note library-pool-note">{POOL_NOTE}</div>
+  );
+}
+/** After the library's total: how many papers the pool holds, and the way to them. */
+export function PoolLink({
+  count,
+  onPress,
+}: {
+  count: number;
+  onPress: () => void;
+}) {
+  return (
+    <Button
+      variant="text"
+      size="compact"
+      className="library-candidates"
+      onPress={onPress}
+    >
+      文献池 {count.toLocaleString()} 篇
+    </Button>
+  );
+}
+/** The head the candidates begin with. */
 export function CandidatesHead({
   page,
   incomplete,
@@ -311,7 +338,7 @@ export function CandidatesHead({
 }) {
   return (
     <>
-      <b>候选</b>
+      <b>文献池</b>
       <span className="paper-section-count">
         {/* Both limits in one phrase, “至少 1 万篇”, never with “以上”. */}
         {libraryCount(
@@ -320,9 +347,7 @@ export function CandidatesHead({
           "篇",
         )}
       </span>
-      <span className="paper-section-note">
-        发现任务找到、尚未加入文献库的文献
-      </span>
+      <span className="paper-section-note">{POOL_NOTE}</span>
     </>
   );
 }

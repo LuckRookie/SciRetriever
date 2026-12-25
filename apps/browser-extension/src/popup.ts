@@ -462,7 +462,7 @@ async function lookup(
     show(
       inLibrary
         ? badge(`已在库 · ${pdfState}`, "done")
-        : badge(`候选 · ${pdfState}`, "candidate"),
+        : badge(`在文献池 · ${pdfState}`, "candidate"),
       places ? h("p", { class: "note" }, places) : null,
       h("h1", {}, found.library_title ?? found.metadata.title ?? "（无标题）"),
       h("label", { for: "folder" }, "文件夹"),

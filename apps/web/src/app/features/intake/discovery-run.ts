@@ -82,7 +82,7 @@ export function discoveryConfirm(
 ): ConfirmOptions {
   return {
     title: "确认发现文献",
-    description: "新找到的文献先列为候选，不自动下载 PDF。",
+    description: "新找到的文献存入文献池，供搜索选取，不自动下载 PDF。",
     scope,
     // Known to be none: no service is named (the caller says why it cannot start).
     ...(sources?.length === 0

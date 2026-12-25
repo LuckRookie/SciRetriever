@@ -381,13 +381,13 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   },
   {
     id: "library-search-discovered",
-    name: "文献库 · 搜索结果（含候选）",
+    name: "文献库 · 搜索结果（含文献池）",
     route: route(
       "lib",
       `&query=${query({ text: "Synthetic", match_in: "all" })}`,
     ),
     interaction:
-      "搜索文献；第一页的候选的行排到前面，分别标为来自引用扩展、来自主题发现与没有来历（来历与排列为模拟）；指针停在第一行候选的文献上",
+      "搜索文献；第一页里文献池的行排到前面，分别标为来自引用扩展、来自主题发现与没有来历（来历与排列为模拟）；指针停在文献池的第一行上",
     // The sample's discovered papers have no discovery batch; the origins
     // are given in the service's shape for this page.
     prepare: async (p) => {
@@ -454,7 +454,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
       `&query=${query({ text: "Synthetic", match_in: "bibliography" })}`,
     ),
     interaction:
-      "搜索文献，文献库里有命中，候选在最近写入索引的一批命中里没有（扫描窗口与零结果均为模拟）",
+      "搜索文献，文献库里有命中，文献池在最近写入索引的一批命中里没有（扫描窗口与零结果均为模拟）",
     prepare: (p) => scanWindows(p, true),
     ready: '.library-window-end .ui-button:has-text("继续查更早的")',
   },

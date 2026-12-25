@@ -354,7 +354,7 @@ it("takes a paper out of the library to the candidates and adds it back from a s
     await p.getByRole("menuitem", { name: "移出文献库…", exact: true }).click();
     const confirm = p.getByRole("dialog", { name: "移出文献库", exact: true });
     expect(await confirm.textContent()).toContain(`《${title}》`);
-    expect(await confirm.textContent()).toContain("将变为候选");
+    expect(await confirm.textContent()).toContain("移出后回到文献池");
     expect(await confirm.textContent()).toContain("不会恢复原所在的文件夹");
     await confirm.getByRole("button", { name: "移出", exact: true }).click();
     await confirm.waitFor({ state: "detached" });
@@ -374,11 +374,11 @@ it("takes a paper out of the library to the candidates and adds it back from a s
     // A press on the count lists every candidate, the one just removed
     // among them; the search box there searches the candidates.
     await candidates.click();
-    await p.getByRole("heading", { name: "候选", exact: true }).waitFor();
+    await p.getByRole("heading", { name: "文献池", exact: true }).waitFor();
     await p.locator(`.paper-row[data-literature-id="${id}"]`).waitFor();
     expect(
       await p
-        .getByRole("searchbox", { name: "在「候选」里搜索", exact: true })
+        .getByRole("searchbox", { name: "在「文献池」里搜索", exact: true })
         .count(),
     ).toBe(1);
     await p.goBack();
