@@ -1,9 +1,22 @@
 import { originalPdfText } from "../../../../reading/marks.js";
+import { selectionLeft } from "../../../../reading/selection-hold.js";
 
 /** The text a selection may begin in on the PDF: a translated page, or an original's text layer. */
 const TEXT = ".ft-twin, .textLayer";
 const elementOf = (node: Node) =>
   node instanceof Element ? node : node.parentElement;
+/** Settles once no text is selected on the translated pages of `pages` (from 1). */
+export function twinSelectionLeft(
+  pages: readonly number[],
+  signal: AbortSignal,
+): Promise<void> {
+  const node = getSelection()?.anchorNode,
+    twin = node && elementOf(node)?.closest(".ft-twin"),
+    page = twin?.closest<HTMLElement>("[data-pdf-page]")?.dataset.pdfPage;
+  return twin && pages.includes(Number(page))
+    ? selectionLeft(twin, signal)
+    : Promise.resolve();
+}
 /**
  * Selecting and copying where the PDF's pages have translated pages beside
  * them, while `on`. Returns what stops it.

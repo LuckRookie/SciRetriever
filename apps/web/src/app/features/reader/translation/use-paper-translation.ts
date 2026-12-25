@@ -79,6 +79,13 @@ export function usePaperTranslation({
           : false,
       ),
   });
+  // The work on it ended since the last read: how it ended is read once more.
+  const { refetch } = query,
+    worked = useRef(working);
+  useEffect(() => {
+    if (worked.current && !working && version) void refetch();
+    worked.current = working;
+  }, [working, version, refetch]);
   // While a new text is only offered, the one on screen keeps the
   // translation it had: what is read of the new version is not its own.
   const [held, setHeld] = useState<{

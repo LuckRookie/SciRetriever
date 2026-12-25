@@ -38,7 +38,7 @@ import { draftNote } from "./draft-note.js";
 import {
   followTranslation,
   readTranslationUnits,
-  translationGrew,
+  grownBlocks,
   UNIT_LABELS,
   type TranslationUnit,
   type TranslationUnits,
@@ -330,14 +330,12 @@ export async function renderDocument(
     renew: async () => {
       const before = units;
       units = await loadUnits();
+      return grownBlocks(blocks(), unitsOf, before, growth.running());
+    },
+    put: (grown) => {
       if (textMode === "original") return;
       capture();
-      for (const el of blocks())
-        if (
-          translationGrew(unitsOf(el), before) ||
-          (!growth.running() && el.dataset.translation === "missing")
-        )
-          decorateTranslation(el);
+      for (const el of grown) decorateTranslation(el);
       layersView?.painted();
       keep();
       frame.onDocumentPaint?.();

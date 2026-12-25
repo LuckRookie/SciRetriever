@@ -9,6 +9,7 @@ import { useApi } from "../../../data/query.js";
 import { record } from "../../../data/wire.js";
 import { translationUnavailable } from "../../../strings.js";
 import type { FullTextMode } from "./fulltext-layer.js";
+import { twinSelectionLeft } from "./twin-selection.js";
 import { usePageGrowth } from "./use-page-growth.js";
 import { usePageSource } from "./use-page-source.js";
 
@@ -85,6 +86,7 @@ export function useFullTextTranslation(
     signal: () => abort.current?.signal,
     readPage,
     setPages,
+    free: twinSelectionLeft,
   });
   useEffect(() => {
     abort.current?.abort();

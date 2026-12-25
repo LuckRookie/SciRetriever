@@ -339,24 +339,26 @@ export function useProgress(store: ProgressStore = progress): ProgressSnapshot {
 }
 /**
  * The running item of this kind on this paper, for its starting button and
- * its row (“翻译中”, the stage in the material cell); null when none.
+ * its row (“翻译中”, the stage in the material cell); null when none. One on
+ * this paper alone says more of it than one over several.
  */
 export function useProgressOf(
   literatureId: string | null | undefined,
   kind?: string,
   store: ProgressStore = progress,
 ): ProgressItem | null {
-  const select = () =>
-    literatureId
-      ? (store
-          .get()
-          .items.find(
-            (item) =>
-              !isEnded(item) &&
-              item.literatureIds.includes(literatureId) &&
-              (kind === undefined || item.kind === kind),
-          ) ?? null)
-      : null;
+  const select = () => {
+    if (!literatureId) return null;
+    const on = store
+      .get()
+      .items.filter(
+        (item) =>
+          !isEnded(item) &&
+          item.literatureIds.includes(literatureId) &&
+          (kind === undefined || item.kind === kind),
+      );
+    return on.find((item) => item.literatureIds.length === 1) ?? on[0] ?? null;
+  };
   return useSyncExternalStore(store.subscribe, select, select);
 }
 

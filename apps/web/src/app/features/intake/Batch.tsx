@@ -1269,11 +1269,13 @@ export function BatchPage({ id }: { id: string }) {
             </Button>
             <Button
               disabledReason={
-                batch.estimates.parse === 0 ? "本批次无待解析的 PDF" : undefined
+                batch.full_text.obtained === 0
+                  ? "本批次的文献均无 PDF"
+                  : undefined
               }
               onPress={() => setParse(true)}
             >
-              解析全文 {batch.estimates.parse.toLocaleString()} 篇
+              解析全文
             </Button>
             <span className="ui-description">将联网，可能产生费用。</span>
           </div>
