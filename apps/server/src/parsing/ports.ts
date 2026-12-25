@@ -63,6 +63,8 @@ export class ParsingFailure extends Error {
     | "parser-stale"
     | "parser-publication";
   readonly source_type?: string;
+  /** Whether the parse service had taken the PDF on when it failed. */
+  readonly taken: boolean;
   constructor(
     code:
       | "parser-structure"
@@ -72,9 +74,11 @@ export class ParsingFailure extends Error {
       | "parser-stale"
       | "parser-publication",
     source_type?: string,
+    taken = false,
   ) {
     super("literature parsing failed");
     this.code = code;
+    this.taken = taken;
     if (source_type !== undefined) this.source_type = source_type;
   }
 }

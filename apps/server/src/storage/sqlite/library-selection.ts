@@ -48,6 +48,7 @@ interface ReadyDocument {
 /**
  * With a language, a paper is ready once its default text has the whole
  * translation (spec 9.11): one that is only parsed is still to be translated.
+ * A proofread text of the old format, without an arrangement, cannot be.
  */
 const readyDocument = (
   profile: string,
@@ -56,7 +57,7 @@ const readyDocument = (
   language === undefined
     ? { sql: CURRENT_PARSE_SQL, args: [profile] }
     : {
-        sql: `EXISTS(SELECT 1 FROM document_versions d JOIN document_defaults dd ON dd.document_version_id=d.document_version_id JOIN document_translations t ON t.document_version_id=d.document_version_id AND t.target_language=? AND t.status IN ('complete','same-language') WHERE d.source_asset_id=a.asset_id AND d.source_sha256=a.sha256 AND (d.schema_version=3 OR t.annotation_id=(SELECT s.annotation_id FROM structure_annotation_current s WHERE s.document_version_id=d.document_version_id)))`,
+        sql: `EXISTS(SELECT 1 FROM document_versions d JOIN document_defaults dd ON dd.document_version_id=d.document_version_id LEFT JOIN document_translations t ON t.document_version_id=d.document_version_id AND t.target_language=? AND t.status IN ('complete','same-language') WHERE d.source_asset_id=a.asset_id AND d.source_sha256=a.sha256 AND (d.schema_version=2 AND NOT EXISTS(SELECT 1 FROM archive_steps s WHERE s.literature_id=la.literature_id AND s.asset_id=a.asset_id AND s.step='arrange') OR t.document_version_id IS NOT NULL AND d.schema_version=3 OR t.annotation_id=(SELECT s.annotation_id FROM structure_annotation_current s WHERE s.document_version_id=d.document_version_id)))`,
         args: [language],
       };
 

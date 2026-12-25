@@ -127,7 +127,10 @@ export class TranslationProgress {
       return await work();
     } finally {
       release();
-      if (this.locks.get(key) === queued) this.locks.delete(key);
+      // One that gave up waiting leaves those before it at work.
+      void queued.then(() => {
+        if (this.locks.get(key) === queued) this.locks.delete(key);
+      });
     }
   }
 }

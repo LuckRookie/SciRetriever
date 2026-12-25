@@ -105,6 +105,7 @@ export function createMinerUProtocolTransport(
           fail();
         return response;
       };
+      let taken = false;
       try {
         const profile = parseRawParseProfile(
           input.headers["x-sciretriever-profile"] ?? "vlm-engine",
@@ -133,6 +134,7 @@ export function createMinerUProtocolTransport(
             )
           ).body,
         );
+        taken = true;
         const suffix = `tasks/${encodeURIComponent(current.id)}`;
         while (current.status !== "completed") {
           if (current.status === "failed") fail();
@@ -145,8 +147,12 @@ export function createMinerUProtocolTransport(
         check();
         if (isProxyUnavailable(error))
           throw new ParsingFailure("proxy-unavailable");
-        if (error instanceof ParsingFailure) throw error;
-        throw new ParsingFailure("parser-unavailable");
+        if (error instanceof ParsingFailure && !taken) throw error;
+        throw new ParsingFailure(
+          error instanceof ParsingFailure ? error.code : "parser-unavailable",
+          undefined,
+          taken,
+        );
       } finally {
         clearTimeout(timer);
       }

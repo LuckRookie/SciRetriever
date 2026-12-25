@@ -232,7 +232,7 @@ export async function readProcessingTaskWithEvents(
       .filter(
         (e) =>
           e.kind === "attempt-failed" ||
-          e.kind === "attempt-interrupted" ||
+          (e.kind === "attempt-interrupted" && !isWaitingFailure(e.payload)) ||
           e.kind === "processing-runtime-failed" ||
           ([
             "attempt-skipped",

@@ -61,12 +61,30 @@ export async function library(
   count: number,
   options: Parameters<typeof archiveFixture>[0] = {},
 ) {
-  const service = { up: true, parses: 0, failAfter: Infinity },
+  const service = {
+      up: true,
+      parses: 0,
+      failAfter: Infinity,
+      /** Requests that found it down. */
+      refused: 0,
+      /** The PDF that brings it down for a moment, and how often it did. */
+      breaking: "",
+      broken: 0,
+    },
     texts = new Map<string, string>(),
     parser = rawParserFixture({
       parse: async (request) => {
         if (service.parses >= service.failAfter) service.up = false;
-        if (!service.up) throw new ParsingFailure("parser-unavailable");
+        if (!service.up) {
+          service.refused++;
+          throw new ParsingFailure("parser-unavailable");
+        }
+        if (request.source_asset_id === service.breaking) {
+          service.broken++;
+          service.up = false;
+          setTimeout(() => (service.up = true), 30);
+          throw new ParsingFailure("parser-unavailable", undefined, true);
+        }
         service.parses++;
         const bytes = Buffer.from(texts.get(request.source_asset_id)!);
         return {

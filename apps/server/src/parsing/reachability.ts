@@ -62,24 +62,41 @@ export function createParserReachability(
   };
 }
 
-/** Tell a service that is down from a paper it could not parse. */
+/** A paper the service was lost with this many times is what brings it down. */
+const LOSSES_PER_PAPER = 5;
+/**
+ * Tell a service that is down from a paper it could not parse. One that the
+ * service keeps being lost with fails alone, or its task would wait and try
+ * it for ever; the times a paper only found the service away do not count.
+ * Counted in this process, for every way to a parse.
+ */
 export function tellUnreachable(
   inner: RawParserBackend,
   service: ParserReachability,
 ): RawParserBackend {
+  const losses = new Map<string, number>();
   return {
     identity: (profile) => inner.identity(profile),
     parseRaw: async (request, profile, signal) => {
+      const paper = `${request.source_asset_id}:${profile}`;
       try {
-        return await inner.parseRaw(request, profile, signal);
+        const output = await inner.parseRaw(request, profile, signal);
+        losses.delete(paper);
+        return output;
       } catch (error) {
         if (
           !signal?.aborted &&
           error instanceof ParsingFailure &&
           error.code === "parser-unavailable" &&
           !(await service.reachable(signal))
-        )
-          throw new ParserUnreachableError();
+        ) {
+          const lost = (losses.get(paper) ?? 0) + (error.taken ? 1 : 0);
+          losses.delete(paper);
+          if (lost < LOSSES_PER_PAPER) {
+            if (lost) losses.set(paper, lost);
+            throw new ParserUnreachableError();
+          }
+        }
         throw error;
       }
     },

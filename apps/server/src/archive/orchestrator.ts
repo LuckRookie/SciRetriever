@@ -689,6 +689,10 @@ export class ArchiveOrchestrator {
     }
     return this.summarize(id, vocabularyBefore);
   }
+  /** The library's own language, which archiving translates into. */
+  get language(): TranslationLanguage | undefined {
+    return this.runtime.translate?.language;
+  }
   /** The primary PDF of a paper, and what its current text has in a language (spec 9.11). */
   async textState(
     id: string,

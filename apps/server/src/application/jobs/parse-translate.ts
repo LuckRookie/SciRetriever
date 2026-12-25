@@ -17,8 +17,6 @@ class ParseTranslateError extends Error {
     this.name = "ParseTranslateError";
   }
 }
-/** A paper that met this many outages of the parse service may be what brings it down. */
-const OUTAGES_PER_PAPER = 5;
 
 /**
  * A task that parses and translates (spec 9.11): parsing is the first lane
@@ -28,12 +26,12 @@ const OUTAGES_PER_PAPER = 5;
 export function parseTranslateHandler(options: {
   readonly jobId: string;
   readonly language: TranslationLanguage;
-  readonly archive: Pick<ArchiveOrchestrator, "textState" | "translate">;
-  readonly documents: Pick<DocumentProcessingService, "parseDocuments">;
-  readonly repository: Pick<
-    ExecutionRepository,
-    "listAttempts" | "updateTarget"
+  readonly archive: Pick<
+    ArchiveOrchestrator,
+    "language" | "textState" | "translate"
   >;
+  readonly documents: Pick<DocumentProcessingService, "parseDocuments">;
+  readonly repository: Pick<ExecutionRepository, "updateTarget">;
   /** The paper has a full text to read; recorded once. */
   readonly published: (target: ExecutionTarget) => Promise<void>;
   readonly fail: (error: unknown, active: AbortSignal) => never;
@@ -128,17 +126,8 @@ export function parseTranslateHandler(options: {
             failure instanceof QueuePausedError &&
             failure.failure?.code === "parser-unavailable" &&
             failure !== outage
-          ) {
-            const met = (
-              await repository.listAttempts(target.target_id)
-            ).filter((a) => a.failure?.code === "parser-unavailable").length;
-            if (met >= OUTAGES_PER_PAPER)
-              return options.fail(
-                new ParseTranslateError("parser-unavailable"),
-                active,
-              );
+          )
             return await pauseWhenDrained(failure, active);
-          }
           throw failure;
         }
       }
@@ -150,8 +139,9 @@ export function parseTranslateHandler(options: {
         );
         if (outcome === "translated" || outcome === "skipped")
           return "completed";
-        // Being archived: the archive build translates it.
-        if (outcome === "archive-busy") return "skipped";
+        // Being archived: that translates it, into the library's own language.
+        if (outcome === "archive-busy" && language === archive.language)
+          return "skipped";
         throw new ParseTranslateError(
           outcome === "failed"
             ? (issues?.[0]?.reason ?? "translation-incomplete")

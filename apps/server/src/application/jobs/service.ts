@@ -1156,8 +1156,8 @@ export class ExecutionJobService {
               ...jobInput.policy,
               max_attempts: Math.max(
                 normalizeExecutionPolicy({}).max_attempts,
-                // Papers tried again after waiting for the parse service.
-                parse_only ? Math.min(2 * count, 100_000) : count,
+                // Each pause and restart takes attempts, as in other processing.
+                parse_only ? 100_000 : count,
               ),
             }
           : jobInput.policy;
@@ -1600,9 +1600,8 @@ export class ExecutionTaskService {
               outcome.skipped_reason !== "manual-pdf-required")
           ? null
           : completionFallback(goal));
-    const active = ["queued", "running"].includes(
-      (await this.repository.getJob(jobId))!.status,
-    );
+    const { status } = (await this.repository.getJob(jobId))!,
+      active = ["queued", "running"].includes(status);
     let result: ExecutionRunResult;
     let stage: ExecutionTarget["stage"];
     let disposition: ExecutionTarget["disposition"];
@@ -1626,7 +1625,24 @@ export class ExecutionTaskService {
       disposition = "failed";
       attemptStatus = "failed";
       eventKind = "attempt-failed";
-    } else if (outcome.partition === "interrupted") {
+    } else if (
+      failure?.code === "parser-unavailable" &&
+      (active || status === "paused")
+    ) {
+      // The parse service is away: the job waits for it, and so does every
+      // paper that was being parsed (spec 9.11). The first one pauses the job.
+      result = { target_id: row.target_id, outcome: "interrupted", failure };
+      stage = "queued";
+      disposition = "pending";
+      attemptStatus = "interrupted";
+      eventKind = active
+        ? "attempt-paused-for-assistance"
+        : "attempt-interrupted";
+      stopAdmission = true;
+    } else if (
+      outcome.partition === "interrupted" ||
+      failure?.code === "parser-unavailable"
+    ) {
       const previousAttempts = (
         await this.repository.listAttempts(row.target_id)
       ).length;
@@ -1639,14 +1655,6 @@ export class ExecutionTaskService {
       nextEligibleAt = retry
         ? new Date(Date.now() + retryDelay).toISOString()
         : null;
-    } else if (active && failure?.code === "parser-unavailable") {
-      // The parse service is away: the job waits for it (spec 9.11).
-      result = { target_id: row.target_id, outcome: "interrupted", failure };
-      stage = "queued";
-      disposition = "pending";
-      attemptStatus = "interrupted";
-      eventKind = "attempt-paused-for-assistance";
-      stopAdmission = true;
     } else if (outcome.partition === "skipped" && failure === null) {
       result = { target_id: row.target_id, outcome: "skipped", failure: null };
       stage = "skipped";
