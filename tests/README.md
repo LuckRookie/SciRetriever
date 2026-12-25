@@ -45,13 +45,9 @@ mkdir -p sandbox/cases sandbox/runs sandbox/reports
 
 ### 预算闸门
 
-[`scripts/test-guard.mjs`](../scripts/test-guard.mjs) 经 `vitest.config.mjs` 接入，任何经本仓库配置启动的 Vitest 运行（`pnpm test`、`vitest run`、`vitest related`、上面各级命令，不论 `--reporter` 怎么设）都先经过它。它拿到 Vitest 实际选中的文件，按 `test-tiers.json` 估算挨个跑的时间（未测量的按 30 秒计），在任何测试启动前拒绝：
+[`scripts/test-guard.mjs`](../scripts/test-guard.mjs) 经 `vitest.config.mjs` 接入，任何经本仓库配置启动的 Vitest 运行（`pnpm test`、`vitest run`、`vitest related`、上面各级命令，不论 `--reporter` 怎么设）都先经过它。它拿到 Vitest 实际选中的文件，按 `test-tiers.json` 估算挨个跑的时间（未测量的按 30 秒计），单次估计超过 20 分钟的，在任何测试启动前拒绝。
 
-- 单次估计超过 20 分钟；
-- 本检出最近 60 分钟内同一文件第 4 次启动；
-- 本检出最近 60 分钟内累计估计超过 60 分钟。
-
-账本在本检出的 `node_modules/.cache/sciretriever-tests/`，被拒的运行不记账；`CI=true` 时不拦也不记账。放宽方式写在拒绝消息里：`SCIRETRIEVER_TEST_BUDGET_MINUTES=<分钟>` 放宽单次与累计预算，`SCIRETRIEVER_TEST_REPEAT=1` 允许连跑。两者都要先向 Owner 说明耗时并取得同意；执行者被拒时写进回执，不自行放宽。
+它只防小改动跑大批量测试。跑几次、多久跑一次都不限：修缺陷要反复跑点名的那几个文件时，直接跑，不等（Owner 2026-12-25 取消了原来的每小时次数与累计时间上限）。`CI=true` 时不拦。放宽方式写在拒绝消息里：`SCIRETRIEVER_TEST_BUDGET_MINUTES=<分钟>`，要先向 Owner 说明耗时并取得同意；执行者被拒时写进回执，不自行放宽。
 
 ### 隔离清单
 

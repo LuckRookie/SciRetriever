@@ -104,6 +104,7 @@
     color: var(--fg);
   }
   .translation-text {
+    cursor: text;
     margin: 0;
     overflow: auto;
     color: var(--fg);
