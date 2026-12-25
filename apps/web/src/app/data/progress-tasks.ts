@@ -9,11 +9,13 @@ import { TRANSLATION_LANGUAGES } from "@sciretriever/contracts";
 import { errorMessage, processorName } from "../strings.js";
 import {
   operationLabels,
+  parserPaused,
+  parseTask,
   taskNotStarted,
   taskScope,
-  taskStateLabel,
   type TaskDetail,
 } from "./tasks.js";
+import { targetPhrase, taskCount, taskStage } from "./task-words.js";
 import { navigate } from "./url.js";
 import type { JsonRecord as Json } from "./wire.js";
 
@@ -23,6 +25,13 @@ import type { JsonRecord as Json } from "./wire.js";
  * are listed from the active task list. No push channel exists for task
  * progress, so the shell's paced poll of the active list drives this.
  */
+
+const object = (value: unknown): Json =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Json)
+    : {};
+const list = (value: unknown): readonly unknown[] =>
+  Array.isArray(value) ? value : [];
 
 /** How one kind of task reads when it ends; the generic line otherwise. */
 export type TaskEnding = (detail: TaskDetail) => {
@@ -74,6 +83,27 @@ export const stopAction = (taskId: string): ProgressAction => ({
   },
 });
 
+/** Where an administrator looks at the parsing service; null for the others. */
+let parserSettings: (() => void) | null = null;
+export const setParserSettings = (open: (() => void) | null) => {
+  parserSettings = open;
+};
+/**
+ * What can be done on a paused or interrupted task's item. One that waits
+ * for the parsing service goes on by itself (ADR 0089, 6): the way to the
+ * service for who runs it, and 停止; any other has its task to open.
+ */
+const heldActions = (job: Json): readonly ProgressAction[] => {
+  const id = String(job.job_id);
+  if (!parserPaused(job)) return [openTask(id)];
+  return [
+    ...(parserSettings ? [{ label: "前往设置", run: parserSettings }] : []),
+    stopAction(id),
+  ];
+};
+const isHeld = (job: Json) =>
+  job.status === "paused" || job.status === "interrupted";
+
 /** The item `itemId` now follows `taskId`; `ending` says its result. */
 export function followTask(
   itemId: string,
@@ -85,64 +115,6 @@ export function followTask(
   if (ending) endings.set(taskId, ending);
 }
 
-/**
- * The papers whose full text is published, as “全文 n” after a task's count
- * (page specs “任务”; technical 04 6.5 “两道”): only on a task that reports
- * it (an archive build) and only when it says more than the count, that is,
- * when it differs from the papers done in both lanes.
- */
-export function publishedCount(progress: unknown, done: number): number | null {
-  const value =
-    progress && typeof progress === "object"
-      ? (progress as Json).published
-      : undefined;
-  return typeof value === "number" && Number.isFinite(value) && value !== done
-    ? value
-    : null;
-}
-/** Real counts only: a task over one target has no count worth a bar. */
-export function taskCount(
-  job: Json,
-): { done: number; total: number; published?: number } | null {
-  const value =
-    job.progress && typeof job.progress === "object"
-      ? (job.progress as Json)
-      : null;
-  const total = Number(value?.total),
-    done = Number(value?.done);
-  if (!(Number.isFinite(total) && Number.isFinite(done) && total > 1))
-    return null;
-  const count = Math.min(done, total),
-    published = publishedCount(value, count);
-  return published === null
-    ? { done: count, total }
-    : { done: count, total, published };
-}
-/**
- * A target's stage while it runs, as “进行中” writes it (page specs: a
- * single-paper task by its stage, “排队 → 获取中 …”).
- */
-const TARGET_STAGES: Readonly<Record<string, string>> = {
-  queued: "排队中",
-  acquisition: "正在获取",
-  parsing: "正在解析 PDF",
-  analysis: "正在处理",
-  literature: "正在保存结果",
-};
-/** A task's stage from the list: queued, paused, or running (detail says more). */
-const taskStage = (job: Json) =>
-  job.status === "queued"
-    ? "排队中"
-    : job.status === "running"
-      ? "进行中"
-      : taskStateLabel(job);
-
-const object = (value: unknown): Json =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Json)
-    : {};
-const list = (value: unknown): readonly unknown[] =>
-  Array.isArray(value) ? value : [];
 /** An operation's action in the person's words. */
 function operationName(operation: Json): string {
   const request = object(operation.request);
@@ -278,7 +250,12 @@ export function progressSubject(job: Json): {
     const counted = papersCounted(job);
     return { title: counted ? `${name} · ${counted}` : name, paper: null };
   }
-  const name = selector.goal === "pdf" ? "获取 PDF" : "处理文献";
+  const name =
+    selector.goal === "pdf"
+      ? "获取 PDF"
+      : parseTask(job)
+        ? "解析全文"
+        : "处理文献";
   const input = object(selector.selector);
   if (input.kind === "literatures") {
     const distinct = new Set(list(input.literature_ids).map(String));
@@ -297,6 +274,24 @@ export function progressSubject(job: Json): {
         : name,
     paper: null,
   };
+}
+
+/** Which of the page's own kinds of work a server task is. */
+function taskKind(job: Json): string {
+  if (parseTask(job)) return "parse";
+  const selector = object(job.selector);
+  if (selector.goal === "pdf") return "acquire";
+  const operations = list(object(selector.request).operations).map(object);
+  if (
+    !operations.length ||
+    operations.some((o) => o.operation !== "build-archive")
+  )
+    return "task";
+  return operations.every(
+    (o) => typeof object(o.request).translate_only === "string",
+  )
+    ? "translate"
+    : "parse";
 }
 
 /**
@@ -318,18 +313,22 @@ export function syncActiveTasks(
     const count = taskCount(job);
     // Paused or interrupted by a person or a restart, never waiting for
     // one (ADR 0079): it stays among what runs, with the task to open.
-    const held = job.status === "paused" || job.status === "interrupted";
+    const actions = isHeld(job) ? heldActions(job) : [stopAction(id)];
     if (!item) {
       const started = Date.parse(String(job.started_at ?? job.created_at));
+      const subject = progressSubject(job);
       store.start({
-        ...progressSubject(job),
+        ...subject,
         stage: taskStage(job),
-        kind: "task",
+        kind: taskKind(job),
+        // The paper's own row and its reader show the work too, whoever
+        // started it.
+        literatureIds: subject.paper ? [subject.paper] : [],
         count,
         taskId: id,
         local: false,
         ...(Number.isFinite(started) ? { startedAt: started } : {}),
-        actions: [held ? openTask(id) : stopAction(id)],
+        actions,
       });
       continue;
     }
@@ -339,7 +338,8 @@ export function syncActiveTasks(
       // list only says queued or paused.
       ...(job.status === "running" ? {} : { stage: taskStage(job) }),
       ...(count ? { count } : {}),
-      actions: [held ? openTask(id) : stopAction(id)],
+      // One paper's actions come with its stage (“打开” once it can be read).
+      ...(count || isHeld(job) ? { actions } : {}),
     });
   }
   return store
@@ -367,13 +367,73 @@ export function detailProgress(detail: TaskDetail): {
         }
       : null;
   // The first target still under way: running, else the next in line.
-  const open = (target: Json) =>
-    typeof target.stage === "string" && target.stage in TARGET_STAGES;
+  const open = (target: Json) => targetPhrase(target) !== null;
   const target =
-    detail.targets.find((t) => t.status === "running" && open(t)) ??
-    detail.targets.find(open);
-  const stage = target ? TARGET_STAGES[String(target.stage)]! : null;
-  return { stage, count };
+    detail.targets.find(
+      (t) => (t.status === "running" || t.stage === "translating") && open(t),
+    ) ?? detail.targets.find(open);
+  return { stage: target ? targetPhrase(target) : null, count };
+}
+
+/** The task's only paper, by the task's targets; null over several. */
+const onlyPaper = (detail: TaskDetail): string | null => {
+  const id =
+    detail.targets.length === 1 ? detail.targets[0]!.literature_id : null;
+  return typeof id === "string" ? id : null;
+};
+/**
+ * A task that parses one paper whose steps its run knows (`task-run`): its
+ * detail has only one long stage for them all.
+ */
+export const hasSteps = (detail: TaskDetail): boolean =>
+  detail.job.status === "running" &&
+  taskKind(detail.job) === "parse" &&
+  !parseTask(detail.job);
+
+/**
+ * A followed task's detail was read: its item says where it is — the step
+ * the run names (`live`) before the target's stage — or why it waits, and
+ * ends with the task. One paper has “打开” from the moment its full text can
+ * be read; true when that moment is now.
+ */
+export function moveTask(
+  detail: TaskDetail,
+  live: string | null = null,
+  store: ProgressStore = shellProgress,
+): boolean {
+  const item = store.byTask(String(detail.job.job_id));
+  if (!item || isEnded(item)) return false;
+  if (isHeld(detail.job)) {
+    store.update(item.id, {
+      stage: taskStage(detail.job),
+      // Its count comes back with the list, once it runs again.
+      count: null,
+      actions: heldActions(detail.job),
+    });
+    return false;
+  }
+  if (detail.job.status !== "running") {
+    endTask(detail, store);
+    return false;
+  }
+  const { stage, count } = detailProgress(detail);
+  const paper = item.literatureIds[0] ?? item.paper ?? onlyPaper(detail),
+    progress = object(detail.progress);
+  const readable =
+    taskKind(detail.job) === "parse" &&
+    !!paper &&
+    Number(progress.total) === 1 &&
+    Number(progress.published) === 1;
+  const first = readable && !item.actions.some((a) => a.label === "打开");
+  store.update(item.id, {
+    ...((live ?? stage) ? { stage: (live ?? stage)! } : {}),
+    ...(count ? { count } : {}),
+    actions: [
+      ...(readable ? [openPaperAction(paper, "打开", { reader: "doc" })] : []),
+      stopAction(String(detail.job.job_id)),
+    ],
+  });
+  return first;
 }
 
 /**
@@ -410,6 +470,19 @@ export function unfinishedTargets(detail: TaskDetail): number {
 }
 
 const ACTIVE = new Set(["queued", "running", "paused", "interrupted"]);
+/** How one paper's full text ends when somewhere else started it: what is there to read. */
+function parsedEnding(detail: TaskDetail): ReturnType<TaskEnding> | null {
+  const paper = onlyPaper(detail);
+  if (!paper || taskKind(detail.job) !== "parse") return null;
+  return {
+    result: !parseTask(detail.job)
+      ? "已校对"
+      : object(detail.job.selector).translate
+        ? "已译完"
+        : "已解析",
+    actions: [openPaperAction(paper, "打开", { reader: "doc" })],
+  };
+}
 /** A followed task left the active list: end its item by what the task says. */
 export function endTask(
   detail: TaskDetail,
@@ -430,10 +503,11 @@ export function endTask(
         `已结束，${failed.toLocaleString()} 项未完成`,
         [openTask(taskId)],
       );
-    const end = ending?.(detail) ?? {
-      result: "已完成",
-      actions: [openTask(taskId)],
-    };
+    const end = ending?.(detail) ??
+      parsedEnding(detail) ?? {
+        result: "已完成",
+        actions: [openTask(taskId)],
+      };
     return store.finish(item.id, end.result, end.actions);
   }
   store.fail(

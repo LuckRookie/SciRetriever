@@ -6,15 +6,20 @@ import { estimateStageName } from "../../strings.js";
 import "./usage-estimate.css";
 
 const formatted = (range: unknown) =>
-  Array.isArray(range)
-    ? range.map((n) => Number(n).toLocaleString()).join("–")
-    : range && typeof range === "object" && "median" in range && "p90" in range
-      ? [range.median, range.p90]
-          .map((n) => Number(n).toLocaleString())
-          .filter((n, i, all) => i === 0 || n !== all[0])
-          .join("–")
-      : null;
-/** What one step will work through, in its own unit (“校订 24 页”). */
+  typeof range === "number"
+    ? range.toLocaleString()
+    : Array.isArray(range)
+      ? range.map((n) => Number(n).toLocaleString()).join("–")
+      : range &&
+          typeof range === "object" &&
+          "median" in range &&
+          "p90" in range
+        ? [range.median, range.p90]
+            .map((n) => Number(n).toLocaleString())
+            .filter((n, i, all) => i === 0 || n !== all[0])
+            .join("–")
+        : null;
+/** What one step will work through, in its own unit (“校对 24 页”). */
 function stepWork(
   step: Record<string, unknown>,
   basis: unknown,
@@ -67,6 +72,32 @@ function ArchiveEstimate({ value }: { value: Record<string, unknown> }) {
   );
 }
 
+/**
+ * “解析并翻译” (ADR 0089): how many papers, about how many pages (a paper
+ * not parsed yet is taken at the usual length), and what translating them
+ * will use. Parsing itself calls no model.
+ */
+function ParseEstimate({ value }: { value: Record<string, unknown> }) {
+  const total = record(value.total, "estimate total"),
+    input = formatted(total.input_tokens),
+    output = formatted(total.output_tokens);
+  return (
+    <section className="usage-estimate" aria-label="启动前用量预估">
+      <p>
+        {`${Number(value.count).toLocaleString()} 篇文献 · `}
+        {typeof value.total_pdf_pages === "number"
+          ? `约 ${value.total_pdf_pages.toLocaleString()} 页`
+          : "页数将在执行时核对"}
+      </p>
+      <p className="usage-estimate-total">
+        {input === null || output === null
+          ? "翻译用量暂时无法预估"
+          : `翻译约用 输入 ${input} / 输出 ${output} token`}
+      </p>
+    </section>
+  );
+}
+
 /** What every confirmation says when the estimate cannot be read. */
 export const ESTIMATE_UNAVAILABLE =
   "当前无法预估 token。仍可确认启动，实际用量记录在任务中。";
@@ -96,6 +127,7 @@ export function UsageEstimate({ request }: { request: unknown }) {
   const value = query.data;
   if (value.schema_version === 2 && value.kind === "archive")
     return <ArchiveEstimate value={value} />;
+  if (value.kind === "parse-documents") return <ParseEstimate value={value} />;
   return (
     <section className="usage-estimate" aria-label="启动前用量预估">
       <p>

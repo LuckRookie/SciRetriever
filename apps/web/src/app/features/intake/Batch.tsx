@@ -62,7 +62,7 @@ import { AcquireDialog } from "../library/AcquireDialog.js";
 import { errorMessage, intakeStrings, shortTime } from "../../strings.js";
 import { BatchBadge, Counts, MergedLine, PartsBar } from "./batch-parts.js";
 import { skippedByBatch } from "../../data/intake-drop.js";
-import { ParseDialog } from "./ParseDialog.js";
+import { ArchiveDialog, batchScope } from "../library/ArchiveDialog.js";
 import {
   LookupCounts,
   LookupFolders,
@@ -1273,7 +1273,7 @@ export function BatchPage({ id }: { id: string }) {
               }
               onPress={() => setParse(true)}
             >
-              解析并形成未校对的全文 {batch.estimates.parse.toLocaleString()} 篇
+              解析全文 {batch.estimates.parse.toLocaleString()} 篇
             </Button>
             <span className="ui-description">将联网，可能产生费用。</span>
           </div>
@@ -1330,7 +1330,10 @@ export function BatchPage({ id }: { id: string }) {
         />
       ) : null}
       {parse ? (
-        <ParseDialog batch={batch} onClose={() => setParse(false)} />
+        <ArchiveDialog
+          scope={batchScope(batch, () => openBatch(batch.batch_id))}
+          onClose={() => setParse(false)}
+        />
       ) : null}
       {withdrawing ? (
         <WithdrawDialog batch={batch} onClose={() => setWithdrawing(false)} />

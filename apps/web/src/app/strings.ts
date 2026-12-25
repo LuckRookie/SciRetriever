@@ -80,7 +80,7 @@ export const archiveStrings = {
   steps: {
     parse: "解析",
     arrange: "整理",
-    proofread: "校订",
+    proofread: "校对",
     render: "全文发布",
     translate: "翻译",
     align: "译文对应",
@@ -105,7 +105,7 @@ export const dropReasons: Readonly<Record<string, string>> = {
 
 /** Why a processing task left a paper untouched, with what to do next. */
 export const skipReasons: Readonly<Record<string, string>> = {
-  "needs-parse": "尚未解析 PDF。执行“解析全文”将先解析 PDF，再校订为全文。",
+  "needs-parse": "尚未解析 PDF。请解析全文。",
   "needs-pdf": "尚无 PDF，请获取或补充 PDF。",
   blocked: "前置步骤尚未完成，暂不能处理。",
   excluded: "文章性质为观点、评论、勘误或社论，不解析全文。",
@@ -153,7 +153,7 @@ export function problemPhrase(code: string): string | null {
         "needs-parse": "尚未解析 PDF",
         "parser-unavailable": "无法连接解析服务",
         "parse-failed": "PDF 解析未完成",
-        "proofread-incomplete": "校订未完成",
+        "proofread-incomplete": "校对未完成",
         "correction-model-unconfigured": "尚未配置矫正模型",
         "correction-budget-exhausted": "矫正预算已用尽",
         "page-content-missing": "有页面未解析出正文",
@@ -358,7 +358,7 @@ export const fullTextStrings = {
   pdfRetry: "重试",
   settingsTitle: "翻译",
   settingsDescription:
-    "解析全文的“翻译”步骤将校订后的全文逐段译为该语言，并保存到文献库；阅读页的“译文”“对照”与 PDF 的对照翻译均读取该译文。",
+    "解析时将全文逐段译为该语言，并保存到文献库；阅读页的“译文”“对照”与 PDF 的译文页均读取该译文。",
   settingsLanguage: "译文语言",
   settingsLanguageHelp:
     "在配置文件的 [translation] 一节修改 target_language，再点页头的“应用配置”。仅影响此后的解析全文，已有译文保留。",
@@ -435,7 +435,7 @@ export function layersAbsence(
   long = false,
 ): string | null {
   if (long) return "长文档暂不提供概览与脉络";
-  if (level !== "proofread") return "概览与脉络在解析全文时产生";
+  if (level !== "proofread") return "概览与脉络在校对全文时产生";
   if (summary?.state === "complete") return null;
   if (summary?.state === "stale") return "全文改过，概览与脉络还没有更新";
   if (summary?.state === "not-applicable")
@@ -445,25 +445,27 @@ export function layersAbsence(
   return "这篇解析全文时还没有产生概览与脉络；再解析一次全文即可补上";
 }
 /**
- * Why “译文” and “对照” cannot be chosen (reading-experience 9): no
- * translation yet — before the full text is parsed, or for a proofread text
- * parsed before translating was a step — the text is already in that
- * language, or the text was edited after it was translated. Null when there
- * is a translation to read. `level` is the full text's, null without one.
+ * Why “译文” and “对照” cannot be chosen (reading-experience 9): no full text
+ * yet, a full text without a translation in this language (`translatable`:
+ * it can be asked for here), the text already in that language, or a text
+ * edited after it was translated. Null when there is a translation to read.
+ * `level` is the full text's, null without one.
  */
 export function translationUnavailable(
   state: DocumentTranslationState | null,
   language: string,
   level: TextLevel | null = null,
+  translatable = false,
 ): string | null {
   if (state === "complete" || state === "partial") return null;
-  if ((state === "none" || state === null) && level === "proofread")
-    return "解析全文时尚未翻译；重新解析全文后可生成译文";
-  if (state === "same-language")
-    return `本文献原文即为${translationLanguageName(language)}`;
+  const name = translationLanguageName(language);
+  if (state === "same-language") return `本文献原文即为${name}`;
   if (state === "stale")
     return "全文已修改，译文尚未更新；重新解析全文后可更新译文";
-  return "译文在解析全文时产生";
+  if (level === null) return "尚无全文，解析后可读译文";
+  return translatable
+    ? `本文献尚无${name}译文，可在“更多 → 译文语言”中翻译`
+    : `本文献尚无${name}译文`;
 }
 
 const valueCheckReasons: Readonly<Record<string, string>> = {
@@ -709,9 +711,9 @@ const AGENT_STEP_NAMES: Readonly<Record<string, string>> = {
   "archive-parse": "解析",
   arrange: "整理",
   "archive-arrange": "整理",
-  proofread: "校订",
-  "archive-proofread": "校订",
-  proofreading: "校订",
+  proofread: "校对",
+  "archive-proofread": "校对",
+  proofreading: "校对",
   "archive-render": "全文发布",
   metadata: "书目",
   "archive-metadata": "书目",
@@ -773,7 +775,7 @@ export function estimateStageName(kind: string) {
         synthesis: "综合汇总",
         "mapped-documents": "逐篇阅读",
         arrange: "整理",
-        proofread: "校订",
+        proofread: "校对",
         render: "全文发布",
         translate: "翻译",
         align: "译文对应",

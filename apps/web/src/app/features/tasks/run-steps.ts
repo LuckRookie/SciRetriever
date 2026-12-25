@@ -1,10 +1,16 @@
 import { rows } from "../../data/archive.js";
 import { metadataTitleParts } from "../../data/library.js";
+import {
+  canonicalStep as canonical,
+  duration,
+  liveName,
+  stepName,
+  type LiveStep,
+} from "../../data/live-steps.js";
 import { record, type JsonRecord } from "../../data/wire.js";
-import { archiveStrings, processorName } from "../../strings.js";
+import { processorName } from "../../strings.js";
 import type { TitlePart } from "../../../reading/title.js";
 import { failureReason } from "./failure-words.js";
-import { duration } from "./TaskSummary.js";
 
 const count = new Intl.NumberFormat("zh-CN");
 
@@ -32,27 +38,7 @@ const MODEL_STEPS = new Set([
   "translate",
   "align",
 ]);
-/** `translate-ja` is a translation like any other. */
-const canonical = (step: unknown) =>
-  String(step).replace(/^(translate|align)-.+$/u, "$1");
 const SEVERITY = ["failed", "running", "pending", "unavailable", "done"];
-/** A step as “正在 …” says it, where its own name is a noun (“译文对应”). */
-const LIVE_NAMES: Readonly<Record<string, string>> = {
-  render: "发布全文",
-  metadata: "补全书目",
-  references: "关联引用",
-  tags: "标注标签",
-  align: "对应译文",
-};
-/** Where the step running now is (page specs “进行中”). */
-interface LiveStep {
-  /** The step's own name, “校订”, without its page count. */
-  readonly name: string;
-  /** Pages accepted and pages to do, for a step that goes page by page. */
-  readonly pages: { readonly done: number; readonly total: number } | null;
-  /** When this try of the step began: its row is written once as it starts. */
-  readonly since: number | null;
-}
 interface StepView {
   readonly step: string;
   readonly name: string;
@@ -98,12 +84,10 @@ export function stepLines(
       );
       const pages = last?.pages ? record(last.pages, "pages") : null;
       const stop = last?.stop ? record(last.stop, "stop") : null;
-      const plain: string =
-        archiveStrings.steps[step as keyof typeof archiveStrings.steps] ??
-        "处理";
+      const plain = stepName(step);
       let name = plain;
       if (step === "proofread" && pages && Number(pages.required) > 0)
-        name = `校订（${count.format(Number(pages.required))} 页）`;
+        name = `校对（${count.format(Number(pages.required))} 页）`;
       let text = "",
         failed = false;
       if (status === "failed") {
@@ -140,7 +124,7 @@ export function stepLines(
         Number(pages.unreviewed) > 0 &&
         !failed
       ) {
-        name = "校订";
+        name = "校对";
         text = `长文档，未逐页校对（${count.format(Number(pages.unreviewed))} 页）`;
       }
       steps.push({
@@ -152,7 +136,7 @@ export function stepLines(
         live:
           status === "running" && !ended
             ? {
-                name: LIVE_NAMES[step] ?? plain,
+                name: liveName(step),
                 pages:
                   pages && Number(pages.required) > 0
                     ? {
@@ -185,39 +169,6 @@ export function liveSteps(parts: ReturnType<typeof stepLines>): LiveStep[] {
   return parts.flatMap((part) =>
     part.steps.flatMap((s) => (s.live ? [s.live] : [])),
   );
-}
-
-/** Page n of the step: the accepted pages and one, never past the last. */
-const page = (pages: NonNullable<LiveStep["pages"]>) =>
-  Math.min(pages.done + 1, pages.total);
-
-/**
- * “正在校订 · 第 5 / 18 页”, “正在整理 · 已 38 秒” (page specs “进行中”);
- * steps running together each said, without seconds: “正在翻译 · 正在对应译文”.
- */
-export function livePhrase(lives: readonly LiveStep[], now: number): string {
-  const [live] = lives;
-  if (!live) return "";
-  if (lives.length > 1)
-    return lives
-      .map(
-        (l) =>
-          `正在${l.name}${l.pages ? ` 第 ${count.format(page(l.pages))} / ${count.format(l.pages.total)} 页` : ""}`,
-      )
-      .join(" · ");
-  if (live.pages)
-    return `正在${live.name} · 第 ${count.format(page(live.pages))} / ${count.format(live.pages.total)} 页`;
-  const spent = live.since === null ? 0 : now - live.since;
-  return spent >= 1000
-    ? `正在${live.name} · 已 ${duration(spent)}`
-    : `正在${live.name}`;
-}
-
-/** “校订 5 / 18 页” or “整理”: a paper's step in the line of papers in progress. */
-export function liveShort(live: LiveStep): string {
-  return live.pages
-    ? `${live.name} ${count.format(page(live.pages))} / ${count.format(live.pages.total)} 页`
-    : live.name;
 }
 
 /**
@@ -286,38 +237,4 @@ export function allReused(parts: ReturnType<typeof stepLines>): boolean {
     parts.length > 0 &&
     parts.every((p) => p.steps.every((s) => s.text === "复用"))
   );
-}
-
-/**
- * A target at work as task-run's first page names it for the whole task
- * (`active.items`): its title and every step it is on (`steps`; one `step`
- * from servers before them), the first one timed from when it began.
- */
-export function activeLive(entry: JsonRecord): {
-  title: TitlePart[];
-  lives: LiveStep[];
-} {
-  const since = Date.parse(String(entry.started_at));
-  const steps =
-    Array.isArray(entry.steps) && entry.steps.length
-      ? entry.steps.map((v) => record(v, "active step"))
-      : [{ step: entry.step, pages: entry.pages }];
-  return {
-    title: metadataTitleParts(entry.title),
-    lives: steps.map((value, i) => {
-      const step = canonical(value.step),
-        pages = value.pages ? record(value.pages, "pages") : null;
-      return {
-        name:
-          LIVE_NAMES[step] ??
-          archiveStrings.steps[step as keyof typeof archiveStrings.steps] ??
-          "处理",
-        pages:
-          pages && Number(pages.required) > 0
-            ? { done: Number(pages.accepted), total: Number(pages.required) }
-            : null,
-        since: i === 0 && !Number.isNaN(since) ? since : null,
-      };
-    }),
-  };
 }

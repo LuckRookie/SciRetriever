@@ -1,15 +1,10 @@
 import { Fragment } from "react";
 import { RichTitle } from "../../components/index.js";
 import { rows } from "../../data/archive.js";
+import { activeLive, livePhrase, liveShort } from "../../data/live-steps.js";
 import { record } from "../../data/wire.js";
 import { useTaskRun } from "./TaskRun.js";
-import {
-  activeLive,
-  liveShort,
-  livePhrase,
-  liveSteps,
-  stepLines,
-} from "./run-steps.js";
+import { liveSteps, stepLines } from "./run-steps.js";
 import { ReadNow, useReadable } from "./RunReadable.js";
 
 const count = new Intl.NumberFormat("zh-CN");
@@ -77,7 +72,7 @@ export function PaperNow({ id, now }: { id: string; now: number }) {
 }
 
 /**
- * “正在：《标题》 校订 5 / 18 页 · 《标题》 翻译、对应译文 · 等 2 篇” for a task over many
+ * “正在：《标题》 校对 5 / 18 页 · 《标题》 翻译、对应译文 · 等 2 篇” for a task over many
  * papers, from the whole task's targets at work (task-run's `active`), not
  * from the page of papers loaded below.
  */

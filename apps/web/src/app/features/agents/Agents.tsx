@@ -253,7 +253,7 @@ function byStep(sessions: readonly JsonRecord[]): [string, JsonRecord[]][] {
 }
 /**
  * One step's calls: a single call is one item; several (a page each for
- * 校订) fold under the step's name and count.
+ * 校对) fold under the step's name and count.
  */
 function StepGroup({
   name,

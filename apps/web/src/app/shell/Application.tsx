@@ -60,15 +60,19 @@ import {
   type LiteratureChoice,
 } from "../data/library.js";
 import { recordReadingOpen } from "../data/folders.js";
+import { readLiveStep } from "../data/live-steps.js";
+import { useAccount } from "../data/accounts.js";
 import {
   parseTaskDetail,
+  type TaskDetail,
   runningTaskCount,
   taskCountText,
 } from "../data/tasks.js";
-import { isEnded, progress, useProgress } from "../data/progress.js";
+import { isEnded, useProgress } from "../data/progress.js";
 import {
-  detailProgress,
-  endTask,
+  hasSteps,
+  moveTask,
+  setParserSettings,
   setTaskStop,
   syncActiveTasks,
 } from "../data/progress-tasks.js";
@@ -514,7 +518,7 @@ function Workspace({ api }: { api: ApiClient }) {
     for (const id of gone)
       void api
         .read(`/api/tasks/${encodeURIComponent(id)}`, controller.signal)
-        .then((value) => endTask(parseTaskDetail(value)))
+        .then((value) => moveTask(parseTaskDetail(value)))
         .catch(() => undefined);
     return () => controller.abort();
   }, [tasks.data, api]);
@@ -585,9 +589,22 @@ function Workspace({ api }: { api: ApiClient }) {
       }),
     [api, taskQueries],
   );
-  // A task without a count in the list (one paper, a recognition), started
-  // here or not: its detail gives the stage (“获取中”, “解析 PDF”) or the
-  // papers read so far.
+  // Who runs the parsing service is taken to it from a task that waits for it.
+  const runsParser = useAccount().data?.role !== "member";
+  useEffect(
+    () =>
+      setParserSettings(
+        runsParser
+          ? () =>
+              navigate({ view: "set", setting: "fulltext", literature: null })
+          : null,
+      ),
+    [runsParser],
+  );
+  // A task without a count in the list (one paper, a recognition, one that
+  // waits), started here or not: its detail gives the stage (“正在解析
+  // PDF”), the papers read so far or why it waits; one paper being
+  // proofread, its step from the task's run.
   const followed = working
     .filter((item) => item.taskId && !item.count)
     .map((item) => item.taskId!)
@@ -595,29 +612,33 @@ function Workspace({ api }: { api: ApiClient }) {
   const details = useQueries({
     queries: (followed ? followed.split(" ") : []).map((id) => ({
       queryKey: ["tasks", "progress", id],
-      queryFn: async ({ signal }: { signal: AbortSignal }) =>
-        parseTaskDetail(
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const detail = parseTaskDetail(
           await api.read(`/api/tasks/${encodeURIComponent(id)}`, signal),
-        ),
+        );
+        return {
+          detail,
+          live: hasSteps(detail) ? await readLiveStep(api, id, signal) : null,
+        };
+      },
       refetchInterval: (query: Parameters<typeof pacedInterval>[0]) =>
-        pacedInterval(query, 3000),
+        pacedInterval(
+          query,
+          // One that waits is looked at now and then.
+          (query.state.data as { detail: TaskDetail } | undefined)?.detail.job
+            .status === "paused"
+            ? 15_000
+            : 3000,
+        ),
     })),
   });
   const detailStamp = details.map((query) => query.dataUpdatedAt).join(" ");
   useEffect(() => {
-    for (const query of details) {
-      const detail = query.data;
-      if (!detail) continue;
-      const item = progress.byTask(String(detail.job.job_id));
-      if (!item) continue;
-      const { stage, count } = detailProgress(detail);
-      if (detail.job.status === "running")
-        progress.update(item.id, {
-          ...(stage ? { stage } : {}),
-          ...(count ? { count } : {}),
-        });
-      endTask(detail);
-    }
+    let readable = false;
+    for (const { data } of details)
+      if (data && moveTask(data.detail, data.live)) readable = true;
+    // A paper just became readable: the page it is open on shows its text.
+    if (readable) invalidateMaterials(taskQueries);
     // Each read's answer once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailStamp]);

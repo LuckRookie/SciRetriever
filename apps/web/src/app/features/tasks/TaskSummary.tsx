@@ -11,12 +11,15 @@ import {
   sourceName,
 } from "../../data/acquisition-wording.js";
 import { paperTitleParts, readLiterature } from "../../data/library.js";
-import { publishedCount } from "../../data/progress-tasks.js";
+import { duration } from "../../data/live-steps.js";
+import { taskCount, targetPhrase } from "../../data/task-words.js";
 import { useApi } from "../../data/query.js";
 import { navigate } from "../../data/url.js";
 import { record, type JsonRecord } from "../../data/wire.js";
 import {
   acquisitionTask,
+  parserPaused,
+  parseTask,
   taskLiteratureId,
   taskNotStarted,
   taskScope,
@@ -38,17 +41,6 @@ import { PaperNow, PapersNow } from "./RunNow.js";
 const count = new Intl.NumberFormat("zh-CN");
 const TERMINAL = ["completed", "cancelled", "failed", "interrupted"];
 
-/** “38 秒”, “4 分 7 秒”, “1 小时 3 分”: as precise as a person needs. */
-export function duration(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "—";
-  const s = Math.round(ms / 1000);
-  if (s < 1) return "不到 1 秒";
-  if (s < 60) return `${s} 秒`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return s % 60 ? `${m} 分 ${s % 60} 秒` : `${m} 分`;
-  const h = Math.floor(m / 60);
-  return m % 60 ? `${h} 小时 ${m % 60} 分` : `${h} 小时`;
-}
 const time = (value: string) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
@@ -140,6 +132,25 @@ const softwareLine = (n: number) =>
 /** Channels as ink shades, darkest for the one that delivered most. */
 const SHADES = [0.72, 0.52, 0.38, 0.28, 0.2];
 
+/** One paper parsed, and translated: where it is (ADR 0089). */
+function ParseNow({ task }: { task: TaskDetail }) {
+  const target = task.targets[0];
+  return (
+    <p className="task-summary-headline">
+      {parserPaused(task.job)
+        ? "尚未解析"
+        : ((target && targetPhrase(target)) ?? "排队中")}
+    </p>
+  );
+}
+function SummaryBar({ share }: { share: number }) {
+  return (
+    <span className="task-summary-progress" aria-hidden="true">
+      <i style={{ width: `${share * 100}%` }} />
+    </span>
+  );
+}
+
 /**
  * The first thing a task's details answer: how it went, how long it took and
  * where the results came from. Process detail follows below it.
@@ -164,11 +175,12 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
   const done = task.targets.filter((t) => t.stage === "completed").length,
     failed = task.targets.filter((t) => t.stage === "failed").length,
     skipped = task.targets.filter((t) => t.stage === "skipped").length,
+    dealt = done + failed + skipped,
     total = task.targets.length;
-  // A parse over many papers: the published full texts after the count, left
-  // out when they are the count (page specs “任务”, as in the task row).
-  const published =
-    total > 1 ? publishedCount(task.progress, done + failed + skipped) : null;
+  // Over many papers, the published full texts after the count, left out
+  // when they are the count, or both lanes of a parse that translates (page
+  // specs “任务”, as in the task row).
+  const counted = taskCount({ ...task.job, progress: task.progress });
   // Papers when every item is one; otherwise items.
   const unit =
     total > 0 && task.targets.every((t) => taskLiteratureId(task.job, t))
@@ -190,9 +202,7 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
           </>
         ) : (
           <>
-            {running
-              ? `已用时 ${duration(elapsed)}`
-              : `用时 ${duration(elapsed)}`}
+            {`${running ? "已" : ""}用时 ${duration(elapsed)}`}
             {when ? <span title={when.full}> · {when.text}</span> : null}
           </>
         )}
@@ -207,6 +217,8 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
             running={running}
             software={software.length}
           />
+        ) : running && total <= 1 && parseTask(task.job) ? (
+          <ParseNow task={task} />
         ) : running && total <= 1 && !acquisitionTask(task.job) ? (
           <PaperNow id={String(task.job.job_id)} now={now} />
         ) : (
@@ -217,21 +229,24 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
                 : "尚未开始"
               : running && total <= 1
                 ? "正在处理"
-                : running
-                  ? `已处理 ${count.format(done + failed + skipped)} / ${count.format(total)} ${unit}`
-                  : [
-                      done || !(failed || skipped)
-                        ? `${count.format(done)} ${unit}完成`
-                        : null,
-                      ...ended.groups.map(
-                        ([phrase, n]) => `${count.format(n)} ${unit}${phrase}`,
-                      ),
-                      softwareLine(software.length),
-                    ]
-                      .filter(Boolean)
-                      .join("，")}
-            {!idle && published !== null
-              ? ` · 全文 ${count.format(published)}`
+                : running && counted?.text
+                  ? counted.text
+                  : running
+                    ? `已处理 ${count.format(dealt)} / ${count.format(total)} ${unit}`
+                    : [
+                        done || !(failed || skipped)
+                          ? `${count.format(done)} ${unit}完成`
+                          : null,
+                        ...ended.groups.map(
+                          ([phrase, n]) =>
+                            `${count.format(n)} ${unit}${phrase}`,
+                        ),
+                        softwareLine(software.length),
+                      ]
+                        .filter(Boolean)
+                        .join("，")}
+            {!idle && counted?.published !== undefined
+              ? ` · 全文 ${count.format(counted.published)}`
               : null}
           </p>
         )}
@@ -253,11 +268,9 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
           </div>
         ) : null}
         {running && total > 1 ? (
-          <span className="task-summary-progress" aria-hidden="true">
-            <i
-              style={{ width: `${((done + failed + skipped) / total) * 100}%` }}
-            />
-          </span>
+          <SummaryBar
+            share={counted?.text ? counted.done / counted.total : dealt / total}
+          />
         ) : null}
         {running && total > 1 && !pdf ? (
           <PapersNow id={String(task.job.job_id)} />

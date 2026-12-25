@@ -114,7 +114,10 @@ export async function workspace(
       source_ids: [input.segments![0]!.segment_id],
       reason: null,
     }));
-    const query = await createQueryApplication(env.home);
+    // As the workbench does: its reads see a translation being made (ADR 0089).
+    const query = await createQueryApplication(env.home, {
+      ...("translating" in env.app ? { translating: env.app.translating } : {}),
+    } as Parameters<typeof createQueryApplication>[1]);
     dispose.push(() => query.close());
     const session = new ProductionWorkbenchSession(null, async () => {
       throw new Error("unexpected browser action");

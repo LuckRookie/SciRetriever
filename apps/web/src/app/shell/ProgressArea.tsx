@@ -128,8 +128,10 @@ function Item({
       </div>
       <p className="progress-item-status" role="status">
         <span>
-          {item.stage}
-          {item.count && item.state === "running"
+          {item.count?.text && item.state === "running"
+            ? item.count.text
+            : item.stage}
+          {item.count && !item.count.text && item.state === "running"
             ? ` ${item.count.done.toLocaleString()} / ${item.count.total.toLocaleString()}${
                 item.count.published !== undefined
                   ? ` · 全文 ${item.count.published.toLocaleString()}`

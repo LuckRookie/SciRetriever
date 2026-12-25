@@ -7,6 +7,7 @@ import { expect, it } from "vitest";
 import {
   anchorIndex,
   anchorRatio,
+  carriedPlace,
   nearestBlock,
   pdfToText,
   placeDelta,
@@ -179,4 +180,29 @@ it("reads as unremembered where storage is refused, and never throws", () => {
   ).not.toThrow();
   expect(recallReading("library", "paper", refusing).view).toBeNull();
   expect(recallReading("library", "paper", null).view).toBeNull();
+});
+
+it("carries the place into another version of the text by the block's region, never by a region that is the whole page (reading-experience 5.2)", () => {
+  // The draft's block, read a quarter of the way down.
+  const place = carriedPlace({
+    ratio: 0.25,
+    page: 2,
+    region: [100, 400, 480, 600],
+  })!;
+  expect(place).toMatchObject({ kind: "pdf", page: 2, ratio: 0.45 });
+  // The proofread text begins elsewhere; the same block is found, as far down.
+  const proofread: TextBlock[] = [
+    { start: 0, page: 1, region: [0, 0, 1000, 100] },
+    { start: 950, page: 2, region: [100, 100, 480, 390] },
+    { start: 1300, page: 2, region: [100, 400, 480, 600] },
+  ];
+  const found = pdfToText(proofread, place.page, place.ratio)!;
+  expect(found.index).toBe(2);
+  expect(found.ratio).toBeCloseTo(0.25);
+  // A page without places on it: the offset is the guide.
+  for (const region of [null, [0, 0, 1000, 1000]] as const)
+    expect(carriedPlace({ ratio: 0.25, page: 2, region })).toBeNull();
+  expect(
+    carriedPlace({ ratio: 0, page: null, region: [0, 0, 10, 10] }),
+  ).toBeNull();
 });

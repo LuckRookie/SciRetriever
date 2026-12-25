@@ -10,12 +10,14 @@ import {
   endTask,
   unfinishedTargets,
   followTask,
+  moveTask,
   paperSubject,
   progressSubject,
   syncActiveTasks,
-  taskCount,
+  setParserSettings,
   trackTask,
 } from "../src/app/data/progress-tasks.js";
+import { taskCount } from "../src/app/data/task-words.js";
 import {
   dropLabel,
   dropTarget,
@@ -471,4 +473,144 @@ it("counts a finished task's undone papers by each target's final state: an inte
   ).toBe(1);
   // A failure naming no listed target counts as it stands.
   expect(unfinishedTargets(detail([], [{}, { target_id: "gone" }]))).toBe(2);
+});
+
+/** A `parse-documents` task that translates (ADR 0089), as the server stores it. */
+const parseSelector = (ids: string[], translate = true) => ({
+  schema_version: 4,
+  goal: "parser",
+  parse_only: true,
+  ...(translate ? { translate: { target_language: "zh-Hans" } } : {}),
+  selector: { kind: "literatures", literature_ids: ids },
+});
+
+it("follows one paper parsed and translated by its real step, with 打开 from the moment its text can be read (ADR 0089)", () => {
+  const store = createProgressStore(clock().now);
+  const job = {
+    job_id: "job-t",
+    status: "running",
+    start_requested: true,
+    selector: parseSelector(["p1"]),
+    progress: { total: 1, done: 0, published: 0, translated: 0 },
+  };
+  // Started by someone else: the paper's row and its reader show it too.
+  syncActiveTasks([job], store);
+  expect(store.byTask("job-t")).toMatchObject({
+    title: "解析全文",
+    kind: "parse",
+    literatureIds: ["p1"],
+  });
+  const read = (target: object, progress: object, status = "running") =>
+    moveTask(
+      {
+        job: { ...job, status },
+        progress: { total: 1, done: 0, ...progress },
+        targets: [{ literature_id: "p1", ...target }],
+        failures: [],
+        skipped: [],
+        runtime_failure: null,
+      } as unknown as TaskDetail,
+      null,
+      store,
+    );
+  const item = () => {
+    const { stage, count, state, actions } = store.byTask("job-t")!;
+    return { stage, count, state, actions: actions.map((a) => a.label) };
+  };
+  expect(read({ status: "running", stage: "parsing" }, { published: 0 })).toBe(
+    false,
+  );
+  expect(item()).toEqual({
+    stage: "正在解析 PDF",
+    count: null,
+    state: "running",
+    actions: ["停止"],
+  });
+  // Readable now, said once; it waits for its turn to be translated.
+  const waiting = { status: "pending", stage: "translating" };
+  expect(read(waiting, { published: 1 })).toBe(true);
+  expect(item()).toMatchObject({
+    stage: "全文可读，正在翻译",
+    actions: ["打开", "停止"],
+  });
+  const at = { units: 40, translated: 12 };
+  expect(
+    read(
+      { status: "running", stage: "translating", translation: at },
+      { published: 1 },
+    ),
+  ).toBe(false);
+  expect(item().stage).toBe("全文可读，正在翻译 12 / 40 段");
+  read(
+    { status: "completed", stage: "translating", disposition: "completed" },
+    { published: 1, translated: 1, done: 1 },
+    "completed",
+  );
+  expect(item()).toEqual({
+    stage: "已译完",
+    count: null,
+    state: "done",
+    actions: ["打开"],
+  });
+});
+
+it("counts several papers in both lanes, and says why a task waits for the parsing service, with the way there for who runs it (ADR 0089)", () => {
+  const store = createProgressStore(clock().now);
+  const job = {
+    job_id: "job-m",
+    status: "running",
+    start_requested: true,
+    selector: parseSelector(["p1", "p2", "p3"]),
+    progress: { total: 20, done: 5, published: 8, translated: 5 },
+  };
+  expect(taskCount(job)).toEqual({
+    done: 5,
+    total: 20,
+    text: "全文 8 · 已译 5 / 20",
+  });
+  // Parsed only: one lane, as any other task.
+  expect(
+    taskCount({
+      selector: parseSelector(["p1", "p2"], false),
+      progress: { total: 20, done: 5 },
+    }),
+  ).toEqual({ done: 5, total: 20 });
+  syncActiveTasks([job], store);
+  expect(store.byTask("job-m")).toMatchObject({
+    title: "解析全文 · 3 篇",
+    literatureIds: [],
+    count: { text: "全文 8 · 已译 5 / 20" },
+  });
+  const paused = {
+    job: { ...job, status: "paused", pause_reason: "parser-unavailable" },
+    progress: job.progress,
+    targets: [],
+    failures: [],
+    skipped: [],
+    runtime_failure: null,
+  } as unknown as TaskDetail;
+  const labels = () => store.byTask("job-m")!.actions.map((a) => a.label);
+  moveTask(paused, null, store);
+  expect(store.byTask("job-m")).toMatchObject({
+    state: "running",
+    stage: "解析服务没有运行，恢复后自动继续",
+    count: null,
+  });
+  expect(labels()).toEqual(["停止"]);
+  let opened = 0;
+  setParserSettings(() => opened++);
+  try {
+    moveTask(paused, null, store);
+    expect(labels()).toEqual(["前往设置", "停止"]);
+    store.byTask("job-m")!.actions[0]!.run();
+    expect(opened).toBe(1);
+  } finally {
+    setParserSettings(null);
+  }
+  // The service is back: the list has it again, and its count.
+  syncActiveTasks([job], store);
+  expect(store.byTask("job-m")).toMatchObject({
+    count: { text: "全文 8 · 已译 5 / 20" },
+  });
+  expect(labels()).toEqual(["停止"]);
 });

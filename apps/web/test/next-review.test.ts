@@ -358,7 +358,7 @@ it(
       await field.fill(initial + "\n\nMy pending change.\n\n");
       await readerView(p, "doc");
       await p
-        .getByRole("dialog", { name: "保留未保存的校订？", exact: true })
+        .getByRole("dialog", { name: "保留未保存的校对？", exact: true })
         .getByRole("button", { name: "继续编辑", exact: true })
         .click();
       expect(await field.inputValue()).toContain("My pending change.");

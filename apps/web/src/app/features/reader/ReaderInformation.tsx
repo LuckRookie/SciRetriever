@@ -6,7 +6,7 @@ import {
   useFolders,
 } from "../library/Folders.js";
 import { MetadataFields } from "../archive/MetadataFields.js";
-import { StepActions } from "../archive/StepActions.js";
+import { ReaderNextStep } from "./ReaderNextStep.js";
 import { OperationDialog } from "../library/OperationDialog.js";
 import { useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -419,7 +419,9 @@ export function ReaderInformation({
     );
   // Archiving parses first when needed (Owner 2026-10-30): one next step.
   const next = status === "ASSET_READY" ? "archive" : null,
-    unparsed = next && detail.missing_step === "raw-parse";
+    unparsed = next && detail.missing_step === "raw-parse",
+    // With a full text to read, what is left to do is proofreading it.
+    proofreads = detail.text_level === "draft";
   // The supplements with a default text, each a line of its own.
   const supplements = detail.additional_assets.filter(
     (part) => !!part.default_text,
@@ -806,7 +808,7 @@ export function ReaderInformation({
             {/* Reading-experience 3.4: a draft takes no edits. */}
             {anyDraft ? (
               <p className="ui-description">
-                未校对的全文不接受改字，解析全文并校对后再修改
+                未校对的全文不接受改字，校对后再修改
               </p>
             ) : null}
           </Step>
@@ -851,36 +853,19 @@ export function ReaderInformation({
             ) : null}
           </>
         ) : null}
-        {next && maintenance ? (
-          <div className="reader-next-step">
-            <p>
-              {/* Reading-experience 3.4: what archiving adds to a draft. */}
-              {detail.text_level === "draft"
-                ? "已有未校对的全文，可阅读，并可运行只需全文的算子；解析全文后得到已校对的全文，可编辑文字、翻译和运行全部算子。"
-                : "解析全文后可阅读全文、翻译和运行算子。"}
-              {unparsed
-                ? "将使用 MinerU 解析版面，并调用模型校订全文、补全书目。"
-                : "将调用模型校订全文、补全书目。"}
-            </p>
-          </div>
-        ) : null}
         {maintenance ? (
-          <div className="reader-action-group">
-            {next ? (
-              <Button
-                variant={archivePrimaryElsewhere ? "text" : "primary"}
-                onPress={() => setOperation(next)}
-              >
-                解析全文
-              </Button>
-            ) : null}
-            <StepActions id={id} />
-          </div>
+          <ReaderNextStep
+            id={id}
+            level={next ? (detail.text_level ?? null) : undefined}
+            quiet={archivePrimaryElsewhere}
+            onStart={() => setOperation(next)}
+          />
         ) : null}
         {operation ? (
           <OperationDialog
             ids={[id]}
             kind={operation}
+            mode={proofreads ? "proofread" : "translate"}
             onClose={() => setOperation(null)}
           />
         ) : null}

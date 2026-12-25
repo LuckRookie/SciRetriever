@@ -42,6 +42,19 @@ export function quotaPaused(job: {
 }
 /** What 额度已用完 says when hovered (page specs “任务与 Agent 会话”). */
 export const QUOTA_PAUSE_NOTE = "管理员调高额度或下月初会自动继续";
+/**
+ * Paused because the parsing service does not answer (ADR 0089, 6): no
+ * paper failed; the service looks again every minute and the task goes on
+ * by itself, so a person can only cancel it.
+ */
+export function parserPaused(job: {
+  readonly status?: unknown;
+  readonly pause_reason?: unknown;
+}): boolean {
+  return job.status === "paused" && job.pause_reason === "parser-unavailable";
+}
+/** What “等待解析服务” stands for, wherever a whole sentence fits. */
+export const PARSER_PAUSE_NOTE = "解析服务没有运行，恢复后自动继续";
 /** A task that was saved and never asked to start: queued, not waiting its turn. */
 export function taskNotStarted(job: {
   readonly status?: unknown;
@@ -60,6 +73,7 @@ export function taskStateLabel(job: {
 }): string {
   if (taskNotStarted(job)) return "未启动";
   if (quotaPaused(job)) return "额度已用完";
+  if (parserPaused(job)) return "等待解析服务";
   const value = String(job.status);
   return statusLabels[value] ?? value;
 }
@@ -80,7 +94,7 @@ export function taskActions(
 ): TaskAction[] {
   const status = String(job.status);
   if (taskNotStarted(job)) return ["start", "cancel"];
-  if (quotaPaused(job)) return ["cancel"];
+  if (quotaPaused(job) || parserPaused(job)) return ["cancel"];
   if (status === "queued" || status === "running") return ["pause", "cancel"];
   if (status === "paused" || status === "interrupted")
     return ["resume", "cancel"];
@@ -176,6 +190,20 @@ export const operationLabels: Readonly<Record<string, string>> = {
   "duplicate-scan": "扫描疑似重复",
 };
 
+/**
+ * A `parse-documents` task: “解析并翻译” or “只解析” (ADR 0089), the full
+ * text formed for a scope of papers, not a paper's whole archive.
+ */
+export function parseTask(job: { readonly selector?: unknown }): boolean {
+  const selector = job.selector as Json | null | undefined;
+  return (
+    !!selector &&
+    typeof selector === "object" &&
+    selector.goal !== "pdf" &&
+    selector.parse_only === true
+  );
+}
+
 /** The range a scoped PDF task fixed at creation: on the job in lists, inside its selector in detail. */
 export function taskScope(job: {
   readonly scope?: unknown;
@@ -261,7 +289,12 @@ function taskSubject(job: Json): TaskSubject | string {
     return { name, paper: null, scope: `${operations.length} 项` };
   }
   const input = record(selector.selector ?? {}, "literature selector");
-  const name = selector.goal === "pdf" ? "获取 PDF" : "文献处理";
+  const name =
+    selector.goal === "pdf"
+      ? "获取 PDF"
+      : parseTask(job)
+        ? "解析全文"
+        : "文献处理";
   let scope = "文献批次";
   if (input.kind === "query") {
     const query = record(input.query, "task query");
@@ -337,7 +370,7 @@ export interface TaskDetail {
     readonly skipped: readonly (readonly [string, number])[];
   };
   readonly job: Json;
-  /** `{total, done, published?}` as the task list reads it; absent on older servers. */
+  /** `{total, done, published?, translated?}` as the task list reads it; absent on older servers. */
   readonly progress?: Json;
   /** Someone asked the task to start (31.1); false on servers and tasks from before it. */
   readonly start_requested: boolean;

@@ -162,7 +162,7 @@ export function ProofreadEditor({
         return;
       }
       if (response.saved !== true || typeof response.proofread_id !== "string")
-        throw new Error("未收到校订保存确认，草稿仍保留。请检查网络后重试。");
+        throw new Error("未收到校对保存确认，草稿仍保留。请检查网络后重试。");
       setDirty(false);
       const rebuilt = record(response.rebuild, "rebuild");
       setMessage(
@@ -213,7 +213,7 @@ export function ProofreadEditor({
       const rebuilt = record(response.rebuild, "rebuild");
       setMessage(
         pending.length
-          ? `已恢复并锁定。第 ${pending.map((p) => p + 1).join("、")} 页重新校订后，方可出现在全文中。`
+          ? `已恢复并锁定。第 ${pending.map((p) => p + 1).join("、")} 页重新校对后，方可出现在全文中。`
           : rebuilt.status === "failed"
             ? "已恢复并锁定；全文未重新生成，可从“单步处理”发布全文。"
             : "已恢复并锁定，全文已重新生成。",
@@ -232,7 +232,7 @@ export function ProofreadEditor({
       // Followed in “进行中” to its end (page specs “进行中”).
       await trackTask(
         {
-          title: "重新校订",
+          title: "重新校对",
           paper: id,
           stage: "排队中",
           kind: "proofread",
@@ -252,15 +252,15 @@ export function ProofreadEditor({
             }),
           ),
         {
-          noTask: "无待重新校订的页",
+          noTask: "无待重新校对的页",
           ending: () => ({
-            result: "已重新校订",
+            result: "已重新校对",
             actions: [openPaperAction(id, "打开", { reader: "doc" })],
           }),
         },
       );
       setPendingPages([]);
-      setMessage("仅重新校订待处理的页，其余页沿用；进度见“进行中”。");
+      setMessage("仅重新校对待处理的页，其余页沿用；进度见“进行中”。");
       invalidateMaterials(queries);
     } catch (error) {
       setFailure(errorMessage(error));
@@ -287,7 +287,7 @@ export function ProofreadEditor({
         <h2>编辑全文</h2>
         <div className="form-actions">
           <SegmentedControl
-            label="校订显示"
+            label="校对显示"
             value={preview ? "preview" : "edit"}
             onChange={(v) => setPreview(v === "preview")}
             items={[
@@ -321,7 +321,7 @@ export function ProofreadEditor({
             isDisabled={!api.workspace.capabilities.maintenance}
             onPress={() => void continueProofread()}
           >
-            重新校订 {pendingPages.length} 页（调用模型）
+            重新校对 {pendingPages.length} 页（调用模型）
           </Button>
         ) : null}
         {showDropped && dropped.error ? (
@@ -435,7 +435,7 @@ export function ProofreadEditor({
         ) : null}
       </div>
       <Dialog
-        title="保留未保存的校订？"
+        title="保留未保存的校对？"
         isOpen={leave}
         onOpenChange={(open) => {
           if (!open) decide(false);

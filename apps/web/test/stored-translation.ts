@@ -24,11 +24,23 @@ interface Segment {
  */
 export async function storedTranslation(
   page: Page,
-  options: { state: DocumentTranslationState; missing?: number } = {
+  options: {
+    state: DocumentTranslationState;
+    missing?: number;
+    /** What the paragraphs say, in their order; the fixture's own past them. */
+    words?: readonly string[];
+  } = {
     state: "partial",
   },
 ) {
   const fake = {
+    /**
+     * Being translated right now (ADR 0089): the first `done` of `units`
+     * paragraphs are; null once it is not.
+     */
+    live: null as { done: number; units: number } | null,
+    /** The text level it was translated from, on servers that say it. */
+    from: null as "draft" | "proofread" | null,
     state: options.state,
     language: "zh-Hans" as const,
     /** The `text` of each translated `slice` asked for. */
@@ -42,20 +54,29 @@ export async function storedTranslation(
       .filter((s) => TRANSLATABLE.has(s.kind))
       .map((s, i) => {
         const text = s.kind === "text" ? texts++ : -1;
-        const missing =
-          fake.state === "partial" && text === (options.missing ?? 1);
+        const missing = fake.live
+          ? i >= fake.live.done
+          : fake.state === "partial" && text === (options.missing ?? 1);
         return {
           unit_id: s.segment_id,
           segment_ids: [s.segment_id],
           translation:
             fake.state === "same-language" || missing
               ? null
-              : s.kind === "heading"
-                ? `标题译文 ${i}`
-                : `段落译文 ${i}：在给定条件下测得的数值及其不确定度。`,
+              : (options.words?.[i] ??
+                (s.kind === "heading"
+                  ? `标题译文 ${i}`
+                  : `段落译文 ${i}：在给定条件下测得的数值及其不确定度。`)),
         };
       });
   };
+  /** The marks a reply carries besides its state (technical 04 §9.11). */
+  const origin = () => ({
+    ...(fake.live ? { in_progress: true } : {}),
+    ...(fake.from && fake.state !== "none" && fake.state !== "stale"
+      ? { source_level: fake.from }
+      : {}),
+  });
   const listed = () =>
     fake.state === "none" || fake.state === "stale" ? [] : units();
   await page.route(
@@ -91,10 +112,12 @@ export async function storedTranslation(
       value.result.translation = {
         target_language: asked,
         state: has ? fake.state : "none",
-        units: all.length,
-        translated: has
-          ? listed().filter((u) => u.translation !== null).length
-          : 0,
+        units: fake.live?.units ?? all.length,
+        translated: !has
+          ? 0
+          : (fake.live?.done ??
+            listed().filter((u) => u.translation !== null).length),
+        ...(has ? origin() : {}),
       };
       if ("translation_languages" in value.result)
         value.result.translation_languages =
@@ -127,6 +150,7 @@ export async function storedTranslation(
             machine_translation: true,
             target_language: asked,
             state: has ? fake.state : "none",
+            ...(has ? origin() : {}),
             units: list,
             total: list.length,
             next_cursor: null,
@@ -188,7 +212,7 @@ export async function storedTranslation(
             page_count: 1,
             pages: [{ page_index: 0, blocks: 1, saved: true }],
           };
-      summary.state = fake.state;
+      Object.assign(summary, { state: fake.state }, origin());
       await route.fulfill({ json: { summary } });
     },
   );
@@ -381,7 +405,13 @@ export const LAYOUT_KEY = "ab".repeat(32);
 export async function translatedLayout(
   page: Page,
   options: {
-    pages: ReturnType<typeof layoutPage>[];
+    pages:
+      | ReturnType<typeof layoutPage>[]
+      | (() => ReturnType<typeof layoutPage>[]);
+    /** The key as it stands: a translation being made has another one as it grows. */
+    key?: () => string;
+    /** Holds each clean page's reply. */
+    held?: () => Promise<void>;
     clean?: Buffer | ((page: number) => Buffer);
     fail?: { status: number; reason: string };
     delay?: number;
@@ -408,9 +438,12 @@ export async function translatedLayout(
         .map(Number);
       await route.fulfill({
         json: {
-          key: LAYOUT_KEY,
+          key: options.key?.() ?? LAYOUT_KEY,
           rule_version: "translated-page-v7",
-          pages: options.pages.filter((p) => p.page >= from! && p.page <= to!),
+          pages: (typeof options.pages === "function"
+            ? options.pages()
+            : options.pages
+          ).filter((p) => p.page >= from! && p.page <= to!),
         },
       });
     },
@@ -421,6 +454,7 @@ export async function translatedLayout(
       const url = new URL(route.request().url());
       asked.clean.push(url);
       const n = Number(url.searchParams.get("page") ?? 1);
+      await options.held?.();
       const clean =
         typeof options.clean === "function"
           ? options.clean(n)

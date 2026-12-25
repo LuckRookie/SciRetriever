@@ -4,7 +4,6 @@ import {
   type DocumentResource,
   type DocumentReadRequestMap,
   type DocumentReadResultMap,
-  type DocumentTranslationResult,
   utf8Indexer,
 } from "@sciretriever/contracts";
 import {
@@ -33,9 +32,17 @@ import {
   describeVersion,
   forgetDocumentRead,
   readDocument,
-  readDocumentTranslation,
   readResourceBytes,
 } from "./transport.js";
+import { draftNote } from "./draft-note.js";
+import {
+  followTranslation,
+  readTranslationUnits,
+  translationGrew,
+  UNIT_LABELS,
+  type TranslationUnit,
+  type TranslationUnits,
+} from "./translation-units.js";
 import { READER_PROBE, probeCount } from "./probe.js";
 import { keptRead } from "./session-cache.js";
 import {
@@ -47,7 +54,7 @@ import {
   textToPdf,
   type TextBlock,
 } from "./anchor.js";
-import { appendTitle, titleParts } from "./title.js";
+import { appendTitle, sameTitle, titleParts } from "./title.js";
 import {
   documentMarkdown as markdown,
   markdown as plainMarkdown,
@@ -165,7 +172,7 @@ export async function renderDocument(
   // Reading-experience 9: the reading asked for, shown when this version has
   // a translation to read; else the original, the choice kept as it was.
   const translationSummary = described.translation ?? null;
-  const language = translationSummary?.target_language ?? null;
+  let language = translationSummary?.target_language ?? null;
   let textMode: DocumentTextMode =
     translationSummary?.state === "complete" ||
     translationSummary?.state === "partial"
@@ -183,17 +190,6 @@ export async function renderDocument(
     article.append(title);
     documentTitle = title;
   }
-  /** Titles compared as a reader sees them: case, spacing, a final stop aside. */
-  const sameTitle = (a: string, b: string) => {
-    const plain = (text: string) =>
-      text
-        .normalize("NFKC")
-        .replace(/\s+/gu, " ")
-        .trim()
-        .replace(/[.。:：]$/u, "")
-        .toLowerCase();
-    return !!plain(a) && plain(a) === plain(b);
-  };
   // Reading-experience 3.4: the text's level. A draft says so above the text,
   // scrolling with it, never dismissed; a long document (ADR 0055) only in
   // the page header, so the one fact is written once.
@@ -201,14 +197,9 @@ export async function renderDocument(
   frame.onTextLevel?.(
     level === "proofread" && described.long_document ? "long" : level,
   );
-  if (level === "draft") {
-    const note = document.createElement("p");
-    note.className = "reading-long-document";
-    note.dataset.origin = "machine";
-    note.setAttribute("role", "note");
-    note.textContent = "全文 · 未校对：文字可能含解析错误；以 PDF 为准";
-    article.append(note);
-  }
+  const note =
+    level === "draft" ? draftNote(textMode, frame.onProofread) : null;
+  if (note) article.append(note.element);
   layer.append(article);
   const urls = new Map<string, string>(),
     inFlight = new Map<string, Promise<string>>();
@@ -317,32 +308,40 @@ export async function renderDocument(
     jumpRevision = 0;
   const rendered: { html: string; element: HTMLElement }[] = [];
   const blocks = () => rendered.map((r) => r.element);
-  type Unit = DocumentTranslationResult["units"][number];
   /** The stored translation by every segment it covers; null until read. */
-  let units: Map<string, Unit> | null = null;
-  const labels = frame.textLabels ?? {
-    untranslated: "未译",
-    marks: (count: number) => `批注 ${count}`,
-    marksAction: (count: number) => `本段有 ${count} 条批注`,
-    loadFailed: "未读取到译文，已按原文显示。",
-  };
+  let units: TranslationUnits | null = null;
+  const labels = frame.textLabels ?? UNIT_LABELS;
+  const loadUnits = () =>
+    readTranslationUnits(ctx, docId, askedLanguage, (l) => (language = l));
   /**
    * Reads the version's translation, kept once read; false when it could
    * not be read. A failure is read again on a later use, after a pause
    * (`keptRead`), and said once.
    */
   const readUnits = keptRead(async () => {
-    const list = await readDocumentTranslation(
-      ctx,
-      docId,
-      undefined,
-      askedLanguage,
-    );
-    const map = new Map<string, Unit>();
-    for (const unit of list)
-      for (const id of unit.segment_ids) map.set(id, unit);
-    units = map;
+    units = await loadUnits();
     return true;
+  });
+  // ADR 0089: what is translated meanwhile shows in its block, in place.
+  const growth = followTranslation({
+    summary: translationSummary,
+    signal: ctx.signal,
+    read: () => !!units,
+    renew: async () => {
+      const before = units;
+      units = await loadUnits();
+      if (textMode === "original") return;
+      capture();
+      for (const el of blocks())
+        if (
+          translationGrew(unitsOf(el), before) ||
+          (!growth.running() && el.dataset.translation === "missing")
+        )
+          decorateTranslation(el);
+      layersView?.painted();
+      keep();
+      frame.onDocumentPaint?.();
+    },
   });
   let unitsFailure: unknown = null;
   const ensureUnits = () =>
@@ -416,11 +415,11 @@ export async function renderDocument(
     };
   };
   /** The translation units a block holds: those whose first segment starts in it. */
-  const unitsOf = (el: HTMLElement): Unit[] => {
+  const unitsOf = (el: HTMLElement): TranslationUnit[] => {
     if (!units) return [];
     const start = Number(el.dataset.byteStart),
       end = Number(el.dataset.byteEnd),
-      found: Unit[] = [];
+      found: TranslationUnit[] = [];
     for (
       let i = segmentFrom(start);
       i < segments.length && segments[i]!.start_utf8 < end;
@@ -447,7 +446,7 @@ export async function renderDocument(
    * translation's are bytes of each unit's translation, found in that
    * unit's elements. A pair is kept when both its sides are found.
    */
-  const alignBlock = (el: HTMLElement, list: readonly Unit[]) => {
+  const alignBlock = (el: HTMLElement, list: readonly TranslationUnit[]) => {
     const start = Number(el.dataset.byteStart),
       end = Number(el.dataset.byteEnd),
       from = textAt(start),
@@ -595,7 +594,8 @@ export async function renderDocument(
             ? () => alignBlock(el, done)
             : null,
         );
-        if (el.dataset.translation === "missing") {
+        // Still being translated: the original, with nothing said of it.
+        if (el.dataset.translation === "missing" && !growth.running()) {
           const label = document.createElement("span");
           label.className = "reading-untranslated";
           label.dataset.origin = "machine";
@@ -958,6 +958,7 @@ export async function renderDocument(
     capture();
     textMode = mode;
     article.dataset.textMode = mode;
+    note?.say(textMode);
     for (const block of blocks()) decorateTranslation(block);
     layersView?.setText(mode);
     layersView?.painted();
@@ -966,6 +967,7 @@ export async function renderDocument(
     frame.onDocumentPaint?.();
     return true;
   };
+  frame.refreshTranslation = growth.refresh;
   frame.revealInBilingual = async (start) => {
     frame.beforeJump?.();
     await frame.setTextMode!("bilingual");
@@ -1539,6 +1541,7 @@ export async function renderDocument(
   if (textMode !== "original" && !(await ensureUnits())) {
     textMode = "original";
     article.dataset.textMode = textMode;
+    note?.say(textMode);
   }
   await load();
   do {

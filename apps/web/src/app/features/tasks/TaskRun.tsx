@@ -9,6 +9,8 @@ import {
 } from "../../components/index.js";
 import { archiveQuery, rows } from "../../data/archive.js";
 import { metadataTitleParts } from "../../data/library.js";
+import { duration, livePhrase } from "../../data/live-steps.js";
+import { targetPhrase } from "../../data/task-words.js";
 import { pacedInterval } from "../../data/polling.js";
 import { useApi } from "../../data/query.js";
 import { record, type JsonRecord } from "../../data/wire.js";
@@ -22,10 +24,9 @@ import {
 } from "../../strings.js";
 import { operationLabels, targetStatusLabel } from "../../data/tasks.js";
 import { failureCode, failureReason } from "./failure-words.js";
-import { duration, useNow } from "./TaskSummary.js";
+import { useNow } from "./TaskSummary.js";
 import {
   allReused,
-  livePhrase,
   liveSteps,
   paperElapsed,
   runTitle,
@@ -99,9 +100,12 @@ export function TaskUsage({ id }: { id: string }) {
 export function TaskRun({
   id,
   targets = true,
+  at,
 }: {
   id: string;
   targets?: boolean;
+  /** The task's targets as its detail reads them: what each is doing now. */
+  at: readonly JsonRecord[];
 }) {
   const query = useTaskRun(id);
   if (query.isPending) return <Skeleton label="正在读取运行过程" />;
@@ -127,6 +131,7 @@ export function TaskRun({
                 key={String(item.target_id)}
                 id={id}
                 item={item}
+                now={at.find((t) => t.target_id === item.target_id)}
                 ended={ended}
                 // One paper is shown opened once ended; while it runs, the
                 // summary block above already lists its steps.
@@ -210,15 +215,28 @@ const openResult = (result: JsonRecord) =>
     { clearSource: true },
   );
 
+/**
+ * What a paper without steps of its own is at, as one parsed and translated:
+ * its stage, said while it waits to be translated too, for it can be read
+ * by then.
+ */
+const standing = (item: JsonRecord, target: JsonRecord | undefined) =>
+  (target?.stage === "translating" ? targetPhrase(target) : null) ??
+  targetStatusLabel(item.status) ??
+  (target ? targetPhrase(target) : null) ??
+  "处理中";
+
 /** One paper: title, result, time and what can be done; opened, its steps. */
 function RunRow({
   id,
   item,
+  now: target,
   ended,
   opened,
 }: {
   id: string;
   item: JsonRecord;
+  now: JsonRecord | undefined;
   ended: boolean;
   opened: boolean;
 }) {
@@ -261,7 +279,7 @@ function RunRow({
   ) : lives.length ? (
     livePhrase(lives, now)
   ) : (
-    (targetStatusLabel(item.status) ?? "处理中")
+    standing(item, target)
   );
   const expandable = parts.length > 0;
   return (
