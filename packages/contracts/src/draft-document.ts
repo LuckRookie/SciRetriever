@@ -87,9 +87,15 @@ export interface DraftDifference {
   readonly text_layer: string;
   readonly other_page_index: number | null;
 }
+/** Drafts made before 2026-12-25 keep the rule they were made with. */
+export const DRAFT_BREAK_RULES = [
+  "paragraph-break-v3",
+  "draft-paragraph-break-v1",
+] as const;
+export type DraftBreakRule = (typeof DRAFT_BREAK_RULES)[number];
 export interface DraftMethod {
   readonly chrome: "page-chrome-v1";
-  readonly breaks: "paragraph-break-v3";
+  readonly breaks: DraftBreakRule;
   readonly reading_order: boolean;
   readonly comparison: "draft-compare-v1";
   readonly builder: "draft-leaves-v1";
@@ -107,7 +113,7 @@ export type DraftOperation =
       readonly leaf_ids: readonly string[];
       readonly joiners: readonly string[];
       readonly source: "program";
-      readonly rule: "paragraph-break-v3";
+      readonly rule: DraftBreakRule;
     };
 export interface DraftContent {
   readonly schema_version: 1;
@@ -209,7 +215,6 @@ export function parseDraftMethod(value: unknown): DraftMethod {
   ]);
   if (
     r.chrome !== "page-chrome-v1" ||
-    r.breaks !== "paragraph-break-v3" ||
     typeof r.reading_order !== "boolean" ||
     r.comparison !== "draft-compare-v1" ||
     r.builder !== "draft-leaves-v1"
@@ -217,7 +222,7 @@ export function parseDraftMethod(value: unknown): DraftMethod {
     fail();
   return {
     chrome: r.chrome,
-    breaks: r.breaks,
+    breaks: choice(r.breaks, DRAFT_BREAK_RULES),
     reading_order: r.reading_order,
     comparison: r.comparison,
     builder: r.builder,
@@ -284,6 +289,7 @@ export function parseDraftContent(value: unknown): DraftContent {
   });
   const retained = new Set<string>(leaves.map((l) => l.leaf_id));
   if (retained.size !== leaves.length) fail();
+  const method = parseDraftMethod(r.method);
   const claimed = new Set<string>(),
     dropped = new Set<string>();
   const operations = array(r.operations, (v): DraftOperation => {
@@ -314,7 +320,7 @@ export function parseDraftContent(value: unknown): DraftContent {
     if (
       o.kind !== "merge" ||
       o.source !== "program" ||
-      o.rule !== "paragraph-break-v3" ||
+      o.rule !== method.breaks ||
       ids.length < 2 ||
       joiners.length !== ids.length - 1 ||
       new Set(ids).size !== ids.length ||
@@ -327,7 +333,7 @@ export function parseDraftContent(value: unknown): DraftContent {
       leaf_ids: ids,
       joiners,
       source: "program",
-      rule: "paragraph-break-v3",
+      rule: method.breaks,
     };
   });
   if (dropped.size + leaves.length !== source_blocks.length) fail();
@@ -346,7 +352,7 @@ export function parseDraftContent(value: unknown): DraftContent {
     },
     page_layer_sha256: hash(r.page_layer_sha256),
     pages,
-    method: parseDraftMethod(r.method),
+    method,
     draft_method_sha256: hash(r.draft_method_sha256),
     source_blocks,
     operations,

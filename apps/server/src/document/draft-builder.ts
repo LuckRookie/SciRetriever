@@ -31,12 +31,8 @@ import {
   prepareArrangementSource,
   ArchiveTextError,
 } from "../archive/text-source.js";
-import {
-  arrangementLeafId,
-  PARAGRAPH_BREAK_RULE,
-} from "../archive/arrangement.js";
+import { arrangementLeafId } from "../archive/arrangement.js";
 import { programChromeDrops, CHROME_RULE } from "../archive/preprocess.js";
-import { paragraphBreakEvidenceForBody } from "../archive/paragraph-breaks.js";
 import { READING_ORDER_ENABLED } from "../archive/reading-order.js";
 import type { ProofreadInputReader } from "../proofread/draft.js";
 import { renderLeafPayload } from "../archive/render.js";
@@ -46,6 +42,11 @@ import { alignReviewTokens, reviewTokens } from "../proofread/page-review.js";
 import { textTokens } from "../proofread/suspects.js";
 import { parserMarkdownReferences } from "../parsing/markdown-resources.js";
 import { pdfPageText, type PdfPageInspection } from "../browser/pdf-region.js";
+import {
+  DRAFT_BREAK_RULE,
+  DRAFT_SKIPPED_TYPES,
+  draftParagraphGroups,
+} from "./draft-breaks.js";
 import {
   MAX_DOCUMENT_MARKDOWN_BYTES,
   MAX_DOCUMENT_STRUCTURE_BYTES,
@@ -73,7 +74,7 @@ export const currentDraftMethod = (
   correctReadingOrder = READING_ORDER_ENABLED,
 ): DraftMethod => ({
   chrome: CHROME_RULE,
-  breaks: PARAGRAPH_BREAK_RULE,
+  breaks: DRAFT_BREAK_RULE,
   reading_order: correctReadingOrder,
   comparison: DRAFT_COMPARISON,
   builder: DRAFT_BUILDER,
@@ -303,7 +304,7 @@ export async function renderDraftContent(
             .some(
               (l) =>
                 !dropped.has(l.leaf_id) &&
-                !["image", "table", "footnote", "caption"].includes(l.type),
+                !DRAFT_SKIPPED_TYPES.includes(l.type),
             ))
       )
         throw new DraftBuildError("source-integrity");
@@ -601,40 +602,9 @@ export async function buildDraftDocument(
         });
       }
     }
-    const body = (leaf: ArrangementLeaf) =>
-      !dropped.has(leaf.leaf_id) && leaf.type === "text";
-    const evidence = paragraphBreakEvidenceForBody(source, all, body, (l) =>
-      dropped.has(l.leaf_id),
+    const groups = await draftParagraphGroups(source, all, dropped, (i) =>
+      checkpoint(i, signal),
     );
-    const groups: string[][] = [];
-    let previous: ArrangementLeaf | undefined,
-      group: string[] | undefined,
-      skipped: ArrangementLeaf[] = [];
-    for (const [i, leaf] of all.entries()) {
-      await checkpoint(i, signal);
-      if (!body(leaf)) {
-        if (
-          dropped.has(leaf.leaf_id) ||
-          ["footnote", "image", "table", "caption"].includes(leaf.type)
-        )
-          skipped.push(leaf);
-        else {
-          previous = undefined;
-          group = undefined;
-          skipped = [];
-        }
-        continue;
-      }
-      if (previous && evidence(previous, leaf, skipped).automatic) {
-        if (!group) {
-          group = [previous.leaf_id];
-          groups.push(group);
-        }
-        group.push(leaf.leaf_id);
-      } else group = undefined;
-      previous = leaf;
-      skipped = [];
-    }
     const byId = new Map(all.map((l) => [l.leaf_id, l]));
     for (const ids of groups)
       operations.push({
@@ -646,7 +616,7 @@ export async function buildDraftDocument(
             byId.get(ids[i]!)!.original_text.trimEnd().endsWith("-") ? "" : " ",
           ),
         source: "program",
-        rule: PARAGRAPH_BREAK_RULE,
+        rule: DRAFT_BREAK_RULE,
       });
     const value: DraftContent = {
       schema_version: 1,

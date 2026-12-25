@@ -4,6 +4,11 @@ import { pageColumns, columnFor } from "./reading-order.js";
 const terminal = /[.?!:;。？！：；]["'”’»)\]）】]*$/u;
 const label =
   /^(?:\(?(?:[a-zA-Z]|\d{1,3})[.)]\s|[•●▪*-]\s|(?:fig(?:ure)?\.?|table|scheme|chart)\s*\d+[a-z]?[.:]|\[\d+\]|\d+\.\s)/iu;
+export const endsSentence = (text: string) => terminal.test(text);
+/** Not a list item, caption, reference entry, link or address. */
+export const startsAsProse = (text: string) =>
+  !label.test(text.trimStart()) &&
+  !/^(?:https?:|doi:|\S+@)/iu.test(text.trimStart());
 export function paragraphBreakEvidence(
   source: ArchiveTextSource,
   leaves: readonly ArrangementLeaf[],
@@ -48,10 +53,7 @@ export function paragraphBreakEvidenceForBody(
       : undefined;
   };
   const prose = (l: ArrangementLeaf) =>
-    body(l) &&
-    l.type === "text" &&
-    !label.test(l.original_text.trimStart()) &&
-    !/^(?:https?:|doi:|\S+@)/iu.test(l.original_text.trimStart());
+    body(l) && l.type === "text" && startsAsProse(l.original_text);
   const measured = leaves.filter(
     (l) => prose(l) && (geometry(l)?.line_count ?? 0) >= 3,
   );
