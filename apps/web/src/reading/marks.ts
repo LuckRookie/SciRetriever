@@ -332,9 +332,22 @@ function contextSkipping(range: Range, root: Node, skip: string) {
 function context(range: Range, root: Node) {
   return contextSkipping(range, root, NOT_AUTHOR);
 }
-/** Pointer moves are read once per frame; selection and clicks after the press settles. */
+/** The selection when it lies in `body`; one in the translation card is not to be marked. */
+function selectedIn(body: HTMLElement): Range | null {
+  const selection = getSelection(),
+    range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  return range && body.contains(range.commonAncestorContainer) ? range : null;
+}
+
+/**
+ * The pointer over a surface: moves are read once per frame, selection and
+ * clicks after the press settles. A new selection begun there lets the one
+ * before go at once: its bar and its translation lie over the page, and a
+ * drag that met them would end inside them.
+ */
 function pointerTracking(
   body: HTMLElement,
+  events: MarkSurfaceEvents,
   handlers: {
     move(event: PointerEvent): void;
     up(event: PointerEvent, moved: boolean): void;
@@ -365,11 +378,14 @@ function pointerTracking(
   body.addEventListener("pointermove", move, { passive: true });
   body.addEventListener("pointerdown", press);
   body.addEventListener("pointerup", release);
+  const selecting = () => events.selection(null);
+  body.addEventListener("selectstart", selecting);
   return () => {
     cancelAnimationFrame(frame);
     body.removeEventListener("pointermove", move);
     body.removeEventListener("pointerdown", press);
     body.removeEventListener("pointerup", release);
+    body.removeEventListener("selectstart", selecting);
   };
 }
 
@@ -810,7 +826,7 @@ export function createPdfMarkSurface(
     el: HTMLElement;
     pointer: number;
   } | null = null;
-  const stopTracking = pointerTracking(body, {
+  const stopTracking = pointerTracking(body, events, {
     down(event) {
       if (event.button !== 0) return;
       const page = (event.target as Element).closest<HTMLElement>(
@@ -1477,7 +1493,7 @@ export function createDocumentMarkSurface(
     hot = id;
     paintHighlights();
   };
-  const stopTracking = pointerTracking(body, {
+  const stopTracking = pointerTracking(body, events, {
     move(event) {
       if (event.buttons) return;
       const id = hitTest(event);
@@ -1527,9 +1543,9 @@ export function createDocumentMarkSurface(
       registry.delete("mark-preview");
       for (const c of COLORS) registry.delete(`mark-preview-${c}`);
       body.classList.toggle("marks-previewing", !!color);
-      const selection = getSelection();
-      if (!color || !selection?.rangeCount) return;
-      const highlight = new Highlight(selection.getRangeAt(0).cloneRange());
+      const range = selectedIn(body);
+      if (!color || !range) return;
+      const highlight = new Highlight(range.cloneRange());
       highlight.priority = 2;
       registry.set(`mark-preview-${color}`, highlight);
       painted.set(`mark-preview-${color}`, highlight);

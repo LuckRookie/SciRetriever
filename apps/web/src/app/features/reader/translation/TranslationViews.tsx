@@ -11,6 +11,7 @@ import {
 import { copyText } from "../../../../browser-platform.js";
 import { fullTextStrings } from "../../../strings.js";
 import { useAnchored } from "../marks/MarkOverlays.js";
+import { selectWithin } from "./card-selection.js";
 import type { ReaderTranslation, TranslationEntry } from "./use-translation.js";
 import "./translation.css";
 
@@ -120,8 +121,15 @@ export function TranslationPopover({
       data-dragging={dragging || undefined}
       data-moved={!!popupAt || undefined}
       style={{ left: place?.left ?? -9999, top: place?.top ?? -9999 }}
-      // Pressing here must keep the selection it translates.
-      onPointerDown={(event) => event.preventDefault()}
+      // Pressing here must keep the selection it translates; its own words
+      // are selected and copied like any text.
+      onPointerDown={(event) => {
+        const words = (event.target as Element).closest<HTMLElement>(
+          ".translation-text",
+        );
+        if (words && event.button === 0) selectWithin(words, event.nativeEvent);
+        else event.preventDefault();
+      }}
     >
       <header
         className="translation-handle"
