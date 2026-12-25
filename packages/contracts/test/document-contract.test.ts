@@ -217,6 +217,12 @@ describe("Draft contracts are explicitly versioned", () => {
       leaves: [],
     };
     expect(parseDraftContent(value)).toEqual(value);
+    // Drafts of either paragraph rule are read; a rule nobody knows is not.
+    const later = {
+      ...value,
+      method: { ...value.method, breaks: "draft-paragraph-break-v1" },
+    };
+    expect(parseDraftContent(later)).toEqual(later);
     for (const bad of [
       { ...value, pages: [{ page_index: 1, kind: "text-layer" }] },
       {
@@ -224,6 +230,7 @@ describe("Draft contracts are explicitly versioned", () => {
         pages: [{ page_index: 0, kind: "text-layer", text: "not stored here" }],
       },
       { ...value, method: { ...value.method, comparison: "future-rule" } },
+      { ...value, method: { ...value.method, breaks: "future-rule" } },
       {
         ...value,
         leaves: [

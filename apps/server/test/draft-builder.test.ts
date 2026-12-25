@@ -609,6 +609,101 @@ it("keeps a measured layout candidate for model review separate in the draft", a
   expect(b.structure.segments).toHaveLength(5);
 });
 
+const paragraphs = async (values: readonly Block[]) =>
+  (await (await fixture(values)).build()).structure.segments.length;
+
+it("joins an unfinished paragraph over a page or column whatever its next part starts with", async () => {
+  const across = [
+    ["two peaks at 0.5 and", "1.7 eV below the maximum."],
+    ["a lower-lying dark state ($\\tau =$", "90 ps, which decays slowly."],
+    ["but not on the", "$\\mathrm{C}(100)$ dihydride surface."],
+    ["the performed time-dependent DFT", "(TDDFT) simulations agree."],
+    ["measured for both of the", "Mössbauer parameters."],
+  ] as const;
+  for (const [left, right] of across) {
+    expect(
+      await paragraphs([
+        { text: left, page: 0 },
+        { text: "Downloaded by a reader", type: "aside", page: 0 },
+        { text: right, page: 1 },
+      ]),
+    ).toBe(2);
+    // The abstract over both columns hides the gutter from the shared rule.
+    expect(
+      await paragraphs([
+        { text: "A whole abstract.", bbox: [80, 100, 920, 300] },
+        { text: left, bbox: [80, 600, 480, 900] },
+        { text: right, bbox: [510, 500, 920, 900] },
+      ]),
+    ).toBe(2);
+    // The same words within one column stay two paragraphs.
+    expect(
+      await paragraphs([
+        { text: left, bbox: [80, 100, 480, 400] },
+        { text: right, bbox: [80, 420, 480, 700] },
+      ]),
+    ).toBe(2);
+  }
+});
+
+it("keeps apart over a page what ended, and what is not the same paragraph", async () => {
+  const apart = [
+    ["These complexes were studied.[48,57]", "We propose another route."],
+    ["This was reported. $^{23,24}$", "Networks address this issue."],
+    ["attributed to another state.34", "Further states were found."],
+    ["the noncovalent interactions between", "${}^{a}$ Reaction conditions."],
+    ["as identified by the", "Notes. From left to right: name of the lines."],
+    ["the balance constraint holds for", "4.1.6 Implications for learning."],
+    ["the zone is given in", "The slope of the calculated path is low."],
+    ["shown in the Figure", "TABLE II. The energy difference."],
+  ] as const;
+  for (const [left, right] of apart)
+    expect(
+      await paragraphs([
+        { text: left, page: 0 },
+        { text: right, page: 1 },
+      ]),
+      left,
+    ).toBe(2);
+});
+
+it("takes a last line that stops short, or a lone line, as the paragraph's end", async () => {
+  // Lines are given in thousandths of the page, as widths of a full column.
+  const joined = async (widths: readonly number[], right: string) => {
+    const f = await fixture([
+      { text: "Department of Chemistry, Mexico", bbox: [100, 100, 900, 300] },
+      { text: right, page: 1 },
+    ]);
+    f.pages[0] = {
+      ...f.pages[0]!,
+      layout: {
+        width: 595,
+        height: 842,
+        items: [
+          // A full line elsewhere in the column gives the column its width.
+          [100, 500, 800],
+          ...widths.map((width, line) => [100, 110 + 20 * line, width]),
+        ].map(([x, y, width]) => ({
+          bbox: [
+            x! * 0.595,
+            y! * 0.842,
+            (x! + width!) * 0.595,
+            (y! + 12) * 0.842,
+          ] as const,
+          font_size: 10,
+          font: "Synthetic",
+          length: 20,
+        })),
+      },
+    };
+    return (await f.build()).structure.segments.length === 1;
+  };
+  expect(await joined([800, 800], "Robotic telescopes observe.")).toBe(true);
+  expect(await joined([800, 200], "Robotic telescopes observe.")).toBe(false);
+  expect(await joined([800], "Robotic telescopes observe.")).toBe(false);
+  expect(await joined([800], "telescopes observe.")).toBe(true);
+});
+
 it("keeps skipped floats out of a merged paragraph and preserves the hyphen seam", async () => {
   const f = await fixture([
     { text: "anti-", page: 0 },
@@ -621,7 +716,7 @@ it("keeps skipped floats out of a merged paragraph and preserves the hyphen seam
   );
   expect(b.content.operations.find((o) => o.kind === "merge")).toMatchObject({
     source: "program",
-    rule: "paragraph-break-v3",
+    rule: "draft-paragraph-break-v1",
     joiners: [""],
   });
 });

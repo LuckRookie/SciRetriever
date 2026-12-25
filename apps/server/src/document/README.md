@@ -6,6 +6,7 @@
 
 - [limits.ts](limits.ts)：发布和读取共享的正文、结构字节上限。
 - [draft-builder.ts](draft-builder.ts)：独立的初稿纯构建器；从调用方给定的 raw reader、PDF 页面检查与固定资产声明形成 Markdown、结构、核对依据、差异与表示身份。只读取输入，不写库、发布或调用模型。`rebuildDraftDocument` 仅凭固定引用与初稿内容重建，不访问页面工具或原始区块文件。
+- [draft-breaks.ts](draft-breaks.ts)：初稿里相邻两块正文是不是断开的一段（规则见技术规格 04 · 8.2）；版面边界的共用判定在 `archive/paragraph-breaks.ts`，建档整理不用这里的规则。
 - [draft-publication.ts](draft-publication.ts)：核验指定原始解析与固定 PDF，复用逐页校订的页面工具，调用纯构建器，以 create-if-absent 发布不可变内容、正文、结构并沿用原始图片。同事务登记版本、事实、当前指针及默认关系；相同身份复用。每个资产串行，取消保留已提交事实，关闭中断并等在途清理；索引请求失败只记录警告。
 - [proofread-builder.ts](proofread-builder.ts)：历史 complete 校订版本到 v2 结构的确定性构建，保存区块 ID、页码与区域。
 - [service.ts](service.ts)：`document parse` 的操作边界。本次部署 profile 发布或复用成功后形成初稿；其它 profile 或本次失败不回退旧原始解析。逐 profile 的回执之外返回独立 `draft`，初稿失败不改变解析结果。
