@@ -104,13 +104,13 @@ export const ESTIMATE_UNAVAILABLE =
 /** While the estimate is read. */
 export const ESTIMATE_PENDING = "正在核对历史用量与复用情况…";
 
-/** Informational estimate only; execution still needs the enclosing explicit confirmation. */
-export function UsageEstimate({ request }: { request: unknown }) {
+/** The estimate of a request, read once for whoever asks for it. */
+export function useUsageEstimate(request: unknown) {
   const api = useApi();
   const normalized = JSON.stringify(request, (key, value) =>
     ["idempotency_key", "name"].includes(key) ? undefined : value,
   );
-  const query = useQuery({
+  return useQuery({
     queryKey: ["usage-estimate", normalized],
     enabled: !!request,
     retry: false,
@@ -120,6 +120,11 @@ export function UsageEstimate({ request }: { request: unknown }) {
         record(v, "usage estimate"),
       ),
   });
+}
+
+/** Informational estimate only; execution still needs the enclosing explicit confirmation. */
+export function UsageEstimate({ request }: { request: unknown }) {
+  const query = useUsageEstimate(request);
   if (!request) return null;
   if (query.isPending) return <p role="status">{ESTIMATE_PENDING}</p>;
   if (query.error || !query.data)

@@ -8,7 +8,7 @@ function fixture() {
   let pages: ReadonlyMap<number, FullTextPage> = new Map();
   const held: (() => void)[] = [],
     renewed: number[][] = [],
-    state = { at: "a", hold: false, open: true };
+    state = { at: "a", hold: false, open: true, selected: Promise.resolve() };
   const layouts = {
     known: () => true,
     renew: (list: readonly number[]) => {
@@ -25,6 +25,7 @@ function fixture() {
       return { page_index: index, at } as unknown as FullTextPage;
     },
     setPages: (change) => (pages = change(pages)),
+    free: () => state.selected,
   });
   return {
     growth,
@@ -86,4 +87,24 @@ it("says the layouts kept are old when it grew while the pages were closed", () 
   f.growth.refresh([1], "b");
   expect(f.growth.opening()).toBe(true);
   expect(f.growth.opening()).toBe(false);
+});
+
+it("leaves a page as it is while text is selected on it, then puts on what came", async () => {
+  const f = fixture();
+  f.growth.refresh([1], "a");
+  f.growth.begin([0]);
+  f.growth.read(0, "a");
+  let letGo!: () => void;
+  f.state.selected = new Promise<void>((done) => (letGo = done));
+  f.state.at = "b";
+  f.growth.refresh([1], "b");
+  await vi.waitFor(() => expect(f.renewed).toEqual([[1]]));
+  // It grows again meanwhile.
+  f.growth.refresh([1], "c");
+  await new Promise((done) => setTimeout(done, 20));
+  expect(f.at(0)).toBeUndefined();
+  f.state.at = "c";
+  letGo();
+  await vi.waitFor(() => expect(f.at(0)).toBe("c"));
+  expect(f.renewed).toEqual([[1], [1]]);
 });

@@ -193,11 +193,24 @@ it("reads an unproofread text while it is being translated: paragraphs come in t
     await page.waitForTimeout(300);
     const top = () => fifth.evaluate((el) => el.getBoundingClientRect().top);
     const before = await top();
+    // Text selected in a paragraph not translated yet, being read closely.
+    const fourth = block(page, PAPER[4]![0]);
+    await fourth.evaluate((el) =>
+      getSelection()!.selectAllChildren(el.querySelector(":scope > p")!),
+    );
+    const selected = () => page.evaluate(() => getSelection()!.toString());
+    expect(await selected()).toContain("Points near the mould wall");
     fake.live = { done: 5, units: 16 };
     await expect
       .poll(() => line(page).innerText(), { timeout: 20_000 })
       .toBe("正在翻译 5 / 16 段");
-    await block(page, PAPER[4]![0]).locator(".reading-translation").waitFor();
+    await block(page, PAPER[3]![0]).locator(".reading-translation").waitFor();
+    await page.waitForTimeout(300);
+    // It stays as it is, with the selection, until that is let go.
+    expect(await fourth.locator(".reading-translation").count()).toBe(0);
+    expect(await selected()).toContain("Points near the mould wall");
+    await page.evaluate(() => getSelection()!.removeAllRanges());
+    await fourth.locator(".reading-translation").waitFor();
     await page.waitForTimeout(300);
     expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
     expect(await article.getAttribute("data-kept")).toBe("yes");

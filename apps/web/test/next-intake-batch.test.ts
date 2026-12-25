@@ -517,7 +517,7 @@ it("runs to its end without anyone confirming, follows the progress by polling, 
     await view.getByText("已完成").first().waitFor();
     await view.getByText(/^全文已取得 0 \/ 总数 2，未取得 2/u).waitFor();
     const acquire = view.getByRole("button", { name: "获取全文 2 篇" }),
-      parse = view.getByRole("button", { name: "解析全文 0 篇" });
+      parse = view.getByRole("button", { name: "解析全文" });
     await acquire.waitFor();
     expect(await parse.isDisabled()).toBe(true);
     await view.getByText("将联网，可能产生费用。").waitFor();
@@ -561,11 +561,37 @@ it("parses a batch's PDFs only from its dialog: one parse-documents task scoped 
     const { view, id } = await exportBatch(page);
     // Taken in by the service once recognized; nobody confirms.
     await view.getByText(/^全文已取得/u).waitFor();
-    // Suppose two of its papers had PDFs not yet parsed.
+    // Suppose its two papers had PDFs, both parsed and not translated.
     await patchBatch(page, (batch) => ({
       ...batch,
-      estimates: { acquire_pdf: 0, parse: 2 },
+      full_text: { total: 2, obtained: 2, missing: 0, exhausted: 0 },
+      estimates: { acquire_pdf: 0, parse: 0 },
     }));
+    let estimate!: (count: number) => void;
+    const estimated = new Promise<number>((done) => (estimate = done));
+    await page.route(
+      (url) => url.pathname === "/api/v1/query/usage-estimate",
+      async (route) => {
+        const count = await estimated;
+        await route.fulfill({
+          json: {
+            protocol_version: 1,
+            result: {
+              schema_version: 1,
+              kind: "parse-documents",
+              target_language: "zh-Hans",
+              count,
+              reused_count: 0,
+              total_pdf_pages: 24,
+              components: [],
+              total: { input_tokens: null, output_tokens: null },
+              available: true,
+              no_hard_limit: true,
+            },
+          },
+        });
+      },
+    );
     // The batch may have stopped asking before the patch was in place.
     await page.reload();
     const tasks: [string, unknown][] = [];
@@ -585,11 +611,25 @@ it("parses a batch's PDFs only from its dialog: one parse-documents task scoped 
         });
       },
     );
-    const parse = view.getByRole("button", { name: "解析全文 2 篇" });
+    const parse = view.getByRole("button", { name: "解析全文" });
     await parse.click();
     // The library's own dialog, over the batch (page specs “批次页”).
     const dialog = page.getByRole("dialog", { name: "解析全文" });
-    await dialog.getByText("批次：library.bib，其中 2 篇有 PDF").waitFor();
+    // Until it is counted no number is said: the batch knows only the unparsed.
+    await dialog.getByText("批次：library.bib。", { exact: true }).waitFor();
+    await dialog
+      .getByRole("button", { name: "解析并翻译", exact: true })
+      .waitFor();
+    estimate(2);
+    await dialog
+      .getByText("批次：library.bib，其中 2 篇有 PDF、尚无译文。")
+      .waitFor();
+    // The other ways parse, and nothing is left to parse.
+    await dialog.getByRole("tab", { name: "只解析" }).click();
+    expect(
+      await dialog.getByRole("button", { name: "只解析 0 篇" }).isDisabled(),
+    ).toBe(true);
+    await dialog.getByRole("tab", { name: "解析并翻译" }).click();
     expect(
       await dialog
         .getByRole("tab", { name: "解析并翻译" })
@@ -844,7 +884,7 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
       estimates: { acquire_pdf: 2, parse: 2 },
     }));
     await page.reload();
-    await view.getByRole("button", { name: "解析全文 2 篇" }).click();
+    await view.getByRole("button", { name: "解析全文" }).click();
     await page.getByRole("dialog", { name: "解析全文" }).waitFor();
     await shot("batch-parse-dialog");
     expect(w.errors).toEqual([]);

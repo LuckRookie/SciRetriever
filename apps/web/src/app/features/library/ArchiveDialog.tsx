@@ -20,7 +20,10 @@ import {
 import { useApi } from "../../data/query.js";
 import { useShell } from "../../shell/context.js";
 import { randomId } from "../../../browser-platform.js";
-import { UsageEstimate } from "../processing/UsageEstimate.js";
+import {
+  UsageEstimate,
+  useUsageEstimate,
+} from "../processing/UsageEstimate.js";
 import {
   languageName,
   translationLanguage,
@@ -57,7 +60,7 @@ const DONE: Readonly<Record<ArchiveMode, string>> = {
   parse: "已解析",
 };
 
-/** The papers it works on: named ones, or a batch's that are not parsed yet. */
+/** The papers it works on: named ones, or a batch's with something left to do. */
 type ArchiveScope =
   | {
       readonly kind: "literatures";
@@ -69,12 +72,13 @@ type ArchiveScope =
       readonly kind: "batch";
       readonly query: LibraryQuery;
       readonly label: string;
-      readonly count: number;
+      /** Those not parsed yet; translating takes the untranslated ones too. */
+      readonly unparsed: number;
       /** “查看” on the finished item. */
       readonly open: () => void;
     };
 
-/** The papers of a batch that have a PDF and no full text yet. */
+/** The papers of a batch that have a PDF. */
 export const batchScope = (
   batch: {
     readonly batch_id: IntakeBatchId;
@@ -86,7 +90,7 @@ export const batchScope = (
   kind: "batch",
   query: { ...emptyQuery(), intake_batch_ids: [batch.batch_id] },
   label: batch.label,
-  count: batch.estimates.parse,
+  unparsed: batch.estimates.parse,
   open,
 });
 /** One scope in the two shapes the operations take it. */
@@ -101,6 +105,25 @@ function selectorsOf(scope: ArchiveScope, ids: readonly string[]) {
     archive: { kind: "query", query },
   };
 }
+
+/**
+ * What to ask for the expected use, said before it starts, as the
+ * translation dialog does (ADR 0072). Parsing alone calls no model.
+ */
+const expectedUse = (
+  mode: ArchiveMode,
+  parse: unknown,
+  archive: unknown,
+  translate: object,
+) =>
+  mode === "translate"
+    ? {
+        kind: "parse-documents",
+        request: { selector: parse, ...translate },
+      }
+    : mode === "proofread"
+      ? { kind: "archive", request: { selector: archive } }
+      : null;
 
 export function ArchiveDialog({
   scope,
@@ -123,19 +146,37 @@ export function ArchiveDialog({
     () => (scope.kind === "literatures" ? [...new Set(scope.ids)] : []),
     [scope],
   );
-  const count = scope.kind === "literatures" ? ids.length : scope.count;
-  const refusal =
-    scope.kind === "literatures" && (!ids.length || ids.length > 1000)
-      ? "一次可选 1–1,000 篇文献"
-      : count === 0
-        ? "本批次无待解析的 PDF"
-        : undefined;
   const { parse: parseSelector, archive: archiveSelector } = selectorsOf(
     scope,
     ids,
   );
   const translate =
     mode === "translate" ? { translate: { target_language: language } } : {};
+  const estimated = expectedUse(
+    mode,
+    parseSelector,
+    archiveSelector,
+    translate,
+  );
+  // How many of a batch lack a translation, only the estimate says.
+  const translating = scope.kind === "batch" && mode === "translate",
+    estimate = useUsageEstimate(translating ? estimated : null).data;
+  const count = translating
+    ? typeof estimate?.count === "number"
+      ? estimate.count
+      : null
+    : scope.kind === "batch"
+      ? scope.unparsed
+      : ids.length;
+  const papers = count === null ? "" : ` ${count.toLocaleString()} 篇`;
+  const refusal =
+    scope.kind === "literatures" && (!ids.length || ids.length > 1000)
+      ? "一次可选 1–1,000 篇文献"
+      : count !== 0
+        ? undefined
+        : translating
+          ? "本批次无待解析或翻译的文献"
+          : "本批次无待解析的 PDF";
 
   const start = () => {
     const changed = () => {
@@ -145,7 +186,7 @@ export function ArchiveDialog({
     const subject: Pick<ProgressStart, "title" | "paper"> =
       scope.kind === "literatures"
         ? paperSubject("解析全文", ids, scope.label)
-        : { title: `解析全文 · ${count.toLocaleString()} 篇` };
+        : { title: `解析全文${papers && ` ·${papers}`}` };
     const only = ids.length === 1 ? ids[0]! : null;
     const actions: readonly ProgressAction[] =
       scope.kind === "batch"
@@ -187,9 +228,7 @@ export function ArchiveDialog({
       {
         noTask: "无待处理的文献",
         ending: () => ({
-          result: only
-            ? DONE[mode]
-            : `${DONE[mode]} ${count.toLocaleString()} 篇`,
+          result: only ? DONE[mode] : `${DONE[mode]}${papers}`,
           actions,
         }),
       },
@@ -211,15 +250,15 @@ export function ArchiveDialog({
           <Button onPress={onClose}>取消</Button>
           <Button variant="primary" disabledReason={refusal} onPress={start}>
             {/* Design core rule 9: the action and how many. */}
-            {`${NAMES[mode]} ${count.toLocaleString()} 篇`}
+            {`${NAMES[mode]}${papers}`}
           </Button>
         </>
       }
     >
       <p>
         {scope.kind === "literatures"
-          ? `范围已固定：${count.toLocaleString()} 篇文献。`
-          : `批次：${scope.label}，其中 ${count.toLocaleString()} 篇有 PDF、尚未解析。`}
+          ? `范围已固定：${ids.length.toLocaleString()} 篇文献。`
+          : `批次：${scope.label}${papers && `，其中${papers}有 PDF、${translating ? "尚无译文" : "尚未解析"}`}。`}
       </p>
       <div className="archive-way">
         <SegmentedControl
@@ -232,20 +271,7 @@ export function ArchiveDialog({
         />
         <p className="muted">{describe(mode, language)}</p>
       </div>
-      {mode === "parse" || refusal ? null : (
-        // The expected use, said before it starts, as the translation dialog
-        // does (ADR 0072). Parsing alone calls no model.
-        <UsageEstimate
-          request={
-            mode === "translate"
-              ? {
-                  kind: "parse-documents",
-                  request: { selector: parseSelector, ...translate },
-                }
-              : { kind: "archive", request: { selector: archiveSelector } }
-          }
-        />
-      )}
+      {refusal ? null : <UsageEstimate request={estimated} />}
     </Dialog>
   );
 }

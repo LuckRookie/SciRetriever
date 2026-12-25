@@ -105,6 +105,7 @@ import {
   languageName,
   translationLanguage,
 } from "./input/translation-language.js";
+import { usePaperWork } from "../../data/paper-work.js";
 import { useProgressOf } from "../../data/progress.js";
 import {
   translatedFromDraft,
@@ -521,7 +522,7 @@ export default function Reader() {
   // the line under the page header say how it goes.
   const translatingItem = useProgressOf(id, "translate"),
     acquiringItem = useProgressOf(id, "acquire"),
-    parsingItem = useProgressOf(id, "parse");
+    parsingItem = usePaperWork(id, "parse");
   const [update, setUpdate] = useState<ReaderUpdate | null>(null);
   const {
     query: translationQuery,

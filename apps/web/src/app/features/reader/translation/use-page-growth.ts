@@ -19,6 +19,8 @@ export function createPageGrowth(host: {
   signal(): AbortSignal | undefined;
   readPage(index: number, signal: AbortSignal): Promise<FullTextPage>;
   setPages(change: (was: Pages) => Pages): void;
+  /** Settles once pages (from 1) may be replaced: no text is selected on them. */
+  free(pages: readonly number[], signal: AbortSignal): Promise<void>;
 }) {
   const readAt = new Map<number, string>();
   let made = "",
@@ -55,6 +57,7 @@ export function createPageGrowth(host: {
           async (n) => [n - 1, await host.readPage(n - 1, signal)] as const,
         ),
       );
+      await host.free(late, signal);
       if (signal.aborted || host.layouts() !== layouts) return;
       for (const [index] of words) readAt.set(index, stamp);
       host.setPages((was) => {
@@ -142,6 +145,7 @@ export function usePageGrowth(host: Parameters<typeof createPageGrowth>[0]) {
         signal: () => latest.current.signal(),
         readPage: (index, signal) => latest.current.readPage(index, signal),
         setPages: (change) => latest.current.setPages(change),
+        free: (pages, signal) => latest.current.free(pages, signal),
       }),
     [],
   );
