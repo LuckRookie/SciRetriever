@@ -5,6 +5,13 @@ import type {
 } from "@sciretriever/contracts";
 import { markdown } from "../../../../reading/markdown.js";
 import { findInBlock, linkKey, numberings } from "./twin-links.js";
+import {
+  blockSize,
+  lastLineMiddle,
+  wordsPast,
+  type BlockSize,
+} from "./block-size.js";
+import { facesOfLetters } from "./page-faces.js";
 
 /**
  * The translated page's type (ADR 0083 §3, document spec 9.10 “浏览器排版”).
@@ -682,72 +689,75 @@ export interface GroupSet {
 /** The items of a group's element, without its floats. */
 const blocksOf = (element: HTMLElement) =>
   element.querySelectorAll<HTMLElement>(":scope > .ft-block");
-/**
- * Writes a group's sizes for coefficient `k` (one for the group, or one
- * per item) and leading `lead` (times the type): each item's type is its
- * base size times its coefficient. Each item starts
- * where its original's first line stood (spec 9.10 “每项从原文首行的位置开始”),
- * its first line's middle on that line's middle: a shorter translation
- * leaves space below it, and the next item is still at its own place. An
- * item set longer than its original, reaching past the next one's start,
- * pushes that one down, its first line as far below the last line before
- * as the originals' were, shrunk as the leading and the type are (never
- * widened past the original's): the line boxes' leading may overlap, the
- * words do not, so a heading's taller line box does not push the paragraph
- * under it from its place. Returns where the
- * group's top stands and how far each item was pushed below its place, in
- * points. The group is laid out (in the ruler) while this runs: each
- * item's place is read from the one set before it.
- */
-export function applyFit(
-  { element, group, items, sizes }: GroupSet,
-  k: number | readonly number[],
+/** An item's leading at type `size`. */
+function leadingOf(item: TranslatedPageItem, size: number, lead: number) {
+  // An item of one original line (a contents entry, a heading) keeps
+  // its original line's height, so a run of them does not drift down;
+  // never tighter than 1.2 times the type, never looser than the group's.
+  return item.lines.length === 1
+    ? Math.min(size * lead, Math.max(size * TIGHT_LEADING, item.line_pitch))
+    : size * lead;
+}
+type EachK = (i: number) => number;
+const eachK = (k: number | readonly number[]): EachK =>
+  typeof k === "number" ? () => k : (i) => k[i]!;
+/** Writes item `i`'s type and leading, its place left to `placeItems`. */
+function writeSize(
+  { items, sizes }: GroupSet,
+  el: HTMLElement,
+  i: number,
+  k: number,
   lead: number,
-): { top: number; pushed: number[] } {
-  const blocks = blocksOf(element);
-  const kOf = (i: number) => (typeof k === "number" ? k : k[i]!);
-  const shrink = (i: number) =>
-    Math.min(
-      1,
-      (Math.max(kOf(i - 1), kOf(i)) / COEFFICIENT) * (lead / LEADING),
-    );
-  const leadings = items.map(({ item }, i) => {
-    const el = blocks[i],
-      size = sizes[i]! * kOf(i),
-      // An item of one original line (a contents entry, a heading) keeps
-      // its original line's height, so a run of them does not drift down;
-      // never tighter than 1.2 times the type, never looser than the group's.
-      leading =
-        item.lines.length === 1
-          ? Math.min(
-              size * lead,
-              Math.max(size * TIGHT_LEADING, item.line_pitch),
-            )
-          : size * lead;
-    if (el) {
-      el.style.fontSize = `${size.toFixed(3)}px`;
-      el.style.lineHeight = `${leading.toFixed(3)}px`;
-      el.style.marginTop = "0px";
-    }
-    return leading;
-  });
-  inkMarks(element);
-  const first = items[0]?.item.lines[0];
-  const top = first ? middle(first) - leadings[0]! / 2 : group.box[1];
-  element.style.top = `${top.toFixed(3)}px`;
-  placeAvoids(element, top);
-  const pushed = items.map(() => 0);
-  if (items.length < 2) return { top, pushed };
-  const origin = element.getBoundingClientRect().top;
-  let below = 0,
-    /** The middle of the last line set so far, as its words stand. */
-    lastMiddle = 0;
+): { size: number; leading: number } {
+  const size = sizes[i]! * k,
+    leading = leadingOf(items[i]!.item, size, lead);
+  el.style.fontSize = `${size.toFixed(3)}px`;
+  el.style.lineHeight = `${leading.toFixed(3)}px`;
+  el.style.marginTop = "0px";
+  return { size, leading };
+}
+/** Where a group's top stands: its first line's middle on its original's. */
+function topOf({ group, items, sizes }: GroupSet, kOf: EachK, lead: number) {
+  const item = items[0]?.item,
+    first = item?.lines[0];
+  return first
+    ? middle(first) - leadingOf(item!, sizes[0]! * kOf(0), lead) / 2
+    : group.box[1];
+}
+/**
+ * Places a group's items one under another. Each item starts where its
+ * original's first line stood (spec 9.10 “每项从原文首行的位置开始”), its first
+ * line's middle on that line's middle: a shorter translation leaves space
+ * below it, and the next item is still at its own place. An item set longer
+ * than its original, reaching past the next one's start, pushes that one
+ * down, its first line as far below the last line before as the originals'
+ * were, shrunk as the leading and the type are (never widened past the
+ * original's): the line boxes' leading may overlap, the words do not, so a
+ * heading's taller line box does not push the paragraph under it from its
+ * place. `put` sets item `i` at a margin and says where it ends and where
+ * its last line's middle is, from the group's top. Returns how far each item
+ * was pushed below its place and where the last one ends, in points.
+ */
+function placeItems(
+  { items, sizes }: GroupSet,
+  kOf: EachK,
+  lead: number,
+  top: number,
+  put: (
+    i: number,
+    margin: number,
+    below: number,
+  ) => { below: number; middle: number },
+) {
+  const pushed = items.map(() => 0),
+    sizeOf = (i: number) => sizes[i]! * kOf(i);
+  let at = { below: 0, middle: 0 };
   items.forEach(({ item }, i) => {
-    const el = blocks[i];
-    if (!el) return;
+    let margin = 0;
     if (i > 0) {
-      const line = item.lines[0];
-      const at = line ? middle(line) - leadings[i]! / 2 - top : -Infinity;
+      const half = leadingOf(item, sizeOf(i), lead) / 2,
+        line = item.lines[0],
+        place = line ? middle(line) - half - top : -Infinity;
       // The closest it may come: its first line as far below the last line
       // before as the original's were apart (closer as the type and the
       // leading are made smaller), never closer than LAST_LEADING times the
@@ -755,70 +765,80 @@ export function applyFit(
       // an item stays at its place unless the one before runs longer.
       const last = items[i - 1]!.item.lines.at(-1);
       const apart = line && last ? middle(line) - middle(last) : 0;
+      const shrink = Math.min(
+        1,
+        (Math.max(kOf(i - 1), kOf(i)) / COEFFICIENT) * (lead / LEADING),
+      );
       const closest =
-        lastMiddle +
+        at.middle +
         Math.max(
-          apart * shrink(i),
-          LAST_LEADING *
-            Math.max(sizes[i - 1]! * kOf(i - 1), sizes[i]! * kOf(i)),
+          apart * shrink,
+          LAST_LEADING * Math.max(sizeOf(i - 1), sizeOf(i)),
         ) -
-        leadings[i]! / 2;
-      const margin = Math.max(closest, at) - below;
-      el.style.marginTop = `${margin.toFixed(3)}px`;
-      if (line) pushed[i] = Math.max(0, below + margin - at);
+        half;
+      margin = Math.max(closest, place) - at.below;
+      if (line) pushed[i] = Math.max(0, at.below + margin - place);
     }
-    below = el.getBoundingClientRect().bottom - origin;
-    lastMiddle =
-      lastLineMiddle(el, sizes[i]! * kOf(i), below - leadings[i]! / 2) - origin;
+    at = put(i, margin, at.below);
+  });
+  return { pushed, below: at.below };
+}
+/** Items measured on their own, placed by adding up; the margins they get in `margins`. */
+const addUp =
+  (blocks: readonly BlockSize[], margins?: number[]) =>
+  (i: number, margin: number, below: number) => {
+    const from = below + margin,
+      { height, middle } = blocks[i]!;
+    if (margins) margins[i] = margin;
+    return { below: from + height, middle: from + middle };
+  };
+/**
+ * Writes a group's sizes for coefficient `k` (one for the group, or one
+ * per item) and leading `lead` (times the type): each item's type is its
+ * base size times its coefficient, its place by `placeItems`. Returns where
+ * the group's top stands and how far each item was pushed below its place,
+ * in points. Laid out (in the ruler) while this runs: once, or once for each
+ * item where the group goes round something, since an item's lines there
+ * depend on where it stands.
+ */
+export function applyFit(
+  set: GroupSet,
+  k: number | readonly number[],
+  lead: number,
+): { top: number; pushed: number[] } {
+  const { element } = set,
+    blocks = [...blocksOf(element)],
+    kOf = eachK(k);
+  const written = blocks.map((el, i) => writeSize(set, el, i, kOf(i), lead));
+  inkMarks(element);
+  const top = topOf(set, kOf, lead);
+  element.style.top = `${top.toFixed(3)}px`;
+  placeAvoids(element, top);
+  if (blocks.length < 2) return { top, pushed: blocks.map(() => 0) };
+  const write = (i: number, margin: number) => {
+    if (i) blocks[i]!.style.marginTop = `${margin.toFixed(3)}px`;
+  };
+  if (!avoids.has(element)) {
+    const margins: number[] = [];
+    const sizes = blocks.map((el, i) =>
+      blockSize(el, written[i]!.size, written[i]!.leading),
+    );
+    const { pushed } = placeItems(set, kOf, lead, top, addUp(sizes, margins));
+    margins.forEach((margin, i) => write(i, margin));
+    return { top, pushed };
+  }
+  const origin = element.getBoundingClientRect().top;
+  const { pushed } = placeItems(set, kOf, lead, top, (i, margin) => {
+    write(i, margin);
+    const below = blocks[i]!.getBoundingClientRect().bottom - origin,
+      { size, leading } = written[i]!,
+      last = lastLineMiddle(blocks[i]!, size);
+    return {
+      below,
+      middle: last === null ? below - leading / 2 : last - origin,
+    };
   });
   return { top, pushed };
-}
-/**
- * The middle of a block's last line of words, in client coordinates: its
- * lowest run of text no taller than a line (a formula's tall parts left
- * out); `fallback` (relative to the group) when it has none. A line box
- * can stand taller than its leading (a fallback face's ascent), so its
- * words, not its box, say where the line is.
- */
-function lastLineMiddle(el: HTMLElement, size: number, fallback: number) {
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  let most = -Infinity;
-  for (const r of range.getClientRects())
-    if (r.width > 0.5 && r.height > 0.5 && r.height < size * 1.6)
-      most = Math.max(most, (r.top + r.bottom) / 2);
-  return Number.isFinite(most)
-    ? most
-    : fallback + el.parentElement!.getBoundingClientRect().top;
-}
-/**
- * How far, in points, each item's words stand past its right edge (a
- * formula too long to break): its visible words only, its formulas' parts
- * that cannot break and its letters. (Not its scroll width: a formula's
- * hidden MathML, one pixel wide where the formula starts, counts there and
- * stands out at a line's end.)
- */
-function wider(element: HTMLElement): number[] {
-  return [...blocksOf(element)].map((block) => {
-    const box = block.getBoundingClientRect(),
-      right = box.left + block.clientLeft + block.clientWidth;
-    let most = 0;
-    for (const base of block.querySelectorAll(".katex-base"))
-      most = Math.max(most, base.getBoundingClientRect().right - right);
-    const words = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) =>
-        node.parentElement?.closest(".katex")
-          ? NodeFilter.FILTER_REJECT
-          : NodeFilter.FILTER_ACCEPT,
-    });
-    const range = document.createRange();
-    for (let node = words.nextNode(); node; node = words.nextNode()) {
-      range.selectNodeContents(node);
-      for (const r of range.getClientRects())
-        if (r.width > 0) most = Math.max(most, r.right - right);
-    }
-    return most;
-  });
 }
 /** How tall a group's words are set, from its top to its last item's bottom (its floats left out). */
 function heightOf(element: HTMLElement): number {
@@ -843,131 +863,34 @@ const rulerHost = () => {
   }
   return ruler;
 };
+/** Puts groups in the ruler; gives back what puts them back where they were. */
+function intoRuler(elements: readonly HTMLElement[]): () => void {
+  const host = rulerHost();
+  const places = elements.map((element) => ({
+    element,
+    parent: element.parentNode,
+    next: element.nextSibling,
+  }));
+  host.append(...elements);
+  return () => {
+    // From the last, so each one's next sibling is in place again.
+    for (const { element, parent, next } of places.reverse())
+      if (parent) parent.insertBefore(element, next);
+      else element.remove();
+  };
+}
 /** Runs `work` on a group laid out alone in the ruler, then puts it back where it was. */
 function inRuler<T>(element: HTMLElement, work: () => T): T {
-  const parent = element.parentNode,
-    next = element.nextSibling;
-  rulerHost().append(element);
+  if (element.parentNode && element.parentNode === ruler) return work();
+  const back = intoRuler([element]);
   try {
     return work();
   } finally {
-    if (parent) parent.insertBefore(element, next);
-    else element.remove();
+    back();
   }
-}
-/**
- * Loads the faces most formulas are set in (KaTeX's main, math italic and AMS
- * symbol faces) ahead of a translated page, so its first page does not wait on
- * them (`facesFor`), and the Song face, which most papers are set in; the
- * Hei face is loaded with the first page set in it.
- */
-export function warmPageFaces() {
-  const fonts = typeof document === "undefined" ? undefined : document.fonts;
-  if (!fonts) return;
-  for (const font of [
-    "16px KaTeX_Main",
-    "italic 16px KaTeX_Math",
-    "16px KaTeX_AMS",
-    '16px "Noto Serif SC Whole"',
-    '700 16px "Noto Serif SC Whole"',
-  ])
-    void fonts.load(font, "x").catch(() => undefined);
 }
 /** The longest a page waits for its faces before it is set with what has come. */
 const FACES_WAIT_MS = 4000;
-/** A web face and the letters it covers (its unicode-range, parsed). */
-interface Face {
-  readonly face: FontFace;
-  readonly ranges: readonly (readonly [number, number])[];
-}
-/** The document's web faces by family, read again when faces are added. */
-let faceBook: { size: number; byFamily: Map<string, Face[]> } | null = null;
-const familyKey = (name: string) =>
-  name
-    .trim()
-    .replace(/^["']|["']$/gu, "")
-    .toLowerCase();
-/** A unicode-range descriptor as ranges of code points. */
-function rangesOf(descriptor: string): [number, number][] {
-  return descriptor.split(",").flatMap((part): [number, number][] => {
-    const m = /u\+([0-9a-f?]+)(?:-([0-9a-f]+))?/iu.exec(part.trim());
-    if (!m) return [];
-    const [, from, to] = m as unknown as [string, string, string | undefined];
-    if (from.includes("?"))
-      return [
-        [
-          parseInt(from.replace(/\?/gu, "0"), 16),
-          parseInt(from.replace(/\?/gu, "f"), 16),
-        ],
-      ];
-    const a = parseInt(from, 16);
-    return [[a, to ? parseInt(to, 16) : a]];
-  });
-}
-function webFaces(fonts: FontFaceSet): Map<string, Face[]> {
-  if (faceBook?.size === fonts.size) return faceBook.byFamily;
-  const byFamily = new Map<string, Face[]>();
-  fonts.forEach((face) => {
-    const key = familyKey(face.family);
-    const list = byFamily.get(key) ?? [];
-    list.push({ face, ranges: rangesOf(face.unicodeRange) });
-    byFamily.set(key, list);
-  });
-  faceBook = { size: fonts.size, byFamily };
-  return byFamily;
-}
-/** A face's weights: its descriptor's range, or its one weight. */
-function weightsOf(face: FontFace): [number, number] {
-  const named = (w: string) =>
-    w === "bold" ? 700 : w === "normal" ? 400 : Number(w);
-  const [a = 400, b = a] = face.weight.trim().split(/\s+/u).map(named);
-  return [a, b];
-}
-/**
- * The web faces the browser takes `letters` from when they are set in a
- * face of `family` (a computed font-family list), `style` and `weight`:
- * for each letter, the first family in the list with a web face covering
- * it, of the style and weight (else of any); a family that is not a web
- * face (one installed, or generic) ends the search, as the browser may
- * take the letter from it.
- */
-function facesOfLetters(
-  fonts: FontFaceSet,
-  family: string,
-  style: string,
-  weight: number,
-  letters: Iterable<string>,
-): Set<FontFace> {
-  const book = webFaces(fonts);
-  const families = family
-    .split(",")
-    .map(familyKey)
-    .map((name) => {
-      const all = book.get(name);
-      if (!all) return null;
-      const styled = all.filter((f) => f.face.style === style);
-      const pool = styled.length ? styled : all;
-      const weighted = pool.filter((f) => {
-        const [a, b] = weightsOf(f.face);
-        return weight >= a && weight <= b;
-      });
-      return weighted.length ? weighted : pool;
-    });
-  const out = new Set<FontFace>();
-  for (const letter of letters) {
-    const cp = letter.codePointAt(0)!;
-    for (const faces of families) {
-      if (!faces) break;
-      const hit = faces.filter(({ ranges }) =>
-        ranges.some(([a, b]) => cp >= a && cp <= b),
-      );
-      if (!hit.length) continue;
-      for (const { face } of hit) out.add(face);
-      break;
-    }
-  }
-  return out;
-}
 /**
  * Has the faces a page's groups are set in loaded before they are measured
  * (spec 9.10): for each run of words, the web faces its letters are taken
@@ -981,18 +904,12 @@ function facesOfLetters(
 export async function facesFor(sets: readonly GroupSet[]): Promise<boolean> {
   const fonts = typeof document === "undefined" ? undefined : document.fonts;
   if (!fonts || !sets.length) return true;
-  const host = rulerHost();
-  const places = sets.map(({ element }) => ({
-    element,
-    parent: element.parentNode,
-    next: element.nextSibling,
-  }));
+  const back = intoRuler(sets.map((set) => set.element));
   /** The letters of each face as styled: style, weight and family list. */
   const letters = new Map<string, Set<string>>();
-  for (const { element } of places) host.append(element);
   try {
     const styled = new Map<Element, Set<string>>();
-    for (const { element } of places) {
+    for (const { element } of sets) {
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const text = (node as Text).data,
@@ -1010,10 +927,7 @@ export async function facesFor(sets: readonly GroupSet[]): Promise<boolean> {
       }
     }
   } finally {
-    // Put back from the last, so each one's next sibling is in place again.
-    for (const { element, parent, next } of places.reverse())
-      if (parent) parent.insertBefore(element, next);
-      else element.remove();
+    back();
   }
   const needed = new Set<FontFace>();
   for (const [key, set] of letters) {
@@ -1122,33 +1036,69 @@ type Measure = (
   lead: number,
 ) => Measured;
 /**
- * Measures groups in the ruler, each size and leading of a group once: a
- * step of the search that asks again for a size already measured reads
- * what was measured (the same group laid out the same way measures the
- * same). The breaks `looseLines` put in are taken out of each group before
- * its first measurement.
+ * Measures groups in the ruler: each item once at a size and a leading, the
+ * group's height and its items' places added up from them; a group that goes
+ * round something, whose lines depend on where its items stand, whole, once
+ * at each sizes and leading. The breaks `looseLines` put in are taken out of
+ * each group before its first measurement.
  */
 function measurer(): Measure {
-  const known = new Map<GroupSet, Map<string, Measured>>();
-  return (set, k, lead) => {
-    let mine = known.get(set);
+  const whole = new Map<GroupSet, Map<string, Measured>>(),
+    single = new Map<GroupSet, Map<string, BlockSize>>();
+  const kept = <T>(all: Map<GroupSet, Map<string, T>>, set: GroupSet) => {
+    let mine = all.get(set);
     if (!mine) {
       inRuler(set.element, () => unbreak(set.element));
-      known.set(set, (mine = new Map()));
+      all.set(set, (mine = new Map()));
     }
-    const key = `${set.items.map((_, i) => (typeof k === "number" ? k : k[i]!)).join(",")}|${lead}`;
+    return mine;
+  };
+  /** The items' sizes, those not measured yet in one layout. */
+  const sizesOf = (set: GroupSet, kOf: EachK, lead: number) => {
+    const mine = kept(single, set),
+      keys = set.items.map((_, i) => `${i}|${kOf(i)}|${lead}`),
+      missing = [...keys.keys()].filter((i) => !mine.has(keys[i]!));
+    if (missing.length)
+      inRuler(set.element, () => {
+        const blocks = blocksOf(set.element);
+        const written = missing.map((i) =>
+          writeSize(set, blocks[i]!, i, kOf(i), lead),
+        );
+        missing.forEach((i, j) => {
+          const { size, leading } = written[j]!;
+          mine.set(keys[i]!, blockSize(blocks[i]!, size, leading));
+        });
+      });
+    return keys.map((key) => mine.get(key)!);
+  };
+  const result = (
+    { group }: GroupSet,
+    { top, used, pushed, wide }: Omit<Measured, "fits">,
+  ): Measured => ({
+    top,
+    fits: used <= group.box[3] - top + SLACK,
+    used,
+    pushed,
+    wide,
+  });
+  return (set, k, lead) => {
+    const kOf = eachK(k);
+    if (!avoids.has(set.element)) {
+      const sizes = sizesOf(set, kOf, lead),
+        top = topOf(set, kOf, lead),
+        { pushed, below } = placeItems(set, kOf, lead, top, addUp(sizes));
+      const wide = sizes.map((s) => s.wide);
+      return result(set, { top, used: below, pushed, wide });
+    }
+    const mine = kept(whole, set),
+      key = `${set.items.map((_, i) => kOf(i)).join(",")}|${lead}`;
     const was = mine.get(key);
     if (was) return was;
-    const got = inRuler(set.element, (): Measured => {
+    const got = inRuler(set.element, () => {
       const { top, pushed } = applyFit(set, k, lead);
-      const used = heightOf(set.element);
-      return {
-        top,
-        fits: used <= set.group.box[3] - top + SLACK,
-        used,
-        pushed,
-        wide: wider(set.element),
-      };
+      const used = heightOf(set.element),
+        wide = [...blocksOf(set.element)].map(wordsPast);
+      return result(set, { top, used, pushed, wide });
     });
     mine.set(key, got);
     return got;
@@ -1174,7 +1124,7 @@ function measurer(): Measure {
  * fits at it with the initial leading, pushes no item and stands past no
  * right edge has room at every step below it as well, and needs no other
  * size measured.
- * Every size and leading of a group is measured once (`measurer`).
+ * Every item is measured once at a size and a leading (`measurer`).
  * The group is first tried as a whole (most groups have room at one
  * step for all their items); from the step all have room at, each item
  * in turn, top down, is tried larger with the ones before it at theirs:
@@ -1193,6 +1143,18 @@ function measurer(): Measure {
  * then left-aligned (`looseLines`).
  */
 export function* fitPageSteps(
+  sets: readonly GroupSet[],
+): Generator<void, GroupFit[], void> {
+  // In the ruler until all is found (or the search is given up, `return`):
+  // moved in and out for each step, a group would be laid out from nothing.
+  const back = intoRuler(sets.map((set) => set.element));
+  try {
+    return yield* pageFits(sets);
+  } finally {
+    back();
+  }
+}
+function* pageFits(
   sets: readonly GroupSet[],
 ): Generator<void, GroupFit[], void> {
   const measure = measurer();

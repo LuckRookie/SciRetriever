@@ -106,6 +106,9 @@ export function acquireCleanPdf(
         data: bytes.slice(),
         worker: port,
         enableXfa: false,
+        // Its few letters left drawn as shapes: a face put into the document
+        // has every page's text laid out again, a dozen times for each page.
+        disableFontFace: true,
         cMapUrl: "/reader/cmaps/",
         cMapPacked: true,
         standardFontDataUrl: "/reader/standard_fonts/",

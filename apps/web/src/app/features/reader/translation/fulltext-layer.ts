@@ -24,7 +24,6 @@ import {
   PLACE,
 } from "../../../../reading/mark-locate.js";
 import type { PdfPageView } from "../../../../reading/contract.js";
-import { markdown } from "../../../../reading/markdown.js";
 import { acquireCleanPdf, warmCleanPdf } from "./clean-pdf.js";
 import { createPageSwaps } from "./page-swaps.js";
 import { watchTwinSelection } from "./twin-selection.js";
@@ -32,18 +31,18 @@ import type {
   TranslatedPageState,
   TranslatedPages,
 } from "./translated-pages.js";
+import { watchScrollPace } from "../../../../reading/scroll-pace.js";
+import { fitAhead } from "./fit-ahead.js";
+import { pageSets, type Region } from "./page-sets.js";
 import { layTwinLinks } from "./twin-links.js";
 import {
-  baseSize,
   facesFor,
   fitPageSteps,
-  groupElement,
   refitGroup,
   type GroupFit,
-  type GroupSet,
-  type SetItem,
 } from "./typeset.js";
 
+export { sourceText } from "./page-sets.js";
 export type FullTextMode = "off" | "pair" | "only";
 /**
  * What the translated pages are drawn on (ADR 0083): nothing yet (the
@@ -56,6 +55,8 @@ export type TranslatedPageSource =
   | { readonly state: "pages"; readonly pages: TranslatedPages };
 /** The longest a page's clean page waits for a page more in view (`behind`). */
 const BEHIND_MS = 4000;
+/** How long what is seen of a page is taken to stay so. */
+const SEEN_MS = 100;
 /** Gap between a page and its twin, the same as fit zoom leaves for it. */
 const GAP = 24;
 /** What a page that keeps its original says (document spec 9.10). */
@@ -121,32 +122,6 @@ export const words = (s: string) =>
     .replace(/\\[a-z]+/gu, "")
     .replace(/[\u0370-\u03ff]/gu, "")
     .replace(/[^\p{L}\p{N}]+/gu, "");
-type Region = readonly [number, number, number, number];
-/** The outer box of an item's original lines, in 0–1000 page coordinates. */
-export function linesRegion(
-  item: Pick<TranslatedPageItem, "lines">,
-  size: readonly [number, number],
-): Region {
-  const [w, h] = size;
-  let x0 = Infinity,
-    y0 = Infinity,
-    x1 = -Infinity,
-    y1 = -Infinity;
-  for (const [a, b, c, d] of item.lines) {
-    x0 = Math.min(x0, a);
-    y0 = Math.min(y0, b);
-    x1 = Math.max(x1, c);
-    y1 = Math.max(y1, d);
-  }
-  if (x0 > x1) return [0, 0, 0, 0];
-  const r = (v: number) => Math.round(v * 10) / 10;
-  return [
-    r((x0 / w) * 1000),
-    r((y0 / h) * 1000),
-    r((x1 / w) * 1000),
-    r((y1 / h) * 1000),
-  ];
-}
 /** Whether a block's text and a mark's words overlap: one holds the other's head or tail. */
 function shares(source: string, quote: string) {
   if (!source || !quote) return true;
@@ -246,17 +221,6 @@ export function translatedBlock(el: Element | null): {
   const element = el?.closest<HTMLElement>(".ft-twin .ft-block[data-leaf-id]");
   const block = element ? blockInfo.get(element) : undefined;
   return element && block ? { element, block } : null;
-}
-/**
- * The original paragraph's words, for a quotation: the parser's text drawn
- * as the reading copy draws it (formulas by KaTeX), read without the
- * formulas' MathML.
- */
-export function sourceText(source: string): string {
-  const el = document.createElement("div");
-  el.innerHTML = markdown.parseInline(source, { async: false }) as string;
-  for (const m of el.querySelectorAll(".katex-mathml")) m.remove();
-  return (el.textContent ?? "").replace(/\s+/gu, " ").trim();
 }
 
 /** A block's pairs as stored for its unit, when the block can use them (ADR 0076). */
@@ -397,6 +361,9 @@ function unplacedNote(blocks: readonly FullTextBlock[]) {
   note.title = blocks.map((b) => b.translation).join("\n\n");
   return note;
 }
+/** A drawn page's width as the PDF view set it: measured, the whole page would be laid out for it. */
+const widthOf = ({ element }: PdfPageView) =>
+  Math.round(parseFloat(element.style.width)) || element.clientWidth;
 /**
  * The translated page beside each PDF page (ADR 0051, ADR 0083): the clean
  * PDF's page (the paper's own page with the translated lines' text
@@ -657,8 +624,13 @@ export function createFullTextLayer(
   document.addEventListener("click", clicked);
   /** Ready once its picture and its translation are both in place. */
   const settle = (n: number, twin: HTMLElement) => {
-    twin.dataset.state =
-      contentReady.get(n) && bases.has(n) ? "ready" : "pending";
+    const ready = contentReady.get(n) && bases.has(n);
+    twin.dataset.state = ready ? "ready" : "pending";
+    // The other pages' next, before the reader comes to them; not while the
+    // translation is being made, which would soon set them anew.
+    if (!ready || running || source.state !== "pages") return;
+    source.pages.readAhead();
+    ahead.go(n);
   };
   const stopPainting = (n: number) => {
     painting.get(n)?.cancel();
@@ -864,74 +836,17 @@ export function createFullTextLayer(
     /** What an earlier drawing left on the page, taken off when this one is put on. */
     stale: readonly Element[],
   ) => {
-    const [w, h] = layout.size;
-    const flow = document.createElement("div");
-    flow.className = "ft-flow";
-    Object.assign(flow.style, { width: `${w}px`, height: `${h}px` });
-    const byLeaf = new Map(
-      page.blocks.flatMap((b) =>
-        b.translation ? [[b.leaf_id, b] as const] : [],
-      ),
-    );
-    const placed: {
-      el: HTMLElement;
-      block: FullTextBlock;
-      region: Region;
-      group: HTMLElement;
-      item: TranslatedPageItem;
-    }[] = [];
-    const sets: GroupSet[] = [];
-    const words: string[] = [];
-    layout.groups.forEach((group, gi) => {
-      const items: SetItem[] = group.items.flatMap((item) => {
-        const block = byLeaf.get(item.leaf_id);
-        // A leaf set in two places (spec 9.10, translated-page-v4): each
-        // part its own words, its colour runs found in them alone.
-        const part = item.translation ?? null;
-        return block
-          ? [
-              {
-                item,
-                translation: part ?? block.translation!,
-                original:
-                  item.color_runs?.length && part === null
-                    ? sourceText(block.source)
-                    : undefined,
-                unit: block.unit_id,
-                type: block.type,
-              },
-            ]
-          : [];
+    const h = layout.size[1];
+    const { flow, placed, sets, fitKey } = pageSets(n, page, layout, key);
+    for (const { el, block, region, part } of placed) {
+      if (part) partOf.set(el, part);
+      blockInfo.set(el, {
+        page: n,
+        leafId: block.leaf_id,
+        region,
+        source: block.source,
       });
-      if (!items.length) return;
-      const sizes = items.map(({ item }) => baseSize(item, layout));
-      const { element, blocks } = groupElement(group, items);
-      flow.append(element);
-      sets.push({ element, group, items, sizes });
-      words.push(String(gi), ...items.map((i) => i.translation));
-      items.forEach(({ item }, i) => {
-        const el = blocks[i]!,
-          block = byLeaf.get(item.leaf_id)!,
-          region = linesRegion(item, layout.size);
-        el.dataset.type = block.type;
-        el.dataset.role = block.role;
-        const part = item.translation ?? null;
-        if (part !== null) {
-          const at = block.translation!.indexOf(part);
-          if (at >= 0) partOf.set(el, [at, at + part.length]);
-        }
-        blockInfo.set(el, {
-          page: n,
-          leafId: block.leaf_id,
-          region,
-          source: block.source,
-        });
-        placed.push({ el, block, region, group: element, item });
-      });
-    });
-    // The page's groups are fitted together (spec 9.10: one coefficient for
-    // the page); a fit found before is written again as it was.
-    const fitKey = [key, n, ...words].join("\u0000");
+    }
     const dots = document.createElement("div");
     dots.className = "ft-dots";
     const mark = (fits: readonly GroupFit[]) => {
@@ -1056,19 +971,35 @@ export function createFullTextLayer(
       lay();
     }
   });
+  /** The page's translated page, blank and being prepared where there was none. */
+  const twinOf = (view: PdfPageView) => {
+    const has = view.element.querySelector<HTMLElement>(":scope > .ft-twin");
+    if (has) return has;
+    const twin = document.createElement("div");
+    twin.className = "ft-twin";
+    twin.dataset.state = "pending";
+    twin.setAttribute("aria-label", `第 ${view.page} 页译文`);
+    view.element.append(twin);
+    return twin;
+  };
+  /** The type of the pages not come to yet, tried while nothing else is done. */
+  const ahead = fitAhead(fitted, (n) => {
+    const page = data.get(n),
+      laid = source.state === "pages" ? source.pages.laid(n) : null;
+    if (running || mode === "off" || fitting.length || pace.fast()) return null;
+    return page && laid ? { page, ...laid } : undefined;
+  });
+  /** Pages scrolled past, drawn if they are still there once it slows. */
+  const pace = watchScrollPace(container, () => {
+    for (const n of views.keys()) if (!bases.has(n)) drawSoon(n);
+  });
   const draw = (n: number) => {
     const view = views.get(n);
     if (!view || !view.element.isConnected) return;
     if (mode === "off") return clear(view);
     // Read before anything is written: no layout forced in between.
-    const width = view.element.clientWidth;
-    let twin = view.element.querySelector<HTMLElement>(":scope > .ft-twin");
-    if (!twin) {
-      twin = document.createElement("div");
-      twin.className = "ft-twin";
-      twin.setAttribute("aria-label", `第 ${n} 页译文`);
-      view.element.append(twin);
-    }
+    const width = widthOf(view);
+    const twin = twinOf(view);
     const reserved = `${width + GAP}px`;
     if (reserved !== pageWidth) {
       pageWidth = reserved;
@@ -1296,6 +1227,10 @@ export function createFullTextLayer(
     done: (fits: GroupFit[] | null) => void;
   }[] = [];
   let fittingRuns = false;
+  const giveUp = (job: (typeof fitting)[number]) => {
+    job.steps.return([]);
+    job.done(null);
+  };
   /*
    * Each step in a task of its own, queued behind what came in meanwhile:
    * the clean page's PDF.js messages from its worker, input, drawing. (A
@@ -1319,7 +1254,7 @@ export function createFullTextLayer(
     try {
       while (fitting.length) {
         for (let i = fitting.length - 1; i >= 0; i--)
-          if (!fitting[i]!.alive()) fitting.splice(i, 1)[0]!.done(null);
+          if (!fitting[i]!.alive()) giveUp(fitting.splice(i, 1)[0]!);
         if (!fitting.length) break;
         const job = fitting
           .slice()
@@ -1375,12 +1310,22 @@ export function createFullTextLayer(
   /** The pages drawn, the one most in view first (then by number). */
   const inView = () =>
     [...views.keys()].sort((a, b) => shown(b) - shown(a) || a - b);
-  /** How much of page `n` is in view, in pixels of height. */
+  /**
+   * How much of page `n` is in view, in pixels of height. Asked for between
+   * the steps of setting a page: read once in a while, or each would lay the
+   * whole document out.
+   */
+  const seen = new Map<number, { at: number; height: number }>();
   const shown = (k: number) => {
+    const now = performance.now(),
+      was = seen.get(k);
+    if (was && now - was.at < SEEN_MS) return was.height;
     const r = views.get(k)?.element.getBoundingClientRect();
-    return r
+    const height = r
       ? Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0))
       : 0;
+    seen.set(k, { at: now, height });
+    return height;
   };
   /** Takes the pages' reader, listening to it; the pages of the one before go. */
   const takeSource = (next: TranslatedPageSource) => {
@@ -1408,8 +1353,8 @@ export function createFullTextLayer(
     }
   };
   /*
-   * Pages read together (a window of four) are drawn one at a time, the
-   * first first, each in a task of its own: setting a page takes a while,
+   * Pages that come in together are drawn one at a time, the first
+   * first, each in a task of its own: setting a page takes a while,
    * and the first page's clean page is drawn (in PDF.js's worker) while the
    * next is set.
    */
@@ -1424,15 +1369,16 @@ export function createFullTextLayer(
   const drawNext = () => {
     soonTimer = null;
     if (!soon.size) return;
-    // A clean page being drawn (PDF.js paints on this thread) goes first,
-    // for up to about a second.
-    if (painting.size && held++ < 50) {
+    // The page most in view first, then the one before the others.
+    const n = [...soon].sort((a, b) => shown(b) - shown(a) || a - b)[0]!;
+    // A clean page as much in view being drawn (PDF.js paints on this
+    // thread) goes first, for up to about a second.
+    const first = [...painting.keys()].some((m) => shown(m) >= shown(n));
+    if (first && held++ < 50) {
       soonTimer = setTimeout(drawNext, 20);
       return;
     }
     held = 0;
-    // The page most in view first, then the one before the others.
-    const n = [...soon].sort((a, b) => shown(b) - shown(a) || a - b)[0]!;
     soon.delete(n);
     if (views.has(n)) draw(n);
     if (soon.size) soonTimer = setTimeout(drawNext, 0);
@@ -1449,8 +1395,13 @@ export function createFullTextLayer(
           stopPainting(n);
           letClean(n);
           views.delete(n);
+          soon.delete(n);
+          seen.delete(n);
+          // Not finished: given up, and begun again if it comes back.
+          if (!contentReady.get(n)) built.delete(n);
         }
-      draw(view.page);
+      if (mode !== "off" && !bases.has(view.page) && pace.fast()) twinOf(view);
+      else draw(view.page);
     },
     setPages(pages: ReadonlyMap<number, FullTextPage>) {
       data.clear();
@@ -1490,6 +1441,8 @@ export function createFullTextLayer(
     destroy() {
       stopFollow?.();
       stopFollow = null;
+      pace.stop();
+      ahead.stop();
       document.removeEventListener("click", clicked);
       twinMarks.delete(drawnMarks);
       drawnMarks.clear();
@@ -1501,7 +1454,7 @@ export function createFullTextLayer(
       data.clear();
       drawn.clear();
       fitted.clear();
-      for (const job of fitting.splice(0)) job.done(null);
+      for (const job of fitting.splice(0)) giveUp(job);
       for (const go of turns.splice(0)) go();
       channel?.port1.close();
       channel = null;

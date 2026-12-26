@@ -10,9 +10,9 @@ import { describe, expect, it } from "vitest";
 import type { TranslatedPageItem } from "@sciretriever/contracts";
 import {
   inPrint,
-  linesRegion,
   printedText,
 } from "../src/app/features/reader/translation/fulltext-layer.js";
+import { linesRegion } from "../src/app/features/reader/translation/page-sets.js";
 import {
   baseSize,
   COEFFICIENT,

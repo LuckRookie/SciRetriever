@@ -3,13 +3,14 @@ import {
   type TranslatedPageLayoutPage,
 } from "@sciretriever/contracts";
 import { ApiError, type ApiClient } from "../../../data/api.js";
+import { createReadAhead } from "./read-ahead.js";
 
 /**
  * The translated pages' layout and clean pages, read page by page (document
- * spec 9.10 “接口”: 按页生成). A page drawn asks for itself: its layout with
- * the next pages' in one request (`layout?pages=a-b`, the server's window of
- * four), then its own one-page clean PDF (`clean-pdf?layout_key=…&page=n`).
- * Nothing is read for a page nobody draws. Read once for the version and
+ * spec 9.10 “接口”: 按页生成). A page drawn asks for itself: its layout
+ * (`layout?pages=n-n`), then its own one-page clean PDF (`clean-pdf?layout_key=…&page=n`).
+ * With those in, the other pages' layouts are read ahead (`readAhead`), which
+ * has the server make them before the reader comes to them. Read once for the version and
  * language and shared by every translated-page layer showing it (the PDF
  * view's, the one beside the reading copy).
  */
@@ -24,22 +25,31 @@ export type TranslatedPageState =
       /** The page's one-page clean PDF; null for a page that keeps its original. */
       readonly pdf: Uint8Array | null;
     };
+interface LaidPage {
+  /** The key its layout came with: a translation being made changes it. */
+  readonly key: string;
+  readonly layout: TranslatedPageLayoutPage;
+}
 export interface TranslatedPages {
   /** What page `n` (from 1) stands on now; a page not asked for yet is asked for. */
   page(n: number): TranslatedPageState;
   /** Told the pages whose state changed. */
   subscribe(listener: (pages: readonly number[]) => void): () => void;
   /**
-   * Reads page `n`'s layout, with the next pages' (the server's window),
-   * and its clean PDF before the page is drawn (the reading page, idle,
-   * before the translation is opened). What fails is asked again when the
+   * Reads page `n`'s layout and its clean PDF before the page is drawn (the
+   * reading page, idle, before the translation is opened), then the other
+   * pages' layouts (`readAhead`). What fails is asked again when the
    * translation is opened (`retry`).
    */
   prefetch(n: number): void;
+  /** Reads the layouts not read yet, a window at a time, from the page last drawn on. */
+  readAhead(): void;
   /** Pages that failed are asked again when next drawn. */
   retry(): void;
   /** Whether page `n`'s layout was read. */
   known(n: number): boolean;
+  /** Page `n`'s layout as read; null before, and nothing is asked for it. */
+  laid(n: number): LaidPage | null;
   /**
    * Reads `pages` anew while the translation is being made (ADR 0089): what
    * stands on them stays until the answer is applied by the function given
@@ -48,8 +58,6 @@ export interface TranslatedPages {
   renew(pages: readonly number[]): Promise<() => void>;
   dispose(): void;
 }
-/** Pages asked for together: the server generates this many in one run. */
-const WINDOW = 4;
 /** One-page clean PDFs kept in memory; older ones are read again (the browser keeps them). */
 const KEPT_PDFS = 24;
 const PENDING: TranslatedPageState = { state: "pending" };
@@ -86,12 +94,6 @@ function pageReads(
         ),
       ),
   };
-}
-/** The last page to ask for with `from`: not past one already known or asked for. */
-function windowEnd(from: number, taken: (n: number) => boolean) {
-  let to = from;
-  while (to + 1 < from + WINDOW && !taken(to + 1)) to++;
-  return to;
 }
 /** Keeps page `n`'s clean page, the latest; gives the pages let go. */
 function keepLast(pdfs: Map<number, Uint8Array>, n: number, bytes: Uint8Array) {
@@ -133,11 +135,7 @@ export function createTranslatedPages(
   const controller = new AbortController(),
     reads = pageReads(api, documentVersionId, language, controller.signal),
     listeners = new Set<(pages: readonly number[]) => void>(),
-    /** With the key each came with: a translation being made changes it. */
-    layouts = new Map<
-      number,
-      { readonly key: string; readonly layout: TranslatedPageLayoutPage }
-    >(),
+    layouts = new Map<number, LaidPage>(),
     /** Clean pages, least recently used first. */
     pdfs = new Map<number, Uint8Array>(),
     failed = new Map<number, string>(),
@@ -149,7 +147,11 @@ export function createTranslatedPages(
     states = new Map<number, TranslatedPageState>();
   let key: string | null = null,
     whole: string | null = null,
-    scheduled = false;
+    scheduled = false,
+    /** The page last drawn: reading ahead goes on from it. */
+    latest = 1,
+    /** The paper's last page, once an answer ended before what was asked for. */
+    last = Infinity;
   const tell = (pages: readonly number[]) => {
     if (!pages.length || controller.signal.aborted) return;
     for (const n of pages) states.delete(n);
@@ -171,7 +173,7 @@ export function createTranslatedPages(
   };
   const readPdf = async (n: number) => {
     const held = layouts.get(n);
-    if (fetching.has(n) || !held) return;
+    if (fetching.has(n) || pdfs.has(n) || held?.layout.status !== "ok") return;
     fetching.add(n);
     try {
       const bytes = await reads.cleanPage(held.key, n);
@@ -197,6 +199,8 @@ export function createTranslatedPages(
       const value = await reads.layoutPages(from, to);
       if (controller.signal.aborted) return;
       take(value.key, value.pages);
+      const end = Math.max(from - 1, ...value.pages.map((p) => p.page));
+      if (end < to) last = Math.min(last, end);
       // A page past the paper's end, or one the server left out, keeps its original.
       const missing = range.filter((n) => !layouts.has(n));
       for (const n of missing) failed.set(n, "no-layout");
@@ -212,24 +216,23 @@ export function createTranslatedPages(
       for (const n of range) asking.delete(n);
     }
   };
-  const taken = (n: number) => layouts.has(n) || asking.has(n);
-  /** The pages drawn since the last ask, read as runs of the server's window. */
+  const unread = (n: number) =>
+    !layouts.has(n) && !asking.has(n) && !failed.has(n);
+  const readAhead = createReadAhead({
+    from: () => latest,
+    last: () => (whole || controller.signal.aborted ? 0 : last),
+    free: (n) => n <= last && unread(n),
+    known: (n) => layouts.has(n),
+    read: readLayouts,
+  });
+  /** The pages drawn since the last ask, each on its own: none waits for another. */
   const ask = () => {
     scheduled = false;
     if (controller.signal.aborted || whole) return;
-    const need = [...wanted]
-      .filter((n) => !layouts.has(n) && !asking.has(n) && !failed.has(n))
-      .sort((a, b) => a - b);
-    while (need.length) {
-      const from = need.shift()!;
-      while (need.length && need[0]! < from + WINDOW) need.shift();
-      const to = windowEnd(from, taken);
-      void readLayouts(from, to);
-    }
+    for (const n of wanted) if (unread(n)) void readLayouts(n, n);
   };
   const stateOf = (n: number): TranslatedPageState => {
-    if (whole) return { state: "failed", reason: whole };
-    const reason = failed.get(n);
+    const reason = whole ?? failed.get(n);
     if (reason) return { state: "failed", reason };
     const held = layouts.get(n);
     if (!held) return PENDING;
@@ -241,14 +244,14 @@ export function createTranslatedPages(
       return PENDING;
     }
     // Used: kept longest.
-    pdfs.delete(n);
-    pdfs.set(n, pdf);
+    keepLast(pdfs, n, pdf);
     return { state: "ready", ...held, pdf };
   };
   return {
     page(n) {
       wanted.add(n);
-      if (!whole && !layouts.has(n) && !asking.has(n) && !failed.has(n)) {
+      latest = n;
+      if (!whole && unread(n)) {
         if (!scheduled) {
           scheduled = true;
           // Pages drawn together are asked for together.
@@ -269,17 +272,13 @@ export function createTranslatedPages(
     },
     prefetch(n) {
       if (controller.signal.aborted || whole || n < 1) return;
-      if (layouts.has(n)) {
-        const { layout } = layouts.get(n)!;
-        if (layout.status === "ok" && !pdfs.has(n)) void readPdf(n);
-        return;
-      }
-      if (asking.has(n) || failed.has(n)) return;
-      void readLayouts(n, windowEnd(n, taken)).then(() => {
-        const layout = layouts.get(n)?.layout;
-        if (layout?.status === "ok" && !pdfs.has(n)) void readPdf(n);
+      if (!unread(n)) return void readPdf(n);
+      void readLayouts(n, n).then(() => {
+        void readPdf(n);
+        if (layouts.has(n)) readAhead();
       });
     },
+    readAhead,
     retry() {
       if (!whole && !failed.size) return;
       const pages = [...new Set([...failed.keys(), ...wanted])];
@@ -288,6 +287,7 @@ export function createTranslatedPages(
       tell(pages);
     },
     known: (n) => layouts.has(n),
+    laid: (n) => layouts.get(n) ?? null,
     async renew(pages) {
       if (!pages.length || whole) return () => {};
       const { value, next, clean } = await readGrown(

@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { TranslationLanguage } from "@sciretriever/contracts";
 import { useApi } from "../../../data/query.js";
 import type { TranslatedPageSource } from "./fulltext-layer.js";
+import { warmPageFaces } from "./page-faces.js";
 import { createTranslatedPages } from "./translated-pages.js";
-import { warmPageFaces } from "./typeset.js";
 
 const PENDING: TranslatedPageSource = { state: "pending" };
 /**

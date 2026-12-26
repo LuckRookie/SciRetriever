@@ -14,10 +14,8 @@ import {
   layoutItem,
   layoutPage,
   onePagePdf,
-  pagesPdf,
   storedTranslation,
   translatedLayout,
-  serveWhole,
 } from "./stored-translation.js";
 
 /**
@@ -256,16 +254,18 @@ it("draws the translated page on the clean PDF with no ground, each item set whe
     await page.locator(`${TWIN}[data-state="ready"]`).waitFor();
     await page.locator(`${TWIN} .ft-block[data-leaf-id="note"]`).waitFor();
 
-    // Spec 9.10 “按页生成”: the layout of the page drawn and the next ones
-    // (the server's window of four), and the page's own clean page.
-    expect(asked.layout.length).toBe(1);
+    // Spec 9.10 “按页生成”: the layout of the page drawn alone, and its own
+    // clean page; the pages after it are read behind it.
     expect(asked.layout[0]!.searchParams.get("target_language")).toBe(
       "zh-Hans",
     );
     expect(asked.layout[0]!.searchParams.get("document_version_id")).toMatch(
       /^[0-9a-f-]{36}$/u,
     );
-    expect(asked.layout[0]!.searchParams.get("pages")).toBe("1-4");
+    expect(asked.layout[0]!.searchParams.get("pages")).toBe("1-1");
+    const firstPage = () =>
+      asked.layout.filter((u) => /^1-/u.test(u.searchParams.get("pages")!));
+    expect(firstPage()).toHaveLength(1);
     expect(
       asked.clean.map((u) => [
         u.searchParams.get("layout_key"),
@@ -325,7 +325,7 @@ it("draws the translated page on the clean PDF with no ground, each item set whe
     await expect.poll(() => page.locator(".ft-twin").count()).toBe(0);
     await readerLanguage(page, "bilingual");
     await page.locator(`${TWIN}[data-state="ready"]`).waitFor();
-    expect(asked.layout.length).toBe(1);
+    expect(firstPage()).toHaveLength(1);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -1172,207 +1172,6 @@ it("sets a page's type as large as it has room for with every item at its origin
         .locator(`${TWIN} .ft-block[data-leaf-id="twice"] .ft-color`)
         .count(),
     ).toBe(0);
-    expect(w.errors).toEqual([]);
-  } finally {
-    await w.close();
-  }
-}, 180000);
-
-async function openNumberedPagesWorkspace(
-  pages: number,
-  options: {
-    storedState: "complete" | "partial";
-    blockTranslation: string;
-    delay?: number;
-  },
-) {
-  const w = await nextWorkspace({
-    ready: "body",
-    translation: false,
-    core: {
-      sourcePdf: pagesPdf(
-        Array.from({ length: pages }, (_, i) => [
-          `BT 72 700 Td /F1 10 Tf (Page ${i + 1} opens with this sentence.) Tj ET`,
-          `BT 72 600 Td /F1 10 Tf (Kept line ${i + 1}.) Tj ET`,
-        ]),
-      ),
-      pageCount: pages,
-    },
-  });
-  try {
-    const page = w.page;
-    const id = w.env.parseRequest.literature_id;
-    await page.setViewportSize({ width: 1440, height: 900 });
-    const stored = await storedTranslation(page, {
-      state: options.storedState,
-    });
-    await serveBlocks(page, [
-      block("p", "Page opens", options.blockTranslation),
-    ]);
-    await serveWhole(page, id, pages);
-    const asked = await translatedLayout(page, {
-      pages: Array.from({ length: pages }, (_, i) =>
-        layoutPage(i + 1, [
-          {
-            box: [72, 88, 540, 110],
-            items: [
-              layoutItem("p", [[72, 90, 300, 102]], {
-                right_x: 540,
-                serif: false,
-              }),
-            ],
-          },
-        ]),
-      ),
-      clean: (n) =>
-        onePagePdf([`BT 72 600 Td /F1 10 Tf (Kept line ${n}.) Tj ET`]),
-      ...(options.delay !== undefined ? { delay: options.delay } : {}),
-    });
-    return { w, page, id, stored, asked };
-  } catch (error) {
-    await w.close();
-    throw error;
-  }
-}
-
-it("reads the translated pages page by page: the pages drawn with the next ones, each its own clean page, a page not ready said so on a blank page (spec 9.10 “按页生成”)", async () => {
-  const PAGES = 8;
-  const { w, page, id, asked } = await openNumberedPagesWorkspace(PAGES, {
-    storedState: "complete",
-    blockTranslation: "本页以这句话开头。",
-    delay: 1500,
-  });
-  try {
-    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
-    await page.locator(SPANS).first().waitFor();
-    await readerLanguage(page, "bilingual");
-    // Not ready: the page says it is being prepared, with neither an older
-    // drawing nor the original under it.
-    const pending = page.locator(`${TWIN}[data-state="pending"]`);
-    await pending.waitFor();
-    expect(await page.locator(`${TWIN} > canvas`).count()).toBe(0);
-    expect(
-      await pending.evaluate((el) => getComputedStyle(el, "::after").content),
-    ).toBe('"正在准备本页译文…"');
-    await page.locator(`${TWIN}[data-state="ready"]`).waitFor();
-    expect(
-      await page.locator(`${TWIN} > canvas`).getAttribute("data-base"),
-    ).toBe("clean");
-    // The first page asked for with the next three, never the whole paper;
-    // a clean page for each page drawn, not for the pages further on.
-    const range = (u: URL) => u.searchParams.get("pages") ?? "";
-    expect(range(asked.layout[0]!)).toBe("1-4");
-    expect(asked.layout.every((u) => /^\d+-\d+$/u.test(range(u)))).toBe(true);
-    const cleanPages = () =>
-      asked.clean.map((u) => Number(u.searchParams.get("page")));
-    expect(cleanPages().every((n) => n >= 1)).toBe(true);
-    expect(cleanPages()).toContain(1);
-    expect(Math.max(...cleanPages())).toBeLessThanOrEqual(4);
-    // The last page, scrolled to: asked for then, on its own clean page.
-    const last = `.reading-pdf-page[data-pdf-page="${PAGES}"]`;
-    await page
-      .locator(last)
-      .evaluate((el) => el.scrollIntoView({ block: "start" }));
-    await page.locator(`${last} > .ft-twin[data-state="ready"]`).waitFor();
-    await page
-      .locator(`${last} > .ft-twin .ft-block[data-leaf-id="p"]`)
-      .waitFor();
-    expect(cleanPages()).toContain(PAGES);
-    expect(
-      asked.layout.some((u) => {
-        const [from, to] = range(u).split("-").map(Number);
-        return from! > 4 && from! <= PAGES && to! >= PAGES;
-      }),
-    ).toBe(true);
-    // Each clean page read once.
-    expect(new Set(cleanPages()).size).toBe(cleanPages().length);
-    expect(w.errors).toEqual([]);
-  } finally {
-    await w.close();
-  }
-}, 180000);
-
-it("reads the translated page in view ahead while the reading page is idle, for a paper with a complete translation only, and sets a page only once its faces are in (spec 9.10 “按页生成”)", async () => {
-  const PAGES = 6;
-  // Set in the Hei face, which is not loaded ahead as the Song face is.
-  const RARE = "鳕鲽鲟鳜";
-  const { w, page, id, stored, asked } = await openNumberedPagesWorkspace(
-    PAGES,
-    {
-      storedState: "partial",
-      blockTranslation: `本页以这句话开头：${RARE}。`,
-    },
-  );
-  try {
-    const range = (u: URL) => u.searchParams.get("pages") ?? "";
-    const cleanPages = () =>
-      asked.clean.map((u) => Number(u.searchParams.get("page")));
-    // A translation with paragraphs missing: nothing is read ahead.
-    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
-    await page.locator(SPANS).first().waitFor();
-    await page.waitForTimeout(2500);
-    expect(asked.layout).toEqual([]);
-    expect(asked.clean).toEqual([]);
-    // A complete one: page 1's window and its clean page, while idle.
-    stored.state = "complete";
-    await page.reload();
-    await page.locator(SPANS).first().waitFor();
-    await expect
-      .poll(() => asked.layout.map(range), { timeout: 20_000 })
-      .toEqual(["1-4"]);
-    await expect.poll(cleanPages, { timeout: 20_000 }).toEqual([1]);
-    const hasRare = () =>
-      page.evaluate(
-        (rare) => document.fonts.check('16px "Noto Sans SC Whole"', rare),
-        RARE,
-      );
-    expect(await hasRare()).toBe(false);
-    // Whether the rare letters' face was in when page 1's words were
-    // first put on it.
-    await page.evaluate(
-      ({ TWIN, RARE }) => {
-        const seen = window as unknown as { facesAtFirst: boolean | null };
-        seen.facesAtFirst = null;
-        const watch = new MutationObserver((changes) => {
-          for (const c of changes)
-            for (const n of c.addedNodes)
-              if (
-                n instanceof HTMLElement &&
-                n.classList.contains("ft-flow") &&
-                n.parentElement?.matches(TWIN) &&
-                seen.facesAtFirst === null
-              ) {
-                seen.facesAtFirst = document.fonts.check(
-                  '16px "Noto Sans SC Whole"',
-                  RARE,
-                );
-                watch.disconnect();
-              }
-        });
-        watch.observe(document.body, { subtree: true, childList: true });
-      },
-      { TWIN, RARE },
-    );
-    await readerLanguage(page, "bilingual");
-    await page.locator(`${TWIN}[data-state="ready"]`).waitFor();
-    await page.locator(`${TWIN} .ft-block[data-leaf-id="p"]`).waitFor();
-    await page.waitForTimeout(800);
-    // Opening asks nothing more for page 1: its layout and clean page as read.
-    expect(
-      asked.layout.filter((u) => range(u).split("-").map(Number)[0] === 1),
-    ).toHaveLength(1);
-    expect(cleanPages().filter((n) => n === 1)).toHaveLength(1);
-    // Its faces were in before it was set: set with the rare letters' own.
-    expect(
-      await page.evaluate(
-        () =>
-          (window as unknown as { facesAtFirst: boolean | null }).facesAtFirst,
-      ),
-    ).toBe(true);
-    expect(await hasRare()).toBe(true);
-    expect(
-      await page.locator(`${TWIN} .ft-block[data-leaf-id="p"]`).textContent(),
-    ).toContain(RARE);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

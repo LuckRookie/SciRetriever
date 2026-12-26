@@ -25,6 +25,7 @@ import { canon, indexText, locate, PLACE, rangeOf } from "./mark-locate.js";
 import { createLocator, regionOf, resting } from "./pdf-locator.js";
 import { PDF_BLOCK, pdfProblem, type PdfSource } from "./pdf-bytes.js";
 import type { ReadingAnchor } from "./contract.js";
+import { watchScrollPace } from "./scroll-pace.js";
 
 type RenderedPage = {
   canvas: HTMLCanvasElement;
@@ -144,6 +145,8 @@ export async function renderPdf(
     preparing = hidden,
     raf = 0,
     sharpTimer: ReturnType<typeof setTimeout> | undefined,
+    /** Counts the looks at what is visible: an older one draws nothing more. */
+    rounds = 0,
     bitmapBytes = 0;
   let baseWidth = 612,
     baseHeight = 792,
@@ -379,6 +382,7 @@ export async function renderPdf(
     clearTimeout(sharpTimer);
     resize.disconnect();
     frame.body.removeEventListener("scroll", onScroll);
+    pace.stop();
     marker.off();
     for (const n of new Set([...rendered.keys(), ...drawing.keys()]))
       clearPage(n, false);
@@ -651,7 +655,7 @@ export async function renderPdf(
       }
     }
   };
-  /** Visible pages and one either side (spec 5.3), nearest the reading line first. */
+  /** Visible pages (`seen`) and one either side (spec 5.3), nearest the reading line first. */
   const range = () => {
     const rect = frame.body.getBoundingClientRect();
     const first = Math.max(
@@ -673,19 +677,39 @@ export async function renderPdf(
       i++
     )
       wanted.push(i + 1);
-    return wanted.sort(
+    wanted.sort(
       (a, b) => Math.abs(a - state.anchorPage) - Math.abs(b - state.anchorPage),
     );
+    return { wanted, seen: (n: number) => n > first && n <= last + 1 };
   };
+  /** Pages passing by too fast to read are not drawn: the one stopped at would wait for them. */
+  const pace = watchScrollPace(
+    () => placeholders[0] ?? null,
+    () => visible(),
+  );
   const visible = () => {
     if (!pdf || closed || hidden) return;
-    const wanted = range(),
+    const { wanted, seen } = range(),
       inRange = new Set(wanted);
     for (const n of new Set([...rendered.keys(), ...drawing.keys()]))
       if (!inRange.has(n)) clearPage(n);
+    if (pace.fast()) return;
     // While the size is still changing, stretched pages wait for `sharpen`.
-    for (const n of wanted)
-      if (sharpTimer === undefined || !rendered.has(n)) void draw(n);
+    const due = wanted.filter(
+      (n) => sharpTimer === undefined || !rendered.has(n),
+    );
+    // What is seen first; the pages beside it once that is drawn and what
+    // goes with it (its translated page) leaves the browser idle.
+    const round = ++rounds;
+    const beside = () => {
+      if (round !== rounds) return;
+      for (const n of due) if (!seen(n)) void draw(n);
+    };
+    void Promise.all(due.filter(seen).map((n) => draw(n))).then(() =>
+      typeof requestIdleCallback === "function"
+        ? requestIdleCallback(beside, { timeout: 600 })
+        : setTimeout(beside, 200),
+    );
   };
   /** Spec 5.3: the size stopped changing; draw the stretched pages sharp, one by one. */
   const sharpen = () => {

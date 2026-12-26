@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TRANSLATED_PAGE_CACHE_LIMIT,
   TRANSLATED_PAGE_RULE_VERSION,
@@ -1226,7 +1226,7 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
     ]);
   });
 
-  it("generates only the requested 4-page window, deduplicates concurrent page requests, and serves single-page clean-pdf", async () => {
+  it("generates only the pages asked for, loads the paper once for them, deduplicates concurrent page requests, and serves single-page clean-pdf", async () => {
     const runtime = await requireMupdfRuntime();
 
     const dir = await makeTempDir("sciretriever-tpage-win-");
@@ -1284,28 +1284,28 @@ doc.save(scriptArgs[0], "compress");
       }),
     });
 
-    // Concurrent requests for page 1 and page 2 share one 4-page window generation [1..4].
+    // Page 1 asked for twice at once: each page made once, from one reading.
+    const made = vi.spyOn(
+      service as unknown as { generateWindow: () => unknown },
+      "generateWindow",
+    );
     const [l1, l2] = await Promise.all([
       service.layout("doc-8p", "zh-Hans", undefined, "1-1"),
       service.layout("doc-8p", "zh-Hans", undefined, "2-2"),
+      service.layout("doc-8p", "zh-Hans", undefined, "1-1"),
     ]);
     expect(loadCalls).toBe(1);
+    expect(made).toHaveBeenCalledTimes(2);
     expect(l1.rule_version).toBe(TRANSLATED_PAGE_RULE_VERSION);
     expect(l1.pages.map((p) => p.page)).toEqual([1]);
     expect(l2.pages.map((p) => p.page)).toEqual([2]);
 
-    // Only window pages 1..4 exist in cache; pages 5..8 were not generated.
     const cachedFiles = await readdir(join(cacheDir, l1.key));
-    for (let p = 1; p <= 4; p++) {
-      expect(cachedFiles).toContain(`page-${p}.json`);
-      expect(cachedFiles).toContain(`page-${p}.pdf`);
-    }
-    for (let p = 5; p <= 8; p++) {
-      expect(cachedFiles).not.toContain(`page-${p}.json`);
-      expect(cachedFiles).not.toContain(`page-${p}.pdf`);
-    }
+    for (let p = 1; p <= 8; p++)
+      for (const type of ["json", "pdf"])
+        expect(cachedFiles.includes(`page-${p}.${type}`)).toBe(p <= 2);
 
-    // Requesting page 3..4 hits cache without triggering another generation.
+    // The next pages are made from the paper as it was read.
     const l34 = await service.layout("doc-8p", "zh-Hans", undefined, "3-4");
     expect(loadCalls).toBe(1);
     expect(l34.pages.map((p) => p.page)).toEqual([3, 4]);
