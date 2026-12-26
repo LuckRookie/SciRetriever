@@ -296,7 +296,7 @@ export interface WorkbenchHttpOptions {
   /** Reader translation (ADR 0049); Web only, never recorded as an operation. */
   readonly translation?: Pick<TranslationService, "catalog" | "translate">;
   /** Full-text translation (ADR 0051); Web only, kept outside the catalog. */
-  readonly fullTextTranslation?: Pick<FullTextTranslation, "summary" | "page">;
+  readonly fullTextTranslation?: Pick<FullTextTranslation, "open" | "page">;
   /** Translated-page clean PDF and layout geometry (ADR 0083); Web only, cached per library. */
   readonly translatedPage?: Pick<TranslatedPageService, "layout" | "cleanPdf">;
   /** Explicit article completion; absent from the synthetic preview. */
@@ -1808,12 +1808,14 @@ export async function startWorkbenchHttp(
           return;
         }
         try {
-          json(response, 200, {
-            summary: await options.fullTextTranslation.summary(
+          json(
+            response,
+            200,
+            await options.fullTextTranslation.open(
               url.searchParams.get("literature_id"),
               url.searchParams.get("target_language"),
             ),
-          });
+          );
         } catch (error) {
           if (error instanceof TranslationInputError) invalidInput();
           if (error instanceof TranslationError) {

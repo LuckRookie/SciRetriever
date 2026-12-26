@@ -18,6 +18,14 @@ IBM Plex Sans 与 Source Serif 4 的可变字重拉丁子集，正常/斜体各�
 - 浏览器只下载页面上实际出现的字符所在的切片。两套切片合计约 10.4 MB。
 - 更新方法：下载新版本的两个包，按上面的取用范围替换文件，并按同样规则重新转写 `font-faces-cjk.css`；记录新版本号与包 SHA-256。
 
+## 整份中文字体（PDF 译文页）
+
+`whole/` 里是思源宋体与思源黑体各常规（400）、粗体（700）的整份字体，由 `../font-faces-cjk-whole.css` 以 `Noto Serif SC Whole`、`Noto Sans SC Whole` 引入，只给 PDF 译文页用。
+
+- 为什么：译文页排版要试许多字号。切片字体每换一个字号，浏览器都要把文字逐片重新匹配，一段约 250 毫秒；整份字体 1–3 毫秒。
+- 做了什么：`python3 scripts/build-whole-cjk-fonts.py` 从上面的切片取出这两种字重，按各切片的 `unicode-range` 留字，再合成一份，字形与范围和切片一致。不带 `chws`：各切片自己的标点表合起来缺跨切片的组合（“），”），带上它浏览器就不再自己收紧标点。
+- 更新方法：换了切片之后重新运行这个脚本，然后对照译文页看标点与换行。
+
 ## 楷体（机器写的话）
 
 书本风格里机器写的话用楷体（ADR 0070）。由 `../font-faces-kai.css` 引入，文件在 `reader-kai/`，字体族名为 `Reader Kai`；拉丁文字不用它，用 Source Serif 4 的斜体（`../font-faces.css` 里以 `Source Serif 4 Italic` 的名字另登记了一次，声明为正体，这样旁边的楷体不会被浏览器倾斜）。

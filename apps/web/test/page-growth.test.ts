@@ -39,8 +39,7 @@ function fixture() {
 it("reads the pages in view again as the translation grows, the others when they show, and none twice (ADR 0089)", async () => {
   const f = fixture();
   f.growth.refresh([1], "a");
-  f.growth.begin([0, 1, 2]);
-  for (const n of [0, 1, 2]) f.growth.read(n, "a");
+  f.growth.opened([0, 1, 2], "a");
   f.growth.refresh([1, 2], "a");
   expect(f.renewed).toEqual([]);
   // Page 4 has no text to translate; it is never asked for.
@@ -56,12 +55,11 @@ it("reads the pages in view again as the translation grows, the others when they
 it("ends on the last growth, though it came while the page was being read", async () => {
   const f = fixture();
   f.growth.refresh([1], "a");
-  f.growth.begin([0]);
   // The first read was asked for before the translation was finished.
   f.state.at = "b";
   f.growth.refresh([1], "b");
   expect(f.renewed).toEqual([]);
-  f.growth.read(0, "a");
+  f.growth.opened([0], "a");
   await vi.waitFor(() => expect(f.at(0)).toBe("b"));
   // And so does a renewal.
   f.state.hold = true;
@@ -92,8 +90,7 @@ it("says the layouts kept are old when it grew while the pages were closed", () 
 it("leaves a page as it is while text is selected on it, then puts on what came", async () => {
   const f = fixture();
   f.growth.refresh([1], "a");
-  f.growth.begin([0]);
-  f.growth.read(0, "a");
+  f.growth.opened([0], "a");
   let letGo!: () => void;
   f.state.selected = new Promise<void>((done) => (letGo = done));
   f.state.at = "b";

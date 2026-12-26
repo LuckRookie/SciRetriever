@@ -27,11 +27,6 @@ export interface ReaderBall {
   pair?: { reason: string | null } | undefined;
   /** The keys that do the same, shown in the hint. */
   keys?: string;
-  /** What is going on behind it (the translated pages being read), with a way to try again. */
-  status?:
-    | { text: string; action?: { label: string; run(): void } | undefined }
-    | null
-    | undefined;
 }
 
 function ReaderBallRow({ ball, order }: { ball: ReaderBall; order: number }) {
@@ -40,16 +35,6 @@ function ReaderBallRow({ ball, order }: { ball: ReaderBall; order: number }) {
   const label = ballLabel(ball.state, ball.names);
   return (
     <div className="reader-ball-row ball-row" data-ball={ball.id}>
-      {ball.status ? (
-        <span className="reader-ball-status" role="status" aria-live="polite">
-          {ball.status.text}
-          {ball.status.action ? (
-            <button type="button" onClick={ball.status.action.run}>
-              {ball.status.action.label}
-            </button>
-          ) : null}
-        </span>
-      ) : null}
       {ball.pair ? (
         <button
           type="button"

@@ -341,9 +341,9 @@ it("says why there is no translation, reads the original meanwhile without forge
         asked.push(path);
     });
     fake.state = "complete";
-    const pageRead = page.waitForRequest(
+    const pagesRead = page.waitForRequest(
       (request) =>
-        new URL(request.url()).pathname === "/api/translation/fulltext/page",
+        new URL(request.url()).pathname === "/api/translation/fulltext",
     );
     // ADR 0083: the translated pages' layout, read once for the version and language.
     const layouts: URL[] = [];
@@ -354,12 +354,9 @@ it("says why there is no translation, reads the original meanwhile without forge
     });
     await page.reload();
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
-    const body = (await pageRead).postDataJSON() as {
-      target_language: string;
-      force: boolean;
-    };
-    expect(body.target_language).toBe("zh-Hans");
-    expect(body.force).toBe(false);
+    expect(
+      new URL((await pagesRead).url()).searchParams.get("target_language"),
+    ).toBe("zh-Hans");
     expect(await page.getByRole("dialog", { name: "翻译全文" }).count()).toBe(
       0,
     );

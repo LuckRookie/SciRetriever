@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { pagesOf } from "./stored-translation.js";
 
 /**
  * A paper with reading layers (technical 04 §10.7, ADR 0073: one note for
@@ -684,18 +685,17 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
   await page.route(
     (url) => url.pathname === "/api/translation/fulltext",
     safe(async (route) => {
+      const summary = {
+        literature_id: new URL(route.request().url()).searchParams.get(
+          "literature_id",
+        ),
+        target_language: "zh-Hans",
+        page_count: 1,
+        pages: [{ page_index: 0, blocks: 1, saved: true }],
+        state: fake.translated ? "complete" : "none",
+      };
       await route.fulfill({
-        json: {
-          summary: {
-            literature_id: new URL(route.request().url()).searchParams.get(
-              "literature_id",
-            ),
-            target_language: "zh-Hans",
-            page_count: 1,
-            pages: [{ page_index: 0, blocks: 1, saved: true }],
-            state: fake.translated ? "complete" : "none",
-          },
-        },
+        json: { summary, pages: await pagesOf(page, route, summary) },
       });
     }),
   );

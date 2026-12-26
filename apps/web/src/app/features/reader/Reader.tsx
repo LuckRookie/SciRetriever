@@ -2725,25 +2725,6 @@ export default function Reader() {
           side: shownText === "translation" ? "second" : "first",
           paired: false,
         };
-  const pdfStatus =
-    mode === "pdf" && fullText.mode !== "off" && fullText.progress
-      ? fullText.progress.running
-        ? {
-            text: fullTextStrings.pdfReading(
-              fullText.progress.done,
-              fullText.progress.total,
-            ),
-          }
-        : fullText.progress.failed.length
-          ? {
-              text: fullTextStrings.pdfFailed(fullText.progress.failed.length),
-              action: {
-                label: fullTextStrings.pdfRetry,
-                run: () => fullText.retry(fullText.progress!.failed),
-              },
-            }
-          : null
-      : null;
   // A two-page text folded to its left page beside a leaf (3.10): the balls
   // say what that page shows; a third page cannot join.
   const readFolded = showPair && leafBeside,
@@ -2843,7 +2824,6 @@ export default function Reader() {
                   pair: mapOn
                     ? undefined
                     : { reason: languageFolded ? FOLDED : null },
-                  status: pdfStatus,
                   onChange: textFirst((next: BallState) => {
                     languageBack.current = next.side;
                     textModeChoice.set(

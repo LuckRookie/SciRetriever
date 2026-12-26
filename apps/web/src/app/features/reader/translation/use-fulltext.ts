@@ -13,14 +13,6 @@ import { twinSelectionLeft } from "./twin-selection.js";
 import { usePageGrowth } from "./use-page-growth.js";
 import { usePageSource } from "./use-page-source.js";
 
-/** Pages asked for at the same time (ADR 0051 §4). */
-const PARALLEL = 3;
-export interface FullTextProgress {
-  readonly total: number;
-  readonly done: number;
-  readonly failed: readonly number[];
-  readonly running: boolean;
-}
 function message(error: unknown, language: string): string {
   if (error instanceof ApiError) {
     if (error.code === "translation-not-archived")
@@ -32,8 +24,7 @@ function message(error: unknown, language: string): string {
 
 /**
  * The PDF view's side-by-side translation (ADR 0051, 0068): the view mode,
- * the translated pages by index, and a read that asks page by page, at most
- * three at once, showing each page as it comes back. The pages carry the
+ * and the translated pages by index, all read with one request. They carry the
  * library's stored translation; no model is asked, so nothing is confirmed
  * first and nothing is translated again. Beside them, once per version and
  * language, the translated pages' layout and clean pages (ADR 0083), read
@@ -52,7 +43,6 @@ export function useFullTextTranslation(
   const [pages, setPages] = useState<ReadonlyMap<number, FullTextPage>>(
     () => new Map(),
   );
-  const [progress, setProgress] = useState<FullTextProgress | null>(null);
   const { layout, readLayout, prefetch, pagesNow } = usePageSource(
     literatureId,
     language,
@@ -93,85 +83,47 @@ export function useFullTextTranslation(
     growth.reset();
     setMode("off");
     setPages(new Map());
-    setProgress(null);
   }, [literatureId, growth]);
   useEffect(() => () => abort.current?.abort(), []);
-  const request = useCallback(
-    async (page: number, signal: AbortSignal) => {
-      const stamp = growth.now();
-      const result = await readPage(page, signal);
-      setPages((was) => new Map(was).set(page, result));
-      growth.read(page, stamp);
-      return result;
-    },
-    [readPage, growth],
-  );
-  const run = useCallback(
-    async (indexes: readonly number[]) => {
-      abort.current?.abort();
-      const controller = new AbortController();
-      abort.current = controller;
-      const queue = [...indexes],
-        failed: number[] = [];
-      let done = 0;
-      growth.begin(indexes);
-      setProgress({ total: indexes.length, done, failed, running: true });
-      await Promise.all(
-        Array.from({ length: PARALLEL }, async () => {
-          while (queue.length && !controller.signal.aborted) {
-            const page = queue.shift()!;
-            try {
-              await request(page, controller.signal);
-            } catch (error) {
-              if (controller.signal.aborted) return;
-              growth.read(page);
-              failed.push(page);
-              if (!failed.slice(0, -1).length)
-                notify(message(error, latest.current));
-            }
-            done++;
-            setProgress({
-              total: indexes.length,
-              done,
-              failed: [...failed].sort((a, b) => a - b),
-              running: true,
-            });
-          }
-        }),
-      );
-      if (abort.current === controller)
-        setProgress((p) => (p ? { ...p, running: false } : p));
-    },
-    [notify, request, growth],
-  );
-  /** Turns the view on and reads the pages that have text to translate. */
+  /** Turns the view on and reads the translation of every page. */
   const open = useCallback(async () => {
     setMode((m) => (m === "off" ? "pair" : m));
-    // The translated pages are read while the summary is asked for.
+    // The translated pages' layout is read while the words are asked for.
     readLayout(growth.opening());
+    abort.current?.abort();
+    const { signal } = (abort.current = new AbortController());
+    const stamp = growth.now();
     try {
       const value = await api.read(
         `/api/translation/fulltext?literature_id=${encodeURIComponent(literatureId)}&target_language=${encodeURIComponent(latest.current)}`,
+        signal,
       );
-      const summary = record(
+      if (signal.aborted) return;
+      const { state } = record(
         value.summary,
         "summary",
       ) as unknown as FullTextSummary;
       const missing =
-        summary.state === undefined
+        state === undefined
           ? null
-          : translationUnavailable(summary.state, latest.current);
+          : translationUnavailable(state, latest.current);
       if (missing) {
         notify(missing);
         setMode("off");
         return;
       }
-      void run(summary.pages.filter((p) => p.blocks).map((p) => p.page_index));
+      const read = value.pages as readonly FullTextPage[];
+      setPages(new Map(read.map((page) => [page.page_index, page])));
+      growth.opened(
+        read.map((page) => page.page_index),
+        stamp,
+      );
     } catch (error) {
+      if (signal.aborted) return;
       notify(message(error, latest.current));
       setMode("off");
     }
-  }, [api, literatureId, notify, run, readLayout, growth]);
+  }, [api, literatureId, notify, readLayout, growth]);
   // A version known only after the pages were opened is laid out then; a new
   // one (the proofread text, taken) is read from the start: its paragraphs
   // are its own.
@@ -189,23 +141,15 @@ export function useFullTextTranslation(
   }, [documentVersionId, readLayout, growth]);
   const close = useCallback(() => {
     abort.current?.abort();
-    setProgress((p) => (p ? { ...p, running: false } : p));
     setMode("off");
-  }, []);
-  const cancel = useCallback(() => {
-    abort.current?.abort();
-    setProgress((p) => (p ? { ...p, running: false } : p));
   }, []);
   return {
     mode,
     setMode,
     pages,
     layout,
-    progress,
     open,
     close,
-    cancel,
-    retry: (indexes: readonly number[]) => void run(indexes),
     /** Page `n` ahead of the translation being opened. */
     prefetch: useCallback(
       (n: number) => {

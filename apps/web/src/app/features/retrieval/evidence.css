@@ -206,7 +206,9 @@
     display: inline-block;
     min-width: 2ch;
   }
-  .library-controls > .ui-page-header:has(> .match-location) > :first-child {
+  .library-controls
+    > .ui-page-header:has(> .match-location)
+    > .ui-page-heading {
     flex: 1 1 auto;
   }
   @media (max-width: 720px) {
@@ -225,7 +227,7 @@
   @media (min-width: 721px) {
     @container library-controls (max-width: 899px) {
       .library-controls > .ui-page-header:has(> .match-location) {
-        & > :first-child {
+        & > .ui-page-heading {
           display: contents;
         }
         & .ui-page-title {

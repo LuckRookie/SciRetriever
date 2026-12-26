@@ -802,7 +802,7 @@
       }
       /* What the pool is takes the line under the title and the tools. */
       .library-controls > .ui-page-header:has(.library-pool-note) {
-        & > :first-child {
+        & > .ui-page-heading {
           display: contents;
         }
         & .ui-page-title {

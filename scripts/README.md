@@ -27,6 +27,7 @@
 
 - [build-reader-assets.mjs](build-reader-assets.mjs)：与正式构建及测试共用的阅读模块、worker、字体/样式和许可文件打包。
 - [build-workbench-assets.mjs](build-workbench-assets.mjs)：从 Web 源码构建 bundle，将指定页面/样式放入应用构建目录。
+- [build-whole-cjk-fonts.py](build-whole-cjk-fonts.py)：从仓库里的中文字体切片合成 PDF 译文页用的整份字体，换了切片时手动运行，需要 fontTools 与 brotli；原因见[字体说明](../apps/web/src/app/styles/fonts/README.md)。
 - [build-react-assets.mjs](build-react-assets.mjs)：调用 Vite 固定以 production 模式构建 React 入口，即使调用方为 NODE_ENV=test；完成后恢复调用方环境。生成静态资源白名单、收集运行时依赖许可，并在阅读器许可基础上发布合并声明。先完整生成到系统临时目录，再逐文件原子发布，HTML 和白名单最后发布；随后移除 `assets/` 中不再被白名单引用的旧 Vite hashed 文件，防止历史构建资源进入安装包。输出根目录与 `assets/` 必须是实际目录，不接受符号链接；清理不处理其它文件或链接。
 
 - [migrate-archive-v12.mjs](migrate-archive-v12.mjs)：构建服务端后，显式对一个离线 catalog 副本执行 11 → 12；校验精确旧布局，在事务中扩展 archive_steps 的步骤 CHECK，更新版本/指纹并核对全部表行数与外键。只接受绝对路径，不自动迁移或重建文献，正式切换前须先备份并在副本演练。

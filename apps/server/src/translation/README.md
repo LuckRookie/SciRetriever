@@ -51,7 +51,7 @@ HTTP 由 `workbench/http.ts` 提供：`GET /api/translation` 返回可选模型�
 
 ## PDF 视图的对照翻译
 
-`GET /api/translation/fulltext?literature_id&target_language` 与 `POST /api/translation/fulltext/page` 的请求与返回字段不变，另加 `state`；`fulltext/page` 每块另带 `unit_id`、`translation_start`、`translation_end`、`source_start`、`source_end`，结果另带 `alignments`（本页出现单元的 `pairs`，按 `unit_id` 索引）。两者读主 PDF 默认版本在所请求语言下的已存译文与对齐，不请求模型；`force` 照收，不再触发翻译。
+`GET /api/translation/fulltext?literature_id&target_language` 返回 `{summary, pages}`，一次给出概况与全部有译文块的页（`FullTextTranslation.open`）；`POST /api/translation/fulltext/page` 返回其中一页，供翻译进行时补看着的页。两者都带 `state`；`fulltext/page` 每块另带 `unit_id`、`translation_start`、`translation_end`、`source_start`、`source_end`，结果另带 `alignments`（本页出现单元的 `pairs`，按 `unit_id` 索引）。两者读主 PDF 默认版本在所请求语言下的已存译文与对齐，不请求模型；`force` 照收，不再触发翻译。
 
 - `source.ts` 经 document 模块核验并读取主 PDF 的固定默认版本，给出各叶块的类型、角色、区域与文字；默认文本是初稿时取自初稿的内容清单，没有角色。主 PDF 没有默认文本时返回 409 `translation-not-archived`。
 - 有译文文件时，页上列出的块是属于译文单元的叶块（文章信息因此不再列出）；没有时照旧按类型与角色列出，译文为 null。一个单元跨几个叶块（几个页面区域）时，`splitTranslation` 按各叶块原文的字数比例切分译文，切点落在比例位置前后最近的标点或空白处，附近没有就落在比例位置；公式（`$…$`、`$$…$$`，与合同包 `formulaSpans` 共用扫描）内的空白与标点不算切点，切点不落在公式内，按比例落在公式内时移到这个公式之后。

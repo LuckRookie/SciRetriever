@@ -22,9 +22,9 @@ export function createPageGrowth(host: {
   /** Settles once pages (from 1) may be replaced: no text is selected on them. */
   free(pages: readonly number[], signal: AbortSignal): Promise<void>;
 }) {
-  const readAt = new Map<number, string>();
+  const readAt = new Map<number, string>(),
+    reading = new Set<number>();
   let made = "",
-    reading = new Set<number>(),
     /** Pages with text to translate, as the summary lists them. */
     withText: ReadonlySet<number> = new Set(),
     /** The pages in view, from 1. */
@@ -99,19 +99,14 @@ export function createPageGrowth(host: {
       withText = new Set();
       return old;
     },
-    /** The first read of `indexes` begins. */
-    begin(indexes: readonly number[]) {
-      withText = new Set([...withText, ...indexes]);
-      reading = new Set(indexes);
-    },
-    /** How far the translation is now: what a page asked for now has. */
+    /** How far the translation is now: what is asked for now has. */
     now: () => made,
-    /** A page came back as it was at `stamp`; without one, it did not. */
-    read(index: number, stamp?: string) {
-      if (stamp !== undefined) readAt.set(index, stamp);
-      reading.delete(index);
-      // Grown since it was asked for, and in view.
-      if (stamp !== undefined && stamp !== made) void catchUp(true);
+    /** The pages with text to translate, `indexes`, came back as they were at `stamp`. */
+    opened(indexes: readonly number[], stamp: string) {
+      withText = new Set(indexes);
+      for (const index of indexes) readAt.set(index, stamp);
+      // Grown since they were asked for.
+      if (stamp !== made) void catchUp(true);
     },
     /** The translation is `stamp` far and `pages` (from 1) are in view. */
     refresh(pages: readonly number[], stamp: string) {

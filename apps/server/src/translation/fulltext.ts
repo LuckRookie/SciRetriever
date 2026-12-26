@@ -229,6 +229,7 @@ export const leavesOf = (
   segments
     ? segment_ids.flatMap((id) => segments.get(id) ?? [id])
     : segment_ids;
+type StoredPieces = Awaited<ReturnType<FullTextTranslation["pieces"]>>;
 /**
  * The PDF view's in-place translation (ADR 0051 §3, ADR 0068 §1): blocks of
  * the primary PDF's default version with the stored translation of the units
@@ -323,11 +324,7 @@ export class FullTextTranslation {
       model,
     };
   }
-  private blocks(
-    source: FullTextSource,
-    page: number,
-    stored: Awaited<ReturnType<FullTextTranslation["pieces"]>>,
-  ) {
+  private blocks(source: FullTextSource, page: number, stored: StoredPieces) {
     const blocks = translatedBlocks(source, page);
     // With a stored file its units decide; article information is not one.
     return stored.file
@@ -339,10 +336,41 @@ export class FullTextTranslation {
     language: unknown,
     signal?: AbortSignal,
   ): Promise<FullTextSummary> {
+    return (await this.open(literatureId, language, signal)).summary;
+  }
+  /**
+   * The summary, and every page with text to translate: the reader opens the
+   * translated pages with one read. Asked page by page, the whole paper and
+   * its translation would be read and verified again for each.
+   */
+  async open(
+    literatureId: unknown,
+    language: unknown,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly summary: FullTextSummary;
+    readonly pages: readonly FullTextPage[];
+  }> {
     if (typeof literatureId !== "string") throw new TranslationInputError();
     const target = this.language(language);
     const source = await this.load(literatureId, signal),
-      stored = await this.pieces(source, target, signal);
+      stored = await this.pieces(source, target, signal),
+      summary = this.summarize(source, literatureId, target, stored);
+    return {
+      summary,
+      pages: summary.pages
+        .filter((p) => p.blocks)
+        .map((p) =>
+          this.pageOf(source, literatureId, p.page_index, target, stored),
+        ),
+    };
+  }
+  private summarize(
+    source: FullTextSource,
+    literatureId: string,
+    target: TranslationLanguage,
+    stored: StoredPieces,
+  ): FullTextSummary {
     return {
       literature_id: literatureId,
       target_language: target,
@@ -365,20 +393,34 @@ export class FullTextTranslation {
     const source = await this.load(request.literature_id, signal);
     if (request.page_index >= source.page_count)
       throw new TranslationInputError();
+    return this.pageOf(
+      source,
+      request.literature_id,
+      request.page_index,
+      language,
+      await this.pieces(source, language, signal),
+    );
+  }
+  private pageOf(
+    source: FullTextSource,
+    literatureId: string,
+    page: number,
+    language: TranslationLanguage,
+    stored: StoredPieces,
+  ): FullTextPage {
     // What keeps its print on this page (ADR 0051 §1, §3): figures, tables,
     // formulas and any other untranslated block. A translated block whose
     // region lies more than half over one of them (a caption the parser
     // gave the table's or figure's whole box) is placed by the text layer,
     // never covering it.
     const kept = source.blocks.flatMap((b) =>
-      b.page_index === request.page_index &&
+      b.page_index === page &&
       b.region &&
       !(TRANSLATED_TYPES.has(b.type) && !KEPT_ROLES.has(b.role))
         ? [b.region]
         : [],
     );
-    const stored = await this.pieces(source, language, signal),
-      blocks = this.blocks(source, request.page_index, stored);
+    const blocks = this.blocks(source, page, stored);
     const pageAlignments: Record<string, readonly DocumentAlignmentPair[]> = {};
     for (const b of blocks) {
       const unitId = stored.meta.get(b.leaf_id)?.unit_id;
@@ -388,8 +430,8 @@ export class FullTextTranslation {
       }
     }
     return {
-      literature_id: request.literature_id,
-      page_index: request.page_index,
+      literature_id: literatureId,
+      page_index: page,
       target_language: language,
       model: stored.model,
       saved: blocks.every((b) => stored.pieces.get(b.leaf_id) != null),

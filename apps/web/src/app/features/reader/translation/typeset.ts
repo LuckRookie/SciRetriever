@@ -22,10 +22,10 @@ export const COEFFICIENT = 0.94;
 export const CEILING = 1.15;
 /**
  * Coefficients are tried on fixed steps, the same on every page: few
- * sizes, since the browser measures each new size of a face afresh (slow
- * for CJK faces, about a quarter of a second for a paragraph). The page's
- * coefficient goes up from COEFFICIENT to CEILING in steps of RISE; a group
- * that does not fit goes down towards the floor in steps of STEP.
+ * sizes, since the browser measures each new size of a face afresh (slow in
+ * a sliced face, hence `font-faces-cjk-whole.css`). The page's coefficient
+ * goes up from COEFFICIENT to CEILING in steps of RISE; a group that does
+ * not fit goes down towards the floor in steps of STEP.
  */
 const RISE = 0.035;
 const STEP = 0.015;
@@ -858,17 +858,18 @@ function inRuler<T>(element: HTMLElement, work: () => T): T {
 /**
  * Loads the faces most formulas are set in (KaTeX's main, math italic and AMS
  * symbol faces) ahead of a translated page, so its first page does not wait on
- * them (`facesFor`). The CJK slices of the common letters are loaded with
- * the interface's (`warmInterfaceFonts`); the rest depend on the page's
- * words and are loaded with them.
+ * them (`facesFor`), and the Song face, which most papers are set in; the
+ * Hei face is loaded with the first page set in it.
  */
-export function warmMathFaces() {
+export function warmPageFaces() {
   const fonts = typeof document === "undefined" ? undefined : document.fonts;
   if (!fonts) return;
   for (const font of [
     "16px KaTeX_Main",
     "italic 16px KaTeX_Math",
     "16px KaTeX_AMS",
+    '16px "Noto Serif SC Whole"',
+    '700 16px "Noto Serif SC Whole"',
   ])
     void fonts.load(font, "x").catch(() => undefined);
 }
@@ -970,8 +971,7 @@ function facesOfLetters(
 /**
  * Has the faces a page's groups are set in loaded before they are measured
  * (spec 9.10): for each run of words, the web faces its letters are taken
- * from as it is styled (the CJK face's unicode-range slices for those
- * letters, a formula's KaTeX faces, a label's Latin face) are loaded, and
+ * from as it is styled (the CJK face, whole, a formula's KaTeX faces, a label's Latin face) are loaded, and
  * the page waits for them. Nothing is laid out for it: a layout while a
  * face is on its way shapes with the fallback, which is slow and gives the
  * fallback's widths. Measured with the faces themselves, a page is set
@@ -1157,8 +1157,7 @@ function measurer(): Measure {
 /**
  * Sets a page's groups (spec 9.10 “系数取放得下的最大值”), a step at a
  * time: it yields after each measurement, so the caller can let the
- * browser draw and scroll in between (a new size of a CJK face takes a
- * while to measure); what it sets is the same however it is driven.
+ * browser draw and scroll in between; what it sets is the same however it is driven.
  *
  * Each group is first set at COEFFICIENT; a group that does not fit there
  * is set smaller on its own (`settle`). In every other group each item
@@ -1174,7 +1173,7 @@ function measurer(): Measure {
  * A group is first measured at CEILING (most have room there): one that
  * fits at it with the initial leading, pushes no item and stands past no
  * right edge has room at every step below it as well, and needs no other
- * size measured (each new size of a CJK face costs the browser a while).
+ * size measured.
  * Every size and leading of a group is measured once (`measurer`).
  * The group is first tried as a whole (most groups have room at one
  * step for all their items); from the step all have room at, each item

@@ -12,6 +12,7 @@ import {
   pagesPdf,
   storedTranslation,
   translatedLayout,
+  serveWhole,
 } from "./stored-translation.js";
 
 /**
@@ -300,27 +301,11 @@ it("lays the PDF's translated page out again as more of it is translated, its cl
       fake.live = { done: n, units: 16 };
     };
     live(2);
-    await page.route(
-      (url) => url.pathname === "/api/translation/fulltext",
-      (route) =>
-        route.fulfill({
-          json: {
-            summary: {
-              literature_id: missingId,
-              target_language: "zh-Hans",
-              page_count: 2,
-              pages: [0, 1].map((page_index) => ({
-                page_index,
-                blocks: 4,
-                saved: true,
-              })),
-              state: fake.state,
-              ...(fake.live ? { in_progress: true } : {}),
-              source_level: "draft",
-            },
-          },
-        }),
-    );
+    await serveWhole(page, missingId, 2, () => ({
+      state: fake.state,
+      ...(fake.live ? { in_progress: true } : {}),
+      source_level: "draft",
+    }));
     await page.route(
       (url) => url.pathname === "/api/translation/fulltext/page",
       async (route) => {

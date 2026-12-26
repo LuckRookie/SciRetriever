@@ -518,6 +518,11 @@ it("shows a primary default draft by raw block type with no translation, never a
       ...pageOf(0),
       literature_id: lit,
     });
+    // Opened, all pages come with the summary, each as it is read alone.
+    expect(await f.app.fullTextTranslation.open(lit, "zh-Hans")).toEqual({
+      summary: await f.app.fullTextTranslation.summary(lit, "zh-Hans"),
+      pages: [result],
+    });
     expect(
       result.blocks.map((block) => [
         block.source,

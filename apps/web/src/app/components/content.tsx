@@ -33,7 +33,7 @@ export function PageHeader({
 }) {
   return (
     <header className="ui-page-header">
-      <div>
+      <div className="ui-page-heading">
         <div className="ui-page-title">
           <h1>{title}</h1>
           {count === undefined || count === null ? null : (

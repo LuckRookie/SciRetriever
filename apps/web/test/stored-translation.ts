@@ -1,4 +1,4 @@
-import type { Page } from "playwright";
+import type { Page, Route } from "playwright";
 import type { DocumentTranslationState } from "@sciretriever/contracts";
 
 /** Segment kinds archiving translates (technical 04 §9.2); the rest stay as they are. */
@@ -213,7 +213,9 @@ export async function storedTranslation(
             pages: [{ page_index: 0, blocks: 1, saved: true }],
           };
       Object.assign(summary, { state: fake.state }, origin());
-      await route.fulfill({ json: { summary } });
+      await route.fulfill({
+        json: { summary, pages: await pagesOf(page, route, summary) },
+      });
     },
   );
   await page.route(
@@ -246,6 +248,79 @@ export async function storedTranslation(
     },
   );
   return fake;
+}
+
+/**
+ * The pages of a summary, as `/api/translation/fulltext` gives them with it:
+ * each as the page's `fulltext/page` route answers, whichever test set it.
+ */
+export function pagesOf(
+  page: Page,
+  route: Route,
+  summary: {
+    literature_id: string | null;
+    pages: readonly { page_index: number; blocks: number }[];
+  },
+): Promise<unknown[]> {
+  const { authorization, ...headers } = route.request().headers();
+  return page.evaluate(
+    async ({ bodies, headers }) =>
+      Promise.all(
+        bodies.map(async (body) => {
+          const response = await fetch("/api/translation/fulltext/page", {
+            method: "POST",
+            headers: { ...headers, "content-type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          return (await response.json()).page as unknown;
+        }),
+      ),
+    {
+      headers: {
+        ...Object.fromEntries(
+          Object.entries(headers).filter(([name]) => name.startsWith("x-")),
+        ),
+        ...(authorization ? { authorization } : {}),
+      },
+      bodies: summary.pages
+        .filter((p) => p.blocks)
+        .map((p) => ({
+          literature_id: summary.literature_id,
+          page_index: p.page_index,
+          target_language: "zh-Hans",
+          model: null,
+          force: false,
+        })),
+    },
+  );
+}
+
+/** `/api/translation/fulltext` for a paper of `count` pages, all with text; the pages as `pagesOf` reads them. */
+export function serveWhole(
+  page: Page,
+  literature_id: string,
+  count: number,
+  more: () => object = () => ({ state: "complete" }),
+) {
+  return page.route(
+    (url) => url.pathname === "/api/translation/fulltext",
+    async (route) => {
+      const summary = {
+        literature_id,
+        target_language: "zh-Hans",
+        page_count: count,
+        pages: Array.from({ length: count }, (_, page_index) => ({
+          page_index,
+          blocks: 1,
+          saved: true,
+        })),
+        ...more(),
+      };
+      await route.fulfill({
+        json: { summary, pages: await pagesOf(page, route, summary) },
+      });
+    },
+  );
 }
 
 /** A link annotation: its rectangle in PDF units (origin bottom left), a web address or a place on the page. */

@@ -1320,17 +1320,6 @@
   .reader-ball-row {
     pointer-events: auto;
   }
-  /* What is going on behind a ball: a slip of the same paper beside it. */
-  .reader-ball-status {
-    height: 28px;
-    padding: 0 12px;
-    border-radius: 14px;
-    background: var(--surface-raised);
-    box-shadow: var(--ball-shadow);
-    color: var(--fg2);
-    font: 400 12.5px / 28px var(--sans);
-    white-space: nowrap;
-  }
   .reader-ball-pair {
     cursor: pointer;
   }
@@ -1352,15 +1341,6 @@
   .reader-ball-pair:disabled {
     color: var(--fg-quiet);
     cursor: default;
-  }
-  .reader-ball-status button {
-    margin-left: 8px;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--reader-pen);
-    font: inherit;
-    cursor: pointer;
   }
   .reader-depth {
     /* The middle of the reading copy, in the desk's own units. */

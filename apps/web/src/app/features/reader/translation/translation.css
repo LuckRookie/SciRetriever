@@ -279,8 +279,8 @@
     position: absolute;
     box-sizing: border-box;
     font-family:
-      "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "思源宋体",
-      "Songti SC", serif;
+      "Noto Serif SC Whole", "Noto Serif SC", "Noto Serif CJK SC",
+      "Source Han Serif SC", "思源宋体", "Songti SC", serif;
     font-kerning: normal;
     word-break: break-word;
     overflow-wrap: break-word;
@@ -294,8 +294,8 @@
      group's), a sans-serif one in the Hei face. */
   .ft-block[data-face="sans"] {
     font-family:
-      "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "思源黑体",
-      "PingFang SC", sans-serif;
+      "Noto Sans SC Whole", "Noto Sans SC", "Noto Sans CJK SC",
+      "Source Han Sans SC", "思源黑体", "PingFang SC", sans-serif;
   }
   .ft-block[data-align="justify"] {
     text-align: justify;

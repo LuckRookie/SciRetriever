@@ -14,6 +14,7 @@ import {
   letterPoints,
   storedTranslation,
   translatedLayout,
+  serveWhole,
 } from "./stored-translation.js";
 
 /**
@@ -270,25 +271,7 @@ it("keeps the translated page out of a mark made across a page break beside it (
       });
     });
     await storedTranslation(page, { state: "complete" });
-    await page.route(
-      (url) => url.pathname === "/api/translation/fulltext",
-      async (route) =>
-        route.fulfill({
-          json: {
-            summary: {
-              literature_id: paper,
-              target_language: "zh-Hans",
-              page_count: 2,
-              pages: [0, 1].map((i) => ({
-                page_index: i,
-                blocks: 1,
-                saved: true,
-              })),
-              state: "complete",
-            },
-          },
-        }),
-    );
+    await serveWhole(page, paper, 2);
     await page.route(
       (url) => url.pathname === "/api/translation/fulltext/page",
       async (route) => {

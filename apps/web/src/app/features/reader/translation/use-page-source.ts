@@ -3,7 +3,7 @@ import type { TranslationLanguage } from "@sciretriever/contracts";
 import { useApi } from "../../../data/query.js";
 import type { TranslatedPageSource } from "./fulltext-layer.js";
 import { createTranslatedPages } from "./translated-pages.js";
-import { warmMathFaces } from "./typeset.js";
+import { warmPageFaces } from "./typeset.js";
 
 const PENDING: TranslatedPageSource = { state: "pending" };
 /**
@@ -79,7 +79,7 @@ export function usePageSource(
       const id = latest.current.version;
       if (!id) return;
       pagesFor(id).pages.prefetch(n);
-      warmMathFaces();
+      warmPageFaces();
     },
     [pagesFor],
   );

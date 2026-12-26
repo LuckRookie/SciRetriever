@@ -352,10 +352,6 @@ export const fullTextStrings = {
     "未配置翻译服务，划词翻译不可用。右键点击段落并选择“翻译本段”，可显示文献库中的译文。",
   storedPlaceholder: "文献库中的译文将显示在此处。",
   noStored: "本段尚无文献库中的译文。",
-  pdfReading: (done: number, total: number) =>
-    `正在读取译文 ${done} / ${total} 页`,
-  pdfFailed: (count: number) => `${count} 页的译文未能读取`,
-  pdfRetry: "重试",
   settingsTitle: "翻译",
   settingsDescription:
     "解析时将全文逐段译为该语言，并保存到文献库；阅读页的“译文”“对照”与 PDF 的译文页均读取该译文。",

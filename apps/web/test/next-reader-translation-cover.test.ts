@@ -17,6 +17,7 @@ import {
   pagesPdf,
   storedTranslation,
   translatedLayout,
+  serveWhole,
 } from "./stored-translation.js";
 
 /**
@@ -835,12 +836,12 @@ it("starts each item at its original's first line, pushes the next one down only
         }));
     const hei = await face("results");
     expect(hei.face).toBe("sans");
-    expect(hei.family).toMatch(/^"Noto Sans SC"/u);
+    expect(hei.family).toMatch(/^"Noto Sans SC Whole"/u);
     expect(hei.family).toMatch(/sans-serif$/u);
     for (const leaf of ["methods", "crystal", "one"]) {
       const song = await face(leaf);
       expect(song.face).toBe("serif");
-      expect(song.family).toMatch(/^"Noto Serif SC"/u);
+      expect(song.family).toMatch(/^"Noto Serif SC Whole"/u);
     }
 
     // `\AA` is drawn by KaTeX, not refused in red.
@@ -1208,34 +1209,18 @@ async function openNumberedPagesWorkspace(
     await serveBlocks(page, [
       block("p", "Page opens", options.blockTranslation),
     ]);
-    await page.route(
-      (url) => url.pathname === "/api/translation/fulltext",
-      (route) =>
-        route.fulfill({
-          json: {
-            summary: {
-              literature_id:
-                new URL(route.request().url()).searchParams.get(
-                  "literature_id",
-                ) ?? id,
-              target_language: "zh-Hans",
-              page_count: pages,
-              state: "complete",
-              pages: Array.from({ length: pages }, (_, i) => ({
-                page_index: i,
-                blocks: 1,
-                saved: true,
-              })),
-            },
-          },
-        }),
-    );
+    await serveWhole(page, id, pages);
     const asked = await translatedLayout(page, {
       pages: Array.from({ length: pages }, (_, i) =>
         layoutPage(i + 1, [
           {
             box: [72, 88, 540, 110],
-            items: [layoutItem("p", [[72, 90, 300, 102]], { right_x: 540 })],
+            items: [
+              layoutItem("p", [[72, 90, 300, 102]], {
+                right_x: 540,
+                serif: false,
+              }),
+            ],
           },
         ]),
       ),
@@ -1309,7 +1294,7 @@ it("reads the translated pages page by page: the pages drawn with the next ones,
 
 it("reads the translated page in view ahead while the reading page is idle, for a paper with a complete translation only, and sets a page only once its faces are in (spec 9.10 “按页生成”)", async () => {
   const PAGES = 6;
-  // Letters outside the interface's: their face slices are not loaded yet.
+  // Set in the Hei face, which is not loaded ahead as the Song face is.
   const RARE = "鳕鲽鲟鳜";
   const { w, page, id, stored, asked } = await openNumberedPagesWorkspace(
     PAGES,
@@ -1338,11 +1323,11 @@ it("reads the translated page in view ahead while the reading page is idle, for 
     await expect.poll(cleanPages, { timeout: 20_000 }).toEqual([1]);
     const hasRare = () =>
       page.evaluate(
-        (rare) => document.fonts.check('16px "Noto Serif SC"', rare),
+        (rare) => document.fonts.check('16px "Noto Sans SC Whole"', rare),
         RARE,
       );
     expect(await hasRare()).toBe(false);
-    // Whether the rare letters' faces were in when page 1's words were
+    // Whether the rare letters' face was in when page 1's words were
     // first put on it.
     await page.evaluate(
       ({ TWIN, RARE }) => {
@@ -1358,7 +1343,7 @@ it("reads the translated page in view ahead while the reading page is idle, for 
                 seen.facesAtFirst === null
               ) {
                 seen.facesAtFirst = document.fonts.check(
-                  '16px "Noto Serif SC"',
+                  '16px "Noto Sans SC Whole"',
                   RARE,
                 );
                 watch.disconnect();

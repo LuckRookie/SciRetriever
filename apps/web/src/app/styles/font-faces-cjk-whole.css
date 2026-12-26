@@ -1,0 +1,34 @@
+/* The CJK faces in one piece, for the translated PDF page alone: it tries
+   many sizes, and for each the browser matches the words against every slice
+   of a sliced face. Built by scripts/build-whole-cjk-fonts.py; see
+   fonts/README.md. */
+@layer tokens {
+  @font-face {
+    font-family: "Noto Serif SC Whole";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 400;
+    src: url("./fonts/whole/noto-serif-sc-400.woff2") format("woff2");
+  }
+  @font-face {
+    font-family: "Noto Serif SC Whole";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 700;
+    src: url("./fonts/whole/noto-serif-sc-700.woff2") format("woff2");
+  }
+  @font-face {
+    font-family: "Noto Sans SC Whole";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 400;
+    src: url("./fonts/whole/noto-sans-sc-400.woff2") format("woff2");
+  }
+  @font-face {
+    font-family: "Noto Sans SC Whole";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 700;
+    src: url("./fonts/whole/noto-sans-sc-700.woff2") format("woff2");
+  }
+}
