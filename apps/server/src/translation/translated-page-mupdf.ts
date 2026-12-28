@@ -671,13 +671,22 @@ function initRedactContext() {
 }
 ${MEASURE_MARKER_INK_HELPER}
 
+// Characters whose place is not their own: a combining mark (a vector arrow)
+// is put anew when text near it goes, and the later letters of a ligature
+// stand, without width, at the edge of its glyph.
+function hasNoPlace(c, quad) {
+  var code = c.charCodeAt(0);
+  return (code >= 0x300 && code <= 0x36f) || (code >= 0x20d0 && code <= 0x20ff) ||
+    Math.abs(quad[2] - quad[0]) + Math.abs(quad[3] - quad[1]) < 0.01;
+}
+
 function countChars(page, rects) {
   var st = page.toStructuredText("preserve-whitespace");
   var total = 0;
   var inside = 0;
   st.walk({
     onChar: function (c, _origin, _font, _size, quad) {
-      if (!c.trim()) return;
+      if (!c.trim() || hasNoPlace(c, quad)) return;
       total++;
       if (!rects || !rects.length) return;
       var cx = (quad[0] + quad[2] + quad[4] + quad[6]) / 4;

@@ -25,10 +25,10 @@ import {
 } from "../src/proofread/mupdf.js";
 import {
   planPageLayout,
-  redactionBoxBelongsToLeaf,
   splitLeafClusterTranslation,
   type TranslatedPageSourceBlock,
 } from "../src/translation/translated-page-layout.js";
+import { redactionBoxBelongsToLeaf } from "../src/translation/translated-page-ownership.js";
 import {
   extractPdfGeometry,
   redactAndVerifyPages,
@@ -1922,7 +1922,7 @@ doc.save(scriptArgs[0], "compress");
     });
 
     const p1 = expectCleanPageOk(result);
-    expect(result.layout.rule_version).toBe("translated-page-v8");
+    expect(result.layout.rule_version).toBe("translated-page-v9");
 
     const byId = itemsByLeafId(p1);
     const bulletItem = byId.get("leaf-bullet-missing")!;
@@ -2051,7 +2051,7 @@ doc.save(scriptArgs[0], "compress");
     });
 
     const p1 = expectCleanPageOk(result);
-    expect(result.layout.rule_version).toBe("translated-page-v8");
+    expect(result.layout.rule_version).toBe("translated-page-v9");
 
     const byId = itemsByLeafId(p1);
 

@@ -10,6 +10,17 @@ import {
 } from "@sciretriever/contracts";
 import { reviewNormalize, reviewTokens } from "../proofread/page-review.js";
 import { splitTranslation } from "./fulltext.js";
+import { median, modeNumber, round1 } from "./translated-page-numbers.js";
+import {
+  apartInitials,
+  captionPlaces,
+  initialLetters,
+  widerPlaces,
+} from "./translated-page-captions.js";
+import {
+  redactionBoxBelongsToLeaf,
+  strayLines,
+} from "./translated-page-ownership.js";
 import type {
   ExtractedPdfChar,
   ExtractedPdfLine,
@@ -76,7 +87,6 @@ export interface PageLayoutPlan {
 }
 
 const round2 = (v: number): number => Math.round(v * 100) / 100;
-const round1 = (v: number): number => Math.round(v * 10) / 10;
 
 function rectOverlapY(a: TranslatedPageBox, b: TranslatedPageBox): number {
   return Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
@@ -96,33 +106,6 @@ function unionBoxes(boxes: readonly TranslatedPageBox[]): TranslatedPageBox {
     if (b[3] > y1) y1 = b[3];
   }
   return [round2(x0), round2(y0), round2(x1), round2(y1)];
-}
-
-function median(values: readonly number[], fallback = 0): number {
-  if (!values.length) return fallback;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1
-    ? sorted[mid]!
-    : (sorted[mid - 1]! + sorted[mid]!) / 2;
-}
-
-function modeNumber(values: readonly number[], fallback = 0): number {
-  if (!values.length) return fallback;
-  const counts = new Map<number, number>();
-  for (const v of values) {
-    const q = round1(v);
-    counts.set(q, (counts.get(q) ?? 0) + 1);
-  }
-  let best = fallback;
-  let bestCount = -1;
-  for (const [val, cnt] of counts) {
-    if (cnt > bestCount || (cnt === bestCount && val > best)) {
-      bestCount = cnt;
-      best = val;
-    }
-  }
-  return best;
 }
 
 function modeString(values: readonly string[], fallback = "#000000"): string {
@@ -1369,18 +1352,23 @@ export function buildVisualLines(
  * Normalize text using 04 §6.3 `reviewNormalize`, strip whitespace and fold
  * case. Dot-leaders in PDF lines are removed when `stripLeaders` is true.
  */
+/** Publishers' math fonts store `=` as `¼`, which would read as `1/4`. */
+const asEquals = (text: string): string => text.replace(/¼/gu, "=");
+
 export function compactNormalizedText(
   text: string,
   layer: boolean,
   stripLeaders = false,
 ): string {
-  let s = reviewNormalize(text, layer).toLowerCase();
+  let s = reviewNormalize(layer ? asEquals(text) : text, layer).toLowerCase();
   if (stripLeaders) s = s.replace(/(?:\.\s*){3,}|(?:·\s*){3,}/gu, "");
   return s.replace(/\s+/gu, "");
 }
 
 function compactAlnumText(text: string, layer: boolean): string {
-  return reviewTokens(text, layer).join("").toLowerCase();
+  return reviewTokens(layer ? asEquals(text) : text, layer)
+    .join("")
+    .toLowerCase();
 }
 
 /**
@@ -1749,265 +1737,6 @@ function extractHangingMarker(
   };
 }
 
-function foldWord(word: string): string {
-  return word
-    .normalize("NFKD")
-    .replace(/[\p{M}\u02c6\u02dc\u00af\u02d9\u02da\u02dd]/gu, "")
-    .toLowerCase();
-}
-
-function ocrFold(s: string): string {
-  return s.replace(/[il]/gu, "1").replace(/o/gu, "0");
-}
-
-function isOneEditAway(a: string, b: string): boolean {
-  const la = a.length;
-  const lb = b.length;
-  if (Math.abs(la - lb) > 1) return false;
-  let i = 0;
-  let j = 0;
-  let edits = 0;
-  while (i < la && j < lb) {
-    if (a[i] === b[j]) {
-      i++;
-      j++;
-      continue;
-    }
-    edits++;
-    if (edits > 1) return false;
-    if (la === lb) {
-      i++;
-      j++;
-    } else if (la > lb) {
-      i++;
-    } else {
-      j++;
-    }
-  }
-  return edits + (la - i) + (lb - j) <= 1;
-}
-
-const LIGATURES = ["f", "ff", "fi", "fl", "ffi", "ffl"] as const;
-
-function textInsideRect(
-  rect: TranslatedPageBox,
-  pageLines: readonly ExtractedPdfLine[],
-): string {
-  const parts: string[] = [];
-  for (const line of pageLines) {
-    if (
-      line.tight[2] < rect[0] ||
-      line.tight[0] > rect[2] ||
-      line.tight[3] < rect[1] ||
-      line.tight[1] > rect[3]
-    )
-      continue;
-    const lineNonSpace = line.chars.filter((ch) => ch.c.trim().length > 0);
-    const lineBodySize = modeNumber(
-      lineNonSpace.map((ch) => ch.size),
-      line.avg_size,
-    );
-    const lineBaseline = median(
-      lineNonSpace
-        .filter((ch) => ch.size >= lineBodySize * 0.85)
-        .map((ch) => ch.oy),
-      line.tight[3],
-    );
-    const hasNormalBodyText = lineNonSpace.some(
-      (ch) => ch.size >= lineBodySize * 0.85 && /\p{L}/u.test(ch.c),
-    );
-    let buf = "";
-    for (const ch of line.chars) {
-      if (!ch.c.trim()) {
-        if (buf.length > 0 && !buf.endsWith(" ")) buf += " ";
-        continue;
-      }
-      const cx = (ch.box[0] + ch.box[2]) / 2;
-      const cy = (ch.box[1] + ch.box[3]) / 2;
-      if (cx >= rect[0] && cx <= rect[2] && cy >= rect[1] && cy <= rect[3]) {
-        // Ignore tiny raised superscript citation digits (e.g. `Å.102,103`) on
-        // a normal prose line that OCR/layout parsing may have dropped.
-        if (
-          hasNormalBodyText &&
-          ch.size < lineBodySize * 0.82 &&
-          ch.oy < lineBaseline - 1.5 &&
-          /^[0-9,\-–—]$/u.test(ch.c)
-        ) {
-          continue;
-        }
-        buf += ch.c;
-      } else if (buf.length > 0 && !buf.endsWith(" ")) {
-        buf += " ";
-      }
-    }
-    const trimmed = buf.trim();
-    if (trimmed) parts.push(trimmed);
-  }
-  return parts.join(" ");
-}
-
-/**
- * Spec 9.10 v3 redaction check #3 (删除框归属): verify every normalized word
- * whose glyphs fall inside `rect` belongs to `leafSource`. Any foreign word
- * (e.g. a table number or unrelated text sharing the same y) fails the check.
- */
-export function redactionBoxBelongsToLeaf(
-  rect: TranslatedPageBox,
-  pageLines: readonly ExtractedPdfLine[],
-  leafSource: string,
-): boolean {
-  let boxText = textInsideRect(rect, pageLines);
-  // Legacy publisher math fonts (e.g. Elsevier AdvMath) encode `=` as `¼`
-  // (U+00BC). Normalize before NFKD tokenization so `¼` does not expand into
-  // phantom digits `1` and `4` when the leaf itself contains `=`, not `¼`.
-  if (
-    boxText.includes("¼") &&
-    leafSource.includes("=") &&
-    !leafSource.includes("¼") &&
-    !leafSource.includes("1/4")
-  ) {
-    boxText = boxText.replace(/¼/gu, "=");
-  }
-  const boxWords = reviewTokens(boxText, true).map(foldWord).filter(Boolean);
-  if (!boxWords.length) return true;
-
-  const leafTokens = reviewTokens(leafSource, false)
-    .map(foldWord)
-    .filter(Boolean);
-  // Also preserve raw alphanumeric tokens (e.g. LaTeX operators `\exp`, `\log`,
-  // `\eta` that reviewNormalize strips when not in its GREEK map).
-  const rawTokens = foldWord(leafSource).match(/[\p{L}\p{N}]+/gu) ?? [];
-  const leafTokenSet = new Set([...leafTokens, ...rawTokens]);
-  const leafCompact = leafTokens.join("");
-  const rawCompact = rawTokens.join("");
-  const leafCompactOcr = ocrFold(leafCompact);
-  const rawCompactOcr = ocrFold(rawCompact);
-  const hasMath = leafSource.includes("$") || leafSource.includes("\\");
-  if (!leafCompact.length && !rawCompact.length) return false;
-
-  const wordOwned = (w: string, wi: number): boolean => {
-    if (!w) return true;
-    if (leafTokenSet.has(w)) return true;
-    if (leafCompact.includes(w) || rawCompact.includes(w)) return true;
-    if (w.length >= 2 && !/^\d+$/u.test(w)) {
-      const wOcr = ocrFold(w);
-      if (leafCompactOcr.includes(wOcr) || rawCompactOcr.includes(wOcr))
-        return true;
-    }
-    // Single character in a math-bearing leaf (e.g. variable or Greek glyph).
-    if (w.length === 1 && hasMath && !/\d/u.test(w)) return true;
-    // Inline math symbols glued to a variable or reordered sub/superscripts
-    // (e.g. `ηlr`, `uψ`, `LDSM` from `\mathcal{L}_U^{\mathrm{DSM}}`).
-    if (hasMath) {
-      if (/[^a-z0-9]/u.test(w)) {
-        const asciiParts = w.match(/[a-z0-9]+/gu) ?? [];
-        if (
-          asciiParts.every(
-            (p) =>
-              p.length === 1 ||
-              leafCompact.includes(p) ||
-              rawCompact.includes(p),
-          )
-        ) {
-          return true;
-        }
-      }
-      if (w.length >= 2 && w.length <= 8 && /^[a-z0-9]+$/u.test(w)) {
-        for (let k = 1; k < w.length; k++) {
-          const left = w.slice(0, k);
-          const right = w.slice(k);
-          if (
-            (leafCompact.includes(left) || rawCompact.includes(left)) &&
-            (leafCompact.includes(right) || rawCompact.includes(right)) &&
-            (left.length >= 2 || right.length >= 2)
-          ) {
-            return true;
-          }
-        }
-      }
-    }
-    // PDF Type1/CFF fonts occasionally drop ff/fi/fl ligatures into split halves.
-    const prev = wi > 0 ? boxWords[wi - 1]! : "";
-    const next = wi + 1 < boxWords.length ? boxWords[wi + 1]! : "";
-    if (
-      /^[a-z]+$/u.test(w) &&
-      LIGATURES.some(
-        (lig) =>
-          (prev && leafCompact.includes(`${prev}${lig}${w}`)) ||
-          (next && leafCompact.includes(`${w}${lig}${next}`)) ||
-          leafCompact.includes(`${lig}${w}`) ||
-          leafCompact.includes(`${w}${lig}`),
-      )
-    ) {
-      return true;
-    }
-    // Allow 1-character alphabetic typo/encoding quirk on >= 3-letter words,
-    // never on pure numbers.
-    if (w.length >= 3 && /^[a-z]+$/u.test(w)) {
-      if (
-        leafTokens.some(
-          (t) =>
-            t.length >= 3 &&
-            Math.abs(t.length - w.length) <= 1 &&
-            isOneEditAway(w, t),
-        )
-      ) {
-        return true;
-      }
-    }
-    // Single font-encoded symbol/dash letter inserted between two contiguous
-    // pieces of the leaf (e.g. Elsevier en-dash encoded as `e` in `[9e12]`,
-    // `300e400`, `UVevis`, `Ultravioletevisible`, `densityevoltage`, or `CHvN`
-    // for `CH=N`). Purely numeric foreign tokens have no interior letter and
-    // numeric ranges additionally require both endpoint tokens in leafTokenSet.
-    if (w.length >= 3 && /^[\p{L}\p{N}]+$/u.test(w)) {
-      const hasDigit = /\d/u.test(w);
-      for (let k = 1; k < w.length - 1; k++) {
-        if (!/[a-z]/u.test(w[k]!)) continue;
-        const left = w.slice(0, k);
-        const right = w.slice(k + 1);
-        const withoutOne = `${left}${right}`;
-        if (hasDigit) {
-          if (
-            leafTokenSet.has(left) &&
-            leafTokenSet.has(right) &&
-            (leafCompact.includes(withoutOne) ||
-              rawCompact.includes(withoutOne))
-          ) {
-            return true;
-          }
-        } else if (
-          withoutOne.length >= 3 &&
-          (leafCompact.includes(withoutOne) || rawCompact.includes(withoutOne))
-        ) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
-
-  let unknownShort = 0;
-  let ownedCount = 0;
-  for (let wi = 0; wi < boxWords.length; wi++) {
-    const w = boxWords[wi]!;
-    if (wordOwned(w, wi)) {
-      ownedCount++;
-      continue;
-    }
-    // Any multi-digit number or >= 4-letter real word not in the leaf is foreign.
-    if (/\d{2,}/u.test(w) || w.length >= 4) return false;
-    // Allow at most 1 short (<= 3 char, non-numeric) custom-font glyph quirk
-    // (e.g. `ev` for `\tilde{\nu}` in symbol fonts) inside a line that clearly
-    // belongs to this leaf; reject any standalone or repeated foreign tokens.
-    if (/\d/u.test(w) && !hasMath) return false;
-    unknownShort++;
-    if (unknownShort > 1) return false;
-  }
-  if (unknownShort > 0 && ownedCount < 3) return false;
-  return true;
-}
-
 /**
  * Extract contiguous text runs whose glyph color differs from the item's
  * dominant color (spec 9.10 v3 `color_runs`: citations, links, emphasis).
@@ -2353,6 +2082,31 @@ function splitLeafVisualLinesIntoClusters(
   return clusters;
 }
 
+/** A leaf's own box and a little around it. */
+function besideRegion(
+  leaf: TranslatedPageSourceBlock,
+  page: ExtractedPdfPage,
+): TranslatedPageBox | null {
+  if (!leaf.region) return null;
+  const [x0, y0, x1, y1] = regionToPdfBox(leaf.region, page.bounds),
+    padX = page.width * REGION_PAD_X_RATIO,
+    padY = page.height * REGION_PAD_Y_RATIO;
+  return [x0 - padX, y0 - padY, x1 + padX, y1 + padY];
+}
+
+/**
+ * Whether the lines after the first begin at one place. In running text a few
+ * may start further in: a raised sum, a formula set apart from its line.
+ */
+function alignedAtLeft(lines: readonly VisualLine[], type: string): boolean {
+  const left = Math.min(...lines.map((v) => v.tight[0])),
+    at = lines.filter((v) => v.tight[0] - left <= 4).length;
+  return (
+    lines.length > 0 &&
+    (at === lines.length || (type === "text" && at * 3 >= lines.length * 2))
+  );
+}
+
 /**
  * Plan translated-page geometry, flow groups and safe redaction rectangles
  * for one PDF page (document spec 9.10).
@@ -2389,7 +2143,12 @@ export function planPageLayout(
     }
   }
   const bands = detectColumnBands(horizLines, page, keptRegionBoxes);
-  const vlines = buildVisualLines(page, bands);
+  // A large initial spans several lines and belongs to none of them.
+  const [initial, others] = apartInitials(page.lines);
+  const vlines = [...buildVisualLines({ ...page, lines: others }, bands)];
+  if (initial.length)
+    for (const vl of buildVisualLines({ ...page, lines: initial }, bands))
+      vlines.push({ ...vl, idx: vlines.length });
   const usedVlines = new Set<number>();
 
   // Track shared regions (e.g. list items or TOC entries sharing one box) so
@@ -2402,14 +2161,11 @@ export function planPageLayout(
   }[] = [];
   const unplaced: string[] = [];
 
-  const padX = page.width * REGION_PAD_X_RATIO;
-  const padY = page.height * REGION_PAD_Y_RATIO;
-
   const tryMatchLeaf = (
     leaf: TranslatedPageSourceBlock,
-    curPadX: number,
-    curPadY: number,
+    within: TranslatedPageBox | null,
     minPrecisionFloor = 0.55,
+    minCoverage = MATCH_COVERAGE_THRESHOLD,
   ): boolean => {
     const leafCompact = compactNormalizedText(leaf.source, false);
     const leafAlnum = compactAlnumText(leaf.source, false);
@@ -2423,34 +2179,25 @@ export function planPageLayout(
       ? (sharedRegionCursorY.get(regionKey) ?? -Infinity)
       : -Infinity;
 
-    const expanded: TranslatedPageBox | null = regionPt
-      ? [
-          regionPt[0] - curPadX,
-          regionPt[1] - curPadY,
-          regionPt[2] + curPadX,
-          regionPt[3] + curPadY,
-        ]
-      : null;
-
     const candidates = sortLinesReadingOrder(
       vlines.filter((vl) => {
         if (usedVlines.has(vl.idx)) return false;
         if (regionKey && vl.tight[3] <= minCursorY) return false;
-        if (!expanded) return true;
+        if (!within) return true;
         const cx = (vl.tight[0] + vl.tight[2]) / 2;
         const cy = (vl.tight[1] + vl.tight[3]) / 2;
         if (
-          cx >= expanded[0] &&
-          cx <= expanded[2] &&
-          cy >= expanded[1] &&
-          cy <= expanded[3]
+          cx >= within[0] &&
+          cx <= within[2] &&
+          cy >= within[1] &&
+          cy <= within[3]
         )
           return true;
         const lh = Math.max(1, vl.tight[3] - vl.tight[1]);
         const lw = Math.max(1, vl.tight[2] - vl.tight[0]);
         return (
-          rectOverlapY(vl.tight, expanded) / lh >= 0.5 &&
-          rectOverlapX(vl.tight, expanded) / lw >= 0.5
+          rectOverlapY(vl.tight, within) / lh >= 0.5 &&
+          rectOverlapX(vl.tight, within) / lw >= 0.5
         );
       }),
       bands,
@@ -2482,12 +2229,8 @@ export function planPageLayout(
       minPrecisionFloor,
       leafCompact.length <= 12 ? 0.6 : 0.55,
     );
-    const minSpanCompactLen = Math.ceil(
-      leafCompact.length * MATCH_COVERAGE_THRESHOLD,
-    );
-    const minSpanAlnumLen = Math.ceil(
-      leafAlnum.length * MATCH_COVERAGE_THRESHOLD,
-    );
+    const minSpanCompactLen = Math.ceil(leafCompact.length * minCoverage);
+    const minSpanAlnumLen = Math.ceil(leafAlnum.length * minCoverage);
     const maxSpanCompactLen = Math.max(
       leafCompact.length * 1.65 + 40,
       leafAlnum.length * 1.65 + 40,
@@ -2583,7 +2326,7 @@ export function planPageLayout(
         let lineContributes = true;
         if (
           end > start &&
-          coverage >= MATCH_COVERAGE_THRESHOLD &&
+          coverage >= minCoverage &&
           precision >= minPrecision
         ) {
           const prevCoverage =
@@ -2605,7 +2348,7 @@ export function planPageLayout(
         prevCovCached = coverage;
 
         if (
-          coverage >= MATCH_COVERAGE_THRESHOLD &&
+          coverage >= minCoverage &&
           precision >= minPrecision &&
           lineContributes
         ) {
@@ -2674,7 +2417,7 @@ export function planPageLayout(
       const curSpanCompact = compactNormalizedText(joinedText, true, true);
       const curCompactDetail = orderedMatchDetail(leafCompact, curSpanCompact);
       const remCompact = leafCompact.slice(curCompactDetail.needleEnd);
-      if (!remAlnum.length) break;
+      if (!remAlnum.length && curSpanAlnum.endsWith(leafAlnum.slice(-8))) break;
 
       const lastVl = chosen.at(-1)!;
       const spanBox = unionBoxes(chosen.map((v) => v.tight));
@@ -2710,7 +2453,10 @@ export function planPageLayout(
       const nextAlnum = compactAlnumText(nextCandidate.text, true);
       if (!nextAlnum.length) break;
       const nextCompact = compactNormalizedText(nextCandidate.text, true, true);
+      // The leaf's very end, though the alignment took it for an earlier place.
+      const isEnd = nextAlnum.length >= 4 && leafAlnum.endsWith(nextAlnum);
       if (
+        !isEnd &&
         nextAlnum.length > remAlnum.length + 4 &&
         nextCompact.length > remCompact.length + 6
       )
@@ -2724,9 +2470,10 @@ export function planPageLayout(
       // Also verify directly against the remaining tail (handles hyphen join cleanly).
       const directTailMatched = orderedMatchCount(nextAlnum, remAlnum);
       const fitsRemaining =
-        (addedAlnum >= Math.ceil(nextAlnum.length * 0.9) ||
+        isEnd ||
+        ((addedAlnum >= Math.ceil(nextAlnum.length * 0.9) ||
           directTailMatched === nextAlnum.length) &&
-        addedAlnum > 0;
+          addedAlnum > 0);
       if (!fitsRemaining) break;
 
       chosen.push(nextCandidate);
@@ -2745,33 +2492,32 @@ export function planPageLayout(
 
   // Pass 1: standard ±3% H / ±2% W window around each leaf's region.
   const retryLeaves: TranslatedPageSourceBlock[] = [];
-  for (const leaf of translatedLeaves) {
-    if (!tryMatchLeaf(leaf, padX, padY)) {
-      retryLeaves.push(leaf);
-    }
-  }
+  for (const leaf of translatedLeaves)
+    if (!tryMatchLeaf(leaf, besideRegion(leaf, page))) retryLeaves.push(leaf);
 
-  // Pass 2: figure/table captions and footnotes occasionally receive a figure
-  // sub-panel or table bbox rather than the caption text immediately above/below.
-  // Expand the search across full page width within ±20% H for long unmatched
-  // captions/footnotes (still requiring >= 90% coverage and >= 60% precision).
-  for (const leaf of retryLeaves) {
-    const canExpand =
-      leaf.region !== null &&
-      (leaf.type === "caption" || leaf.type === "footnote") &&
-      compactNormalizedText(leaf.source, false).length >= 25;
-    if (canExpand && tryMatchLeaf(leaf, page.width, page.height * 0.2, 0.6)) {
-      continue;
-    }
-    unplaced.push(leaf.leaf_id);
-  }
+  // Then wider places, and long blocks full of formulas with less in common.
+  const found = new Set<string>();
+  for (const { leaf, within, precision, coverage } of widerPlaces(
+    retryLeaves,
+    found,
+    (one) => besideRegion(one, page),
+    (one) => captionPlaces(one, vlines, page, compactNormalizedText),
+  ))
+    if (tryMatchLeaf(leaf, within, precision, coverage))
+      found.add(leaf.leaf_id);
+  for (const { leaf_id } of retryLeaves)
+    if (!found.has(leaf_id)) unplaced.push(leaf_id);
 
   // Build safe redaction rects and enforce spec 9.10 v3 check #3 (删除框归属):
   // if any redaction rect contains words not belonging to its leaf's source,
   // drop that leaf to `unplaced` and recompute KEEP clearances.
   let ownershipRejected = 0;
   let redactRects: TranslatedPageBox[] = [];
+  let initials: readonly VisualLine[] = [];
   while (true) {
+    for (const vl of initials) usedVlines.delete(vl.idx);
+    initials = initialLetters(matchedItemsRaw, vlines, usedVlines);
+    for (const vl of initials) usedVlines.add(vl.idx);
     const keepCharBoxes: TranslatedPageBox[] = [];
     for (const vl of vlines) {
       if (usedVlines.has(vl.idx)) continue;
@@ -2795,33 +2541,44 @@ export function planPageLayout(
     let rejectedAny = false;
     for (let i = matchedItemsRaw.length - 1; i >= 0; i--) {
       const entry = matchedItemsRaw[i]!;
-      const leafRects: TranslatedPageBox[] = [];
-      for (const vl of entry.vls) {
-        for (const rect of buildLineRedactRects(vl, keepCharBoxes)) {
-          leafRects.push(rect);
-        }
-      }
+      const leafRects = entry.vls.map((vl) =>
+        buildLineRedactRects(vl, keepCharBoxes),
+      );
       // Check ownership against this leaf's own lines plus all KEEP/unplaced
       // lines (other placed leaves are independently verified and deleted).
       const checkLines: ExtractedPdfLine[] = [...keepLines];
       for (const vl of entry.vls) {
         for (const ml of vl.lines) checkLines.push(ml);
       }
-      const allOwned = leafRects.every((rect) =>
-        redactionBoxBelongsToLeaf(rect, checkLines, entry.leaf.source),
+      const foreign = entry.vls.filter((_, k) =>
+        leafRects[k]!.some(
+          (rect) =>
+            !redactionBoxBelongsToLeaf(rect, checkLines, entry.leaf.source),
+        ),
       );
-      if (!allOwned) {
+      if (foreign.length && strayLines(foreign, entry.vls)) {
+        // A label of the figure read among the leaf's lines stays on the page.
+        for (const vl of foreign) usedVlines.delete(vl.idx);
+        matchedItemsRaw[i] = {
+          leaf: entry.leaf,
+          vls: entry.vls.filter((vl) => !foreign.includes(vl)),
+        };
+        rejectedAny = true;
+      } else if (foreign.length) {
         matchedItemsRaw.splice(i, 1);
         for (const vl of entry.vls) usedVlines.delete(vl.idx);
         unplaced.push(entry.leaf.leaf_id);
         ownershipRejected++;
         rejectedAny = true;
       } else {
-        for (const rect of leafRects) nextRects.push(rect);
+        nextRects.push(...leafRects.flat());
       }
     }
     if (!rejectedAny) {
-      redactRects = nextRects;
+      redactRects = [
+        ...nextRects,
+        ...initials.flatMap((vl) => buildLineRedactRects(vl, keepCharBoxes)),
+      ];
       break;
     }
   }
@@ -3060,15 +2817,7 @@ export function planPageLayout(
     // - Left: otherwise.
     const rightTol = Math.max(8, fontSize * 1.0);
     const nonLast = vls.length >= 2 ? vls.slice(0, -1) : [];
-    const contLines = vls.length >= 2 ? vls.slice(1) : [];
-    const contLeftMin = contLines.length
-      ? Math.min(...contLines.map((v) => v.tight[0]))
-      : firstX;
-    const contLeftMax = contLines.length
-      ? Math.max(...contLines.map((v) => v.tight[0]))
-      : firstX;
-    const contLeftAligned =
-      contLines.length > 0 && contLeftMax - contLeftMin <= 4;
+    const contLeftAligned = alignedAtLeft(vls.slice(1), leaf.type);
     const nonLastFlushRightCount = nonLast.filter(
       (v) => candidateRightX - v.tight[2] <= rightTol,
     ).length;
