@@ -1178,24 +1178,23 @@
     padding-inline-end: 44px;
   }
   /* The column's left edge, to drag. */
-  .library-preview-resizer {
+  .side-column-resizer {
     position: fixed;
     top: 48px;
     bottom: 0;
-    right: calc(var(--library-preview-width) - 4px);
     z-index: 21;
     width: 8px;
     cursor: col-resize;
     touch-action: none;
     outline: none;
   }
-  .library-preview-resizer:hover,
-  .library-preview-resizer:focus-visible,
-  .library-resizing .library-preview-resizer {
+  .side-column-resizer:hover,
+  .side-column-resizer:focus-visible,
+  .column-resizing .side-column-resizer {
     background: var(--sel);
   }
-  .library-resizing,
-  .library-resizing * {
+  .column-resizing,
+  .column-resizing * {
     cursor: col-resize !important;
     user-select: none !important;
   }

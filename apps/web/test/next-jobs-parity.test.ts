@@ -368,7 +368,7 @@ describe("durable task workbench", () => {
       expect(env.parseCalls).toBe(3);
       // The event log is copied with the diagnostics, never shown (design
       // core rule 8, Owner 2026-12-12).
-      expect(await page.locator(".task-page").innerText()).not.toContain(
+      expect(await page.locator(".task-panel").innerText()).not.toContain(
         "processing-result",
       );
       await page

@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
 import type { TaskSummary } from "@sciretriever/contracts";
 import { Button, ErrorNotice } from "../../components/index.js";
-import { sourceName } from "../../data/acquisition-wording.js";
-import { DISCOVERY_ENDS } from "../../data/process-text.js";
 import { isUnderWay, type TaskPageDetail } from "../../data/task-page.js";
 import { navigate } from "../../data/url.js";
 import { useNow } from "../../data/use-now.js";
@@ -11,10 +9,12 @@ import { failureCode, failureReason } from "../../data/failure-words.js";
 import { openBatch } from "../library/Folders.js";
 import { CitationSources } from "./CitationSources.js";
 import { TaskModelRecord } from "./ModelRecord.js";
+import { sourceTable } from "./source-lines.js";
 
 /**
- * What a task did that is no single paper's: the sources of a search, the
- * papers recognized, a processor's results, a failure of the task itself.
+ * What a task did that is no single paper's: where a search put what it
+ * found, the papers recognized, a processor's results, a failure of the task
+ * itself. Which source gave what is `TaskSources`.
  * `beside` the papers it says nothing when there is nothing of the kind.
  */
 export function WholeTask({
@@ -36,15 +36,18 @@ export function WholeTask({
   const failures = task.failures.filter(
     ({ target_id }) => typeof target_id !== "string" || !beside,
   );
+  // Where a search put what it found.
+  const last = task.results.at(-1)?.result,
+    batch =
+      last && typeof last === "object" && "intake_batch_id" in last
+        ? last.intake_batch_id
+        : null;
   const sections: ReactNode[] = [
     task.runtime_failure ? (
       <ErrorNotice
         key="runtime"
         message={failureReason(task.runtime_failure)}
       />
-    ) : null,
-    task.discovery_sources.length ? (
-      <Discovery key="sources" summary={summary} task={task} />
     ) : null,
     task.citation_source_cooldowns.length ? (
       <CitationSources
@@ -64,6 +67,11 @@ export function WholeTask({
         <Facts title="未读出内容的 PDF" rows={recognized.unread} />
         <Facts title="跳过" rows={recognized.skipped} />
       </section>
+    ) : null,
+    typeof batch === "string" ? (
+      <Button key="batch" className="task-out" onPress={() => openBatch(batch)}>
+        在文献池查看
+      </Button>
     ) : null,
     task.collections.length ? (
       <Collection key="collection" task={task} id={summary.job_id} />
@@ -102,7 +110,7 @@ export function WholeTask({
     ) : null;
   return (
     <div className="task-whole">
-      {sections.length ? (
+      {sections.length || sourceTable(task) ? (
         sections
       ) : (
         <p className="process-note">
@@ -139,76 +147,6 @@ function Facts({
     </>
   );
 }
-
-/** Each source of a search: what it found, what of it is new, why not all. */
-function Discovery({
-  summary,
-  task,
-}: {
-  summary: TaskSummary;
-  task: TaskPageDetail;
-}) {
-  const last = task.results.at(-1)?.result,
-    batch =
-      last && typeof last === "object" && "intake_batch_id" in last
-        ? last.intake_batch_id
-        : null;
-  const found = summary.result.type === "discovery";
-  return (
-    <section aria-label="来源">
-      <table className="step-table" data-discovery="">
-        <thead>
-          <tr>
-            <th scope="col">来源</th>
-            <th scope="col">{found ? "找到" : "查到"}</th>
-            <th scope="col">其中新的</th>
-            <th scope="col">说明</th>
-          </tr>
-        </thead>
-        <tbody>
-          {task.discovery_sources.map(
-            ({ source, found, new: fresh, incomplete }) => (
-              <tr key={source}>
-                <th scope="row">{sourceName(source)}</th>
-                <td>{found.toLocaleString()} 条</td>
-                <td>{fresh === null ? "—" : `${fresh.toLocaleString()} 篇`}</td>
-                <td
-                  data-tone={
-                    incomplete?.reason === "failed" ? "problem" : undefined
-                  }
-                >
-                  {incomplete
-                    ? [
-                        DISCOVERY_ENDS[incomplete.reason],
-                        incomplete.reason === "failed" && incomplete.code
-                          ? knownReason(incomplete.code)
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")
-                    : ""}
-                </td>
-              </tr>
-            ),
-          )}
-        </tbody>
-      </table>
-      {typeof batch === "string" ? (
-        <Button className="task-out" onPress={() => openBatch(batch)}>
-          在文献池查看
-        </Button>
-      ) : null}
-    </section>
-  );
-}
-const REASONS: Readonly<Record<string, string>> = {
-  "metadata-provider-authentication": "密钥被拒绝",
-  "metadata-provider-credential-unavailable": "未配置密钥",
-  "metadata-provider-not-configured": "未配置",
-  "metadata-provider-rate-limited": "被限制访问频率",
-};
-/** A reason a person can use; what else went wrong stays “请求失败”. */
-const knownReason = (code: string) => REASONS[code] ?? null;
 
 function Collection({ task, id }: { task: TaskPageDetail; id: string }) {
   const collection = task.collections.at(-1)!;

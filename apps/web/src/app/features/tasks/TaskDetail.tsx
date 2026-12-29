@@ -1,159 +1,150 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { TaskSummary } from "@sciretriever/contracts";
-import { BackButton, ErrorNotice, Skeleton } from "../../components/index.js";
-import { useTasksBrowser } from "../../data/task-browser.js";
 import {
-  isUnderWay,
-  listedSummary,
-  useTaskPage,
-  type TaskPageDetail,
-} from "../../data/task-page.js";
+  BackButton,
+  Button,
+  ErrorNotice,
+  Skeleton,
+} from "../../components/index.js";
 import { navigate } from "../../data/url.js";
-import { skippedText } from "../../data/process-text.js";
 import { errorMessage } from "../../strings.js";
 import { PaperList } from "./PaperList.js";
-import { PaperView } from "./PaperView.js";
 import { usePageKeys } from "./page-keys.js";
-import { TaskHead } from "./TaskHead.js";
-import { useWalk } from "./use-walk.js";
+import { TaskHead, TaskProblem } from "./TaskHead.js";
+import { TaskSources } from "./TaskSources.js";
+import { usePaper } from "./use-paper.js";
+import { useTask, type OpenedTask } from "./use-task.js";
 import { WholeTask } from "./WholeTask.js";
 
-const back = () =>
-  navigate({ task: null, paper: null, papers: null, focusLiterature: null });
+/** The list with the task beside it as it was, at the paper looked at last. */
+const back = () => navigate({ wide: null });
 
 /**
- * A task on a page of its own (page specs “任务详情”): how it went, its
- * papers, and for the chosen one what was done and what the Agent saw.
+ * A task on a page of its own, for a large picture (page specs “任务详情 ·
+ * 大画面”): its papers, what was done for the chosen one and what the Agent
+ * saw, three columns. Opened by “放大” in the panel beside the list.
  */
-export function TaskDetailPage({ id }: { id: string }) {
-  const queries = useQueryClient();
-  const detail = useTaskPage(id),
-    task = detail.data;
-  const summary = task?.summary ?? listedSummary(queries, id);
+export function TaskWidePage({ id }: { id: string }) {
+  const opened = useTask(id, { always: true }),
+    { task, summary, walk } = opened;
+  const [alone, setAlone] = useState(false);
   useLayoutEffect(() => {
     document.querySelector(".workspace-content")?.scrollTo({ top: 0 });
   }, []);
+  usePageKeys({
+    ArrowUp: () => walk.step(-1),
+    ArrowDown: () => walk.step(1),
+    // The picture gives the box back first.
+    Escape: () => (alone ? setAlone(false) : back(), true),
+  });
   return (
     <section className="task-page task-page-detail">
       <BackButton onPress={back}>任务</BackButton>
       {summary ? <TaskHead summary={summary} task={task} /> : null}
-      {detail.error ? (
-        <ErrorNotice
-          message={errorMessage(detail.error)}
-          retained={task ? "上次读取的任务详情仍然保留。" : ""}
-          onRetry={async () => {
-            await detail.refetch();
-          }}
-        />
-      ) : null}
-      {summary ? (
-        <TaskBody id={id} summary={summary} task={task} />
-      ) : detail.isPending ? (
-        <Skeleton label="正在读取任务" rows={6} />
-      ) : null}
+      <TaskProblem opened={opened} />
+      {!summary ? null : opened.whole ? (
+        <div className="task-page-whole">
+          {task ? (
+            <TaskSources
+              summary={summary}
+              task={task}
+              filter={null}
+              onNarrow={null}
+            />
+          ) : null}
+          <WholeTask summary={summary} task={task} />
+        </div>
+      ) : (
+        <>
+          <div
+            className="task-box"
+            data-kind={summary.kind === "acquire-pdf" ? "pdf" : "steps"}
+            data-single={opened.single || undefined}
+            data-picture-only={alone || undefined}
+          >
+            {opened.single ? null : (
+              <PaperList
+                walk={walk}
+                kind={summary.kind}
+                watched={opened.watched}
+              />
+            )}
+            {walk.query.error && !walk.query.data ? (
+              <ErrorNotice
+                message={errorMessage(walk.query.error)}
+                onRetry={async () => {
+                  await walk.query.refetch();
+                }}
+              />
+            ) : (
+              <WidePaper
+                key={walk.chosen}
+                opened={opened}
+                summary={summary}
+                alone={alone}
+                onAlone={setAlone}
+              />
+            )}
+          </div>
+          <WholeTask summary={summary} task={task} beside />
+        </>
+      )}
     </section>
   );
 }
 
-function TaskBody({
-  id,
+function WidePaper({
+  opened: { shown, single },
   summary,
-  task,
+  alone,
+  onAlone,
 }: {
-  id: string;
+  opened: OpenedTask;
   summary: TaskSummary;
-  task: TaskPageDetail | undefined;
+  /** The picture has the whole box. */
+  alone: boolean;
+  onAlone: (alone: boolean) => void;
 }) {
-  const queries = useQueryClient();
-  const running = isUnderWay(summary.status);
-  const { only, query, papers, chosen, paper, select, step } = useWalk(
-    id,
-    running,
-  );
-  const [wide, setWide] = useState(false);
-  const sessions =
-    useTasksBrowser(running && summary.kind === "acquire-pdf" ? [id] : []).get(
-      id,
-    ) ?? [];
-  // What was read while it ran is read once more when it has ended.
-  const ran = useRef(running);
-  useEffect(() => {
-    if (ran.current && !running)
-      void queries.invalidateQueries({ queryKey: ["tasks"] });
-    ran.current = running;
-  }, [queries, running]);
-  usePageKeys({
-    ArrowUp: () => step(-1),
-    ArrowDown: () => step(1),
-    // The picture gives the box back first.
-    Escape: () => (wide ? setWide(false) : back(), true),
+  const { picture, processNode, walk, settled, known } = usePaper({
+    task: summary.job_id,
+    summary,
+    single,
+    ...shown,
+    follow: true,
+    tools: (
+      <Button
+        variant="text"
+        size="compact"
+        className="picture-zoom"
+        onPress={() => onAlone(!alone)}
+      >
+        {alone ? "还原" : "只看画面"}
+      </Button>
+    ),
   });
-  const total = query.data?.pages[0]?.total ?? null;
-  // A task as a whole: a search, a scan, papers done in one sweep. A
-  // synthesis names no paper of its own either, and tells those it reads.
-  if (
-    total !== null &&
-    summary.kind !== "run-processor" &&
-    // The filter may leave none of the papers there are.
-    (papers.length || !total) &&
-    papers.every((one) => one.literature_id === null)
-  )
-    return <WholeTask summary={summary} task={task} />;
-  const single =
-    total !== null
-      ? total <= 1 && papers.length === total
-      : summary.subject.papers === 1;
-  const session =
-    sessions.find((one) => one.article_id === paper?.literature_id) ?? null;
+  usePageKeys({
+    ArrowLeft: () => walk(-1),
+    ArrowRight: () => walk(1),
+  });
+  // A paper without a picture has nothing to show alone.
+  const without = !picture && settled;
+  useEffect(() => {
+    if (alone && without) onAlone(false);
+  }, [onAlone, alone, without]);
   return (
     <>
-      <div
-        className="task-box"
-        data-kind={summary.kind === "acquire-pdf" ? "pdf" : "steps"}
-        data-single={single || undefined}
-        data-wide={wide || undefined}
+      <section
+        className="task-process"
+        aria-label="过程"
+        data-alone={picture || !known ? undefined : ""}
       >
-        {single ? null : (
-          <PaperList
-            query={query}
-            papers={papers}
-            kind={summary.kind}
-            selected={chosen}
-            watched={new Set(sessions.map((one) => one.article_id))}
-            only={only}
-            onOnly={(value) =>
-              navigate(
-                { papers: value ? "unsuccessful" : null, paper: null },
-                { replace: true },
-              )
-            }
-            onSelect={select}
-          />
-        )}
-        {query.error && !query.data ? (
-          <ErrorNotice
-            message={errorMessage(query.error)}
-            onRetry={async () => {
-              await query.refetch();
-            }}
-          />
-        ) : (
-          <PaperView
-            key={chosen}
-            task={id}
-            target={chosen}
-            summary={summary}
-            session={session}
-            running={running && paper?.state !== "done"}
-            single={single}
-            skipped={skippedText(task, chosen)}
-            wide={wide}
-            onWide={setWide}
-          />
-        )}
-      </div>
-      <WholeTask summary={summary} task={task} beside />
+        {processNode()}
+      </section>
+      {picture || (alone && !without) ? (
+        <section className="task-picture" aria-label="画面">
+          {picture ?? <Skeleton label="正在读取过程" rows={6} />}
+        </section>
+      ) : null}
     </>
   );
 }

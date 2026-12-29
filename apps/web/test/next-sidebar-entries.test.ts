@@ -190,6 +190,17 @@ it("keeps 任务 the current entry on 疑似重复 and 来源统计, each a page
       await page.locator(".ui-back").click();
       await expect.poll(view).toBe(back);
     }
+    // From “⋯” of 任务 the way back is there, with the list as it was.
+    await page.goto(`${w.origin}/?view=task&taskKind=full-text`);
+    await page
+      .locator(".task-page-tools")
+      .getByRole("button", { name: "更多", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: "来源统计" }).click();
+    await expect.poll(heading).toEqual(["来源统计"]);
+    await page.locator(".ui-back").click();
+    await expect.poll(heading).toEqual(["任务"]);
+    expect(new URL(page.url()).search).toBe("?view=task&taskKind=full-text");
     await page.goto(`${w.origin}/?view=dups`);
     await expect.poll(heading).toEqual(["疑似重复"]);
     expect(

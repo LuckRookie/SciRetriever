@@ -56,7 +56,7 @@ it.skipIf(!output)(
             await loginWorkbenchPage(page, server.origin);
             await serveTasks(page, watchedScene(session.view().article_id!));
             await page.goto(
-              `${server.origin}/?view=task&task=${uuid(RUNNING)}`,
+              `${server.origin}/?view=task&task=${uuid(RUNNING)}&paper=target-2`,
             );
             const stage = page.locator(".browser-frame-wrap");
             if (scenario === "reconnecting" || scenario === "no-frame")

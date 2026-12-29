@@ -4,14 +4,15 @@ import { RichTitle } from "../../components/index.js";
 import { archiveQuery, rows } from "../../data/archive.js";
 import { activeLive, liveShort, type LiveStep } from "../../data/live-steps.js";
 import { pacedInterval } from "../../data/polling.js";
+import { usageText } from "../../data/process-text.js";
 import { useApi } from "../../data/query.js";
 import { record } from "../../data/wire.js";
 
-/** What a running task is at, for the whole of it (`task-run`’s `active`). */
-function useActive(id: string, enabled: boolean) {
+/** The task's run as a whole: what it is at, and the models' use so far. */
+function useRun(id: string, enabled: boolean, running: boolean) {
   const api = useApi();
   return useQuery({
-    queryKey: ["tasks", "detail", id, "active"],
+    queryKey: ["tasks", "detail", id, "run"],
     queryFn: async ({ signal }) => {
       const run = await archiveQuery(
         api,
@@ -19,12 +20,31 @@ function useActive(id: string, enabled: boolean) {
         { job_id: id, offset: 0, limit: 1 },
         signal,
       );
-      const active = run ? record(run, "task run").active : null;
-      return active ? record(active, "active") : null;
+      return run ? record(run, "task run") : null;
     },
     enabled,
-    refetchInterval: (query) => pacedInterval(query, 3000),
+    refetchInterval: (query) => pacedInterval(query, running ? 3000 : false),
   }).data;
+}
+/** What a running task is at, for the whole of it (`task-run`’s `active`). */
+function useActive(id: string, enabled: boolean) {
+  const active = useRun(id, enabled, true)?.active;
+  return active ? record(active, "active") : null;
+}
+/** What the whole task used of the models, in words; empty for nothing. */
+export function useTaskUsage(id: string, running: boolean): string {
+  const usage = useRun(id, true, running)?.usage;
+  if (!usage) return "";
+  const { calls, input_tokens, output_tokens } = record(usage, "usage");
+  const tokens = (value: unknown) => (typeof value === "number" ? value : null);
+  return usageText(
+    {
+      calls: Number(calls) || 0,
+      input_tokens: tokens(input_tokens),
+      output_tokens: tokens(output_tokens),
+    },
+    running,
+  );
 }
 /** The steps a task over one paper is on. */
 export function useRunNow(id: string, enabled: boolean): LiveStep[] {

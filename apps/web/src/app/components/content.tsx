@@ -413,6 +413,8 @@ export function SplitPane({
       data-edge={edge}
       data-collapsed={collapsed || undefined}
       style={{
+        // For what is laid over the main part alone.
+        ["--split-side" as string]: collapsed ? "0px" : `${width}px`,
         gridTemplateColumns: collapsed
           ? "minmax(0, 1fr)"
           : edge === "right"

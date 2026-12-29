@@ -22,7 +22,6 @@ import {
   MANY,
   PARSING,
   PDF,
-  RUNNING,
   taskScene,
   watchedScene,
 } from "./task-page-scenes.js";
@@ -34,7 +33,8 @@ import {
  */
 const output = process.env.TASK_PAGE_OUTPUT;
 const only = process.env.TASK_PAGE_ONLY?.split(",");
-const SIZES = { 2000: 1000, 1280: 900, 390: 844 } as const;
+const SIZES = { 2000: 1000, 1440: 900, 1280: 900, 390: 844 } as const;
+const ALL = [2000, 1440, 1280, 390];
 const detail = (n: number, more = "") => `/?view=task&task=${uuid(n)}${more}`;
 
 it.skipIf(!output)(
@@ -62,30 +62,39 @@ it.skipIf(!output)(
         ["list-busy", busy, "/?view=task", ".task-queue", [2000, 1280, 390]],
         ["list-nothing", nothing, "/?view=task", ".ui-empty", [2000, 390]],
         [
-          "not-found",
-          calm,
-          detail(PDF),
-          ".step-picture img",
-          [2000, 1280, 390],
-        ],
-        [
           "ended",
           calm,
           detail(PDF, "&paper=target-2"),
           ".step-picture img",
-          [2000, 1280, 390],
+          [2000, 1440, 1280, 390],
+        ],
+        ["ended-folded", calm, detail(PDF), ".task-sources", ALL],
+        [
+          "not-found",
+          calm,
+          detail(PDF, "&paper=target-1"),
+          ".step-picture img",
+          [1440, 390],
         ],
         [
-          "full-text",
+          "ended-wide",
           calm,
-          detail(FULL_TEXT),
-          ".step-table",
-          [2000, 1280, 390],
+          detail(PDF, "&paper=target-2&wide=1"),
+          ".step-picture img",
+          [2000, 1280],
         ],
-        ["parsing", busy, detail(PARSING), ".step-table", [2000, 390]],
-        ["discovery", calm, detail(DISCOVERY), ".step-table", [2000, 390]],
-        ["expired-one", calm, detail(EXPIRED), ".process-row", [2000]],
-        ["papers-300", calm, detail(MANY), ".task-cause", [2000, 1280]],
+        ["full-text", calm, detail(FULL_TEXT), ".step-table", ALL],
+        ["parsing", busy, detail(PARSING), ".step-table", [1440, 390]],
+        ["discovery", calm, detail(DISCOVERY), ".task-sources", ALL],
+        ["expired-one", calm, detail(EXPIRED), ".process-row", [1440]],
+        ["papers-300", calm, detail(MANY), ".task-lines", ALL],
+        [
+          "papers-300-one-way",
+          calm,
+          detail(MANY, "&papers=via:sci-hub"),
+          ".paper-list li",
+          [1440],
+        ],
       ];
       for (const [name, state, path, ready, widths] of shots)
         for (const width of widths) {
@@ -114,7 +123,7 @@ it.skipIf(!output)(
           });
           if (width === 390 || name.startsWith("list"))
             await tall(w.page, join(output!, `${name}-${width}-full.png`));
-          if (width === 2000 && ["not-found", "list-busy"].includes(name)) {
+          if (width === 2000 && ["ended", "list-busy"].includes(name)) {
             await w.page.emulateMedia({ colorScheme: "dark" });
             await w.page.evaluate(() => {
               document.documentElement.dataset.theme = "dark";
@@ -137,9 +146,11 @@ it.skipIf(!output)(
 /** The whole of a page that scrolls inside its frame. */
 async function tall(page: Page, path: string) {
   const { width } = page.viewportSize()!;
-  const height = await page
-    .locator(".workspace-content")
-    .evaluate((area) => area.scrollHeight + 60);
+  const height = await page.evaluate(
+    () =>
+      (document.querySelector(".task-panel") ??
+        document.querySelector(".workspace-content"))!.scrollHeight + 60,
+  );
   await page.setViewportSize({ width, height: Math.min(6000, height) });
   await page.waitForTimeout(200);
   await page.screenshot({ path });
@@ -173,7 +184,7 @@ async function live(
   });
   const mine = watchedScene(session.view().article_id!, frames);
   try {
-    for (const width of [2000, 1280, 390]) {
+    for (const width of [2000, 1440, 1280, 390]) {
       const page = await browser.newPage({
         viewport: { width, height: SIZES[width as keyof typeof SIZES] },
         reducedMotion: "reduce",
@@ -194,7 +205,7 @@ async function live(
       await page.screenshot({
         path: join(output!, `list-watching-${width}.png`),
       });
-      await page.goto(`${server.origin}${detail(RUNNING)}`);
+      await page.getByRole("button", { name: "观看 Agent" }).first().click();
       await page.locator(".browser-frame-wrap[data-painted]").waitFor();
       await page.waitForTimeout(400);
       await page.screenshot({ path: join(output!, `running-${width}.png`) });
@@ -202,6 +213,9 @@ async function live(
         await tall(page, join(output!, `running-${width}-full.png`));
       if (width === 2000) {
         await page.getByRole("button", { name: "放大" }).click();
+        await page.locator(".task-page-detail").waitFor();
+        await page.locator(".browser-frame-wrap[data-painted]").waitFor();
+        await page.waitForTimeout(400);
         await page.screenshot({
           path: join(output!, `running-${width}-wide.png`),
         });

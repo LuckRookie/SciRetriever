@@ -256,8 +256,8 @@ it("comes back from a search inside “等 n 次” to its row, the group still 
     });
     await inside.getByRole("link").click();
     await page.locator(".task-head").waitFor();
-    await page.locator(".ui-back").click();
-    await inside.waitFor();
+    await page.getByRole("button", { name: "关闭任务详情" }).click();
+    await page.locator(".task-panel").waitFor({ state: "detached" });
     await expect
       .poll(() => inside.getByRole("link").evaluate((a) => a.matches(":focus")))
       .toBe(true);
@@ -339,7 +339,8 @@ it("says of 16 papers that can be read what one still lacks, the same on the tas
       .locator(`[data-outcome="${texts.job_id}"]`)
       .getByRole("link")
       .click();
-    const chosen = page.locator('.paper-list [aria-current="true"]');
+    const chosen = page.locator('[data-paper="target-800"]');
+    await chosen.click();
     await expect
       .poll(() => chosen.locator("span").last().textContent())
       .toBe("书目未完成");

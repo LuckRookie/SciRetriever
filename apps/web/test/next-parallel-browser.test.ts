@@ -137,10 +137,12 @@ it("shows each paper of a task its own live page, gives control back on changing
         },
       },
     });
-    await page.goto(`${http.origin}/?view=task&task=${uuid(RUNNING)}`);
+    await page.goto(
+      `${http.origin}/?view=task&task=${uuid(RUNNING)}&paper=target-2`,
+    );
     const shown = (title: string) =>
       page.locator(`.browser-address[title="${title}"]`).waitFor();
-    const paper = (n: number) => page.locator(".paper-list li").nth(n);
+    const paper = (n: number) => page.locator(".paper-list > ul > li").nth(n);
     await shown("Synthetic article A");
     expect(await paper(1).textContent()).toContain("Agent 正在操作");
     const tools = page.getByRole("button", { name: "更多操作", exact: true });
@@ -158,7 +160,7 @@ it("shows each paper of a task its own live page, gives control back on changing
     await page
       .getByLabel("对当前文献的指导", { exact: true })
       .fill("This draft only belongs to article A.");
-    await paper(1).getByRole("button").click();
+    await paper(1).locator("[data-paper]").click();
     await shown("Synthetic article B");
     await tools.click();
     expect(
@@ -219,7 +221,7 @@ it("shows each paper of a task its own live page, gives control back on changing
     // Its browser closed, what the Agent did is read from the record.
     await b.close({ kind: "retained", code: "publication-disk-full" });
     await live.waitFor({ state: "detached" });
-    await paper(0).getByRole("button").click();
+    await paper(0).locator("[data-paper]").click();
     await shown("Synthetic article A");
     await tools.click();
     expect(await files.count()).toBe(0);

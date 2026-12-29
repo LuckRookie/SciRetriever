@@ -165,6 +165,8 @@ export function PaperProcess({
   steps,
   selected,
   onSelect,
+  between,
+  follow,
 }: {
   process: TaskPaperProcess;
   summary: TaskSummary;
@@ -175,6 +177,10 @@ export function PaperProcess({
   steps: readonly BrowserStep[];
   selected: string | null;
   onSelect: (key: string) => void;
+  /** The picture, where it has no column of its own. */
+  between: ReactNode;
+  /** The step shown is brought into sight, whoever went to it. */
+  follow: boolean;
 }) {
   const shell = useShell();
   const { paper, browser, unused_sources: unused, job_id } = process,
@@ -194,10 +200,11 @@ export function PaperProcess({
   ].sort((a, b) => a.at.localeCompare(b.at));
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    list.current
-      ?.querySelector('[aria-current="step"]')
-      ?.scrollIntoView({ block: "nearest" });
-  }, [selected]);
+    if (follow)
+      list.current
+        ?.querySelector('[aria-current="step"]')
+        ?.scrollIntoView({ block: "nearest" });
+  }, [selected, follow]);
   // A processor keeps its result, not steps: the table below has it.
   const nothing =
     !stretches.length &&
@@ -207,6 +214,7 @@ export function PaperProcess({
   return (
     <div className="paper-process" ref={list}>
       <CauseBlock process={process} summary={summary} />
+      {between}
       {stretches.map(({ key, title, time, rows }) => (
         <section key={key} aria-label={title}>
           <h3>

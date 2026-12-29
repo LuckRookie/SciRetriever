@@ -14,8 +14,9 @@ import {
   Skeleton,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
-import { sourceName, STAGES } from "../../data/acquisition-wording.js";
-import { navigate } from "../../data/url.js";
+import { sourceName } from "../../data/acquisition-wording.js";
+import { stageHint, viaText } from "../../data/task-text.js";
+import { navigate, useUrlState } from "../../data/url.js";
 import { errorMessage, sectionLabels } from "../../strings.js";
 import { ProblemLabel } from "../sources/problem.js";
 import { SubPage } from "./SubPage.js";
@@ -23,12 +24,6 @@ import { namedProblems, percent } from "./source-ratio.js";
 import "./tasks.css";
 import "./source-results.css";
 
-/** The stage is a hint after the name, left out where it would only repeat it. */
-function StageHint({ source, stage }: { source: string; stage: string }) {
-  return sourceName(source) === stage ? null : (
-    <span className="source-stage">{stage}</span>
-  );
-}
 const count = new Intl.NumberFormat("zh-CN");
 const STAGE_ORDER: readonly AcquisitionRoute["stage"][] = [
   "direct",
@@ -113,8 +108,12 @@ function PdfTable({ pdf }: { pdf: Statistics["pdf"] }) {
             {sources.map((s) => (
               <tr key={s.source}>
                 <th scope="row">
-                  {sourceName(s.source)}
-                  <StageHint source={s.source} stage={STAGES[s.stage]} />
+                  {viaText(s)}
+                  {s.stage !== "browser" && stageHint(s.source, s.stage) ? (
+                    <span className="source-stage">
+                      {stageHint(s.source, s.stage)}
+                    </span>
+                  ) : null}
                 </th>
                 <td>{count.format(s.attempted)}</td>
                 <td>{count.format(s.obtained)}</td>
@@ -212,6 +211,8 @@ function MetadataTable({ metadata }: { metadata: Statistics["metadata"] }) {
 export default function SourceStatistics() {
   const api = useApi();
   const [range, setRange] = useState<"last-30-days" | "all">("last-30-days");
+  // Opened from 任务 or from 设置; the address still has the list it left.
+  const fromTasks = useUrlState().parameters.get("from") === "task";
   const statistics = useQuery({
     queryKey: ["tasks", "source-statistics", range],
     queryFn: async ({ signal }) =>
@@ -231,14 +232,21 @@ export default function SourceStatistics() {
   return (
     <SubPage
       title={sectionLabels.stats}
-      back={{
-        label: "设置",
-        go: () =>
-          navigate(
-            { view: "set", setting: "acquire", literature: null },
-            { clearSource: true },
-          ),
-      }}
+      back={
+        fromTasks
+          ? {
+              label: "任务",
+              go: () => navigate({ view: "task", from: null }),
+            }
+          : {
+              label: "设置",
+              go: () =>
+                navigate(
+                  { view: "set", setting: "acquire", literature: null },
+                  { clearSource: true },
+                ),
+            }
+      }
     >
       <div className="source-statistics-toolbar">
         <SegmentedControl

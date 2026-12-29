@@ -115,7 +115,7 @@ function ColumnEdge({
     if (!start.current) return;
     const width = follow(event.clientX);
     start.current = null;
-    document.documentElement.classList.remove("library-resizing");
+    document.documentElement.classList.remove("column-resizing");
     columns.setWidth(id, width);
   };
   return (
@@ -133,7 +133,7 @@ function ColumnEdge({
         event.stopPropagation();
         event.currentTarget.setPointerCapture(event.pointerId);
         start.current = { x: event.clientX, width: columns.width(id) };
-        document.documentElement.classList.add("library-resizing");
+        document.documentElement.classList.add("column-resizing");
       }}
       onPointerMove={(event) => {
         if (start.current) follow(event.clientX);
@@ -254,7 +254,7 @@ export function TableHead({
           draggable={movable(id)}
           onDragStart={(event) => {
             // A press on the edge widens the column; it never moves it.
-            if (document.documentElement.classList.contains("library-resizing"))
+            if (document.documentElement.classList.contains("column-resizing"))
               return event.preventDefault();
             if (!movable(id)) return;
             event.dataTransfer.setData(COLUMN_DRAG, id);

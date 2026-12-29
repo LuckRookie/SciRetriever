@@ -299,9 +299,10 @@ it("tells a skipped software item apart in a PDF task", async () => {
       .poll(() => result.innerText())
       .toBe("没找到 PDF 1 篇 · 跳过 1 篇");
     // The one not found comes first, and its process says who was asked.
-    const papers = page.locator(".paper-list li");
+    const papers = page.locator(".paper-list > ul > li");
     await expect.poll(() => papers.count()).toBe(2);
     expect(await papers.first().innerText()).toContain(PAPER);
+    await papers.first().getByRole("button").click();
     const process = page.locator(".paper-process");
     await process.getByText("各来源都没有这篇的 PDF").waitFor();
     expect(await process.innerText()).toContain("DOI 落地页");

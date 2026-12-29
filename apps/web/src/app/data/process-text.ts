@@ -266,6 +266,47 @@ export function paperState(
       return { text: statusLabels.failed!, tone: "problem" };
   }
 }
+/**
+ * “各来源都没有这篇的 PDF 10 篇 · 需要登录 2 篇”: why a task's papers have no
+ * success, the most common first. Of several papers only the cause is known.
+ */
+export function causesText(papers: readonly TaskPaper[]): string {
+  const counts = new Map<string, number>();
+  for (const { cause, unfinished } of papers) {
+    if (!cause) continue;
+    const why = unfinished
+      ? unfinishedText(unfinished)
+      : cause === "failed"
+        ? "失败"
+        : whyText({
+            ...{ code: cause, detail: null, step: null, source: null },
+            ...{ doi: null, actions: [] },
+          }).title;
+    counts.set(why, (counts.get(why) ?? 0) + 1);
+  }
+  return [...counts]
+    .sort(([, a], [, b]) => b - a)
+    .map(([why, count]) => `${why} ${n(count)} 篇`)
+    .join(" · ");
+}
+
+const WAN = 10_000;
+/** “33 万”, “3.1 万”, “8,200”. */
+const about = (value: number) =>
+  value < WAN
+    ? `${n(value)} `
+    : `${(value / WAN).toLocaleString("zh-CN", { maximumFractionDigits: value < 10 * WAN ? 1 : 0 })} 万`;
+/** “33 万输入、3.1 万输出（进行中）”; empty when no model was called. */
+export function usageText(
+  { calls, input_tokens: i, output_tokens: o }: TaskPaperProcess["usage"],
+  running: boolean,
+): string {
+  if (!calls) return "";
+  return i === null || o === null
+    ? "未记录"
+    : `${about(i)}输入、${about(o)}输出${running ? "（进行中）" : ""}`;
+}
+
 /** Not found, or something that failed: the colour of its cause. */
 export const causeTone = (
   cause: Cause,

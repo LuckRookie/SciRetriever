@@ -109,10 +109,13 @@ const readerLayers: readonly ReaderLayer[] = ["map", "overview", "outline"];
 const eventName = "sciretriever:react-navigation";
 export const sourceParameterKeys = [
   "focusLiterature",
-  // The task page: the paper shown, the list's filter and search, and
-  // “整理未完成” opened (page specs “任务”).
+  // The task page: of the task open beside the list the paper shown, the
+  // step whose picture shows, and the picture large on its own page; the
+  // list's filter and search; “整理未完成” opened (page specs “任务”).
   "paper",
   "papers",
+  "step",
+  "wide",
   "taskStatus",
   "taskKind",
   "taskBy",

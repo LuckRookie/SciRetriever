@@ -21,8 +21,6 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type CSSProperties,
-  type RefObject,
 } from "react";
 import {
   keepPreviousData,
@@ -132,6 +130,12 @@ import {
 } from "./held-pages.js";
 import type { HeldJump, HeldPaging, RowSlots } from "./held-pages.js";
 import { useShell } from "../../shell/context.js";
+import {
+  SideColumnResizer,
+  useSideColumn,
+  useWide,
+  type SideColumnRules,
+} from "../../shell/side-column.js";
 import { useProgressOf } from "../../data/progress.js";
 import {
   answeredTask,
@@ -259,99 +263,15 @@ const CONTROLS_PINNED_KEY = "sciretriever:library:controls-pinned:v1";
 const BACK_TO_TOP_AFTER = 600;
 /** Whether the selection was made in 最近删除; it does not leave it. */
 let selectionInTrash = false;
-/** Wider than this the right column stands beside the list; narrower, the preview is a layer. */
-const WIDE = "(min-width: 1101px)";
-const PREVIEW_WIDTH_KEY = "sciretriever:library:preview-width:v1";
-const PREVIEW_MIN_WIDTH = 320;
-/** The widest the right column goes: the list keeps at least two fifths. */
-const previewMaxWidth = () =>
-  Math.max(
-    PREVIEW_MIN_WIDTH,
+const PREVIEW_COLUMN: SideColumnRules = {
+  key: "sciretriever:library:preview-width:v1",
+  variable: "--library-preview-width",
+  min: 320,
+  // The list keeps at least two fifths, however small the window gets.
+  max: () =>
     Math.min(800, Math.round(document.documentElement.clientWidth * 0.6)),
-  );
-const clampPreviewWidth = (width: number) =>
-  Math.round(Math.min(previewMaxWidth(), Math.max(PREVIEW_MIN_WIDTH, width)));
-function storedPreviewWidth(): number | null {
-  const width = Number(preferences.read(PREVIEW_WIDTH_KEY));
-  return Number.isFinite(width) && width >= PREVIEW_MIN_WIDTH ? width : null;
-}
-/**
- * The right column's left edge, to drag: the width follows the pointer
- * without drawing the list again, and is kept when the pointer lets go.
- * ← → move it by the keyboard; a double press returns the default width.
- */
-function PreviewResizer({
-  page,
-  width,
-  onCommit,
-}: {
-  page: RefObject<HTMLElement | null>;
-  width: number | null;
-  onCommit: (width: number | null) => void;
-}) {
-  const dragging = useRef(false);
-  const shown = () =>
-    page.current?.querySelector<HTMLElement>(".library-preview")?.offsetWidth ??
-    width ??
-    400;
-  const follow = (clientX: number) => {
-    const next = clampPreviewWidth(
-      document.documentElement.clientWidth - clientX,
-    );
-    page.current?.style.setProperty("--library-preview-width", `${next}px`);
-    return next;
-  };
-  const end = (event: ReactPointerEvent<HTMLElement>) => {
-    if (!dragging.current) return;
-    dragging.current = false;
-    document.documentElement.classList.remove("library-resizing");
-    onCommit(follow(event.clientX));
-  };
-  return (
-    <div
-      className="library-preview-resizer"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="调整右栏宽度"
-      aria-valuemin={PREVIEW_MIN_WIDTH}
-      aria-valuemax={previewMaxWidth()}
-      {...(width === null ? {} : { "aria-valuenow": width })}
-      tabIndex={0}
-      title="拖动调整右栏宽度，双击恢复默认"
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        dragging.current = true;
-        document.documentElement.classList.add("library-resizing");
-      }}
-      onPointerMove={(event) => {
-        if (dragging.current) follow(event.clientX);
-      }}
-      onPointerUp={end}
-      onPointerCancel={end}
-      onDoubleClick={() => onCommit(null)}
-      onKeyDown={(event) => {
-        const step =
-          event.key === "ArrowLeft" ? 16 : event.key === "ArrowRight" ? -16 : 0;
-        if (!step) return;
-        event.preventDefault();
-        onCommit(clampPreviewWidth(shown() + step));
-      }}
-    />
-  );
-}
-function useWide() {
-  const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches);
-  useEffect(() => {
-    const media = window.matchMedia(WIDE);
-    const change = () => setWide(media.matches);
-    change();
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
-  }, []);
-  return wide;
-}
+  limit: "60vw",
+};
 /** Searching from the library view covers the whole library (page specs “搜索框”). */
 function searchWholeLibrary(text: string) {
   const words = text.trim();
@@ -584,15 +504,8 @@ export default function Library() {
     setControlsPinnedState(pinned);
     preferences.write(CONTROLS_PINNED_KEY, pinned ? "pinned" : "free");
   };
-  // The right column's width is the reader's own choice, kept in this browser.
   const page = useRef<HTMLElement>(null);
-  const [previewWidth, setPreviewWidthState] = useState(storedPreviewWidth);
-  const setPreviewWidth = (width: number | null) => {
-    setPreviewWidthState(width);
-    preferences.write(PREVIEW_WIDTH_KEY, width === null ? "" : String(width));
-    if (width === null)
-      page.current?.style.removeProperty("--library-preview-width");
-  };
+  const column = useSideColumn(PREVIEW_COLUMN, page);
   // Without the column, a row's “预览” opens the current row over the list.
   const [overlay, setOverlay] = useState(false);
   const togglePreview = (open: boolean) => {
@@ -2350,14 +2263,7 @@ export default function Library() {
       data-preview-docked={columnShown || undefined}
       data-display={display}
       data-controls={controlsPinned ? "pinned" : "free"}
-      {...(previewWidth === null
-        ? {}
-        : {
-            style: {
-              // Never so wide that the list is squeezed out of a small window.
-              "--library-preview-width": `min(${previewWidth}px, 60vw)`,
-            } as CSSProperties,
-          })}
+      style={column.style}
       // A click on empty space lets the selection go: not on a row, a
       // control, the selection bar, the preview, or anything laid over the
       // page, and not the click that ends a drawn selection.
@@ -2924,11 +2830,7 @@ export default function Library() {
         />
       ) : null}
       {columnShown ? (
-        <PreviewResizer
-          page={page}
-          width={previewWidth}
-          onCommit={setPreviewWidth}
-        />
+        <SideColumnResizer column={column} label="调整右栏宽度" />
       ) : null}
       {previewShown && shownPeek !== null ? (
         <LibraryPreview

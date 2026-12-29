@@ -19,21 +19,16 @@ import {
   taskNameText,
   TASK_KIND_NAMES,
 } from "../../data/task-text.js";
-import { taskPlace } from "../../data/task-page.js";
 import { navigate } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage, shortTime } from "../../strings.js";
-import { rememberRow } from "./list-place.js";
+import { openTask, rememberList } from "./list-place.js";
 
 type Item<K extends TaskAttentionItem["kind"]> = Extract<
   TaskAttentionItem,
   { kind: K }
 >;
 const n = (value: number) => value.toLocaleString();
-const openTask = (id: string) => {
-  rememberRow(id);
-  navigate(taskPlace(id));
-};
 const toSettings = (setting: string) => () =>
   navigate({ view: "set", setting, literature: null });
 
@@ -396,7 +391,7 @@ function ImportsStopped({ item: { batches } }: { item: Item<"imports"> }) {
   const [first] = batches;
   if (!first) return null;
   const show = (id: string) => () => {
-    rememberRow(id);
+    rememberList(id);
     navigate({ view: "disc", session: id, task: null, literature: null });
   };
   const title =

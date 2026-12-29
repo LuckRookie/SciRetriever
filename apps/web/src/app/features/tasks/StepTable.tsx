@@ -8,7 +8,7 @@ import { Button } from "../../components/index.js";
 import { archiveQuery, rows } from "../../data/archive.js";
 import { canonicalStep, duration, livePhrase } from "../../data/live-steps.js";
 import { pacedInterval } from "../../data/polling.js";
-import { stepResult } from "../../data/process-text.js";
+import { stepResult, usageText } from "../../data/process-text.js";
 import { useApi } from "../../data/query.js";
 import { fullTextStep } from "../../data/task-text.js";
 import { navigate } from "../../data/url.js";
@@ -20,13 +20,6 @@ import { MappedPapers } from "./MappedPapers.js";
 import { ReadNow, useReadable } from "./RunReadable.js";
 import { stepsNow } from "./run-steps.js";
 import { ResultText } from "./TaskNames.js";
-
-const WAN = 10_000;
-/** “33 万”, “3.1 万”, “8,200”. */
-const about = (value: number) =>
-  value < WAN
-    ? `${value.toLocaleString()} `
-    : `${(value / WAN).toLocaleString("zh-CN", { maximumFractionDigits: value < 10 * WAN ? 1 : 0 })} 万`;
 
 /** The paper's own row of the task's run: its pages, what is still to come. */
 function useRunRow(process: TaskPaperProcess, running: boolean) {
@@ -70,6 +63,7 @@ export function StepTable({
   if (!steps.length && !row) return null;
   // Steps that ran at the same time: their sum is not the task's time.
   const sum = steps.reduce((total, { elapsed_ms }) => total + elapsed_ms, 0);
+  const used = usageText(usage, running);
   const together = steps.length > 1 && sum > paper.elapsed_ms * 1.05 + 1000;
   return (
     <>
@@ -128,15 +122,14 @@ export function StepTable({
         </tbody>
       </table>
       <ReadNow readable={readable} task={process.job_id} />
-      {usage.calls > 0 || together ? (
+      {used || together ? (
         <p className="process-note">
-          {usage.calls > 0
-            ? usage.input_tokens === null || usage.output_tokens === null
-              ? "模型用量未记录"
-              : `模型用量 ${about(usage.input_tokens)}输入、${about(usage.output_tokens)}输出${running ? "（进行中）" : ""}`
-            : null}
-          {usage.calls > 0 && together ? " · " : null}
-          {together ? "部分步骤同时进行，各步相加不等于总用时" : null}
+          {[
+            used ? `模型用量${used === "未记录" ? "" : " "}${used}` : "",
+            together ? "部分步骤同时进行，各步相加不等于总用时" : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
       ) : null}
       {row ? <Outcome row={row} summary={summary} process={process} /> : null}

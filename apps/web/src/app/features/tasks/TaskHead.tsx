@@ -4,7 +4,9 @@ import type { TaskSummary } from "@sciretriever/contracts";
 import {
   Button,
   Dialog,
+  ErrorNotice,
   Menu,
+  Skeleton,
   useCopyDiagnostics,
 } from "../../components/index.js";
 import { useAccount } from "../../data/accounts.js";
@@ -37,19 +39,43 @@ import { navigate } from "../../data/url.js";
 import { useNow } from "../../data/use-now.js";
 import type { JsonRecord } from "../../data/wire.js";
 import { useShell } from "../../shell/context.js";
-import { localTime, shortTime } from "../../strings.js";
+import { errorMessage, localTime, shortTime } from "../../strings.js";
 import { PapersNow, useRunNow } from "./RunNow.js";
 import { TaskName, TaskResult } from "./TaskNames.js";
 import { CitationScope, TaskScope } from "./TaskScope.js";
+import type { OpenedTask } from "./use-task.js";
+
+/** What of the task could not be read, or is not there yet. */
+export function TaskProblem({
+  opened: { detail, task, summary },
+}: {
+  opened: OpenedTask;
+}) {
+  if (detail.error)
+    return (
+      <ErrorNotice
+        message={errorMessage(detail.error)}
+        retained={task ? "上次读取的任务详情仍然保留。" : ""}
+        onRetry={async () => {
+          await detail.refetch();
+        }}
+      />
+    );
+  return summary ? null : <Skeleton label="正在读取任务" rows={6} />;
+}
 
 /** What it is, how it went or goes, and what can be done with all of it. */
 export function TaskHead({
   summary,
   task,
+  beside = false,
 }: {
   summary: TaskSummary;
   task: TaskPageDetail | undefined;
+  /** In the panel: under the page's own heading, one thing under the other. */
+  beside?: boolean;
 }) {
+  const Title = beside ? "h2" : "h1";
   const running = summary.status === "running",
     now = useNow(running);
   const { created_at } = summary,
@@ -60,11 +86,11 @@ export function TaskHead({
   const idle = !!task && taskNotStarted(jobOf(task));
   const label = taskNameText(taskNameParts(summary, true));
   return (
-    <header className="task-head">
+    <header className="task-head" data-beside={beside || undefined}>
       <div>
-        <h1 aria-label={label}>
+        <Title aria-label={label}>
           <TaskName summary={summary} counted />
-        </h1>
+        </Title>
         <p className="task-head-line">
           <span className="ui-outcome-result">
             {summary.finished_at ? (
@@ -73,7 +99,11 @@ export function TaskHead({
               <Now summary={summary} task={task} now={now} />
             )}
           </span>
-          <small title={localTime(created_at)}>
+          <small
+            title={[created_at, summary.finished_at]
+              .flatMap((time) => (time ? [localTime(time)] : []))
+              .join(" – ")}
+          >
             {[
               `${initiatorName(summary.initiator)}发起`.replace(
                 /([a-z])发/iu,

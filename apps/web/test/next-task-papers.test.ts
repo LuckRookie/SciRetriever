@@ -79,7 +79,7 @@ it("tells a parse task's paper by its steps, opens its model record by step, and
     expect(await table.innerText()).toMatch(/解析\s+1 页/u);
     await p.getByRole("button", { name: "打开阅读", exact: true }).waitFor();
     // No calls, codes or ids on the page until the record is opened.
-    const page = p.locator(".task-page");
+    const page = p.locator(".task-panel");
     const text = await page.innerText();
     for (const gone of ["次调用", "build-archive", job.job_id])
       expect(text).not.toContain(gone);

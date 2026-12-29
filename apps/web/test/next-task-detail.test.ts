@@ -19,7 +19,7 @@ import {
 } from "./task-page-scenes.js";
 
 /** Page specs “任务详情”. */
-it("opens a task on its own page, walks its papers and the Agent's steps by keys, and gives the focus back to the row", async () => {
+it("opens the wide page at the panel's paper, walks its papers and the Agent's steps by keys, and goes back to the panel", async () => {
   const w = await nextWorkspace(),
     browser = await chromium.launch({ headless: true });
   try {
@@ -46,11 +46,10 @@ it("opens a task on its own page, walks its papers and the Agent's steps by keys
     const at = (name: string) => new URL(page.url()).searchParams.get(name);
     await page.goto(`${w.origin}/?view=task`);
     const row = page.locator(`[data-outcome="${uuid(PDF)}"]`);
-    await row.getByRole("link").click();
-    const chosen = page.locator('.paper-list [aria-current="true"]');
-    await chosen.waitFor();
-    // The one without success is first, chosen, and says why.
-    expect(at("paper")).toBe("target-1");
+    // Beside the list the paper without success unfolds, and says why.
+    await row.getByRole("button", { name: /^补 PDF/u }).click();
+    await expect.poll(() => at("paper")).toBe("target-1");
+    expect(at("papers")).toBe("unsuccessful");
     const cause = page.getByRole("region", { name: "未成功的原因" });
     await cause.waitFor();
     expect(await cause.textContent()).toContain("书目里的 DOI 打不开");
@@ -59,6 +58,12 @@ it("opens a task on its own page, walks its papers and the Agent's steps by keys
       "上传 PDF",
     ]);
     await page.locator(".step-picture img").waitFor();
+    await page.getByText("只看未成功的 1 篇").click();
+    await page.locator('[data-paper="target-1"]').click();
+    await page.getByRole("button", { name: "放大" }).click();
+    await page.locator(".task-page-detail").waitFor();
+    const chosen = page.locator('.paper-list [aria-current="true"]');
+    expect(await chosen.getAttribute("data-paper")).toBe("target-1");
 
     // Down to the paper the Agent got, its steps in plain words.
     await page.keyboard.press("ArrowDown");
@@ -88,20 +93,28 @@ it("opens a task on its own page, walks its papers and the Agent's steps by keys
       .toBe(1);
     expect(asked.some((path) => path.includes("browser-frames"))).toBe(true);
 
-    // The picture gives the box back first, then the page the list.
-    await page.getByRole("button", { name: "放大" }).click();
+    // The picture gives the box back first, then the page the list, with the
+    // task beside it at the paper and the step looked at last.
+    const step = at("step");
+    expect(step).not.toBeNull();
+    await page.getByRole("button", { name: "只看画面" }).click();
     await page.getByRole("button", { name: "还原" }).waitFor();
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "放大" }).waitFor();
+    await page.getByRole("button", { name: "只看画面" }).waitFor();
     await page.keyboard.press("Escape");
     await row.waitFor();
-    expect(at("task")).toBeNull();
-    await expect
-      .poll(() => row.getByRole("link").evaluate((a) => a.matches(":focus")))
-      .toBe(true);
+    expect(at("wide")).toBeNull();
+    expect([at("task"), at("paper"), at("step")]).toEqual([
+      uuid(PDF),
+      "target-2",
+      step,
+    ]);
+    await page.locator(".task-panel .step-picture img").waitFor();
     // Back and forth are the browser's own.
     await page.goBack();
-    await expect.poll(() => at("paper")).toBe("target-2");
+    await expect.poll(() => at("wide")).toBe("1");
+    await page.goForward();
+    await expect.poll(() => at("wide")).toBeNull();
     expect(w.errors).toEqual([]);
   } finally {
     await browser.close();
@@ -186,9 +199,24 @@ it("tells a full text by its steps, a search by its sources, a cleaned record by
     expect(await line("标签").locator("td").first().textContent()).toBe("等待");
 
     await open(DISCOVERY);
-    await table.waitFor();
-    expect(await table.textContent()).toContain("已达扫描上限，未读完");
-    expect(await table.textContent()).toContain("密钥被拒绝");
+    const sources = page.getByRole("region", { name: "按来源" });
+    await sources.waitFor();
+    const told = (await sources.locator("tbody tr").allTextContents()).map(
+      (text) => text.trim(),
+    );
+    expect(told).toEqual([
+      "OpenAlex312 条168",
+      "返回 400 条 · 占全部结果的 74% · 已达扫描上限，未读完",
+      "Semantic Scholar140 条52",
+      "返回 152 条 · 占全部结果的 33%",
+      "Crossref96 条21",
+      "占全部结果的 23%",
+      "Web of Science0 条01",
+      "请求失败 · 密钥被拒绝",
+    ]);
+    expect(await sources.textContent()).toContain(
+      "共返回 648 条 · 新增 241 篇 · 合并到已有 180 篇 · 未采用 3 条",
+    );
     await page.getByRole("button", { name: "在文献池查看" }).waitFor();
 
     await open(EXPIRED);
@@ -253,7 +281,7 @@ it("writes a code it does not know as something not known, never the code alone"
         },
       },
     });
-    await page.goto(`${w.origin}/?view=task&task=${uuid(PDF)}`);
+    await page.goto(`${w.origin}/?view=task&task=${uuid(PDF)}&paper=target-1`);
     const process = page.locator(".paper-process");
     await process.locator(".task-cause").waitFor();
     for (const text of await process.locator("h3, p, span").allTextContents())

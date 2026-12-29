@@ -1,91 +1,94 @@
-import { useEffect, useRef, useState } from "react";
-import type { TaskPaper, TaskSummary } from "@sciretriever/contracts";
+import { useEffect, useRef, type ReactNode } from "react";
+import type { TaskSummary } from "@sciretriever/contracts";
 import {
   Button,
   Checkbox,
   RichTitle,
   Skeleton,
 } from "../../components/index.js";
+import { sourceName } from "../../data/acquisition-wording.js";
 import { metadataTitleParts } from "../../data/library.js";
 import { duration } from "../../data/live-steps.js";
 import { paperState } from "../../data/process-text.js";
-import type { useTaskPapers } from "../../data/task-page.js";
+import { BROWSER_WORK } from "../../data/task-text.js";
+import type { PaperFilter } from "../../data/task-page.js";
 import { useNow } from "../../data/use-now.js";
+import type { useWalk } from "./use-walk.js";
 
 /**
  * The papers of a task (page specs “任务详情 · 文献”), those without success
- * first. On a phone it folds to the chosen one.
+ * first. On the wide page a press chooses one; beside the list of tasks it
+ * unfolds the paper in place (`unfolded`), another press folds it.
  */
 export function PaperList({
-  query,
-  papers,
+  walk: { query, papers, filter, chosen, select, narrow },
   kind,
-  selected,
   watched,
-  only,
-  onOnly,
-  onSelect,
+  unfolded,
+  onPress,
 }: {
-  query: ReturnType<typeof useTaskPapers>;
-  papers: readonly TaskPaper[];
+  walk: ReturnType<typeof useWalk>;
   kind: TaskSummary["kind"];
-  selected: string | null;
   watched: ReadonlySet<string>;
-  /** Only those without success are listed. */
-  only: boolean;
-  onOnly: (only: boolean) => void;
-  onSelect: (target: string) => void;
+  /** Under the row of the chosen paper. */
+  unfolded?: ReactNode;
+  /** Before the choice changes. */
+  onPress?: (target: string) => void;
 }) {
-  const [folded, setFolded] = useState(false);
+  const inPlace = unfolded !== undefined;
   const list = useRef<HTMLUListElement>(null);
   const running = papers.some(({ state }) => state === "running"),
     now = useNow(running);
   const counts = query.data?.pages[0];
   // The row of the chosen one may come after it is chosen.
-  const there = papers.some(({ target_id }) => target_id === selected);
+  const there = papers.some(({ target_id }) => target_id === chosen);
   useEffect(() => {
-    list.current
-      ?.querySelector('[aria-current="true"]')
-      ?.scrollIntoView({ block: "nearest" });
-  }, [selected, there]);
-  const some =
-    !!counts && counts.unsuccessful > 0 && counts.unsuccessful < counts.total;
+    if (!inPlace)
+      list.current
+        ?.querySelector('[aria-current="true"]')
+        ?.scrollIntoView({ block: "nearest" });
+  }, [chosen, there, inPlace]);
   return (
-    <section
-      className="paper-list"
-      aria-label="文献"
-      data-folded={folded || undefined}
-    >
-      {counts && (only || (some && counts.total > 8)) ? (
-        <Checkbox isSelected={only} onChange={onOnly}>
-          只看未成功的 {counts.unsuccessful.toLocaleString()} 篇
-        </Checkbox>
+    <section className="paper-list" aria-label="文献">
+      {inPlace ? <h3>文献</h3> : null}
+      {counts ? (
+        <Narrowed
+          filter={filter}
+          total={counts.total}
+          unsuccessful={counts.unsuccessful}
+          onNarrow={narrow}
+        />
       ) : null}
       {query.isPending ? <Skeleton label="正在读取文献" rows={5} /> : null}
-      {only && counts && !papers.length ? (
-        <p className="process-note">没有未成功的文献</p>
+      {filter && counts && !papers.length ? (
+        <p className="process-note">
+          {"via" in filter ? "没有由此来源获取的文献" : "没有未成功的文献"}
+        </p>
       ) : null}
       <ul ref={list}>
         {papers.map((paper) => {
           const { text, tone } = paperState(
-            paper,
-            kind,
-            watched.has(paper.literature_id ?? ""),
-          );
+              paper,
+              kind,
+              watched.has(paper.literature_id ?? ""),
+            ),
+            { target_id: target } = paper,
+            current = chosen === target;
           const spent =
             paper.elapsed_ms +
             (paper.state === "running"
               ? Math.max(0, now - query.dataUpdatedAt)
               : 0);
           return (
-            <li key={paper.target_id}>
+            <li key={target} data-open={(inPlace && current) || undefined}>
               <button
                 type="button"
-                aria-current={selected === paper.target_id || undefined}
-                data-paper={paper.target_id}
+                aria-current={current || undefined}
+                {...(inPlace ? { "aria-expanded": current } : {})}
+                data-paper={target}
                 onClick={() => {
-                  setFolded(true);
-                  onSelect(paper.target_id);
+                  onPress?.(target);
+                  select(inPlace && current ? null : target);
                 }}
               >
                 <strong>
@@ -96,6 +99,7 @@ export function PaperList({
                   <small>{duration(spent)}</small>
                 )}
               </button>
+              {current ? unfolded : null}
             </li>
           );
         })}
@@ -113,17 +117,37 @@ export function PaperList({
           更多文献
         </Button>
       ) : null}
-      <Button
-        variant="text"
-        size="compact"
-        className="paper-list-unfold"
-        aria-expanded={!folded}
-        onPress={() => setFolded(!folded)}
-      >
-        {folded
-          ? `全部 ${(counts?.total ?? papers.length).toLocaleString()} 篇`
-          : "收起"}
-      </Button>
     </section>
   );
+}
+
+/** What the list is narrowed to, and the way out of it. */
+function Narrowed({
+  filter,
+  total,
+  unsuccessful,
+  onNarrow,
+}: {
+  filter: PaperFilter;
+  total: number;
+  unsuccessful: number;
+  onNarrow: (filter: PaperFilter) => void;
+}) {
+  if (filter && "via" in filter)
+    return (
+      <Checkbox isSelected onChange={() => onNarrow(null)}>
+        只看由{" "}
+        {filter.via === "browser" ? BROWSER_WORK : sourceName(filter.via)}{" "}
+        获取的
+      </Checkbox>
+    );
+  const some = unsuccessful > 0 && unsuccessful < total && total > 8;
+  return filter || some ? (
+    <Checkbox
+      isSelected={!!filter}
+      onChange={(only) => onNarrow(only ? { unsuccessful: true } : null)}
+    >
+      只看未成功的 {unsuccessful.toLocaleString()} 篇
+    </Checkbox>
+  ) : null;
 }

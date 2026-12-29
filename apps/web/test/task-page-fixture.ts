@@ -124,6 +124,8 @@ interface Detail {
   readonly run?: Readonly<Record<string, unknown>>;
   /** `active` of `task-run`: the papers at work now. */
   readonly active?: unknown;
+  /** What the whole task used of the models. */
+  readonly usage?: unknown;
 }
 export interface TaskScene {
   current?: readonly TaskSummary[];
@@ -252,12 +254,27 @@ export async function serveTasks(page: Page, scene: TaskScene) {
       const from = Number(url.searchParams.get("cursor") ?? 0),
         limit = Number(url.searchParams.get("limit") ?? 50);
       const undone = papers.filter(({ state }) => state === "unsuccessful"),
-        wanted = url.searchParams.get("unsuccessful") ? undone : papers;
+        via = url.searchParams.get("via"),
+        wanted = url.searchParams.get("unsuccessful")
+          ? undone
+          : papers.filter((one) => !via || one.via?.source === via);
+      const times = papers
+        .filter(({ state }) => state === "done" || state === "unsuccessful")
+        .map(({ elapsed_ms }) => elapsed_ms);
       return route.fulfill({
         json: {
           items: wanted.slice(from, from + limit),
           total: papers.length,
           unsuccessful: undone.length,
+          elapsed:
+            from || times.length < 2
+              ? null
+              : {
+                  average_ms: Math.round(
+                    times.reduce((sum, ms) => sum + ms, 0) / times.length,
+                  ),
+                  longest_ms: Math.max(...times),
+                },
           next_cursor:
             wanted.length > from + limit ? String(from + limit) : null,
         },
@@ -368,6 +385,7 @@ export async function serveTasks(page: Page, scene: TaskScene) {
       job: { job_id: request.job_id, status: "running" },
       items: row ? [row] : [],
       active: detail?.active ?? null,
+      usage: detail?.usage ?? null,
       next_offset: null,
     };
   });
@@ -409,6 +427,88 @@ export async function serveTasks(page: Page, scene: TaskScene) {
       },
     );
   return { asked, sent };
+}
+
+const ratio = (numerator: number, denominator: number) => ({
+  numerator,
+  denominator,
+  ratio: denominator ? numerator / denominator : null,
+});
+const problem = (display: string) => ({
+  display,
+  technical_details: { diagnostics: [] },
+});
+/** `source_results` of a PDF task over these papers: what each source gave is theirs. */
+export function pdfSources(
+  papers: readonly TaskPaper[],
+  tried: Readonly<
+    Record<
+      string,
+      readonly [stage: string, papers: number, errors?: number, why?: string]
+    >
+  >,
+) {
+  const over = papers.filter(({ state }) => state !== "queued"),
+    from = (source: string) =>
+      over.filter(({ via }) => via?.source === source).length;
+  const sources = Object.entries(tried).map(
+    ([source, [stage, asked, errors = 0, why]]) => {
+      const attempted = Math.max(asked, from(source));
+      return {
+        ...{ source, stage, attempted, errors, requests: attempted },
+        obtained: from(source),
+        obtained_without_request: 0,
+        attempt_rate: ratio(attempted, over.length),
+        hit_rate: ratio(from(source), attempted),
+        error_rate: ratio(errors, attempted),
+        problems: errors ? [problem(why ?? "error")] : [],
+        technical_details: { diagnostics: [] },
+      };
+    },
+  );
+  const obtained = sources.reduce((sum, one) => sum + one.obtained, 0),
+    not_obtained = over.filter(({ state }) => state === "unsuccessful").length;
+  return {
+    schema_version: 1,
+    availability: "recorded",
+    metadata: null,
+    pdf: {
+      ...{ documents: over.length, obtained, not_obtained, sources },
+      unknown: over.length - obtained - not_obtained,
+    },
+  };
+}
+/** `source_results` of a search: returned, found, new and errors of each source. */
+export function searchSources(
+  merged: number,
+  tried: Readonly<
+    Record<
+      string,
+      readonly [returned: number, found: number, fresh: number, why?: string]
+    >
+  >,
+) {
+  const rows = Object.entries(tried);
+  const sum = (at: 0 | 1 | 2) =>
+    rows.reduce((total, [, row]) => total + row[at], 0);
+  return {
+    schema_version: 1,
+    availability: "recorded",
+    pdf: null,
+    metadata: {
+      ...{ returned: sum(0), merged, new_literatures: sum(2) },
+      ...{ matched_literatures: merged - sum(2), rejected: 3 },
+      sources: rows.map(([source, [returned, included, fresh, why]]) => ({
+        ...{ source, purpose: "topic-search", returned, included },
+        ...{ new_literatures: fresh, requests: 4, attempted_units: 1 },
+        ...{ hit_units: included ? 1 : 0, errors: why ? 1 : 0 },
+        coverage: ratio(included, merged),
+        problems: why ? [problem(why)] : [],
+        technical_details: { diagnostics: [] },
+      })),
+      ...{ records: [], record_count: 0, records_truncated: false },
+    },
+  };
 }
 
 /** Steps an Agent made, ten seconds apart, each with the picture it saw. */

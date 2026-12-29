@@ -121,7 +121,7 @@ describe("live workbench on the installed Cloak runtime", () => {
         /** The task page of the paper the workbench has open, its tools unfolded. */
         const openWatch = async (page: Page) => {
           await page.goto(
-            `${workbench.origin}/?view=task&task=${uuid(RUNNING)}`,
+            `${workbench.origin}/?view=task&task=${uuid(RUNNING)}&focusLiterature=${workbench.session.articleId}`,
           );
           await page
             .getByRole("button", { name: "更多操作", exact: true })
@@ -260,7 +260,7 @@ describe("live workbench on the installed Cloak runtime", () => {
 
         await mobile.keyboard.press("Escape");
         // Esc goes back to the list, the page given back first.
-        await mobile.locator(".ui-outcome").first().waitFor();
+        await mobile.locator(".task-panel").waitFor({ state: "detached" });
         expect(workbench.session.view().control.controller_id).toBeNull();
         await openWatch(mobile);
         await mobile

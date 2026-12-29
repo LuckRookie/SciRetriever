@@ -199,19 +199,34 @@ export function listedSummary(
 const inPath = (target: string) =>
   encodeURIComponent(target).replaceAll("%3A", ":");
 const PAPERS_PAGE = 50;
+/** Which of a task's papers are listed: all, those without success, one source's. */
+export type PaperFilter =
+  | null
+  | { readonly unsuccessful: true }
+  | { readonly via: string };
+/** The filter in the address: `papers=unsuccessful`, `papers=via:sci-hub`. */
+const VIA = "via:";
+export const readPaperFilter = (value: string | null): PaperFilter =>
+  value === "unsuccessful"
+    ? { unsuccessful: true }
+    : value?.startsWith(VIA)
+      ? { via: value.slice(VIA.length) }
+      : null;
+export const writePaperFilter = (filter: PaperFilter): string | null =>
+  !filter ? null : "via" in filter ? `${VIA}${filter.via}` : "unsuccessful";
 export function useTaskPapers(
   id: string,
-  { unsuccessful, running }: { unsuccessful: boolean; running: boolean },
+  { filter, running }: { filter: PaperFilter; running: boolean },
 ) {
   const api = useApi();
   return useInfiniteQuery({
-    queryKey: ["tasks", "detail", id, "papers", unsuccessful],
+    queryKey: ["tasks", "detail", id, "papers", writePaperFilter(filter)],
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) =>
       readPapers(api, id, {
         limit: PAPERS_PAGE,
         cursor: pageParam,
-        unsuccessful,
+        filter,
         signal,
       }),
     getNextPageParam: (page) => page.next_cursor,
@@ -224,13 +239,17 @@ async function readPapers(
   options: {
     limit: number;
     cursor: string | null;
-    unsuccessful: boolean;
+    filter: PaperFilter;
     signal?: AbortSignal;
   },
 ): Promise<TaskPaperPage> {
   const query = new URLSearchParams({
     limit: String(options.limit),
-    ...(options.unsuccessful ? { unsuccessful: "1" } : {}),
+    ...(!options.filter
+      ? {}
+      : "via" in options.filter
+        ? { via: options.filter.via }
+        : { unsuccessful: "1" }),
     ...(options.cursor ? { cursor: options.cursor } : {}),
   });
   return parseTaskPaperPage(
@@ -239,6 +258,24 @@ async function readPapers(
       options.signal,
     ),
   );
+}
+/** Why papers of a task have no success, counted over at most this many. */
+const CAUSES_READ = 200;
+export function useTaskCauses(id: string, enabled: boolean) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ["tasks", "detail", id, "causes"],
+    enabled,
+    queryFn: async ({ signal }) => {
+      const page = await readPapers(api, id, {
+        limit: CAUSES_READ,
+        cursor: null,
+        filter: { unsuccessful: true },
+        signal,
+      });
+      return { papers: page.items, more: page.next_cursor !== null };
+    },
+  }).data;
 }
 /**
  * The place a paper has in a task, for a link that knows only the paper
@@ -257,7 +294,7 @@ export function useTargetOf(id: string, literature: string | null) {
         const value: TaskPaperPage = await readPapers(api, id, {
           limit: 200,
           cursor,
-          unsuccessful: false,
+          filter: null,
           signal,
         });
         const found = value.items.find((p) => p.literature_id === literature);
@@ -326,18 +363,30 @@ export function useFramesAhead() {
   };
 }
 
-/** The page of a task, at one of its papers when it is named; nothing of another's. */
+/**
+ * The list with a task open beside it, at one of its papers when it is named
+ * (`first`: the first of those listed); nothing of another's. `wide=1` is the
+ * same with the picture large, on a page of its own (page specs “任务详情”).
+ */
 export const taskPlace = (
-  id: string,
-  paper: { readonly target?: string; readonly literature?: string } = {},
+  id: string | null,
+  paper: {
+    readonly target?: string;
+    readonly literature?: string;
+    readonly unsuccessful?: boolean;
+  } = {},
 ) => ({
   view: "task",
   literature: null,
   session: null,
   task: id,
-  paper: paper.target ?? null,
-  papers: null,
+  paper: paper.target ?? (paper.unsuccessful ? FIRST_PAPER : null),
+  papers: writePaperFilter(paper.unsuccessful ? { unsuccessful: true } : null),
   focusLiterature: paper.literature ?? null,
+  step: null,
+  wide: null,
 });
+/** In place of a paper's own name: whichever is listed first. */
+export const FIRST_PAPER = "first";
 /** Its address, for a tab of its own; the list's filter stays with it. */
 export const taskHref = (id: string) => addressOf(taskPlace(id)).search;

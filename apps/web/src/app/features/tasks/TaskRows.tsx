@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { TaskListBatch } from "@sciretriever/contracts";
 import { Button, OutcomeRow, RichTitle } from "../../components/index.js";
@@ -38,7 +38,7 @@ import { clockTime, localTime, shortTime } from "../../strings.js";
 import { cancelConfirm, useWhere } from "../intake/BatchRow.js";
 import { openBatch } from "../library/Folders.js";
 import { titleText } from "../../../reading/title.js";
-import { leftFrom, rememberRow } from "./list-place.js";
+import { closeTask, OpenTask, openTask, rememberList } from "./list-place.js";
 import { TaskName, TaskResult } from "./TaskNames.js";
 
 type TaskOf = Extract<TaskEntry, { type: "task" }>;
@@ -73,18 +73,15 @@ function useRowControl(id: string) {
     if (notice) shell.notify(notice);
   };
 }
-const open = (
-  id: string,
-  to: { literature?: string; unsuccessful?: boolean } = {},
-) => {
-  rememberRow(id);
-  navigate({
-    task: id,
-    paper: null,
-    focusLiterature: to.literature ?? null,
-    papers: to.unsuccessful ? "unsuccessful" : null,
-  });
-};
+/** A press on the row opens its task beside the list; on the open one, closes it. */
+function useBeside(id: string) {
+  const current = useContext(OpenTask) === id;
+  return {
+    current,
+    href: taskHref(id),
+    onOpen: () => (current ? closeTask(id) : openTask(id)),
+  };
+}
 const rowName = (
   { summary }: TaskOf,
   counted: boolean,
@@ -107,7 +104,8 @@ export function CurrentTask({
   watched: readonly string[];
 }) {
   const { id, job, summary } = entry;
-  const act = useRowControl(id);
+  const act = useRowControl(id),
+    beside = useBeside(id);
   const running = summary.status === "running",
     now = useNow(running);
   // The step of a task over one paper is read by “进行中”, once for all.
@@ -137,8 +135,7 @@ export function CurrentTask({
     <OutcomeRow
       item={id}
       {...name}
-      href={taskHref(id)}
-      onOpen={() => open(id)}
+      {...beside}
       result={
         taskNotStarted(job)
           ? taskStateLabel(job)
@@ -155,7 +152,7 @@ export function CurrentTask({
           {watched.length ? (
             <RowButton
               of={name.label}
-              onPress={() => open(id, { literature: watched[0]! })}
+              onPress={() => openTask(id, { literature: watched[0]! })}
             >
               观看 Agent
             </RowButton>
@@ -186,7 +183,10 @@ function pastAction(entry: TaskOf): ReactNode {
   const label = rowName(entry, false).label;
   if (result.type === "pdf" && result.not_found > 0)
     return (
-      <RowButton of={label} onPress={() => open(id, { unsuccessful: true })}>
+      <RowButton
+        of={label}
+        onPress={() => openTask(id, { unsuccessful: true })}
+      >
         补 PDF
       </RowButton>
     );
@@ -240,13 +240,13 @@ function Read({ paper, of }: { paper: string; of: string }) {
 }
 /** A task that has ended, by what came of it. */
 export function PastTask({ entry }: { entry: TaskOf }) {
-  const { id, summary, at } = entry;
+  const { id, summary, at } = entry,
+    beside = useBeside(id);
   return (
     <OutcomeRow
       item={id}
       {...rowName(entry, false)}
-      href={taskHref(id)}
-      onOpen={() => open(id)}
+      {...beside}
       result={<TaskResult summary={summary} />}
       by={initiatorName(summary.initiator)}
       at={clockTime(at)}
@@ -256,12 +256,19 @@ export function PastTask({ entry }: { entry: TaskOf }) {
   );
 }
 
+/** Rows folded into one line: unfolded for the task among them that is open. */
+export function useShowing(rows: readonly { readonly id: string }[]) {
+  const open = useContext(OpenTask),
+    among = rows.some(({ id }) => id === open);
+  const [shown, setShown] = useState(among);
+  useEffect(() => {
+    if (among) setShown(true);
+  }, [among]);
+  return [shown, setShown] as const;
+}
 /** Topic discoveries one after another, folded into one line. */
 export function MergedDiscoveries({ entries }: { entries: readonly TaskOf[] }) {
-  // Left from a row inside, it is come back to there.
-  const [shown, setShown] = useState(() =>
-    entries.some(({ id }) => leftFrom(id)),
-  );
+  const [shown, setShown] = useShowing(entries);
   const [first] = entries,
     last = entries.at(-1);
   if (!first || !last) return null;
@@ -364,7 +371,7 @@ export function BatchEntry({
       note={line.note ?? where}
       href={addressOf(place).search}
       onOpen={() => {
-        rememberRow(batch.batch_id);
+        rememberList(batch.batch_id);
         navigate(place);
       }}
       result={line.result}

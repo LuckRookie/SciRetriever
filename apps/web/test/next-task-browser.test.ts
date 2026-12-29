@@ -28,9 +28,11 @@ it("opens the paper the Agent has in the Browser from the task's row, and comes 
     await expect.poll(() => address().get("paper")).toBe("target-2");
     expect(address().get("task")).toBe(uuid(RUNNING));
     await page.locator(".browser-live").waitFor();
-    await page.locator(".ui-back").click();
-    await watch.waitFor();
-    expect(address().get("task")).toBeNull();
+    // The list is still there, its row marked; closed, nothing is.
+    expect(await row.getAttribute("data-current")).toBe("true");
+    await page.getByRole("button", { name: "关闭任务详情" }).click();
+    await expect.poll(() => address().get("task")).toBeNull();
+    expect(await row.getAttribute("data-current")).toBeNull();
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

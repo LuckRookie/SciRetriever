@@ -4,6 +4,7 @@
    * name and its buttons, the result across, then who and when.
    */
   .ui-outcomes {
+    container-type: inline-size;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -23,6 +24,17 @@
     border-bottom-color: transparent;
     border-radius: var(--radius-md);
     background: var(--surface-sunken);
+  }
+  /* It opens beside the list: the whole row is pressed. */
+  .ui-outcome[data-beside] {
+    cursor: pointer;
+  }
+  .ui-outcome[data-beside]:hover {
+    background: var(--hover-soft);
+  }
+  .ui-outcome[data-current],
+  .ui-outcome[data-current]:hover {
+    background: var(--sel);
   }
   .ui-outcome p {
     margin: 0;
@@ -84,7 +96,7 @@
   }
   /* “等 6 篇” stays whole where the name runs to a second line. */
   .ui-outcome-tail {
-    white-space: nowrap;
+    white-space: pre;
   }
   .ui-outcome-track {
     display: block;
@@ -124,8 +136,36 @@
   .ui-outcome-actions .ui-button {
     padding-inline: 0;
   }
-  /* Wide: one line, its five columns at the same place on every row. */
-  @media (min-width: 1300px) {
+  /* Two lines: what it is, then what came of it with who and when after it. */
+  @container (min-width: 440px) {
+    .ui-outcome {
+      grid-template:
+        "name actions actions"
+        "result by at" / minmax(0, 1fr) auto auto;
+    }
+    /* “等 6 篇” after the title, not on a line of its own. */
+    .ui-outcome-name:has(> .ui-outcome-tail) {
+      display: flex;
+      align-items: baseline;
+      white-space: pre;
+    }
+    .ui-outcome-name:has(> .ui-outcome-tail) > a {
+      display: block;
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow-x: clip;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ui-outcome-name:has(> .ui-outcome-tail) > .ui-outcome-tail {
+      flex: none;
+    }
+  }
+  /*
+   * One line, its five columns at the same place on every row: a 1300 px
+   * window with the sidebar as it comes and nothing beside the list.
+   */
+  @container (min-width: 980px) {
     .ui-outcome {
       grid-template:
         "name result by at actions" / minmax(0, 1.45fr) minmax(0, 1fr)

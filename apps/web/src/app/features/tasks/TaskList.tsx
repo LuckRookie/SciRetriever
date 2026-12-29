@@ -40,7 +40,15 @@ import {
   statusLabels,
 } from "../../strings.js";
 import { Attention } from "./Attention.js";
-import { returnToRow } from "./list-place.js";
+import {
+  focusRow,
+  OpenTask,
+  rememberList,
+  returnToList,
+  settleRow,
+  stepRow,
+} from "./list-place.js";
+import { usePageKeys } from "./page-keys.js";
 import { QuotaWarnings } from "./QuotaWarnings.js";
 import {
   BatchEntry,
@@ -48,6 +56,7 @@ import {
   isHeldTask,
   MergedDiscoveries,
   PastTask,
+  useShowing,
 } from "./TaskRows.js";
 
 const Incomplete = lazy(() => import("../archive/Incomplete.js"));
@@ -68,8 +77,18 @@ function useFilter(): TaskFilter {
   };
 }
 
-/** “任务” (page specs): what needs a person, what runs, what was done. */
-export function TaskList() {
+/**
+ * “任务” (page specs): what needs a person, what runs, what was done. With a
+ * task open beside it (`open`) the list goes on as it was, narrower; under
+ * one that covers it (`covered`), out of reach until that is closed.
+ */
+export function TaskList({
+  open,
+  covered,
+}: {
+  open: string | null;
+  covered: boolean;
+}) {
   const filter = useFilter(),
     searching = !!filter.text.trim();
   const named = kindsNamed(filter.text);
@@ -84,7 +103,11 @@ export function TaskList() {
     ended = unique(past.data?.pages.flatMap((page) => page.entries));
   useAllCurrent(current);
   useSearchOn(past, searching, ended.length);
-  useReturn(now.length + ended.length > 0);
+  useReturn(now.length + ended.length > 0, open);
+  usePageKeys({
+    ArrowUp: () => stepRow(-1, open),
+    ArrowDown: () => stepRow(1, open),
+  });
   const running = now.filter((entry) =>
     isTask(entry)
       ? entry.summary.status === "running"
@@ -97,78 +120,93 @@ export function TaskList() {
     loaded && !now.length && !ended.length && !past.hasNextPage && !filtered;
   const error = current.error ?? past.error;
   return (
-    <section className="task-page">
-      <PageHeader
-        title="任务"
-        count={
-          [
-            running ? `${n(running)} 个进行中` : "",
-            waits ? `${n(waits)} 项需处理` : "",
-          ]
-            .filter(Boolean)
-            .join(" · ") || undefined
-        }
-        action={
-          <div className="task-page-tools">
-            <TaskSearch value={filter.text} />
-            <Menu
-              label="更多"
-              iconOnly
-              items={[
-                {
-                  id: "dups",
-                  label: sectionLabels.dups,
-                  onAction: () =>
-                    navigate({ view: "dups" }, { clearSource: true }),
-                },
-              ]}
-            />
-          </div>
-        }
-      />
-      <QuotaWarnings />
-      {error ? (
-        <ErrorNotice
-          message={errorMessage(error)}
-          retained={loaded ? "已显示的任务仍保留。" : ""}
-          onRetry={async () => {
-            await Promise.all([current.refetch(), past.refetch()]);
-          }}
+    <OpenTask.Provider value={open}>
+      <section
+        className="task-page"
+        data-beside={(open && !covered) || undefined}
+        inert={covered}
+      >
+        <PageHeader
+          title="任务"
+          count={
+            [
+              running ? `${n(running)} 个进行中` : "",
+              waits ? `${n(waits)} 项需处理` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
+          action={
+            <div className="task-page-tools">
+              <TaskSearch value={filter.text} />
+              <Menu
+                label="更多"
+                iconOnly
+                items={[
+                  {
+                    id: "dups",
+                    label: sectionLabels.dups,
+                    onAction: () =>
+                      navigate({ view: "dups" }, { clearSource: true }),
+                  },
+                  {
+                    id: "stats",
+                    label: sectionLabels.stats,
+                    // The way back has the list as it is, its open task too.
+                    onAction: () => {
+                      rememberList();
+                      navigate({ view: "stats", from: "task" });
+                    },
+                  },
+                ]}
+              />
+            </div>
+          }
         />
-      ) : null}
-      {searching ? null : <Attention query={attention} />}
-      {!loaded && !error ? <Skeleton label="正在读取任务" rows={6} /> : null}
-      <Current entries={now} />
-      {loaded && (ended.length || past.hasNextPage || filtered) ? (
-        <Past
-          entries={ended}
-          filter={filter}
-          initiators={past.data!.pages[0]?.initiators ?? []}
-          more={past.hasNextPage}
-          loading={past.isFetchingNextPage}
-          onMore={async () => {
-            await past.fetchNextPage();
-          }}
-        />
-      ) : null}
-      {nothing ? (
-        <EmptyState
-          title={searching ? "无符合搜索的任务" : "尚无任务"}
-          {...(searching
-            ? {}
-            : {
-                action: (
-                  <Button onPress={() => navigate({ view: "lib" })}>
-                    去文献库
-                  </Button>
-                ),
-              })}
-        />
-      ) : null}
-      {searching ? null : (
-        <IncompleteFold count={attention.data?.incomplete.count ?? 0} />
-      )}
-    </section>
+        <QuotaWarnings />
+        {error ? (
+          <ErrorNotice
+            message={errorMessage(error)}
+            retained={loaded ? "已显示的任务仍保留。" : ""}
+            onRetry={async () => {
+              await Promise.all([current.refetch(), past.refetch()]);
+            }}
+          />
+        ) : null}
+        {searching ? null : <Attention query={attention} />}
+        {!loaded && !error ? <Skeleton label="正在读取任务" rows={6} /> : null}
+        <Current entries={now} />
+        {loaded && (ended.length || past.hasNextPage || filtered) ? (
+          <Past
+            entries={ended}
+            filter={filter}
+            initiators={past.data!.pages[0]?.initiators ?? []}
+            more={past.hasNextPage}
+            loading={past.isFetchingNextPage}
+            onMore={async () => {
+              await past.fetchNextPage();
+            }}
+          />
+        ) : null}
+        {nothing ? (
+          <EmptyState
+            title={searching ? "无符合搜索的任务" : "尚无任务"}
+            {...(searching
+              ? {}
+              : {
+                  action: (
+                    <Button onPress={() => navigate({ view: "lib" })}>
+                      去文献库
+                    </Button>
+                  ),
+                })}
+          />
+        ) : null}
+        {searching ? null : (
+          <IncompleteFold count={attention.data?.incomplete.count ?? 0} />
+        )}
+      </section>
+    </OpenTask.Provider>
   );
 }
 
@@ -196,12 +234,21 @@ function useSearchOn(query: ListQuery, searching: boolean, shown: number) {
     if (go) void fetchNextPage();
   }, [go, fetchNextPage]);
 }
-/** Back from a task: the row it was opened from, where it was. */
-function useReturn(ready: boolean) {
-  const done = useRef(false);
+/**
+ * The list where it was: back from a page of its own, and beside a task that
+ * opens or closes; the focus goes back to the row of the one that closed.
+ */
+function useReturn(ready: boolean, open: string | null) {
+  const done = useRef(false),
+    before = useRef(open);
   useLayoutEffect(() => {
-    if (ready && !done.current) done.current = returnToRow();
+    if (ready && !done.current) done.current = returnToList(open !== null);
   });
+  useLayoutEffect(() => {
+    settleRow();
+    if (before.current && !open) focusRow(before.current);
+    before.current = open;
+  }, [open]);
 }
 
 /** Words are looked for once the hand rests; the address follows. */
@@ -252,8 +299,12 @@ function SectionHead({
 }
 
 function Current({ entries }: { entries: readonly TaskEntry[] }) {
-  const [unfolded, setUnfolded] = useState(false);
   const tasks = entries.filter(isTask);
+  const held = tasks.filter(isHeldTask);
+  const queued = tasks.filter(
+    ({ summary, job }) => summary.status === "queued" && !taskNotStarted(job),
+  );
+  const [unfolded, setUnfolded] = useShowing(queued);
   const watched = useTasksBrowser(
     tasks
       .filter(
@@ -263,10 +314,6 @@ function Current({ entries }: { entries: readonly TaskEntry[] }) {
       .map(({ id }) => id),
   );
   if (!entries.length) return null;
-  const held = tasks.filter(isHeldTask);
-  const queued = tasks.filter(
-    ({ summary, job }) => summary.status === "queued" && !taskNotStarted(job),
-  );
   const active = entries.filter(
     (entry) =>
       !isTask(entry) || !(held.includes(entry) || queued.includes(entry)),
@@ -482,14 +529,20 @@ function FilterMenu({
 /** “整理未完成”, folded: it does not stop reading (page specs). */
 function IncompleteFold({ count }: { count: number }) {
   const { parameters } = useUrlState();
-  const open = parameters.get("open") === "incomplete",
-    focus = parameters.get("focusLiterature");
+  const open = parameters.get("open") === "incomplete";
+  // While a task is open beside the list the name is of a paper of that task.
+  const asked = parameters.get("focusLiterature"),
+    kept = useRef<string | null>(null);
+  if (!parameters.has("task")) kept.current = asked;
+  const focus = kept.current;
   const head = useRef<HTMLElement>(null);
-  // An old address of 解析待补 leads here.
+  // An old address of 解析待补 leads here, and “查看问题” of a paper.
   const arrived = useRef(open);
   useEffect(() => {
-    if (arrived.current) head.current?.scrollIntoView({ block: "start" });
-  }, []);
+    if (arrived.current || focus)
+      head.current?.scrollIntoView({ block: "start" });
+    arrived.current = false;
+  }, [focus]);
   if (!count && !open) return null;
   return (
     <section

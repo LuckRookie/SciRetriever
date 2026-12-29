@@ -6,4 +6,6 @@
 
 `FileDrop.tsx` 让从电脑拖进的文件在整个窗口都能放下（页面规格“把文件拖进网页”；打开“添加文献”时，落在侧栏文件夹以外的经 `data/page-drop.ts` 交给那一页）：拖着的文件数与落点经 `data/file-drag.ts` 告诉页面（文献库的“找”球据此胀大）；落点规则在 `data/drop-target.ts`（侧栏文件夹、没有 PDF 且停住半秒的行、其余是文献库或打开的文件夹），标签跟着指针，Esc 或拖出窗口取消；导入走 `data/intake-progress.ts`，补 PDF 走 `data/supplement.ts`，进度都在“进行中”。
 
+`side-column.tsx` 是页面右侧一栏的宽度：拖动、← →、双击还原，记在这个浏览器里；`useWide` 判断放不放得下两栏（1101 px 起）。文献库右栏与任务详情共用。
+
 [上级](../README.md)

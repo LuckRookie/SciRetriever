@@ -930,7 +930,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "task-detail-metadata",
     name: "任务 · 主题发现按来源",
     route: (ids) => `/?view=task&task=${ids.metadataTask}`,
-    ready: ".step-table[data-discovery]",
+    ready: ".task-sources",
   },
   {
     id: "task-detail-metadata-running",

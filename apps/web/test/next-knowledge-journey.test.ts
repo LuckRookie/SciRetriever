@@ -381,7 +381,7 @@ it.each([true, false])(
         const cause = w.page.getByRole("region", { name: "未成功的原因" });
         await cause.waitFor();
         // The raw code only through “⋯ → 复制诊断信息” (design core rule 8).
-        const detail = w.page.locator(".task-page");
+        const detail = w.page.locator(".task-panel");
         expect(await detail.textContent()).not.toContain("agent-configuration");
         await w.page
           .context()

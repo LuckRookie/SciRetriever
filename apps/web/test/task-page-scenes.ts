@@ -9,6 +9,8 @@ import {
   batch,
   browserSteps,
   paper,
+  pdfSources,
+  searchSources,
   task,
   uuid,
   type TaskScene,
@@ -276,11 +278,26 @@ const ended = (when: number, took: number) => ({
   finished_at: ago(when),
 });
 
+const WAYS = (
+  [
+    ["elsevier", "publisher-api"],
+    ["wiley", "publisher-api"],
+    ["elsevier", "publisher-api"],
+    ["sci-hub", "public-web"],
+    ["browser", "browser"],
+    ["elsevier", "publisher-api"],
+    ["direct", "direct"],
+    ["unpaywall", "general-api"],
+    ["elsevier", "publisher-api"],
+    ["sci-hub", "public-web"],
+    ["sci-hub", "public-web"],
+  ] as const
+).map(([source, stage]) => ({ source, stage }));
 const MANY_PAPERS = Array.from({ length: 300 }, (_, n) =>
   paper(100 + n, `${TITLES[n % 6]} (${n + 1})`, {
     ...(n < 12
       ? { state: "unsuccessful", cause: "not-found" }
-      : { via: { source: "unpaywall", stage: "general-api" } }),
+      : { via: WAYS[(n * n) % WAYS.length]! }),
     elapsed_ms: 2000 + n * 100,
   }),
 );
@@ -515,10 +532,29 @@ export const taskScene = (
     details: {
       [uuid(RUNNING)]: {
         papers: livePapers,
+        detail: {
+          source_results: pdfSources(livePapers, {
+            direct: ["direct", 5],
+            wiley: ["publisher-api", 1],
+            unpaywall: ["general-api", 4],
+            "sci-hub": ["public-web", 4, 1],
+          }),
+        },
+        usage: { calls: 4, input_tokens: 18_400, output_tokens: 620 },
         processes: { "target-2": gotByAgent(true) },
       },
       [uuid(PDF)]: {
         papers: pdfPapers,
+        detail: {
+          source_results: pdfSources(pdfPapers, {
+            direct: ["direct", 6],
+            wiley: ["publisher-api", 1],
+            unpaywall: ["general-api", 4],
+            "sci-hub": ["public-web", 4, 1],
+            browser: ["browser", 2],
+          }),
+        },
+        usage: { calls: 7, input_tokens: 27_500, output_tokens: 920 },
         processes: {
           "target-1": notFound,
           "target-2": gotByAgent(false),
@@ -581,6 +617,12 @@ export const taskScene = (
         papers: [paper(50, "", { literature_id: null, title: null })],
         detail: {
           results: [{ result: { intake_batch_id: uuid(5900) } }],
+          source_results: searchSources(421, {
+            openalex: [400, 312, 168],
+            "semantic-scholar": [152, 140, 52],
+            crossref: [96, 96, 21],
+            "web-of-science": [0, 0, 0, "credential-invalid"],
+          }),
         },
         sources: [
           {
@@ -625,6 +667,20 @@ export const taskScene = (
       },
       [uuid(MANY)]: {
         papers: MANY_PAPERS,
+        detail: {
+          source_results: pdfSources(MANY_PAPERS, {
+            direct: ["direct", 300, 21],
+            elsevier: ["publisher-api", 141, 2],
+            wiley: ["publisher-api", 61, 14, "no-fulltext-permission"],
+            springer: ["publisher-api", 9],
+            core: ["general-api", 168],
+            "europe-pmc": ["general-api", 168],
+            unpaywall: ["general-api", 168],
+            "sci-hub": ["public-web", 142, 6],
+            browser: ["browser", 39],
+          }),
+        },
+        usage: { calls: 212, input_tokens: 1_840_000, output_tokens: 61_000 },
         processes: {
           "target-100": {
             cause: {

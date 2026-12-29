@@ -108,7 +108,7 @@ it("keeps the page and its filter when no paper is without success any more", as
   const live = withPapers(scene, [...three, paper(510, "Got one")]);
   const w = await taskPage(live, `&task=${uuid(RUNNING)}&papers=unsuccessful`);
   try {
-    await w.page.locator('[data-paper="target-500"]').waitFor();
+    await w.page.locator('[data-paper="target-500"]').click();
     // Four papers: the filter is on, so it can be taken off.
     const filter = w.page.getByRole("checkbox", { name: /^只看未成功的/u });
     expect(await filter.isChecked()).toBe(true);
@@ -130,7 +130,7 @@ it("keeps the page and its filter when no paper is without success any more", as
       })
       .toBe(1);
     expect(await w.chosen.getAttribute("data-paper")).toBe("target-500");
-    expect(await w.page.locator(".task-process").count()).toBe(1);
+    expect(await w.page.locator(".paper-open").count()).toBe(1);
     await w.page.getByText("只看未成功的 0 篇").click();
     await expect.poll(() => w.page.locator("[data-paper]").count()).toBe(4);
     // Opened so with nothing left to list, it says so and is still a list.
@@ -148,10 +148,10 @@ it("keeps the page and its filter when no paper is without success any more", as
 it("gives the box back when the next paper has no picture to enlarge", async () => {
   const w = await taskPage(
     taskScene(false, []),
-    `&task=${uuid(PDF)}&paper=target-2`,
+    `&task=${uuid(PDF)}&paper=target-2&wide=1`,
   );
   try {
-    await w.page.getByRole("button", { name: "放大" }).click();
+    await w.page.getByRole("button", { name: "只看画面" }).click();
     await w.page.getByRole("button", { name: "还原" }).waitFor();
     await w.page.keyboard.press("ArrowDown");
     await expect.poll(() => w.at("paper")).toBe("target-3");
@@ -159,7 +159,8 @@ it("gives the box back when the next paper has no picture to enlarge", async () 
     expect(await w.page.locator(".paper-list").isVisible()).toBe(true);
     // Escape is the way back again.
     await w.page.keyboard.press("Escape");
-    await expect.poll(() => w.at("task")).toBeNull();
+    await expect.poll(() => w.at("wide")).toBeNull();
+    expect(w.at("paper")).toBe("target-3");
   } finally {
     await w.close();
   }

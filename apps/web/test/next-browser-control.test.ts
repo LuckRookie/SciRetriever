@@ -110,7 +110,7 @@ it.each(["no-preference", "reduce"] as const)(
 
       // A refused hand-back keeps the page, the control and the URL.
       failRelease = true;
-      const back = page.locator(".task-page-detail > .ui-button").first(),
+      const back = page.locator(".task-panel-close"),
         task = () => new URL(page.url()).searchParams.get("task");
       await back.click();
       await expect
@@ -124,8 +124,7 @@ it.each(["no-preference", "reduce"] as const)(
 
       failRelease = false;
       await back.click();
-      await watch.waitFor();
-      expect(task()).toBeNull();
+      await expect.poll(task).toBeNull();
       expect(session.view().control.controller_id).toBeNull();
 
       // The first press is checked against the document it was aimed at.

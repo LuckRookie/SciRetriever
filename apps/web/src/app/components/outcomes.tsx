@@ -1,11 +1,12 @@
-import { type ReactNode } from "react";
+import { useRef, type MouseEvent, type ReactNode } from "react";
 
 /**
  * Work that was done or is under way, a line each: what it is called, what
  * came of it, who started it, when, and what can be done with it (page specs
  * “任务”, “添加文献 · 最近添加”). It knows nothing of tasks or imports: the
- * page gives the words. Five columns from a 1300 px window, their left edges
- * the same down the list; two or three lines below that.
+ * page gives the words. As wide as the list is: five columns with room for
+ * them, their left edges the same down the list; else two lines, three on a
+ * phone.
  */
 export function OutcomeList({
   label,
@@ -64,6 +65,11 @@ interface OutcomeRowProps {
   fresh?: boolean;
   /** Marks the row for tests (`data-outcome`). */
   item?: string;
+  /**
+   * It opens beside the list: a press anywhere on the row does it, and the
+   * row says whether it is the one open now. Left out where it opens a page.
+   */
+  current?: boolean | undefined;
 }
 export function OutcomeRow({
   name,
@@ -83,16 +89,35 @@ export function OutcomeRow({
   actions,
   fresh = false,
   item,
+  current,
 }: OutcomeRowProps) {
+  const link = useRef<HTMLAnchorElement>(null);
+  /** On the row beside its name and buttons; not the end of a selection. */
+  const press = (event: MouseEvent<HTMLLIElement>) => {
+    if (
+      event.defaultPrevented ||
+      (event.target as Element).closest("a, button") ||
+      !event.currentTarget.contains(event.target as Node) ||
+      !(getSelection()?.isCollapsed ?? true)
+    )
+      return;
+    link.current?.focus({ preventScroll: true });
+    onOpen();
+  };
   return (
     <li
       className="ui-outcome"
       data-fresh={fresh || undefined}
       data-outcome={item}
+      data-beside={current === undefined ? undefined : ""}
+      data-current={current || undefined}
+      {...(current === undefined ? {} : { onClick: press })}
     >
       <p className="ui-outcome-name">
         <a
+          ref={link}
           href={href}
+          aria-current={current || undefined}
           data-literature={literature || undefined}
           title={label}
           onClick={(event) => {
