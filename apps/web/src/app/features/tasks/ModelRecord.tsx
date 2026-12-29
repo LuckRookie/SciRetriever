@@ -19,6 +19,7 @@ import {
   agentEventName,
   agentStepName,
   errorMessage,
+  secondTime,
   statusLabels,
 } from "../../strings.js";
 import { useNow } from "../../data/use-now.js";
@@ -108,6 +109,7 @@ function Sessions({
         <Button
           variant="text"
           size="compact"
+          className="model-record-earlier"
           isPending={list.isFetchingNextPage}
           onPress={async () => {
             await list.fetchNextPage();
@@ -158,7 +160,7 @@ function byStep(sessions: readonly JsonRecord[]): [string, JsonRecord[]][] {
   }
   return [...groups.entries()];
 }
-/** One step's calls; several (a page each for 校对) are numbered. */
+/** One step's calls; of several, each says its page (校对) or when it was. */
 function StepSessions({
   name,
   items,
@@ -168,7 +170,7 @@ function StepSessions({
 }) {
   return (
     <div className="model-record-step">
-      {items.map((session, index) => {
+      {items.map((session) => {
         const { page } = record(session.subject, "subject");
         return (
           <Session
@@ -177,7 +179,7 @@ function StepSessions({
             title={
               items.length === 1
                 ? name
-                : `${name} · ${typeof page === "number" ? `第 ${page + 1} 页` : `第 ${index + 1} 次`}`
+                : `${name} · ${typeof page === "number" ? `第 ${page + 1} 页` : secondTime(String(session.started_at))}`
             }
           />
         );

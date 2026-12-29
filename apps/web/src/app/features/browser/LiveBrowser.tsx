@@ -160,15 +160,20 @@ function ControlLine({
         </Button>
       </p>
     );
+  const paused = hand.paused && !other && !ended;
   return (
-    <p className="browser-control-note" role="status">
+    <p
+      className="browser-control-note"
+      data-paused={paused || undefined}
+      role="status"
+    >
       {cast?.control === "returning" ? (
         "正在交还 Agent…"
       ) : other ? (
         "另一个窗口正在操作"
       ) : ended ? (
         "流程已结束"
-      ) : hand.paused ? (
+      ) : paused ? (
         <>
           <span>Agent 已暂停</span>
           <Button size="compact" onPress={hand.goOn} isDisabled={hand.busy}>

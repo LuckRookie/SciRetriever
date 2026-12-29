@@ -37,7 +37,7 @@
     color: var(--fg2);
     font-size: var(--text-secondary);
   }
-  .browser-control-note[data-human] {
+  .browser-control-note:is([data-human], [data-paused]) {
     display: flex;
     flex-wrap: wrap;
     align-items: center;

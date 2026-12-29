@@ -41,11 +41,13 @@ export function PaperList({
   const running = papers.some(({ state }) => state === "running"),
     now = useNow(running);
   const counts = query.data?.pages[0];
+  // The row of the chosen one may come after it is chosen.
+  const there = papers.some(({ target_id }) => target_id === selected);
   useEffect(() => {
     list.current
       ?.querySelector('[aria-current="true"]')
       ?.scrollIntoView({ block: "nearest" });
-  }, [selected]);
+  }, [selected, there]);
   const some =
     !!counts && counts.unsuccessful > 0 && counts.unsuccessful < counts.total;
   return (
