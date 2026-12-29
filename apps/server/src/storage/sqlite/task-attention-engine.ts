@@ -55,6 +55,11 @@ const DAY_MS = 86_400_000;
 /** A refusal older than this says nothing of the key as it is today. */
 const REFUSAL_DAYS = 7;
 
+/** A task or an import that ended longer ago than this waits for nobody. */
+const ENDED_DAYS = 14;
+const daysBefore = (now: string, days: number) =>
+  new Date(Date.parse(now) - days * DAY_MS).toISOString();
+
 /** What a refused key is recorded as, and whose key it is. */
 const REFUSED: Readonly<Record<string, string>> = {
   "agent-auth": "model",
@@ -147,16 +152,18 @@ function endedTasks(
   db: DatabaseSync,
   ignored: ReturnType<typeof ignoredAt>,
   unreadable: Map<string, Unreadable>,
+  since: string,
 ) {
   const found = (
     db
       .prepare(
+        // An older one is still gone through for papers without a text.
         `SELECT j.job_id,COALESCE(j.finished_at,j.created_at) AS ended,${FAMILY("j")} AS family,
            (SELECT count(*) FROM execution_targets t WHERE t.job_id=j.job_id AND t.disposition IN ('failed','interrupted')) AS failed
-         FROM execution_jobs j WHERE j.status IN ('failed','interrupted') AND COALESCE(json_extract(j.selector_json,'$.freezing'),0)<>1
+         FROM execution_jobs j WHERE j.status IN ('failed','interrupted') AND COALESCE(json_extract(j.selector_json,'$.freezing'),0)<>1 AND (ended>=? OR family='text')
          ORDER BY ended DESC,j.job_id DESC LIMIT ?`,
       )
-      .all(TASK_LIMIT + 1) as Row[]
+      .all(since, TASK_LIMIT + 1) as Row[]
   ).map((row) => ({
     job_id: String(row.job_id),
     ended: String(row.ended),
@@ -170,6 +177,7 @@ function endedTasks(
     if (!listed) continue;
     const { any, papers } = owed(db, job, unreadable);
     // One that failed before it got to any paper has none to make good.
+    if (job.ended < since) continue;
     if (any || (job.whole && listed.progress.done === listed.progress.total))
       tasks.push({
         summary: summarizeTask(db, listed),
@@ -334,7 +342,7 @@ function refusedKeys(
   tasks: ReturnType<typeof endedTasks>["tasks"],
   now: string,
 ) {
-  const since = new Date(Date.parse(now) - REFUSAL_DAYS * DAY_MS).toISOString();
+  const since = daysBefore(now, REFUSAL_DAYS);
   const items = new Map<
     string,
     { -readonly [K in keyof Item<"key">]: Item<"key">[K] } & {
@@ -386,6 +394,7 @@ function brokenImports(
   db: DatabaseSync,
   ignored: ReturnType<typeof ignoredAt>,
   now: string,
+  since: string,
 ): Item<"imports">["batches"] {
   const stopped = stoppedBatches(db, now);
   return (
@@ -399,7 +408,11 @@ function brokenImports(
       )
       .all(JSON.stringify(stopped), TASK_LIMIT) as Row[]
   )
-    .filter((row) => !ignored(String(row.batch_id), String(row.ended)))
+    .filter(
+      (row) =>
+        String(row.ended) >= since &&
+        !ignored(String(row.batch_id), String(row.ended)),
+    )
     .map((row) => ({
       batch_id: String(row.batch_id),
       label: String(row.label),
@@ -416,13 +429,14 @@ export function readTaskAttention(
   db: DatabaseSync,
   now: string,
 ): TaskAttentionFacts {
-  const ignored = ignoredAt(db, now),
+  const since = daysBefore(now, ENDED_DAYS),
+    ignored = ignoredAt(db, now),
     unreadable = new Map<string, Unreadable>(),
-    ended = endedTasks(db, ignored, unreadable),
+    ended = endedTasks(db, ignored, unreadable, since),
     incomplete = countReadableIssues(db, ISSUE_LIMIT + 1),
     { keys, others } = refusedKeys(db, ended.tasks, now),
     waiting = waitingTasks(db),
-    batches = brokenImports(db, ignored, now);
+    batches = brokenImports(db, ignored, now, since);
   unreadableIssues(db, unreadable);
   const count = (group: (typeof waiting)[number] | undefined) => ({
     tasks: group?.job_ids.length ?? 0,
