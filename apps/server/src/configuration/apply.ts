@@ -57,6 +57,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
     private readonly sendCancel: (
       request: ConfigurationApplyCancelRequest,
     ) => Promise<boolean>,
+    private readonly quietMs = QUIET_MS,
   ) {
     this.current = initial
       ? { ...initial, runtime_id: runtimeId, generation }
@@ -113,7 +114,7 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
     this.app?.restartAdmission?.freeze(HANDING_OVER.includes(value.state));
     clearTimeout(this.timer);
     if (value.state === "pending")
-      this.timer = setTimeout(() => void this.settle(), QUIET_MS).unref();
+      this.timer = setTimeout(() => void this.settle(), this.quietMs).unref();
   }
   /**
    * A save applies by itself (01 4.3.3). A changed library or file location

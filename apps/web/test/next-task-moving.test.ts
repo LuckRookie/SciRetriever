@@ -1,6 +1,6 @@
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import type { TaskPaper } from "@sciretriever/contracts";
-import { nextWorkspace } from "./next-workspace-fixture.js";
+import { motionOptions, nextWorkspace } from "./next-workspace-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
 import { runningInBrowser } from "./task-browser-fixture.js";
 import {
@@ -22,6 +22,15 @@ import {
 
 /** Page specs “任务详情”: what stays in hand while a task and its list move. */
 type Place = (name: string) => string | null;
+/**
+ * One service for them all, which none of them changes: every task they read
+ * is served to the page. Each has a page of its own, signed in as that one.
+ */
+let shared: Awaited<ReturnType<typeof nextWorkspace>>;
+beforeAll(async () => {
+  shared = await nextWorkspace();
+}, 120_000);
+afterAll(() => shared?.close(), 60_000);
 async function taskPage(
   scene: TaskScene,
   address: string,
@@ -29,16 +38,28 @@ async function taskPage(
     page: Awaited<ReturnType<typeof nextWorkspace>>["page"],
   ) => unknown,
 ) {
-  const w = await nextWorkspace();
-  const served = await serveTasks(w.page, scene);
-  await prepare?.(w.page);
-  await w.page.goto(`${w.origin}/?view=task${address}`);
-  const at: Place = (name) => new URL(w.page.url()).searchParams.get(name);
+  const { browser, origin } = shared;
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    ...motionOptions(),
+    storageState: await shared.page.context().storageState(),
+  });
+  const page = await context.newPage(),
+    errors: string[] = [];
+  page.setDefaultTimeout(20_000);
+  page.on("pageerror", (error) => errors.push(error.message));
+  const served = await serveTasks(page, scene);
+  await prepare?.(page);
+  await page.goto(`${origin}/?view=task${address}`);
+  const at: Place = (name) => new URL(page.url()).searchParams.get(name);
   return {
-    ...w,
+    page,
+    origin,
+    errors,
     ...served,
     at,
-    chosen: w.page.locator("[data-paper][aria-current]"),
+    chosen: page.locator("[data-paper][aria-current]"),
+    close: () => context.close(),
   };
 }
 const failed = (n: number, count: number) =>

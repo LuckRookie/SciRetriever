@@ -188,6 +188,7 @@ export async function inspectWorkerBusy(
 /** Shared private worker runtime, with an offline composition seam for lifecycle tests. */
 export function runWebWorker(
   startWorkbench: typeof startProductionWorkbench = startProductionWorkbench,
+  quietMs?: number,
 ): void {
   /** Private IPC-only worker; it is deliberately not a CLI subcommand. */
   let start: WebWorkerStart | undefined;
@@ -198,10 +199,7 @@ export function runWebWorker(
   const cancelRequests = new Map<string, (accepted: boolean) => void>();
   const publishAcks = new Map<string, () => void>();
   const send = (value: object, onSent?: () => void) => {
-    if (!process.connected) {
-      onSent?.();
-      return;
-    }
+    if (!process.connected) return onSent?.();
     try {
       process.send?.(value, (error: Error | null) => {
         if (error) void close(0);
@@ -323,6 +321,7 @@ export function runWebWorker(
           cancelRequests.set(nonce, resolve);
           send(packet({ event: "cancel", request: value, nonce }));
         }),
+      quietMs,
     );
     const notifySystemConfigPublished =
       request.role === "admin"
