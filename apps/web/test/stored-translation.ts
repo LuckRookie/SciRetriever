@@ -14,6 +14,18 @@ interface Segment {
   kind: string;
 }
 /**
+ * The service's own answer, read whole. Null when the page closed meanwhile,
+ * while the request was held or its answer read: nobody waits for it then.
+ */
+const answerOf = (route: Route, options?: Parameters<Route["fetch"]>[0]) =>
+  route
+    .fetch(options)
+    .then(async (response) => ({
+      response,
+      value: response.ok() ? await response.json() : {},
+    }))
+    .catch(() => null);
+/**
  * The reader's stored translation on served replies (ADR 0068), the way
  * `draft-doubts.ts` makes a draft doubtful: `describe` says the state asked
  * for, `document-translation` gives every translatable segment its own unit —
@@ -82,10 +94,9 @@ export async function storedTranslation(
   await page.route(
     (url) => url.pathname === "/api/v1/query/document-segments",
     async (route) => {
-      // The page may close while a request is held: then there is no answer.
-      const response = await route.fetch().catch(() => null);
-      if (!response) return;
-      const value = await response.json();
+      const answer = await answerOf(route);
+      if (!answer) return;
+      const { response, value } = answer;
       for (const s of value.result.segments as Segment[])
         if (!segments.some((x) => x.segment_id === s.segment_id))
           segments.push({ segment_id: s.segment_id, kind: s.kind });
@@ -95,10 +106,9 @@ export async function storedTranslation(
   await page.route(
     (url) => url.pathname === "/api/v1/query/document-describe",
     async (route) => {
-      // The page may close while a request is held: then there is no answer.
-      const response = await route.fetch().catch(() => null);
-      if (!response) return;
-      const value = await response.json();
+      const answer = await answerOf(route);
+      if (!answer) return;
+      const { response, value } = answer;
       reading = value.result.document;
       const all = units();
       // ADR 0072: the language asked for; this paper has only `fake.language`.
@@ -169,8 +179,9 @@ export async function storedTranslation(
       if (!text || text === "original") return route.continue();
       fake.slices.push(text);
       delete body.request.text;
-      const response = await route.fetch({ postData: JSON.stringify(body) });
-      const value = await response.json();
+      const answer = await answerOf(route, { postData: JSON.stringify(body) });
+      if (!answer) return;
+      const { response, value } = answer;
       const original = value.result.text as string;
       value.result.text =
         text === "translation"
@@ -198,8 +209,9 @@ export async function storedTranslation(
   await page.route(
     (url) => url.pathname === "/api/translation/fulltext",
     async (route) => {
-      const response = await route.fetch();
-      const value = response.ok() ? await response.json() : {};
+      const answer = await answerOf(route);
+      if (!answer) return;
+      const { value } = answer;
       const summary = value.summary?.pages?.some(
         (p: { blocks: number }) => p.blocks,
       )
@@ -225,8 +237,9 @@ export async function storedTranslation(
         literature_id: string;
         page_index: number;
       };
-      const response = await route.fetch();
-      const value = response.ok() ? await response.json() : {};
+      const answer = await answerOf(route);
+      if (!answer) return;
+      const { value } = answer;
       const blocks = (value.page?.blocks ?? []) as {
         source: string;
         translation: string | null;

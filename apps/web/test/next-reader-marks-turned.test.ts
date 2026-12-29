@@ -25,24 +25,32 @@ async function shown(page: Page, n: number) {
   const box = (await el.boundingBox())!;
   return { ...box, scale: box.width / shownWidth(TURNED_PAGES[n - 1]!) };
 }
-/** The highlights drawn on page `n`, in points of the shown page. */
-async function drawn(page: Page, n: number) {
-  const { x, y, scale } = await shown(page, n);
-  const boxes = await page
-    .locator(`${sheet(n)} .mark-highlight`)
-    .evaluateAll((all) =>
-      all.map((e) => {
+/**
+ * Where what `selector` finds lies on page `n`, in points of the shown page.
+ * Found and measured in one step (`evaluateAll` takes two): in between, marks
+ * drawn anew would have left the page, and the page itself may move.
+ */
+async function placed(page: Page, n: number, selector: string) {
+  await shown(page, n);
+  return page.locator(sheet(n)).evaluate(
+    (el, { selector, width }) => {
+      const at = el.getBoundingClientRect(),
+        scale = at.width / width;
+      return [...el.querySelectorAll(selector)].map((e) => {
         const r = e.getBoundingClientRect();
-        return [r.x, r.y, r.width, r.height];
-      }),
-    );
-  return boxes.map(([bx, by, w, h]) => [
-    (bx! - x) / scale,
-    (by! - y) / scale,
-    w! / scale,
-    h! / scale,
-  ]);
+        return {
+          text: e.textContent,
+          box: [r.x - at.x, r.y - at.y, r.width, r.height].map(
+            (v) => v / scale,
+          ),
+        };
+      });
+    },
+    { selector, width: shownWidth(TURNED_PAGES[n - 1]!) },
+  );
 }
+const drawn = async (page: Page, n: number) =>
+  (await placed(page, n, ".mark-highlight")).map(({ box }) => box);
 /**
  * `rects` lie on `lines` (the digits' own height): the same ends along the
  * words, and across them no more than the font's box around the digits.
@@ -118,12 +126,12 @@ it("lays a highlight on the words of a page turned by /Rotate, enlarged by /User
         await expect.poll(() => drawn(page, i + 1)).toHaveLength(2);
         onLines(await drawn(page, i + 1), spec);
         // The words themselves are where the page shows them.
-        const { x, y, scale } = await shown(page, i + 1);
-        const words = (await page
-          .locator(`${sheet(i + 1)} .textLayer span`, { hasText: LINES[0] })
-          .boundingBox())!;
+        const words = (await placed(page, i + 1, ".textLayer span")).filter(
+          ({ text }) => text?.includes(LINES[0]),
+        );
+        expect(words, spec.name).toHaveLength(1);
         const [lx, ly] = linesOnPage(spec)[0]!;
-        const off = [(words.x - x) / scale - lx!, (words.y - y) / scale - ly!];
+        const off = [words[0]!.box[0]! - lx!, words[0]!.box[1]! - ly!];
         for (const d of off)
           expect(Math.abs(d), `${spec.name}: ${off.join(" ")}`).toBeLessThan(
             5 * spec.unit,
