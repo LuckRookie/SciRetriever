@@ -6,6 +6,7 @@ import {
 } from "@sciretriever/contracts";
 import { randomId } from "../../../browser-platform.js";
 import type { ApiClient } from "../../data/api.js";
+import { operatorName } from "../../data/operator-names.js";
 export interface FieldDraft {
   name: string;
   description: string;
@@ -152,10 +153,10 @@ export function prepareSubmission(
   };
   const payload = {
     schema_version: 1,
-    name:
-      state.kind === "records"
-        ? `记录提取 · ${state.meaning.trim().slice(0, 80)}`
-        : `问答标注 · ${state.question.trim().slice(0, 80)}`,
+    name: operatorName(
+      state.kind,
+      state.kind === "records" ? state.meaning : state.question,
+    ),
     processor: { id: state.kind, version: "2" },
     spec,
     inputs: snapshot

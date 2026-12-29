@@ -39,6 +39,7 @@ import {
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import type { ApiClient } from "../../data/api.js";
+import { operatorName, shownOperatorName } from "../../data/operator-names.js";
 import { navigate, useUrlState } from "../../data/url.js";
 import { paperTitle, readLiterature } from "../../data/library.js";
 import {
@@ -292,7 +293,7 @@ export function ResultList() {
                       ? typeof row.processor_id === "string"
                         ? processorName(row.processor_id)
                         : "正文命中"
-                      : stringField(row, "name")}
+                      : shownOperatorName(stringField(row, "name"))}
                   </h2>
                   {typeof row.excerpt === "string" ? (
                     <p>{row.excerpt}</p>
@@ -788,7 +789,7 @@ function Detail({
           );
       const payload = {
         schema_version: 1,
-        name: `文献综合 · ${state.question.trim().slice(0, 80)}`,
+        name: operatorName("knowledge-synthesis", state.question),
         processor: { id: "knowledge-synthesis", version: "2" },
         spec: { question: state.question.trim(), policy: state.policy },
         inputs: [{ kind: "snapshot", snapshot_id: snapshot.snapshot_id }],

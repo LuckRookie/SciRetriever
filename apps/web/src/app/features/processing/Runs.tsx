@@ -13,6 +13,7 @@ import {
 import { archiveQuery, rows } from "../../data/archive.js";
 import { useApi } from "../../data/query.js";
 import { record } from "../../data/wire.js";
+import { shownOperatorName } from "../../data/operator-names.js";
 import { navigate } from "../../data/url.js";
 import {
   archiveStrings,
@@ -150,7 +151,9 @@ function RunRow({ run }: { run: Record<string, unknown> }) {
       <div className="run-row-main">
         <h3>
           {processorName(String(run.processor_id))}
-          <span className="run-spec">{String(run.name)}</span>
+          <span className="run-spec">
+            {shownOperatorName(String(run.name))}
+          </span>
           {run.stale ? <Badge status="stale" /> : null}
         </h3>
         <p className="run-meta">

@@ -1,5 +1,6 @@
 import type { ProcessorCollection } from "@sciretriever/contracts";
 import { Menu, useCopyDiagnostics } from "../../components/index.js";
+import { shownOperatorName } from "../../data/operator-names.js";
 import type { WebProcessorResult } from "../../data/processor-results.js";
 
 const NAMES: Readonly<Record<string, string>> = {
@@ -24,9 +25,10 @@ export function ResultHead({
   return (
     <div className="result-head">
       <h2 className="result-title">
-        {collection?.name ??
-          NAMES[String(standalone?.result.invocation.processor.id)] ??
-          "记录提取"}
+        {collection
+          ? shownOperatorName(collection.name)
+          : (NAMES[String(standalone?.result.invocation.processor.id)] ??
+            "记录提取")}
       </h2>
       <Menu
         label="更多"

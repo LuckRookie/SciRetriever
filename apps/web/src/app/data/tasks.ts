@@ -7,6 +7,7 @@ import {
   type TaskSourceResults,
 } from "@sciretriever/contracts";
 import { statusLabels } from "../strings.js";
+import { shownOperatorName } from "./operator-names.js";
 import {
   envelopeRecord,
   jobRecord,
@@ -271,7 +272,7 @@ function taskSubject(job: Json): TaskSubject | string {
     const name =
       request.schema_version === 2 &&
       typeof request.collection_name === "string"
-        ? request.collection_name
+        ? shownOperatorName(request.collection_name)
         : [
             ...new Set(
               operations.map(

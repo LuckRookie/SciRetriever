@@ -7,6 +7,7 @@ import {
 } from "./progress.js";
 import { TRANSLATION_LANGUAGES } from "@sciretriever/contracts";
 import { errorMessage, processorName } from "../strings.js";
+import { shownOperatorName } from "./operator-names.js";
 import {
   operationLabels,
   parserPaused,
@@ -199,7 +200,7 @@ export function progressSubject(job: Json): {
     const named =
       request.schema_version === 2 &&
       typeof request.collection_name === "string"
-        ? request.collection_name
+        ? shownOperatorName(request.collection_name)
         : null;
     const name =
       named ?? [...new Set(operations.map(operationName))].join("、");
