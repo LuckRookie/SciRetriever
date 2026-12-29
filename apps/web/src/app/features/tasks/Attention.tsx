@@ -69,8 +69,9 @@ export function Attention({
 function itemKey(item: TaskAttentionItem): string {
   switch (item.kind) {
     case "service":
+      return `service:${item.service}`;
     case "key":
-      return `${item.kind}:${item.service}`;
+      return `key:${item.service}:${item.provider ?? ""}`;
     case "quota":
       return `quota:${item.category}:${item.source ?? ""}`;
     case "tasks":
@@ -218,7 +219,10 @@ function KeyRefused({ item }: { item: Item<"key"> }) {
     control = useTaskControl();
   const [who, setting] =
     item.service === "model"
-      ? ["模型服务", "models"]
+      ? [
+          `模型服务${item.provider ? `“${item.provider.replace(/^shared:/u, "")}”` : ""}`,
+          "models",
+        ]
       : item.service === "parser"
         ? ["解析服务", "fulltext"]
         : [sourceName(item.service), "acquire"];

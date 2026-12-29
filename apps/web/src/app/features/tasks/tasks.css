@@ -333,6 +333,10 @@
     }
   }
   @media (max-width: 719px) {
+    /* No arrow keys there. */
+    .picture-keys {
+      display: none;
+    }
     .task-head {
       flex-wrap: wrap;
     }

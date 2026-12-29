@@ -20,6 +20,25 @@ it("tells the list in its sections, folds what waits its turn, and finds by the 
       "5 个进行中 · 3 项需处理",
     );
 
+    // The page says itself what runs: no small label over it, nor on a
+    // task's page; elsewhere it has the number beside 任务.
+    const chip = page.locator(".progress-chip"),
+      beside = page.locator(".navigation-task");
+    await expect.poll(() => beside.textContent()).toContain("进行中");
+    expect(await page.locator(".progress-area").count()).toBe(0);
+    await row(PDF).getByRole("link").click();
+    await page.locator(".task-head").waitFor();
+    expect(await chip.count()).toBe(0);
+    await page.goto(`${w.origin}/?view=tags`);
+    await page.locator(".progress-fold").click();
+    const number = /(\d+) 进行中/u.exec((await beside.textContent())!)![1];
+    expect(await chip.textContent()).toBe(`进行中 ${number}`);
+    await page.goto(`${w.origin}/?view=task`);
+    await row(PDF).waitFor();
+
+    // The key's own service, and what a search found.
+    const attention = page.getByRole("region", { name: "需处理" });
+    await attention.getByText("模型服务“deepseek”拒绝了密钥").waitFor();
     // The result in words and numbers; no “已完成” anywhere.
     const past = page.getByRole("region", { name: "已结束" });
     expect(await row(PDF).locator(".ui-outcome-result").textContent()).toBe(
@@ -45,6 +64,9 @@ it("tells the list in its sections, folds what waits its turn, and finds by the 
     );
     await merged.getByRole("button", { name: /^展开/u }).click();
     await past.getByText("regioselective SNAr of polyhalogenated").waitFor();
+    expect(
+      await past.getByRole("button", { name: /^查看：主题发现/u }).count(),
+    ).toBeGreaterThan(0);
 
     // Stopping asks first; the reply is the service's.
     await row(RUNNING).getByRole("button", { name: /^停止/u }).click();

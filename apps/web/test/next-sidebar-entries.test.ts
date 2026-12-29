@@ -276,7 +276,7 @@ it("writes “n 进行中 · m 需处理” beside 任务, leaving out a zero", 
   }
 }, 60000);
 
-it("opens “进行中” from the ring beside 任务 on the task page, where it is folded, until the pointer has left it (page specs “进行中 → 位置与开合”)", async () => {
+it("opens “进行中” from the ring beside 任务 on the task page, where it does not show by itself, until the pointer has left it (page specs “进行中 → 位置与开合”)", async () => {
   const w = await nextWorkspace();
   try {
     const page = w.page;
@@ -286,15 +286,14 @@ it("opens “进行中” from the ring beside 任务 on the task page, where it
     const ring = page.locator(".navigation-task-count");
     await ring.waitFor({ timeout: 20_000 });
     const area = page.getByRole("region", { name: "进行中" });
-    // The task page lists the same work: folded to its chip.
-    await page.locator(".progress-chip").waitFor();
-    expect(await area.count()).toBe(0);
-    // Pressed, the ring opens it, as pressing the chip does; it stays.
+    // The task page lists the same work: not even its chip.
+    expect(await page.locator(".progress-area").count()).toBe(0);
+    // Pressed, the ring opens it; it stays.
     await ring.click();
     await area.waitFor();
     await page.waitForTimeout(500);
     expect(await area.isVisible()).toBe(true);
-    // The pointer in and out again: folded once more.
+    // The pointer in and out again: gone once more.
     await area.hover();
     await page.mouse.move(700, 120);
     await area.waitFor({ state: "detached" });

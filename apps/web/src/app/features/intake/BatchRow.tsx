@@ -19,7 +19,7 @@ import { titleText } from "../../../reading/title.js";
 import { openBatch, useFolders } from "../library/Folders.js";
 
 /** “到「自由能预测」”, more folders counted; nothing for a folder deleted. */
-function useWhere(ids: readonly string[]): string | undefined {
+export function useWhere(ids: readonly string[]): string | undefined {
   const items = useFolders().data?.items;
   const names = ids.flatMap(
     (id) => items?.find((item) => item.folder_id === id)?.name ?? [],
@@ -27,6 +27,22 @@ function useWhere(ids: readonly string[]): string | undefined {
   if (!names.length) return undefined;
   return `到「${names[0]}」${names.length > 1 ? `等 ${names.length} 个文件夹` : ""}`;
 }
+
+/** Asked once: 停止 keeps what is in the library, 取消 leaves nothing. */
+export const cancelConfirm = (stops: boolean, scope: string) =>
+  stops
+    ? {
+        title: "停止此批次？",
+        description: "已入库的文献保留，其余不再入库。",
+        scope,
+        confirmLabel: "停止",
+      }
+    : {
+        title: "取消本次导入？",
+        description: "已上传的文件将删除，文献库中不保留任何内容。",
+        scope,
+        confirmLabel: "取消导入",
+      };
 
 /**
  * A batch in a list (page specs “添加文献 · 最近添加”, “批次记录”): its name
@@ -91,22 +107,7 @@ export function BatchRow({
               variant="text"
               size="compact"
               aria-label={`${stops ? "停止" : "取消"}：${label}`}
-              confirm={
-                stops
-                  ? {
-                      title: "停止此批次？",
-                      description: "已入库的文献保留，其余不再入库。",
-                      scope: label,
-                      confirmLabel: "停止",
-                    }
-                  : {
-                      title: "取消本次导入？",
-                      description:
-                        "已上传的文件将删除，文献库中不保留任何内容。",
-                      scope: label,
-                      confirmLabel: "取消导入",
-                    }
-              }
+              confirm={cancelConfirm(stops, label)}
               onPress={cancel}
             >
               {stops ? "停止" : "取消"}

@@ -224,7 +224,7 @@ const FULL_STEPS = steps([
   ["arrange", 21, { pages: 7, removed_blocks: 44 }],
   ["proofread", 71, { pages: 7, accepted_pages: 7, corrections: 62 }],
   ["render", 0.4, null],
-  ["metadata", 13, null],
+  ["metadata", 13, { fields: 3 }],
   ["references", 0.6, { references: 29, linked_references: 0 }],
   ["tags", 47, { tags: 6 }],
   ["layers", 56, { sections: 5, points: 23 }],
@@ -265,6 +265,7 @@ const search = (n: number, query: string, found: number, over = {}) =>
       type: "discovery",
       found: found * 2,
       new: found,
+      batch_id: found ? uuid(6000 + n) : null,
       incomplete_sources: 1,
     },
     ...over,
@@ -419,6 +420,7 @@ export const taskScene = (
         type: "discovery",
         found: null,
         new: null,
+        batch_id: null,
         incomplete_sources: 0,
       },
       created_at: ago(38_000),
@@ -479,6 +481,7 @@ export const taskScene = (
     pastBatches: [
       batch("自由能预测.ris", ago(DAY + 4 * HOUR), {
         initiated_by: "local:mcp",
+        first_title: TITLES[2],
       }),
     ],
     attention: busy
@@ -493,6 +496,7 @@ export const taskScene = (
           {
             kind: "key",
             service: "model",
+            provider: "deepseek",
             code: "agent-auth",
             at: ago(HOUR),
             tasks: 4,

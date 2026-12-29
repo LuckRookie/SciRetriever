@@ -109,10 +109,16 @@ const item = (page: Page) =>
   page
     .getByRole("region", { name: "进行中" })
     .getByRole("listitem", { name: /^解析全文 · / });
-/** What the item says; “进行中” is folded on the task page and after a while. */
+/**
+ * What the item says; “进行中” folds after a while, and on the task page only
+ * the ring beside 任务 opens it.
+ */
 async function said(page: Page): Promise<string> {
-  const chip = page.locator(".progress-chip");
-  if (await chip.isVisible()) await chip.click().catch(() => undefined);
+  for (const opener of [".progress-chip", ".navigation-task-count"]) {
+    const one = page.locator(opener);
+    if (!(await item(page).isVisible()) && (await one.isVisible()))
+      await one.click().catch(() => undefined);
+  }
   return (await item(page).isVisible()) ? item(page).innerText() : "";
 }
 

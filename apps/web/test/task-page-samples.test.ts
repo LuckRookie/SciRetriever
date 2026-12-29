@@ -183,6 +183,12 @@ async function live(
       });
       await loginWorkbenchPage(page, server.origin);
       await serveTasks(page, mine);
+      // This server has a browser session and no library behind it.
+      await page.route(/\/api\/v1\/query\/folders(\?|$)/u, (route) =>
+        route.fulfill({
+          json: { protocol_version: 1, result: { items: [] } },
+        }),
+      );
       await page.goto(`${server.origin}/?view=task`);
       await page.getByRole("button", { name: "观看 Agent" }).first().waitFor();
       await page.screenshot({

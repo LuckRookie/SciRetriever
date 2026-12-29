@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { taskInitiator, type TaskListBatch } from "@sciretriever/contracts";
-import { Button, OutcomeRow } from "../../components/index.js";
+import type { TaskListBatch } from "@sciretriever/contracts";
+import { Button, OutcomeRow, RichTitle } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
-import { intakeRoute } from "../../data/imports.js";
-import { batchRuns, batchText } from "../../data/batch-text.js";
+import { initiator, intakeRoute } from "../../data/imports.js";
+import { batchLine, isUnderWay, takenIn } from "../../data/intake-result.js";
+import { metadataTitleParts } from "../../data/library.js";
 import { elapsedText, isEnded, useProgress } from "../../data/progress.js";
 import {
   ACTION_NAMES,
@@ -13,8 +14,8 @@ import {
 } from "../../data/task-control.js";
 import { taskHref, type TaskEntry } from "../../data/task-page.js";
 import { PHASE_WORDS } from "../../data/intake-words.js";
+import { initiatorName } from "../../data/initiator.js";
 import {
-  initiatorName,
   taskNameParts,
   taskNameText,
   TASK_KIND_NAMES,
@@ -34,9 +35,11 @@ import { addressOf, navigate } from "../../data/url.js";
 import { useNow } from "../../data/use-now.js";
 import { useShell } from "../../shell/context.js";
 import { clockTime, localTime, shortTime } from "../../strings.js";
-import { openBatch, useFolders } from "../library/Folders.js";
+import { cancelConfirm, useWhere } from "../intake/BatchRow.js";
+import { openBatch } from "../library/Folders.js";
+import { titleText } from "../../../reading/title.js";
 import { rememberRow } from "./list-place.js";
-import { ResultText, TaskName, TaskResult } from "./TaskNames.js";
+import { TaskName, TaskResult } from "./TaskNames.js";
 
 type TaskOf = Extract<TaskEntry, { type: "task" }>;
 
@@ -198,6 +201,12 @@ function pastAction(entry: TaskOf): ReactNode {
         查看
       </RowButton>
     );
+  if (result.type === "discovery" && result.batch_id && result.found)
+    return (
+      <RowButton of={label} onPress={() => openBatch(result.batch_id!)}>
+        查看
+      </RowButton>
+    );
   const paper = taskPaperId(job);
   if (paper && status === "completed" && summary.kind === "full-text")
     return <Read paper={paper} of={label} />;
@@ -305,29 +314,26 @@ export function BatchEntry({
 }) {
   const api = useApi(),
     queries = useQueryClient();
-  const folders = useFolders().data?.items;
   const own = useProgress().items.find(
     (one) => one.batch === batch.batch_id && !isEnded(one),
   );
-  const { phase, parts, count } = batchText(batch, {
-    stopped: sending_stopped,
-    here: !!own,
+  const line = batchLine(batch, {
+    here: !!own || !sending_stopped,
     sent: own?.count ?? null,
   });
-  const running = batchRuns(phase),
-    now = useNow(running);
+  const running = isUnderWay(line),
+    now = useNow(running),
+    where = useWhere(batch.folder_ids);
   const kind = TASK_KIND_NAMES.import,
-    label = `${kind} · ${batch.label}`;
-  const folder = folders?.find(
-    ({ folder_id }) => folder_id === batch.folder_ids[0],
-  );
+    title = line.literature ? metadataTitleParts(line.name) : [line.name],
+    label = `${kind} · ${titleText(title)}`;
   const place = {
     view: "disc",
     session: batch.batch_id,
     literature: null,
     task: null,
   };
-  const stops = phase === "importing";
+  const stops = line.phase === "importing";
   const cancel = async () => {
     await api.call(intakeRoute(batch.batch_id, "cancel"), {});
     for (const key of ["library", "tasks", "intake"])
@@ -336,17 +342,31 @@ export function BatchEntry({
   return (
     <OutcomeRow
       item={batch.batch_id}
-      name={label}
+      name={
+        <>
+          {`${kind} · `}
+          {line.literature ? (
+            <span data-literature="">
+              <RichTitle parts={title} />
+            </span>
+          ) : (
+            line.name
+          )}
+        </>
+      }
       label={label}
+      tail={line.tail}
+      note={line.note ?? where}
       href={addressOf(place).search}
       onOpen={() => {
         rememberRow(batch.batch_id);
         navigate(place);
       }}
-      result={<ResultText parts={parts} />}
-      {...(folder ? { aside: `到「${folder.name}」` } : {})}
-      progress={count}
-      by={initiatorName(taskInitiator(batch.initiated_by))}
+      result={line.result}
+      problem={line.problem}
+      aside={line.aside}
+      progress={line.progress}
+      by={initiator(batch)}
       at={
         running
           ? elapsedText(now - Date.parse(batch.created_at))
@@ -359,24 +379,12 @@ export function BatchEntry({
         !past ? (
           <RowButton
             of={label}
-            confirm={
-              stops
-                ? {
-                    title: "停止此批次？",
-                    description: "已入库的文献保留，其余不再入库。",
-                    confirmLabel: "停止",
-                  }
-                : {
-                    title: "取消本次导入？",
-                    description: "已上传的文件将删除，文献库中不保留任何内容。",
-                    confirmLabel: "取消导入",
-                  }
-            }
+            confirm={cancelConfirm(stops, label)}
             onPress={cancel}
           >
             {stops ? "停止" : "取消"}
           </RowButton>
-        ) : past && batch.state !== "withdrawn" && batch.counts.hits > 0 ? (
+        ) : takenIn(batch) > 0 ? (
           <RowButton of={label} onPress={() => openBatch(batch.batch_id)}>
             查看
           </RowButton>

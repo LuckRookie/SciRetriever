@@ -2,7 +2,7 @@
 
 任务列表与任务详情。规定见页面规格“任务”，步骤与截图的保存见 ADR 0090。
 
-所有读取在 `data/task-page.ts`，说法在 `data/`：`task-text.ts`（任务名、发起方、结果）、`process-text.ts`（一篇的来源、步骤结果、原因）、`batch-text.ts`（导入批次）、`failure-words.ts`（失败原因）。这里只排布与交互。
+所有读取在 `data/task-page.ts`，说法在 `data/`：`task-text.ts`（任务名、发起方、结果）、`process-text.ts`（一篇的来源、步骤结果、原因）、`intake-result.ts`（导入批次）、`failure-words.ts`（失败原因）。这里只排布与交互。
 
 - `Tasks.tsx`：地址里有 `task` 时是详情，没有时是列表。
 - `TaskList.tsx`：需处理（`Attention.tsx`）、进行中与已结束（各行在 `TaskRows.tsx`，行本身是共享组件 `OutcomeRow`）、整理未完成（`features/archive/Incomplete.tsx`，展开时才读）。任务与批次由服务端按同一个时间顺序给出；搜索的一页可以是空的而后面还有，页面接着读。`list-place.ts` 记住点开的那一行，返回时还原滚动与焦点。

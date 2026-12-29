@@ -1,3 +1,4 @@
+import { initiatorName } from "../../data/initiator.js";
 import { useState } from "react";
 import type { TaskSummary } from "@sciretriever/contracts";
 import {
@@ -16,7 +17,6 @@ import {
 import type { TaskPageDetail } from "../../data/task-page.js";
 import {
   BROWSER_WORK,
-  initiatorName,
   taskNameText,
   taskNameParts,
 } from "../../data/task-text.js";

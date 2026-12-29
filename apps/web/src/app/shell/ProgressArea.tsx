@@ -181,6 +181,54 @@ function Item({
 }
 
 /**
+ * The area folded. Work the sidebar does not count (sent a moment ago, waiting
+ * its turn, an index being built) is said without a number.
+ */
+function Chip({
+  turning,
+  count,
+  active,
+  waiting,
+  unseen,
+  onPress,
+}: {
+  turning: boolean;
+  /** What runs; null on a page that says so itself. */
+  count: number | null;
+  active: number;
+  waiting: number;
+  unseen: number;
+  onPress: () => void;
+}) {
+  const text =
+    count === null
+      ? ""
+      : count > 0
+        ? `进行中 ${count.toLocaleString()}`
+        : active
+          ? "进行中"
+          : waiting
+            ? ""
+            : `已完成 ${unseen.toLocaleString()}`;
+  return (
+    <button
+      type="button"
+      className="progress-chip"
+      aria-expanded={false}
+      onClick={onPress}
+    >
+      {turning ? <span className="progress-ring" aria-hidden="true" /> : null}
+      {text}
+      {waiting ? (
+        <span className="progress-chip-waiting">
+          {`${text && " · "}${waiting.toLocaleString()} 项待查看`}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+/**
  * “进行中” at the bottom right (page specs “整体信息架构 → 进行中”): what
  * an Agent shows you first, then what runs, then what is done, each with its way
  * back; kept across pages; folded to a chip, by itself 5 s after only
@@ -195,13 +243,17 @@ function Item({
  * An open side panel (the library's right column, the
  * reader's right panel) keeps its whole height: the area stands to its left
  * (Owner 2026-12-12). Away from the reader it gives way to the operation
- * under way, and folds on the task page (`useProgressPlace`).
+ * under way (`useProgressPlace`). 任务 and a task's page list the same work:
+ * there it does not show, but for what an Agent asks a person to look at.
  */
 export function ProgressArea({
   store = shellProgress,
   reader = false,
+  count,
 }: {
   store?: ProgressStore;
+  /** What runs, as counted beside 任务 in the sidebar: one number for both. */
+  count: number;
   /** The reader page shows: folded unless opened here. */
   reader?: boolean;
 }) {
@@ -234,7 +286,9 @@ export function ProgressArea({
     (item) => isEnded(item) && (!item.seen || item.held),
   ).length;
   // Shown at the window's corner: not hidden, not the chip above the balls.
-  const shown = items.length > 0 && (!collapsed || active > 0 || unseen > 0);
+  const shown = place.told
+    ? waiting > 0
+    : items.length > 0 && (!collapsed || active > 0 || unseen > 0);
   const [undoing, setUndoing] = useState<{
     item: string;
     batch: string;
@@ -309,24 +363,14 @@ export function ProgressArea({
         data-collapsed=""
         style={reader && slot ? undefined : place.style}
       >
-        <button
-          type="button"
-          className="progress-chip"
-          aria-expanded={false}
-          onClick={unfold}
-        >
-          {running ? (
-            <span className="progress-ring" aria-hidden="true" />
-          ) : null}
-          {active
-            ? `进行中 ${active.toLocaleString()}`
-            : `已完成 ${unseen.toLocaleString()}`}
-          {waiting ? (
-            <span className="progress-chip-waiting">
-              {` · ${waiting.toLocaleString()} 项待查看`}
-            </span>
-          ) : null}
-        </button>
+        <Chip
+          turning={running}
+          count={place.told ? null : count}
+          active={active - waiting}
+          waiting={waiting}
+          unseen={unseen}
+          onPress={unfold}
+        />
       </div>
     );
     return (

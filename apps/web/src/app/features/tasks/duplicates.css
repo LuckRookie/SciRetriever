@@ -13,6 +13,12 @@
     gap: var(--space-2) var(--space-4);
     margin-block: 16px;
   }
+  .dups-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
   .dups-summary {
     color: var(--fg2);
     font-size: var(--text-caption);

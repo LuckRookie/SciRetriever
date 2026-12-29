@@ -139,7 +139,8 @@ export function stepResult(step: TaskPaperStep): ResultPart {
     x,
   );
   if (reused) return { text: ["复用", kept].filter(Boolean).join(" · ") };
-  return { text: kept };
+  // Done, with nothing kept to count.
+  return { text: kept || "完成" };
 }
 function numbersText(step: string, x: TaskPaperStep["numbers"]): string {
   if (!x) return "";
@@ -165,6 +166,12 @@ function numbersText(step: string, x: TaskPaperStep["numbers"]): string {
         .filter(Boolean)
         .join("，");
     }
+    case "metadata":
+      return x.fields === undefined
+        ? ""
+        : x.fields
+          ? `更新 ${n(x.fields)} 项`
+          : "无改动";
     case "references":
       if (x.references === undefined) return "";
       if (!x.references) return "未发现参考文献";
@@ -183,10 +190,14 @@ function numbersText(step: string, x: TaskPaperStep["numbers"]): string {
           ? `${n(paragraphs)} 段`
           : `${n(paragraphs)} 段中 ${n(done)} 段已译`;
     }
-    case "align":
-      return paragraphs
-        ? `${n(paragraphs)} 段中 ${n(x.aligned_paragraphs ?? 0)} 段已对上`
-        : "";
+    case "align": {
+      const aligned = x.aligned_paragraphs ?? 0;
+      return !paragraphs
+        ? ""
+        : aligned === paragraphs
+          ? `${n(paragraphs)} 段全部对上`
+          : `${n(paragraphs)} 段中 ${n(aligned)} 段已对上`;
+    }
     default:
       return "";
   }

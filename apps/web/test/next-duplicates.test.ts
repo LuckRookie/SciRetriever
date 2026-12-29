@@ -96,10 +96,15 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
     let listed = [pair];
     const merges: unknown[] = [];
     const scans: unknown[] = [];
+    const asked: boolean[] = [];
     await page.route(
       (url: URL) => url.pathname === "/api/v1/query/duplicates",
-      (route: Route) =>
-        route.fulfill(
+      (route: Route) => {
+        const { request } = route.request().postDataJSON() as {
+          request: { in_library: boolean };
+        };
+        asked.push(request.in_library);
+        return route.fulfill(
           ok({
             scan: {
               job_id: "job-scan-1",
@@ -109,7 +114,8 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
             items: listed,
             next_cursor: null,
           }),
-        ),
+        );
+      },
     );
     await page.route(
       (url: URL) => url.pathname === "/api/v1/maintenance/duplicates-merge",
@@ -141,6 +147,12 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
     const list = page.getByRole("list", { name: "疑似重复的文献" });
     await list.getByText("Solid electrolytes — a review").waitFor();
     await page.getByText(/^最近一次扫描 .+ · 共 1 对$/u).waitFor();
+    // Both in the library, unless the pool is asked for too.
+    expect(asked.at(-1)).toBe(true);
+    await page.getByRole("tab", { name: "含文献池" }).click();
+    await expect.poll(() => asked.at(-1)).toBe(false);
+    await page.getByRole("tab", { name: "文献库", exact: true }).click();
+    await list.getByText("Solid electrolytes — a review").waitFor();
     // The two papers side by side, the rules they met beneath.
     await list.getByText("DOI 10.1016/j.jpowsour.2020.1").waitFor();
     await list.getByText("无标识").waitFor();
@@ -242,7 +254,7 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
         request: { pair_id: pair.pair_id, keep: kept },
       },
     ]);
-    await page.getByText("最近一次扫描未发现疑似重复。").waitFor();
+    await page.getByText("文献库中未发现疑似重复。").waitFor();
 
     // 扫一遍: one scan task, the button busy while it runs.
     await page.getByRole("button", { name: "开始扫描", exact: true }).click();

@@ -9,6 +9,7 @@ import { titleText, type TitlePart } from "../../reading/title.js";
 import { archiveStrings, problemPhrase, statusLabels } from "../strings.js";
 import { sourceName, STAGES } from "./acquisition-wording.js";
 import { failureReason } from "./failure-words.js";
+import { initiatorName } from "./initiator.js";
 import { metadataTitleParts } from "./library.js";
 import { canonicalStep, stepName } from "./live-steps.js";
 import { shownOperatorName } from "./operator-names.js";
@@ -95,20 +96,6 @@ export const taskNameText = (parts: TaskNameParts): string =>
     .filter(Boolean)
     .join(" · ");
 
-export function initiatorName({ kind, name }: TaskInitiator): string {
-  switch (kind) {
-    case "person":
-      return "本人";
-    case "agent":
-      return name ?? "Agent";
-    case "command-line":
-      return "命令行";
-    case "system":
-      return "系统";
-    default:
-      return "未记录";
-  }
-}
 /** A choice of the filter: `agent:Antigravity` as the service writes it. */
 export function initiatorKeyName(key: string): string {
   const at = key.indexOf(":"),

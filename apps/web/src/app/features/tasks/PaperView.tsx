@@ -98,7 +98,8 @@ export function PaperView({
       foot={
         <>
           <p className="browser-control-note">
-            点过程中的任一步，或用 ← → 逐步回看
+            点过程中的任一步
+            <span className="picture-keys">，或用 ← → 逐步</span>回看
           </p>
           {session ? (
             <Button

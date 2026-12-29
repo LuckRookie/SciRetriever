@@ -11,6 +11,7 @@ import {
   Dialog,
   ErrorNotice,
   LocalTime,
+  SegmentedControl,
   Skeleton,
   useToast,
 } from "../../components/index.js";
@@ -348,6 +349,61 @@ function ScanSummary({
   ) : null;
 }
 
+const readPage = (
+  api: ReturnType<typeof useApi>,
+  scope: Scope,
+  cursor: string | null,
+  signal: AbortSignal,
+) =>
+  api.query(
+    "duplicates",
+    { cursor, limit: 50, in_library: scope === "library" },
+    signal,
+  );
+/** Of papers in 文献库 only, or of those in 文献池 too. */
+type Scope = "library" | "all";
+const NONE: Readonly<Record<Scope, string>> = {
+  library: "文献库中未发现疑似重复。",
+  all: "最近一次扫描未发现疑似重复。",
+};
+function Toolbar({
+  scanning,
+  pending,
+  onScan,
+  scope,
+  onScope,
+  listing,
+  pairs,
+}: {
+  scanning: boolean;
+  pending: boolean;
+  onScan: () => void;
+  scope: Scope;
+  onScope: (scope: Scope) => void;
+  listing: Listing | undefined;
+  pairs: number | null;
+}) {
+  return (
+    <div className="dups-toolbar">
+      <div className="dups-tools">
+        <Button isDisabled={scanning || pending} onPress={onScan}>
+          {scanning ? "正在扫描" : "开始扫描"}
+        </Button>
+        <SegmentedControl
+          label="列出的范围"
+          value={scope}
+          onChange={(next) => onScope(next === "all" ? "all" : "library")}
+          items={[
+            { id: "library", label: "文献库" },
+            { id: "all", label: "含文献池" },
+          ]}
+        />
+      </div>
+      <ScanSummary listing={listing} pairs={pairs} />
+    </div>
+  );
+}
+
 /**
  * 疑似重复, a page of its own from “⋯” of 任务 (page specs “疑似重复”; ADR 0079 §2):
  * a scan of the whole library, on request, lists pairs that may be one
@@ -372,13 +428,13 @@ export default function Duplicates() {
     started ||
     (Array.isArray((active.data as JsonRecord | undefined)?.tasks) &&
       ((active.data as JsonRecord).tasks as unknown[]).some(isScan));
+  // Papers of the pool are not to be tidied up unless a person wants to.
+  const [scope, setScope] = useState<Scope>("library");
   const listing = useInfiniteQuery({
-    queryKey: [...key, "list"],
+    queryKey: [...key, "list", scope],
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam, signal }) =>
-      readListing(
-        await api.query("duplicates", { cursor: pageParam, limit: 50 }, signal),
-      ),
+      readListing(await readPage(api, scope, pageParam, signal)),
     getNextPageParam: (page) => page.next_cursor,
     // While a scan runs, the list is read again to take the new one.
     refetchInterval: (query) => pacedInterval(query, scanning ? 5000 : false),
@@ -443,15 +499,15 @@ export default function Duplicates() {
       }}
       className="dups-page"
     >
-      <div className="dups-toolbar">
-        <Button
-          isDisabled={scanning || scan.isPending}
-          onPress={() => scan.mutate()}
-        >
-          {scanning ? "正在扫描" : "开始扫描"}
-        </Button>
-        <ScanSummary listing={first} pairs={more ? null : pairs.length} />
-      </div>
+      <Toolbar
+        scanning={scanning}
+        pending={scan.isPending}
+        onScan={() => scan.mutate()}
+        scope={scope}
+        onScope={setScope}
+        listing={first}
+        pairs={more ? null : pairs.length}
+      />
       {listing.error || scan.error ? (
         <ErrorNotice
           message={errorMessage(listing.error ?? scan.error)}
@@ -461,9 +517,7 @@ export default function Duplicates() {
       {listing.isPending ? (
         <Skeleton label="正在读取疑似重复" />
       ) : !pairs.length ? (
-        <p className="dups-empty">
-          {first?.scan ? "最近一次扫描未发现疑似重复。" : "尚未扫描。"}
-        </p>
+        <p className="dups-empty">{first?.scan ? NONE[scope] : "尚未扫描。"}</p>
       ) : (
         <ol className="dups-list" aria-label="疑似重复的文献">
           {pairs.map((pair) => (

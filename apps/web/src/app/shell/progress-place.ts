@@ -118,10 +118,10 @@ const NONE: Measured = { clear: 0, covering: false, lift: 0 };
  *   it (Owner 2026-12-12);
  * - giving way to the operation under way: where the open area would meet a
  *   marked one, by the two boxes on screen and no window width, it folds to
- *   its chip, and the chip rises above what it would still cover. On the
- *   task page, which lists the same work, it starts folded. Opened by the
- *   person (`hold`), it stays open until the pointer and the focus have
- *   left it, or a press lands elsewhere.
+ *   its chip, and the chip rises above what it would still cover. Opened by
+ *   the person (`hold`), it stays open until the pointer and the focus have
+ *   left it, or a press lands elsewhere;
+ * - told by the page itself on 任务 and on a task's page (`told`).
  */
 export function useProgressPlace(
   /** It has items. */
@@ -137,6 +137,8 @@ export function useProgressPlace(
   ref: (element: HTMLElement | null) => void;
   style: CSSProperties;
   folded: boolean;
+  /** The page lists the same work, and the person has not opened the area. */
+  told: boolean;
   hold: () => void;
 } {
   const route = useUrlState();
@@ -253,6 +255,7 @@ export function useProgressPlace(
       "--progress-lift": `${measured.lift}px`,
     } as CSSProperties,
     folded: !reader && (measured.covering || tasks) && !held,
+    told: tasks && !held,
     hold: () => setHeld(true),
   };
 }

@@ -217,7 +217,7 @@ const reachable = (scope: Locator) =>
     }),
   );
 
-it("gives way to the selection bar, open only while pressed open, and folds on the task page (page specs “进行中 → 位置与开合”)", async () => {
+it("gives way to the selection bar, open only while pressed open, and shows on the task page only what waits for a person (page specs “进行中 → 位置与开合”)", async () => {
   const w = await nextWorkspace();
   try {
     const { page, area, chip } = await withShow(w);
@@ -248,9 +248,10 @@ it("gives way to the selection bar, open only while pressed open, and folds on t
     await bar.waitFor({ state: "detached" });
     expect(await area.count()).toBe(0);
     await chip.waitFor();
-    // The task page lists the same work: folded there.
+    // The task page lists the work itself, but not what an Agent shows.
     await page.goto(`${w.origin}/?view=task`);
     await chip.waitFor({ timeout: 20_000 });
+    expect(await chip.textContent()).toBe("1 项待查看");
     await page.waitForTimeout(300);
     expect(await area.count()).toBe(0);
     expect(w.errors).toEqual([]);
