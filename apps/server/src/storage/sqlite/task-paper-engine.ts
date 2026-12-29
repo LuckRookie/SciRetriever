@@ -14,6 +14,7 @@ import {
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const {
   NOT_FOUND_SQL,
+  gotSql,
   rowTaskKind,
   taskKindColumnsSql,
   visibleTargetSql,
@@ -38,6 +39,8 @@ const {
 }: typeof import("./task-paper-sources.js") = await import(
   new URL("./task-paper-sources" + suffix, import.meta.url).href
 );
+const { paperTime, papersTime }: typeof import("./task-paper-time.js") =
+  await import(new URL("./task-paper-time" + suffix, import.meta.url).href);
 const { unfinishedSteps }: typeof import("./task-unfinished.js") = await import(
   new URL("./task-unfinished" + suffix, import.meta.url).href
 );
@@ -322,8 +325,12 @@ function causeOf(
   };
 }
 
-/** 0 without success, 1 at work, 2 done, 3 waiting: the order of the page. */
-const RANK = `CASE WHEN t.disposition IN ('failed','interrupted') THEN 0 WHEN t.disposition='skipped' THEN CASE WHEN ${NOT_FOUND_SQL} THEN 0 ELSE 2 END
+/**
+ * 0 without success, 1 at work, 2 done, 3 waiting: the order of the page. A
+ * paper has its PDF from the task however its target ended. Only one that has
+ * a paper is looked up: a discovery's may have a million events.
+ */
+const RANK = `CASE WHEN t.disposition<>'completed' AND t.literature_id IS NOT NULL AND ${gotSql("t")} IS NOT NULL THEN 2 WHEN t.disposition IN ('failed','interrupted') THEN 0 WHEN t.disposition='skipped' THEN CASE WHEN ${NOT_FOUND_SQL} THEN 0 ELSE 2 END
     WHEN t.disposition='completed' THEN 2 WHEN t.stage='queued' THEN 3 ELSE 1 END`;
 const targetSql = `SELECT t.job_id,t.target_id,t.ordinal,t.disposition,
       COALESCE(t.literature_id,json_extract(j.selector_json,'$.request.operations['||t.ordinal||'].request.literature_id'),
@@ -347,10 +354,9 @@ function presentPaper(
       ? undefined
       : db
           .prepare(
-            `SELECT json_extract(payload_json,'$.result.source') AS source,json_extract(payload_json,'$.result.stage') AS stage
-       FROM execution_events INDEXED BY task_event_target WHERE job_id=? AND json_extract(payload_json,'$.target_id')=? AND kind='pdf-source-result' ORDER BY sequence DESC LIMIT 1`,
+            `SELECT ${gotSql("t")} AS source,${gotSql("t", "stage")} AS stage FROM execution_targets t WHERE t.target_id=?`,
           )
-          .get(row.job_id!, target_id);
+          .get(target_id);
   return {
     target_id,
     literature_id: text(row.literature_id),
@@ -365,7 +371,7 @@ function presentPaper(
               .get(row.literature_id!)?.title,
           ),
     state,
-    skipped: state === "done" && row.disposition === "skipped",
+    skipped: state === "done" && row.disposition === "skipped" && !got?.source,
     via: got?.source
       ? {
           source: String(got.source),
@@ -384,15 +390,11 @@ function presentPaper(
     started_at: runs[0]?.started_at ?? null,
     finished_at:
       state === "running" ? null : (runs.at(-1)?.finished_at ?? null),
-    elapsed_ms: runs.reduce(
-      (sum, run) =>
-        sum +
-        elapsed(
-          run.started_at,
-          run.finished_at ?? (state === "running" ? now : run.started_at),
-        ),
-      0,
-    ),
+    elapsed_ms: paperTime(db, {
+      ...{ job_id: String(row.job_id), target_id, kind, now },
+      literature_id: text(row.literature_id),
+      running: state === "running",
+    }),
   };
 }
 function jobKind(db: DatabaseSync, job: string): TaskKind | null {
@@ -413,27 +415,30 @@ export interface TaskPapersRequest {
   readonly via?: string | null;
   readonly now: string;
 }
-/** The source a paper of a PDF task was obtained from: of its last result. */
-const VIA_SQL = `(SELECT json_extract(e.payload_json,'$.result.source') FROM execution_events e INDEXED BY task_event_target
-    WHERE e.job_id=p.job_id AND json_extract(e.payload_json,'$.target_id')=+p.target_id AND e.kind='pdf-source-result' ORDER BY e.sequence DESC LIMIT 1)`;
 /** How long the papers took that are over; those with nothing to do are left out. */
-function papersElapsed(db: DatabaseSync, job: string) {
-  const row = db
-    .prepare(
-      `SELECT count(*) AS n,avg(ms) AS average,max(ms) AS longest FROM (
-         SELECT sum(max(0,(julianday(a.finished_at)-julianday(a.started_at))*86400000)) AS ms
+const papersElapsed = (
+  db: DatabaseSync,
+  job_id: string,
+  kind: TaskKind,
+  now: string,
+) =>
+  papersTime(
+    db,
+    { job_id, kind, now },
+    db
+      .prepare(
+        `SELECT t.target_id,t.literature_id,count(*)||':'||max(a.finished_at) AS runs
          FROM execution_targets t JOIN execution_attempts a ON a.target_id=t.target_id
          WHERE t.job_id=? AND ${visibleTargetSql("t")} AND a.finished_at IS NOT NULL
-           AND (t.disposition='completed' OR ${RANK}=0) GROUP BY t.target_id)`,
-    )
-    .get(job)!;
-  return Number(row.n) > 1
-    ? {
-        average_ms: Math.round(Number(row.average)),
-        longest_ms: Math.round(Number(row.longest)),
-      }
-    : null;
-}
+           AND (t.disposition='completed' OR ${RANK}=0) GROUP BY t.target_id`,
+      )
+      .all(job_id)
+      .map((row) => ({
+        target_id: String(row.target_id),
+        literature_id: text(row.literature_id),
+        runs: String(row.runs),
+      })),
+  );
 /** A task's papers, those without success first; null for a task that is not there. */
 export function readTaskPapers(
   db: DatabaseSync,
@@ -453,7 +458,7 @@ export function readTaskPapers(
     .all(job_id);
   const rows = db
     .prepare(
-      `SELECT * FROM (${targetSql}) p WHERE ${request.unsuccessful ? "rank=0 AND " : ""}(rank,ordinal)>(?,?) ${request.via ? `AND ${VIA_SQL}=?` : ""} ORDER BY rank,ordinal LIMIT ?`,
+      `SELECT * FROM (${targetSql}) p WHERE ${request.unsuccessful ? "rank=0 AND " : ""}(rank,ordinal)>(?,?) ${request.via ? `AND ${gotSql("p")}=?` : ""} ORDER BY rank,ordinal LIMIT ?`,
     )
     .all(
       job_id,
@@ -486,7 +491,7 @@ export function readTaskPapers(
       ),
     total: ranked.reduce((sum, row) => sum + Number(row.n), 0),
     unsuccessful: Number(ranked.find((row) => row.rank === 0)?.n ?? 0),
-    elapsed: after ? null : papersElapsed(db, job_id),
+    elapsed: after ? null : papersElapsed(db, job_id, kind, request.now),
     after:
       rows.length > limit && last
         ? { rank: Number(last.rank), ordinal: Number(last.ordinal) }

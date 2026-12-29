@@ -13,6 +13,7 @@ import {
   type TaskPageRead,
 } from "../src/storage/sqlite/task-page-engine.js";
 import { presentBrowserSteps } from "../src/application/browser-steps.js";
+import { TaskDetailCache } from "../src/storage/sqlite/task-detail-engine.js";
 import { runArchiveStorage } from "../src/storage/sqlite/archive-engine.js";
 import { NOW, SELECTORS, at, taskPageCatalog } from "./task-page-fixture.js";
 
@@ -722,6 +723,9 @@ it("narrows a PDF task's papers to those one source gave, by its last result, an
       { target_id: `get-${n}`, result: { source, stage: "public-web" } },
       minute,
     );
+  // The time is that of the sources asked, not of the run.
+  for (const [n, minutes] of [1, 5, 3, 7].entries())
+    catalog.attempt("get", n, "arxiv", "miss", { finished_at: at(minutes) });
   result(0, "arxiv", 1);
   result(1, "arxiv", 1);
   result(1, "sci-hub", 5);
@@ -750,6 +754,275 @@ it("narrows a PDF task's papers to those one source gave, by its last result, an
     average_ms: 4 * 60_000,
     longest_ms: 7 * 60_000,
   });
+});
+
+it("leaves a paper in 最近删除 out of every number of its task", () => {
+  const catalog = taskPageCatalog();
+  const papers = Array.from({ length: 4 }, id);
+  papers.forEach((paper, n) => catalog.paper(paper, `Paper ${n}`));
+  catalog.job("get", {
+    selector: SELECTORS.pdf,
+    created: 0,
+    finished: 9,
+    targets: [
+      { literature: papers[0]!, minutes: 1 },
+      { literature: papers[1]!, minutes: 3 },
+      { literature: papers[2]!, minutes: 50 },
+      { literature: papers[3]!, disposition: "skipped", minutes: 70 },
+    ],
+  });
+  for (const [n, literature_id] of papers.entries()) {
+    const got = n < 3;
+    catalog.attempt("get", n, "sci-hub", "miss", {
+      finished_at: at([1, 3, 50, 70][n]!),
+    });
+    catalog.event("get", "pdf-source-result", {
+      target_id: `get-${n}`,
+      result: {
+        ...{ schema_version: 1, literature_id, finished_at: at(n + 1) },
+        result: got ? "obtained" : "not-obtained",
+        source: got ? "sci-hub" : null,
+        stage: got ? "public-web" : null,
+        receipt_id: got ? `receipt-${n}` : null,
+        technical_details: { diagnostics: [] },
+      },
+    });
+  }
+  catalog.event("get", "attempt-skipped", {
+    target_id: "get-3",
+    failure: { code: "pdf-not-found" },
+  });
+  const cache = new TaskDetailCache();
+  const numbers = () => {
+    const { db } = catalog;
+    const kept = cache.read(db, "fixture", "get", NOW, false, () => {});
+    if (kept.status !== "ok") throw new Error(kept.status);
+    const result = summaries(catalog, "get")[0]!.result;
+    const list = (via: string | null) =>
+      read(catalog, {
+        ...{ op: "papers" as const, job_id: "get", limit: 50, via },
+        ...{ after: null, unsuccessful: false, now: NOW },
+      })!;
+    const { pdf } = kept.detail.source_results;
+    return {
+      result: result.type === "pdf" && [result.obtained, result.not_found],
+      sources: pdf && [pdf.obtained, pdf.not_obtained, pdf.documents],
+      listed: list("sci-hub").items.length,
+      longest: list(null).elapsed?.longest_ms,
+    };
+  };
+  expect(numbers()).toEqual({
+    ...{ result: [3, 1], sources: [3, 1, 4], listed: 3 },
+    longest: 70 * 60_000,
+  });
+  for (const paper of papers.slice(2))
+    catalog.db
+      .prepare("INSERT INTO library_trash VALUES(?,?,'local:test')")
+      .run(paper, NOW);
+  expect(numbers()).toEqual({
+    ...{ result: [2, 0], sources: [2, 0, 2], listed: 2 },
+    longest: 3 * 60_000,
+  });
+});
+
+it("counts as obtained what its sources gave: once after a retry, and also where the run stopped just after", () => {
+  const catalog = taskPageCatalog();
+  const papers = Array.from({ length: 6 }, id);
+  papers.forEach((paper, n) => catalog.paper(paper, `Paper ${n}`));
+  catalog.job("get", {
+    selector: SELECTORS.pdf,
+    status: "cancelled",
+    created: 0,
+    finished: 9,
+    targets: [
+      { literature: papers[0]! },
+      // Obtained from one source, and from another by the retry.
+      { literature: papers[1]! },
+      // The PDF was kept, then the service stopped: it has one, so it is skipped.
+      { literature: papers[2]!, disposition: "skipped" },
+      { literature: papers[3]!, disposition: "interrupted" },
+      { literature: papers[4]!, disposition: "pending" },
+      // It had its PDF before.
+      { literature: papers[5]!, disposition: "skipped" },
+    ],
+  });
+  const got = (n: number, source: string | null) =>
+    catalog.event("get", "pdf-source-result", {
+      target_id: `get-${n}`,
+      result: {
+        ...{ schema_version: 1, literature_id: papers[n]!, finished_at: at(n) },
+        result: source ? "obtained" : "not-obtained",
+        source,
+        stage: source ? "public-web" : null,
+        receipt_id: source ? `receipt-${n}` : null,
+        technical_details: { diagnostics: [] },
+      },
+    });
+  got(0, "arxiv");
+  got(1, "arxiv");
+  got(1, "sci-hub");
+  got(2, "sci-hub");
+  // A later look that found nothing does not take the PDF away.
+  got(2, null);
+  got(3, "arxiv");
+  got(4, "sci-hub");
+  const { result } = summaries(catalog, "get")[0]!;
+  expect(result).toEqual({
+    ...{ type: "pdf", obtained: 5, not_found: 0, skipped: 1, failed: 0 },
+  });
+  const { items, unsuccessful } = allPapers(catalog, "get");
+  expect(unsuccessful).toBe(0);
+  const listed = new Map<string | undefined, number>();
+  for (const { via, skipped, state } of items) {
+    expect(state).toBe("done");
+    expect(skipped).toBe(!via);
+    listed.set(via?.source, (listed.get(via?.source) ?? 0) + 1);
+  }
+  const kept = new TaskDetailCache().read(
+    ...([catalog.db, "fixture", "get", NOW, false, () => {}] as const),
+  );
+  if (kept.status !== "ok") throw new Error(kept.status);
+  const { pdf } = kept.detail.source_results;
+  expect(pdf!.sources.map((one) => [one.source, one.obtained])).toEqual([
+    ["arxiv", listed.get("arxiv")],
+    ["sci-hub", listed.get("sci-hub")],
+  ]);
+  expect(pdf!.sources.reduce((sum, one) => sum + one.obtained, 0)).toBe(
+    result.type === "pdf" && result.obtained,
+  );
+});
+
+it("tells how long a paper was worked on without the waiting in between, and nothing where that is not known", () => {
+  const catalog = taskPageCatalog();
+  const HOURS = 180;
+  const papers = Array.from({ length: 7 }, id);
+  papers.forEach((paper, n) => catalog.paper(paper, `Paper ${n}`));
+  catalog.job("get", {
+    selector: SELECTORS.pdf,
+    status: "cancelled",
+    created: 0,
+    finished: HOURS,
+    // Every run lay open for hours.
+    targets: papers.map((literature, n) => ({
+      literature,
+      minutes: HOURS,
+      ...(n === 6 ? { disposition: "pending", stage: "acquisition" } : {}),
+    })),
+  });
+  const ask = (n: number, from: number, to: number, more = {}) =>
+    catalog.attempt("get", n, "sci-hub", "miss", {
+      ...{ started_at: at(from), finished_at: at(to), ...more },
+    });
+  const browser = { stage: "browser", source: "browser" };
+  const queue = (n: number, minute: number) =>
+    ask(n, minute, minute, {
+      ...{ ...browser, result: "escalated", requested: false },
+    });
+  const session = (n: number, from: number, to: number | null) =>
+    catalog.db
+      .prepare(
+        "INSERT INTO agent_sessions(session_id,role,provider,model,actor,job_id,literature_id,subject_json,status,started_at,finished_at) VALUES(?,'browser','p','m','a','get',?,'{}',?,?,?)",
+      )
+      .run(
+        `session-${n}`,
+        papers[n]!,
+        to === null ? "running" : "completed",
+        at(from),
+        to === null ? null : at(to),
+      );
+  // 0: two sources at a time, and a third an hour later.
+  ask(0, 0, 2);
+  ask(0, 1, 3);
+  ask(0, 63, 64);
+  // 1: the browser from when it had its place.
+  ask(1, 0, 1);
+  queue(1, 1);
+  ask(1, 90, 92, browser);
+  // 2 and 3: recorded from the line on, the Agent's session kept or not.
+  for (const n of [2, 3]) {
+    ask(n, 0, 1);
+    queue(n, 1);
+    ask(n, 1, 120, browser);
+  }
+  session(2, 116, 120);
+  // 4: the service stopped in the middle; its run ends when it came back.
+  ask(4, 0, 1);
+  catalog.db.exec(
+    "UPDATE execution_attempts SET status='unknown' WHERE target_id='get-4'",
+  );
+  // 5: it never had its place.
+  ask(5, 0, 1);
+  queue(5, 1);
+  ask(5, 1, 170, { ...browser, requested: false });
+  // 6: at work, in line for the browser.
+  ask(6, 0, 1);
+  queue(6, 1);
+  const page = () =>
+    read(catalog, {
+      ...{ op: "papers" as const, job_id: "get", limit: 50, after: null },
+      ...{ unsuccessful: false, now: at(HOURS) },
+    })!;
+  const minutes = () =>
+    new Map(
+      page().items.map(({ target_id, elapsed_ms }) => [
+        Number(target_id.slice(4)),
+        elapsed_ms === null ? null : elapsed_ms / 60_000,
+      ]),
+    );
+  expect([...minutes()].sort(([a], [b]) => a - b)).toEqual([
+    [0, 4],
+    [1, 3],
+    [2, 5],
+    [3, null],
+    [4, null],
+    [5, 1],
+    [6, null],
+  ]);
+  // Those not known are not in the average.
+  expect(page().elapsed).toEqual({
+    average_ms: ((4 + 3 + 5 + 1) / 4) * 60_000,
+    longest_ms: 5 * 60_000,
+  });
+  session(6, 175, null);
+  expect(minutes().get(6)).toBe(1 + 5);
+});
+
+it("counts the steps of a full text, not the wait between its parsing and its translation", () => {
+  const catalog = taskPageCatalog();
+  const papers = Array.from({ length: 3 }, id);
+  papers.forEach((paper, n) => catalog.paper(paper, `Paper ${n}`));
+  catalog.job("read", {
+    selector: SELECTORS.archive,
+    created: 0,
+    finished: 100,
+    targets: [
+      { literature: papers[0]!, minutes: 100 },
+      { literature: papers[1]!, minutes: 100 },
+      { literature: papers[2]!, minutes: 6 },
+    ],
+  });
+  const step = (n: number, name: string, minutes: number) =>
+    catalog.db
+      .prepare(
+        "INSERT INTO task_steps VALUES('read',?,'asset',?,'done',NULL,0,0,0,?,?)",
+      )
+      .run(papers[n]!, name, minutes * 60_000, at(100));
+  step(0, "parse", 2);
+  step(0, "proofread", 5);
+  // Parsing that keeps no step of its own ends when the text is there.
+  catalog.event("read", "archive-lane1-published", { target_id: "read-1" }, 3);
+  step(1, "translate-zh-CN", 4);
+  // Two steps at a time took no longer than the run.
+  step(2, "translate-zh-CN", 5);
+  step(2, "align-zh-CN", 4);
+  const { items, elapsed } = read(catalog, {
+    ...{ op: "papers" as const, job_id: "read", limit: 50, after: null },
+    ...{ unsuccessful: false, now: NOW },
+  })!;
+  expect(items.map(({ elapsed_ms }) => elapsed_ms! / 60_000)).toEqual([
+    7, 7, 6,
+  ]);
+  expect(elapsed?.longest_ms).toBe(7 * 60_000);
 });
 
 const process = (catalog: Catalog, job_id: string, now = NOW) => {

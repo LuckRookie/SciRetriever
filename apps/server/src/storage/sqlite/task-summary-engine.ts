@@ -217,6 +217,21 @@ export const NOT_FOUND_SQL = `COALESCE((
     WHERE e.job_id=t.job_id AND json_extract(e.payload_json,'$.target_id')=+t.target_id
       AND e.kind='attempt-skipped' ORDER BY e.sequence DESC LIMIT 1),0)`;
 
+/**
+ * Where a paper of a PDF task was obtained from, by its last delivery: as
+ * 按来源 counts it (`TaskSourceAggregation`), so that both name the same
+ * papers. Null for none. Its target may say something else: a run that
+ * stopped after the PDF was kept finds the paper has one and skips it.
+ */
+export const gotSql = (target: string, field: "source" | "stage" = "source") =>
+  `(SELECT COALESCE(json_extract(got.payload_json,'$.result.${field}'),json_extract(got.payload_json,'$.attempt.${field}'))
+    FROM execution_events got INDEXED BY task_event_target
+    WHERE got.job_id=${target}.job_id AND json_extract(got.payload_json,'$.target_id')=+${target}.target_id
+      AND (got.kind='pdf-source-result' AND json_extract(got.payload_json,'$.result.source') IS NOT NULL
+        OR got.kind='acquisition-attempt' AND json_extract(got.payload_json,'$.attempt.result')='hit'
+          AND json_extract(got.payload_json,'$.attempt.source')<>'doi-resolution')
+    ORDER BY got.kind='pdf-source-result' DESC,got.sequence DESC LIMIT 1)`;
+
 const record = (value: unknown) =>
   value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 function discoveryResult(db: DatabaseSync, jobId: string): TaskResult {
@@ -287,21 +302,22 @@ function taskResult(
   const targets: TaskResult = { type: "targets", ...ends };
   switch (kind) {
     case "acquire-pdf": {
-      const not_found = ends.skipped
-        ? Number(
-            db
-              .prepare(
-                `SELECT coalesce(sum(${NOT_FOUND_SQL}),0) AS n FROM execution_targets t WHERE t.job_id=? AND t.disposition='skipped' AND ${visibleTargetSql("t")}`,
-              )
-              .get(job.job_id)!.n,
-          )
-        : 0;
+      // Those obtained whose target ended otherwise count as obtained.
+      const row = db
+        .prepare(
+          `SELECT coalesce(sum(got),0) AS got,coalesce(sum(got AND disposition='skipped'),0) AS skipped,
+             coalesce(sum(got AND disposition IN ('failed','interrupted')),0) AS failed,coalesce(sum(NOT got AND missed),0) AS missed
+           FROM (SELECT t.disposition,${gotSql("t")} IS NOT NULL AS got,t.disposition='skipped' AND ${NOT_FOUND_SQL} AS missed
+             FROM execution_targets t WHERE t.job_id=? AND COALESCE(t.disposition,'pending')<>'completed' AND ${visibleTargetSql("t")})`,
+        )
+        .get(job.job_id)!;
+      const not_found = Number(row.missed);
       return {
         type: "pdf",
-        obtained: ends.completed,
+        obtained: ends.completed + Number(row.got),
         not_found,
-        skipped: ends.skipped - not_found,
-        failed: ends.failed,
+        skipped: ends.skipped - Number(row.skipped) - not_found,
+        failed: ends.failed - Number(row.failed),
       };
     }
     case "full-text": {

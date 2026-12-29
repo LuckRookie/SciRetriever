@@ -64,7 +64,10 @@ export function StepTable({
   // Steps that ran at the same time: their sum is not the task's time.
   const sum = steps.reduce((total, { elapsed_ms }) => total + elapsed_ms, 0);
   const used = usageText(usage, running);
-  const together = steps.length > 1 && sum > paper.elapsed_ms * 1.05 + 1000;
+  const together =
+    steps.length > 1 &&
+    paper.elapsed_ms !== null &&
+    sum > paper.elapsed_ms * 1.05 + 1000;
   return (
     <>
       <table className="step-table">

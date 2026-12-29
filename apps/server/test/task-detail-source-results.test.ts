@@ -1219,3 +1219,58 @@ it("keeps the original diagnostic order and limits after spilled open records fi
     await database.close();
   }
 });
+
+it("leaves a paper in 最近删除 out of a task's sources, also of a kept checkpoint, and counts it again once restored", async () => {
+  const fixture = await sidecarFixture();
+  try {
+    const { jobId, file, events, read, sql, appendEvents } = fixture;
+    const paper = (n: number) =>
+      `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const of = (n: number): Event[] => [
+      attempt(`t${n}`, "wiley", "miss", true, "http-503"),
+      attempt(`t${n}`, "elsevier", "hit", true),
+      publication(`t${n}`, "elsevier"),
+    ];
+    // An event from before events had a target names its paper alone.
+    const { result } = publication("t3", "wiley").payload as { result: object };
+    const old: Event = {
+      kind: "pdf-source-result",
+      payload: { result: { ...result, literature_id: paper(3) } },
+    };
+    sql((db) => {
+      db.exec("PRAGMA foreign_keys=OFF");
+      for (const n of [1, 2, 3])
+        db.prepare(
+          "INSERT INTO execution_targets(target_id,job_id,ordinal,literature_id,stage,disposition) VALUES(?,?,?,?,'completed','completed')",
+        ).run(`t${n}`, jobId, n, paper(n));
+    });
+    appendEvents(events.length, [...of(1), ...of(2), old]);
+    const pdf = async () => (await read()).detail.source_results;
+    const all = full(jobId, [...events, ...of(1), ...of(2), old]);
+    expect(await pdf()).toEqual(all);
+    await stat(file);
+
+    const trash = (n: number) =>
+      sql((db) => {
+        db.exec("PRAGMA foreign_keys=OFF");
+        db.prepare("INSERT INTO library_trash VALUES(?,?,'local:test')").run(
+          paper(n),
+          at,
+        );
+      });
+    trash(2);
+    expect(await pdf()).toEqual(full(jobId, [...events, ...of(1), old]));
+    trash(3);
+    const left = full(jobId, [...events, ...of(1)]);
+    expect(await pdf()).toEqual(left);
+    // Kept so: the next worker reads nothing of the task's events again.
+    const kept = await read();
+    expect(kept.detail.source_results).toEqual(left);
+    expect(kept.rows_read).toBe(0);
+
+    sql((db) => db.exec("DELETE FROM library_trash"));
+    expect(await pdf()).toEqual(all);
+  } finally {
+    await fixture.close();
+  }
+});

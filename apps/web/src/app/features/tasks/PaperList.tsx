@@ -74,11 +74,14 @@ export function PaperList({
             ),
             { target_id: target } = paper,
             current = chosen === target;
+          // Not known where it stands in line, or stopped with the service.
           const spent =
-            paper.elapsed_ms +
-            (paper.state === "running"
-              ? Math.max(0, now - query.dataUpdatedAt)
-              : 0);
+            paper.elapsed_ms === null
+              ? null
+              : paper.elapsed_ms +
+                (paper.state === "running"
+                  ? Math.max(0, now - query.dataUpdatedAt)
+                  : 0);
           return (
             <li key={target} data-open={(inPlace && current) || undefined}>
               <button
@@ -95,7 +98,9 @@ export function PaperList({
                   <RichTitle parts={metadataTitleParts(paper.title)} />
                 </strong>
                 <span data-tone={tone}>{text}</span>
-                {paper.state === "queued" || paper.skipped ? null : (
+                {paper.state === "queued" ||
+                paper.skipped ||
+                spent === null ? null : (
                   <small>{duration(spent)}</small>
                 )}
               </button>

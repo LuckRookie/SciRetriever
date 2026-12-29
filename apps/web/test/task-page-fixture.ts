@@ -260,7 +260,7 @@ export async function serveTasks(page: Page, scene: TaskScene) {
           : papers.filter((one) => !via || one.via?.source === via);
       const times = papers
         .filter(({ state }) => state === "done" || state === "unsuccessful")
-        .map(({ elapsed_ms }) => elapsed_ms);
+        .flatMap(({ elapsed_ms }) => elapsed_ms ?? []);
       return route.fulfill({
         json: {
           items: wanted.slice(from, from + limit),

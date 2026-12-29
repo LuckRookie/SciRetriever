@@ -3,10 +3,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { parseLiterature, parseLiteratureId } from "@sciretriever/contracts";
+import {
+  parseLiterature,
+  parseLiteratureId,
+  type AcquisitionAttempt,
+} from "@sciretriever/contracts";
+import { BrowserArticleScheduler } from "../src/entry/browser-scheduler.js";
 import {
   BrowserDeliveryScheduler,
   BrowserDeliveryStaleGenerationError,
+  BrowserSessionBroker,
   EntryPdfAcquisitionService,
   type PdfAcquisitionRequest,
 } from "../src/entry/pdf-acquisition.js";
@@ -166,6 +172,114 @@ describe("shared Browser delivery scheduler", () => {
 });
 
 describe("completion acquisition cohorts", () => {
+  it("says an article has its place in the browser only once it is opened, not while it stands in line", async () => {
+    const admitted: string[] = [];
+    const release = deferred(),
+      opened = deferred();
+    const broker = new BrowserSessionBroker(
+      () => ({
+        openArticle: async () => {
+          opened.resolve();
+          await release.promise;
+          throw new Error("fixture page");
+        },
+        deliverCandidate: () => Promise.reject(new Error("unused")),
+        close: async () => undefined,
+      }),
+      new BrowserArticleScheduler({ sessions: 1, workers: 1 }),
+    );
+    const deliver = (name: string, n: number) => {
+      const literature_id = parseLiteratureId(
+        `00000000-0000-0000-0000-00000000770${n}`,
+      );
+      const { signal } = new AbortController();
+      return broker.deliver(
+        { literature_id, signal } as PdfAcquisitionRequest,
+        (host) =>
+          host.deliverCandidate({
+            ...{ literature_id, signal, generation: 0 },
+            ...{ start_url: null, metadata_snapshot: { revision: 1 } },
+          } as unknown as Parameters<typeof host.deliverCandidate>[0]),
+        () => admitted.push(name),
+      );
+    };
+    const both = [deliver("first", 1), deliver("second", 2)];
+    await opened.promise;
+    expect(admitted).toEqual(["first"]);
+    release.resolve();
+    await Promise.all(both);
+    expect(admitted).toEqual(["first", "second"]);
+    await broker.close();
+  });
+
+  it("records the browser's work on a paper from when it had its place", async () => {
+    const home = await mkdtemp(join(tmpdir(), "sciretriever-browser-line-"));
+    const app = await createApplication(home, {});
+    const source = {
+      source_name: BROWSER_ROUTE_NAME,
+      ready: false,
+      discover: async () => [],
+    };
+    const service = new EntryPdfAcquisitionService({
+      registry: new PublicAcquisitionRegistry([source], [BROWSER_ROUTE_NAME]),
+      network_budget: app.networkBudget,
+      transfers: app.execution!.transfers,
+      acceptance: app.execution!.acceptance,
+      // One at a time: the second waits for the whole of the first.
+      browser_host: () => ({
+        deliverCandidate: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          return {
+            kind: "refused",
+            code: "browser-agent-no-viable-path",
+            reason: "No route in fixture",
+            retryable: false,
+          };
+        },
+        close: async () => {},
+      }),
+    });
+    try {
+      const spans: (readonly [number, number])[] = [];
+      const requests = [];
+      for (const n of [1, 2]) {
+        const id = parseLiteratureId(`00000000-0000-0000-0000-00000000780${n}`);
+        await app.database.putLiterature(
+          parseLiterature({
+            ...FIXTURE_LITERATURE,
+            literature_id: id,
+            meta_literature_id: randomUUID(),
+          }),
+        );
+        requests.push({
+          literature_id: id,
+          detail: await app.library.detail(id),
+          metadata_snapshot: (await app.database.currentFacts(id))!
+            .metadata_snapshot,
+          signal: new AbortController().signal,
+          on_attempt: async (attempt: AcquisitionAttempt) => {
+            if (attempt.stage === "browser" && attempt.result !== "escalated")
+              spans.push([
+                Date.parse(attempt.started_at),
+                Date.parse(attempt.finished_at),
+              ]);
+          },
+        });
+      }
+      await service.acquireCohort(requests);
+      const [first, second] = spans.sort((a, b) => a[0] - b[0]);
+      expect(spans).toHaveLength(2);
+      expect(second![0] - first![0]).toBeGreaterThanOrEqual(290);
+      expect(second![1] - second![0]).toBeLessThan(
+        second![1] - first![0] - 250,
+      );
+    } finally {
+      await service.close();
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])(
     "notifies a fast Browser result and drains siblings when observer fails=%s",
     async (failObserver) => {

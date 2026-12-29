@@ -341,8 +341,11 @@ const taskPaper = obj({
   unfinished: nullable(arr(code)),
   started_at: nullable(at),
   finished_at: nullable(at),
-  /** Time at work: a retry adds to it, the wait before it does not. */
-  elapsed_ms: count,
+  /**
+   * Time at work, its sources asked or its steps done: a retry adds to it, no
+   * wait does. Null where the records do not tell the two apart.
+   */
+  elapsed_ms: nullable(count),
 });
 export type TaskPaper = Infer<typeof taskPaper>;
 const taskPaperPage = obj({
@@ -351,7 +354,7 @@ const taskPaperPage = obj({
   unsuccessful: count,
   /**
    * The time at work of the papers done or without success, in `elapsed_ms`;
-   * null for fewer than two of them, and after the first page.
+   * null where it is known of fewer than two, and after the first page.
    */
   elapsed: nullable(obj({ average_ms: count, longest_ms: count })),
   next_cursor: nullable(str()),

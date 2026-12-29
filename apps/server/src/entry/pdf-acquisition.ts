@@ -265,6 +265,8 @@ export class BrowserSessionBroker {
       host: BrowserSessionHost,
       signal: AbortSignal,
     ) => Promise<BrowserDeliveryResult>,
+    /** It has its place in the browser: until then it stood in line. */
+    onAdmitted: () => void = () => undefined,
   ): Promise<BrowserDeliveryResult | null> {
     if (this.closed)
       throw new DOMException("Browser broker closed", "InvalidStateError");
@@ -274,7 +276,11 @@ export class BrowserSessionBroker {
     if (open)
       return action(
         {
-          deliverCandidate: (input) => this.articles.deliver(input, open),
+          deliverCandidate: (input) =>
+            this.articles.deliver(input, (admitted) => {
+              onAdmitted();
+              return open(admitted);
+            }),
           close: () => host.close(),
         },
         request.signal,
@@ -284,6 +290,7 @@ export class BrowserSessionBroker {
       request.generation ?? 0,
       request.signal,
       async () => {
+        onAdmitted();
         const controller = new AbortController();
         const cancel = () => controller.abort();
         request.signal.addEventListener("abort", cancel, { once: true });
@@ -1081,7 +1088,8 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
     priorFailure: AcquisitionBatchFailure | null,
     context: AcquisitionContext,
   ): Promise<PdfAcquisitionOutcome> {
-    const startedAt = new Date().toISOString();
+    // The wait for a place is not the browser's work on the paper.
+    let startedAt: string | null = null;
     let requested = false;
     let outcome: PdfAcquisitionOutcome | undefined;
     const markRequested = () => {
@@ -1107,6 +1115,7 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
           priorFailure,
           context,
           markRequested,
+          () => (startedAt ??= new Date().toISOString()),
         ),
       );
       return outcome;
@@ -1118,11 +1127,12 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
           : outcome?.kind === "route-failure"
             ? outcome.failure.code
             : "browser-delivery-failed";
+      const finishedAt = new Date().toISOString();
       await this.recordAttempt(request, context, {
         stage: "browser",
         source: "browser",
-        started_at: startedAt,
-        finished_at: new Date().toISOString(),
+        started_at: startedAt ?? finishedAt,
+        finished_at: finishedAt,
         requested,
         result:
           outcome?.kind === "acquired"
@@ -1144,6 +1154,7 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
     priorFailure: AcquisitionBatchFailure | null,
     context: AcquisitionContext,
     onRequestDispatched: () => void,
+    onAdmitted: () => void,
   ): Promise<PdfAcquisitionOutcome> {
     let delivery: BrowserDeliveryResult;
     const startUrls = browserStartUrls(
@@ -1180,6 +1191,7 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
               ? { operation_id: request.operation_id }
               : {}),
           }),
+        onAdmitted,
       );
       if (!delivered)
         return priorFailure !== null

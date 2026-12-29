@@ -17,41 +17,31 @@ import {
 import type { ExecutionEvent } from "./worker.js";
 import type { TaskResultScratch } from "../execution/task-source-results.js";
 import type { TaskSidecarFile } from "./task-detail-sidecar.js";
+import type { HiddenPapers } from "./task-hidden-papers.js";
 
+const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+const load = (path: string) =>
+  import(new URL(path + suffix, import.meta.url).href);
 const {
   TaskDetailSidecars,
   removeTaskScratch,
   taskScratchPath,
-}: typeof import("./task-detail-sidecar.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./task-detail-sidecar.ts"
-      : "./task-detail-sidecar.js",
-    import.meta.url,
-  ).href
+}: typeof import("./task-detail-sidecar.js") = await load(
+  "./task-detail-sidecar",
 );
-
 const {
   TaskSourceAggregation,
   eventPosition,
-}: typeof import("../execution/task-source-results.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "../execution/task-source-results.ts"
-      : "../execution/task-source-results.js",
-    import.meta.url,
-  ).href
+}: typeof import("../execution/task-source-results.js") = await load(
+  "../execution/task-source-results",
 );
 const {
   SOURCE_RESULT_KINDS,
-}: typeof import("../execution/source-result-events.js") = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "../execution/source-result-events.ts"
-      : "../execution/source-result-events.js",
-    import.meta.url,
-  ).href
+}: typeof import("../execution/source-result-events.js") = await load(
+  "../execution/source-result-events",
 );
+const { hiddenPapers, isHidden }: typeof import("./task-hidden-papers.js") =
+  await load("./task-hidden-papers");
 
 type SourceEvent = Pick<ExecutionEvent, "kind" | "payload">;
 const PROCESSING_DETAIL_KINDS = [
@@ -245,6 +235,8 @@ interface HistoryState {
   readonly firstProcessing: number | null;
   readonly acquisitionCount: number;
   readonly head: EventHead | null;
+  /** The papers left out of the totals (`HiddenPapers.key`). */
+  readonly hidden: string;
 }
 export interface TaskHistoryTransfer {
   readonly path: string;
@@ -322,6 +314,7 @@ class TaskHistory {
   private acquisitionCount = 0;
   head: EventHead | null = null;
   deferred = false;
+  hidden = "";
 
   constructor(path?: string, state?: HistoryState) {
     this.scratch = new TaskScratch(path, state !== undefined);
@@ -334,6 +327,7 @@ class TaskHistory {
         this.firstProcessing = state.firstProcessing;
         this.acquisitionCount = state.acquisitionCount;
         this.head = state.head;
+        this.hidden = state.hidden;
       }
     } catch (error) {
       this.scratch.close(true);
@@ -350,6 +344,7 @@ class TaskHistory {
       firstProcessing: this.firstProcessing,
       acquisitionCount: this.acquisitionCount,
       head: this.head,
+      hidden: this.hidden,
     };
   }
 
@@ -374,9 +369,11 @@ class TaskHistory {
     mode: "append" | "full" | "rowid",
     onRow: () => void,
     withActivity: boolean,
+    hidden: HiddenPapers,
     paged = false,
     checkpoint = onRow,
   ): TaskDetailEvents {
+    this.hidden = hidden.key;
     return this.scratch.batch(() => {
       const appendTechnical =
         mode === "append" &&
@@ -415,7 +412,7 @@ class TaskHistory {
           this.storedEvents++;
           if (SAVED_STATE.test(String(row.kind))) continue;
           this.acceptActivity(row);
-          if (mode !== "rowid") this.acceptSource(row, jobInRange);
+          if (mode !== "rowid") this.acceptSource(row, jobInRange, hidden);
           if (appendTechnical) this.storeTechnical(row, this.processed - 1);
         }
         if (sequence !== snapshot.sequence) throw new ReplayRequired();
@@ -436,7 +433,7 @@ class TaskHistory {
             : query.iterate(...params, 0, -1);
           for (const row of rows) {
             onRow();
-            this.acceptSource(row, true);
+            this.acceptSource(row, true, hidden);
           }
         }
       }
@@ -619,6 +616,7 @@ class TaskHistory {
   private acceptSource(
     row: Record<string, SQLOutputValue>,
     jobInRange: boolean,
+    hidden: HiddenPapers,
   ) {
     const kind = String(row.kind);
     if (!SOURCE_RESULT_KINDS.has(kind)) return;
@@ -627,13 +625,9 @@ class TaskHistory {
       this.deferred = true;
       return;
     }
-    this.totals.accept(
-      {
-        kind,
-        payload: JSON.parse(String(row.payload_json)) as unknown,
-      },
-      Number(row.position),
-    );
+    const payload = JSON.parse(String(row.payload_json)) as unknown;
+    if (isHidden(hidden, payload)) return;
+    this.totals.accept({ kind, payload }, Number(row.position));
     this.sourceResults = undefined;
   }
 }
@@ -857,6 +851,7 @@ export class TaskDetailCache {
         .get(jobId),
     );
     const created = String(job.created_at);
+    const hidden = hiddenPapers(db, jobId);
     const previousHead = cached?.history.head;
     const anchor =
       previousHead &&
@@ -877,6 +872,7 @@ export class TaskDetailCache {
       cached &&
       cached.through <= through &&
       cached.created === created &&
+      cached.history.hidden === hidden.key &&
       (!previousHead ||
         (anchor?.position === previousHead.position &&
           anchor.id === previousHead.id &&
@@ -918,6 +914,7 @@ export class TaskDetailCache {
           mode,
           onRow,
           withActivity,
+          hidden,
         );
         if (!history.deferred && mode !== "rowid") {
           this.remember(jobId, {
@@ -1007,6 +1004,7 @@ function taskBoundary(
       head,
       count,
       schemaVersion,
+      hidden: hiddenPapers(db, jobId),
     };
   } finally {
     db.exec("COMMIT");
@@ -1048,6 +1046,7 @@ export function replayTaskDetail(
           mode,
           onRow,
           withActivity,
+          boundary.hidden,
           true,
           checkpoint,
         );
