@@ -34,6 +34,7 @@ import type {
 } from "../src/metadata/ports.js";
 import { ExecutionRepository } from "../src/storage/execution/repository.js";
 import { METADATA_SEGMENT_ITEMS } from "../src/storage/sqlite/worker.js";
+import { spyObserve } from "./support/observe-spy.js";
 import {
   workbenchLogin,
   workbenchTestAccess,
@@ -479,18 +480,15 @@ it("rolls back the segment on a write failure and retries from its first item", 
   const f = await fixture(source(new Map([[0, [[1], [2], [3]]]]), 64));
   try {
     const seed = await add(f.app, 0);
-    const observe = f.app.identity.observe.bind(f.app.identity);
-    const fault = vi
-      .spyOn(f.app.identity, "observe")
-      .mockImplementation(async (value, given) => {
-        const result = await observe(value, given);
-        if (
-          (value as { observation_id: string }).observation_id ===
-          observation(2).observation_id
-        )
-          throw new Error("injected failure after identity write");
-        return result;
-      });
+    const fault = spyObserve(async (observe, value, given) => {
+      const result = await observe(value, given);
+      if (
+        (value as { observation_id: string }).observation_id ===
+        observation(2).observation_id
+      )
+        throw new Error("injected failure after identity write");
+      return result;
+    });
     try {
       await expect(run(f.app, [seed], "rollback")).rejects.toThrow();
     } finally {
@@ -649,18 +647,15 @@ it.each(["segmented", "legacy without publication"])(
       const a = await add(f.app, 0);
       const b = await add(f.app, 9);
       const abort = new AbortController();
-      const observe = f.app.identity.observe.bind(f.app.identity);
-      const fault = vi
-        .spyOn(f.app.identity, "observe")
-        .mockImplementation(async (value, given) => {
-          const result = await observe(value, given);
-          if (
-            (value as { observation_id: string }).observation_id ===
-            observation(4).observation_id
-          )
-            abort.abort();
-          return result;
-        });
+      const fault = spyObserve(async (observe, value, given) => {
+        const result = await observe(value, given);
+        if (
+          (value as { observation_id: string }).observation_id ===
+          observation(4).observation_id
+        )
+          abort.abort();
+        return result;
+      });
       try {
         await expect(
           run(f.app, [a, b], "resume", abort.signal),
@@ -1145,18 +1140,15 @@ it("resumes a split provider item with the original observation identities", asy
       );
     try {
       const abort = new AbortController();
-      const observe = f.app.identity.observe.bind(f.app.identity);
-      const interruption = vi
-        .spyOn(f.app.identity, "observe")
-        .mockImplementation(async (o, options) => {
-          const decision = await observe(o, options);
-          if (
-            (o as { provenance: { source_record_id: string } }).provenance
-              .source_record_id === "2"
-          )
-            abort.abort();
-          return decision;
-        });
+      const interruption = spyObserve(async (observe, o, options) => {
+        const decision = await observe(o, options);
+        if (
+          (o as { provenance: { source_record_id: string } }).provenance
+            .source_record_id === "2"
+        )
+          abort.abort();
+        return decision;
+      });
       try {
         await expect(
           run(f.app, [seed], "split-item", abort.signal),
@@ -1256,18 +1248,15 @@ it.each([null, 1])(
           segment(() => write(() => true), signal),
         );
       const abort = new AbortController();
-      const observe = f.app.identity.observe.bind(f.app.identity);
-      const interruption = vi
-        .spyOn(f.app.identity, "observe")
-        .mockImplementation(async (value, given) => {
-          const decision = await observe(value, given);
-          if (
-            (value as { provenance: { source_record_id: string } }).provenance
-              .source_record_id === "3"
-          )
-            abort.abort();
-          return decision;
-        });
+      const interruption = spyObserve(async (observe, value, given) => {
+        const decision = await observe(value, given);
+        if (
+          (value as { provenance: { source_record_id: string } }).provenance
+            .source_record_id === "3"
+        )
+          abort.abort();
+        return decision;
+      });
       try {
         await expect(
           run(
@@ -1473,17 +1462,14 @@ it("admits a workbench folder write between active citation segments", async () 
         processedAtFolderCommit = processed;
         return result;
       });
-    const observe = app.identity.observe.bind(app.identity);
-    const firstSegment = vi
-      .spyOn(app.identity, "observe")
-      .mockImplementation(async (...args) => {
-        if (++processed === 1) {
-          // The HTTP operation records its audit start before writing the folder.
-          trigger();
-          await auditSubmitted;
-        } else if (processed === 2) await folderSubmitted;
-        return observe(...args);
-      });
+    const firstSegment = spyObserve(async (observe, ...args) => {
+      if (++processed === 1) {
+        // The HTTP operation records its audit start before writing the folder.
+        trigger();
+        await auditSubmitted;
+      } else if (processed === 2) await folderSubmitted;
+      return observe(...args);
+    });
     try {
       const [result, write] = await Promise.all([
         run(app, [seed], "fairness"),

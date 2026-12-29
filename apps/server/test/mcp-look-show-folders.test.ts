@@ -811,7 +811,10 @@ describe("look, show and folders", () => {
     const found = (await ask("find", { query: "nickel" })).text.split("\n");
     expect(found[0]).toMatch(/^▌共 \d+ 篇/u);
     expect(found[1]).toBe("▌文献池里没有这样的。");
-    expect(found[2]).toMatch(/^▌这个范围里有 \d+ 篇只有 PDF/u);
+    // Nothing here reads the PDF's own text into the index.
+    expect(found[2]).toBe(
+      "▌这个范围里正文搜不到的：1 篇的 PDF 还没有读到，过几分钟再搜就能查到。这里只查了它们的书目。",
+    );
     const entry = (title: string, page: number) => ({ title, page, level: 1 });
     expect(
       contentsList([
