@@ -462,12 +462,12 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
           .getByRole("button", { name: /并入|新增|采用|都不是|入库/u })
           .count(),
       ).toBe(0);
-    // 去扫库 opens 任务 → 疑似重复.
+    // “查看疑似重复” opens its page.
     await duplicates.getByRole("button", { name: "查看疑似重复" }).click();
     await expect
       .poll(() => new URL(page.url()).searchParams.get("view"))
       .toBe("dups");
-    await page.getByRole("tab", { name: "疑似重复", selected: true }).waitFor();
+    await page.getByRole("heading", { level: 1, name: "疑似重复" }).waitFor();
     expect(asked).toEqual([]);
     expect(w.errors).toEqual([]);
   } finally {

@@ -291,6 +291,7 @@ it("keeps saved filters in the catalog: the menu applies, saves and deletes thro
         sent.filter(
           (request) =>
             request !== "GET /api/tasks" &&
+            request !== "GET /api/task-attention" &&
             request !== "POST /api/v1/query/index-status",
         ),
       ).toEqual(["POST /api/v1/query/filters"]);
