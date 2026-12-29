@@ -261,6 +261,8 @@ const processorModule =
 const unifiedSearchModule = lazyModule<
   typeof import("./unified-search-engine.js")
 >("./unified-search-engine");
+const pdfTextModule =
+  lazyModule<typeof import("./pdf-text-engine.js")>("./pdf-text-engine");
 const searchEvidenceModule =
   lazyModule<typeof import("./search-evidence.js")>("./search-evidence");
 function runWorkerAction(fn: () => unknown, fallbackCode: string) {
@@ -6004,6 +6006,7 @@ const COMMAND_MODULES: Partial<
   unified_search_plan: [unifiedSearchModule],
   unified_search_hydrate: [unifiedSearchModule],
   search_evidence: [searchEvidenceModule],
+  pdf_text: [pdfTextModule],
   extraction: [extractionModule],
   retrieval: [retrievalModule],
   literature_bibliographies: [bibliographyModule],
@@ -6848,6 +6851,11 @@ port.on("message", (message: WorkerMessage) => {
         );
         break;
       }
+      case "pdf_text":
+        value = pdfTextModule
+          .get()
+          .runPdfText(db, message.command.action, transaction);
+        break;
       case "extraction":
         try {
           value = {

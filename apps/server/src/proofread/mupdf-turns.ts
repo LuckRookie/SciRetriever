@@ -1,4 +1,5 @@
 import { availableParallelism, totalmem } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { ConcurrencyGate } from "../application/concurrency-gate.js";
 
 /**
@@ -24,6 +25,26 @@ export const mupdfChildren = new ConcurrencyGate(MUPDF_CHILDREN_MAX);
  * of precedence, which could not free a place that a heavy PDF already holds.
  */
 export const onDemandChildren = new ConcurrencyGate(MUPDF_CHILDREN_MAX / 2);
+
+/**
+ * What nobody waits for reads one PDF at a time, and none while a person or an
+ * Agent has one read.
+ */
+const backgroundChildren = new ConcurrencyGate(1);
+export async function backgroundTurn<T>(
+  work: (stop: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<T> {
+  while (onDemandChildren.busy)
+    await delay(100, undefined, signal ? { signal } : {});
+  return mupdfTurn(
+    [backgroundChildren, mupdfChildren],
+    work,
+    timeoutMs,
+    signal,
+  );
+}
 
 /** Work that got no place in time, or did not end in time once it had one. */
 export class MupdfTimeout extends Error {}

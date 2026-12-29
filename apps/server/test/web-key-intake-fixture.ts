@@ -12,6 +12,7 @@ import {
   LIBRARY_TRASH_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
   LITERATURE_VERSION_LINKS_ADDITION,
+  PDF_TEXT_ADDITION,
   RETRIEVAL_DOCUMENT_FTS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
@@ -58,6 +59,10 @@ function restoreTable(
 export function withoutWebKeyIntake(db: DatabaseSync) {
   db.exec("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE");
   try {
+    for (const { type, name } of PDF_TEXT_ADDITION.statements
+      .map(manifestObject)
+      .reverse())
+      db.exec(`DROP ${type.toUpperCase()} IF EXISTS ${name}`);
     db.exec("DROP TRIGGER IF EXISTS retrieval_document_fts_insert");
     db.exec("DROP TRIGGER IF EXISTS retrieval_document_fts_delete");
     db.exec("DROP TRIGGER IF EXISTS retrieval_document_fts_demote");
@@ -207,7 +212,7 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
     ])
       restoreTable(db, table, baseTable(table));
     db.prepare(
-      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?,?,?,?,?,?,?,?)",
+      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?,?,?,?,?,?,?,?,?)",
     ).run(
       WEB_KEY_INTAKE_ADDITION.name,
       INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
@@ -219,6 +224,7 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
       MATERIAL_LEVEL_GATING_ADDITION.name,
       LITERATURE_VERSION_LINKS_ADDITION.name,
       RETRIEVAL_DOCUMENT_FTS_ADDITION.name,
+      PDF_TEXT_ADDITION.name,
     );
     db.exec("COMMIT");
   } catch (error) {

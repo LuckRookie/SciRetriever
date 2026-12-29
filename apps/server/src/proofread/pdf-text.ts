@@ -6,6 +6,7 @@ import {
 } from "../storage/files/reader.js";
 import { resolveMupdfRuntime, type MupdfRuntime } from "./mupdf.js";
 import {
+  backgroundTurn,
   mupdfChildren,
   MupdfTimeout,
   mupdfTurn,
@@ -25,6 +26,8 @@ export interface PdfTextRequest {
   readonly to: number;
   readonly max_chars?: number;
   readonly outline?: boolean;
+  /** Nobody waits for it: everything else goes first. */
+  readonly background?: true;
   /** Which of the signs of page `from` to find on it, counted as `signsOf` does. */
   readonly signs?: { readonly from: number; readonly to: number };
 }
@@ -125,6 +128,7 @@ export async function readPdfText(
       ],
       descriptor,
       signal,
+      request.background,
     ),
   )) as PdfText;
 }
@@ -167,22 +171,25 @@ export class PdfTextReader {
     if (!runtime) throw new PdfTextError("reader-missing");
     let read: PdfText;
     try {
-      read = await mupdfTurn(
-        [onDemandChildren, mupdfChildren],
-        (stop) =>
-          this.files.withVerifiedFile(
-            stored.path,
-            {
-              sha256: stored.sha256,
-              byte_size: stored.size_bytes,
-              media_type: stored.media_type,
-            },
-            (file) => readPdfText(runtime, file, request, stop),
-            { signal: stop },
-          ),
-        this.timeoutMs,
-        signal,
-      );
+      const work = (stop: AbortSignal) =>
+        this.files.withVerifiedFile(
+          stored.path,
+          {
+            sha256: stored.sha256,
+            byte_size: stored.size_bytes,
+            media_type: stored.media_type,
+          },
+          (file) => readPdfText(runtime, file, request, stop),
+          { signal: stop },
+        );
+      read = await (request.background
+        ? backgroundTurn(work, this.timeoutMs, signal)
+        : mupdfTurn(
+            [onDemandChildren, mupdfChildren],
+            work,
+            this.timeoutMs,
+            signal,
+          ));
     } catch (error) {
       signal?.throwIfAborted();
       throw new PdfTextError(

@@ -305,6 +305,7 @@ import { ArtifactReclaimer } from "../storage/files/reclamation.js";
 import { ArtifactRecovery } from "../storage/files/recovery.js";
 import { FileStore } from "../storage/files/store.js";
 import { SqliteProcessorStorage } from "../storage/processor-results.js";
+import { PdfTextFill } from "../retrieval/pdf-text-fill.js";
 import { ProcessorProjectionReconciler } from "../storage/processor-reconcile-background.js";
 import { SqliteProofreadStorage } from "../storage/proofread.js";
 import { SqliteRawParseStorage } from "../storage/raw-parsing.js";
@@ -329,6 +330,7 @@ export interface Application {
   readonly archiveArrangement: ArchiveArrangementAccess;
   readonly archiveText: ArchiveTextPipeline | null;
   readonly snapshots: SnapshotService;
+  readonly pdfTextFill: Pick<PdfTextFill, "run">;
   readonly folders: FolderService;
   readonly trash: LiteratureTrashService;
   readonly duplicates: DuplicatesService;
@@ -559,6 +561,7 @@ export interface QueryApplication {
     | "searchPartly"
     | "counts"
     | "exactCount"
+    | "unreadPdfs"
     | "detail"
     | "references"
     | "referenceDetail"
@@ -883,6 +886,7 @@ async function createApplicationOwned(
   let retrievalIndex: RetrievalIndexService | null = null;
   let indexDatabase: SqliteWorker | undefined;
   let indexRefresh: IndexRefreshService | null = null;
+  let pdfTextFill: PdfTextFill | null = null;
   let walDatabase: SqliteWorker | undefined;
   let walTimer: ReturnType<typeof setInterval> | undefined;
   let walCheck: Promise<void> | undefined;
@@ -968,6 +972,7 @@ async function createApplicationOwned(
           stateStop.abort();
           await stateCheck;
         },
+        () => pdfTextFill?.close(),
         () => stateWorker?.close(),
         () => indexRefresh?.close(),
         () => retrievalIndex?.close(),
@@ -2064,27 +2069,29 @@ async function createApplicationOwned(
     // Full-generation validation can occupy a worker synchronously. Keep its
     // generation/repair state on one dedicated worker, sharing business admission
     // and the long-read lane so long reads stay off the short/writer worker.
-    indexDatabase = new SqliteWorker(catalogPath, writes, {
-      readLane,
-      taskDetailCacheDirectory,
+    const stateOptions = {
       maxTags: configuration.tags.max_per_literature,
       archiveProfile: configuration.parsing.archive_profile,
+    };
+    indexDatabase = new SqliteWorker(catalogPath, writes, {
+      ...{ readLane, taskDetailCacheDirectory },
+      ...stateOptions,
     });
     await database.configureLibraryState(
       configuration.tags.max_per_literature,
       configuration.parsing.archive_profile,
     );
     const stateDatabase = database;
+    const background = () =>
+      (stateWorker ??= new SqliteWorker(catalogPath, writes, stateOptions));
+    const importing = () => importSessions?.isMetadataImportActive() === true;
     const scheduleState = (delay: number) => {
       if (closing) return;
       stateTimer = setTimeout(() => {
         stateCheck = (async () => {
           if (await stateDatabase.libraryStatePending()) {
-            stateWorker ??= new SqliteWorker(catalogPath, writes, {
-              maxTags: configuration.tags.max_per_literature,
-              archiveProfile: configuration.parsing.archive_profile,
-            });
-            await stateWorker.refreshLibraryStateInBackground(stateStop.signal);
+            const { signal } = stateStop;
+            await background().refreshLibraryStateInBackground(signal);
           }
         })()
           .catch(() => {
@@ -2151,10 +2158,13 @@ async function createApplicationOwned(
           },
       () => indexReadStorage.active(),
       () => indexReadStorage.ruleStatus(),
-      () => importSessions?.isMetadataImportActive() === true,
+      importing,
     );
+    const ownText = new PdfTextReader(database, files);
+    pdfTextFill = new PdfTextFill(background, ownText, importing);
     if (options.autoStartIndexRefresh !== false) {
       await indexRefresh.start();
+      if (options.indexRefreshIntervalMs !== null) pdfTextFill.start(5_000);
       if (processorRead) {
         projectionReconciler = new ProcessorProjectionReconciler(processorRead);
         projectionReconciler.start();
@@ -2731,6 +2741,7 @@ async function createApplicationOwned(
         }),
       }),
       snapshots: new SnapshotService(database, library),
+      pdfTextFill,
       archive: new ArchiveService(database, processingTasks, library),
       archiveText: archiveText ?? null,
       archiveArrangement: guardRuntimeMethods(

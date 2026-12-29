@@ -520,6 +520,10 @@ export type SqliteCommand =
       readonly input: import("./search-evidence.js").SearchEvidenceInput;
     }
   | {
+      readonly kind: "pdf_text";
+      readonly action: import("./pdf-text-engine.js").PdfTextAction;
+    }
+  | {
       readonly kind: "article_identity_put";
       readonly assessment: ArticleIdentityAssessment;
     }
@@ -2405,6 +2409,37 @@ export class SqliteWorker {
     signal?: AbortSignal,
   ): Promise<import("./search-evidence.js").SearchEvidenceMatches> {
     return this.searchRead({ kind: "search_evidence", input }, signal);
+  }
+  pdfTextNext(): Promise<import("./pdf-text-engine.js").PdfTextTask | null> {
+    return this.run({ kind: "pdf_text", action: { op: "next" } });
+  }
+  unreadPdfs(
+    query: LibraryPageQuery["query"],
+    signal?: AbortSignal,
+  ): Promise<import("../../literature/query.js").UnreadPdfs> {
+    return this.run(
+      { kind: "pdf_text", action: { op: "unread", query } },
+      signal,
+    );
+  }
+  bestPdfPages(
+    ftsQuery: string,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<readonly import("./pdf-text-search.js").PdfPageFound[]> {
+    const action = { op: "pages", ftsQuery, limit } as const;
+    return this.run({ kind: "pdf_text", action }, signal);
+  }
+  /** Goes on in short writes, which let all others go first, until it is done. */
+  async writePdfText(
+    action: import("./pdf-text-engine.js").PdfTextWrite,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.admission || this.readOnly) throw new SqliteWorkerError();
+    await this.admission.runBackfill(
+      () => this.send<boolean>({ kind: "pdf_text", action }),
+      signal,
+    );
   }
   async inspectExecutionRuntime(): Promise<ExecutionRuntimeInspection> {
     const value = await this.run<unknown>({

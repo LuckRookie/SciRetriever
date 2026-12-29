@@ -149,7 +149,15 @@ export interface LibraryRowsPage extends LibrarySearchTotal, Unjudged {
   /** How many a search with `leaveOutPeerReviews` had found. */
   readonly peer_reviews?: number;
 }
+/** Papers whose main PDF is not parsed and cannot be found by its own text. */
+export interface UnreadPdfs {
+  /** Not read yet; it soon is. */
+  readonly waiting: number;
+  /** A scan, locked or damaged. */
+  readonly unreadable: number;
+}
 export interface LibraryQueryRepository {
+  unreadPdfs?(query: LibraryQuery, signal?: AbortSignal): Promise<UnreadPdfs>;
   literatureBibliographies?(
     ids: readonly string[],
     signal?: AbortSignal,
@@ -1141,6 +1149,14 @@ export class LiteratureQueryService {
       windowStart,
     );
     return { ...result, collection_scope: scope };
+  }
+  /** Of the papers a query's conditions let through: PDFs no search reads. */
+  async unreadPdfs(value: unknown, signal?: AbortSignal): Promise<UnreadPdfs> {
+    if (!this.repository.unreadPdfs) fail();
+    const { query } = parseLibrarySearchRequest({ query: value });
+    const conditions = { ...query, text: null };
+    delete conditions.match_in;
+    return this.repository.unreadPdfs(conditions, signal);
   }
   async exactCount(
     value: unknown,

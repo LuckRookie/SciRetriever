@@ -13,6 +13,11 @@ export class ConcurrencyGate {
     this.limit = Math.max(1, Math.trunc(limit) || 1);
   }
 
+  /** Someone is at work or waits to be. */
+  get busy(): boolean {
+    return this.active > 0;
+  }
+
   private release(): void {
     const next = this.queue.shift();
     if (next) {

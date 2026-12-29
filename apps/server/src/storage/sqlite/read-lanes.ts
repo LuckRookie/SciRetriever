@@ -173,6 +173,7 @@ export const SQLITE_READ_LANES = {
       "draft_text_read.primary-defaults",
       "unified_search_hydrate",
       "search_evidence",
+      "pdf_text.next",
     ],
   },
   long: {
@@ -254,6 +255,8 @@ export const SQLITE_READ_LANES = {
       "draft_text_read.backfill-candidates",
       "duplicates.scan-page",
       "unified_search_plan",
+      "pdf_text.pages",
+      "pdf_text.unread",
     ],
   },
 } as const;
@@ -323,6 +326,8 @@ function readOperation(c: SqliteCommand): string {
       } | null;
       return `${c.kind}.${read?.operation}${c.kind === "marks" && read?.operation === "place" && read.check_only === true ? ".check" : ""}`;
     }
+    case "pdf_text":
+      return `${c.kind}.${c.action.op}`;
     case "retrieval":
       return c.operation === "documentCoverage"
         ? `${c.kind}.${c.operation}.${Array.isArray(c.args[0]) && c.args[0].length === 0 && c.args[2] === true ? "library" : "scope"}`

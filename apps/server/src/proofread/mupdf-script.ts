@@ -48,7 +48,8 @@ function restorePage(page){var names=differences(page),A=[],B=[];
  * Runs one `mutool run` script on an open PDF and returns its JSON. Only the
  * read-only descriptor reaches MuPDF, as the script's first argument; `args`
  * follow. The child has bounded CPU, memory and output, and dies with `signal`.
- * The caller runs it within a `mupdfTurn`.
+ * The caller runs it within a `mupdfTurn`; in the background it gives way to
+ * whatever else the machine has to do.
  */
 export async function runMupdfScript(
   runtime: MupdfRuntime,
@@ -56,6 +57,7 @@ export async function runMupdfScript(
   args: readonly string[],
   descriptor: number,
   signal: AbortSignal,
+  background = false,
 ): Promise<unknown> {
   const directory = await mkdtemp(join(tmpdir(), "sciretriever-pdf-script-"));
   try {
@@ -69,6 +71,7 @@ export async function runMupdfScript(
           "--as=536870912",
           "--cpu=10",
           "--",
+          ...(background ? ["nice", "-n", "15"] : []),
           runtime.executable,
           "run",
           file,

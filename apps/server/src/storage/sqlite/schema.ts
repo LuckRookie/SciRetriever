@@ -4,42 +4,42 @@ import {
 } from "@sciretriever/contracts";
 import { createHash } from "node:crypto";
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+const load = (at: string) => import(new URL(at + suffix, import.meta.url).href);
 const {
   CATALOG_ADDITIONS_DDL,
   defineCatalogAddition,
   manifestWithAdditions,
   nameCatalogInsertColumns,
-}: typeof import("./catalog-ddl.js") = await import(
-  new URL("./catalog-ddl" + suffix, import.meta.url).href
-);
+}: typeof import("./catalog-ddl.js") = await load("./catalog-ddl");
 const {
   libraryPagingSchema,
   libraryTrashPagingTriggers,
-}: typeof import("./library-paging-schema.js") = await import(
-  new URL("./library-paging-schema" + suffix, import.meta.url).href
+}: typeof import("./library-paging-schema.js") = await load(
+  "./library-paging-schema",
 );
-export const { LIBRARY_ADDED_AT_ORDER_ADDITION } = await import(
-  new URL("./library-added-at-schema" + suffix, import.meta.url).href
+export const { LIBRARY_ADDED_AT_ORDER_ADDITION } = await load(
+  "./library-added-at-schema",
 );
 export const {
   PROCESSOR_PROJECTION_DIRTY_ADDITION,
-}: typeof import("./processor-projection-schema.js") = await import(
-  new URL("./processor-projection-schema" + suffix, import.meta.url).href
+}: typeof import("./processor-projection-schema.js") = await load(
+  "./processor-projection-schema",
 );
 const {
   createLibraryMaterialLevelsAddition,
   createMaterialLevelGatingAddition,
-}: typeof import("./library-material-levels-schema.js") = await import(
-  new URL("./library-material-levels-schema" + suffix, import.meta.url).href
+}: typeof import("./library-material-levels-schema.js") = await load(
+  "./library-material-levels-schema",
 );
-export const { LITERATURE_VERSION_LINKS_ADDITION } = await import(
-  new URL("./literature-version-links-schema" + suffix, import.meta.url).href
+export const { LITERATURE_VERSION_LINKS_ADDITION } = await load(
+  "./literature-version-links-schema",
 );
-export const { RETRIEVAL_DOCUMENT_FTS_ADDITION } = await import(
-  new URL("./retrieval-document-fts-schema" + suffix, import.meta.url).href
+export const { RETRIEVAL_DOCUMENT_FTS_ADDITION } = await load(
+  "./retrieval-document-fts-schema",
 );
+export const { PDF_TEXT_ADDITION } = await load("./pdf-text-schema");
 const { DEFAULT_DOCUMENT_LEFT_JOIN }: typeof import("./document-defaults.js") =
-  await import(new URL("./document-defaults" + suffix, import.meta.url).href);
+  await load("./document-defaults");
 // One current catalog layout. This is not a migration ladder or a list of supported historic layouts.
 export const SCHEMA_VERSION = 19 as const;
 // Inputs read by archiveStates/deriveCurrentState, including view dependencies.
@@ -1553,6 +1553,7 @@ export const CATALOG_ADDITIONS = [
   MATERIAL_LEVEL_GATING_ADDITION,
   LITERATURE_VERSION_LINKS_ADDITION,
   RETRIEVAL_DOCUMENT_FTS_ADDITION,
+  PDF_TEXT_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

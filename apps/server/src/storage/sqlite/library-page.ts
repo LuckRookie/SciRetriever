@@ -611,6 +611,20 @@ function queryFilter(
   };
 }
 
+/** The filter of a query without text among given papers. */
+export function filterAmong(
+  db: DatabaseSync,
+  query: LibraryQuery,
+  papers: readonly string[],
+  options: LibraryFilterOptions = { allowDeleted: true },
+) {
+  const rows = papers.map((literature_id) => ({ literature_id, relevance: 0 }));
+  return queryFilter(db, query, null, {
+    ...options,
+    found: { rows, flags: {} },
+  });
+}
+
 /** What the places of a text search ask of the query's other conditions. */
 function matchScope(
   db: DatabaseSync,
@@ -646,14 +660,7 @@ function matchScope(
       recent,
       peerReviews: options.peerReviews,
       keep(papers: readonly string[]) {
-        const rows = papers.map((literature_id) => ({
-          literature_id,
-          relevance: 0,
-        }));
-        const { from, where, args } = queryFilter(db, plain, null, {
-          ...options,
-          found: { rows, flags: {} },
-        });
+        const { from, where, args } = filterAmong(db, plain, papers, options);
         const kept = ids({
           sql: `SELECT l.literature_id ${from}
             ${recent ? "CROSS JOIN reading_history h ON h.literature_id=l.literature_id" : ""} ${where}

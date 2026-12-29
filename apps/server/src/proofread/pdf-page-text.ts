@@ -60,7 +60,7 @@ export function joinUnits(
 
 /** One PDF page as a source text of its own, so that a place needs only it. */
 export function pdfPageText(page: PdfTextPage): {
-  readonly source: Uint8Array;
+  readonly source: Buffer;
   readonly units: readonly TextUnit[];
   /** False for a scan, and for a font whose characters have no names. */
   readonly readable: boolean;

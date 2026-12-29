@@ -19,9 +19,11 @@ import {
   PROCESSOR_PROJECTION_DIRTY_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
   LITERATURE_VERSION_LINKS_ADDITION,
+  PDF_TEXT_ADDITION,
   RETRIEVAL_DOCUMENT_FTS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
+import { applyCatalogAddition } from "../src/storage/sqlite/catalog-additions.js";
 import { withoutWebKeyIntake } from "./web-key-intake-fixture.js";
 
 it("rebuilds the three intake tables via web-key-intake keeping all rows, foreign keys clean, device_* untouched, and old releases refused", async () => {
@@ -388,6 +390,7 @@ it("rebuilds the three intake tables via web-key-intake keeping all rows, foreig
         ddl_fingerprint: RETRIEVAL_DOCUMENT_FTS_ADDITION.ddl_fingerprint,
       },
     });
+    await applyCatalogAddition(catalogPath, PDF_TEXT_ADDITION);
     await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({
       status: "ready",
     });
