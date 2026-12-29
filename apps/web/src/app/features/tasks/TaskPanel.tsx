@@ -169,10 +169,9 @@ function PaperHere({
       </Button>
     ),
   });
-  usePageKeys({
-    ArrowLeft: () => !inList() && walk(-1),
-    ArrowRight: () => !inList() && walk(1),
-  });
+  // From the list too, which has no use for them: the focus is still there
+  // when a task was just opened from its row.
+  usePageKeys({ ArrowLeft: () => walk(-1), ArrowRight: () => walk(1) });
   useLayoutEffect(() => showStep(panel.current, asked), [panel, asked]);
   const seen = picture ? (
     <section className="task-picture" aria-label="画面">

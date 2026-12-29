@@ -44,7 +44,12 @@ export function TaskSources({
       !task.citation_source_cooldowns.length ? (
       <p className="process-note">该任务无逐来源记录</p>
     ) : null;
-  const unknown = task.source_results?.pdf?.unknown ?? 0;
+  // Obtained, and nothing says from where. One that was tried and has no
+  // result, as the service stopped in the middle, is not said to be obtained.
+  const unknown =
+    summary.result.type === "pdf"
+      ? summary.result.obtained - (task.source_results?.pdf?.obtained ?? 0)
+      : 0;
   return (
     <section className="task-sources" aria-label="按来源">
       <h3>按来源</h3>
@@ -59,7 +64,7 @@ export function TaskSources({
       />
       {table.total ? <p className="process-note">{table.total}</p> : null}
       {unknown > 0 && !isUnderWay(summary.status) ? (
-        <p className="process-note">另有 {n(unknown)} 篇未记录来源</p>
+        <p className="process-note">另有 {n(unknown)} 篇已获取，未记录来源</p>
       ) : null}
     </section>
   );

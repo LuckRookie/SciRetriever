@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { TaskListBatch } from "@sciretriever/contracts";
 import { Button, OutcomeRow, RichTitle } from "../../components/index.js";
@@ -38,7 +38,13 @@ import { clockTime, localTime, shortTime } from "../../strings.js";
 import { cancelConfirm, useWhere } from "../intake/BatchRow.js";
 import { openBatch } from "../library/Folders.js";
 import { titleText } from "../../../reading/title.js";
-import { closeTask, OpenTask, openTask, rememberList } from "./list-place.js";
+import {
+  closeTask,
+  OpenTask,
+  openTask,
+  rememberList,
+  useUnfolded,
+} from "./list-place.js";
 import { TaskName, TaskResult } from "./TaskNames.js";
 
 type TaskOf = Extract<TaskEntry, { type: "task" }>;
@@ -260,9 +266,11 @@ export function PastTask({ entry }: { entry: TaskOf }) {
 export function useShowing(rows: readonly { readonly id: string }[]) {
   const open = useContext(OpenTask),
     among = rows.some(({ id }) => id === open);
-  const [shown, setShown] = useState(among);
-  useEffect(() => {
-    if (among) setShown(true);
+  const [shown, setShown] = useUnfolded(rows.map(({ id }) => id));
+  const show = useRef(setShown);
+  show.current = setShown;
+  useLayoutEffect(() => {
+    if (among) show.current(true);
   }, [among]);
   return [shown, setShown] as const;
 }

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { TaskAttentionItem } from "@sciretriever/contracts";
 import { Button, ErrorNotice, RichTitle } from "../../components/index.js";
@@ -22,7 +22,7 @@ import {
 import { navigate } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage, shortTime } from "../../strings.js";
-import { openTask, rememberList } from "./list-place.js";
+import { openTask, rememberList, useUnfolded } from "./list-place.js";
 
 type Item<K extends TaskAttentionItem["kind"]> = Extract<
   TaskAttentionItem,
@@ -316,7 +316,9 @@ function Ignore({
   );
 }
 function TasksEnded({ item }: { item: Item<"tasks"> }) {
-  const [open, setOpen] = useState(false),
+  const [open, setOpen] = useUnfolded(
+      item.tasks.map(({ job_id }) => `ended:${job_id}`),
+    ),
     control = useTaskControl();
   const [first] = item.tasks;
   if (!first) return null;
@@ -387,7 +389,7 @@ const STOPPED = {
   interrupted: "导入中途中断",
 } as const;
 function ImportsStopped({ item: { batches } }: { item: Item<"imports"> }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useUnfolded(["imports"]);
   const [first] = batches;
   if (!first) return null;
   const show = (id: string) => () => {
@@ -434,7 +436,7 @@ function ImportsStopped({ item: { batches } }: { item: Item<"imports"> }) {
 }
 
 function Unreadable({ item }: { item: Item<"unreadable"> }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useUnfolded(["unreadable"]);
   const shell = useShell(),
     redo = useRedo();
   const title = `${n(item.count)} 篇未解析，无法阅读全文`;

@@ -3,11 +3,34 @@ import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import {
   drawFrames,
+  type pdfSources,
   serveTasks,
   uuid,
   type TaskScene,
 } from "./task-page-fixture.js";
-import { FULL_TEXT, MANY, PDF, taskScene } from "./task-page-scenes.js";
+import {
+  EXPIRED,
+  FULL_TEXT,
+  MANY,
+  PDF,
+  taskScene,
+} from "./task-page-scenes.js";
+
+/** The task over one paper, got by the Agent, its steps still kept. */
+const oneByAgent = (): TaskScene => {
+  const scene = taskScene(false, []),
+    { [uuid(EXPIRED)]: one, [uuid(PDF)]: six } = scene.details!;
+  return {
+    ...scene,
+    details: {
+      ...scene.details,
+      [uuid(EXPIRED)]: {
+        ...one!,
+        processes: { "target-43": six!.processes!["target-2"]! },
+      },
+    },
+  };
+};
 
 /** Page specs “任务详情”: a task beside the list (Owner 2026-12-29). */
 async function tasksPage(
@@ -243,3 +266,112 @@ it("lies over the list where there is no room for both, with a way back, and kee
     await w.close();
   }
 }, 90_000);
+
+it("walks the steps of a one-paper task by ← → right after it was opened from its row", async () => {
+  const w = await tasksPage(oneByAgent(), "");
+  try {
+    const { page, panel, row, at } = w;
+    await row(EXPIRED).getByRole("link").click();
+    await panel.getByText("点过程中的任一步，或用 ← → 逐步回看").waitFor();
+    // The focus is still the row's.
+    expect(await w.focused(EXPIRED)).toBe(true);
+    const current = panel.locator('.process-row[aria-current="step"]');
+    const shown = await current.textContent();
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(() => at("step")).not.toBeNull();
+    expect(await current.textContent()).not.toBe(shown);
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => current.textContent()).toBe(shown);
+    expect(at("task")).toBe(uuid(EXPIRED));
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60_000);
+
+it("keeps what was unfolded in the list, and so its place, through 放大 and back", async () => {
+  const w = await tasksPage(taskScene(true, []));
+  try {
+    const { page, panel, row } = w;
+    const queue = page.getByRole("button", { name: /排队中的任务$/u }),
+      searches = page.getByRole("button", { name: /^(展开|收起)：主题发现/u }),
+      unread = page.getByRole("button", { name: /^(查看|收起)：2 篇未解析/u });
+    const folds = [queue, searches, unread];
+    for (const fold of folds) await fold.click();
+    await row(PDF).getByRole("link").click();
+    await panel.locator('[data-paper="target-2"]').click();
+    const top = await w.top(PDF);
+    await panel.getByRole("button", { name: "放大" }).click();
+    await page.locator(".task-page-detail").waitFor();
+    await page.keyboard.press("Escape");
+    await row(PDF).waitFor();
+    for (const fold of folds)
+      expect(await fold.getAttribute("aria-expanded")).toBe("true");
+    expect(Math.abs((await w.top(PDF)) - top)).toBeLessThan(2);
+    // Folded again by hand it stays so.
+    await queue.click();
+    await panel.getByRole("button", { name: "放大" }).click();
+    await page.locator(".task-page-detail").waitFor();
+    await page.goBack();
+    await row(PDF).waitFor();
+    expect(await queue.getAttribute("aria-expanded")).toBe("false");
+    expect(await searches.getAttribute("aria-expanded")).toBe("true");
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60_000);
+
+it("says of the papers without a recorded source only what is known: obtained, or nothing", async () => {
+  const scene = taskScene(false, []),
+    id = uuid(PDF),
+    detail = scene.details![id]!,
+    results = detail.detail!.source_results as ReturnType<typeof pdfSources>;
+  // The service stopped in the middle of a seventh: tried, and no result.
+  const pdf = { ...results.pdf, documents: 7, unknown: 1 };
+  pdf.sources = pdf.sources.map((one) => ({
+    ...one,
+    attempt_rate: {
+      numerator: one.attempted,
+      denominator: 7,
+      ratio: one.attempted / 7,
+    },
+  }));
+  const with_ = (obtained: number): TaskScene => ({
+    ...scene,
+    past: scene.past!.map((task) =>
+      task.job_id === id && task.result.type === "pdf"
+        ? { ...task, result: { ...task.result, obtained, failed: 1 } }
+        : task,
+    ),
+    details: {
+      ...scene.details,
+      [id]: {
+        ...detail,
+        // How long the second was worked on is not known.
+        papers: detail.papers!.map((one, n) =>
+          n === 1 ? { ...one, elapsed_ms: null } : one,
+        ),
+        detail: { source_results: { ...results, pdf } },
+      },
+    },
+  });
+  for (const [obtained, note] of [
+    [5, null],
+    [6, "另有 1 篇已获取，未记录来源"],
+  ] as const) {
+    const w = await tasksPage(with_(obtained), `&task=${id}`);
+    try {
+      await w.sources.waitFor();
+      const notes = w.sources.locator(".process-note");
+      expect(await notes.allTextContents()).toEqual(note ? [note] : []);
+      const times = w.panel.locator("[data-paper]");
+      await expect.poll(() => times.count()).toBe(6);
+      expect(await times.nth(0).locator("small").count()).toBe(1);
+      expect(await times.nth(1).locator("small").count()).toBe(0);
+      expect(w.errors).toEqual([]);
+    } finally {
+      await w.close();
+    }
+  }
+}, 60_000);

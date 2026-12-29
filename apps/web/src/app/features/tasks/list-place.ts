@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, useState } from "react";
 import { navigate } from "../../data/url.js";
 import { taskPlace } from "../../data/task-page.js";
 
@@ -20,6 +20,23 @@ const rowLink = (id: string) =>
   document.querySelector<HTMLElement>(
     `.task-page [data-outcome="${CSS.escape(id)}"] a`,
   );
+
+/** What was unfolded in the list, by what it is or the rows it folds. */
+const unfolded = new Set<string>();
+/**
+ * Folded or not, and the same again after the list was away for a page of its
+ * own: with one of its folds closed other rows would be in sight.
+ */
+export function useUnfolded(keys: readonly string[]) {
+  const [open, setOpen] = useState(() => keys.some((key) => unfolded.has(key)));
+  const change = (to: boolean) => {
+    for (const key of keys)
+      if (to) unfolded.add(key);
+      else unfolded.delete(key);
+    setOpen(to);
+  };
+  return [open, change] as const;
+}
 
 /** The list goes away for a page of its own, opened from this row or none. */
 export const rememberList = (id: string | null = null) => {
