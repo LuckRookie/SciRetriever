@@ -1,10 +1,27 @@
-import { expect, it, vi } from "vitest";
-import type { McpHttpOptions } from "../src/mcp/http.js";
+import { once } from "node:events";
+import type { ServerResponse } from "node:http";
+import { connect } from "node:net";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { addLogSink } from "../src/logging/index.js";
+import { McpHttpService, type McpHttpOptions } from "../src/mcp/http.js";
 import { mcpHttpFixture } from "./mcp-http-fixture.js";
 import { WORKBENCH_TEST_PASSWORD } from "./workbench-auth-fixture.js";
 
 type Fixture = Awaited<ReturnType<typeof mcpHttpFixture>>;
 const NO_FOLDERS = { items: [] } as never;
+const MINUTE = 60_000;
+const INITIALIZE = JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-03-26",
+    capabilities: {},
+    clientInfo: { name: "fixture", version: "1" },
+  },
+});
+afterEach(() => void vi.restoreAllMocks());
 const headers = (session?: string, actor?: string) => ({
   Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
   "Content-Type": "application/json",
@@ -17,16 +34,7 @@ async function opened(f: Fixture, actor?: string) {
   const response = await fetch(f.http.origin + "/mcp", {
     method: "POST",
     headers: headers(undefined, actor),
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-03-26",
-        capabilities: {},
-        clientInfo: { name: "fixture", version: "1" },
-      },
-    }),
+    body: INITIALIZE,
   });
   const id = response.headers.get("mcp-session-id");
   return { response, id: id! };
@@ -352,3 +360,125 @@ it.each([
   },
   30000,
 );
+
+/** How many sessions the library holds, whether or not a client knows of them. */
+function holding() {
+  const started = vi.spyOn(StreamableHTTPServerTransport.prototype, "start"),
+    ended = vi.spyOn(StreamableHTTPServerTransport.prototype, "close");
+  return () => started.mock.calls.length - ended.mock.calls.length;
+}
+
+it.each(["start", "handleRequest"] as const)(
+  "closes a session at once whose client left before it was answered, during %s",
+  async (step) => {
+    const f = await mcpHttpFixture({});
+    try {
+      const open = holding(),
+        handle = McpHttpService.prototype.handle,
+        proceed = StreamableHTTPServerTransport.prototype[step];
+      let answer: ServerResponse | undefined;
+      vi.spyOn(McpHttpService.prototype, "handle").mockImplementation(function (
+        this: McpHttpService,
+        req,
+        res,
+      ) {
+        answer = res;
+        return handle.call(this, req, res);
+      });
+      // As on a machine too busy to come to it before the client gives up.
+      const late = vi
+        .spyOn(StreamableHTTPServerTransport.prototype, step)
+        .mockImplementation(async function (
+          this: StreamableHTTPServerTransport,
+          ...args: unknown[]
+        ) {
+          if (!answer!.destroyed) await once(answer!, "close");
+          await (proceed as (...all: unknown[]) => Promise<void>).apply(
+            this,
+            args,
+          );
+        });
+      const { hostname, port } = new URL(f.http.origin);
+      const client = connect(Number(port), hostname);
+      const head = Object.entries({
+        Host: `${hostname}:${port}`,
+        ...headers(),
+        "Content-Length": INITIALIZE.length,
+      }).map(([name, value]) => `${name}: ${value}\r\n`);
+      client.write(`POST /mcp HTTP/1.1\r\n${head.join("")}\r\n${INITIALIZE}`);
+      await vi.waitFor(() => expect(late).toHaveBeenCalled());
+      client.destroy();
+      await vi.waitFor(() => expect(answer!.destroyed).toBe(true));
+      await vi.waitFor(() => expect(open()).toBe(0));
+    } finally {
+      await f.close();
+    }
+  },
+  30000,
+);
+
+it("closes a session soon after its client has gone, and keeps one whose client is there", async () => {
+  let now = Date.now();
+  const f = await mcpHttpFixture({ now: () => now });
+  try {
+    const open = holding();
+    // One never spoke again, one lost its stream; both clients are gone.
+    await session(f);
+    const left = await stream(f, await session(f));
+    // These have a stream again, or do without one.
+    const back = await session(f),
+      lost = await stream(f, back),
+      plain = await session(f);
+    await lost.cancel();
+    const again = await stream(f, back);
+    expect(await alive(f, [plain])).toEqual([true]);
+    await left.cancel();
+    expect(open()).toBe(4);
+    await vi.waitFor(async () => {
+      now += 3 * MINUTE;
+      expect(await alive(f, [back, plain])).toEqual([true, true]);
+      expect(open()).toBe(2);
+    });
+    await again.cancel();
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+it("says something on a silent stream, so that no client takes it for dead", async () => {
+  const f = await mcpHttpFixture({ limits: { beat_ms: 20 } });
+  try {
+    const reader = await stream(f, await session(f));
+    for (let i = 0; i < 2; i++) {
+      const { value } = await reader.read();
+      // A comment: no client hands it on as a message.
+      expect(new TextDecoder().decode(value)).toMatch(/^(?::[^\n]*\n\n)+$/u);
+    }
+    await reader.cancel();
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+it("logs who holds how much when it closes a session to make room, and names nobody", async () => {
+  const lines: string[] = [];
+  const stop = addLogSink((line) => lines.push(line));
+  const f = await mcpHttpFixture({ limits: { sessions: 3 } });
+  try {
+    await session(f, "account:a/agent:quiet");
+    const reader = await stream(f, await session(f, "account:a/agent:busy"));
+    await session(f, "account:a/agent:busy");
+    expect(lines.filter((line) => line.includes("make room"))).toEqual([]);
+    await session(f, "account:a/agent:busy");
+    const said = lines.filter((line) => line.includes("make room"));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(
+      "3 open (1 with a stream, 0 working), by keys: network-process 2, 1",
+    );
+    expect(said[0]).not.toMatch(/quiet|busy|account/u);
+    await reader.cancel();
+  } finally {
+    stop();
+    await f.close();
+  }
+}, 30000);

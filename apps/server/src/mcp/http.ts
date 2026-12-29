@@ -31,11 +31,16 @@ export const MCP_HTTP_LIMITS = {
   request_bytes: 10 * 1024 * 1024,
   sessions: 64,
   idle_ms: 30 * 60 * 1000,
+  /** For a client that has gone: one that is there opens its stream again within seconds. */
+  gone_ms: 2 * 60 * 1000,
+  /** Clients give up a stream that is silent for 5 minutes, and may then open a session anew. */
+  beat_ms: 30 * 1000,
 } as const;
 interface Session {
   readonly id: string;
   /** Whose key opened it: no key takes the places of the others. */
   readonly holder: string;
+  readonly tier: string;
   readonly host: ReturnType<typeof createMcpServer>;
   readonly transport: StreamableHTTPServerTransport;
   readonly responses: Set<ServerResponse>;
@@ -44,6 +49,8 @@ interface Session {
   /** Requests not over yet, a write whose client has gone among them; no stream. */
   working: number;
   touched: number;
+  /** Nothing came since it was opened or since its stream closed: its client may be gone. */
+  quiet: boolean;
   closing?: Promise<void>;
 }
 export interface McpHttpOptions {
@@ -54,6 +61,7 @@ export interface McpHttpOptions {
   readonly skillVersion?: () => string | null;
   readonly limits?: {
     readonly sessions?: number;
+    readonly beat_ms?: number;
     readonly idle_ms?: number;
   };
 }
@@ -201,7 +209,11 @@ export class McpHttpService {
     for (const session of this.sessions.values())
       if (
         !session.responses.size &&
-        this.now() - session.touched >= this.limits.idle_ms
+        this.now() - session.touched >=
+          Math.min(
+            this.limits.idle_ms,
+            session.quiet ? this.limits.gone_ms : Infinity,
+          )
       )
         this.retire(session);
   }
@@ -224,8 +236,24 @@ export class McpHttpService {
           Math.sign(a.responses.size) - Math.sign(b.responses.size) ||
           a.touched - b.touched,
       );
-    if (first) void this.retire(first);
-    return !!first;
+    if (!first) return false;
+    this.logger.warn(`MCP session closed to make room: ${this.census()}`);
+    void this.retire(first);
+    return true;
+  }
+  /** What is open and how many each key holds, by its tier; no key is named. */
+  private census(): string {
+    const open = [...this.sessions.values()],
+      tiers = new Map<string, Map<string, number>>();
+    for (const { holder, tier } of open) {
+      const held = tiers.get(tier) ?? new Map<string, number>();
+      tiers.set(tier, held.set(holder, (held.get(holder) ?? 0) + 1));
+    }
+    const keys = [...tiers].map(
+      ([tier, held]) =>
+        `${tier} ${[...held.values()].sort((a, b) => b - a).join(", ")}`,
+    );
+    return `${open.length} open (${open.filter((s) => s.responses.size).length} with a stream, ${open.filter((s) => s.working).length} working), by keys: ${keys.join("; ")}`;
   }
   routes(): MachineRoute[] {
     return (["GET", "POST", "DELETE"] as const).map((method) => ({
@@ -284,6 +312,7 @@ export class McpHttpService {
     const session: Session = {
       id,
       holder,
+      tier: auth.scopes[0]!,
       host,
       transport,
       responses: new Set(),
@@ -291,6 +320,7 @@ export class McpHttpService {
       // The request that opens it.
       working: 1,
       touched: this.now(),
+      quiet: true,
     };
     this.sessions.set(id, session);
     host.server.onclose = () => {
@@ -337,6 +367,7 @@ export class McpHttpService {
       failure(res, 404, "mcp-session-missing");
       return;
     }
+    const opening = !session;
     if (!session) {
       if (req.method !== "POST" || !isInitializeRequest(payload)) {
         failure(res, 400, "mcp-session-required");
@@ -344,8 +375,22 @@ export class McpHttpService {
       }
       session = await this.open(req.auth, res);
       if (!session) return;
-    } else if (req.method !== "GET") session.working++;
+    } else {
+      session.quiet = false;
+      if (req.method !== "GET") session.working++;
+    }
     const current = session;
+    // Nobody but this client would ever learn of the session.
+    const undelivered = () => {
+      if (opening && !res.writableFinished) this.retire(current);
+    };
+    if (res.destroyed) {
+      // It has closed already, and will not say so again.
+      if (req.method !== "GET") current.working--;
+      if (req.method === "DELETE") this.retire(current);
+      undelivered();
+      return;
+    }
     if (current.closing || this.closed) {
       failure(res, 503, "mcp-unavailable");
       return;
@@ -360,12 +405,22 @@ export class McpHttpService {
       current.calls.add(call);
     }
     if (req.method !== "DELETE") current.responses.add(res);
+    const streaming = req.method === "GET";
+    // Keeps the client from giving the stream up, and finds one that has vanished.
+    const beat = streaming
+      ? setInterval(() => {
+          if (res.headersSent && !res.writableEnded) res.write(":\n\n");
+        }, this.limits.beat_ms)
+      : undefined;
     const ended = () => {
+      clearInterval(beat);
       current.responses.delete(res);
       current.touched = this.now();
+      if (streaming) current.quiet = true;
     };
     res.once("close", ended);
     res.once("finish", ended);
+    res.once("close", undelivered);
     // The SDK hears of a client that gave up only when that client says so.
     const reading = readingCall(payload);
     const closed = new Promise((resolve) => res.once("close", resolve));

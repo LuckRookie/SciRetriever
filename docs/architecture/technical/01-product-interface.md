@@ -1756,9 +1756,17 @@ DuplicateSide
 
 #### 会话与上限
 
-MCP HTTP 一次请求的 JSON 上限 10 MiB；各工具对自己的参数另有更小的上限。协议会话全库最多 64；没有在途 HTTP/SSE 的会话空闲 30 分钟后清理（每分钟及新请求时检查）。满了再有新连接时，关掉一个手上没有未完成请求的会话给它让位：先从持有会话最多的那把钥匙里选（把新来的这个也算上），其中先选没有打开 GET 流的，再选最久没用的；空等着的 GET 流不算未完成的请求。被关掉的会话再来请求时返回 404，客户端按协议重新初始化，不丢业务事实。还在运行的调用不会因此被关，客户端已经离开的写入也算；全部会话都在干活时才返回 429 `mcp-session-limit` 与 `Retry-After`。服务关闭或显式 DELETE 会关闭连接，已经接纳的 durable 任务继续由业务 owner 管理。MCP 连接只借用 Web 的 Application/QueryApplication，不关闭共享 owner。审计身份固定为 `mcp:web-key`，不采用客户端自报名称；认证与 Cookie 不传给 SDK 请求上下文。
+MCP HTTP 一次请求的 JSON 上限 10 MiB；各工具对自己的参数另有更小的上限。协议会话全库最多 64；没有在途 HTTP/SSE 的会话空闲 30 分钟后清理（每分钟及新请求时检查）。
 
-认证失败沿用 [2.4.1](#241-机器接入web-密钥) 的错误封套（`login-failed` 为 401，`login-rate-limited` 为 429 与 `Retry-After: 60`，`credential-in-url` 为 400）。MCP 适配层返回标准 JSON-RPC error，data.code 为 mcp-input-invalid（400）、mcp-request-too-large（413）、mcp-session-required（400）、mcp-session-missing（404）、mcp-session-limit（429，Retry-After 60）、mcp-request-id-in-use（409，同一会话里这个 id 的请求还没做完，新的一个不执行）或 mcp-unavailable（503）。SDK 的协议/版本错误保持其标准 JSON-RPC 响应。Web 密钥在每次请求时通过共享 `WorkbenchAccess` 复核。
+客户端走了多半不发 DELETE，会话不能因此堆起来：
+
+- 打开的 GET 流每 30 秒送一行 SSE 注释。没有它，客户端会把静默 5 分钟的流当成断了；Claude Code 断过几次就重新初始化，旧会话留在库里（2026-12-29 用 2.1.355 与 2.1.358 实测）。对端不声不响地消失时，也靠这行写不出去才发现。
+- 流断开后没有再来请求的会话，以及初始化后再没有请求的会话，2 分钟后关闭；还在的客户端几秒内就会重新打开流。
+- 初始化的回答没有送到客户端的，当即关闭：它的编号没有别人知道。
+
+满了再有新连接时，关掉一个手上没有未完成请求的会话给它让位：先从持有会话最多的那把钥匙里选（把新来的这个也算上），其中先选没有打开 GET 流的，再选最久没用的；空等着的 GET 流不算未完成的请求。被关掉的会话再来请求时返回 404，客户端按协议重新初始化，不丢业务事实。还在运行的调用不会因此被关，客户端已经离开的写入也算；全部会话都在干活时才返回 429 `mcp-session-limit` 与 `Retry-After`。每次让位记一行日志：开着几个、几个有流、几个在干活、各档钥匙每把持有几个，不写钥匙与名字；日志里常见这一行，说明又有会话没有关掉。服务关闭或显式 DELETE 会关闭连接，已经接纳的 durable 任务继续由业务 owner 管理。MCP 连接只借用 Web 的 Application/QueryApplication，不关闭共享 owner。审计身份固定为 `mcp:web-key`，不采用客户端自报名称；认证与 Cookie 不传给 SDK 请求上下文。
+
+认证失败沿用 [2.4.1](#241-机器接入web-密钥) 的错误封套（`login-failed` 为 401，`login-rate-limited` 为 429 与 `Retry-After: 60`，`credential-in-url` 为 400）。MCP 适配层返回标准 JSON-RPC error，data.code 为 mcp-input-invalid（400）、mcp-request-too-large（413）、mcp-session-required（400）、mcp-session-missing（404）、mcp-session-limit（429）、mcp-request-id-in-use（409，同一会话里这个 id 的请求还没做完，新的一个不执行）或 mcp-unavailable（503）。SDK 的协议/版本错误保持其标准 JSON-RPC 响应。Web 密钥在每次请求时通过共享 `WorkbenchAccess` 复核。
 
 #### 附件与笔记
 
