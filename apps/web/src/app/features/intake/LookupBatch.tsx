@@ -112,7 +112,7 @@ export function LookupCounts({
       </Definition>
       {records ? (
         <Definition term="书目">
-          <Counts items={records} keepZero label="书目计数" />
+          <Counts items={records} label="书目计数" />
           <MergedLine count={merged} />
         </Definition>
       ) : null}

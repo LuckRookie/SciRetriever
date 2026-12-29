@@ -16,7 +16,7 @@ export function BatchBadge({ batch }: { batch: IntakeBatchSummary }) {
   return <Badge status={PHASE_BADGES[phase]}>{PHASE_WORDS[phase]}</Badge>;
 }
 
-/** Counts as “label n”, the zero ones left out unless asked to stay. */
+/** Counts as “label n”, the zero ones left out unless asked to stay; or “无”. */
 export function Counts({
   items,
   keepZero = false,
@@ -29,6 +29,7 @@ export function Counts({
   const shown = items.filter(([, value]) => keepZero || value > 0);
   return (
     <span className="intake-counts" {...(label ? { "aria-label": label } : {})}>
+      {shown.length ? null : "无"}
       {shown.map(([name, value]) => (
         <span key={name}>
           {name} <b>{value.toLocaleString()}</b>

@@ -5,13 +5,13 @@ import {
   type IntakeLookupItem,
 } from "@sciretriever/contracts";
 import type { ApiClient } from "./api.js";
-import { intakeRoute, readBatch, readItem } from "./imports.js";
+import { intakeRoute, readBatch, readItem, readResult } from "./imports.js";
 
 /** At most this many non-empty lines go in one batch (literature materials 6.4.12). */
 export const LOOKUP_LINE_LIMIT = IMPORT_LIMITS.lookup_lines;
 
 /** Lines the service counts: blank ones (after trimming) are left out. */
-export const lookupLineCount = (text: string) =>
+const lookupLineCount = (text: string) =>
   text.split(/\r\n|\r|\n/u).filter((line) => line.trim()).length;
 
 /**
@@ -99,6 +99,29 @@ export async function lookupItems(
   } while (cursor);
   // The service lists items by their ids; the page follows the pasted lines.
   return all.sort((a, b) => a.lookup.line - b.lookup.line);
+}
+
+/**
+ * The lines a finished batch did not take in, as they were written, to be
+ * written again: refused, unrecognized or with several possible works; a
+ * repeated line is not among them. A batch holds at most 200 lines, one page
+ * of its report.
+ */
+export async function unmatchedTexts(
+  api: ApiClient,
+  id: string,
+): Promise<string[]> {
+  const report = await api.call(intakeRoute(id, "report"), {
+    limit: LOOKUP_LINE_LIMIT,
+  });
+  return (Array.isArray(report.items) ? report.items : [])
+    .map(readResult)
+    .filter(
+      (item) =>
+        (item.disposition === "rejected" || item.disposition === "excluded") &&
+        item.reason !== "duplicate-line",
+    )
+    .flatMap((item) => (item.line ? [item.line.text] : []));
 }
 
 /** The parts of a lookup batch's page (page specs “添加文献 · 指定文献”). */

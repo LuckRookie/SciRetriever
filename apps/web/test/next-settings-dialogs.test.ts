@@ -318,7 +318,7 @@ it("gives each dialog one primary button that names the action and its count, wi
     setup: async (env) => {
       owner = new TypeScriptConfigurationOwner(env.home);
       // coreProcessingFixture starts offline (metadata providers=[]), which
-      // disables “开始发现” (61fa064e). Publish one saved metadata source after
+      // disables “开始查找” (61fa064e). Publish one saved metadata source after
       // env.app has loaded so Discovery names it without making real requests.
       const initial = await owner.read();
       await owner.publishConfiguration(
@@ -379,23 +379,23 @@ it("gives each dialog one primary button that names the action and its count, wi
     await acquire.getByLabel("尝试上限", { exact: true }).waitFor();
     await acquire.getByRole("button", { name: "取消", exact: true }).click();
 
-    // Discovery names the sources it will ask, and starts with “开始发现”.
-    await page.goto(`${w.origin}/?view=disc`);
+    // Discovery names the sources it will ask, and starts with “开始查找”.
+    await page.goto(`${w.origin}/?view=disc&way=topic`);
     await page
       .getByRole("textbox", { name: "主题或检索式" })
       .fill("synthetic spectroscopy");
     // Years and scan limits do not step: no plus and minus (rule 11).
     expect(
       await page
-        .locator(".intake-form .ui-number")
+        .locator(".intake-card .ui-number")
         .filter({ has: page.getByRole("button", { name: "增加" }) })
         .count(),
     ).toBe(0);
-    await page.getByRole("button", { name: "开始发现", exact: true }).click();
+    await page.getByRole("button", { name: "开始查找", exact: true }).click();
     const confirm = page.getByRole("dialog", { name: "确认发现文献" });
     const start = confirm.locator('.ui-button[data-variant="primary"]');
     expect(await start.count()).toBe(1);
-    expect(await start.textContent()).toBe("开始发现");
+    expect(await start.textContent()).toBe("开始查找");
     await expect
       .poll(() => confirm.textContent())
       .toMatch(/使用服务：(?!已配置的文献来源)\S/u);

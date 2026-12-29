@@ -18,6 +18,7 @@ import {
   type ProgressStore,
 } from "../data/progress.js";
 import { PHASE_WORDS } from "../data/intake-words.js";
+import { useNow } from "../data/use-now.js";
 import { WithdrawDialog } from "../features/intake/Withdrawal.js";
 import { shortTime } from "../strings.js";
 import { useProgressPlace } from "./progress-place.js";
@@ -26,17 +27,6 @@ import "./progress.css";
 
 /** Only results left: the area folds itself after this long. */
 export const FOLD_AFTER_MS = 5000;
-
-/** Seconds tick while anything runs; waiting and ended items keep still. */
-function useNow(running: boolean): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
-  return now;
-}
 
 /**
  * The item's title; with a paper still to be read, the action and the

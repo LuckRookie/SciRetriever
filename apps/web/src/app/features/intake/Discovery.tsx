@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -6,13 +6,10 @@ import {
   Definitions,
   ErrorNotice,
   NumberField,
-  SegmentedControl,
   Select,
-  TextField,
 } from "../../components/index.js";
 import type { LiteratureChoice } from "../../data/library.js";
 import { useApi } from "../../data/query.js";
-import { isEnded, useProgress } from "../../data/progress.js";
 import {
   discoveryConfirm,
   discoverySources,
@@ -53,44 +50,31 @@ export function citationScope(
   ].join(" · ");
 }
 
+/** Where a search's papers go; said by the button, not asked about. */
+const DESTINATION = "结果存入文献池，不进文献库，不获取 PDF";
+
 /**
- * “检索” (page specs “入库”): topic discovery and citation expansion, the
- * same two forms as before. A run confirms its scope and services first;
- * the service answers with its task at once (`POST /api/discovery` →
- * `{job_id}`), followed in “进行中”, and its batch shows in the records below.
+ * The foot of both forms: what will be asked and where the papers go, then
+ * the button, which confirms its scope and services first. The service
+ * answers with a task at once; it is followed in “进行中”, and its batch
+ * stands in “以前的查找”.
  */
-export function Discovery({
-  onRun,
+function SearchFoot({
+  mode,
+  scope,
+  missing,
+  unseeded = false,
+  start,
 }: {
-  /** While a run is open, and the batch it made once it returns. */
-  onRun: (running: boolean, batch: string | null) => void;
+  mode: "topic" | "cite";
+  scope: string;
+  /** Why it cannot start yet, when something is to be written first. */
+  missing?: string | undefined;
+  unseeded?: boolean;
+  start: () => { name: string; request: Record<string, unknown> };
 }) {
   const api = useApi(),
-    queries = useQueryClient(),
-    shell = useShell();
-  // Seeds handed from the library open this form on 引用扩展 with them.
-  const handed = shell.citationSeeds;
-  const [mode, setMode] = useState(() => (handed ? "cite" : "topic")),
-    [query, setQuery] = useState(""),
-    [limit, setLimit] = useState(200),
-    [from, setFrom] = useState(""),
-    [to, setTo] = useState(""),
-    [seeds, setSeeds] = useState<LiteratureChoice[]>(() =>
-      addSeeds([], handed ?? []),
-    ),
-    [direction, setDirection] = useState("references"),
-    // Citation expansion is bounded by depth; its count limits are optional
-    // and left out of the request when empty, meaning no limit (ADR 0064).
-    [depth, setDepth] = useState(1),
-    [resultLimit, setResultLimit] = useState(Number.NaN),
-    [citeScan, setCiteScan] = useState(Number.NaN),
-    [task, setTask] = useState<string | null>(null);
-  // The run's task in “进行中”: the button stays “正在发现…” until it ends.
-  const { items } = useProgress();
-  const followed = task
-    ? items.find((item) => item.taskId === task)
-    : undefined;
-  const running = !!followed && !isEnded(followed);
+    queries = useQueryClient();
   const directory = useQuery({
     queryKey: sourceDirectoryKey,
     queryFn: ({ signal }) => readSourceDirectory(api, signal),
@@ -98,229 +82,242 @@ export function Discovery({
     retry: false,
   });
   const sources = directory.data
-    ? discoverySources(directory.data, mode === "cite" ? "cite" : "topic")
+    ? discoverySources(directory.data, mode)
     : null;
-  // Page specs “入库 · 检索”: no seeds, or no source in use, no run.
-  const unseeded = mode === "cite" && !seeds.length;
+  // No seeds, or no source in use, no run (page specs “添加文献”).
   const sourceless = sources?.length === 0;
-  const mutation = useMutation({
-    mutationFn: async () => {
-      if (mode === "topic" && !query.trim())
-        throw new Error("请填写研究主题或检索式。");
-      if (mode === "cite" && !seeds.length) throw new Error("请选择种子文献");
-      onRun(true, null);
-      const name =
-        mode === "cite"
-          ? `引用扩展 · ${seeds.length.toLocaleString()} 篇`
-          : topicRunName(query);
-      const request =
-        mode === "cite"
-          ? {
-              kind: "citation",
-              seed_literature_ids: seeds.map((seed) => seed.id),
-              direction,
-              max_depth: depth,
-              ...(Number.isFinite(resultLimit)
-                ? { result_limit: resultLimit }
-                : {}),
-              ...(Number.isFinite(citeScan) ? { scan_limit: citeScan } : {}),
-            }
-          : {
-              query: query.trim(),
-              scan_limit: limit,
-              year_from: from ? Number(from) : null,
-              year_to: to ? Number(to) : null,
-            };
+  const run = useMutation({
+    mutationFn: () => {
+      const { name, request } = start();
       return runDiscovery(api, queries, name, request);
     },
-    onSuccess: (id) => {
-      setTask(id);
-      onRun(false, null);
-      void queries.invalidateQueries({ queryKey: ["library"] });
-    },
-    onError: () => onRun(false, null),
+    onSuccess: () => queries.invalidateQueries({ queryKey: ["library"] }),
   });
-  const busy = mutation.isPending || running;
+  const note: ReactNode =
+    unseeded || sourceless ? (
+      <SubmitNote unseeded={unseeded} sourceless={sourceless} />
+    ) : run.isSuccess && !run.isPending ? (
+      "已开始查找，关闭本页不影响查找"
+    ) : (
+      <span title={sources?.join("、")}>
+        {sources ? `检索 ${sources.length} 个来源 · ` : ""}
+        {DESTINATION}
+      </span>
+    );
+  return (
+    <>
+      {run.isError ? (
+        <div className="intake-card-notice">
+          <ErrorNotice
+            message={errorMessage(run.error)}
+            retained="表单内容已保留；本次查找的结果尚未确认，请重试并核对。"
+          />
+        </div>
+      ) : null}
+      <footer>
+        <p className="intake-card-note" role="status">
+          {note}
+        </p>
+        <Button
+          variant="primary"
+          isDisabled={run.isPending || unseeded || sourceless}
+          disabledReason={missing}
+          confirm={discoveryConfirm(mode, scope, sources)}
+          onPress={() => run.mutate()}
+        >
+          {run.isPending
+            ? "正在提交…"
+            : mode === "cite"
+              ? "开始扩展"
+              : "开始查找"}
+        </Button>
+      </footer>
+    </>
+  );
+}
+
+/** What the topic form holds; the page keeps it while the other is shown. */
+export interface TopicDraft {
+  readonly query: string;
+  readonly from: number;
+  readonly to: number;
+  readonly limit: number;
+}
+export const EMPTY_TOPIC: TopicDraft = {
+  query: "",
+  from: Number.NaN,
+  to: Number.NaN,
+  limit: 200,
+};
+const orNull = (value: number) => (Number.isFinite(value) ? value : null);
+
+/** “按主题查找” (page specs “添加文献”): a topic or a query, its years, its size. */
+export function TopicSearch({
+  draft,
+  onDraft,
+}: {
+  draft: TopicDraft;
+  onDraft: (draft: TopicDraft) => void;
+}) {
+  const { query, from, to, limit } = draft;
+  const year = {
+    minValue: 1,
+    maxValue: 9999,
+    placeholder: "不限",
+    formatOptions: { useGrouping: false },
+    stepper: false,
+  };
+  return (
+    <div className="intake-card">
+      <input
+        className="intake-topic"
+        aria-label="主题或检索式"
+        placeholder="主题或检索式"
+        maxLength={8192}
+        value={query}
+        onChange={(event) => onDraft({ ...draft, query: event.target.value })}
+      />
+      <Definitions>
+        <Definition term="出版年份">
+          <div className="intake-range">
+            <NumberField
+              label="年份起"
+              value={from}
+              onChange={(value) => onDraft({ ...draft, from: value })}
+              {...year}
+            />
+            <span aria-hidden="true">–</span>
+            <NumberField
+              label="年份止"
+              value={to}
+              onChange={(value) => onDraft({ ...draft, to: value })}
+              {...year}
+            />
+          </div>
+        </Definition>
+        <Definition term="每个来源最多">
+          <NumberField
+            label="每个来源最多"
+            value={limit}
+            onChange={(value) =>
+              onDraft({ ...draft, limit: orNull(value) ?? EMPTY_TOPIC.limit })
+            }
+            minValue={1}
+            stepper={false}
+            suffix="条"
+          />
+        </Definition>
+      </Definitions>
+      <SearchFoot
+        mode="topic"
+        scope={`每个来源最多 ${limit} 条`}
+        missing={query.trim() ? undefined : "请填写主题或检索式"}
+        start={() => ({
+          name: topicRunName(query),
+          request: {
+            query: query.trim(),
+            scan_limit: limit,
+            year_from: orNull(from),
+            year_to: orNull(to),
+          },
+        })}
+      />
+    </div>
+  );
+}
+
+/**
+ * “从引用关系扩展” (page specs “添加文献”; ADR 0064): bounded by depth; its
+ * count limits are optional and left out of the request when empty, meaning
+ * no limit. Seeds handed from the library's “扩展引用…” are in it already.
+ */
+export function CitationExpansion() {
+  const shell = useShell();
+  const handed = shell.citationSeeds;
+  const [seeds, setSeeds] = useState<LiteratureChoice[]>(() =>
+      addSeeds([], handed ?? []),
+    ),
+    [direction, setDirection] = useState("references"),
+    [depth, setDepth] = useState(1),
+    [resultLimit, setResultLimit] = useState(Number.NaN),
+    [scan, setScan] = useState(Number.NaN);
   useEffect(() => {
     if (!handed) return;
     // Taken once: coming back to this page later starts empty again.
     shell.takeCitationSeeds();
-    if (busy) return;
-    setMode("cite");
     setSeeds(addSeeds([], handed));
-    mutation.reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handed]);
   return (
-    <div className="intake-discovery">
-      <SegmentedControl
-        label="检索方式"
-        value={mode}
-        onChange={(value) => {
-          if (!busy) {
-            setMode(value);
-            mutation.reset();
-          }
-        }}
-        items={[
-          { id: "topic", label: "主题发现" },
-          { id: "cite", label: "引用扩展" },
-        ]}
-      />
-      <div className="intake-form">
-        <Definitions>
-          {mode === "topic" ? (
-            <>
-              <Definition
-                term="主题或检索式"
-                description="按已配置的文献来源查找，新找到的存入文献池。"
-              >
-                <TextField
-                  label="主题或检索式"
-                  width="long"
-                  value={query}
-                  onChange={setQuery}
-                  isRequired
-                  maxLength={8192}
-                />
-              </Definition>
-              <Definition
-                term="逐来源扫描上限"
-                description="每个来源最多扫描的原始条数，不少于 1。"
-              >
-                <NumberField
-                  label="逐来源扫描上限"
-                  value={limit}
-                  onChange={setLimit}
-                  minValue={1}
-                  stepper={false}
-                />
-              </Definition>
-              <Definition term="出版年份" description="可只填一端。">
-                <div className="intake-range">
-                  <NumberField
-                    label="年份起"
-                    value={from ? Number(from) : Number.NaN}
-                    onChange={(value) =>
-                      setFrom(Number.isFinite(value) ? String(value) : "")
-                    }
-                    minValue={1}
-                    maxValue={9999}
-                    placeholder="例如 2020"
-                    formatOptions={{ useGrouping: false }}
-                    stepper={false}
-                  />
-                  <span aria-hidden="true">–</span>
-                  <NumberField
-                    label="年份止"
-                    value={to ? Number(to) : Number.NaN}
-                    onChange={(value) =>
-                      setTo(Number.isFinite(value) ? String(value) : "")
-                    }
-                    minValue={1}
-                    maxValue={9999}
-                    placeholder="例如 2026"
-                    formatOptions={{ useGrouping: false }}
-                    stepper={false}
-                  />
-                </div>
-              </Definition>
-            </>
-          ) : (
-            <>
-              <Definition
-                term="种子文献"
-                description="从文献库中选择，以所选文献为起点扩展。"
-              >
-                <Seeds seeds={seeds} onChange={setSeeds} isDisabled={busy} />
-              </Definition>
-              <Definition term="方向">
-                <Select
-                  label="方向"
-                  value={direction}
-                  onChange={setDirection}
-                  options={[
-                    { value: "references", label: "参考文献" },
-                    { value: "cited-by", label: "被引文献" },
-                    { value: "both", label: "参考文献与被引文献" },
-                  ]}
-                />
-              </Definition>
-              <Definition term="层数" description="自种子向外扩展的引用层数。">
-                <NumberField
-                  label="层数"
-                  value={depth}
-                  onChange={(value) =>
-                    setDepth(Number.isFinite(value) ? value : 1)
-                  }
-                  minValue={0}
-                  maxValue={32}
-                />
-              </Definition>
-              <Definition term="结果上限" description="选填，留空则不限。">
-                <NumberField
-                  label="结果上限"
-                  value={resultLimit}
-                  onChange={setResultLimit}
-                  minValue={1}
-                  stepper={false}
-                />
-              </Definition>
-              <Definition
-                term="扫描上限"
-                description="每个来源最多扫描的原始条数。选填，留空则不限。"
-              >
-                <NumberField
-                  label="扫描上限"
-                  value={citeScan}
-                  onChange={setCiteScan}
-                  minValue={1}
-                  stepper={false}
-                />
-              </Definition>
-            </>
-          )}
-        </Definitions>
-        <div className="intake-submit">
-          <Button
-            variant="primary"
-            isDisabled={busy || unseeded || sourceless}
-            confirm={discoveryConfirm(
-              mode === "cite" ? "cite" : "topic",
-              mode === "cite"
-                ? citationScope(depth, resultLimit, citeScan, seeds.length)
-                : `每个来源最多 ${limit} 条`,
-              sources,
-            )}
-            // Discovery can take minutes; the dialog closes at once, the
-            // service answers with its task, followed in “进行中”.
-            onPress={() => {
-              mutation.mutate();
-            }}
-          >
-            {busy ? "正在发现…" : mode === "cite" ? "开始扩展" : "开始发现"}
-          </Button>
-          {busy ? null : (
-            <SubmitNote unseeded={unseeded} sourceless={sourceless} />
-          )}
-        </div>
-        {busy ? (
-          <p role="status">
-            正在查找，进度见右下角“进行中”与下方批次记录；关闭本页不影响查找。
-          </p>
-        ) : null}
-        {mutation.isError ? (
-          <ErrorNotice
-            message={errorMessage(mutation.error)}
-            retained="表单内容已保留；本次发现的结果尚未确认，请重试并核对。"
+    <div className="intake-card">
+      <Definitions>
+        <Definition
+          term="种子文献"
+          description="从文献库中选择，以所选文献为起点扩展。"
+        >
+          <Seeds seeds={seeds} onChange={setSeeds} />
+        </Definition>
+        <Definition term="方向">
+          <Select
+            label="方向"
+            value={direction}
+            onChange={setDirection}
+            options={[
+              { value: "references", label: "参考文献" },
+              { value: "cited-by", label: "被引文献" },
+              { value: "both", label: "参考文献与被引文献" },
+            ]}
           />
-        ) : null}
-        {mutation.isSuccess && !running ? (
-          <p role="status">
-            操作已结束，结果见下方批次记录；未自动启动 PDF 获取。
-          </p>
-        ) : null}
-      </div>
+        </Definition>
+        <Definition term="层数" description="自种子向外扩展的引用层数。">
+          <NumberField
+            label="层数"
+            value={depth}
+            onChange={(value) => setDepth(orNull(value) ?? 1)}
+            minValue={0}
+            maxValue={32}
+          />
+        </Definition>
+        <Definition term="结果上限" description="选填，留空则不限。">
+          <NumberField
+            label="结果上限"
+            value={resultLimit}
+            onChange={setResultLimit}
+            minValue={1}
+            stepper={false}
+          />
+        </Definition>
+        <Definition
+          term="扫描上限"
+          description="每个来源最多扫描的原始条数。选填，留空则不限。"
+        >
+          <NumberField
+            label="扫描上限"
+            value={scan}
+            onChange={setScan}
+            minValue={1}
+            stepper={false}
+          />
+        </Definition>
+      </Definitions>
+      <SearchFoot
+        mode="cite"
+        scope={citationScope(depth, resultLimit, scan, seeds.length)}
+        unseeded={!seeds.length}
+        start={() => ({
+          name: `引用扩展 · ${seeds.length.toLocaleString()} 篇`,
+          request: {
+            kind: "citation",
+            seed_literature_ids: seeds.map((seed) => seed.id),
+            direction,
+            max_depth: depth,
+            ...(Number.isFinite(resultLimit)
+              ? { result_limit: resultLimit }
+              : {}),
+            ...(Number.isFinite(scan) ? { scan_limit: scan } : {}),
+          },
+        })}
+      />
     </div>
   );
 }

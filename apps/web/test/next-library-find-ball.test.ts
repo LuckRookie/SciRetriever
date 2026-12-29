@@ -222,7 +222,7 @@ it("edits the lines in the 找 ball as the lookup reads them: labels, repeats ke
   }
 }, 120_000);
 
-it("hands the lines on: what was taken away is not sent, the panel is locked meanwhile and an earlier handing never closes a later opening, the draft goes once sent, a result not confirmed says so as 指定文献 does; then the ring, the chip above the panel and the ball, the number added, and 按主题发现 asked first (page specs “文献库 → ‘找’球”)", async () => {
+it("hands the lines on: what was taken away is not sent, the panel is locked meanwhile and an earlier handing never closes a later opening, the draft goes once sent, a result not confirmed says so as 指定文献 does; then the ring, the chip above the panel and the ball, the number added, and 按主题查找 asked first (page specs “文献库 → ‘找’球”)", async () => {
   // Recognition waits until let go, so the ball's ring can be seen turning.
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
@@ -331,12 +331,12 @@ it("hands the lines on: what was taken away is not sent, the panel is locked mea
       /\/intake\/batches\/[^/?]+\/(?:preview|cancel|status)(?:\?|$)/u,
     );
 
-    // 按主题发现: one title, its topic asked about before anything starts.
+    // 按主题查找: one title, its topic asked about before anything starts.
     await f.box.fill(TOPIC);
     await expect
       .poll(() => f.hint.textContent())
-      .toBe("可以当作一篇的标题加入，也可以按这个主题去发现");
-    const topic = f.panel.getByRole("button", { name: "按主题发现" });
+      .toBe("可以当作一篇的标题加入，也可以按这个主题查找");
+    const topic = f.panel.getByRole("button", { name: "按主题查找" });
     await topic.click();
     const confirm = page.getByRole("dialog", { name: "确认发现文献" });
     await confirm.waitFor();
@@ -356,7 +356,7 @@ it("hands the lines on: what was taken away is not sent, the panel is locked mea
         new URL(request.url()).pathname === "/api/discovery",
     );
     await confirm
-      .getByRole("button", { name: "开始发现", exact: true })
+      .getByRole("button", { name: "开始查找", exact: true })
       .click();
     expect((await run).postDataJSON()).toMatchObject({
       query: TOPIC,

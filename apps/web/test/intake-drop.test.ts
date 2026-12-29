@@ -453,7 +453,7 @@ it("counts skipped files by their three commonest extensions and the rest as 其
     summary: "已跳过 1 个非 PDF 文件 · xml 1",
     groups: [
       {
-        title: "格式无法识别，请在“添加文献 → 文件”中放入并选择格式",
+        title: "格式无法识别，请打开“添加文献”，从该页放入并选择格式",
         lines: ["catalog.xml"],
       },
     ],
@@ -480,8 +480,8 @@ it("names who started a batch: with the Web key the extension for collected page
         name: "网页收藏",
       },
     }),
-  ).toBe("扩展");
-  expect(by("web-key", { request: { format: "web-page" } })).toBe("扩展");
+  ).toBe("浏览器扩展");
+  expect(by("web-key", { request: { format: "web-page" } })).toBe("浏览器扩展");
   expect(
     by("web-key", {
       source: {
@@ -493,7 +493,7 @@ it("names who started a batch: with the Web key the extension for collected page
     }),
   ).toBe("Agent");
   expect(by("device:00000000-0000-4000-8000-0000000000e1")).toBe("设备");
-  expect(by("local:web")).toBe("网页");
-  expect(by("local:cli")).toBe("CLI");
-  expect(by("local:mcp")).toBe("MCP");
+  expect(by("local:web")).toBe("本人");
+  expect(by("local:cli")).toBe("命令行");
+  expect(by("local:mcp")).toBe("Agent");
 });

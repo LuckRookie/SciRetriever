@@ -7,8 +7,8 @@ import { trackTask } from "../../data/progress-tasks.js";
 import { navigate } from "../../data/url.js";
 
 /**
- * A discovery run (page specs “入库 · 检索”), wherever it is asked for: the
- * 检索 form, or the library's 找 ball with a topic written into it. The
+ * A discovery run (page specs “添加文献 · 按主题查找”), wherever it is asked
+ * for: that form, or the library's 找 ball with a topic written into it. The
  * service answers with its task at once (`POST /api/discovery` →
  * `{job_id}`); the task is followed in “进行中” and gives its id, or null.
  */
@@ -28,12 +28,20 @@ export function runDiscovery(
       ending: () => {
         void queries.invalidateQueries({ queryKey: ["library"] });
         return {
-          result: "已完成，结果见批次记录",
+          result: "已完成，结果见“以前的查找”",
           actions: [
             {
               label: "查看",
               run: () =>
-                navigate({ view: "disc", session: null, literature: null }),
+                navigate(
+                  {
+                    view: "disc",
+                    session: null,
+                    literature: null,
+                    way: "topic",
+                  },
+                  { clearSource: true },
+                ),
             },
           ],
         };
@@ -90,6 +98,6 @@ export function discoveryConfirm(
       : {
           service: sources?.length ? sources.join("、") : "已配置的文献来源",
         }),
-    confirmLabel: mode === "cite" ? "开始扩展" : "开始发现",
+    confirmLabel: mode === "cite" ? "开始扩展" : "开始查找",
   };
 }

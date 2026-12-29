@@ -603,9 +603,11 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     await addShot(page, "no-doi");
     await add.click();
     const box = page.getByRole("textbox", {
-      name: "每行一篇：DOI、文献的网址，或完整的标题。",
+      name: "DOI、网址或完整标题，每行一篇",
     });
-    await expect.poll(() => box.inputValue()).toBe(ENTRY.replace("[1] ", ""));
+    await expect
+      .poll(() => box.inputValue())
+      .toBe(`${ENTRY.replace("[1] ", "")}\n`);
     expect(
       await page.getByRole("tab", { name: "指定文献", selected: true }).count(),
     ).toBe(1);

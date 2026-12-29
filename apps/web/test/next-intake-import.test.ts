@@ -6,6 +6,7 @@ import type { Page, Request } from "playwright";
 import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
 import { paperPdf } from "./paper-pdf-fixture.js";
 import { WORKBENCH_TEST_PASSWORD } from "../../server/test/workbench-auth-fixture.js";
+import { openRecentBatch } from "./import-flow-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
 const metadata = (title: string, doi: string) => ({
@@ -53,11 +54,9 @@ function intakeLog(page: Page) {
   });
   return sent;
 }
-const filesTab = async (page: Page) =>
-  page.getByRole("tab", { name: "文件", exact: true }).click();
 
 it("shows an Agent's intake batch as an intake record, takes it in once recognized, uploads matching PDFs from a folder and reports the rest", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   const folder = await mkdtemp(join(tmpdir(), "sciretriever-import-pdfs-"));
   try {
     const page = w.page;
@@ -113,13 +112,14 @@ it("shows an Agent's intake batch as an intake record, takes it in once recogniz
     await call(`batches/${id}/preview`, {});
 
     // One kind of row: the Agent's batch shows who started it and its state.
-    const row = page.locator(".intake-record", { hasText: batch.label });
-    await row.getByText("Agent").waitFor();
-    await row
-      .getByRole("button", { name: `打开批次：${batch.label}`, exact: true })
-      .click();
+    await page.reload();
+    const row = page
+      .getByRole("region", { name: "最近添加", exact: true })
+      .getByRole("listitem")
+      .filter({ hasText: batch.label });
+    await row.getByText("Agent", { exact: true }).waitFor();
 
-    const view = page.getByRole("region", { name: "批次", exact: true });
+    const view = await openRecentBatch(page, batch.label);
     await view.getByText("正在入库").first().waitFor({ timeout: 30_000 });
     expect((await call(`batches/${id}/status`, {})).batch).toMatchObject({
       state: "running",
@@ -155,18 +155,17 @@ it("shows an Agent's intake batch as an intake record, takes it in once recogniz
   }
 }, 120000);
 
-it("takes PDFs alone in once recognized, each a file-only item, while you stay on 添加文献 (page specs “添加文献 → 文件”)", async () => {
+it("takes PDFs alone in once recognized, each a file-only item, while you stay on 添加文献 (page specs “添加文献 · 文件”)", async () => {
   // No metadata sources: the files are recognized from themselves at once.
   const w = await nextWorkspace({
     path: "/?view=disc",
-    ready: ".intake-form",
+    ready: ".intake-card",
     core: { metadata: { lookup_ports: [], topic_search_ports: [] } },
   });
   try {
     const page = w.page;
     const sent = intakeLog(page);
     const before = (await w.env.app.library.search({ query: {} })).total_count;
-    await filesTab(page);
     await page.getByLabel("选择文件", { exact: true }).setInputFiles([
       {
         name: "scan_0041.pdf",
@@ -214,7 +213,10 @@ it("takes PDFs alone in once recognized, each a file-only item, while you stay o
     ).not.toHaveProperty("confirmation");
     // You stay where you were; the papers are in.
     expect(new URL(page.url()).searchParams.get("session")).toBeNull();
-    await page.locator(".intake-dropzone").waitFor();
+    // The batch is on top of 最近添加, called by its files.
+    const row = page.locator("[data-fresh]");
+    await expect.poll(() => row.innerText()).toContain("已入库 2 篇");
+    expect(await row.innerText()).toContain("scan_0041 等 2 个文件");
     await expect
       .poll(
         async () => (await w.env.app.library.search({ query: {} })).total_count,
@@ -227,11 +229,10 @@ it("takes PDFs alone in once recognized, each a file-only item, while you stay o
 }, 120000);
 
 it("sends an export alone as the batch's data, its format recognized and changeable before it goes", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     const sent = intakeLog(page);
-    await filesTab(page);
     const content =
       "@article{one,\n  title = {Uploaded paper},\n  doi = {10.5555/upload-one},\n  year = {2025}\n}\n";
     await page.getByLabel("选择文件", { exact: true }).setInputFiles({
@@ -239,7 +240,7 @@ it("sends an export alone as the batch's data, its format recognized and changea
       mimeType: "text/plain",
       buffer: Buffer.from(content),
     });
-    // The format is shown below the drop zone and nothing is sent yet.
+    // The format is shown under 其他方式 and nothing is sent yet.
     await expect
       .poll(() => page.getByRole("button", { name: "格式" }).textContent())
       .toContain("BibTeX");
@@ -249,7 +250,7 @@ it("sends an export alone as the batch's data, its format recognized and changea
     await page.getByRole("button", { name: "格式" }).click();
     await page.getByRole("option", { name: "BibTeX", exact: true }).click();
     await page.getByRole("button", { name: "继续", exact: true }).click();
-    const view = page.getByRole("region", { name: "批次", exact: true });
+    const view = await openRecentBatch(page, "library.bib");
     await view.getByRole("heading", { name: "library.bib" }).waitFor();
     expect(sent.slice(0, 2).map((r) => [r.path, r.body])).toEqual([
       [
@@ -278,7 +279,7 @@ it("sends an export alone as the batch's data, its format recognized and changea
 }, 120000);
 
 it("pairs an export with the PDFs of the folder put in with it by the path it gives, and imports the pair", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   const root = await mkdtemp(join(tmpdir(), "sciretriever-drop-"));
   try {
     const page = w.page;
@@ -294,7 +295,6 @@ it("pairs an export with the PDFs of the folder put in with it by the path it gi
       join(folder, "files", "7", "paired.pdf"),
       workbenchPdf("10.5555/paired-one"),
     );
-    await filesTab(page);
     await page.getByLabel("选择文件夹", { exact: true }).setInputFiles(folder);
     // The export's row says how many PDFs it names; no other PDF is left.
     const plan = page.getByRole("group", { name: "本次放入" });
@@ -304,13 +304,16 @@ it("pairs an export with the PDFs of the folder put in with it by the path it gi
       .waitFor();
     expect(await plan.locator('[data-item="pdfs"]').count()).toBe(0);
     await page.getByRole("button", { name: "继续", exact: true }).click();
-    // One batch: its page opens.
-    const view = page.getByRole("region", { name: "批次", exact: true });
+    // The page stays; the batch opens from its row.
+    const view = await openRecentBatch(page, "My Library.bib");
     await view.getByRole("heading", { name: "My Library.bib" }).waitFor();
-    const items = sent.filter((r) => r.path.endsWith("/file-items"));
-    expect(items.map((r) => [r.name, r.relative])).toEqual([
-      ["paired.pdf", "My Library/files/7/paired.pdf"],
-    ]);
+    await expect
+      .poll(() =>
+        sent
+          .filter((r) => r.path.endsWith("/file-items"))
+          .map((r) => [r.name, r.relative]),
+      )
+      .toEqual([["paired.pdf", "My Library/files/7/paired.pdf"]]);
     // Paired, the file is the record's own; the batch is taken in by itself.
     await view
       .getByText(/^全文已取得 1 \/ 总数 1/u)
@@ -319,7 +322,7 @@ it("pairs an export with the PDFs of the folder put in with it by the path it gi
     expect(sent.some((r) => r.path.endsWith("/confirm"))).toBe(false);
 
     // A PDF the export does not name goes in a file batch of its own, with
-    // the folder layout; two batches, so you stay on 添加文献 (6.4.19).
+    // the folder layout: two batches (6.4.19).
     await view.getByRole("button", { name: "返回添加文献" }).click();
     const second = join(root, "Second");
     await mkdir(join(second, "files", "8"), { recursive: true });
@@ -337,7 +340,6 @@ it("pairs an export with the PDFs of the folder put in with it by the path it gi
         paperPdf("A loose paper beside the export", "10.5555/loose-one"),
       ),
     );
-    await filesTab(page);
     const madeBefore = sent.filter(
       (r) => r.path === "/api/v1/intake/batches",
     ).length;
@@ -369,11 +371,10 @@ it("pairs an export with the PDFs of the folder put in with it by the path it gi
 }, 120000);
 
 it("lists files it cannot recognize, names the supported formats, and sends nothing for them", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     const sent = intakeLog(page);
-    await filesTab(page);
     await page.getByLabel("选择文件", { exact: true }).setInputFiles([
       {
         name: "notes.txt",
@@ -445,25 +446,12 @@ it("lists files it cannot recognize, names the supported formats, and sends noth
 }, 60000);
 
 it("reads a GB18030 NoteExpress text from 知网 as its format, says how it was read, and makes the batch with it (literature materials 6.4.14)", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   const shots = process.env.SCIRETRIEVER_WEB_INTAKE_FORMAT_SHOTS;
   try {
     const page = w.page;
     const sent = intakeLog(page);
-    await filesTab(page);
-    // The supported formats and what attachment paths are for, below the zone.
-    await page
-      .getByText(
-        "导出文件里的附件路径只用来配对同时放入的 PDF，不读取路径所指的文件。",
-      )
-      .waitFor();
-    if (shots) {
-      await mkdir(shots, { recursive: true });
-      await page.screenshot({
-        path: join(shots, "intake-files-supported.png"),
-        fullPage: true,
-      });
-    }
+    if (shots) await mkdir(shots, { recursive: true });
     // “硝基中文” is not ASCII: CF F5 BB F9 D6 D0 CE C4 in GB18030.
     const title = [0xcf, 0xf5, 0xbb, 0xf9, 0xd6, 0xd0, 0xce, 0xc4];
     const bytes = Buffer.concat([
@@ -508,7 +496,7 @@ it("reads a GB18030 NoteExpress text from 知网 as its format, says how it was 
       .getByRole("option", { name: "NoteExpress", exact: true })
       .click();
     await proceed.click();
-    const view = page.getByRole("region", { name: "批次", exact: true });
+    const view = await openRecentBatch(page, "CNKI-20261126.txt");
     await view.getByRole("heading", { name: "CNKI-20261126.txt" }).waitFor();
     expect(sent.slice(0, 2).map((r) => [r.path, r.body])).toEqual([
       [

@@ -2,11 +2,11 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import type { Page, Route } from "playwright";
+import { openRecentBatch } from "./import-flow-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
 /** A batch from an export of two records, opened on its page. */
 async function exportBatch(page: Page) {
-  await page.getByRole("tab", { name: "文件", exact: true }).click();
   await page.getByLabel("选择文件", { exact: true }).setInputFiles({
     name: "library.bib",
     mimeType: "text/plain",
@@ -17,8 +17,13 @@ async function exportBatch(page: Page) {
       ].join("\n"),
     ),
   });
+  // Handed over whole: a reload before that leaves it not begun.
+  const begun = page.waitForResponse((response) =>
+    /\/batches\/[^/]+\/preview$/u.test(new URL(response.url()).pathname),
+  );
   await page.getByRole("button", { name: "继续", exact: true }).click();
-  const view = page.getByRole("region", { name: "批次", exact: true });
+  await begun;
+  const view = await openRecentBatch(page, "library.bib");
   await view.getByRole("heading", { name: "library.bib" }).waitFor();
   return {
     view,
@@ -212,7 +217,7 @@ const reportOf = (more: Record<string, unknown> = {}) =>
   });
 
 it("shows a batch while it is recognized, then its report: estimates, progress, and the items taken by a fixed rule with nothing to decide (page specs “批次页”, ADR 0079)", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     const { view, id } = await exportBatch(page);
@@ -399,7 +404,7 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
     await unpaired.getByText("supplement.pdf").waitFor();
     // Files: the differing PDF kept as an attachment, not 冲突.
     expect(await view.getByLabel("文件计数").textContent()).toBe(
-      "已上传 118已有 0已作为附件保存 1未上传 0",
+      "已上传 118已作为附件保存 1",
     );
     expect(await view.getByLabel("附件计数").textContent()).toBe(
       "文件 4笔记 2",
@@ -471,7 +476,7 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
 }, 120000);
 
 it("runs to its end without anyone confirming, follows the progress by polling, restores after a reload, and starts nothing networked by itself", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     // Everything that could fetch, parse or spend.
@@ -555,7 +560,7 @@ it("runs to its end without anyone confirming, follows the progress by polling, 
 }, 120000);
 
 it("parses a batch's PDFs only from its dialog: one parse-documents task scoped to the batch", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     const { view, id } = await exportBatch(page);
@@ -703,7 +708,7 @@ it("parses a batch's PDFs only from its dialog: one parse-documents task scoped 
 }, 120000);
 
 it("shows each state's parts: collecting, running with files owed, cancelled and withdrawn", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     const { view } = await exportBatch(page);
@@ -776,8 +781,8 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
     // In the records, the same row whatever the state.
     await view.getByRole("button", { name: "返回添加文献" }).click();
     await page
-      .locator(".intake-record", { hasText: "library.bib" })
-      .getByText("网页")
+      .locator(".ui-outcome", { hasText: "library.bib" })
+      .getByText("本人", { exact: true })
       .waitFor();
     expect(w.errors).toEqual([]);
   } finally {
@@ -785,11 +790,11 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
   }
 }, 120000);
 
-it("shows the intake page's four parts, the drop zone and the batch page in each state (plan 25 block 12 screenshots)", async (context) => {
+it("shows files waiting for their format and the batch page in each state (screenshots)", async (context) => {
   const output = process.env.SCIRETRIEVER_WEB_INTAKE_SHOTS;
   if (!output) return context.skip();
   await mkdir(output, { recursive: true });
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -801,14 +806,7 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
         fullPage: true,
       });
     };
-    const tab = (name: string) =>
-      page.getByRole("tab", { name, exact: true }).click();
-    // The three parts.
-    await shot("intake-search");
-    await tab("文件");
-    await shot("intake-files");
-    // The drop zone holding an export, a PDF and a file it cannot tell.
-    await tab("文件");
+    // An export, a PDF and a file it cannot tell, waiting for 继续.
     await page.getByLabel("选择文件", { exact: true }).setInputFiles([
       {
         name: "library.bib",
@@ -901,24 +899,6 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
     await page.reload();
     await view.getByText("已撤回").first().waitFor();
     await shot("batch-withdrawn");
-    // The records, one kind of row.
-    await page.unroute(batchRead);
-    await view.getByRole("button", { name: "返回添加文献" }).click();
-    await page.locator(".intake-record").first().waitFor();
-    await shot("intake-records");
-    // The two dialogs of what can follow.
-    await page
-      .locator(".intake-record", { hasText: "library.bib" })
-      .getByRole("button", { name: /^打开批次/u })
-      .click();
-    await patchBatch(page, (batch) => ({
-      ...batch,
-      estimates: { acquire_pdf: 2, parse: 2 },
-    }));
-    await page.reload();
-    await view.getByRole("button", { name: "解析全文" }).click();
-    await page.getByRole("dialog", { name: "解析全文" }).waitFor();
-    await shot("batch-parse-dialog");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -926,7 +906,7 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
 }, 180000);
 
 it("shows a Zotero batch's annotations as they stand: importable in a preview, imported and waiting in a report, each reason in words, none without data (literature materials 6.4.13)", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   const shots = process.env.SCIRETRIEVER_WEB_INTAKE_FORMAT_SHOTS;
   try {
     const page = w.page;

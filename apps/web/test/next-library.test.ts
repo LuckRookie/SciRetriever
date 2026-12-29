@@ -775,9 +775,10 @@ async function openBatch(page: Page, label: string) {
     .getByRole("complementary", { name: "主导航" })
     .getByRole("button", { name: /^添加文献/u })
     .click();
+  await page.getByRole("button", { name: "全部批次记录" }).click();
   await page
-    .locator(".intake-record", { hasText: label })
-    .getByRole("button", { name: "在文献库查看" })
+    .locator(".ui-outcome", { hasText: label })
+    .getByRole("button", { name: /^在文献库查看/u })
     .click();
 }
 async function seedFullText(w: Awaited<ReturnType<typeof nextWorkspace>>) {

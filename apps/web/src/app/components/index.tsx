@@ -7,4 +7,5 @@ export * from "./icons.js";
 export * from "./table.js";
 export * from "./status.js";
 export * from "./rows.js";
+export * from "./outcomes.js";
 export * from "./Ball.js";

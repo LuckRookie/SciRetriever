@@ -74,7 +74,7 @@ const focused = (page: Page) =>
 it("picks citation seeds from the library by search or pasted number, each once and in order, and sends them as seed_literature_ids", async () => {
   const w = await nextWorkspace({
     path: "/?view=disc",
-    ready: ".intake-form",
+    ready: ".intake-card",
     setup,
   });
   try {
@@ -82,7 +82,7 @@ it("picks citation seeds from the library by search or pasted number, each once 
     // The synthetic server is intercepted: this test checks the request the
     // form sends, not the server's acceptance of it.
     const { bodies } = await routeDiscovery(page);
-    await page.getByRole("tab", { name: "引用扩展", exact: true }).click();
+    await page.getByRole("button", { name: "从引用关系扩展" }).click();
     // No number field: seeds are papers picked from the library (rule 8).
     expect(
       await page.getByRole("textbox", { name: "种子文献 ID" }).count(),
@@ -199,11 +199,7 @@ it("hands the library's selection or one paper to citation expansion as seeds, k
       .toBe("disc");
     expect(page.url()).not.toContain(salt);
     expect(page.url()).not.toContain(missingId);
-    expect(
-      await page
-        .getByRole("tab", { name: "引用扩展", exact: true })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
+    await page.getByRole("heading", { name: "从引用关系扩展" }).waitFor();
     await expect
       .poll(() => listed(page))
       .toEqual(["Nitrogen-rich salt survey", "Unparsed source"]);

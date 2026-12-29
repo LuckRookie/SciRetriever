@@ -107,22 +107,24 @@ it(
       await first.getByRole("button", { name: "返回添加文献" }).click();
       const again = await importExport(page, file);
       await again.getByText(/^(已在库|补全) 1$/u).waitFor();
-      expect(await again.getByText("新增 0").count()).toBe(1);
+      // A zero is not written.
+      expect(await again.getByText(/^新增/u).count()).toBe(0);
       await again.getByRole("button", { name: "返回添加文献" }).click();
       // Discovery batches, named by the query, newest first.
       const found = page
-        .locator(".intake-record")
+        .getByRole("region", { name: "以前的查找", exact: true })
+        .getByRole("listitem")
         .filter({ hasText: "synthetic" });
       let runs = 0;
       const discover = async () => {
-        // Topic discovery is under “检索”, beside citation expansion.
-        await page.getByRole("tab", { name: "检索", exact: true }).click();
-        await page.getByRole("tab", { name: "主题发现", exact: true }).click();
+        await page
+          .getByRole("tab", { name: "按主题查找", exact: true })
+          .click();
         await page
           .getByRole("textbox", { name: "主题或检索式", exact: true })
           .fill("synthetic");
         await page
-          .getByRole("button", { name: "开始发现", exact: true })
+          .getByRole("button", { name: "开始查找", exact: true })
           .click();
         const response = page.waitForResponse(
           (r) =>
@@ -131,7 +133,7 @@ it(
         );
         await page
           .getByRole("dialog", { name: "确认发现文献", exact: true })
-          .getByRole("button", { name: "开始发现", exact: true })
+          .getByRole("button", { name: "开始查找", exact: true })
           .click();
         const result = await response;
         const receipt = (await result.json()) as { job_id?: unknown };
@@ -154,19 +156,20 @@ it(
         expect(await found.count()).toBe(++runs);
       };
       const latest = found.first();
-      const badge = () => latest.locator(".ui-badge").textContent();
+      const result = () => latest.locator(".ui-outcome-result p").textContent();
       await discover();
-      await expect.poll(badge, { timeout: 20_000 }).toBe("已完成");
-      await expect.poll(() => latest.textContent()).toContain("新增 1");
+      await expect
+        .poll(result, { timeout: 20_000 })
+        .toBe("命中 1 篇 · 文献池新增 1 篇");
       mode = "partial";
       await discover();
-      await expect.poll(badge, { timeout: 20_000 }).toBe("部分完成");
+      // A source that did not return in full is the batch page's to say.
       await expect
-        .poll(() => latest.textContent())
-        .toContain("1 个来源未完整返回");
+        .poll(result, { timeout: 20_000 })
+        .toBe("命中 1 篇 · 文献池新增 0 篇");
       mode = "failed";
       await discover();
-      await expect.poll(badge, { timeout: 20_000 }).toBe("失败");
+      await expect.poll(result, { timeout: 20_000 }).toBe("失败");
       expect(await latest.innerText()).not.toContain(
         "synthetic provider failure",
       );

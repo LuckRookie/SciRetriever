@@ -734,7 +734,7 @@ function Workspace({ api }: { api: ApiClient }) {
   };
   const go = (section: Section) => {
     navigate(
-      { view: section, literature: null, results: null },
+      { view: section, literature: null, results: null, session: null },
       { clearSource: true },
     );
     setDrawer(false);

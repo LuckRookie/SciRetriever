@@ -28,7 +28,7 @@ const more = (page: Page) =>
     .click();
 
 it("withdraws a batch only after its estimate, keeps what came before it, reports, and restores it whole (literature materials 6.4.11)", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     const sent = withdrawalLog(page);
@@ -157,7 +157,7 @@ it("withdraws a batch only after its estimate, keeps what came before it, report
 }, 120000);
 
 it("offers withdrawal only once a batch has ended, and says so when a task or the state stands in the way", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     const sent = withdrawalLog(page);
@@ -271,7 +271,7 @@ it("shows the estimate, the withdrawal report and a withdrawn batch (plan 25 blo
   const output = process.env.SCIRETRIEVER_WEB_WITHDRAW_SHOTS;
   if (!output) return context.skip();
   await mkdir(output, { recursive: true });
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     await page.setViewportSize({ width: 1440, height: 900 });

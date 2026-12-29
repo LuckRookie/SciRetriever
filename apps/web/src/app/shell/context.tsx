@@ -27,12 +27,12 @@ export interface ShellState {
   openManuscript(id: string, title: string): void;
   notify(message: string): void;
   /**
-   * Page specs “入库 · 检索”: papers the library hands to citation expansion
+   * Page specs “添加文献”: papers the library hands to citation expansion
    * as its seeds. They stay in the page, never in the address; the intake
    * page takes them once (`takeCitationSeeds`).
    */
   citationSeeds: readonly LiteratureChoice[] | null;
-  /** Opens 入库 → 检索 → 引用扩展 with these papers as the seeds. */
+  /** Opens 添加文献, 从引用关系扩展, with these papers as the seeds. */
   expandCitations(seeds: readonly LiteratureChoice[]): void;
   takeCitationSeeds(): void;
   /**

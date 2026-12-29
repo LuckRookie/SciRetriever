@@ -6,7 +6,7 @@ import { nextWorkspace } from "./next-workspace-fixture.js";
 
 /**
  * 添加文献 with no bibliographic source in use (page specs “添加文献 · 检索”):
- * “开始发现” stops and the way to the sources stands beside it; while the
+ * “开始查找” stops and the way to the sources stands beside it; while the
  * sources are not read yet, it does not stop.
  */
 async function noSources(page: Page, read: Promise<void>) {
@@ -32,7 +32,7 @@ async function noSources(page: Page, read: Promise<void>) {
   );
 }
 
-it("stops “开始发现” when no source is in use, not before the sources are read, and leads the administrator to them", async () => {
+it("stops “开始查找” when no source is in use, not before the sources are read, and leads the administrator to them", async () => {
   let owner: TypeScriptConfigurationOwner;
   const w = await nextWorkspace({
     setup: async (env) => {
@@ -59,9 +59,11 @@ it("stops “开始发现” when no source is in use, not before the sources ar
         release = resolve;
       }),
     );
-    await page.goto(`${w.origin}/?view=disc`);
-    const start = page.getByRole("button", { name: "开始发现", exact: true });
-    await start.waitFor();
+    await page.goto(`${w.origin}/?view=disc&way=topic`);
+    const start = page.getByRole("button", { name: "开始查找", exact: true });
+    await page
+      .getByRole("textbox", { name: "主题或检索式" })
+      .fill("synthetic spectroscopy");
     // Not read yet: nothing is known, nothing stops.
     expect(await start.isEnabled()).toBe(true);
     const note = page.locator(".intake-submit-note");
@@ -69,10 +71,12 @@ it("stops “开始发现” when no source is in use, not before the sources ar
     release();
     await expect.poll(() => start.isEnabled()).toBe(false);
     expect(await note.textContent()).toBe("书目来源未启用。配置来源");
-    // 引用扩展 asks for its seeds first.
-    await page.getByRole("tab", { name: "引用扩展", exact: true }).click();
+    // A citation expansion asks for its seeds first.
+    await page.getByRole("tab", { name: "指定文献", exact: true }).click();
+    await page.getByRole("button", { name: "从引用关系扩展" }).click();
     expect(await note.textContent()).toBe("请选择种子文献");
-    await page.getByRole("tab", { name: "主题发现", exact: true }).click();
+    await page.getByRole("button", { name: "返回添加文献" }).click();
+    await page.getByRole("tab", { name: "按主题查找", exact: true }).click();
     await note.getByRole("button", { name: "配置来源", exact: true }).click();
     await expect
       .poll(() => new URL(page.url()).searchParams.get("setting"))

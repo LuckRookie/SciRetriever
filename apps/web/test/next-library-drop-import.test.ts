@@ -390,75 +390,35 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     await shot(page, "progress-panel-1280");
     await page.setViewportSize({ width: 2000, height: 1000 });
 
-    // 6. The batch records say the same words, only what applies.
+    // 6. 最近添加 says what came of each, only what applies.
     await page
       .locator(".navigation")
       .getByRole("button", { name: /^添加文献/u })
       .first()
       .click();
-    const records = page.locator(".intake-record-list");
+    const records = page.getByRole("region", {
+      name: "最近添加",
+      exact: true,
+    });
     await records.waitFor();
     const record = (name: string) =>
-      records.locator(".intake-record", {
-        has: page.getByRole("button", { name: `打开批次：${name}` }),
+      records.locator(".ui-outcome", {
+        has: page.getByRole("link", { name, exact: true }),
       });
+    const result = (name: string) =>
+      record(name).locator(".ui-outcome-result p").textContent();
+    const actions = (name: string) =>
+      record(name).locator(".ui-outcome-actions .ui-button").allTextContents();
     await expect
-      .poll(() =>
-        record("drop-d 等 3 个文件").locator(".ui-badge").textContent(),
-      )
-      .toBe("已完成");
-    expect(
-      await record("drop-d 等 3 个文件")
-        .locator(".intake-record-actions .ui-button")
-        .allTextContents(),
-    ).toEqual(["查看"]);
-    expect(
-      await record("drop-c").locator(".intake-record-counts").textContent(),
-    ).toBe("新增 1");
-    expect(
-      await record("drop-a 等 2 个文件").locator(".ui-badge").textContent(),
-    ).toBe("已完成");
-    expect(
-      await record("drop-a 等 2 个文件")
-        .locator(".intake-record-actions .ui-button")
-        .allTextContents(),
-    ).toEqual(["查看"]);
-    expect(await record("library.bib").locator(".ui-badge").textContent()).toBe(
-      "已撤回",
-    );
-    // The state badges stand in one column; the buttons on line 2, right.
-    const lefts = await records
-      .locator(".intake-record .ui-badge")
-      .evaluateAll((badges) =>
-        badges.map((b) => Math.round(b.getBoundingClientRect().left)),
-      );
-    expect(lefts.length).toBeGreaterThan(3);
-    expect(new Set(lefts).size).toBe(1);
-    const lines = await record("drop-d 等 3 个文件").evaluate((row) => {
-      const box = (s: string) => row.querySelector(s)!.getBoundingClientRect();
-      return {
-        badge: box(".ui-badge").bottom,
-        next: box(".intake-record-next").top,
-        right: Math.round(row.getBoundingClientRect().right),
-        end: Math.round(box(".intake-record-next").right),
-      };
-    });
-    expect(lines.next).toBeGreaterThanOrEqual(lines.badge);
-    expect(lines.end).toBe(lines.right);
+      .poll(() => result("drop-d 等 3 个文件"))
+      .toBe("已入库 3 篇 全部有 PDF");
+    expect(await actions("drop-d 等 3 个文件")).toEqual(["查看"]);
+    expect(await result("drop-c")).toBe("已入库 1 篇 全部有 PDF");
+    expect(await result("drop-a 等 2 个文件")).toBe("已入库 2 篇 全部有 PDF");
+    expect(await actions("drop-a 等 2 个文件")).toEqual(["查看"]);
+    expect(await result("library.bib")).toBe("已撤回");
+    expect(await actions("library.bib")).toEqual([]);
     await shot(page, "batch-records");
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.waitForTimeout(300);
-    expect(
-      new Set(
-        await records
-          .locator(".intake-record .ui-badge")
-          .evaluateAll((badges) =>
-            badges.map((b) => Math.round(b.getBoundingClientRect().left)),
-          ),
-      ).size,
-    ).toBe(1);
-    await shot(page, "batch-records-1280");
-    await page.setViewportSize({ width: 2000, height: 1000 });
 
     // 7. The Agent's task ends; only results left, the area folds itself
     // and, all seen, goes.

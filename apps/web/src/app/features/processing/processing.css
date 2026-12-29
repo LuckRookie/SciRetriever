@@ -363,32 +363,6 @@
   .synthesis-statement > p {
     font: var(--text-reading) / var(--lh-reading) var(--serif);
   }
-  .intake-form {
-    max-width: 960px;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-    padding-block: var(--space-2) var(--space-6);
-  }
-  .intake-range {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    color: var(--fg3);
-  }
-  .intake-history > h2 {
-    margin: 0 0 var(--space-2);
-  }
-  .intake-history > .ui-description {
-    margin: 0;
-  }
-  .intake-form > .ui-button {
-    align-self: flex-start;
-  }
-  .intake-report {
-    padding-block: var(--space-4);
-    border-bottom: 1px solid var(--line);
-  }
   @media (max-width: 1000px) {
     .feature-page {
       padding: var(--space-5);

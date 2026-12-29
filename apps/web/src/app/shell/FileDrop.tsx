@@ -4,6 +4,7 @@ import { invalidateLibraryContents, useApi } from "../data/query.js";
 import { useUrlState } from "../data/url.js";
 import { droppedFiles } from "../data/intake-drop.js";
 import { useHeldFiles } from "../data/file-drag.js";
+import { usePageDrop } from "../data/page-drop.js";
 import { importDropped, type FolderRef } from "../data/intake-progress.js";
 import {
   dropLabel,
@@ -73,13 +74,17 @@ interface Holding {
   readonly y: number;
 }
 
+/** A place that takes files its own way (the attachments tab, ADR 0080). */
+const ownDrop = (event: DragEvent) =>
+  !!(event.target as Element | null)?.closest?.("[data-own-drop]");
 /**
  * Files from the computer dropped anywhere in the window (page specs “把文件
  * 拖进网页”): the whole window is the drop zone, a label beside the pointer
  * says what releasing will do, and the outcome is followed in “进行中”.
  * Three targets: the library (or the folder open now), a sidebar folder, or
  * one row without a PDF that a single PDF has rested on. Esc or leaving the
- * window cancels. The intake page keeps its own drop zone.
+ * window cancels. The page “添加文献” takes what lands on it itself, into the
+ * folder chosen there (`data/page-drop.ts`).
  */
 export function FileDrop() {
   const api = useApi(),
@@ -89,7 +94,8 @@ export function FileDrop() {
   const [holding, setHolding] = useHeldFiles<Holding>();
   // The window's own flash after a drop into the library (design core “拖放”).
   const [landed, setLanded] = useState(0);
-  const enabled = api.kind === "workspace" && route.section !== "disc";
+  const enabled = api.kind === "workspace";
+  const page = usePageDrop();
   const openFolder: FolderRef | null =
     route.section === "lib" && route.query.folder
       ? {
@@ -99,9 +105,9 @@ export function FileDrop() {
               (path) => path.id === route.query.folder!.id,
             )?.label ?? "文件夹",
         }
-      : null;
-  const latest = useRef({ openFolder, enabled });
-  latest.current = { openFolder, enabled };
+      : (page?.folder ?? null);
+  const latest = useRef({ openFolder, enabled, page });
+  latest.current = { openFolder, enabled, page };
   useEffect(() => {
     if (!enabled) return;
     let row: DropSpot["row"] = null;
@@ -136,17 +142,13 @@ export function FileDrop() {
       // or a row that takes the PDF; the library elsewhere is the window.
       const element =
         target.kind !== "library" || found.spot.root ? found.element : null;
-      return { held, target, element, root: !!found.spot.root };
+      // Landed on the page itself, not on an entry of the sidebar.
+      const own = !found.spot.root && !found.spot.folder;
+      return { held, target, element, root: !!found.spot.root, own };
     };
-    /** A place that takes files its own way (the attachments tab, ADR 0080). */
-    const ownDrop = (event: DragEvent) =>
-      !!(event.target as Element | null)?.closest?.("[data-own-drop]");
     const over = (event: DragEvent) => {
       if (!carriesFiles(event)) return;
-      if (ownDrop(event)) {
-        stop();
-        return;
-      }
+      if (ownDrop(event)) return stop();
       // Always taken, so a dropped file never opens in the tab.
       event.preventDefault();
       if (cancelled) {
@@ -207,7 +209,7 @@ export function FileDrop() {
       }
       event.preventDefault();
       const transfer = event.dataTransfer!;
-      const { target, element } = decide(event);
+      const { target, element, own } = decide(event);
       const wasCancelled = cancelled;
       cancelled = false;
       stop();
@@ -234,8 +236,11 @@ export function FileDrop() {
         return;
       }
       // Read during the drop: the browser empties the transfer after it.
-      void droppedFiles(transfer).then((files) =>
-        importDropped(api, files, target.folder, changed),
+      const taker = own ? latest.current.page : null;
+      void droppedFiles(transfer).then<unknown>((files) =>
+        taker
+          ? taker.take(files)
+          : importDropped(api, files, target.folder, changed),
       );
     };
     const key = (event: KeyboardEvent) => {

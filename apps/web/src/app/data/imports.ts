@@ -341,22 +341,22 @@ const SYSTEMS: Record<string, string> = {
 const systemName = (system: string) => SYSTEMS[system] ?? system;
 
 /**
- * Who started the batch (page specs “入库记录”, ADR 0075 revised
- * 2026-12-04): the Web, CLI or MCP; with the Web key, “扩展” for the web-page
- * collections and “Agent” for the rest; “设备” for a batch from a device
- * connection of before, which are not looked up any more.
+ * Who started the batch, by name (page specs “任务”: 发起方): the person;
+ * the browser extension for a saved web page; an Agent, whose own name a
+ * batch does not keep; the command line; “设备” for a batch from a device
+ * connection of before (ADR 0075), which are not looked up any more.
  */
 export function initiator(batch: IntakeBatchSummary): string {
   const by = batch.initiated_by;
   if (by === "web-key")
     return batch.source?.system === "web-page" ||
       batch.request.format === "web-page"
-      ? "扩展"
+      ? "浏览器扩展"
       : "Agent";
   if (by.startsWith("device:")) return "设备";
   return (
-    { "local:web": "网页", "local:cli": "CLI", "local:mcp": "MCP" }[by] ??
-    "网页"
+    { "local:web": "本人", "local:cli": "命令行", "local:mcp": "Agent" }[by] ??
+    "本人"
   );
 }
 

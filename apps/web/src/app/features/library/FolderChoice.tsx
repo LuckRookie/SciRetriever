@@ -10,6 +10,7 @@ import {
 } from "../../components/index.js";
 import type { ApiClient } from "../../data/api.js";
 import { manageFolder } from "../../data/folders.js";
+import type { FolderRef } from "../../data/intake-progress.js";
 import { useApi } from "../../data/query.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage } from "../../strings.js";
@@ -32,6 +33,19 @@ export function folderTrail(
   )
     names.unshift(node.name);
   return names.length ? names.join(" › ") : null;
+}
+
+/** Where papers about to be added go: a folder, or null for none. */
+export type Place = (FolderRef & { readonly name: string }) | null;
+/** A folder by its id: its name, and its path for “进行中”. */
+export function usePlace(id: string | null): Place {
+  const items = useFolders().data?.items ?? [];
+  if (!id) return null;
+  return {
+    id,
+    name: items.find((item) => item.folder_id === id)?.name ?? "文件夹",
+    label: folderPaths(items).find((path) => path.id === id)?.label ?? "文件夹",
+  };
 }
 
 /** A new folder under `parent` (the top level when null), by its id. */

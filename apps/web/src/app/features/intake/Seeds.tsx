@@ -27,7 +27,7 @@ export function addSeeds(
 }
 
 /**
- * The seeds of a citation expansion (page specs “入库 · 检索”): picked from
+ * The seeds of a citation expansion (page specs “添加文献”): picked from
  * the library by title or author, never typed as numbers (design core rule
  * 8), and listed under the search as 标题 · 第一作者 · 年份.
  */

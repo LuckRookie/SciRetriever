@@ -133,6 +133,28 @@ export function lineIdentifier(found: FoundLine): Identifier | null {
     : identifier(found.kind, found.key.slice(found.kind.length + 1));
 }
 
+/**
+ * Why a line cannot be taken, as the page “添加文献” writes beside it: what to
+ * write instead, and a few words where there is no room for more.
+ */
+export function lineProblem(found: Extract<FoundLine, { kind: null }>): {
+  readonly full: string;
+  readonly short: string;
+} {
+  switch (found.reason) {
+    case "lookup-unsupported-url":
+      return { full: "无法识别的网址，请改用 DOI", short: "请改用 DOI" };
+    case "lookup-too-short":
+      return { full: "过短，请写完整标题", short: "过短" };
+    case "lookup-too-long":
+      return { full: "过长，请只写标题", short: "过长" };
+    default: {
+      const unhandled: never = found.reason;
+      return unhandled;
+    }
+  }
+}
+
 /** What the ball writes beside a line. */
 export function foundLabel(found: FoundLine): string {
   switch (found.kind) {

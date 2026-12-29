@@ -26,31 +26,21 @@ it("finds named papers line by line and takes them in: recognized, in the librar
   const sources = lookupSources([UNIQUE, TWIN_A, TWIN_B]);
   const w = await nextWorkspace({
     path: "/?view=disc",
-    ready: ".intake-form",
+    ready: ".intake-card",
     core: sources.core,
   });
   try {
     const page = w.page;
-    await page.getByRole("tab", { name: "指定文献", exact: true }).click();
-    const panel = page.getByRole("tabpanel");
-    const box = panel.getByRole("textbox", {
-      name: "每行一篇：DOI、文献的网址，或完整的标题。",
+    const box = page.getByRole("textbox", {
+      name: "DOI、网址或完整标题，每行一篇",
     });
-    const find = panel.getByRole("button", {
-      name: "查找文献",
-      exact: true,
-    });
-    const count = panel.locator(".intake-lookup-count");
-    await expect.poll(() => count.textContent()).toBe("0 行");
-    expect(await find.isDisabled()).toBe(true);
-    // Over 200 non-empty lines the count turns into the limit, and nothing goes.
-    await box.fill(
-      Array.from({ length: 201 }, (_, i) => `10.5555/many-${i}`).join("\n"),
-    );
-    await expect
-      .poll(() => count.textContent())
-      .toBe("一次最多 200 行，请分批");
-    expect(await find.isDisabled()).toBe(true);
+    const find = page.getByRole("button", { name: /^加入/u });
+    const count = page.locator("#intake-lines-count");
+    const view = page.getByRole("region", { name: "批次", exact: true });
+    const openNewest = async () => {
+      await page.locator("[data-fresh] a").first().click();
+      await view.waitFor();
+    };
     // Four lines, a blank one between them not counted.
     await box.fill(
       [
@@ -61,7 +51,9 @@ it("finds named papers line by line and takes them in: recognized, in the librar
         "https://example.org/some/article",
       ].join("\n"),
     );
-    await expect.poll(() => count.textContent()).toBe("4 行");
+    await expect
+      .poll(() => count.textContent())
+      .toBe("可识别 3 行 · 1 行需修改");
     // What the page asks the service, to tell its reads of the batch.
     const sent: { path: string; body: string }[] = [];
     page.on("request", (request) =>
@@ -71,11 +63,7 @@ it("finds named papers line by line and takes them in: recognized, in the librar
       }),
     );
     await find.click();
-
-    const view = page.getByRole("region", { name: "批次", exact: true });
-    await view
-      .getByRole("heading", { name: "指定文献", exact: true })
-      .waitFor();
+    await openNewest();
     const part = (name: string) =>
       view.getByRole("region", {
         name: new RegExp(`^${name}（\\d+）$`, "u"),
@@ -112,11 +100,10 @@ it("finds named papers line by line and takes them in: recognized, in the librar
       "li",
     );
     expect(await twins.innerText()).toMatch(
-      /^4\s+Twin titled synthetic article\s+候选：.*Ada (Tester|Other)/u,
+      /^3\s+Twin titled synthetic article\s+候选：.*Ada (Tester|Other)/u,
     );
-    expect(await part("未导入的内容").locator("li").innerText()).toMatch(
-      /^5\s+https:\/\/example\.org\/some\/article\s+不支持此网址/u,
-    );
+    // The address nothing can be read from never left the page's box.
+    expect(await part("未导入的内容").count()).toBe(0);
     expect(await view.getByRole("region", { name: /^未识别/u }).count()).toBe(
       0,
     );
@@ -183,9 +170,9 @@ it("finds named papers line by line and takes them in: recognized, in the librar
     // and its title opens it.
     await w.env.app.importSessions.withdraw(id);
     await page.goto(`${w.origin}/?view=disc`);
-    await page.getByRole("tab", { name: "指定文献", exact: true }).click();
     await box.fill(`https://doi.org/${UNIQUE.metadata.identifiers[0]!.value}`);
     await find.click();
+    await openNewest();
     await view
       .locator(".intake-batch-state .ui-badge")
       .filter({ hasText: /^(已完成|部分完成)$/u })
@@ -216,7 +203,7 @@ it("finds named papers line by line and takes them in: recognized, in the librar
   }
 }, 180000);
 
-it("puts the papers named into the folder chosen beside 查找文献: new and already in the library alike; the batch page says where under its title and opens the folder; a folder deleted before the papers came in is said so (page specs “添加文献 · 指定文献”)", async () => {
+it("puts the papers named into the folder chosen at the page's top right: new and already in the library alike; the batch page says where under its title and opens the folder; a folder deleted before the papers came in is said so (page specs “添加文献 · 指定文献”)", async () => {
   const OTHER = work("Another synthetic paper", "10.5555/lookup-other");
   // Recognition can be held, to delete the folder meanwhile.
   let hold: Promise<void> | null = null;
@@ -227,7 +214,7 @@ it("puts the papers named into the folder chosen beside 查找文献: new and al
   const ids = { new: "", gone: "" };
   const w = await nextWorkspace({
     path: "/?view=disc",
-    ready: ".intake-form",
+    ready: ".intake-card",
     core: sources.core,
     setup: async (env) => {
       const create = async (name: string, parent_id: string | null) =>
@@ -243,14 +230,12 @@ it("puts the papers named into the folder chosen beside 查找文献: new and al
   });
   try {
     const page = w.page;
-    await page.getByRole("tab", { name: "指定文献", exact: true }).click();
-    const panel = page.getByRole("tabpanel");
-    const box = panel.getByRole("textbox", {
-      name: "每行一篇：DOI、文献的网址，或完整的标题。",
+    const box = page.getByRole("textbox", {
+      name: "DOI、网址或完整标题，每行一篇",
     });
-    const find = panel.getByRole("button", { name: "查找文献", exact: true });
+    const find = page.getByRole("button", { name: /^加入/u });
     const choose = async (option: string, from: string, to: string) => {
-      await panel.getByRole("button", { name: `文件夹：${from}` }).click();
+      await page.getByRole("button", { name: from, exact: true }).click();
       const dialog = page.getByRole("dialog", {
         name: "放入文件夹",
         exact: true,
@@ -264,7 +249,7 @@ it("puts the papers named into the folder chosen beside 查找文献: new and al
         .getByRole("button", { name: "选定此文件夹", exact: true })
         .click();
       await dialog.waitFor({ state: "detached" });
-      await panel.getByRole("button", { name: `文件夹：${to}` }).waitFor();
+      await page.getByRole("button", { name: `放入：${to}` }).waitFor();
     };
     const view = page.getByRole("region", { name: "批次", exact: true });
     const ended = () =>
@@ -297,6 +282,7 @@ it("puts the papers named into the folder chosen beside 查找文献: new and al
     );
     await find.click();
     expect((await sent).postDataJSON().request.folder_ids).toEqual([ids.new]);
+    await page.locator("[data-fresh] a").click();
     await ended();
     const where = view.locator(".intake-batch-folders");
     await expect
@@ -313,16 +299,13 @@ it("puts the papers named into the folder chosen beside 查找文献: new and al
     // Left and come back: none again. The folder goes while the line is
     // recognized: the paper is taken in, put nowhere, and the page says so.
     await page.goto(`${w.origin}/?view=disc`);
-    await page.getByRole("tab", { name: "指定文献", exact: true }).click();
-    await panel.getByRole("button", { name: "文件夹：不放入文件夹" }).waitFor();
     await choose("gone", "不放入文件夹", "gone");
     let release = () => {};
     hold = new Promise<void>((resolve) => (release = resolve));
     await box.fill("https://doi.org/10.5555/lookup-other");
     await find.click();
-    await view
-      .getByRole("heading", { name: "指定文献", exact: true })
-      .waitFor();
+    await page.locator("[data-fresh] a").click();
+    await view.waitFor();
     await w.env.app.folders.manage({
       operation: "delete",
       request: { folder_id: ids.gone },

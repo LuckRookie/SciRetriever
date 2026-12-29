@@ -1,0 +1,280 @@
+@layer pages {
+  /*
+   * “添加文献” (page specs): which way and where to, the card written in,
+   * the other ways, then what came of the last ones.
+   */
+  .intake-ways {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
+  }
+  .intake-place .ui-button-label > span {
+    color: var(--fg2);
+  }
+  .intake-way-title {
+    margin: var(--space-2) 0 var(--space-3);
+  }
+  /* What is written in, and its button: one frame for the three forms. */
+  .intake-card {
+    border: 1px solid var(--line2);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    transition: var(--feedback);
+  }
+  .intake-card:has(> .intake-lines textarea:focus, > .intake-topic:focus) {
+    border-color: var(--focus);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+  .intake-card > footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border-top: 1px solid var(--line);
+  }
+  .intake-card-note {
+    margin: 0;
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .intake-card > footer > .intake-card-note {
+    flex: 1 1 auto;
+  }
+  .intake-card > footer > .ui-button:last-child {
+    margin-inline-start: auto;
+  }
+  .intake-card-notice {
+    padding: 0 var(--space-4) var(--space-3);
+  }
+  /*
+   * One paper a line. The words are the text box's; under it the same words,
+   * unseen, give each line its height, its number and what it was read as.
+   */
+  .intake-lines {
+    --line-pitch: 28px;
+    overflow-y: auto;
+    min-height: calc(3 * var(--line-pitch) + 2 * var(--space-3));
+    max-height: calc(10 * var(--line-pitch) + 2 * var(--space-3));
+    padding: var(--space-3) var(--space-4);
+    line-height: var(--line-pitch);
+    cursor: text;
+  }
+  .intake-lines-grid {
+    display: grid;
+    grid-template-columns: minmax(1.5em, auto) minmax(0, 1fr) auto;
+    column-gap: var(--space-4);
+  }
+  .intake-lines-grid > ol,
+  .intake-lines-grid > ol > li {
+    display: contents;
+  }
+  .intake-lines-box {
+    position: relative;
+    grid-area: 1 / 2;
+  }
+  .intake-lines-box > textarea {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    overflow: hidden;
+    resize: none;
+    outline: none;
+    background: transparent;
+    color: var(--fg);
+  }
+  .intake-lines-box > textarea,
+  .intake-line-ghost {
+    font: inherit;
+    letter-spacing: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: normal;
+  }
+  .intake-lines-box > textarea::placeholder {
+    color: var(--placeholder);
+    opacity: 1;
+  }
+  .intake-line-number {
+    grid-column: 1;
+    color: var(--fg3);
+    font-size: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .intake-line-ghost {
+    grid-column: 2;
+    min-width: 0;
+    visibility: hidden;
+  }
+  .intake-line-ghost[data-hint] {
+    visibility: visible;
+    color: var(--placeholder);
+  }
+  .intake-line-mark {
+    grid-column: 3;
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+    text-align: end;
+    white-space: nowrap;
+  }
+  .intake-line-mark[data-problem] {
+    color: var(--status-problem);
+  }
+  .intake-line-short {
+    display: none;
+  }
+  .intake-line-held {
+    color: var(--blue);
+    text-decoration: none;
+  }
+  .intake-line-held:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .intake-line-held:focus-visible {
+    border-radius: var(--radius-xs);
+    outline: 2px solid var(--focus);
+  }
+  /* Too many lines to read one by one: the box alone, scrolling itself. */
+  .intake-lines-grid[data-plain] {
+    display: block;
+    height: calc(10 * var(--line-pitch));
+  }
+  .intake-lines-grid[data-plain] > .intake-lines-box {
+    height: 100%;
+  }
+  .intake-lines-grid[data-plain] textarea {
+    overflow-y: auto;
+  }
+  .intake-lines-bad {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--status-problem);
+    font: inherit;
+    cursor: pointer;
+  }
+  .intake-lines-bad:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .intake-lines-bad:focus-visible {
+    border-radius: var(--radius-xs);
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  /* A topic: the words first, as large as the text, then its two limits. */
+  .intake-topic {
+    display: block;
+    width: 100%;
+    padding: var(--space-4);
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    outline: none;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+  }
+  .intake-topic::placeholder {
+    color: var(--placeholder);
+    opacity: 1;
+  }
+  .intake-card .ui-definition {
+    align-items: baseline;
+    grid-template-columns: minmax(120px, 200px) minmax(0, 1fr);
+    padding: var(--space-3) var(--space-4);
+  }
+  .intake-card .ui-definition > dt {
+    font-weight: 400;
+  }
+  .intake-range {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--fg3);
+  }
+  .intake-range .ui-field {
+    flex: 0 1 88px;
+    min-width: 0;
+  }
+  .intake-card .ui-number:has(.ui-number-suffix) {
+    width: 120px;
+  }
+  /* The other ways, one line of links; what files ask for stands under it. */
+  .intake-other {
+    display: grid;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+  }
+  .intake-other p {
+    margin: 0;
+  }
+  .intake-other-ways {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-4);
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
+  .intake-other-ways > .ui-button {
+    padding-inline: 0;
+  }
+  .intake-other-note {
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--surface-sunken);
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
+  .intake-drop-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-3);
+  }
+  .intake-recent {
+    margin-top: var(--space-6);
+  }
+  .intake-recent > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    margin-bottom: var(--space-2);
+  }
+  .intake-recent > header > h2 {
+    margin: 0;
+  }
+  .intake-recent > header > .ui-button {
+    padding-inline: 0;
+  }
+  @media (max-width: 720px) {
+    .intake-lines-grid {
+      column-gap: var(--space-3);
+    }
+    .intake-line-full {
+      display: none;
+    }
+    .intake-line-short {
+      display: inline;
+    }
+    .intake-card .ui-definition {
+      grid-template-columns: 7.5em minmax(0, 1fr);
+    }
+    .intake-card .ui-definition:has(.seed-picker) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

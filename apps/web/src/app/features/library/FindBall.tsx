@@ -10,14 +10,8 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { Ball, Button } from "../../components/index.js";
 import { useFileDrag } from "../../data/file-drag.js";
-import { LOOKUP_LINE_LIMIT, submitLookup } from "../../data/intake-lookup.js";
-import {
-  followIntake,
-  intakeTitle,
-  type FolderRef,
-} from "../../data/intake-progress.js";
-import { PHASE_WORDS } from "../../data/intake-words.js";
-import { progress } from "../../data/progress.js";
+import { LOOKUP_LINE_LIMIT } from "../../data/intake-lookup.js";
+import { addNamed } from "../../data/add-named.js";
 import { invalidateLibraryContents, useApi } from "../../data/query.js";
 import { useMotionPreference } from "../../motion/index.js";
 import { LookupFailureNotice } from "../intake/LookupFailureNotice.js";
@@ -27,8 +21,7 @@ import {
   useFindDraft,
   type FindSummary,
 } from "./find-draft.js";
-import { ChooseFolderDialog } from "./FolderChoice.js";
-import { folderPaths, useFolders } from "./Folders.js";
+import { ChooseFolderDialog, usePlace, type Place } from "./FolderChoice.js";
 import {
   HeldPapers,
   useHeldFocus,
@@ -61,7 +54,6 @@ function afterOverlay(then: () => void) {
   requestAnimationFrame(wait);
 }
 
-type Place = (FolderRef & { name: string }) | null;
 /** The panel's title, and where what is added goes, pressed to change it. */
 function FindHead({
   place,
@@ -105,7 +97,7 @@ function takePaste(event: ReactClipboardEvent<HTMLInputElement>) {
 function hintWords(summary: FindSummary, held: number, place: Place): string {
   if (summary.over) return `最多 ${LOOKUP_LINE_LIMIT} 行，请分批加入`;
   if (!summary.total) return EMPTY_HINT;
-  if (summary.topic) return "可以当作一篇的标题加入，也可以按这个主题去发现";
+  if (summary.topic) return "可以当作一篇的标题加入，也可以按这个主题查找";
   const parts = [];
   if (held)
     parts.push(
@@ -125,7 +117,7 @@ function hintWords(summary: FindSummary, held: number, place: Place): string {
  * The 找 ball's panel (page specs “文献库 → ‘找’球”): one box, what the
  * library has for the line in it (`find-held.tsx`), each line taken
  * labelled as the lookup rules read it, 加入 handing the lines to “指定文献”
- * (a batch, followed in “进行中”) and 按主题发现 asking for a topic run.
+ * (a batch, followed in “进行中”) and 按主题查找 asking for a topic run.
  * Every count, label and button reads one summary of the lines and the
  * box's text; while the lines are being handed on nothing can be changed.
  * What is added goes into `place` (its folder's name beside the title,
@@ -177,24 +169,10 @@ function FindPanel({
     const sent = onSend();
     findDraft.lock();
     try {
-      const batch = await submitLookup(
-        api,
-        ready.join("\n"),
-        place ? [place.id] : [],
-      );
-      const item = progress.start({
-        title: intakeTitle(
-          `指定文献 ${ready.length.toLocaleString()} 篇`,
-          place,
-        ),
-        stage: PHASE_WORDS.recognizing,
-        kind: "intake",
-        batch,
-      });
-      handOn(item, batch);
-      void followIntake(api, batch, item, place, () =>
+      const { batch, item } = await addNamed(api, ready, place, () =>
         invalidateLibraryContents(queries),
       );
+      handOn(item, batch);
       findDraft.clear();
       sent();
     } catch (error) {
@@ -266,7 +244,7 @@ function FindPanel({
             if (topic) onTopic(topic);
           }}
         >
-          按主题发现
+          按主题查找
         </Button>
         <Button
           variant="primary"
@@ -280,17 +258,6 @@ function FindPanel({
       </div>
     </>
   );
-}
-
-/** A folder by its id: its name, and its path for “进行中”. */
-function usePlace(id: string | null): Place {
-  const items = useFolders().data?.items ?? [];
-  if (!id) return null;
-  return {
-    id,
-    name: items.find((item) => item.folder_id === id)?.name ?? "文件夹",
-    label: folderPaths(items).find((path) => path.id === id)?.label ?? "文件夹",
-  };
 }
 
 /** How wide the panel may be: the main area left of the ball, minus a margin. */

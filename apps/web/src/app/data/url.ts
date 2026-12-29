@@ -111,6 +111,9 @@ export const sourceParameterKeys = [
   "leaf",
   // The manuscript open on the writing page (page specs “写作”).
   "manuscript",
+  // 添加文献: 按主题查找 or 从引用关系扩展, and 全部批次记录.
+  "way",
+  "records",
 ] as const;
 export interface UrlState {
   section: Section;

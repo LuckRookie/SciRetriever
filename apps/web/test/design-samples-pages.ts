@@ -233,7 +233,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "intake",
     name: "添加文献 · 发现与导入",
     route: route("disc"),
-    ready: ".intake-form",
+    ready: ".intake-card",
   },
   {
     id: "library",
@@ -1314,9 +1314,9 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "discovery-confirm",
     name: "添加文献 · 确认发现文献",
-    route: route("disc"),
-    interaction: "填写主题后点“开始发现”（在用的来源为模拟）",
-    // The sample's service has no source in use, which stops “开始发现”;
+    route: route("disc", "way=topic"),
+    interaction: "填写主题后点“开始查找”（在用的来源为模拟）",
+    // The sample's service has no source in use, which stops “开始查找”;
     // one source is given in use here, in the directory's own shape.
     prepare: async (p) => {
       await p.route(
@@ -1344,7 +1344,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
       await p
         .getByRole("textbox", { name: "主题或检索式" })
         .fill("synthetic spectroscopy");
-      await p.getByRole("button", { name: "开始发现", exact: true }).click();
+      await p.getByRole("button", { name: "开始查找", exact: true }).click();
     },
     ready: '[role="dialog"]',
   },

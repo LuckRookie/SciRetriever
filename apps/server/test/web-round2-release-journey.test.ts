@@ -42,7 +42,7 @@ it(
         .getByRole("complementary", { name: "主导航" })
         .getByRole("button", { name: "添加文献", exact: true })
         .click();
-      await page.locator(".intake-form").waitFor();
+      await page.locator(".intake-card").waitFor();
       await capture("intake");
       await page
         .getByLabel("主导航", { exact: true })

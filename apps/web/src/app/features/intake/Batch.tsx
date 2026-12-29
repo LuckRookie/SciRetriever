@@ -17,12 +17,11 @@ import {
   FoldList,
   Menu,
   Rows,
-  TextField,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import type { ApiClient } from "../../data/api.js";
-import { navigate } from "../../data/url.js";
+import { navigate, useUrlState } from "../../data/url.js";
 import {
   batchSource,
   candidateText,
@@ -48,7 +47,6 @@ import {
   type BatchFile,
   type BatchSummary,
 } from "../../data/imports.js";
-import { renameIntakeBatch } from "../../data/intake-batches.js";
 import { lookupItems, lookupParts } from "../../data/intake-lookup.js";
 import {
   failedLine,
@@ -659,17 +657,6 @@ export function BatchPage({ id }: { id: string }) {
       void queries.invalidateQueries({ queryKey: ["library"] });
     },
   });
-  const [editing, setEditing] = useState(false),
-    [name, setName] = useState("");
-  const rename = useMutation({
-    mutationFn: (label: string | null) => renameIntakeBatch(api, id, label),
-    onSuccess: () => {
-      setEditing(false);
-      void queries.invalidateQueries({
-        queryKey: ["library", "intake-batches"],
-      });
-    },
-  });
   const [acquire, setAcquire] = useState(false),
     [parse, setParse] = useState(false),
     [withdrawing, setWithdrawing] = useState(false),
@@ -680,9 +667,11 @@ export function BatchPage({ id }: { id: string }) {
     if (batch?.state === "running" && folder && !upload) void start(folder);
   }, [batch?.state, folder, upload, start]);
 
+  // Opened from the list of every batch, it goes back there.
+  const listed = useUrlState().parameters.get("records") !== null;
   const back = (
     <BackButton onPress={() => navigate({ session: null })}>
-      返回添加文献
+      {listed ? "返回批次记录" : "返回添加文献"}
     </BackButton>
   );
   if (status.isError)
@@ -727,6 +716,30 @@ export function BatchPage({ id }: { id: string }) {
   );
   const followUp =
     state === "running" || state === "finished" || state === "cancelled";
+  const fileCounts: readonly (readonly [string, number])[] = !summary
+    ? []
+    : collecting
+      ? [
+          ["要上传", summary.files.upload],
+          ["只核对", summary.files.hash],
+        ]
+      : [
+          ["已上传", summary.files.uploaded],
+          ["已有", summary.files.existing],
+          // ADR 0080: a PDF that differs from the primary one
+          // is kept as an attachment; 冲突 stays only on
+          // batches from before.
+          ...(summary.files.attached
+            ? ([["已作为附件保存", summary.files.attached]] as const)
+            : []),
+          ...(summary.files.conflicts
+            ? ([["冲突", summary.files.conflicts]] as const)
+            : []),
+          [
+            isActive(batch) ? "待上传" : "未上传",
+            isActive(batch) ? pending : summary.files.missing,
+          ],
+        ];
   // What the drop that made this batch skipped, while this page lives.
   const skipped = skippedByBatch.get(id) ?? null;
   // A withdrawal or restoration done on this page shows its report.
@@ -736,54 +749,7 @@ export function BatchPage({ id }: { id: string }) {
       {back}
       <header className="intake-batch-header">
         <div className="intake-batch-title">
-          {editing ? (
-            <form
-              className="intake-record-rename"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (name.trim()) rename.mutate(name.trim());
-              }}
-            >
-              <TextField
-                label="批次名称"
-                value={name}
-                onChange={setName}
-                maxLength={120}
-              />
-              <Button type="submit" isPending={rename.isPending}>
-                保存
-              </Button>
-              {batch.renamed ? (
-                <Button
-                  variant="text"
-                  isDisabled={rename.isPending}
-                  onPress={() => rename.mutate(null)}
-                >
-                  恢复默认名
-                </Button>
-              ) : null}
-              <Button variant="text" onPress={() => setEditing(false)}>
-                取消
-              </Button>
-            </form>
-          ) : (
-            <>
-              <h2>{batch.label}</h2>
-              {batch.kind !== "legacy" ? (
-                <Button
-                  variant="text"
-                  size="compact"
-                  aria-label={`改名：${batch.label}`}
-                  onPress={() => {
-                    setName(batch.label);
-                    setEditing(true);
-                  }}
-                >
-                  改名
-                </Button>
-              ) : null}
-            </>
-          )}
+          <h2>{batch.label}</h2>
           <span className="intake-batch-state">
             <BatchBadge batch={batch} />
             <Menu
@@ -828,9 +794,6 @@ export function BatchPage({ id }: { id: string }) {
             shortTime(batch.created_at),
           ].join(" · ")}
         </p>
-        {rename.isError ? (
-          <ErrorNotice message={errorMessage(rename.error)} />
-        ) : null}
       </header>
       {withdrawn ? <Withdrawn batch={batch} /> : null}
       {!withdrawn && known?.kind === "restored" ? (
@@ -895,45 +858,17 @@ export function BatchPage({ id }: { id: string }) {
                 items={
                   collecting ? recordItems(summary) : batchItems(batch.counts)
                 }
-                keepZero
                 label="书目计数"
               />
               {collecting ? null : (
                 <MergedLine count={mergedRecords(summary, batch.counts)} />
               )}
             </Definition>
-            <Definition term="文件">
-              <Counts
-                keepZero
-                label="文件计数"
-                items={
-                  collecting
-                    ? [
-                        ["要上传", summary.files.upload],
-                        ["只核对", summary.files.hash],
-                      ]
-                    : [
-                        ["已上传", summary.files.uploaded],
-                        ["已有", summary.files.existing],
-                        // ADR 0080: a PDF that differs from the primary one
-                        // is kept as an attachment; 冲突 stays only on
-                        // batches from before.
-                        ...(summary.files.attached
-                          ? ([
-                              ["已作为附件保存", summary.files.attached],
-                            ] as const)
-                          : []),
-                        ...(summary.files.conflicts
-                          ? ([["冲突", summary.files.conflicts]] as const)
-                          : []),
-                        [
-                          isActive(batch) ? "待上传" : "未上传",
-                          isActive(batch) ? pending : summary.files.missing,
-                        ],
-                      ]
-                }
-              />
-            </Definition>
+            {fileCounts.some(([, count]) => count > 0) ? (
+              <Definition term="文件">
+                <Counts label="文件计数" items={fileCounts} />
+              </Definition>
+            ) : null}
             {summary.attachments &&
             summary.attachments.files +
               summary.attachments.notes +

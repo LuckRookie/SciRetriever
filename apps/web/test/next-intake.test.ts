@@ -1,26 +1,27 @@
+import { parseFolderNode } from "@sciretriever/contracts";
 import { captureFeature } from "./next-feature-capture-fixture.js";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
+import { paperPdf } from "./paper-pdf-fixture.js";
 import { importExport } from "./import-flow-fixture.js";
 import { routeDiscovery } from "./discovery-route-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
-import { intakeStrings } from "../src/app/strings.js";
 import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
 it("keeps discovery and import explicit and uploads a selected PDF without hidden processing", async () => {
   const w = await nextWorkspace({
     path: "/?view=disc",
-    ready: ".intake-form",
+    ready: ".intake-card",
   });
   try {
     await captureFeature(w.page, "react-intake");
-    // Three ways in, by where papers come from; a web page is the browser
-    // extension's work and Zotero an Agent's (page specs “添加文献”).
+    // Papers named, or looked for; a line is never guessed to be a topic.
     expect(
       await w.page
         .getByRole("tablist", { name: "添加文献的方式" })
         .getByRole("tab")
         .allTextContents(),
-    ).toEqual(["检索", "指定文献", "文件"]);
+    ).toEqual(["指定文献", "按主题查找"]);
+    await w.page.getByRole("tab", { name: "按主题查找" }).click();
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -33,40 +34,34 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
       .getByRole("textbox", { name: "主题或检索式" })
       .fill("photoredox catalysis");
     await w.page.getByRole("textbox", { name: "年份起" }).fill("2018");
-    await w.page.getByRole("button", { name: "开始发现", exact: true }).click();
+    await w.page.getByRole("button", { name: "开始查找", exact: true }).click();
     await w.page.getByRole("button", { name: "取消", exact: true }).click();
     expect(discoveries).toHaveLength(0);
-    await w.page.getByRole("button", { name: "开始发现", exact: true }).click();
+    await w.page.getByRole("button", { name: "开始查找", exact: true }).click();
     await w.page
       .getByRole("dialog", { name: "确认发现文献" })
-      .getByRole("button", { name: "开始发现", exact: true })
+      .getByRole("button", { name: "开始查找", exact: true })
       .click();
     await expect.poll(() => discoveries.length).toBe(1);
     // The dialog closes at once; the run is followed in “进行中”.
     await w.page
       .getByRole("dialog", { name: "确认发现文献" })
       .waitFor({ state: "hidden" });
-    const running = w.page.getByRole("button", {
-      name: "正在发现…",
-      exact: true,
-    });
-    expect(await running.isDisabled()).toBe(true);
+    // Held at the start: not to be pressed twice.
     expect(
       await w.page
-        .getByText(
-          "正在查找，进度见右下角“进行中”与下方批次记录；关闭本页不影响查找。",
-        )
-        .count(),
-    ).toBe(1);
+        .getByRole("button", { name: "正在提交…", exact: true })
+        .isDisabled(),
+    ).toBe(true);
     release();
     // Its task ended, the item says so and the button comes back.
     await w.page
       .getByRole("region", { name: "进行中" })
-      .getByText("已完成，结果见批次记录")
+      .getByText("已完成，结果见“以前的查找”")
       .first()
       .waitFor({ timeout: 30_000 });
     await w.page
-      .getByRole("button", { name: "开始发现", exact: true })
+      .getByRole("button", { name: "开始查找", exact: true })
       .waitFor();
     expect(discoveries[0]).toEqual({
       query: "photoredox catalysis",
@@ -74,7 +69,8 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
       year_from: 2018,
       year_to: null,
     });
-    await w.page.getByRole("tab", { name: "引用扩展", exact: true }).click();
+    await w.page.getByRole("tab", { name: "指定文献" }).click();
+    await w.page.getByRole("button", { name: "从引用关系扩展" }).click();
     // Seeds are picked from the library; a pasted number finds the paper.
     await w.page
       .getByRole("searchbox", { name: "种子文献", exact: true })
@@ -96,16 +92,14 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
       direction: "references",
     });
     // An export file goes through its batch and the batch's report.
+    await w.page.getByRole("button", { name: "返回添加文献" }).click();
     const imported = await importExport(w.page, {
       name: "fixture.bib",
       content: "@article{fixture,title={Synthetic bibliography}}",
     });
     await imported.getByText("新增 1").waitFor();
     await imported.getByRole("button", { name: "返回添加文献" }).click();
-    // The intake page has no upload tab; a PDF is added from the paper's reader.
-    expect(
-      await w.page.getByRole("tab", { name: "上传 PDF", exact: true }).count(),
-    ).toBe(0);
+    // A PDF is added to a paper from its reader.
     await w.page.goto(`${w.origin}/?literature=${missingId}&reader=pdf`);
     await w.page.getByRole("button", { name: "更多", exact: true }).click();
     await w.page
@@ -138,7 +132,7 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
 it("records each import as a batch, narrows it by its keywords and gets PDFs for exactly the stated scope", async () => {
   const w = await nextWorkspace({
     path: "/?view=disc",
-    ready: ".intake-form",
+    ready: ".intake-card",
   });
   try {
     const page = w.page;
@@ -152,11 +146,11 @@ it("records each import as a batch, narrows it by its keywords and gets PDFs for
     });
     await imported.getByRole("button", { name: "返回添加文献" }).click();
     // The import is a persistent record, not a session receipt.
-    const record = page.locator(".intake-record", {
+    const record = page.locator(".ui-outcome", {
       hasText: "batch-fixture.bib",
     });
-    await expect.poll(() => record.textContent()).toContain("新增 3");
-    expect(await record.textContent()).toContain("待获取 3");
+    await expect.poll(() => record.textContent()).toContain("已入库 3 篇");
+    expect(await record.textContent()).toContain("PDF 待获取 3");
     await page.reload();
     await record.waitFor();
     // Its record opens the library limited to it.
@@ -213,30 +207,100 @@ it("records each import as a batch, narrows it by its keywords and gets PDFs for
   }
 }, 120000);
 
-it("gives the extension's three steps on 网页 without a connection state or a key, the third allowing it in the library's page; 文件 says a Zotero export is dropped there (ADR 0063 §10; technical 10 §9.6)", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+it("leads to the extension's page, says how a Zotero library comes in, and takes what is dropped on the page into the folder chosen there, an export after its format was seen (page specs “添加文献 · 其他方式”)", async () => {
+  let folder = "";
+  const w = await nextWorkspace({
+    path: "/?view=disc",
+    ready: ".intake-card",
+    core: { metadata: { lookup_ports: [], topic_search_ports: [] } },
+    setup: async (env) => {
+      folder = parseFolderNode(
+        await env.app.folders.manage({
+          operation: "create",
+          request: { name: "合成路径", parent_id: null, position: null },
+        }),
+      ).folder_id;
+    },
+  });
   try {
     const page = w.page;
-    const panel = page.getByRole("tabpanel");
-    // 文件: one secondary line under the drop zone for a Zotero export.
-    await page.getByRole("tab", { name: "文件", exact: true }).click();
-    const note = panel.getByText(intakeStrings.zoteroExport, { exact: true });
-    await note.waitFor();
-    expect(intakeStrings.zoteroExport).toBe(
-      "从 Zotero 导出的 BibTeX、RIS（须勾选导出文件）及附件文件夹也可拖入此处；分类层级与批注无法随之导入，如需导入，请让 Agent 从 Zotero 导入。",
-    );
-    expect(await note.getAttribute("class")).toBe("ui-description");
-    expect(
-      await panel.evaluate(() => {
-        const zone = document.querySelector(".intake-dropzone")!;
-        return zone.nextElementSibling?.textContent ?? null;
-      }),
-    ).toBe(intakeStrings.zoteroExport);
-    // Saving a web page: a way to where the extension is set up, once.
+    const zotero = page.getByRole("button", { name: "从 Zotero 导入" });
+    expect(await zotero.getAttribute("aria-expanded")).toBe("false");
+    await zotero.click();
     await page
-      .locator(".ui-page-header")
-      .getByRole("button", { name: "安装浏览器扩展", exact: true })
+      .getByText("由 Agent 完成，分类层级、笔记与批注一并导入。")
+      .waitFor();
+    // The folder is chosen for what is named and what is dropped alike.
+    await page.getByRole("button", { name: "不放入文件夹" }).click();
+    const dialog = page.getByRole("dialog", {
+      name: "放入文件夹",
+      exact: true,
+    });
+    await dialog
+      .getByRole("button", { name: /文件夹/u })
+      .and(page.locator('[aria-haspopup="listbox"]'))
       .click();
+    await page.getByRole("option", { name: "合成路径", exact: true }).click();
+    await dialog.getByRole("button", { name: "选定此文件夹" }).click();
+    await page.getByRole("button", { name: "放入：合成路径" }).waitFor();
+    const created: { format: string; folder_ids?: string[] }[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/v1/intake/batches")
+        created.push(request.postDataJSON().request);
+    });
+    const drop = (type: "dragover" | "drop", names: Record<string, string>) =>
+      page.locator(".intake-page").evaluate(
+        (target, [kind, files]) => {
+          const transfer = new DataTransfer();
+          for (const [name, content] of Object.entries(files))
+            transfer.items.add(new File([content], name));
+          target.dispatchEvent(
+            new DragEvent(kind, {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: transfer,
+              clientX: 600,
+              clientY: 400,
+            }),
+          );
+        },
+        [type, names] as const,
+      );
+    // The synthetic PDF is ASCII, so its text is its bytes.
+    const pdf = {
+      "one.pdf": Buffer.from(
+        paperPdf("A dropped paper", "10.5555/dropped"),
+      ).toString("latin1"),
+    };
+    await drop("dragover", pdf);
+    await expect
+      .poll(() => page.locator(".file-drop-label").textContent())
+      .toContain("松开导入到「合成路径」");
+    await drop("drop", pdf);
+    await expect
+      .poll(() => page.locator("[data-fresh]").innerText(), {
+        timeout: 30_000,
+      })
+      .toContain("已入库 1 篇");
+    expect(await page.locator("[data-fresh]").textContent()).toContain(
+      "到「合成路径」",
+    );
+    // An export waits for its format; the page is not left.
+    await drop("drop", {
+      "library.bib": "@article{a,title={Dropped record},doi={10.5555/bib}}",
+    });
+    const plan = page.getByRole("group", { name: "本次放入" });
+    await plan.getByText("library.bib", { exact: true }).waitFor();
+    expect(created).toHaveLength(1);
+    await page.getByRole("button", { name: "继续", exact: true }).click();
+    await expect.poll(() => page.locator("[data-fresh]").count()).toBe(2);
+    await expect.poll(() => plan.count()).toBe(0);
+    expect(created.map((r) => [r.format, r.folder_ids])).toEqual([
+      ["file", [folder]],
+      ["bibtex", [folder]],
+    ]);
+    // Saving a web page is set up elsewhere, one press away.
+    await page.getByRole("button", { name: "在网页上收藏" }).click();
     const setup = page.getByRole("region", { name: "浏览器扩展", exact: true });
     await setup
       .getByRole("button", { name: "下载安装包", exact: true })
@@ -246,22 +310,22 @@ it("gives the extension's three steps on 网页 without a connection state or a 
   } finally {
     await w.close();
   }
-}, 60000);
+}, 90000);
 
 it("takes any scan limit of at least 1, 50,000 included, as the discovery's scan_limit, and sends citation limits only when filled in (ADR 0022 §3, ADR 0064)", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const page = w.page;
     const { bodies: discoveries } = await routeDiscovery(page);
-    await page.getByText("每个来源最多扫描的原始条数，不少于 1。").waitFor();
+    await page.getByRole("tab", { name: "按主题查找" }).click();
     await page.getByRole("textbox", { name: "主题或检索式" }).fill("halide");
-    const limit = page.getByRole("textbox", { name: "逐来源扫描上限" });
+    const limit = page.getByRole("textbox", { name: "每个来源最多" });
     await limit.fill("50000");
     await limit.press("Tab");
-    await page.getByRole("button", { name: "开始发现", exact: true }).click();
+    await page.getByRole("button", { name: "开始查找", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "确认发现文献" });
     await dialog.getByText("每个来源最多 50000 条").waitFor();
-    await dialog.getByRole("button", { name: "开始发现", exact: true }).click();
+    await dialog.getByRole("button", { name: "开始查找", exact: true }).click();
     await expect.poll(() => discoveries.length).toBe(1);
     expect(discoveries[0]).toMatchObject({
       query: "halide",
@@ -269,7 +333,8 @@ it("takes any scan limit of at least 1, 50,000 included, as the discovery's scan
     });
     // Citation expansion is bounded by depth: 1 by default, and its count
     // limits are left out unless filled in, meaning no limit (ADR 0064).
-    await page.getByRole("tab", { name: "引用扩展", exact: true }).click();
+    await page.getByRole("tab", { name: "指定文献" }).click();
+    await page.getByRole("button", { name: "从引用关系扩展" }).click();
     await page
       .getByText("自种子向外扩展的引用层数。", { exact: true })
       .waitFor();
@@ -343,7 +408,7 @@ it("takes any scan limit of at least 1, 50,000 included, as the discovery's scan
 }, 60000);
 
 it("reads a citation expansion's null limits back as 不限 in the task details (ADR 0064)", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-card" });
   try {
     const job = await w.env.app.processingTasks!.submit({
       schema_version: 1,

@@ -92,7 +92,7 @@ export function FindLines({
 }
 
 /**
- * 按主题发现: the 检索 form's confirmation, its topic filled in, asked here
+ * 按主题查找: the page “添加文献”'s confirmation, its topic filled in, asked here
  * so the library is not left. With no source in use, known so, nothing can
  * start, as on the 检索 form. Confirmed, the run starts and is followed in
  * “进行中” and by the ball's ring.
