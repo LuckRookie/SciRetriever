@@ -50,7 +50,6 @@ import {
 } from "../retrieval/model.js";
 import { TagError } from "../tags/rules.js";
 import { queryTags } from "./tag-operations.js";
-import { readBrowserSteps } from "../application/browser-steps.js";
 import { readAgentSessions } from "./task-read.js";
 import {
   locateDocumentQuery,
@@ -119,7 +118,6 @@ const PDF_PREVIEW = { previewOnly: true } as const;
 export const QUERY_OPERATIONS = [
   "operation-history",
   "agent-sessions",
-  "browser-steps",
   "task-run",
   "source-statistics",
   "index-status",
@@ -372,11 +370,9 @@ async function readQuery(
       scope: task.scope,
     };
   }
-  if (operation === "agent-sessions" || operation === "browser-steps") {
+  if (operation === "agent-sessions") {
     if (!q.reviewRead) unavailable();
-    return operation === "browser-steps"
-      ? readBrowserSteps(q.reviewRead, value)
-      : readAgentSessions(q.reviewRead, value);
+    return readAgentSessions(q.reviewRead, value);
   }
   if (operation === "operation-history") {
     if (!q.reviewRead) unavailable();

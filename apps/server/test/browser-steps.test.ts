@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
-  parseBrowserSteps,
+  browserFramePath,
   parseWorkbenchActionRecord,
   type WorkbenchActionRecord,
 } from "@sciretriever/contracts";
@@ -13,8 +13,9 @@ import { AgentTraceService } from "../src/application/agent-traces.js";
 import {
   agentFramesDirectory,
   BrowserStepStore,
-  readBrowserSteps,
+  presentBrowserSteps,
 } from "../src/application/browser-steps.js";
+import { readBrowserSteps } from "../src/storage/sqlite/browser-steps-engine.js";
 import {
   createApplication,
   type Application,
@@ -38,11 +39,26 @@ const step = (
 
 let home: string, app: Application, frames: string;
 let steps: BrowserStepStore, traces: AgentTraceService;
-const read = (literature_id = "lit-1", job_id = "job-1") =>
-  readBrowserSteps((action, value) => app.database.review(action, value), {
-    job_id,
-    literature_id,
+/** One step as the task page gets it, its record and its picture's address. */
+const read = (literature_id = "lit-1", job_id = "job-1") => {
+  const catalog = new DatabaseSync(join(home, "catalog.sqlite"), {
+    readOnly: true,
   });
+  try {
+    const { steps } = readBrowserSteps(catalog, {
+      ...{ job_id, literature_id, used_until: null },
+      now: new Date().toISOString(),
+    });
+    return presentBrowserSteps(steps).map(
+      ({ session_id, action, frame_url }) => ({
+        ...{ session_id, ...action, frame_url },
+      }),
+    );
+  } finally {
+    catalog.close();
+  }
+};
+const address = (session_id: string) => browserFramePath({ session_id, frame });
 const session = (session_id: string, literature_id = "lit-1") =>
   traces.start({
     session_id,
@@ -80,11 +96,10 @@ it("reads the steps of one paper in order, while the session runs and after its 
   steps.record("browser-1", step(2), picture);
   steps.record("browser-1", step(3, { actor: "human" }), null);
   await steps.close();
-  const running = await read();
-  expect(running!.steps.map((s) => [s.seq, s.actor, s.frame])).toEqual([
-    [1, "agent", frame],
-    [2, "agent", frame],
-    [3, "human", undefined],
+  expect(read().map((s) => [s.seq, s.actor, s.frame_url])).toEqual([
+    [1, "agent", address("browser-1")],
+    [2, "agent", address("browser-1")],
+    [3, "human", null],
   ]);
   await sink.finish("completed");
   // Closing the page tells the outcome after the conversation has ended.
@@ -98,13 +113,10 @@ it("reads the steps of one paper in order, while the session runs and after its 
     null,
   );
   await steps.close();
-  const ended = parseBrowserSteps(await read());
-  expect(ended).toMatchObject({ job_id: "job-1", literature_id: "lit-1" });
   // As the live viewer shows a platform failure.
-  expect(ended!.steps.at(-1)).toMatchObject({ seq: 4, label: "错误" });
-  expect(ended!.truncated).toBe(false);
-  expect(await read("lit-1", "job-unknown")).toBeNull();
-  expect((await read("lit-3"))!.steps).toEqual([]);
+  expect(read().at(-1)).toMatchObject({ seq: 4, label: "错误" });
+  expect(read("lit-1", "job-unknown")).toEqual([]);
+  expect(read("lit-3")).toEqual([]);
 });
 
 it("the opening of a page shows what the Agent first saw there, not what followed a person", async () => {
@@ -121,7 +133,7 @@ it("the opening of a page shows what the Agent first saw there, not what followe
   steps.record("browser-1", step(4, { actor: "human", ...on("b") }), null);
   steps.record("browser-1", step(5, on("b")), picture);
   await steps.close();
-  expect((await read())!.steps.map((s) => s.frame !== undefined)).toEqual([
+  expect(read().map((s) => s.frame_url !== null)).toEqual([
     true,
     true,
     false,
@@ -162,7 +174,7 @@ it("the steps and the conversation do not use up each other's room", async () =>
   steps.record("browser-1", step(1), null);
   for (const seq of [1000, 1001]) steps.record("browser-2", step(seq), null);
   await steps.close();
-  const seqs = (await read())!.steps.map((s) => [s.session_id, s.seq]);
+  const seqs = read().map((s) => [s.session_id, s.seq]);
   expect(seqs).toHaveLength(1001);
   expect(seqs.slice(-2)).toEqual([
     ["browser-1", 1],
@@ -185,9 +197,9 @@ it("a picture or a step that cannot be kept fails nothing", async () => {
   steps.record("browser-unknown", step(1), null);
   steps.record("browser-1", step(2), null);
   await steps.close();
-  expect((await read())!.steps.map((s) => [s.seq, s.frame])).toEqual([
-    [1, undefined],
-    [2, undefined],
+  expect(read().map((s) => [s.seq, s.frame_url])).toEqual([
+    [1, null],
+    [2, null],
   ]);
 });
 
@@ -216,7 +228,7 @@ it("gives a picture over HTTP to its library only, and never another file", asyn
   const web = await startQueryOnlyWorkbench({ home, assets: new Map() });
   try {
     const at = `${web.origin}/api/v1/query/browser-frames`;
-    const found = await fetch(`${at}/browser-1/${frame}`);
+    const found = await fetch(`${web.origin}${address("browser-1")}`);
     expect(found.status).toBe(200);
     expect(found.headers.get("content-type")).toBe("image/jpeg");
     expect(found.headers.get("cache-control")).toMatch(/^private,/u);
@@ -241,21 +253,6 @@ it("gives a picture over HTTP to its library only, and never another file", asyn
     expect([...answers]).toEqual([
       '404 {"protocol_version":1,"code":"browser-frame-not-found"}',
     ]);
-    const query = async (request: unknown) =>
-      fetch(`${web.origin}/api/v1/query/browser-steps`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ protocol_version: 1, request }),
-      });
-    const listed = (await (
-      await query({ job_id: "job-1", literature_id: "lit-1" })
-    ).json()) as { result: unknown };
-    expect(parseBrowserSteps(listed.result)!.steps).toMatchObject([
-      { session_id: "browser-1", seq: 1, frame },
-    ]);
-    const unknown = await query({ job_id: "job-9", literature_id: "lit-1" });
-    expect(await unknown.json()).toMatchObject({ result: null });
-    expect((await query({ job_id: "job-1" })).status).toBe(400);
   } finally {
     await web.close();
   }

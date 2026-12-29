@@ -12,6 +12,7 @@ import {
   type TaskPageAnswer,
   type TaskPageRead,
 } from "../src/storage/sqlite/task-page-engine.js";
+import { presentBrowserSteps } from "../src/application/browser-steps.js";
 import { runArchiveStorage } from "../src/storage/sqlite/archive-engine.js";
 import { NOW, SELECTORS, at, taskPageCatalog } from "./task-page-fixture.js";
 
@@ -261,6 +262,11 @@ it("asks a person for a failed PDF task until a later one gets the paper or it i
       },
     ],
   });
+  // Two weeks after they ended they are only among what is past.
+  const later = (days: number) =>
+    read(catalog, { op: "attention", now: at(3 + days * 24 * 60) }).items;
+  expect(later(13)).toHaveLength(1);
+  expect(later(15)).toEqual([]);
   catalog.pdf(a);
   expect(attention(catalog)).toMatchObject({
     items: [{ papers: 1, tasks: [{ job_id: "two" }] }],
@@ -315,6 +321,10 @@ it("lists a library paper with a PDF and no text as unreadable, and other open i
     ],
     incomplete: { count: 2 },
   });
+  // What is wrong now does not go away with time.
+  expect(
+    read(catalog, { op: "attention", now: at(60 * 24 * 60) }).items,
+  ).toMatchObject([{ kind: "unreadable", count: 1 }]);
   // The list of the page “整理未完成” leaves out the same one.
   const issues = (request: object) =>
     (
@@ -354,7 +364,7 @@ it("says a key is refused by what tasks recorded, until its service answers agai
     finished: 5,
     targets: [{ literature: paper }],
   });
-  catalog.attempt("find", 0, "core", "error", { problem });
+  catalog.attempt("find", 0, "core", "failed", { problem });
   expect(attention(catalog)).toMatchObject({
     count: 1,
     items: [{ kind: "key", service: "core", code: "credential-invalid" }],
@@ -481,10 +491,16 @@ it("orders a task's papers without success, at work, done, waiting, and pages th
   ).toBeNull();
 });
 
-const process = (catalog: Catalog, job_id: string, now = NOW) =>
-  parseTaskPaperProcess(
-    read(catalog, { op: "paper", job_id, target_id: `${job_id}-0`, now }),
-  );
+const process = (catalog: Catalog, job_id: string, now = NOW) => {
+  const target_id = `${job_id}-0`;
+  const { browser, ...paper } = read(catalog, {
+    ...{ op: "paper" as const, job_id, target_id, now },
+  })!;
+  return parseTaskPaperProcess({
+    ...paper,
+    browser: { ...browser, steps: presentBrowserSteps(browser.steps) },
+  });
+};
 
 it("shows the sources that were asked, the others with their reason, and an unknown DOI as the cause", () => {
   const catalog = taskPageCatalog();
@@ -635,6 +651,7 @@ it("gives a step's numbers only when this task's run wrote them", () => {
       finished: created + 5,
       targets: [{ literature: paper }],
     });
+    catalog.event(name, "attempt-started", { target_id: `${name}-0` });
     for (const [phase, minute] of [
       ["started", created],
       ["completed", created + 2],
@@ -651,6 +668,7 @@ it("gives a step's numbers only when this task's run wrote them", () => {
         },
         minute,
       );
+    catalog.event(name, "attempt-completed", { target_id: `${name}-0` });
     catalog.db
       .prepare(
         "INSERT INTO task_steps VALUES(?,?,?,'references','done',NULL,0,0,0,120000,?)",
@@ -681,4 +699,62 @@ it("gives a step's numbers only when this task's run wrote them", () => {
   expect(process(catalog, "first").steps).toMatchObject([
     { step: "references", numbers: null },
   ]);
+});
+
+it("reads one paper and the list without going through the whole task's events", () => {
+  const catalog = taskPageCatalog();
+  const paper = id();
+  catalog.paper(paper, "A");
+  const asset = catalog.pdf(paper);
+  for (const [name, selector] of [
+    ["find", SELECTORS.pdf],
+    ["archive", SELECTORS.archive],
+  ] as const)
+    catalog.job(name, {
+      selector,
+      created: 0,
+      finished: 5,
+      targets: [{ literature: paper, disposition: "failed" }],
+    });
+  catalog.event("archive", "attempt-started", { target_id: "archive-0" });
+  catalog.db
+    .prepare(
+      "INSERT INTO task_steps VALUES('archive',?,?,'tags','failed','model-failed',1,0,0,1,?)",
+    )
+    .run(paper, asset, at(1));
+  const plans: string[] = [];
+  const db = {
+    prepare: (sql: string) => {
+      plans.push(
+        ...catalog.db
+          .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .all()
+          .map((row) => String(row.detail)),
+      );
+      return catalog.db.prepare(sql);
+    },
+  } as unknown as Catalog["db"];
+  for (const job_id of ["find", "archive"]) {
+    const seen = plans.length;
+    readTaskPage(db, {
+      op: "paper",
+      job_id,
+      target_id: `${job_id}-0`,
+      now: NOW,
+    });
+    const list = { limit: 50, after: null, unsuccessful: false, now: NOW };
+    readTaskPage(db, { op: "papers", job_id, ...list });
+    readTaskPage(db, { op: "summaries", job_ids: [job_id] });
+    expect(plans.length).toBeGreaterThan(seen);
+  }
+  // What may take a whole task: its targets and steps, one row for each; the
+  // jobs asked for; and the index of requested starts, which has few.
+  const wide = plans.filter(
+    (plan) =>
+      /^SCAN (?!json_each|span|\(subquery|CONSTANT)/u.test(plan) ||
+      /\(job_id=\?\)$/u.test(plan),
+  );
+  const allowed =
+    /^(?:SEARCH (?:t|j|execution_jobs|task_steps|\S+ USING COVERING INDEX execution_start_requests) |SCAN (?:s|job|selected_jobs)$)/u;
+  expect(wide.filter((plan) => !allowed.test(plan))).toEqual([]);
 });

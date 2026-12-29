@@ -56,7 +56,7 @@
 - [processor-engine.ts](processor-engine.ts)：算子结果、集合与固定引用的持久化。
 - [processor-write-actions.ts](processor-write-actions.ts)：哪些算子存储动作写库、要先取得写入准入。
 - [processor-projection-schema.ts](processor-projection-schema.ts)、[processor-projection-dirty.ts](processor-projection-dirty.ts)：增补集 `processor-projection-dirty` 的脏标记表 `processor_projection_dirty`、`processor_collection_projection_state` 与 6 个纯内建函数触发器（缺增补集拒绝打开，由 `schema-apply` 或门户 `upgrade-libraries` 安装；哨兵期间短读仍走 O(1) 并附 `result-index-unverified` 缺口，空闲后台或维护核验以单次 `GROUP BY` 分组连接核对并结算 `__reconcile__`/`__verify__`）、保守短读探针、同快照读取时效与 `(freshness_rank, result_id, record_id)` 排序的候选查询以及全量重建仅清非活跃哨兵与孤儿行的收尾逻辑。
-- [review-engine.ts](review-engine.ts)：操作审计、DSH 有界历史、固定任务步骤、长期用量、运行和文献结果的分页投影（`task-run` 对无 `processing-result` 的跳过目标回退读取 `attempt-skipped` 的 `skipped_reason`）。过程记录结束满 7 天后删除，结果不随之删除。其中浏览器步骤的追加与读取在 [browser-steps-engine.ts](browser-steps-engine.ts)。
+- [review-engine.ts](review-engine.ts)：操作审计、DSH 有界历史、固定任务步骤、长期用量、运行和文献结果的分页投影（`task-run` 对无 `processing-result` 的跳过目标回退读取 `attempt-skipped` 的 `skipped_reason`）。过程记录结束满 7 天后删除，结果不随之删除。其中浏览器步骤的追加在 [browser-steps-engine.ts](browser-steps-engine.ts)。
 
 ## 放置边界
 
@@ -90,7 +90,7 @@
 
 全部文献和文献库的计数在计数器就绪时直接读汇总。计数器回填或核对期间，长请求道在同一只读快照中计算准确数。稳定期的状态筛选页走短请求道，查询直接使用状态索引。回填或核对期间，涉及状态或历史选用的筛选页走长请求道，在读取快照里按篇补算。
 
-任务页的读取（任务技术篇 10.4）由 [task-page-engine.ts](task-page-engine.ts) 分派，在一个读事务里完成：[task-summary-engine.ts](task-summary-engine.ts) 是任务行、进度与一句结果，其他任务列表也用它；[task-list-engine.ts](task-list-engine.ts) 把任务与导入批次排成一列并搜索；[task-attention-engine.ts](task-attention-engine.ts) 是需要人处理的事项；[task-paper-engine.ts](task-paper-engine.ts) 是一篇的过程，来源与原因在 [task-paper-sources.ts](task-paper-sources.ts)，浏览器步骤在 [task-browser-steps.ts](task-browser-steps.ts)。哪些整理问题挡住阅读只在 [archive-issue-rules.ts](archive-issue-rules.ts) 判断，整理问题的列表也用它。
+任务页的读取（任务技术篇 10.4）由 [task-page-engine.ts](task-page-engine.ts) 分派，在一个读事务里完成：[task-summary-engine.ts](task-summary-engine.ts) 是任务行、进度与一句结果，其他任务列表也用它；[task-list-engine.ts](task-list-engine.ts) 把任务与导入批次排成一列并搜索；[task-attention-engine.ts](task-attention-engine.ts) 是需要人处理的事项；[task-paper-engine.ts](task-paper-engine.ts) 是一篇的过程，来源与原因在 [task-paper-sources.ts](task-paper-sources.ts)，浏览器步骤在 [browser-steps-engine.ts](browser-steps-engine.ts)。哪些整理问题挡住阅读只在 [archive-issue-rules.ts](archive-issue-rules.ts) 判断，整理问题的列表也用它。
 
 任务详情由 [task-detail-engine.ts](task-detail-engine.ts) 聚合。没有可用缓存时固定事件尾部，按序号每段读最多 1,000 条，然后复核任务身份、尾锚及前缀条数。短线程最多保留 32 个任务的聚合缓存，续读只重放尾部新增事件。
 

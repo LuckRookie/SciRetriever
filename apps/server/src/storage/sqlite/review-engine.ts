@@ -60,7 +60,6 @@ export type ReviewStorageAction =
   | "session-revision"
   | "sessions-kept"
   | "browser-steps-append"
-  | "browser-steps"
   | "task-run"
   | "source-records-page"
   | "source-statistics-snapshot"
@@ -664,7 +663,6 @@ export function runReviewStorage(
   }
   if (action === "browser-steps-append")
     return browserSteps.appendBrowserSteps(db, r);
-  if (action === "browser-steps") return browserSteps.readBrowserSteps(db, r);
   if (action === "sessions-kept") return browserSteps.keptSessions(db, r);
   if (action === "session-finish") return finishAgentSession(db, r);
   if (action === "session-cleanup")

@@ -12,8 +12,21 @@ type Row = Record<string, unknown>;
 // A running session counts a call when it is sent and its tokens when the
 // provider answers; until then it adds nothing, so a call in flight cannot
 // make the recorded usage read as unrecorded (page specs “进行中”).
-const USAGE_SQL =
-  "SELECT COALESCE(sum(calls),0) AS calls,COALESCE(sum(input_tokens),0) AS input_tokens,COALESCE(sum(output_tokens),0) AS output_tokens FROM (SELECT calls,input_tokens,output_tokens FROM task_model_usage WHERE job_id=? AND (? IS NULL OR literature_id=?) UNION ALL SELECT calls,input_tokens,output_tokens FROM agent_sessions WHERE job_id=? AND status='running' AND (input_tokens>0 OR output_tokens>0) AND (? IS NULL OR COALESCE(literature_id,'')=?))";
+const usageSql = (sessions: string, usage: string) =>
+  `SELECT COALESCE(sum(calls),0) AS calls,COALESCE(sum(input_tokens),0) AS input_tokens,COALESCE(sum(output_tokens),0) AS output_tokens FROM (
+     SELECT calls,input_tokens,output_tokens FROM task_model_usage WHERE job_id=?${usage}
+     UNION ALL SELECT calls,input_tokens,output_tokens FROM agent_sessions ${sessions} AND status='running' AND (input_tokens>0 OR output_tokens>0))`;
+const TASK_USAGE_SQL = usageSql("WHERE job_id=?", "");
+/** What no paper is named for. */
+const UNNAMED_USAGE_SQL = usageSql(
+  "WHERE job_id=? AND COALESCE(literature_id,'')=''",
+  " AND literature_id=''",
+);
+/** Through the paper: a task may have thousands of sessions of others. */
+const PAPER_USAGE_SQL = usageSql(
+  "WHERE +job_id=? AND literature_id=?",
+  " AND literature_id=?",
+);
 export function projectTaskUsage(u: Row | undefined) {
   const calls = Number(u?.calls ?? 0),
     i = Number(u?.input_tokens ?? 0),
@@ -29,12 +42,39 @@ export const readModelUsage = (
   db: DatabaseSync,
   id: string,
   lit: string | null = null,
-) => db.prepare(USAGE_SQL).get(id, lit, lit, id, lit, lit) as Row;
+) =>
+  (lit
+    ? db.prepare(PAPER_USAGE_SQL).get(id, lit, id, lit)
+    : db
+        .prepare(lit === null ? TASK_USAGE_SQL : UNNAMED_USAGE_SQL)
+        .get(id, id)) as Row;
+/** Runs of a paper by their first and last event: its steps are told between. */
+export type EventSpans = readonly (readonly [number, number])[];
+const WHOLE_TASK: EventSpans = [[0, Number.MAX_SAFE_INTEGER]];
+/** What the steps of one paper told, in order. */
+export const readPaperProgress = (
+  db: DatabaseSync,
+  job: string,
+  lit: string,
+  spans: EventSpans,
+) =>
+  db
+    .prepare(
+      `SELECT e.payload_json,e.created_at FROM json_each(?) span CROSS JOIN execution_events e
+       WHERE e.job_id=? AND e.sequence BETWEEN json_extract(span.value,'$[0]') AND json_extract(span.value,'$[1]')
+         AND e.kind='archive-progress' AND json_extract(e.payload_json,'$.literature_id')=? ORDER BY e.sequence`,
+    )
+    .all(JSON.stringify(spans), job, lit)
+    .map((row) => ({
+      at: String(row.created_at),
+      payload: JSON.parse(String(row.payload_json)) as Row,
+    }));
 /** Step rows keep progress; bound events own parse receipts, incomplete-usage flags and real working intervals. */
 export function readTaskSteps(
   db: DatabaseSync,
   id: string,
   lit: string,
+  spans: EventSpans = WHOLE_TASK,
 ): Row[] {
   const rows = db
     .prepare(
@@ -53,13 +93,8 @@ export function readTaskSteps(
       { started_at: string; ended_at: string | null }
     >();
   if (lit) {
-    for (const row of db
-      .prepare(
-        "SELECT payload_json,created_at FROM execution_events WHERE job_id=? AND kind='archive-progress' AND json_extract(payload_json,'$.literature_id')=? ORDER BY sequence ASC",
-      )
-      .all(id, lit)) {
-      const p = JSON.parse(String(row.payload_json)) as Row,
-        a = String(p.asset_id),
+    for (const { at, payload: p } of readPaperProgress(db, id, lit, spans)) {
+      const a = String(p.asset_id),
         s = String(p.step),
         k = `${a}\0${s}`,
         u = p.usage as Row | undefined;
@@ -76,8 +111,7 @@ export function readTaskSteps(
       const attemptId =
         typeof p.attempt_id === "string" && p.attempt_id ? p.attempt_id : null;
       if (!attemptId) continue;
-      const attemptKey = `${k}\0${attemptId}`,
-        at = String(row.created_at);
+      const attemptKey = `${k}\0${attemptId}`;
       if (p.phase === "started") {
         if (!openAttempts.has(attemptKey)) {
           const entry = { started_at: at, ended_at: null };

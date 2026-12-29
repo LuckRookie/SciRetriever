@@ -23,6 +23,7 @@ const {
 const {
   projectTaskUsage,
   readModelUsage,
+  readPaperProgress,
   readTaskSteps,
 }: typeof import("./task-steps.js") = await import(
   new URL("./task-steps" + suffix, import.meta.url).href
@@ -37,8 +38,10 @@ const {
 }: typeof import("./task-paper-sources.js") = await import(
   new URL("./task-paper-sources" + suffix, import.meta.url).href
 );
-const { readBrowserSteps }: typeof import("./task-browser-steps.js") =
-  await import(new URL("./task-browser-steps" + suffix, import.meta.url).href);
+const { readBrowserSteps }: typeof import("./browser-steps-engine.js") =
+  await import(
+    new URL("./browser-steps-engine" + suffix, import.meta.url).href
+  );
 
 type Row = Record<string, SQLInputValue>;
 type Json = Record<string, unknown>;
@@ -114,27 +117,52 @@ function stepNumbers(outputs: ReadonlyMap<string, Json>, step: string) {
   return known.length ? (Object.fromEntries(known) as TaskStepNumbers) : null;
 }
 /**
+ * Where the events of each run of a paper begin and end among the task's. Its
+ * steps are told between them, without its target: this way they are found
+ * without going through those of thousands of other papers.
+ */
+function attemptSpans(db: DatabaseSync, job: string, target: string) {
+  const spans: { from: number; to: number | null }[] = [];
+  for (const { sequence, kind } of db
+    .prepare(
+      `SELECT sequence,kind FROM execution_events INDEXED BY task_event_target
+       WHERE job_id=? AND json_extract(payload_json,'$.target_id')=? AND kind GLOB 'attempt-*' ORDER BY sequence`,
+    )
+    .all(job, target)) {
+    const last = spans.at(-1),
+      at = Number(sequence);
+    if (kind !== "attempt-started") {
+      if (last) last.to = at;
+    } else {
+      // The process of the run before stopped without a word.
+      if (last) last.to ??= at;
+      spans.push({ from: at, to: null });
+    }
+  }
+  return spans.map(
+    ({ from, to }) => [from, to ?? Number.MAX_SAFE_INTEGER] as const,
+  );
+}
+/**
  * The steps this task ran for the paper. `archive_steps` keeps only the latest
  * run of each: its numbers are this task's when a run of this task wrote them.
  */
 function archiveSteps(
   db: DatabaseSync,
   job: string,
+  target: string,
   literature: string,
 ): TaskPaperStep[] {
-  const rows = readTaskSteps(db, job, literature);
+  const spans = attemptSpans(db, job, target);
+  const rows = readTaskSteps(db, job, literature, spans);
   if (!rows.length) return [];
-  const progress = db
-    .prepare(
-      `SELECT DISTINCT json_extract(payload_json,'$.run_id') AS run,json_extract(payload_json,'$.asset_id') AS asset,json_extract(payload_json,'$.step') AS step,json_extract(payload_json,'$.phase') AS phase
-       FROM execution_events INDEXED BY task_event_target
-       WHERE job_id=? AND json_extract(payload_json,'$.target_id') IS NULL AND kind='archive-progress' AND json_extract(payload_json,'$.literature_id')=? AND json_extract(payload_json,'$.page_index') IS NULL`,
-    )
-    .all(job, literature);
-  const runs = new Set(progress.map((row) => row.run));
-  const phases = new Set(
-    progress.map((row) => [row.asset, row.step, row.phase].join("\0")),
-  );
+  const runs = new Set<unknown>(),
+    phases = new Set<string>();
+  for (const { payload } of readPaperProgress(db, job, literature, spans)) {
+    runs.add(payload.run_id);
+    if (payload.page_index === undefined || payload.page_index === null)
+      phases.add([payload.asset_id, payload.step, payload.phase].join("\0"));
+  }
   const outputs = new Map<string, Map<string, Json>>();
   for (const row of db
     .prepare(
@@ -421,6 +449,10 @@ export function readTaskPapers(
         : null,
   };
 }
+/** The steps of the browser come as they are kept: entry/task-page.ts presents them. */
+type TaskPaperRead = Omit<TaskPaperProcess, "browser"> & {
+  readonly browser: ReturnType<typeof readBrowserSteps>;
+};
 /** All that was done for one paper; null when the task or the paper is not there. */
 export function readTaskPaper(
   db: DatabaseSync,
@@ -429,7 +461,7 @@ export function readTaskPaper(
     readonly target_id: string;
     readonly now: string;
   },
-): TaskPaperProcess | null {
+): TaskPaperRead | null {
   const { job_id, target_id, now } = request;
   const kind = jobKind(db, job_id);
   const row = db
@@ -440,7 +472,10 @@ export function readTaskPaper(
       kind === "acquire-pdf" ? attemptsOf(db, job_id, target_id) : [],
     literature_id = text(row.literature_id),
     cause = causeOf(db, row, kind, attempts);
-  const archived = literature_id ? archiveSteps(db, job_id, literature_id) : [];
+  const archived =
+    literature_id && kind !== "acquire-pdf"
+      ? archiveSteps(db, job_id, target_id, literature_id)
+      : [];
   return {
     job_id,
     paper: presentPaper(db, row, kind, now, cause),

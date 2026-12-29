@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { workbenchTestAccess } from "./workbench-auth-fixture.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -17,8 +18,8 @@ import {
 import {
   agentFramesDirectory,
   readBrowserFrame,
-  readBrowserSteps,
 } from "../src/application/browser-steps.js";
+import { readBrowserSteps } from "../src/storage/sqlite/browser-steps-engine.js";
 import { withActivity } from "../src/logging/activity.js";
 import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
 import { verifyInstalledCloakRuntime } from "../src/configuration/cloak-runtime.js";
@@ -392,18 +393,25 @@ it.runIf(Boolean(process.env.SCIRETRIEVER_CLOAK_BUNDLE))(
           createHash("sha256").update(paper.bytes).digest("hex"),
         );
       }
-      const readKept = async () =>
-        (await readBrowserSteps(
-          (action, value) => app.database.review(action, value),
-          {
+      const readKept = () => {
+        const catalog = new DatabaseSync(join(home, "catalog.sqlite"), {
+          readOnly: true,
+        });
+        try {
+          return readBrowserSteps(catalog, {
             job_id: "dsh-job",
             literature_id: papers[0]!.literature.literature_id,
-          },
-        ))!.steps;
+            used_until: null,
+            now: new Date().toISOString(),
+          }).steps;
+        } finally {
+          catalog.close();
+        }
+      };
       await expect
-        .poll(async () => (await readKept()).at(-1)?.label, { timeout: 20_000 })
+        .poll(() => readKept().at(-1)?.label, { timeout: 20_000 })
         .toBe("published");
-      const kept = await readKept();
+      const kept = readKept();
       const person = kept.filter((step) => step.actor === "human");
       expect(person).toMatchObject([{ kind: "click-element" }]);
       expect(person[0]!.frame).toBeUndefined();

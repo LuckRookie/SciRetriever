@@ -506,7 +506,6 @@ export interface QueryApplication {
       | "session-list"
       | "session-read"
       | "session-revision"
-      | "browser-steps"
       | "task-run"
       | "processor-runs"
       | "literature-results",

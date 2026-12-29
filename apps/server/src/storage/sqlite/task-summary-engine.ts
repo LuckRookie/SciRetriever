@@ -44,25 +44,22 @@ export const visibleTargetSql = (target: string) =>
 
 /**
  * Shared SQL CTE for task list and task detail progress. Only a task that
- * publishes text before it is done with a paper has published events: no
- * other task's events are read, of which there may be millions.
+ * publishes text before it is done with a paper has published events: the
+ * events of no other are read, nor those of its other papers, of which there
+ * may be millions.
  */
 function progressSql(jobsTable: string): string {
-  const jobs = `SELECT job_id FROM ${jobsTable}`;
-  return `published_events AS (
-        SELECT job_id, json_extract(payload_json,'$.target_id') AS target_id
-        FROM execution_events
-        WHERE job_id IN (${jobs} WHERE instr(selector_json,'"build-archive"')>0 OR instr(selector_json,'"translate"')>0)
-          AND kind='archive-lane1-published'
-        GROUP BY job_id, target_id
-      ), progress AS (
+  return `progress AS (
         SELECT t.job_id, count(*) AS total,
           count(CASE WHEN t.disposition IN ('completed','failed','skipped') THEN 1 END) AS done,
-          count(CASE WHEN t.disposition = 'completed' OR p.target_id IS NOT NULL THEN 1 END) AS published,
+          count(CASE WHEN t.disposition = 'completed' OR (
+            (instr(s.selector_json,'"build-archive"')>0 OR instr(s.selector_json,'"translate"')>0)
+            AND EXISTS(SELECT 1 FROM execution_events e INDEXED BY task_event_target WHERE e.job_id=t.job_id
+              AND json_extract(e.payload_json,'$.target_id')=+t.target_id AND e.kind='archive-lane1-published')
+          ) THEN 1 END) AS published,
           count(CASE WHEN t.disposition = 'completed' THEN 1 END) AS translated
-        FROM execution_targets t
-        LEFT JOIN published_events p ON p.job_id=t.job_id AND p.target_id=t.target_id
-        WHERE t.job_id IN (${jobs}) AND ${visibleTargetSql("t")}
+        FROM ${jobsTable} s CROSS JOIN execution_targets t
+        WHERE t.job_id=s.job_id AND ${visibleTargetSql("t")}
         GROUP BY t.job_id
       )`;
 }
@@ -207,12 +204,16 @@ export function lastTargetEvents(
       payload: JSON.parse(String(row.payload_json)) as Record<string, unknown>,
     }));
 }
-/** A paper a PDF task found nothing for, rather than one it had no need to look for. */
+/**
+ * A paper a PDF task found nothing for, rather than one it had no need to look
+ * for. The `+` leaves the column's type out of the comparison: with it the
+ * index would give all events of the task, not those of the paper.
+ */
 export const NOT_FOUND_SQL = `COALESCE((
     SELECT json_extract(e.payload_json,'$.failure.code') IS NOT NULL
       OR COALESCE(json_extract(e.payload_json,'$.skipped_reason'),'')='manual-pdf-required'
     FROM execution_events e INDEXED BY task_event_target
-    WHERE e.job_id=t.job_id AND json_extract(e.payload_json,'$.target_id')=t.target_id
+    WHERE e.job_id=t.job_id AND json_extract(e.payload_json,'$.target_id')=+t.target_id
       AND e.kind='attempt-skipped' ORDER BY e.sequence DESC LIMIT 1),0)`;
 
 const record = (value: unknown) =>

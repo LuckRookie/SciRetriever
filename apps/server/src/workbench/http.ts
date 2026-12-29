@@ -3177,7 +3177,6 @@ const ARCHIVE_HTTP_READS = [
   "usage-estimate",
   "task-run",
   "agent-sessions",
-  "browser-steps",
   "operation-history",
   "archive",
   "tags",

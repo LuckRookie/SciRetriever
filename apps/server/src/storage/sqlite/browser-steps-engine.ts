@@ -1,4 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
+import {
+  BROWSER_STEPS_MAX,
+  type BrowserStep,
+  type TaskPaperProcess,
+} from "@sciretriever/contracts";
 
 /** Bounds one session's steps, apart from the 2 MiB of its conversation. */
 const MAX_STEPS_PER_SESSION = 1000;
@@ -40,23 +45,66 @@ export function appendBrowserSteps(db: DatabaseSync, r: Args) {
   }
 }
 
-/** Null for a task this library does not have, as `task-run` answers. */
-export function readBrowserSteps(db: DatabaseSync, r: Args) {
-  const job = String(r.job_id),
-    limit = Number(r.limit);
-  if (!db.prepare("SELECT 1 FROM execution_jobs WHERE job_id=?").get(job))
-    return null;
-  const rows = db
+/** Sessions are deleted this long after they end (review-engine `session-cleanup`). */
+const KEPT_MS = 7 * 86_400_000;
+/**
+ * What the browser did for one paper of a task, a running session included.
+ * `used_until` is when it last worked on the paper by the task's own events,
+ * which outlive the sessions: without it steps that were cleaned could not be
+ * told from steps that never were.
+ */
+export function readBrowserSteps(
+  db: DatabaseSync,
+  request: {
+    readonly job_id: string;
+    readonly literature_id: string | null;
+    readonly used_until: string | null;
+    readonly now: string;
+  },
+): Omit<TaskPaperProcess["browser"], "steps"> & {
+  readonly steps: readonly BrowserStep[];
+} {
+  const { job_id, literature_id, used_until, now } = request;
+  const sessions = db
     .prepare(
-      "SELECT e.session_id,e.payload_json FROM agent_sessions s JOIN agent_session_events e USING(session_id) WHERE s.job_id=? AND s.literature_id=? AND e.kind=? ORDER BY e.sequence LIMIT ?",
+      "SELECT session_id,status,started_at,finished_at FROM agent_sessions WHERE literature_id=? AND +job_id=? AND role='browser' ORDER BY started_at,session_id",
     )
-    .all(job, String(r.literature_id), KIND, limit + 1);
-  return {
-    steps: rows.slice(0, limit).map((row) => ({
-      ...JSON.parse(String(row.payload_json)),
+    .all(literature_id, job_id)
+    .map((row) => ({
       session_id: String(row.session_id),
-    })),
-    truncated: rows.length > limit,
+      status: String(row.status),
+      started_at: String(row.started_at),
+      finished_at: row.finished_at === null ? null : String(row.finished_at),
+    }));
+  const steps = db
+    .prepare(
+      "SELECT session_id,payload_json FROM agent_session_events WHERE session_id IN (SELECT value FROM json_each(?)) AND kind=? ORDER BY sequence LIMIT ?",
+    )
+    .all(
+      JSON.stringify(sessions.map(({ session_id }) => session_id)),
+      KIND,
+      BROWSER_STEPS_MAX,
+    )
+    .map(
+      (row): BrowserStep => ({
+        ...JSON.parse(String(row.payload_json)),
+        session_id: String(row.session_id),
+      }),
+    );
+  const cleaned =
+    used_until !== null &&
+    !sessions.length &&
+    Date.parse(now) - Date.parse(used_until) > KEPT_MS;
+  return {
+    record: steps.length
+      ? "recorded"
+      : cleaned
+        ? "expired"
+        : used_until === null && !sessions.length
+          ? "none"
+          : "unrecorded",
+    sessions,
+    steps,
   };
 }
 

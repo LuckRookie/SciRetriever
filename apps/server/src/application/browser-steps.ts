@@ -10,11 +10,10 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
-  BROWSER_STEPS_MAX,
+  browserFramePath,
   parseBrowserFrameRequest,
-  parseBrowserStepsRequest,
   type BrowserStep,
-  type BrowserSteps,
+  type TaskPaperProcess,
   type WorkbenchActionRecord,
 } from "@sciretriever/contracts";
 import { createLogger } from "../logging/index.js";
@@ -160,24 +159,15 @@ function withFirstLook(steps: readonly BrowserStep[]): BrowserStep[] {
   return shown;
 }
 
-/** What the browser did for one paper of one task, a running session included. */
-export async function readBrowserSteps(
-  review: (action: "browser-steps", value: unknown) => Promise<unknown>,
-  value: unknown,
-): Promise<BrowserSteps | null> {
-  const request = parseBrowserStepsRequest(value);
-  const found = (await review("browser-steps", {
-    ...request,
-    limit: BROWSER_STEPS_MAX,
-  })) as { steps: BrowserStep[]; truncated: boolean } | null;
-  return (
-    found && {
-      ...request,
-      steps: withFirstLook(found.steps).map(presentWorkbenchAction),
-      truncated: found.truncated,
-    }
-  );
-}
+/** The steps of a paper as a page shows them, each with its picture's address. */
+export const presentBrowserSteps = (
+  steps: readonly BrowserStep[],
+): TaskPaperProcess["browser"]["steps"] =>
+  withFirstLook(steps).map(({ session_id, frame, ...action }) => ({
+    session_id,
+    action: presentWorkbenchAction(action),
+    frame_url: frame ? browserFramePath({ session_id, frame }) : null,
+  }));
 
 /** Null when it was never kept, or is gone with its session. */
 export async function readBrowserFrame(

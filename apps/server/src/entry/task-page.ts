@@ -9,6 +9,7 @@ import {
   type TaskPaperPage,
   type TaskPaperProcess,
 } from "@sciretriever/contracts";
+import { presentBrowserSteps } from "../application/browser-steps.js";
 import { recordOperation } from "../application/operations.js";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
 import type { Logger } from "../logging/index.js";
@@ -235,7 +236,13 @@ export function createTaskPage(
         now: now(),
       });
       if (!paper) throw new ProcessingTaskError("processing-not-found");
-      return paper;
+      return {
+        ...paper,
+        browser: {
+          ...paper.browser,
+          steps: presentBrowserSteps(paper.browser.steps),
+        },
+      };
     },
   };
 }
