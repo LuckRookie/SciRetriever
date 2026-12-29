@@ -32,6 +32,7 @@ import {
   POOL_MS,
   type Tally,
 } from "./pool.js";
+import { onePerPaperIn, type PageRow } from "./same-paper.js";
 
 const logger = createLogger("mcp-find");
 /** Of a search in vain, how long other conditions are tried. */
@@ -64,12 +65,17 @@ const without = (
 
 /** A page of papers; with `partly` also of those that lack some words. */
 interface FindPage extends LibrarySearchPage {
+  readonly rows: readonly PageRow[];
+  /** Records on the page: more than its items when some are of the same paper. */
+  readonly read: number;
   /** Papers of the pool left out: reviews, decision letters and replies. */
   readonly peer_reviews?: number;
   readonly partly?: {
     readonly papers: readonly PartlyFound[];
     /** Papers with every word of a phrasing. */
     readonly full: number;
+    /** `full` counts records: a paper may have several. */
+    readonly records: boolean;
     readonly absent: readonly string[];
     /** The words are too common to read all papers that have them. */
     readonly incomplete: boolean;
@@ -180,29 +186,44 @@ class Finder {
       !!words && !query.deleted && !asksForPeerReviews([words, ...also]);
     try {
       if (partly) {
-        const { papers, full_count, absent, incomplete, ...page } =
-          await this.q.query!.searchPartly(
-            {
-              ...{ query, limit, cursor: from.cursor, leaveOutPeerReviews },
-              texts: [words!, ...also],
-            },
-            signal,
-          );
+        const {
+          papers,
+          full_count,
+          full_records,
+          absent,
+          incomplete,
+          ...page
+        } = await this.q.query!.searchPartly(
+          {
+            ...{ query, limit, cursor: from.cursor, leaveOutPeerReviews },
+            texts: [words!, ...also],
+          },
+          signal,
+        );
         return {
           ...page,
+          read: papers.length,
           items: papers.map(({ item }) => item),
+          rows: papers.map(({ same_paper }, at) => ({ at, same_paper })),
           partly: {
-            ...{ papers, absent, full: full_count },
+            ...{ papers, absent, full: full_count, records: !!full_records },
             incomplete: !!incomplete,
           },
         };
       }
-      return await this.q.query!.search(
+      const page = await this.q.query!.search(
         { query, limit, ...(sort ? { sort } : {}), ...from },
         signal,
         "browse",
         leaveOutPeerReviews,
       );
+      // Who names a record is shown that one.
+      return query.identifiers
+        ? {
+            ...{ ...page, read: page.items.length },
+            rows: page.items.map((_, at) => ({ at })),
+          }
+        : onePerPaperIn(page);
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
       if (code === LIBRARY_SORT_SCOPE_LIMIT)
@@ -236,6 +257,7 @@ class Finder {
       full = found.partly?.full ?? found.total_count;
     return {
       ...{ full, lacking: found.total_count > full },
+      records: !!found.partly?.records,
       incomplete: !!(
         found.partly?.incomplete ||
         found.scan_incomplete ||
@@ -286,6 +308,7 @@ class Finder {
     pool: Promise<Tally | null> | null = null,
   ): Promise<Answer> {
     const { items, total_count: total, next_cursor, next_window_cursor } = page,
+      merged = page.read > items.length,
       { words, look_in, query } = list,
       partial = page.scan_incomplete === true,
       cursor = next_cursor ?? next_window_cursor,
@@ -296,7 +319,7 @@ class Finder {
             list,
             at: next_cursor ? "cursor" : "window_cursor",
             cursor,
-            listed: next_cursor ? listed + items.length : 0,
+            listed: next_cursor ? listed + page.read : 0,
             later: later || !next_cursor,
           }),
         }),
@@ -316,7 +339,7 @@ class Finder {
         new Entries(this.q, list, this.signal).write(
           items,
           page.partly?.papers ?? [],
-          listed,
+          page.rows.map((row) => ({ ...row, at: listed + row.at + 1 })),
         ),
         pool &&
           (items.length > 0 || partial) &&
@@ -348,8 +371,8 @@ class Finder {
         `${
           page.partly
             ? this.held(page.partly, total, list)
-            : `${later ? "更早的一部分里" : partial ? "先查了一部分，里面" : ""}${page.count_truncated ? "至少有" : later || partial ? "有" : "共"} ${total} 篇`
-        }，列出第 ${listed + 1}–${listed + items.length} 篇。`,
+            : `${later ? "更早的一部分里" : partial ? "先查了一部分，里面" : ""}${page.count_truncated ? "至少有" : later || partial ? "有" : "共"} ${total} ${merged ? "条记录" : "篇"}`
+        }，列出第 ${listed + 1}–${listed + page.read} ${merged ? `条，同一篇的合成一条后是 ${items.length} 篇` : "篇"}。`,
         besides,
         leftOut,
         !listed && absent,
@@ -377,7 +400,7 @@ class Finder {
 
   /** How many have all the words; how many have some would tell nothing. */
   private held(
-    { full, incomplete }: NonNullable<FindPage["partly"]>,
+    { full, incomplete, records }: NonNullable<FindPage["partly"]>,
     total: number,
     { words, also = [], noQuery }: FindList,
   ): string {
@@ -385,14 +408,15 @@ class Finder {
       how = several
         ? `${also.length + 1} 种说法各找一遍再合并（${noQuery ? "按 also 里的次序编号" : "说法 1 是 query，往后依次是 also"}）。`
         : "",
+      many = `${full} ${records ? "条记录（没有逐条合并，同一篇可能算了几次）" : "篇"}`,
       whole =
         full === total ||
         [words!, ...also].every((text) => contentWords(text).length < 2);
     return `${how}${
       whole
-        ? `${incomplete ? "至少有" : "共"} ${full} 篇`
+        ? `${incomplete ? "至少有" : "共"} ${many}`
         : full
-          ? `${several ? "至少一种说法的词都有的" : "全部词都有的"}${incomplete ? "至少" : ""} ${full} 篇，其余缺一部分`
+          ? `${several ? "至少一种说法的词都有的" : "全部词都有的"}${incomplete ? "至少" : ""} ${many}，其余缺一部分`
           : `${incomplete ? "读到的里面" : ""}没有一篇${several ? "占全任何一种说法的词" : "词是全的"}，都缺一部分`
     }`;
   }
@@ -452,10 +476,13 @@ class Finder {
       ways: string[] = [],
       count = async (changed: FindQuery, what: string) => {
         if (performance.now() - began > WAYS_MS) return;
-        const { full, lacking, incomplete } = await this.tally(list, changed);
+        const { full, lacking, incomplete, records } = await this.tally(
+          list,
+          changed,
+        );
         if (full)
           ways.push(
-            `- ${what}：${partly ? "词都全的" : ""}有${incomplete ? "至少" : ""} ${full} 篇`,
+            `- ${what}：${partly ? "词都全的" : ""}有${incomplete ? "至少" : ""} ${full} ${records ? "条记录" : "篇"}`,
           );
         else if (lacking) ways.push(`- ${what}：有的，但都缺几个词`);
       };

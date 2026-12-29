@@ -1253,7 +1253,7 @@ export class LiteratureQueryService {
     signal?.throwIfAborted();
     const page = result.rows.slice(0, limit);
     const last = page.at(-1);
-    const { full_count, incomplete } = result.partial!;
+    const { full_count, full_records, incomplete } = result.partial!;
     return {
       ...inTypedWords(
         phrasings,
@@ -1261,6 +1261,7 @@ export class LiteratureQueryService {
         page.map((row) => row.item),
       ),
       ...{ total_count: result.total_count, full_count },
+      ...(full_records ? { full_records } : {}),
       ...(incomplete ? { incomplete } : {}),
       ...leftOut(result.partial!),
       ...matchIndexFlags(result),

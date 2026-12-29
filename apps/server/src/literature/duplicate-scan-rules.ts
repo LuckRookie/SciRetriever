@@ -130,7 +130,12 @@ export interface IndexedPaper {
   readonly hasStableId: boolean;
 }
 
-export function firstAuthorFamily(row: DuplicateScanPaperRow): string | null {
+export function firstAuthorFamily(
+  row: Pick<
+    DuplicateScanPaperRow,
+    "author_kind" | "author_display_name" | "author_family_name"
+  >,
+): string | null {
   if (!row.author_display_name && !row.author_family_name) return null;
   const raw =
     row.author_family_name ??

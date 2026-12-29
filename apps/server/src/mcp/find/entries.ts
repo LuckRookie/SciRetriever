@@ -14,6 +14,7 @@ import { NO_PDF } from "../read/card.js";
 import { LEVELS } from "../read/material.js";
 import { named, quoted, said } from "../read/voice.js";
 import type { FindList } from "./arguments.js";
+import { otherRecords, type PageRow } from "./same-paper.js";
 
 const QUOTE_BYTES = 230;
 /** Most abstracts are shorter. */
@@ -40,7 +41,7 @@ const lacksOf = ({ lacks }: Partly) => lacks.map(named).join("、");
 /** One line: the id and what there is come first, the paper's own words last. */
 function titleLine(
   item: Listed,
-  n: number,
+  { at: n, same_paper }: PageRow,
   partly: Partly | undefined,
   { several, mixed }: { several: boolean; mixed: boolean },
 ): string {
@@ -59,6 +60,7 @@ function titleLine(
       mixed && item.collected === false && "文献池",
       several && partly && `说法 ${phrasingsOf(partly)}`,
       partly?.lacks.length && `没有 ${lacksOf(partly)}`,
+      same_paper && otherRecords(same_paper),
     ]
       .filter(Boolean)
       .join(" · "),
@@ -117,7 +119,7 @@ export class Entries {
   async write(
     items: readonly LiteratureSearchItem[],
     partly: readonly (Partly | undefined)[],
-    listed: number,
+    rows: readonly PageRow[],
   ): Promise<string> {
     const { as, also, query } = this.list,
       several = !!also?.length;
@@ -125,7 +127,7 @@ export class Entries {
       const mixed = query.collection_scope === "all";
       return items
         .map((item, i) =>
-          titleLine(item, listed + i + 1, partly[i], { several, mixed }),
+          titleLine(item, rows[i]!, partly[i], { several, mixed }),
         )
         .join("\n");
     }
@@ -134,10 +136,12 @@ export class Entries {
         ? await this.evidence(items, partly, words)
         : null;
     return items
-      .map((item, i) =>
-        lines([
-          heading(item, listed + i + 1),
+      .map((item, i) => {
+        const { at, same_paper } = rows[i]!;
+        return lines([
+          heading(item, at),
           paperLines(item),
+          same_paper && said(`${otherRecords(same_paper)}。`),
           partlyLine(partly[i], several),
           words.length > 0 &&
             this.why(
@@ -146,8 +150,8 @@ export class Entries {
               evidence?.items.get(item.literature.literature_id),
               evidence?.texts.get(item.literature.literature_id),
             ),
-        ]),
-      )
+        ]);
+      })
       .join("\n");
   }
 

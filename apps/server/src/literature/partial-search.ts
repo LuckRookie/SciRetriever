@@ -6,6 +6,7 @@ import { contentWords, wordAsTyped } from "./content-words.js";
 import { fail, object } from "./library-cursor.js";
 import type { Position } from "./query.js";
 import { wordMatches, type QueryWord } from "./query-words.js";
+import type { ShownRecord } from "./same-paper.js";
 
 /** The words of a phrasing that count: a bit each marks which a text holds. */
 const MOST_WORDS = 31;
@@ -25,10 +26,15 @@ export interface FoundBy {
   readonly lacks: readonly number[];
   /** What that passage holds, or else the result; null without either. */
   readonly held: readonly number[] | null;
+  readonly same_paper?: SamePaper;
 }
+/** What a listed record is of its paper, and the records not listed for it. */
+export type SamePaper = Pick<ShownRecord, "kind" | "others">;
 export interface PartialMatches {
   /** Papers that hold every word of a phrasing; at least, when incomplete. */
   readonly full_count: number;
+  /** Too many to look for records of the same paper: it counts records. */
+  readonly full_records?: true;
   /** The words are in too many papers to read them all. */
   readonly incomplete?: true;
   /** Of each phrasing, the words found nowhere the search looked. */
@@ -55,9 +61,13 @@ export interface PartlyFound {
   readonly lacks: readonly string[];
   readonly words: readonly QueryWord[];
   readonly held: readonly QueryWord[] | null;
+  readonly same_paper?: SamePaper;
 }
 export interface PartialSearchPage
-  extends Pick<PartialMatches, "full_count" | "incomplete" | "peer_reviews"> {
+  extends Pick<
+    PartialMatches,
+    "full_count" | "full_records" | "incomplete" | "peer_reviews"
+  > {
   readonly papers: readonly PartlyFound[];
   /** All papers that can be listed. */
   readonly total_count: number;
@@ -90,13 +100,14 @@ export function inTypedWords(
   return {
     absent: [...new Set(absent.flatMap((words, i) => typed(i, words)))],
     papers: items.map((item, i): PartlyFound => {
-      const { phrasings: by, phrasing, lacks, held } = papers[i]!;
+      const { phrasings: by, phrasing, lacks, held, same_paper } = papers[i]!;
       const { words, number } = phrasings[phrasing]!;
       return {
         ...{ item, words, phrasing: number },
         phrasings: by.map((n) => phrasings[n]!.number),
         lacks: typed(phrasing, lacks),
         held: held && held.map((i) => words[i]!),
+        ...(same_paper ? { same_paper } : {}),
       };
     }),
   };

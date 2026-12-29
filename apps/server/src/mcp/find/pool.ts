@@ -8,6 +8,8 @@ export interface Tally {
   readonly full: number;
   /** There are papers that lack some of the words. */
   readonly lacking: boolean;
+  /** `full` counts records: a paper may have several. */
+  readonly records: boolean;
   /** Not everything was read: there may be more. */
   readonly incomplete: boolean;
 }
@@ -32,10 +34,10 @@ export function inPoolToo(
   found: boolean,
 ): string {
   if (!pool) return `文献池还没有查，里面也许有。${GO_ON}`;
-  const { full, lacking, incomplete } = pool,
+  const { full, lacking, incomplete, records } = pool,
     whole = needsAllWords(list);
   if (full)
-    return `文献池里${list.partly || whole ? "词都全的" : ""}${found ? "还" : ""}有${incomplete ? "至少" : ""} ${full} 篇。${GO_ON}`;
+    return `文献池里${list.partly || whole ? "词都全的" : ""}${found ? "还" : ""}有${incomplete ? "至少" : ""} ${full} ${records ? "条记录" : "篇"}。${GO_ON}`;
   if (lacking)
     return `文献池里${incomplete ? "读到的部分" : ""}没有词都全的，有缺一部分词的。${GO_ON}`;
   if (incomplete) return `文献池先查了一部分，没有；其余的还没有查。${GO_ON}`;

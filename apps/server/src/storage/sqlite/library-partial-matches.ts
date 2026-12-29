@@ -51,6 +51,9 @@ const {
 }: typeof import("./library-word-shares.js") = await import(
   new URL("./library-word-shares" + suffix, import.meta.url).href
 );
+const { firstPapers }: typeof import("./library-same-paper.js") = await import(
+  new URL("./library-same-paper" + suffix, import.meta.url).href
+);
 const {
   FTS,
   LIBRARY_SEARCH_WINDOW_LIMIT,
@@ -83,7 +86,7 @@ interface Gathered {
 /** What the pages of a ranking show. */
 export interface PartialRanking
   extends Pick<Gathered, "flags" | "incomplete" | "peer_reviews">,
-    Pick<PartialMatches, "full_count" | "absent"> {
+    Pick<PartialMatches, "full_count" | "full_records" | "absent"> {
   readonly rows: readonly (FoundBy & { readonly relevance: number })[];
   /** What to rank again, while the reader judges its references. */
   gathered?: Gathered;
@@ -356,9 +359,9 @@ function rankPhrasing(
  * (RRF), which counts as much as the paper bears on that phrasing.
  */
 function rank(
-  { found, kept, flags, incomplete, peer_reviews }: Gathered,
+  { found, kept }: Gathered,
   references: ReadonlySet<string> = new Set(),
-): PartialRanking {
+) {
   const papers = new Map<
     string,
     Holding & {
@@ -397,28 +400,44 @@ function rank(
     (a, b) =>
       a.relevance - b.relevance || b.share - a.share || (a.id < b.id ? -1 : 1),
   );
+  return { absent, ranked };
+}
+
+/** What the pages show: a row for each paper, where its first record stood. */
+function listed(
+  db: DatabaseSync,
+  { found, flags, incomplete, peer_reviews }: Gathered,
+  { absent, ranked }: ReturnType<typeof rank>,
+): PartialRanking {
+  const { papers, read } = firstPapers(db, ranked, RELEVANCE_RESULT_LIMIT),
+    records = new Map(ranked.slice(0, read).map((r) => [r.id, r])),
+    beyond = ranked.slice(read).filter(({ full }) => full).length;
   return {
     ...{ flags, incomplete, absent, peer_reviews },
-    rows: ranked
-      .slice(0, RELEVANCE_RESULT_LIMIT)
-      .map(({ id, relevance, phrasings, phrasing, mask, held }) => {
-        const { all, weight } = found[phrasing]!;
-        return {
-          ...{ literature_id: id, relevance, phrasings, phrasing },
-          lacks: bitsOf(all & ~mask, weight),
-          held: held === null ? null : bitsOf(held, weight),
-        };
-      }),
-    full_count: ranked.filter(({ full }) => full).length,
+    rows: papers.slice(0, RELEVANCE_RESULT_LIMIT).map((paper) => {
+      const { literature_id, place, kind, others } = paper;
+      const { phrasings, phrasing, mask, held } = records.get(literature_id)!;
+      const { all, weight } = found[phrasing]!;
+      return {
+        ...{ literature_id, phrasings, phrasing },
+        relevance: records.get(place)!.relevance,
+        lacks: bitsOf(all & ~mask, weight),
+        held: held === null ? null : bitsOf(held, weight),
+        ...(others.length ? { same_paper: { kind, others } } : {}),
+      };
+    }),
+    full_count:
+      papers.filter((p) => records.get(p.literature_id)!.full).length + beyond,
+    ...(beyond ? { full_records: true as const } : {}),
   };
 }
 
 /** The passages of the first papers that would move without them. */
 const toJudge = (
-  { rows }: PartialRanking,
+  { ranked }: ReturnType<typeof rank>,
   { found }: Gathered,
 ): PassageOnlyPaper[] =>
-  rows.slice(0, JUDGED_PAPERS_LIMIT).flatMap(({ literature_id }) => {
+  ranked.slice(0, JUDGED_PAPERS_LIMIT).flatMap(({ id: literature_id }) => {
     const passages = new Map(
       found
         .flatMap((one) => one.passages.get(literature_id) ?? [])
@@ -453,18 +472,24 @@ export function partialPage(
   let id = judged?.ranking_id ?? after?.ranking_id;
   let ranking = id && rankingKey ? cache?.get(id, rankingKey)?.partial : null;
   if (judged?.papers.length) {
-    ranking = rank(
-      ranking?.gathered ?? read(),
-      new Set(
-        judged.papers.flatMap((p) => (p.in_references ?? []).map(passageKey)),
-      ),
+    const gathered = ranking?.gathered ?? read();
+    const references = new Set(
+      judged.papers.flatMap((p) => (p.in_references ?? []).map(passageKey)),
     );
+    ranking = listed(db, gathered, rank(gathered, references));
     id = put(ranking);
   } else if (!ranking) {
     const gathered = read();
-    ranking = rank(gathered);
-    const unjudged = judged ? toJudge(ranking, gathered) : [];
-    id = put(unjudged.length ? { ...ranking, gathered } : ranking);
+    const order = rank(gathered);
+    const unjudged = judged ? toJudge(order, gathered) : [];
+    const { flags, incomplete, peer_reviews } = gathered;
+    ranking = unjudged.length
+      ? {
+          ...{ flags, incomplete, peer_reviews, gathered },
+          ...{ rows: [], full_count: 0, absent: [] },
+        }
+      : listed(db, gathered, order);
+    id = put(ranking);
     if (unjudged.length)
       return {
         ...{ total_count: 0, rows: [], unjudged },
@@ -479,7 +504,8 @@ export function partialPage(
     true,
     query.deleted === true,
   );
-  const { full_count, absent, incomplete, flags, peer_reviews } = ranking;
+  const { full_count, full_records, absent, incomplete, flags, peer_reviews } =
+    ranking;
   return {
     total_count: ranking.rows.length,
     ...flags,
@@ -490,6 +516,7 @@ export function partialPage(
     })),
     partial: {
       ...{ full_count, absent, papers },
+      ...(full_records ? { full_records } : {}),
       ...(incomplete ? { incomplete } : {}),
       ...(peer_reviews === undefined ? {} : { peer_reviews }),
     } satisfies PartialMatches,
