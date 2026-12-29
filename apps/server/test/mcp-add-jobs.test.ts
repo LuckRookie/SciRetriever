@@ -184,7 +184,9 @@ describe("add and jobs", () => {
             literature_id: papers[ordinal % papers.length]!,
             version_role: "published",
             ...{ stage, next_eligible_at: null },
-            disposition: stage === "completed" ? "completed" : "pending",
+            disposition: ["completed", "failed", "skipped"].includes(stage)
+              ? stage
+              : "pending",
           }) as never,
       ),
     });
@@ -836,6 +838,48 @@ describe("add and jobs", () => {
     }
   });
 
+  it("says why there is no PDF where a source told more than the last failure", async () => {
+    const last = "pdf-browser-navigation-failed",
+      skipped = ["skipped", last, { skipped: "not-eligible" }] as const,
+      job = await task("completed", skipped, skipped, skipped),
+      problem = {
+        display: "no-fulltext-permission",
+        technical_details: {
+          diagnostics: [],
+        },
+      };
+    for (const [ordinal, told] of [
+      { source: "doi-resolution", result: "miss", code: "doi-not-found" },
+      { source: "elsevier", result: "failed", problem },
+      {
+        ...{ source: "browser", stage: "browser", result: "failed" },
+        code: "browser-agent-access-unavailable",
+      },
+    ].entries())
+      await app.jobs!.appendEvent({
+        ...{ event_id: randomUUID(), job_id: job, sequence: -1 },
+        kind: "acquisition-attempt",
+        payload: {
+          target_id: `${job}-${ordinal}`,
+          attempt_id: `${job}-${ordinal}-attempt`,
+          literature_id: collected()[ordinal],
+          attempt: {
+            ...{ stage: "publisher-api", requested: true, ...told },
+            started_at: new Date().toISOString(),
+            finished_at: new Date().toISOString(),
+          },
+        },
+        created_at: new Date().toISOString(),
+      });
+    const { text } = await call("jobs", { job });
+    expect(text).toContain("- 1 篇没有做成：doi.org 没有这个 DOI");
+    expect(text).toContain("核对并改正 DOI");
+    expect(text).toContain("- 1 篇没有做成：来源认了密钥，但没有这一篇");
+    expect(text).toContain("- 1 篇没有做成：要登录、机构权限或人机验证");
+    // Asking the same sources once more would not help any of the three.
+    expect(text).not.toContain("retry");
+  });
+
   it("does not call a task done that got nothing", async () => {
     const none = await task(
         "completed",
@@ -961,6 +1005,7 @@ describe("add and jobs", () => {
         ...NON_RETRYABLE_PDF_SKIP_REASONS,
         ...BROWSER_AGENT_STOP_REASONS.map((r) => `pdf-browser-agent-${r}`),
         ...["pdf-browser-page-crashed", "agent-network", "software-item"],
+        ...["doi-unknown", "login-required", "subscription-refused"],
       ].filter((code) => code !== "already-satisfied");
     expect(new Set(codes).size).toBeGreaterThan(80);
     expect([...new Set(codes)].filter((code) => !codeWords(code))).toEqual([]);

@@ -2,6 +2,7 @@ import {
   TRANSLATION_LANGUAGES,
   parseTaskTranslation,
   type StableFailure,
+  type TaskPaperCause,
 } from "@sciretriever/contracts";
 import type { QueryApplication } from "../../bootstrap/application.js";
 import { actorLabel } from "../../logging/actor-label.js";
@@ -195,6 +196,38 @@ function outcomesOf({ job, ...task }: Task): readonly Outcome[] {
     };
   });
 }
+/** Causes that say more than the failure a paper's last run ended with. */
+const TELLING: ReadonlySet<string | null> = new Set<TaskPaperCause>([
+  "doi-unknown",
+  "login-required",
+  "subscription-refused",
+]);
+/** At most this many papers are asked for the cause, 200 at a time. */
+const CAUSES = 1000;
+/** Why a PDF task got no PDF, by paper, where the task page's read knows more. */
+async function causesOf(q: QueryApplication, job_id: string) {
+  const causes = new Map<string | null, TaskPaperCause>();
+  type After = { readonly rank: number; readonly ordinal: number } | null;
+  const read = (after: After) =>
+    q.tasks?.repository.taskPage({
+      ...{ op: "papers" as const, job_id, after },
+      ...{ limit: 200, unsuccessful: true, now: new Date().toISOString() },
+    });
+  let after: After = null;
+  for (let asked = 0; asked < CAUSES; asked += 200) {
+    const page = await read(after);
+    for (const { literature_id, cause } of page?.items ?? [])
+      if (cause && TELLING.has(cause)) causes.set(literature_id, cause);
+    after = page?.after ?? null;
+    if (!after) break;
+  }
+  return causes;
+}
+function because(one: Outcome, cause: TaskPaperCause | undefined): Outcome {
+  if (one.rank !== 1 || !cause) return one;
+  const [why, next] = reasonWords(cause);
+  return { ...one, how: `没有做成：${why}`, next, again: false };
+}
 /** The same as things stand now: a PDF may have come by another way since. */
 export async function outcomesNow(q: QueryApplication, task: Task) {
   const all = outcomesOf(task);
@@ -203,11 +236,14 @@ export async function outcomesNow(q: QueryApplication, task: Task) {
     q,
     all.flatMap((o) => (o.again && o.paper) || []),
   );
+  const causes = all.some((o) => o.rank === 1)
+    ? await causesOf(q, task.job.job_id)
+    : undefined;
   return all.map((o) => {
     const paper = o.again && papers.get(o.paper ?? "");
     return paper && paper.missing_step !== "primary-pdf"
       ? { paper: o.paper, rank: 3 as const, how: "当时没有取到，现在已经有了" }
-      : o;
+      : because(o, causes?.get(o.paper ?? null));
   });
 }
 type Tally = readonly [short: number, rest: number, done: number];

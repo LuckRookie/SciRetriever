@@ -45,7 +45,9 @@ processing-runtime-owned | 任务由另一个服务在管，这里启动不了 |
 manual-pdf-required | 配置好的来源都试过，没有拿到 PDF | 重做也不会再试。${UPLOAD}
 software-item | 是代码或软件，不找 PDF
 not-eligible | 不符合这个任务的条件，没有处理
-pdf-assistance-skipped pdf-assistance-required | 要登录、机构权限或人机验证，没有拿到 PDF | ${LOGIN}
+login-required pdf-assistance-skipped pdf-assistance-required | 要登录、机构权限或人机验证，没有拿到 PDF | ${LOGIN}
+doi-unknown | doi.org 没有这个 DOI，多半是书目里的 DOI 写错了 | 请使用者在网页上核对并改正 DOI，再重新获取 PDF；${UPLOAD}
+subscription-refused | 来源认了密钥，但没有这一篇的全文权限 | ${UPLOAD}
 pdf-browser-agent-access-unavailable | 网页上没有权限看全文，或要登录 | ${LOGIN}
 pdf-browser-agent-no-viable-path pdf-browser-flow-budget-exhausted pdf-browser-budget-exhausted | 在出版社的网页上没有找到能下载的 PDF | ${UPLOAD}
 pdf-rate-limited pdf-browser-rate-limited pdf-route-cooling-down | 来源限制了访问次数 | 过一段时间再用 retry
