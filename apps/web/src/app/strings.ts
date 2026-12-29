@@ -1,3 +1,4 @@
+import { failurePhrase } from "./failure-codes.js";
 import type { MetadataField } from "@sciretriever/contracts";
 import {
   TRANSLATION_LANGUAGES,
@@ -174,7 +175,7 @@ export function problemPhrase(code: string): string | null {
         "layers-unavailable": "整理要点时模型不可用",
         "layers-translation-incomplete": "概览与脉络尚无译文",
       } as Record<string, string>
-    )[code] ?? null
+    )[code] ?? failurePhrase(code)
   );
 }
 /** The phrase, or for an unknown code the service's general message. */

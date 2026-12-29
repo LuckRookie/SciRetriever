@@ -297,6 +297,9 @@
   .paper-list span[data-tone="unavailable"] {
     color: var(--status-unavailable);
   }
+  .paper-list span[data-tone="unfinished"] {
+    color: var(--status-archiving);
+  }
   .paper-list-more {
     margin-inline: var(--space-1);
   }
@@ -525,6 +528,9 @@
   }
   .task-cause[data-tone="unavailable"] {
     background: var(--status-unavailable-bg);
+  }
+  .task-cause[data-tone="unfinished"] {
+    background: var(--status-archiving-bg);
   }
   .paper-process > .task-cause > h3 {
     margin: 0;

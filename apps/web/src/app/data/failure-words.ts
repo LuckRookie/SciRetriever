@@ -1,10 +1,11 @@
 import { knownServiceMessage, problemPhrase } from "../strings.js";
 
-/**
- * The code task-run gives a failed target that recorded no failure of its
- * own: no reason was kept, so none is named.
- */
-const UNRECORDED = new Set(["processing-failed"]);
+/** Codes that only say that no reason was kept: none is named. */
+const UNRECORDED = new Set([
+  "processing-failed",
+  "archive-step-failed",
+  "other",
+]);
 
 /** A failure's stable code, wherever the record keeps it; null without one. */
 export function failureCode(failure: unknown): string | null {

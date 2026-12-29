@@ -15,7 +15,13 @@ import type { TaskDetail } from "./tasks.js";
 import type { JsonRecord } from "./wire.js";
 import { sourceName } from "./acquisition-wording.js";
 import { failureReason } from "./failure-words.js";
-import { BROWSER_WORK, failureText, pastReason, viaText } from "./task-text.js";
+import {
+  BROWSER_WORK,
+  failureText,
+  pastReason,
+  unfinishedText,
+  viaText,
+} from "./task-text.js";
 import type { ResultPart } from "./task-text.js";
 
 /**
@@ -25,11 +31,26 @@ import type { ResultPart } from "./task-text.js";
 const n = (value: number) => value.toLocaleString();
 
 type Cause = NonNullable<TaskPaperProcess["cause"]>;
-/** Why it did not succeed: one line, and what more is known of it. */
-export function causeText(cause: Cause): {
+interface CauseWords {
   readonly title: string;
   readonly note?: string;
-} {
+}
+/**
+ * Why it did not succeed: one line, and what more is known of it. Of a paper
+ * that can be read, first what it lacks, then why.
+ */
+export function causeText(
+  cause: Cause,
+  unfinished: TaskPaper["unfinished"] = null,
+): CauseWords {
+  if (!unfinished) return whyText(cause);
+  const why =
+    cause.code === "failed"
+      ? cause.detail && failureReason(cause.detail)
+      : whyText(cause).title;
+  return { title: unfinishedText(unfinished), ...(why ? { note: why } : {}) };
+}
+function whyText(cause: Cause): CauseWords {
   const source = cause.source ? sourceName(cause.source) : null;
   switch (cause.code) {
     case "doi-unknown":
@@ -228,6 +249,8 @@ export function paperState(
             : "已处理",
       };
     case "unsuccessful":
+      if (paper.unfinished)
+        return { text: unfinishedText(paper.unfinished), tone: "unfinished" };
       if (paper.cause === "interrupted")
         return { text: statusLabels.interrupted!, tone: "problem" };
       if (pdf && paper.cause !== "failed")
@@ -244,12 +267,18 @@ export function paperState(
   }
 }
 /** Not found, or something that failed: the colour of its cause. */
-export const causeTone = (cause: Cause, kind: TaskSummary["kind"]) =>
-  kind === "acquire-pdf" &&
-  cause.code !== "failed" &&
-  cause.code !== "interrupted"
-    ? "unavailable"
-    : "problem";
+export const causeTone = (
+  cause: Cause,
+  kind: TaskSummary["kind"],
+  unfinished: TaskPaper["unfinished"] = null,
+) =>
+  unfinished
+    ? "unfinished"
+    : kind === "acquire-pdf" &&
+        cause.code !== "failed" &&
+        cause.code !== "interrupted"
+      ? "unavailable"
+      : "problem";
 
 export const DISCOVERY_ENDS = {
   "scan-limit": "已达扫描上限，未读完",

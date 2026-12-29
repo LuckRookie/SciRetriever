@@ -39,13 +39,13 @@ export function CauseBlock({
     null,
   );
   if (!cause) return null;
-  const { title, note } = causeText(cause),
+  const { title, note } = causeText(cause, paper.unfinished),
     id = paper.literature_id;
   const close = () => setDialog(null);
   return (
     <section
       className="task-cause"
-      data-tone={causeTone(cause, summary.kind)}
+      data-tone={causeTone(cause, summary.kind, paper.unfinished)}
       aria-label="未成功的原因"
     >
       <h3>{title}</h3>

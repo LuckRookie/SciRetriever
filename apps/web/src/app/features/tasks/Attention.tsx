@@ -327,9 +327,16 @@ function TasksEnded({ item }: { item: Item<"tasks"> }) {
   if (!first) return null;
   const alone = item.tasks.length === 1,
     interrupted = item.status === "interrupted";
+  const readable = item.tasks.every(
+    ({ result }) =>
+      result.type === "full-text" &&
+      !result.failed &&
+      result.unfinished.papers > 0,
+  );
+  const ended = interrupted ? "已中断" : readable ? "未完成" : "失败";
   const title = alone
-    ? `${taskNameText(taskNameParts(first))} ${interrupted ? "已中断" : "失败"}`
-    : `${item.papers ? `${n(item.papers)} 篇` : `${n(item.tasks.length)} 个`}${TASK_KIND_NAMES[first.kind]}${interrupted ? "已中断" : "失败"}`;
+    ? `${taskNameText(taskNameParts(first))} ${ended}`
+    : `${item.papers ? `${n(item.papers)} 篇` : `${n(item.tasks.length)} 个`}${TASK_KIND_NAMES[first.kind]}${ended}`;
   const again = interrupted ? "继续" : "重试";
   const jobs = item.tasks.map((task) => task.job_id);
   return (
@@ -436,11 +443,17 @@ function Unreadable({ item }: { item: Item<"unreadable"> }) {
   const shell = useShell(),
     redo = useRedo();
   const title = `${n(item.count)} 篇未解析，无法阅读全文`;
+  // Several codes may be one reason to a person.
+  const reasons = new Map<string, number>();
+  for (const { reason, count } of item.reasons) {
+    const words = pastReason(reason);
+    reasons.set(words, (reasons.get(words) ?? 0) + count);
+  }
   return (
     <Line
       title={title}
-      note={item.reasons
-        .map(({ reason, count }) => `${pastReason(reason)} ${n(count)} 篇`)
+      note={[...reasons]
+        .map(([words, count]) => `${words} ${n(count)} 篇`)
         .join(" · ")}
       actions={
         <>

@@ -6,7 +6,7 @@ import type {
   TaskSummary,
 } from "@sciretriever/contracts";
 import { titleText, type TitlePart } from "../../reading/title.js";
-import { archiveStrings, problemPhrase, statusLabels } from "../strings.js";
+import { archiveStrings, statusLabels } from "../strings.js";
 import { sourceName, STAGES } from "./acquisition-wording.js";
 import { failureReason } from "./failure-words.js";
 import { initiatorName } from "./initiator.js";
@@ -103,10 +103,13 @@ export function initiatorKeyName(key: string): string {
   return initiatorName({ kind, name: at < 0 ? null : key.slice(at + 1) });
 }
 
-/** A part of the result sentence: red what failed, purple what has no PDF. */
+/**
+ * A part of the result sentence: red what failed, purple what has no PDF,
+ * yellow what can be read and still lacks something.
+ */
 export interface ResultPart {
   readonly text: string;
-  readonly tone?: "problem" | "unavailable" | "quiet";
+  readonly tone?: "problem" | "unavailable" | "unfinished" | "quiet";
 }
 const some = (
   value: number,
@@ -120,9 +123,10 @@ const some = (
  */
 export function failureText({ code, step }: TaskFailure): string {
   if (code === "execution-interrupted") return "处理中途中断";
-  const reason = failureReason(code).replace(/。$/u, "");
-  return step && canonicalStep(step) !== "parse"
-    ? `${stepName(canonicalStep(step))} · ${reason}`
+  const reason = failureReason(code).replace(/。$/u, ""),
+    at = step && stepName(canonicalStep(step));
+  return at && canonicalStep(step) !== "parse" && !reason.startsWith(at)
+    ? `${at} · ${reason}`
     : reason;
 }
 /**
@@ -130,11 +134,24 @@ export function failureText({ code, step }: TaskFailure): string {
  * service that did not run may run again.
  */
 export function pastReason(code: string): string {
-  if (code === "parser-unavailable") return "当时解析服务没有运行";
+  if (code === "parser-unavailable" || code === "parser-unreachable")
+    return "当时解析服务没有运行";
   if (code === "execution-interrupted" || code === "interrupted")
     return "解析中途中断";
-  if (code === "cancelled" || code === "parse-cancelled") return "解析曾被取消";
-  return problemPhrase(code) ?? failureReason(code);
+  if (/(?:^|-)cancelled$/u.test(code)) return "解析曾被取消";
+  return failureReason(code);
+}
+
+/** “书目、标签未完成”: what a paper that can be read still lacks. */
+export function unfinishedText(steps: readonly string[]): string {
+  const names = [
+    ...new Set(
+      steps.map((step) =>
+        step === "supplementary-pdf" ? "补充材料" : fullTextStep(step),
+      ),
+    ),
+  ];
+  return names.length ? `${names.join("、")}未完成` : "未全部完成";
 }
 
 /** What was done, where the kind is not told by numbers of its own. */
@@ -166,6 +183,13 @@ export function resultParts(summary: TaskSummary): ResultPart[] {
       ].join(" · "),
       tone: "problem",
     };
+    const lacking = done.some((part) => part.tone === "unfinished"),
+      failed = counts.some((part) => part.tone === "problem");
+    // All can be read, and what is missing has been said.
+    if (lacking && !failed)
+      return status === "failed"
+        ? done
+        : [...done, { text: statusLabels.interrupted!, tone: "problem" }];
     // Of several papers: those that were done first, then how many failed.
     return subject.papers !== null && subject.papers > 1
       ? [...done, failedCount(counts, why)]
@@ -198,6 +222,15 @@ function countedResult({ kind, result, subject }: TaskSummary): ResultPart[] {
       return [
         ...some(result.parsed ?? 0, `已解析 ${n(result.parsed ?? 0)} 篇`),
         ...some(result.translated ?? 0, `已译 ${n(result.translated ?? 0)} 篇`),
+        ...some(
+          result.unfinished.papers,
+          `${
+            subject.papers === 1
+              ? ""
+              : `${n(result.unfinished.papers)} 篇${result.unfinished.steps.length ? "的" : ""}`
+          }${unfinishedText(result.unfinished.steps)}`,
+          "unfinished",
+        ),
         ...some(result.failed, `失败 ${n(result.failed)} 篇`, "problem"),
         ...some(result.skipped, `跳过 ${n(result.skipped)} 篇`, "quiet"),
       ];

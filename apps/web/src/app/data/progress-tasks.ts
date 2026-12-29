@@ -7,6 +7,7 @@ import {
 } from "./progress.js";
 import { TRANSLATION_LANGUAGES } from "@sciretriever/contracts";
 import { errorMessage, processorName } from "../strings.js";
+import { failureReason } from "./failure-words.js";
 import { shownOperatorName } from "./operator-names.js";
 import {
   operationLabels,
@@ -517,7 +518,7 @@ export function endTask(
     status === "cancelled"
       ? "已取消"
       : detail.runtime_failure
-        ? `未完成：${detail.runtime_failure}`
+        ? `未完成：${failureReason(detail.runtime_failure)}`
         : "未完成",
     [openTask(taskId)],
   );

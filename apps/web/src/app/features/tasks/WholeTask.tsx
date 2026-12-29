@@ -8,7 +8,6 @@ import { navigate } from "../../data/url.js";
 import { useNow } from "../../data/use-now.js";
 import { record } from "../../data/wire.js";
 import { failureCode, failureReason } from "../../data/failure-words.js";
-import { errorMessage } from "../../strings.js";
 import { openBatch } from "../library/Folders.js";
 import { CitationSources } from "./CitationSources.js";
 import { TaskModelRecord } from "./ModelRecord.js";
@@ -41,7 +40,7 @@ export function WholeTask({
     task.runtime_failure ? (
       <ErrorNotice
         key="runtime"
-        message={errorMessage(new Error(task.runtime_failure))}
+        message={failureReason(task.runtime_failure)}
       />
     ) : null,
     task.discovery_sources.length ? (

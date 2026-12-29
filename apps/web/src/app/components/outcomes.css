@@ -75,6 +75,10 @@
   .ui-outcome-result [data-tone="unavailable"] {
     color: var(--status-unavailable);
   }
+  /* It can be read, and lacks a step: yellow, as what is being archived. */
+  .ui-outcome-result [data-tone="unfinished"] {
+    color: var(--status-archiving);
+  }
   .ui-outcome-result [data-tone="quiet"] {
     color: var(--fg2);
   }

@@ -184,9 +184,11 @@ function Actions({
   const undone =
     result.type === "pdf"
       ? result.not_found + result.failed
-      : "failed" in result
-        ? result.failed
-        : 0;
+      : result.type === "full-text"
+        ? result.failed + result.unfinished.papers
+        : "failed" in result
+          ? result.failed
+          : 0;
   const name = (action: TaskAction) =>
     action === "retry" && undone > 0 && (summary.subject.papers ?? 0) > 1
       ? `重试 ${undone.toLocaleString()} 篇`

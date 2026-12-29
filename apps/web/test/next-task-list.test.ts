@@ -1,6 +1,13 @@
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
-import { serveTasks, uuid, type TaskScene } from "./task-page-fixture.js";
+import {
+  ago,
+  paper,
+  serveTasks,
+  task,
+  uuid,
+  type TaskScene,
+} from "./task-page-fixture.js";
 import { PDF, RUNNING, taskScene } from "./task-page-scenes.js";
 
 /** Page specs “任务”: what needs a person, what runs, what was done. */
@@ -254,6 +261,96 @@ it("comes back from a search inside “等 n 次” to its row, the group still 
     await expect
       .poll(() => inside.getByRole("link").evaluate((a) => a.matches(":focus")))
       .toBe(true);
+  } finally {
+    await w.close();
+  }
+}, 60_000);
+
+it("says of 16 papers that can be read what one still lacks, the same on the task's page, and no code of the program's", async () => {
+  const w = await nextWorkspace();
+  try {
+    const page = w.page;
+    const texts = task(70, {
+      kind: "full-text",
+      status: "failed",
+      papers: 16,
+      title: "Sixteen papers",
+      created_at: ago(3_600_000),
+      result: {
+        type: "full-text",
+        parsed: 16,
+        translated: null,
+        skipped: 0,
+        failed: 0,
+        unfinished: { papers: 1, steps: ["metadata"] },
+      },
+      failure: { code: "agent-remote", step: "metadata" },
+    });
+    const scene = taskScene(true, []);
+    await serveTasks(page, {
+      ...scene,
+      past: [texts, ...scene.past!],
+      details: {
+        ...scene.details,
+        [texts.job_id]: {
+          papers: Array.from({ length: 16 }, (_, n) =>
+            paper(
+              800 + n,
+              `Paper ${n + 1}`,
+              n
+                ? {}
+                : {
+                    state: "unsuccessful",
+                    cause: "failed",
+                    unfinished: ["metadata"],
+                  },
+            ),
+          ),
+          processes: {
+            "target-800": {
+              cause: {
+                code: "failed",
+                detail: "agent-remote",
+                step: "metadata",
+                source: null,
+                doi: null,
+                actions: ["redo"],
+              },
+            },
+          },
+        },
+      },
+    });
+    await page.goto(`${w.origin}/?view=task`);
+    const attention = page.getByRole("region", { name: "需处理" });
+    await attention
+      .getByText("解析曾被取消 1 篇 · 当时解析服务没有运行 1 篇")
+      .waitFor();
+    const result = page.locator(
+      `[data-outcome="${texts.job_id}"] .ui-outcome-result`,
+    );
+    expect(await result.textContent()).toBe("已解析 16 篇 · 1 篇的书目未完成");
+    // Unfinished, not failed: none of it in the colour of a failure.
+    expect(await result.locator("em").count()).toBe(0);
+    expect(await page.locator(".task-page").textContent()).not.toContain(
+      "错误码",
+    );
+    await page
+      .locator(`[data-outcome="${texts.job_id}"]`)
+      .getByRole("link")
+      .click();
+    const chosen = page.locator('.paper-list [aria-current="true"]');
+    await expect
+      .poll(() => chosen.locator("span").last().textContent())
+      .toBe("书目未完成");
+    await expect
+      .poll(() => page.locator(".task-head .ui-outcome-result").textContent())
+      .toBe("已解析 16 篇 · 1 篇的书目未完成");
+    const cause = page.getByRole("region", { name: "未成功的原因" });
+    expect(await cause.locator("h3").textContent()).toBe("书目未完成");
+    expect(await cause.locator("p").textContent()).toBe("模型服务返回错误");
+    await page.getByRole("button", { name: "重试 1 篇" }).waitFor();
+    expect(w.errors).toEqual([]);
   } finally {
     await w.close();
   }
