@@ -1263,6 +1263,13 @@
     background: var(--hover);
     transition: none;
   }
+  /*
+   * What stands in the middle of a row moves when its evidence arrives: the
+   * browser would scroll after it, on top of the list's own correction.
+   */
+  .paper-row > * {
+    overflow-anchor: none;
+  }
   /* Row tools stay out of sight until the row is touched or a selection
      begins; “已加入” stays, it is the row's state now. Once a selection
      is on, every row shows its box and its “加入文献库”. */

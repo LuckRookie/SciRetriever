@@ -98,7 +98,7 @@ export function LibraryPreview({
   mutable: boolean;
   /** Why each row of a search was found. */
   evidence: ReadonlyMap<string, PaperEvidence>;
-  onDrawn: (id: string) => void;
+  onDrawn: (id: string) => () => void;
   /** In 最近删除: when and from where, and “恢复” in place of “获取 PDF”. */
   deleted: boolean;
   onRestore: (id: string) => void;

@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkbenchView } from "@sciretriever/contracts";
 import { ApiClient } from "../src/app/data/api.js";
 import {
@@ -7,7 +7,7 @@ import {
   queryKeys,
   subscribeInvalidation,
 } from "../src/app/data/query.js";
-import { readWith } from "../src/app/data/search-evidence.js";
+import { readNext } from "../src/app/data/search-evidence.js";
 
 // How often changed materials have a search's evidence read again.
 beforeEach(() => vi.useFakeTimers());
@@ -66,35 +66,46 @@ it("waits no longer than a minute for a read that hangs", async () => {
   expect(times()).toBe(1);
 });
 
-it("looks at the other rows only for one that is still to be read", () => {
-  const ids = Array.from({ length: 1000 }, (_, i) => `paper ${i}`),
-    rows = new Map(ids.map((id) => [id, "words"]));
+describe("what is read next", () => {
+  const ids = Array.from({ length: 120 }, (_, i) => `paper ${i}`);
+  const rows = new Map(ids.map((id) => [id, "words"]));
   const read = new Set<string>();
-  let looks = 0,
-    reports = 0,
-    reads = 0;
-  // 25 rows on screen each time, scrolled through to the end.
-  for (let top = 0; top < 1000; top += 25)
-    // Every read makes the rows on screen say it again.
-    for (let again = true; again; ) {
-      again = false;
-      for (const id of ids.slice(top, top + 25)) {
-        reports++;
-        const group = readWith(id, rows, (paper) => {
-          looks++;
-          return read.has(paper);
-        });
-        for (const paper of group) read.add(paper);
-        if (group.length) {
-          reads++;
-          again = true;
-        }
-      }
-    }
-  expect(read.size).toBe(1000);
-  expect(reads).toBe(20);
-  // One look for each report, and one at every row for each read.
-  expect(looks).toBe(reports + reads * 1000);
+  const next = (from: number, to: number, underWay = 0) => {
+    const group = readNext(
+      rows,
+      new Set(ids.slice(from, to)),
+      (paper) => read.has(paper),
+      underWay,
+    );
+    for (const paper of group) read.add(paper);
+    return group.map((paper) => ids.indexOf(paper));
+  };
+  beforeEach(() => read.clear());
+
+  it("is what is in sight, a few at a time, two reads at once", () => {
+    expect(next(0, 12)).toEqual([0, 1, 2, 3, 4]);
+    expect(next(0, 12, 1)).toEqual([5, 6, 7, 8, 9]);
+    expect(next(0, 12, 2)).toEqual([]);
+    expect(next(0, 12, 1)).toEqual([10, 11]);
+    // The rest waits until all that is in sight is there.
+    expect(next(0, 12, 1)).toEqual([]);
+  });
+
+  it("is then the rest of the fifty around, and what comes into sight before it", () => {
+    for (let n = 0; n < 3; n++) next(0, 12);
+    expect(next(0, 12)).toEqual(ids.slice(12, 27).map((_, i) => i + 12));
+    expect(next(60, 63, 1)).toEqual([60, 61, 62]);
+    while (next(0, 12).length);
+    expect(read.size).toBe(53);
+  });
+
+  it("asks together only for papers found by the same words", () => {
+    const mixed = new Map(
+      ids.slice(0, 6).map((id, i) => [id, i < 2 ? "before" : "words"]),
+    );
+    const some = readNext(mixed, new Set(ids), () => false, 0);
+    expect(some).toEqual(ids.slice(0, 2));
+  });
 });
 
 it("takes the first Browser state it hears as what the page opened with, and refreshes for what changes after it or a lost connection", () => {

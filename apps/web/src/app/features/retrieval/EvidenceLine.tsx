@@ -167,8 +167,8 @@ export function EvidenceLine({
   /** A table row's columns after its title; none in the list. */
   columns: readonly string[] | null;
   onOpen: OpenPaper;
-  /** Told that the row is on screen: its evidence is read then. */
-  onDrawn: (id: string) => void;
+  /** Told that the row is on screen, until what it gives back is called. */
+  onDrawn: (id: string) => () => void;
 }) {
   const narrow = useMedia(NARROW);
   useEffect(() => onDrawn(paper.id), [onDrawn, paper.id]);

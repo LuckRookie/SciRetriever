@@ -1,5 +1,4 @@
 import {
-  SEARCH_EVIDENCE_MAX_PAPERS,
   parseSearchEvidencePassagesRequest,
   parseSearchEvidenceRequest,
   type SearchEvidenceItem,
@@ -14,7 +13,7 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApiClient } from "./api.js";
 import { queryKeys, useApi } from "./query.js";
 import { listField, record, stringField, type JsonRecord } from "./wire.js";
@@ -133,32 +132,52 @@ const readQuery = (api: ApiClient, queries: QueryClient, read: Read) => ({
   // Once for each change; the next one asks anew.
   staleTime: "static" as const,
 });
+/** Rows in sight that are read together: each few lines come as they are read. */
+const IN_SIGHT = 5;
+const IN_SIGHT_READS = 2;
+/** The rest of the fifty around them follows while nothing else is read. */
+const AROUND = 50;
+const REST = 15;
 /**
- * The papers to read with one that is drawn: those around it that are not
- * `done` either. The rows on screen all ask after every read, so one that is
- * done itself costs no look at the others.
+ * The papers to read next: those in sight first, in the order of the list,
+ * then those listed around them. None while enough is `underWay`, and none
+ * that are `done`.
  */
-export function readWith(
-  id: string,
+export function readNext(
   rows: ReadonlyMap<string, string>,
+  inSight: { has(paper: string): boolean },
   done: (paper: string) => boolean,
+  underWay: number,
 ): readonly string[] {
-  if (done(id)) return [];
-  const missing = [...rows.keys()].filter(
-    (paper) => rows.get(paper) === rows.get(id) && !done(paper),
+  if (underWay >= IN_SIGHT_READS) return [];
+  const papers = [...rows.keys()];
+  const together = (from: readonly string[], most: number) => {
+    const missing = from.filter((paper) => !done(paper)),
+      words = missing.length ? rows.get(missing[0]!) : undefined;
+    return missing.filter((paper) => rows.get(paper) === words).slice(0, most);
+  };
+  const next = together(
+    papers.filter((paper) => inSight.has(paper)),
+    IN_SIGHT,
   );
-  const from =
-    Math.floor(missing.indexOf(id) / SEARCH_EVIDENCE_MAX_PAPERS) *
-    SEARCH_EVIDENCE_MAX_PAPERS;
-  return missing.slice(from, from + SEARCH_EVIDENCE_MAX_PAPERS);
+  if (next.length || underWay) return next;
+  const places = new Set(
+    papers.flatMap((paper, i) =>
+      inSight.has(paper) ? Math.floor(i / AROUND) : [],
+    ),
+  );
+  return together(
+    papers.filter((_, i) => places.has(Math.floor(i / AROUND))),
+    REST,
+  );
 }
 /**
  * The evidence of the rows, by paper, and `drawn`, by which a row says that it
- * is on screen: only then is it read, together with the papers listed around
- * it that were not read since the materials changed either. What was known of
- * a paper stands until the answer is there; `drawn` is another function when
- * the rows have to say it again. Other words or rows that leave cancel what is
- * under way; a read that fails says nothing (page specs “行下的证据”).
+ * is on screen, until the function it gets back is called. Rows in sight are
+ * read first, a few at a time, then those around them, all but what was read
+ * since the materials changed. What was known of a paper stands until the
+ * answer is there. Other words or rows that leave cancel what is under way; a
+ * read that fails says nothing (page specs “行下的证据”).
  */
 export function useSearchEvidence(
   items: Rows,
@@ -181,34 +200,64 @@ export function useSearchEvidence(
     return new Map([...by(library ?? [], libraryWords), ...by(items, words)]);
   }, [items, words, library, libraryWords]);
   const [asked, setAsked] = useState<ReadonlyMap<string, Read>>(new Map());
-  const drawn = useCallback(
-    (id: string) => {
-      const words = rows.get(id);
-      if (!words) return;
-      const now = queries.getQueryData(known(words).queryKey),
-        key = (paper: string) => `${revision} ${paper} ${words}`;
-      const ids = readWith(
-        id,
-        rows,
-        (paper) =>
-          asked.has(key(paper)) || now?.get(paper)?.revision === revision,
-      );
-      if (!ids.length) return;
-      const read = { revision, words, ids };
-      setAsked(
-        new Map([
-          ...[...asked].filter(([, { revision: of }]) => of === revision),
-          ...ids.map((paper) => [key(paper), read] as const),
-        ]),
-      );
-    },
-    [queries, revision, rows, asked],
-  );
-  useQueries({
+  const underWay = useQueries({
     queries: [...new Set(asked.values())]
       .filter(({ words, ids }) => ids.some((id) => rows.get(id) === words))
       .map((read) => readQuery(api, queries, read)),
+    combine: (reads) => reads.filter((read) => read.isFetching).length,
   });
+  /** How many places show each paper: its row, the right column. */
+  const inSight = useRef(new Map<string, number>());
+  const asking = useRef({ next: () => {}, soon: false });
+  // Rows come into sight many at a time while the list is scrolled: the page
+  // is drawn again only when there is something to read.
+  const drawn = useCallback((id: string) => {
+    const by = (change: number) => {
+      const count = (inSight.current.get(id) ?? 0) + change;
+      if (count) inSight.current.set(id, count);
+      else inSight.current.delete(id);
+    };
+    by(1);
+    const { current } = asking;
+    if (!current.soon) {
+      current.soon = true;
+      queueMicrotask(() => {
+        current.soon = false;
+        current.next();
+      });
+    }
+    return () => by(-1);
+  }, []);
+  useEffect(() => {
+    let latest = asked,
+      reads = underWay;
+    const { current } = asking;
+    const key = (paper: string) => `${revision} ${paper} ${rows.get(paper)}`;
+    const next = () => {
+      const ids = readNext(
+        rows,
+        inSight.current,
+        (paper) =>
+          latest.has(key(paper)) ||
+          queries.getQueryData(known(rows.get(paper)!).queryKey)?.get(paper)
+            ?.revision === revision,
+        reads,
+      );
+      if (!ids.length) return;
+      reads++;
+      const read = { revision, words: rows.get(ids[0]!)!, ids };
+      latest = new Map([
+        ...[...latest].filter(([, { revision: of }]) => of === revision),
+        ...ids.map((paper) => [key(paper), read] as const),
+      ]);
+      setAsked(latest);
+    };
+    current.next = next;
+    next();
+    return () => {
+      current.next = () => {};
+    };
+  }, [queries, revision, rows, asked, underWay]);
   const tables = useQueries({
     queries: [...new Set(rows.values())].map(known),
     combine: (results) => results.map(({ data }) => data),

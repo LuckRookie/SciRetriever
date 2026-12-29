@@ -3129,7 +3129,7 @@ const LibraryList = memo(function LibraryList({
   selectingRange: () => boolean;
   /** Why each row was found, as far as it is read; none outside a search. */
   evidence: ReadonlyMap<string, PaperEvidence>;
-  onDrawn: (id: string) => void;
+  onDrawn: (id: string) => () => void;
   matchIn: LibraryMatchLocation;
   onOpen: ReturnType<typeof useShell>["openPaper"];
   peek: string | null;
@@ -3495,7 +3495,7 @@ const LibraryRow = memo(function LibraryRow({
   onCheckClickCapture: (event: ReactMouseEvent) => void;
   selectingRange: () => boolean;
   evidence: PaperEvidence | undefined;
-  onDrawn: (id: string) => void;
+  onDrawn: (id: string) => () => void;
   matchIn: LibraryMatchLocation;
   onOpen: ReturnType<typeof useShell>["openPaper"];
   onPreview: (id: string) => void;

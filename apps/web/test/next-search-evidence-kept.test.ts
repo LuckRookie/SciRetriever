@@ -157,8 +157,13 @@ describe("evidence stays with its paper", () => {
         `${w.origin}${searchPath("retrosynthesis", { folder: { id: folder, include_descendants: true } })}`,
       );
       await page.locator(".paper-evidence").nth(3).waitFor();
-      const before = asked.flatMap((item) => item.literature_ids as string[]);
-      expect(before.length).toBeGreaterThanOrEqual(50);
+      const papers = () =>
+        asked.flatMap((item) => item.literature_ids as string[]);
+      // Those in sight are asked for first, a few at a time; the rest follows.
+      expect(asked[0]!.literature_ids).toHaveLength(5);
+      await expect.poll(() => papers().length).toBeGreaterThanOrEqual(50);
+      const before = papers();
+      expect(new Set(before).size).toBe(before.length);
       asked.length = 0;
       // Every frame from here on: how few lines there ever were.
       await page.evaluate(() => {
@@ -197,7 +202,7 @@ describe("evidence stays with its paper", () => {
     });
   });
 
-  it("reads again only what is on screen, one read for changes close to each other, and never cuts one off", async () => {
+  it("reads again only what is on screen, once for changes close to each other, and never cuts a read off", async () => {
     await open("/", async (page) => {
       const change = await steer(page);
       const asked = watch(page, EVIDENCE);
@@ -234,11 +239,12 @@ describe("evidence stays with its paper", () => {
         .poll(
           async () => {
             await page.mouse.wheel(0, 2000);
-            return asked.length;
+            return asked.flatMap((item) => item.literature_ids as string[])
+              .length;
           },
           { timeout: 20_000 },
         )
-        .toBeGreaterThan(1);
+        .toBe(parseInt(await page.locator(".ui-page-count").innerText()));
       const last = asked.at(-1)!.literature_ids as string[];
       await page.mouse.wheel(0, -20_000);
       await page.waitForTimeout(500);
@@ -256,10 +262,9 @@ describe("evidence stays with its paper", () => {
         .poll(() => lines.first().innerText(), { timeout: 20_000 })
         .toContain("state 24.");
       expect(cancelled).toBe(0);
-      expect(asked.length).toBeLessThanOrEqual(3);
-      expect(
-        asked.flatMap((item) => item.literature_ids as string[]),
-      ).not.toContain(last.at(-1));
+      const papers = asked.flatMap((item) => item.literature_ids as string[]);
+      expect(papers.filter((id) => id === papers[0]).length).toBeLessThan(4);
+      expect(papers).not.toContain(last.at(-1));
       expect(await tables(page)).toBeLessThanOrEqual(4);
       // The others keep what they had until they are scrolled to, after a
       // paper was read as well.
@@ -269,20 +274,23 @@ describe("evidence stays with its paper", () => {
       await page.goBack();
       await lines.nth(3).waitFor();
       await page.waitForTimeout(1000);
-      expect(asked).toEqual([]);
+      // At most the rest around them goes on where it was left.
+      const again = asked.flatMap((item) => item.literature_ids as string[]);
+      for (const id of papers.slice(0, 5)) expect(again).not.toContain(id);
       await page.mouse.move(700, 700);
       await page.mouse.wheel(0, 20_000);
       await expect.poll(() => lines.last().innerText()).toContain("state 0.");
       await expect
         .poll(() => lines.last().innerText(), { timeout: 20_000 })
         .toContain("state 24.");
-      expect(asked).toHaveLength(1);
-      expect(asked[0]!.literature_ids).toContain(last.at(-1));
+      const read = asked.flatMap((item) => item.literature_ids as string[]);
+      expect(read).toContain(last.at(-1));
+      expect(new Set(read).size).toBe(read.length);
     });
   }, 60_000);
 
   it(
-    "asks for papers fifty at a time, however they came into the list",
+    "asks for each paper once, however it came into the list",
     () =>
       open("/", async (page) => {
         const change = await steer(page);
@@ -294,10 +302,8 @@ describe("evidence stays with its paper", () => {
         await lines.nth(3).waitFor();
         const count = page.locator(".ui-page-count");
         const total = parseInt(await count.innerText());
-        const sizes = () =>
-          asked
-            .map((item) => (item.literature_ids as string[]).length)
-            .sort((a, b) => b - a);
+        const papers = () =>
+          asked.flatMap((item) => item.literature_ids as string[]).length;
         for (let n = 1; n <= 3; n++) {
           await page
             .locator(".paper-row .paper-citation")
@@ -312,12 +318,20 @@ describe("evidence stays with its paper", () => {
         }
         await page.mouse.move(700, 700);
         await page.mouse.wheel(0, 20_000);
-        await expect.poll(sizes).toEqual([50, total - 53, 3]);
+        await expect.poll(papers).toBe(total);
+        await page.waitForTimeout(500);
+        expect(papers()).toBe(total);
         asked.length = 0;
         await change();
+        // Only the fifty that hold what is on screen: the last of the list.
         await expect
-          .poll(sizes, { timeout: 20_000 })
-          .toEqual([50, total - 3 - 50]);
+          .poll(papers, { timeout: 20_000 })
+          .toBeGreaterThanOrEqual(total - 3 - 50);
+        await page.waitForTimeout(500);
+        expect(papers()).toBeLessThanOrEqual(total - 3);
+        expect(
+          asked.every((item) => (item.literature_ids as string[]).length <= 15),
+        ).toBe(true);
       }),
     40_000,
   );
