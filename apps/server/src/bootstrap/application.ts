@@ -20,6 +20,7 @@ import { configuredAcquisitionRoutes } from "../configuration/acquisition-select
 import type {
   AcquisitionRouteState,
   ConfigurationReadiness,
+  BrowserFrameRequest,
 } from "@sciretriever/contracts";
 import { recordMapProgress } from "../application/operations.js";
 import { executeMetadataTask } from "../entry/metadata-task-runtime.js";
@@ -34,6 +35,11 @@ import {
   endpoint,
 } from "./agent-models.js";
 import { AgentTraceService } from "../application/agent-traces.js";
+import {
+  agentFramesDirectory,
+  BrowserStepStore,
+  readBrowserFrame,
+} from "../application/browser-steps.js";
 import { ProcessorValueVerifier } from "../analysis/value-check.js";
 import { canonicalJsonBytes, sha256 } from "@sciretriever/contracts";
 import { randomUUID } from "node:crypto";
@@ -497,11 +503,16 @@ export interface QueryApplication {
       | "session-list"
       | "session-read"
       | "session-revision"
+      | "browser-steps"
       | "task-run"
       | "processor-runs"
       | "literature-results",
     value: unknown,
   ) => Promise<unknown>;
+  /** A picture kept with a browser step; null when there is none. */
+  readonly browserFrame?: (
+    request: BrowserFrameRequest,
+  ) => Promise<Uint8Array | null>;
   readonly archiveProfile?: "pipeline" | "vlm-engine";
   readonly folders?: Pick<FolderService, "query" | "withExportFile">;
   readonly trash?: Pick<LiteratureTrashService, "query">;
@@ -1609,7 +1620,15 @@ async function createApplicationOwned(
             },
           }
         : undefined;
-    agentTraces = new AgentTraceService(database, reportAgentsUsage);
+    const browserSteps = new BrowserStepStore(
+      database,
+      agentFramesDirectory(catalogPath),
+    );
+    agentTraces = new AgentTraceService(
+      database,
+      reportAgentsUsage,
+      browserSteps,
+    );
     await agentTraces.initialize();
     const trackedTranslationSteps = new Set(["layers", "translate", "align"]);
     // Archive steps (`layers`, `translate`, `align`) reuse AgentTraceService for
@@ -1692,7 +1711,7 @@ async function createApplicationOwned(
       [...primaryBindings, ...browserSystemBindings],
       agentTraces,
     );
-    browserAgentCapability = createBrowserCapability(agents);
+    browserAgentCapability = createBrowserCapability(agents, browserSteps);
     // Translation binds the model a reader picks, without traces: selected text
     // and its translation never enter the catalog (ADR 0049 §4).
     translationCache = new TranslationCache(
@@ -3235,6 +3254,8 @@ export async function createQueryApplication(
             : null,
       },
       reviewRead: (action, value) => database.review(action, value),
+      browserFrame: (request) =>
+        readBrowserFrame(agentFramesDirectory(catalogPath), request),
       processorRead,
       rawParseRead,
       archiveProfile: configuration.parsing.archive_profile,

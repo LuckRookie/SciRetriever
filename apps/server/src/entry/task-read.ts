@@ -28,6 +28,27 @@ import {
 } from "./query-operations.js";
 import { presentAcquisitionAttempt } from "../providers/shared/source-problem.js";
 
+type ReviewRead = NonNullable<QueryApplication["reviewRead"]>;
+export async function readAgentSessions(review: ReviewRead, value: unknown) {
+  const r = inputRecord(value, ["operation", "request"]);
+  if (r.operation === "list") {
+    inputRecord(
+      r.request,
+      [],
+      ["job_id", "literature_id", "status", "before", "limit"],
+    );
+    return review("session-list", r.request);
+  }
+  if (r.operation === "read") {
+    inputRecord(r.request, ["session_id"], ["after", "limit"]);
+    return review("session-read", r.request);
+  }
+  if (r.operation === "revision") {
+    inputRecord(r.request, []);
+    return review("session-revision", {});
+  }
+  throw new ContractValidationError();
+}
 interface TaskReadOptions {
   readonly event_cursor?: number | null | undefined;
   readonly event_limit?: number | undefined;

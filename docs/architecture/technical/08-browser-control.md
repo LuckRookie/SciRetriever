@@ -49,13 +49,13 @@
 
 按 [ADR 0026](../decisions/0026-agent-knowledge-and-human-collaboration.md)，[统一产品接口：人类工作台与知识阅读](01-product-interface.md#4-人类工作台与知识阅读)需要观察并介入同一个生产 Browser 会话。Network/Browser Host 继续唯一提供真实页面观察、受控动作、捕获与清理；控制权和指导生命周期由应用运行时管理，UI 不另建浏览器或绕过访问政策。
 
-新动作派发必须同时验证当前文章、页面 revision 与控制权；接管使旧决定失效，已在途请求按实际结果处理，交还重新观察。自然语言指导交由 controller 消费，不进入通用 Network 的业务判断。实时画面使用受控会话读取，不进入普通日志或文献数据库；长期录像/历史策略未定。自动登录/MFA 等权限不因人类接口而扩大。当前生产工作台已接通同页观看、指导、控制、操作反馈和 Library 阅读衔接；真实站点仍需独立验证。
+新动作派发必须同时验证当前文章、页面 revision 与控制权；接管使旧决定失效，已在途请求按实际结果处理，交还重新观察。自然语言指导交由 controller 消费，不进入通用 Network 的业务判断。实时画面使用受控会话读取，不进入普通日志或文献数据库；Agent 的步骤与每步的截图保存 7 天，见[版本化存储第 7 节](07-versioned-storage.md#7-运行审查存储)。自动登录/MFA 等权限不因人类接口而扩大。当前生产工作台已接通同页观看、指导、控制、操作反馈和 Library 阅读衔接；真实站点仍需独立验证。
 
 [ADR 0032](../decisions/0032-library-centered-web-workspace.md)确定新的交互方向：画面默认观看，用户在画面上直接操作可以触发控制权交接；无人介入时自动获取仍按实际结果结束，不以等待人工为默认阶段。该方向尚需前端和服务端联合适配，不表示当前已支持任意直接输入。服务端必须先确认控制权和当前文章/页面绑定，才派发输入；首次点击期间页面变化、多窗口竞争不能通过盲目重放事件处理。已存在的显式接管、交还和自然语言指导能力保留。
 
-工作台的会话摘要与动作记录是进程内读取投影，不增加 catalog 表、持久化历史或模型上下文。`WorkbenchView.sessions` 可选新增 `operation_id`、冻结元数据标题 `title`（最多 512 字符）、UTC `queued_at` / `closed_at`、`outcome: {kind, code}` 和 `stop: {reason, explanation?}`。`outcome.kind` 为 `published` 或 `retained`；发布使用 `code: "published"`，取消映射为 retained / `browser-flow-cancelled`，其余平台失败投影为 code: error，并在可选 problem.technical_details 中保留稳定原因码。Agent Stop 保留其原始 reason 与 explanation（最多 2048 字符，敏感信息仍脱敏）；不能以平台的通用结束码覆盖 Agent 原因。`session_outcome` 的 retained 同样支持 problem，平台错误的 code 为 error；取消和已发布仍按原事实呈现。
+工作台的会话摘要与动作记录是进程内读取投影，不增加 catalog 表或模型上下文；每条动作记录另由[版本化存储第 7 节](07-versioned-storage.md#7-运行审查存储)保存，供结束与重启后回看。`WorkbenchView.sessions` 可选新增 `operation_id`、冻结元数据标题 `title`（最多 512 字符）、UTC `queued_at` / `closed_at`、`outcome: {kind, code}` 和 `stop: {reason, explanation?}`。`outcome.kind` 为 `published` 或 `retained`；发布使用 `code: "published"`，取消映射为 retained / `browser-flow-cancelled`，其余平台失败投影为 code: error，并在可选 problem.technical_details 中保留稳定原因码。Agent Stop 保留其原始 reason 与 explanation（最多 2048 字符，敏感信息仍脱敏）；不能以平台的通用结束码覆盖 Agent 原因。`session_outcome` 的 retained 同样支持 problem，平台错误的 code 为 error；取消和已发布仍按原事实呈现。
 
-所选会话的可选 `actions` 返回最近 100 条实际执行完成的输入与生命周期事件，`seq` 单调递增，`at` 为 UTC，`actor` 为 agent / human / platform。动作名沿用输入类型，并加入 `navigation`、`tab-switch`、`download-started`、`download-failed`、`validation-passed`、`validation-failed`、`flow-stopped`；文件验收通过不等于文献已发布。平台失败动作的 label 为“错误”，可选 technical_details 保留稳定诊断；顶层 error 与清理失败同样使用 error / problem，不影响内部终态。`label` 最多 512 字符，URL 不含 userinfo、query 或 fragment，输入内容不进入记录。点击 `point` 来自执行时的实际 CSS 坐标或元素框中心，未知则省略；它与当时的 `viewport`、`frame_seq`、`observation_revision`、`page_id`、`document_generation` 一起返回。前端只在这些绑定与所展示画面匹配时绘制指针，不能把旧动作坐标套到新的页面或视口上。导航/页签事件由观察变化产生；这部分记录 actor=platform，不推断哪个主体触发了页面脚本。合成工作台与生产文章流程复用同一投影，新 parser 同时接受没有这些字段的旧 payload。
+所选会话的可选 `actions` 返回最近 100 条实际执行完成的输入与生命周期事件，`seq` 单调递增，`at` 为 UTC，`actor` 为 agent / human / platform。动作名沿用输入类型（Agent 的等待在结束时记一条 `wait-for-change`），并加入 `navigation`、`tab-switch`、`download-started`、`download-failed`、`validation-passed`、`validation-failed`、`flow-stopped`；文件验收通过不等于文献已发布。平台失败动作的 label 为“错误”，可选 technical_details 保留稳定诊断；顶层 error 与清理失败同样使用 error / problem，不影响内部终态。`label` 最多 512 字符，URL 不含 userinfo、query 或 fragment，输入内容不进入记录。点击 `point` 来自执行时的实际 CSS 坐标或元素框中心，未知则省略；它与当时的 `viewport`、`frame_seq`、`observation_revision`、`page_id`、`document_generation` 一起返回。前端只在这些绑定与所展示画面匹配时绘制指针，不能把旧动作坐标套到新的页面或视口上。导航/页签事件由观察变化产生；这部分记录 actor=platform，不推断哪个主体触发了页面脚本。合成工作台与生产文章流程复用同一投影，新 parser 同时接受没有这些字段的旧 payload。
 
 文章结束状态以 owner 的明确 outcome 为准：published 为 finished，失败 retained 为 failed，只有显式取消才是 cancelled；资源清理使用的 abort 信号不覆盖已有结果。已观察控件缺失、脱离 DOM、不可见或移出视口时，当前动作被拒绝并要求重新观察，失败动作不进入已执行动作记录，模型与活跃时间预算继续累计。日志仅记录 element-check、popup-track、navigation-request、navigation-drain、navigation-replay、navigation-feedback 等阶段和稳定原因，不记录页面内容、请求参数或凭据。
 
@@ -556,7 +556,7 @@ Browser Host 使用一个 operator-managed CloakBrowser process/persistent conte
 
 观察可有多个消费者，动作控制者同时只有一个。慢消费者可丢弃旧帧并取得最新完整观察，但关键状态变化需有序号及断档反馈；不能在错过目标切换后仍把上一篇画面标成当前文章。
 
-实时观察不等于永久录像。默认保留有界会话内时间线；长期截图、完整指导记录、回放与容量政策是另行决定的能力。日志不能代替面向用户的执行反馈。
+实时观察不等于永久录像。实时画面不保存；保存的只有 Agent 每一步决定时看到的那张图，7 天后清理（[版本化存储第 7 节](07-versioned-storage.md#7-运行审查存储)）。完整指导记录与更久的回放是另行决定的能力。日志不能代替面向用户的执行反馈。
 
 ### 4.1.1 人类投屏协议
 

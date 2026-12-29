@@ -8,11 +8,9 @@ import type {
   OperatorInput,
   WorkbenchObservation,
 } from "@sciretriever/contracts";
-import {
-  parseBrowserAction,
-  parseWorkbenchObservation,
-} from "@sciretriever/contracts";
-import { BrowserObservationStore } from "./observation.js";
+import { parseBrowserAction } from "@sciretriever/contracts";
+import { toWireObservation } from "./observation.js";
+import type { BrowserObservationStore } from "./observation.js";
 import type { BrowserPageSnapshot } from "./observation.js";
 import { BrowserHostNavigationError, type BrowserPageHandle } from "./host.js";
 import type { BrowserCaptureBatchItem } from "./capture-batch.js";
@@ -220,7 +218,9 @@ export class BrowserArticleFlowDriver implements BrowserArticleExecution {
   readonly identity: BrowserArticleSessionIdentity;
   readonly clock: BrowserArticleClock;
   readonly session_id: string;
-  readonly activity = new BrowserActivityLog();
+  readonly activity = new BrowserActivityLog((record, image) =>
+    this.options.agent?.keepStep?.(record, image),
+  );
   get signal(): AbortSignal {
     return this.options.signal;
   }
@@ -890,7 +890,7 @@ export class BrowserArticleFlowDriver implements BrowserArticleExecution {
       page.navigationSucceeded?.(this.navigationFailureRun.target)
     )
       this.navigationFailureRun = null;
-    this.activity.observe(observation);
+    this.activity.observe(observation, "platform", observed.frame);
     this.options.automatic?.onObservation?.(observation, observed.frame, page);
     const abort = new AbortController();
     this.decisionAbort = abort;
@@ -946,7 +946,7 @@ export class BrowserArticleFlowDriver implements BrowserArticleExecution {
                 action,
                 page,
                 observation,
-                snapshot,
+                { ...snapshot, screenshot: observed.frame },
                 current,
                 () => {
                   if (accepted) return false;
@@ -1042,7 +1042,7 @@ export class BrowserArticleFlowDriver implements BrowserArticleExecution {
           result.value,
           page,
           observation,
-          snapshot,
+          { ...snapshot, screenshot: observed.frame },
           current,
           () => true,
         ),
@@ -1056,11 +1056,22 @@ export class BrowserArticleFlowDriver implements BrowserArticleExecution {
     }
   }
 
+  private agentDid(
+    input: OperatorInput,
+    observation: WorkbenchObservation,
+    snapshot: BrowserPageSnapshot,
+    applied?: unknown,
+  ): number | undefined {
+    const image = snapshot.screenshot;
+    return this.activity.applied(input, observation, applied, "agent", image);
+  }
+
   /** The tool callback and legacy seam share the exact Browser action owner. */
   private async applyDecision(
     value: unknown,
     page: FlowPageHandle,
     observation: WorkbenchObservation,
+    /** With the bounded picture the decision was made on. */
     snapshot: BrowserPageSnapshot,
     current: () => boolean,
     accept: () => boolean,
@@ -1116,7 +1127,7 @@ export class BrowserArticleFlowDriver implements BrowserArticleExecution {
     }
     if (!accept()) return outcome("rejected", "browser-action-batch-limit");
     if (parsed.kind === "stop") {
-      this.activity.applied(parsed, observation, undefined, "agent");
+      this.agentDid(parsed, observation, snapshot);
       this.clock.recordAgentAction();
       if ("explanation" in parsed) {
         this.stop(parsed.reason, parsed.explanation);
@@ -1164,7 +1175,11 @@ export class BrowserArticleFlowDriver implements BrowserArticleExecution {
     const input = parsed;
     if (input.kind === "wait-for-change") {
       this.recentActions.push(input);
-      const feedback = this.scheduleFeedback(input, true);
+      const feedback = this.scheduleFeedback(input, true).then((waited) => {
+        if (waited.status === "success")
+          this.agentDid(input, observation, snapshot);
+        return waited;
+      });
       return this.options.agent
         ? feedback
         : outcome("success", "browser-wait-started");
@@ -1219,12 +1234,7 @@ export class BrowserArticleFlowDriver implements BrowserArticleExecution {
     }
     if (navigationVersion !== this.navigationFailureVersion)
       return outcome("rejected", "browser-navigation-failed");
-    const activity = this.activity.applied(
-      input,
-      observation,
-      applied,
-      "agent",
-    );
+    const activity = this.agentDid(input, observation, snapshot, applied);
     if (
       ["click-element", "click-point", "go-back", "press-key"].includes(
         input.kind,
@@ -1830,44 +1840,6 @@ async function withTimeout<T>(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-}
-
-/** Maps a sanitized BrowserObservation onto the model-facing wire contract. */
-function toWireObservation(
-  observation: Awaited<ReturnType<BrowserObservationStore["observe"]>>,
-  options: BrowserArticleFlowOptions,
-  clock: BrowserArticleClock,
-  pageId: string,
-  controlEpoch: number,
-): WorkbenchObservation {
-  return parseWorkbenchObservation({
-    session_id: options.session_id,
-    article_id: options.article_id,
-    page_id: pageId,
-    document_generation: observation.document_generation ?? 0,
-    observation_revision: observation.revision,
-    viewport_revision: observation.viewport_version,
-    control_epoch: controlEpoch,
-    frame_seq: observation.revision,
-    frame_available: observation.frame !== null,
-    frame_dropped: false,
-    observed_at: new Date().toISOString(),
-    url: observation.url,
-    title: observation.title,
-    text: observation.text ?? "",
-    loading: observation.loading ?? false,
-    partial: observation.partial ?? false,
-    viewport: observation.viewport,
-    elements: observation.elements ?? [],
-    page_state: observation.page_state,
-    capture_state: observation.capture_state ?? "NONE",
-    remaining: {
-      actions: clock.remaining().actions,
-      model_calls: clock.remaining().model_calls,
-      bytes: 0,
-      deadline_ms: clock.remaining().deadline_ms,
-    },
-  });
 }
 
 /** Parses untrusted model output through the closed action schema; null when invalid. */

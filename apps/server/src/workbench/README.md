@@ -27,7 +27,8 @@
 - [assets.ts](assets.ts)：随 server 发布的 Web 静态资源清单。
 - [content-disposition.ts](content-disposition.ts)：下载时的文件名响应头，附件与写作共用。
 - [attachment-bytes.ts](attachment-bytes.ts)：`GET /api/v1/query/attachment-bytes/:attachment_id/:asset_sha256` 的安全响应头（PDF 内联与单段 Range、位图 `nosniff`+CSP、HTML 快照 `sandbox` CSP、其余含 SVG/XML 一律 `attachment` 下载）与完整性校验流式送出。
-- [conditional-bytes.ts](conditional-bytes.ts)：附件与材料字节读取共用的 HTTP `If-None-Match` 弱比较与单区间 `Range` 解析助手。
+- [browser-frame-bytes.ts](browser-frame-bytes.ts)：`GET /api/v1/query/browser-frames/:session_id/:frame`，一步的截图；认不出、别的库的与已清理的同样回 404。
+- [conditional-bytes.ts](conditional-bytes.ts)：附件、材料与截图字节读取共用的 HTTP `If-None-Match` 弱比较与单区间 `Range` 解析助手。
 - [attachment-http.ts](attachment-http.ts)：`POST /api/v1/intake/literatures/:literature_id/attachments` 的原始字节直传路由（接受网页登录与 Bearer Web 密钥，不建入库批次）与附件/笔记错误码 HTTP 状态映射。
 - [synthetic-fixture.ts](synthetic-fixture.ts)：离线合成预览数据与站点。
 

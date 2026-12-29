@@ -126,6 +126,8 @@ export const SQLITE_READ_LANES = {
       "review.job-origin-get",
       "review.session-revision",
       "review.task-run",
+      "review.browser-steps",
+      "review.sessions-kept",
       "review.processor-runs",
       "review.literature-results",
       "review.source-statistics-snapshot",
@@ -264,6 +266,25 @@ for (const lane of ["short", "long"] as const) {
   const { requests: names, limit_ms } = SQLITE_READ_LANES[lane];
   for (const name of names) requests.set(name, { lane, limit_ms });
 }
+
+/** Review actions that write nothing; the others need write admission. */
+export const REVIEW_READS: ReadonlySet<string> = new Set([
+  "audit-list",
+  "job-origin-get",
+  "session-list",
+  "session-read",
+  "session-revision",
+  "sessions-kept",
+  "browser-steps",
+  "task-run",
+  "source-records-page",
+  "source-statistics-snapshot",
+  "job-source-statistics-compute",
+  "usage-history",
+  "processor-runs",
+  "literature-results",
+  "estimate-issues",
+]);
 
 export function sqliteReadRequest(command: SqliteCommand) {
   const name = readOperation(command);

@@ -8,6 +8,7 @@ import {
   type WorkbenchObservation,
 } from "@sciretriever/contracts";
 import type { DshAgentRuntime } from "../agents/dsh/runtime.js";
+import type { KeepBrowserStep } from "./activity.js";
 import { AgentFailure, type AgentCall } from "../agents/protocol.js";
 import type {
   AgentCapabilityAdmission,
@@ -277,6 +278,8 @@ export interface BrowserAgentTurn {
 export interface BrowserAgentSession {
   run(turn: BrowserAgentTurn, signal: AbortSignal): Promise<void>;
   record(event: BrowserAgentEvent): void;
+  /** Keeps what was done with this session's record, also after its close. */
+  readonly keepStep?: KeepBrowserStep;
   close(): Promise<void>;
 }
 
@@ -291,9 +294,15 @@ export interface BrowserAgentCapability {
   ): Promise<BrowserAgentSession>;
 }
 
+/** Records without waiting and without failing the caller. */
+interface BrowserStepKeeper {
+  record(session_id: string, ...step: Parameters<KeepBrowserStep>): void;
+}
+
 /** Browser delegates its tool conversation to the sole DSH runtime. */
 export function createBrowserCapability(
   models: DshAgentRuntime,
+  steps?: BrowserStepKeeper,
 ): BrowserAgentCapability {
   return {
     async open(identity, target) {
@@ -303,6 +312,7 @@ export function createBrowserCapability(
       const session = await models.createSession({
         id: identity.session_id,
         role: "browser",
+        trace: { literature_id: identity.literature_id },
         system: browserInstructions,
         input_sha256: createHash("sha256")
           .update(canonicalJsonBytes(identity))
@@ -329,6 +339,8 @@ export function createBrowserCapability(
       let running = false;
       let closing: Promise<void> | undefined;
       return {
+        keepStep: (record, image) =>
+          steps?.record(identity.session_id, record, image),
         async run(turn, signal) {
           if (closed) throw new AgentFailure("agent-session-closed");
           if (running) throw new AgentFailure("agent-session-busy");

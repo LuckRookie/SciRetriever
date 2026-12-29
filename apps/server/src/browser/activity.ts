@@ -19,8 +19,15 @@ export function activityText(value: string, limit: number): string {
   return value.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
 }
 
+/** Keeps a step after its session, with the picture the Agent decided it on. */
+export type KeepBrowserStep = (
+  record: WorkbenchActionRecord,
+  image: Uint8Array | null,
+) => void;
+
 /** Bounded process-local display facts, independent of the Agent conversation. */
 export class BrowserActivityLog {
+  constructor(private readonly keep?: KeepBrowserStep) {}
   private sequence = 0;
   private records: WorkbenchActionRecord[] = [];
   private previous:
@@ -33,7 +40,10 @@ export class BrowserActivityLog {
   snapshot(): readonly WorkbenchActionRecord[] {
     return Object.freeze([...this.records]);
   }
-  record(record: Omit<WorkbenchActionRecord, "seq" | "at">): number {
+  record(
+    record: Omit<WorkbenchActionRecord, "seq" | "at">,
+    image: Uint8Array | null = null,
+  ): number {
     // Keep ordering even if the wall clock is adjusted while this process runs.
     const at = new Date(
       Math.max(
@@ -47,11 +57,13 @@ export class BrowserActivityLog {
       at,
     });
     this.records = [...this.records.slice(-99), item];
+    this.keep?.(item, image);
     return item.seq;
   }
   navigationFailed(code: string, pendingAction?: number): void {
     // Only the Driver's still-pending input can be superseded by this result.
     // A later observation ends that association; unrelated inputs stay intact.
+    // What is kept for later has both: the input was made, then this happened.
     const attempt = this.records.find((item) => item.seq === pendingAction);
     if (attempt) this.records = this.records.filter((item) => item !== attempt);
     this.record({
@@ -64,6 +76,8 @@ export class BrowserActivityLog {
   observe(
     observation: WorkbenchObservation,
     actor: WorkbenchActionRecord["actor"] = "platform",
+    /** Only when the Agent decides on it; never while a person operates. */
+    image: Uint8Array | null = null,
   ): void {
     const previous = this.previous;
     this.previous = {
@@ -78,13 +92,16 @@ export class BrowserActivityLog {
       previous.url !== observation.url ||
       previous.document_generation !== observation.document_generation
     ) {
-      this.record({
-        actor,
-        kind: switched ? "tab-switch" : "navigation",
-        label: activityText(observation.title, 512),
-        ...this.binding(observation),
-        ...this.url(observation.url),
-      });
+      this.record(
+        {
+          actor,
+          kind: switched ? "tab-switch" : "navigation",
+          label: activityText(observation.title, 512),
+          ...this.binding(observation),
+          ...this.url(observation.url),
+        },
+        image,
+      );
     }
   }
   private binding(observation: WorkbenchObservation) {
@@ -120,6 +137,8 @@ export class BrowserActivityLog {
     observation: WorkbenchObservation,
     result: unknown,
     actor: "agent" | "human",
+    /** The picture of this observation, for a step of the Agent. */
+    image: Uint8Array | null = null,
   ): number | undefined {
     if (input.kind === "stop") {
       this.stopped(
@@ -130,6 +149,7 @@ export class BrowserActivityLog {
             : {}),
         },
         actor,
+        image,
       );
       return;
     }
@@ -171,17 +191,21 @@ export class BrowserActivityLog {
           (e) => e.element_id === input.element_id,
         )?.name;
     } else if (input.kind === "press-key") label = input.key;
-    return this.record({
-      actor,
-      kind: input.kind,
-      ...this.binding(observation),
-      ...(point ? { point } : {}),
-      ...(label === undefined ? {} : { label: activityText(label, 512) }),
-    });
+    return this.record(
+      {
+        actor,
+        kind: input.kind,
+        ...this.binding(observation),
+        ...(point ? { point } : {}),
+        ...(label === undefined ? {} : { label: activityText(label, 512) }),
+      },
+      image,
+    );
   }
   stopped(
     stop: WorkbenchSessionStop,
     actor: "agent" | "human" | "platform",
+    image: Uint8Array | null = null,
   ): void {
     if (this.stop) return;
     this.stop = Object.freeze({
@@ -190,11 +214,14 @@ export class BrowserActivityLog {
         ? {}
         : { explanation: activityText(stop.explanation, 2048) }),
     });
-    this.record({
-      actor,
-      kind: "flow-stopped",
-      label: activityText(stop.explanation ?? stop.reason, 512),
-    });
+    this.record(
+      {
+        actor,
+        kind: "flow-stopped",
+        label: activityText(stop.explanation ?? stop.reason, 512),
+      },
+      image,
+    );
   }
   close(outcome: WorkbenchArticleCloseOutcome): void {
     if (this.closedAt) return;

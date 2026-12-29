@@ -5,8 +5,8 @@
 ## 内容入口
 
 - [article-flow.ts](article-flow.ts)：单篇文章的页面操作流程；导航失败后恢复观察并反馈 Agent，同一目标连续失败两次时以明确原因结束，不重置预算。
-- [observation.ts](observation.ts)：页面观察材料。
-- [activity.ts](activity.ts)：有界的进程内动作与停止投影；导航失败记为平台 navigation-failed，撤销尚待反馈的成功输入记录；不保存输入文本、页面图片或数据库事实。
+- [observation.ts](observation.ts)：页面观察材料，以及它到模型所见 `WorkbenchObservation` 的转换。
+- [activity.ts](activity.ts)：有界的进程内动作与停止投影；导航失败记为平台 navigation-failed，撤销尚待反馈的成功输入记录；不保存输入文本；每条记录与 Agent 决定时看到的图片一起交给 `KeepBrowserStep`，由 application 保存。
 - [decision.ts](decision.ts)：保留单次决策兼容入口，并提供绑定文章身份的 DSH 能力会话；工具语义与动作结果由 Browser 定义。
 - [pacing.ts](pacing.ts)：动作节奏与等待。
 - [transfers.ts](transfers.ts)：下载传输管理。

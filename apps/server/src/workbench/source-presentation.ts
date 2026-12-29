@@ -1,5 +1,6 @@
 import {
   BROWSER_AGENT_STOP_REASONS,
+  type WorkbenchActionRecord,
   type WorkbenchView,
   type WorkbenchSessionStop,
   type WorkbenchSessionOutcome,
@@ -55,6 +56,37 @@ function close(
     problem: sourceProblem(value.code, "runtime"),
   };
 }
+/** A platform failure reads as an error with its stable code beside it. */
+export function presentWorkbenchAction<T extends WorkbenchActionRecord>(
+  row: T,
+): T {
+  if (
+    row.actor !== "platform" ||
+    ![
+      "navigation-failed",
+      "download-failed",
+      "validation-failed",
+      "flow-stopped",
+    ].includes(row.kind) ||
+    row.label === "错误" ||
+    (row.label && neutral.has(row.label))
+  )
+    return row;
+  const code =
+    row.label?.match(/^[a-z][a-z0-9-]{0,95}$/u)?.[0] ??
+    (row.kind === "navigation-failed"
+      ? row.label?.match(/（([a-z-]+)）/u)?.[1]
+      : undefined) ??
+    "browser-action-failed";
+  return {
+    ...row,
+    label: "错误",
+    technical_details: combineSourceDetails(
+      [sourceProblem(code, "runtime")],
+      row.technical_details ? [row.technical_details] : [],
+    ),
+  };
+}
 /** Presentation only. Internal close/cancel/receipt decisions retain their original facts. */
 export function presentWorkbenchSources(view: WorkbenchView): WorkbenchView {
   const problems = [
@@ -101,34 +133,7 @@ export function presentWorkbenchSources(view: WorkbenchView): WorkbenchView {
       : {}),
     ...(view.actions
       ? {
-          actions: view.actions.map((row) => {
-            if (
-              row.actor !== "platform" ||
-              ![
-                "navigation-failed",
-                "download-failed",
-                "validation-failed",
-                "flow-stopped",
-              ].includes(row.kind) ||
-              row.label === "错误" ||
-              (row.label && neutral.has(row.label))
-            )
-              return row;
-            const code =
-              row.label?.match(/^[a-z][a-z0-9-]{0,95}$/u)?.[0] ??
-              (row.kind === "navigation-failed"
-                ? row.label?.match(/（([a-z-]+)）/u)?.[1]
-                : undefined) ??
-              "browser-action-failed";
-            return {
-              ...row,
-              label: "错误",
-              technical_details: combineSourceDetails(
-                [sourceProblem(code, "runtime")],
-                row.technical_details ? [row.technical_details] : [],
-              ),
-            };
-          }),
+          actions: view.actions.map(presentWorkbenchAction),
         }
       : {}),
   };

@@ -165,6 +165,7 @@ artifact_root = "/data/admin/artifacts"
       "/data/admin/catalog.sqlite-wal",
       "/data/admin/catalog.sqlite-shm",
       "/data/admin/catalog.sqlite-journal",
+      "/data/admin/agent-frames",
       "/data/admin/artifacts",
     ]);
     expect(

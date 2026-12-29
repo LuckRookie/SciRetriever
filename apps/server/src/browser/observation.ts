@@ -1,3 +1,8 @@
+import {
+  parseWorkbenchObservation,
+  type WorkbenchObservation,
+} from "@sciretriever/contracts";
+import type { BrowserArticleClock } from "./article-session.js";
 import type { BrowserElement } from "./page-runtime.js";
 import { createHash } from "node:crypto";
 export type BrowserPageState =
@@ -232,4 +237,42 @@ export class BrowserObservationStore {
   currentObservation(): BrowserObservation | undefined {
     return this.current;
   }
+}
+
+/** Maps a sanitized BrowserObservation onto the model-facing wire contract. */
+export function toWireObservation(
+  observation: BrowserObservation,
+  options: { readonly session_id: string; readonly article_id: string },
+  clock: Pick<BrowserArticleClock, "remaining">,
+  pageId: string,
+  controlEpoch: number,
+): WorkbenchObservation {
+  return parseWorkbenchObservation({
+    session_id: options.session_id,
+    article_id: options.article_id,
+    page_id: pageId,
+    document_generation: observation.document_generation ?? 0,
+    observation_revision: observation.revision,
+    viewport_revision: observation.viewport_version,
+    control_epoch: controlEpoch,
+    frame_seq: observation.revision,
+    frame_available: observation.frame !== null,
+    frame_dropped: false,
+    observed_at: new Date().toISOString(),
+    url: observation.url,
+    title: observation.title,
+    text: observation.text ?? "",
+    loading: observation.loading ?? false,
+    partial: observation.partial ?? false,
+    viewport: observation.viewport,
+    elements: observation.elements ?? [],
+    page_state: observation.page_state,
+    capture_state: observation.capture_state ?? "NONE",
+    remaining: {
+      actions: clock.remaining().actions,
+      model_calls: clock.remaining().model_calls,
+      bytes: 0,
+      deadline_ms: clock.remaining().deadline_ms,
+    },
+  });
 }

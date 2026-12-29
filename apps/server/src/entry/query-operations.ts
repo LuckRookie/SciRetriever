@@ -50,6 +50,8 @@ import {
 } from "../retrieval/model.js";
 import { TagError } from "../tags/rules.js";
 import { queryTags } from "./tag-operations.js";
+import { readBrowserSteps } from "../application/browser-steps.js";
+import { readAgentSessions } from "./task-read.js";
 import {
   locateDocumentQuery,
   readLiteratureQuery,
@@ -117,6 +119,7 @@ const PDF_PREVIEW = { previewOnly: true } as const;
 export const QUERY_OPERATIONS = [
   "operation-history",
   "agent-sessions",
+  "browser-steps",
   "task-run",
   "source-statistics",
   "index-status",
@@ -369,26 +372,11 @@ async function readQuery(
       scope: task.scope,
     };
   }
-  if (operation === "agent-sessions") {
+  if (operation === "agent-sessions" || operation === "browser-steps") {
     if (!q.reviewRead) unavailable();
-    const r = operationRecord(value, ["operation", "request"]);
-    if (r.operation === "list") {
-      operationRecord(
-        r.request,
-        [],
-        ["job_id", "literature_id", "status", "before", "limit"],
-      );
-      return q.reviewRead("session-list", r.request);
-    }
-    if (r.operation === "read") {
-      operationRecord(r.request, ["session_id"], ["after", "limit"]);
-      return q.reviewRead("session-read", r.request);
-    }
-    if (r.operation === "revision") {
-      operationRecord(r.request, []);
-      return q.reviewRead("session-revision", {});
-    }
-    throw new ContractValidationError();
+    return operation === "browser-steps"
+      ? readBrowserSteps(q.reviewRead, value)
+      : readAgentSessions(q.reviewRead, value);
   }
   if (operation === "operation-history") {
     if (!q.reviewRead) unavailable();

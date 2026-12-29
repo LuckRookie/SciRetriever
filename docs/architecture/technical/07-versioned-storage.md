@@ -546,9 +546,18 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 
 ## 7. 运行审查存储
 
-Application 拥有操作审计与过程投影。`operation_records` 保存入口会话、操作名及允许的 ID/revision，不存凭据或全文；`job_origins` 固定发起身份。`agent_sessions`/`agent_session_events` 保存脱敏摘要、工具参数/结果、页码区域、提交理由及用量；每事件有界，每会话最多 2 MiB（含计量开销），超限标注并继续累计用量。不保存图片字节、完整上下文或隐藏推理。普通关闭结算会话；进程异常退出的未结束会话不会被当作已完成。
+Application 拥有操作审计与过程投影。`operation_records` 保存入口会话、操作名及允许的 ID/revision，不存凭据或全文；`job_origins` 固定发起身份。`agent_sessions`/`agent_session_events` 保存脱敏摘要、工具参数/结果、页码区域、提交理由及用量；每事件有界，每会话最多 2 MiB（含计量开销），超限标注并继续累计用量。catalog 不保存图片字节、完整上下文或隐藏推理。普通关闭结算会话；进程异常退出的未结束会话不会被当作已完成。
 
 服务启动及每小时清理结束满 7 天的会话和事件。`task_model_usage` 独立保存已结算用量，`task_steps` 固定本次 job 的步骤，不被后来建档覆盖。清理过程不删除结果、来源或任务用量。`agent_view_revision` 与触发器供事件推送读取有界版本号，不通过轮询全量历史判断变化。
+
+**Agent 在浏览器里的步骤与截图**（[ADR 0090](../decisions/0090-task-process-and-screenshots.md)）：
+
+- **步骤**是会话事件里的 `browser-step`，不加表：内容是[浏览器会话 2.1](08-browser-control.md#21-人类协作与共享-browser-边界)的动作记录原样，另带 `frame`（截图编号，没有截图时不写）。浏览器会话的 `literature_id` 记下所属文献。步骤不算进会话记录的 2 MiB，另限每会话 1,000 步，超过的不记；会话读取（`session-read`）不返回它们。文章关闭在模型会话结束之后，所以会话结束后仍可追加。
+- **截图**是 Agent 做这一步决定时看到的那张 JPEG，不另外截；人做的步骤与平台事件没有。文件是 `<库目录>/agent-frames/<session_id>/<frame>.jpg`（`<库目录>` 即 catalog 所在目录，每个账号的库各有一份），`frame` 是图片字节的 SHA-256，几步看的是同一张时共用一个文件；目录 `0700`、文件 `0600`，先写临时文件再改名。它不进 catalog 与 ArtifactStore，不在 catalog 备份内，算进库的磁盘占用。
+- **写入**在后台进行，获取不等它；步骤攒 1 秒合成一个事务，不和 Agent 正在等的会话记录逐条争写入，所以运行中的读取最多晚 1 秒，进程异常退出最多丢这 1 秒。写不成只记一条警告。截图写不成时，步骤照记，不带 `frame`。
+- **清理**跟会话一起：上面的 7 天清理之后，删掉会话已不存在的截图目录，以及进程异常退出、一直没有结束、开始已满 7 天的会话的截图目录。
+- **读取**：`browser-steps` 按发生次序给出一次任务里一篇文献的步骤，运行中的也有，至多 2,000 步，超过时标 `truncated`；库里没有这个任务时为 `null`。平台失败的写法与实时画面相同。打开页面的一步记下时 Agent 还没看，读取时给它同一页上 Agent 接着看到的那张；中间有人操作过就不给。服务端由 `application/browser-steps.ts` 的 `readBrowserSteps` 提供，HTTP 见[统一产品接口 2.4](01-product-interface.md#24-当前只读-api)。
+- 改动之前的会话没有这些记录，不补。
 
 Analysis 的 `processor_result_summaries` 保存已发布结果用量/覆盖摘要；`processor_run_requests` 保存实际提交范围，供运行筛选和来源展示。表结构全部写入当前 `schema.ts`，版本号不变；精确指纹改变后仍要求显式核对已有库，普通启动不自动补表。此前正式库切换不代表本轮新增表已部署。
 

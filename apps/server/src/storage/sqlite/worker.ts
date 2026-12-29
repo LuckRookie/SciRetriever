@@ -88,6 +88,7 @@ import { join } from "node:path";
 import { createLogger, type Logger } from "../../logging/index.js";
 import {
   needsLibraryState,
+  REVIEW_READS,
   sqliteReadRequest,
   SLOW_SHORT_READ,
 } from "./read-lanes.js";
@@ -2455,21 +2456,7 @@ export class SqliteWorker {
     action: import("./review-engine.js").ReviewStorageAction,
     args: unknown,
   ): Promise<T> {
-    const read = [
-      "audit-list",
-      "job-origin-get",
-      "session-list",
-      "session-read",
-      "session-revision",
-      "task-run",
-      "source-records-page",
-      "source-statistics-snapshot",
-      "job-source-statistics-compute",
-      "usage-history",
-      "processor-runs",
-      "literature-results",
-      "estimate-issues",
-    ].includes(action);
+    const read = REVIEW_READS.has(action);
     if (this.readOnly && !read) throw new KnowledgeStorageError("read-only");
     if (!read && !this.admission)
       throw new KnowledgeStorageError("write-admission-required");

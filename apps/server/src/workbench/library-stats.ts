@@ -17,6 +17,7 @@ import {
   type AccountLibraryStats,
 } from "@sciretriever/contracts";
 import type { OrdinaryConfiguration } from "../configuration/index.js";
+import { agentFramesDirectory } from "../application/browser-steps.js";
 import { createLogger } from "../logging/index.js";
 
 const log = createLogger("web.portal.stats");
@@ -46,7 +47,8 @@ export function accountsLibraryStatsPath(home: string): string {
  * (technical 10-accounts.md §12.1).
  *
  * - Primary admin (`library_home === systemHome`): only the configured catalog
- *   files (`catalog.sqlite` and its WAL/SHM/journal sidecars) and `artifact_root`,
+ *   files (`catalog.sqlite` and its WAL/SHM/journal sidecars), the pictures of
+ *   browser steps beside it (`agent-frames`) and `artifact_root`,
  *   never the user's whole home directory or `~/.sciretriever/accounts`.
  * - Members and newly created admins: their own `library_home` directory.
  */
@@ -72,6 +74,7 @@ export function resolveAccountDiskRoots(
     `${catalogPath}-wal`,
     `${catalogPath}-shm`,
     `${catalogPath}-journal`,
+    agentFramesDirectory(catalogPath),
     artifactRoot,
   ];
 }

@@ -195,6 +195,10 @@ import {
   attachmentBytesPath,
   sendAttachmentBytes,
 } from "./attachment-bytes.js";
+import {
+  browserFrameAddress,
+  sendBrowserFrame,
+} from "./browser-frame-bytes.js";
 import { attachmentErrorStatus } from "./attachment-http.js";
 import { AttachmentError } from "../literature/attachments.js";
 import { NoteError } from "../literature/notes.js";
@@ -1665,7 +1669,8 @@ export async function startWorkbenchHttp(
       const materialGet =
         request.method === "GET" &&
         (materialBytesPath(url.pathname) !== null ||
-          attachmentBytesPath(url.pathname) !== null);
+          attachmentBytesPath(url.pathname) !== null ||
+          browserFrameAddress(url.pathname) !== null);
       const queryKeys = [...url.searchParams.keys()];
       if (
         (materialGet && url.search) ||
@@ -3172,6 +3177,7 @@ const ARCHIVE_HTTP_READS = [
   "usage-estimate",
   "task-run",
   "agent-sessions",
+  "browser-steps",
   "operation-history",
   "archive",
   "tags",
@@ -3734,6 +3740,13 @@ function createQueryHttpHandler(
         streams.delete(response);
         response.off("close", abort);
       }
+      return;
+    }
+    const frame =
+      request.method === "GET" ? browserFrameAddress(url.pathname) : null;
+    if (frame) {
+      const { browserFrame } = application;
+      await sendBrowserFrame(request, response, browserFrame, frame.request);
       return;
     }
     const attachment =

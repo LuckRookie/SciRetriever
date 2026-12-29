@@ -6,6 +6,7 @@ import type {
   AgentTraceRecorder,
   AgentTraceSink,
 } from "../agents/trace.js";
+import type { BrowserStepStore } from "./browser-steps.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 
 /** Bounded diagnostics: exclude images, credentials, headers and hidden reasoning. */
@@ -116,6 +117,8 @@ export class AgentTraceService implements AgentTraceRecorder {
     private readonly onSessionFinished?: (
       usage: AgentTraceFinishedUsage,
     ) => void,
+    /** Goes with the sessions: cleaned after them, settled before the end. */
+    private readonly browserSteps?: BrowserStepStore,
   ) {}
   async initialize() {
     await this.cleanup();
@@ -135,15 +138,18 @@ export class AgentTraceService implements AgentTraceRecorder {
     );
     this.timer.unref();
   }
-  cleanup(now = new Date()) {
-    return this.database.review("session-cleanup", {
-      before: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString(),
-    });
+  async cleanup(now = new Date()) {
+    const before = new Date(
+      now.getTime() - 7 * 24 * 60 * 60 * 1000,
+    ).toISOString();
+    await this.database.review("session-cleanup", { before });
+    await this.browserSteps?.clean(before);
   }
   async close() {
     this.closing = true;
     if (this.timer) clearInterval(this.timer);
     await this.cleaning;
+    await this.browserSteps?.close();
   }
   async start(info: AgentTraceInfo): Promise<AgentTraceSink> {
     if (this.closing) throw new Error("agent-trace-closed");

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadImage } from "@napi-rs/canvas";
 import { expect, it } from "vitest";
 import {
   parseLiterature,
@@ -13,6 +14,12 @@ import {
   createApplication,
   type Application,
 } from "../src/bootstrap/application.js";
+import {
+  agentFramesDirectory,
+  readBrowserFrame,
+  readBrowserSteps,
+} from "../src/application/browser-steps.js";
+import { withActivity } from "../src/logging/activity.js";
 import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
 import { verifyInstalledCloakRuntime } from "../src/configuration/cloak-runtime.js";
 import {
@@ -229,17 +236,27 @@ it.runIf(Boolean(process.env.SCIRETRIEVER_CLOAK_BUNDLE))(
           },
         },
       );
-      pending = app.databaseCompletion!.run(
-        {
-          selector: {
-            kind: "literatures",
-            literature_ids: papers.map(
-              (paper) => paper.literature.literature_id,
-            ),
+      await app.jobs!.createJob({
+        job_id: "dsh-job",
+        target_kind: "selector",
+        selector: { schema_version: 1, goal: "pdf" },
+        policy_version: "fixture",
+        policy: {},
+        idempotency_key: "dsh-job",
+      });
+      pending = withActivity({ job_id: "dsh-job" }, () =>
+        app.databaseCompletion!.run(
+          {
+            selector: {
+              kind: "literatures",
+              literature_ids: papers.map(
+                (paper) => paper.literature.literature_id,
+              ),
+            },
+            goal: "ASSET_READY",
           },
-          goal: "ASSET_READY",
-        },
-        { signal: cohort.signal },
+          { signal: cohort.signal },
+        ),
       );
       void pending.catch(() => undefined);
       await expect
@@ -375,6 +392,39 @@ it.runIf(Boolean(process.env.SCIRETRIEVER_CLOAK_BUNDLE))(
           createHash("sha256").update(paper.bytes).digest("hex"),
         );
       }
+      const readKept = async () =>
+        (await readBrowserSteps(
+          (action, value) => app.database.review(action, value),
+          {
+            job_id: "dsh-job",
+            literature_id: papers[0]!.literature.literature_id,
+          },
+        ))!.steps;
+      await expect
+        .poll(async () => (await readKept()).at(-1)?.label, { timeout: 20_000 })
+        .toBe("published");
+      const kept = await readKept();
+      const person = kept.filter((step) => step.actor === "human");
+      expect(person).toMatchObject([{ kind: "click-element" }]);
+      expect(person[0]!.frame).toBeUndefined();
+      const clicked = kept.filter(
+        (step) => step.actor === "agent" && step.kind === "click-element",
+      );
+      expect(clicked.length).toBeGreaterThan(0);
+      for (const step of clicked) {
+        const bytes = await readBrowserFrame(
+          agentFramesDirectory(join(home, "catalog.sqlite")),
+          { session_id: step.session_id, frame: step.frame! },
+        );
+        const image = await loadImage(Buffer.from(bytes!));
+        // The picture covers the viewport the point is in.
+        expect(image.width / image.height).toBeCloseTo(
+          step.viewport!.width / step.viewport!.height,
+          1,
+        );
+        expect(step.point!.x).toBeLessThan(step.viewport!.width);
+      }
+      expect(kept.map((step) => step.kind)).toContain("download-failed");
       expect(fixtureErrors).toEqual([]);
     } finally {
       cohort.abort();

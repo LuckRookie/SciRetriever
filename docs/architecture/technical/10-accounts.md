@@ -678,7 +678,7 @@ CREATE TABLE usage_entries(
 
 - **篇数**：库进程自己报，和文献库页显示的总数是同一个数，不另建计数或索引。
   - 库进程就绪时、每次入库批次或回收站操作结束时，经 IPC `library-stats {literatures}` 告诉门户。
-- **磁盘占用**：门户在后台统计库目录（管理员的库是 `config.toml [paths]` 里的 catalog 与文件根）里文件的实际占用（按块计，硬链接只算一次，不跟符号链接）。
+- **磁盘占用**：门户在后台统计库目录（管理员的库是 `config.toml [paths]` 里的 catalog、旁边的 `agent-frames` 与文件根）里文件的实际占用（按块计，硬链接只算一次，不跟符号链接）。
   - 同一个库至少隔 6 小时才重新统计一次；同一时间只统计一个库；统计时让出事件循环，不阻塞请求。
   - 管理员可以对一个库点“重新统计”，仍受“同一时间一个”的限制。
 - **记在哪里**：门户把这两项和各自的时间写进 `~/.sciretriever/accounts-library-stats.json`（0600，原子替换），以账号 id 为键：`{literatures, literatures_at, disk_bytes, disk_at}`。这是可以重算的缓存，丢了就重新统计；库没开过、还没报过篇数时为 null。

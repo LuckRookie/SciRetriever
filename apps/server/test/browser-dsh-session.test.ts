@@ -5,6 +5,7 @@ import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import type {
   BrowserAction,
   OperatorInput,
+  WorkbenchActionRecord,
   WorkbenchObservation,
 } from "@sciretriever/contracts";
 import { DshAgentRuntime } from "../src/agents/dsh/runtime.js";
@@ -80,6 +81,7 @@ async function fixture(
     context_window_tokens?: number;
     observation_text?: string;
     max_model_calls?: number;
+    steps?: Parameters<typeof createBrowserCapability>[1];
   } = {},
 ) {
   const requests: ModelRequest[] = [];
@@ -143,7 +145,7 @@ async function fixture(
     },
   ]);
   const runtime = models;
-  const capability = createBrowserCapability(models);
+  const capability = createBrowserCapability(models, options.steps);
   const drivers: BrowserArticleFlowDriver[] = [];
   return {
     requests,
@@ -217,6 +219,70 @@ async function fixture(
 }
 
 describe("Browser real DSH capability", () => {
+  it("keeps each step of the Agent with the picture it decided on, and the outcome after its close", async () => {
+    const kept: {
+      session: string;
+      step: WorkbenchActionRecord;
+      picture: number | undefined;
+    }[] = [];
+    const shown: (number | undefined)[] = [];
+    const f = await fixture(
+      (request) => {
+        const observation = currentObservation(request);
+        const revision = observation.observation_revision;
+        const image = request.messages
+          .flatMap((message) => message.parts)
+          .filter((part) => "data" in part)
+          .at(-1);
+        shown.push(image && "data" in image ? image.data[2] : undefined);
+        if (shown.length === 1)
+          return tools({
+            kind: "click-element",
+            element_id: "download",
+            revision,
+          });
+        if (shown.length === 2)
+          return tools({ kind: "wait-for-change", timeout_ms: 1, revision });
+        return tools({
+          kind: "stop",
+          reason: "no-viable-path",
+          explanation: "No route is left.",
+        });
+      },
+      {
+        steps: {
+          record: (session, step, image) => {
+            kept.push({ session, step, picture: image?.[2] });
+          },
+        },
+      },
+    );
+    const { driver } = await f.driver("kept", async (input) =>
+      input.kind === "click-element"
+        ? { point: { x: 40, y: 30 }, label: "Download PDF" }
+        : { wait_outcome: "timeout", wait_elapsed_ms: 1 },
+    );
+    await driver.run();
+    await f.close();
+    // The page changed after the click: what follows was decided on the new one.
+    expect(shown).toEqual([0, 1, 1]);
+    expect(kept.map((k) => [k.step.kind, k.step.actor, k.picture])).toEqual([
+      ["navigation", "platform", 0],
+      ["click-element", "agent", 0],
+      ["wait-for-change", "agent", 1],
+      ["flow-stopped", "agent", 1],
+    ]);
+    expect(kept[1]).toMatchObject({
+      session: "session-kept",
+      step: {
+        point: { x: 40, y: 30 },
+        viewport: { width: 800, height: 600 },
+        label: "Download PDF",
+      },
+    });
+    expect(driver.activity.snapshot()).toEqual(kept.map((k) => k.step));
+  });
+
   it("charges automatic compaction to the last model permit and classifies the denied next inference as a budget stop", async () => {
     const f = await fixture(
       (request) => {

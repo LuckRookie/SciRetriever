@@ -30,6 +30,14 @@ const {
     import.meta.url,
   ).href
 );
+const browserSteps: typeof import("./browser-steps-engine.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./browser-steps-engine.ts"
+      : "./browser-steps-engine.js",
+    import.meta.url,
+  ).href
+);
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
@@ -50,6 +58,9 @@ export type ReviewStorageAction =
   | "session-list"
   | "session-read"
   | "session-revision"
+  | "sessions-kept"
+  | "browser-steps-append"
+  | "browser-steps"
   | "task-run"
   | "source-records-page"
   | "source-statistics-snapshot"
@@ -651,6 +662,10 @@ export function runReviewStorage(
     }
     return null;
   }
+  if (action === "browser-steps-append")
+    return browserSteps.appendBrowserSteps(db, r);
+  if (action === "browser-steps") return browserSteps.readBrowserSteps(db, r);
+  if (action === "sessions-kept") return browserSteps.keptSessions(db, r);
   if (action === "session-finish") return finishAgentSession(db, r);
   if (action === "session-cleanup")
     return {
@@ -708,7 +723,7 @@ export function runReviewStorage(
       after = integer(r.after, 0, Number.MAX_SAFE_INTEGER);
     const events = db
       .prepare(
-        "SELECT sequence,session_id,kind,payload_json,created_at,truncated FROM agent_session_events WHERE session_id=? AND sequence>? ORDER BY sequence LIMIT ?",
+        "SELECT sequence,session_id,kind,payload_json,created_at,truncated FROM agent_session_events WHERE session_id=? AND sequence>? AND kind<>'browser-step' ORDER BY sequence LIMIT ?",
       )
       .all(id, after, limit + 1);
     const latest = db
