@@ -19,7 +19,7 @@
   - 运行前后全文取得情况（`full_text`，18）的变化。
 - 报告只给数字，供 Owner 决定；不设覆盖率或吞吐的通过线。硬性条件只有计划 README 的不变量。
 
-规格：获取流程见[文献与材料第 4 节](../../architecture/technical/03-literature-materials.md#45-获取流程)；任务的逐篇轨迹与渠道统计见 [PDF 获取指南](../../guides/pdf-acquisition.md)与[页面规格“获取任务详情”](../../architecture/web/page-specs.md#获取任务详情)；来源统计见[页面规格“来源统计”](../../architecture/web/page-specs.md#来源统计)。
+规格：获取流程见[文献与材料第 4 节](../../architecture/technical/03-literature-materials.md#45-获取流程)；任务的逐篇轨迹与渠道统计见 [PDF 获取指南](../../guides/pdf-acquisition.md)与[页面规格“获取任务详情”](../../architecture/web/page-specs.md#任务详情)；来源统计见[页面规格“来源统计”](../../architecture/web/page-specs.md#来源统计)。
 
 ## 进入条件
 
