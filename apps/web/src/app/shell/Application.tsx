@@ -84,10 +84,9 @@ import {
   useFolders,
   withoutScope,
 } from "../features/library/Folders.js";
-import { taskViews } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
 import { manuscriptQuery } from "../data/writing.js";
-import { useIssueCount } from "../data/archive.js";
+import { useTaskAttention } from "../data/task-page.js";
 import { pacedInterval } from "../data/polling.js";
 import { isCollecting, useOpenBatches } from "../data/intake-batches.js";
 import { readSharedShows, startSharedView } from "../data/shared-view.js";
@@ -212,7 +211,6 @@ function warmPages(): () => void {
 
 const Tags = page(() => import("../features/tags/Tags.js"));
 const Snapshots = page(() => import("../features/archive/Snapshots.js"));
-const Archive = page(() => import("../features/archive/Archive.js"));
 const Duplicates = page(() => import("../features/tasks/Duplicates.js"));
 const Library = page(() => import("../features/library/Library.js"));
 const Reader = page(() => import("../features/reader/Reader.js"));
@@ -229,11 +227,9 @@ const devPage = (name: string) => {
 const Lab = devPage("Lab"),
   Gallery = devPage("Gallery");
 const Tasks = page(() => import("../features/tasks/Tasks.js"));
-const Agents = page(() => import("../features/agents/Agents.js"));
 const SourceStatistics = page(
   () => import("../features/tasks/SourceStatistics.js"),
 );
-const Browser = page(() => import("../features/browser/Browser.js"));
 const Settings = page(() => import("../features/settings/Settings.js"));
 const Processing = page(() => import("../features/processing/Processing.js"));
 const Synthesis = page(() => import("../features/archive/Snapshots.js"));
@@ -436,10 +432,10 @@ function Workspace({ api }: { api: ApiClient }) {
   const activePaper = useQuery({
     queryKey: ["literature", route.literature],
     queryFn: ({ signal }) => readLiterature(api, route.literature!, signal),
-    enabled: !!route.literature && route.section !== "web",
+    enabled: !!route.literature,
   });
   useEffect(() => {
-    if (!route.literature || route.section === "web") return;
+    if (!route.literature) return;
     setTabs((current) => {
       const old = current.find((tab) => tab.id === route.literature);
       const tab = {
@@ -492,8 +488,8 @@ function Workspace({ api }: { api: ApiClient }) {
     enabled: api.kind === "workspace",
     refetchInterval: (query) => pacedInterval(query, 5000),
   });
-  // “m 解析待补” beside 任务: the archive issues' total.
-  const issues = useIssueCount();
+  // “m 需处理” beside 任务: the lines under “需处理” of its page.
+  const attention = useTaskAttention();
   const lastTasks = useRef<string | null>(null);
   const taskQueries = useQueryClient();
   useEffect(() => {
@@ -527,7 +523,7 @@ function Workspace({ api }: { api: ApiClient }) {
   // “进行中”). The same read has the running ones, counted beside 任务.
   const batches = useOpenBatches(15_000);
   // “n 进行中” beside 任务: running tasks (queued ones are not) and the
-  // open batches but a stopped sending (page specs “任务与 Agent 会话”).
+  // open batches but a stopped sending (page specs “任务”).
   const running =
     runningTaskCount(tasks.data) + runningBatchCount(batches.data?.items ?? []);
   // A restored batch names the folder kept on it.
@@ -773,13 +769,12 @@ function Workspace({ api }: { api: ApiClient }) {
   const inProcessing =
     !route.literature &&
     (processingSections as readonly Section[]).includes(route.section);
-  /** “n 进行中 · m 解析待补”, leaving out a zero; nothing when both are. */
-  const taskCount = taskCountText(running, issues.data ?? 0);
+  /** “n 进行中 · m 需处理”, leaving out a zero; nothing when both are. */
+  const taskCount = taskCountText(running, attention.data?.count ?? 0);
   const isCurrent = (section: Section) =>
     section === "task"
-      ? // Its tabs and pages; the browser page names the paper it watches.
-        taskViews.includes(route.section) &&
-        (!route.literature || route.section === "web")
+      ? // 疑似重复 is opened from it.
+        ["task", "dups"].includes(route.section) && !route.literature
       : section === "lib" && route.section === "tags"
         ? // The vocabulary is the library's (page specs “词表”).
           !route.literature
@@ -841,7 +836,7 @@ function Workspace({ api }: { api: ApiClient }) {
           section === "task" && turning ? (
             // While work runs, a small turning ring before the count; it
             // opens “进行中” (page specs “侧栏”). The count is the task
-            // page's own: running tasks and issues, never the panel's items
+            // page's own: running tasks and 需处理, never the panel's items
             // (what waits for you is said on the panel's chip).
             <div key={section} className="navigation-task">
               {sectionButton(section)}
@@ -894,7 +889,7 @@ function Workspace({ api }: { api: ApiClient }) {
   );
   const page =
     (api.kind !== "workspace" &&
-      ["disc", "task", "web", "stats"].includes(route.section)) ||
+      ["disc", "task", "stats"].includes(route.section)) ||
     (api.kind === "query" && route.section === "set") ||
     (route.section === "write" && !route.literature && !api.writing) ? (
       <EmptyState
@@ -902,20 +897,14 @@ function Workspace({ api }: { api: ApiClient }) {
         description="此入口用于查询已保存材料。发现、持久任务、浏览器操作和配置由完整工作台提供。"
         action={<Button onPress={() => go("lib")}>返回文献库</Button>}
       />
-    ) : route.section === "agent" ? (
-      <Agents />
     ) : route.section === "stats" ? (
       <SourceStatistics />
-    ) : route.section === "web" ? (
-      <Browser />
     ) : route.literature ? (
       <Reader />
     ) : route.section === "tags" ? (
       <Tags />
     ) : route.section === "snapshots" ? (
       <Snapshots />
-    ) : route.section === "archive" ? (
-      <Archive />
     ) : route.section === "dups" ? (
       <Duplicates />
     ) : route.section === "lib" ? (
@@ -945,10 +934,10 @@ function Workspace({ api }: { api: ApiClient }) {
   const readerPage =
     !route.error &&
     !!route.literature &&
-    !["agent", "stats", "web"].includes(route.section) &&
+    route.section !== "stats" &&
     !(
       (api.kind !== "workspace" &&
-        ["disc", "task", "web", "stats"].includes(route.section)) ||
+        ["disc", "task", "stats"].includes(route.section)) ||
       (api.kind === "query" && route.section === "set")
     );
   // Nor does a manuscript's page (page specs “稿件页”).
@@ -1162,7 +1151,7 @@ function Workspace({ api }: { api: ApiClient }) {
     preferences.write(NAVIGATION_KEY, navigationOpen ? "closed" : "open");
   };
   /** The page outside the reader, named in the top bar's first tab (page specs “顶栏”). */
-  const workspaceName = taskViews.includes(route.section)
+  const workspaceName = ["task", "dups"].includes(route.section)
     ? sectionLabels.task
     : route.section === "tags"
       ? sectionLabels.lib
@@ -1304,7 +1293,7 @@ function Workspace({ api }: { api: ApiClient }) {
       </Drawer>
       <CommandPalette isOpen={search} onOpenChange={setSearch} />
       <FileDrop />
-      <ProgressArea reader={!!route.literature && route.section !== "web"} />
+      <ProgressArea reader={!!route.literature} />
     </ShellContext.Provider>
   );
 }

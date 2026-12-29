@@ -14,8 +14,8 @@ import {
   useRowSave,
 } from "../../components/index.js";
 import { record } from "../../data/wire.js";
+import { navigate } from "../../data/url.js";
 import { errorMessage } from "../../strings.js";
-import { openTaskPage } from "../tasks/TaskPage.js";
 import { SourceDirectoryPanel } from "../sources/SourceDirectory.js";
 import { ConfigSwitchRow } from "./ConfigRows.js";
 import { field, text, useSettingsConfiguration } from "./configuration.js";
@@ -134,7 +134,12 @@ export function AcquireSettings() {
           <Button
             variant="text"
             size="compact"
-            onPress={() => openTaskPage("stats")}
+            onPress={() =>
+              navigate(
+                { view: "stats", literature: null },
+                { clearSource: true },
+              )
+            }
           >
             来源统计
           </Button>

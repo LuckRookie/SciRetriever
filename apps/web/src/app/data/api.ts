@@ -255,7 +255,9 @@ export class ApiClient {
         pathname,
       ) ||
         // An attachment's bytes (ADR 0080) go the same way.
-        /^\/api\/v1\/query\/attachment-bytes\/[^/]+\/[^/]+$/u.test(pathname));
+        /^\/api\/v1\/query\/attachment-bytes\/[^/]+\/[^/]+$/u.test(pathname) ||
+        // What an Agent saw before a step (ADR 0090), too.
+        /^\/api\/v1\/query\/browser-frames\/[^/]+\/[^/]+$/u.test(pathname));
     if (materialGet && this.kind === "workspace" && this.clientId)
       headers.set("X-Sciretriever-Client-Id", this.clientId);
     if (this.csrf)

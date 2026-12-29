@@ -1,90 +1,49 @@
 import { Fragment } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { RichTitle } from "../../components/index.js";
-import { rows } from "../../data/archive.js";
-import { activeLive, livePhrase, liveShort } from "../../data/live-steps.js";
+import { archiveQuery, rows } from "../../data/archive.js";
+import { activeLive, liveShort, type LiveStep } from "../../data/live-steps.js";
+import { pacedInterval } from "../../data/polling.js";
+import { useApi } from "../../data/query.js";
 import { record } from "../../data/wire.js";
-import { useTaskRun } from "./TaskRun.js";
-import { liveSteps, stepLines } from "./run-steps.js";
-import { ReadNow, useReadable } from "./RunReadable.js";
 
-const count = new Intl.NumberFormat("zh-CN");
-
-function useRunItems(id: string) {
-  const run = useTaskRun(id);
-  return run.data?.pages.flatMap((p) => (p ? rows(p) : [])) ?? [];
+/** What a running task is at, for the whole of it (`task-run`’s `active`). */
+function useActive(id: string, enabled: boolean) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ["tasks", "detail", id, "active"],
+    queryFn: async ({ signal }) => {
+      const run = await archiveQuery(
+        api,
+        "task-run",
+        { job_id: id, offset: 0, limit: 1 },
+        signal,
+      );
+      const active = run ? record(run, "task run").active : null;
+      return active ? record(active, "active") : null;
+    },
+    enabled,
+    refetchInterval: (query) => pacedInterval(query, 3000),
+  }).data;
 }
-
-/**
- * A one-paper task in progress (page specs “进行中”): the step it is on, a
- * bar by pages or an indeterminate one, the steps of this run in a line, and
- * what can be read already. Without a step yet (or a run with no steps) it
- * says only that it is working.
- */
-export function PaperNow({ id, now }: { id: string; now: number }) {
-  const item = useRunItems(id)[0];
-  const readable = useReadable(item, true);
-  const parts = item ? stepLines(item, false) : [],
-    lives = liveSteps(parts),
-    // The bar follows the first step at work; the steps' line is its material's.
-    live = lives[0],
-    part = parts.find((p) => p.steps.some((s) => s.live));
-  if (!part || !live)
-    return (
-      <>
-        <p className="task-summary-headline">正在处理</p>
-        <ReadNow readable={readable} task={id} />
-      </>
-    );
-  return (
-    <>
-      <p className="task-summary-headline">{livePhrase(lives, now)}</p>
-      <span
-        className="task-summary-progress"
-        aria-hidden="true"
-        data-indeterminate={live.pages ? undefined : ""}
-      >
-        <i
-          style={
-            live.pages
-              ? { width: `${(live.pages.done / live.pages.total) * 100}%` }
-              : undefined
-          }
-        />
-      </span>
-      <p className="task-summary-steps" aria-label="各步">
-        {part.steps.map((s, i) => (
-          <Fragment key={s.step}>
-            {i ? <span className="task-summary-step-gap"> › </span> : null}
-            <span data-status={s.live ? "live" : s.status}>
-              {s.name}
-              {s.failed ? (
-                <span className="problem-label"> {s.text}</span>
-              ) : s.status === "done" || s.status === "unavailable" ? (
-                s.text && ` ${s.text}`
-              ) : null}
-            </span>
-          </Fragment>
-        ))}
-      </p>
-      <ReadNow readable={readable} task={id} />
-    </>
-  );
+/** The steps a task over one paper is on. */
+export function useRunNow(id: string, enabled: boolean): LiveStep[] {
+  const active = useActive(id, enabled);
+  const first = enabled && active ? rows(active)[0] : undefined;
+  return first ? activeLive(first).lives : [];
 }
 
 /**
  * “正在：《标题》 校对 5 / 18 页 · 《标题》 翻译、对应译文 · 等 2 篇” for a task over many
- * papers, from the whole task's targets at work (task-run's `active`), not
- * from the page of papers loaded below.
+ * papers: at most three, whichever page of the papers is loaded.
  */
 export function PapersNow({ id }: { id: string }) {
-  const run = useTaskRun(id);
-  const first = run.data?.pages[0];
-  const active = first?.active ? record(first.active, "active") : null;
-  const named = active ? rows(active).map(activeLive) : [];
+  const active = useActive(id, true);
+  const named = active ? rows(active).slice(0, 3).map(activeLive) : [];
   if (!active || !named.length) return null;
   const rest = Number(active.count) - named.length;
   return (
-    <p className="task-summary-doing">
+    <p className="task-doing">
       正在：
       {named.map(({ title, lives }, i) => (
         <Fragment key={i}>
@@ -92,7 +51,7 @@ export function PapersNow({ id }: { id: string }) {
           {lives.map(liveShort).join("、")}
         </Fragment>
       ))}
-      {rest > 0 ? ` · 等 ${count.format(rest)} 篇` : null}
+      {rest > 0 ? ` · 等 ${rest.toLocaleString()} 篇` : null}
     </p>
   );
 }

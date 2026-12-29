@@ -76,7 +76,7 @@ export function ReadNow({
   const shell = useShell();
   if (!readable) return null;
   return (
-    <p className="task-summary-readable">
+    <p className="process-readable">
       {readablePhrase(readable.level)}
       <Button
         variant="text"

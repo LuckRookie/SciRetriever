@@ -225,7 +225,7 @@
     display: flex;
     align-items: center;
   }
-  /* Snug: “任务” and “2 进行中 · 6 解析待补” in the sidebar's width. */
+  /* Snug: “任务” and “2 进行中 · 6 需处理” in the sidebar's width. */
   .navigation .navigation-task > .ui-button:first-child {
     flex: 1;
     min-width: 0;

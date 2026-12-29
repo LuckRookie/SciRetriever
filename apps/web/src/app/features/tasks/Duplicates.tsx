@@ -26,9 +26,9 @@ import {
 import { navigate } from "../../data/url.js";
 import { trackTask } from "../../data/progress-tasks.js";
 import { record, type JsonRecord } from "../../data/wire.js";
-import { errorMessage } from "../../strings.js";
+import { errorMessage, sectionLabels } from "../../strings.js";
 import { MaterialLevelBadge } from "../bibliography/material-level.js";
-import { TaskPage } from "./TaskPage.js";
+import { SubPage } from "./SubPage.js";
 import "./duplicates.css";
 
 /** One side of a pair (product interface “疑似重复：扫库” `DuplicateSide`). */
@@ -349,7 +349,7 @@ function ScanSummary({
 }
 
 /**
- * 疑似重复, a tab of 任务 after 解析待补 (page specs “疑似重复”; ADR 0079 §2):
+ * 疑似重复, a page of its own from “⋯” of 任务 (page specs “疑似重复”; ADR 0079 §2):
  * a scan of the whole library, on request, lists pairs that may be one
  * paper; each pair side by side, and “保留这一篇” merges the other into it.
  * A pair that is not one paper needs nothing: there is no “不是重复”.
@@ -435,7 +435,14 @@ export default function Duplicates() {
   const pairs = pages.flatMap((page) => page.items);
   const more = !!pages.at(-1)?.next_cursor;
   return (
-    <TaskPage tab="dups" className="feature-page dups-page">
+    <SubPage
+      title={sectionLabels.dups}
+      back={{
+        label: "任务",
+        go: () => navigate({ view: "task" }, { clearSource: true }),
+      }}
+      className="dups-page"
+    >
       <div className="dups-toolbar">
         <Button
           isDisabled={scanning || scan.isPending}
@@ -509,6 +516,6 @@ export default function Duplicates() {
           }
         />
       ) : null}
-    </TaskPage>
+    </SubPage>
   );
 }

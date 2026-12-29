@@ -77,12 +77,3 @@ export function valueCheckTone(status: string): StatusTone {
   if (status === "not-found") return "problem";
   return "other";
 }
-
-/**
- * Rule 4: a progress bar is ink while it runs, green once complete and red
- * when it failed; no tone keeps the ink.
- */
-export function progressTone(status: string): StatusTone | undefined {
-  const tone = taskTone(status);
-  return tone === "done" || tone === "problem" ? tone : undefined;
-}

@@ -30,7 +30,7 @@ export const canonicalStep = (step: unknown) =>
 /** A step's own name, “校对”. */
 export const stepName = (step: string): string =>
   archiveStrings.steps[step as keyof typeof archiveStrings.steps] ?? "处理";
-/** A step as “正在 …” says it, where its own name is a noun (“译文对应”). */
+/** A step as “正在 …” says it, where its own name is a noun (“译文对照”). */
 const LIVE_NAMES: Readonly<Record<string, string>> = {
   parse: "解析 PDF",
   render: "发布全文",

@@ -61,13 +61,11 @@ export function CitationSources({
 }) {
   if (!sources.length) return null;
   return (
-    <section className="task-papers citation-sources" aria-label="来源">
+    <section className="citation-sources" aria-label="来源状态">
       <h3>
-        来源
+        来源状态
         {truncated ? (
-          <span className="task-papers-note">
-            只列出前 {count.format(sources.length)} 个来源
-          </span>
+          <small>只列出前 {count.format(sources.length)} 个来源</small>
         ) : null}
       </h3>
       <ul>

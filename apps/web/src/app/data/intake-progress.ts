@@ -555,7 +555,7 @@ function stillSending(batch: IntakeBatchSummary): boolean {
   );
 }
 /** This page is sending the batch's files now: its item has not ended. */
-export function sendingHere(
+function sendingHere(
   batch: string,
   store: ProgressStore = shellProgress,
 ): boolean {
@@ -563,7 +563,7 @@ export function sendingHere(
   return !!item && !isEnded(item);
 }
 /**
- * “已中断” (page specs “进行中”, “任务与 Agent 会话”): files sent from a web
+ * “已中断” (page specs “进行中”, “任务”): files sent from a web
  * page, nothing recognized, and this page not sending them, so the page
  * that sent them was closed. Not in progress: it waits for “入库已上传的
  * 文件” or “取消”. Files still sent by another client (an Agent, the CLI)

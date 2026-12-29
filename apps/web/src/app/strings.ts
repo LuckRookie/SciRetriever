@@ -10,7 +10,6 @@ import {
 
 export const sectionLabels = {
   lib: "文献库",
-  archive: "解析待补",
   dups: "疑似重复",
   tags: "标签词表",
   snapshots: "快照",
@@ -19,8 +18,6 @@ export const sectionLabels = {
   syn: "综合",
   ext: "算子",
   task: "任务",
-  web: "浏览器",
-  agent: "Agent 会话",
   stats: "来源统计",
   set: "设置",
   lab: "交互实验台",
@@ -68,7 +65,6 @@ export function errorMessage(error: unknown): string {
 export const archiveStrings = {
   metadata: "字段与来源",
   empty: "无需处理的问题",
-  stats: "解析全文的用量",
   snapshot: "快照",
   createSnapshot: (selected: number) =>
     selected ? `从已选 ${selected} 篇生成快照` : "从当前筛选生成快照",
@@ -83,13 +79,13 @@ export const archiveStrings = {
     proofread: "校对",
     render: "全文发布",
     translate: "翻译",
-    align: "译文对应",
-    layers: "分层",
+    align: "译文对照",
+    layers: "要点",
     document: "全文发布（旧流程）",
     structure: "章节结构（旧流程）",
     metadata: "书目",
-    references: "引用关系",
-    tags: "文献标签",
+    references: "参考文献",
+    tags: "标签",
   },
 } as const;
 
@@ -103,16 +99,6 @@ export const dropReasons: Readonly<Record<string, string>> = {
   decoration: "装饰性内容",
 };
 
-/** Why a processing task left a paper untouched, with what to do next. */
-export const skipReasons: Readonly<Record<string, string>> = {
-  "needs-parse": "尚未解析 PDF。请解析全文。",
-  "needs-pdf": "尚无 PDF，请获取或补充 PDF。",
-  blocked: "前置步骤尚未完成，暂不能处理。",
-  excluded: "文章性质为观点、评论、勘误或社论，不解析全文。",
-  // PDF acquisition settles a software item before any channel (page specs
-  // “获取任务详情”).
-  "software-item": "跳过 · 代码，不找 PDF",
-};
 /** Bibliography field names, as the edit view and the problems say them. */
 export const metadataFieldNames: Record<MetadataField, string> = {
   title: "标题",
@@ -132,7 +118,7 @@ export const metadataFieldNames: Record<MetadataField, string> = {
   keywords: "关键词",
 };
 /**
- * A problem as a short phrase (“解析服务连不上”), for group titles and the
+ * A problem as a short phrase (“解析服务没有运行”), for group titles and the
  * one line that says where a paper stopped; never the raw code. Null for a
  * code without a phrase of its own.
  */
@@ -151,7 +137,7 @@ export function problemPhrase(code: string): string | null {
         "primary-pdf": "获取 PDF",
         "tags-failed": "标签生成失败",
         "needs-parse": "尚未解析 PDF",
-        "parser-unavailable": "无法连接解析服务",
+        "parser-unavailable": "解析服务没有运行",
         "parse-failed": "PDF 解析未完成",
         "proofread-incomplete": "校对未完成",
         "correction-model-unconfigured": "尚未配置矫正模型",
@@ -185,7 +171,7 @@ export function problemPhrase(code: string): string | null {
         "translation-unavailable": "翻译时模型不可用",
         // Technical 04 §10.3, §10.5.
         "layers-incomplete": "概览与脉络的要点过少",
-        "layers-unavailable": "分层时模型不可用",
+        "layers-unavailable": "整理要点时模型不可用",
         "layers-translation-incomplete": "概览与脉络尚无译文",
       } as Record<string, string>
     )[code] ?? null
@@ -213,7 +199,7 @@ export function translationIssueHint(code: string): string | null {
     : code === "translation-unavailable"
       ? "全文仍可阅读，本文献尚无完整译文。模型可用后重做即可补全。"
       : code === "layers-incomplete"
-        ? "全文仍可阅读，本文献无概览与脉络：核对后保留的要点过少。重做将重新分层。"
+        ? "全文仍可阅读，本文献无概览与脉络：核对后保留的要点过少。重做将重新整理要点。"
         : code === "layers-unavailable"
           ? "全文仍可阅读，本文献尚无概览与脉络。模型可用后重做即可补全。"
           : code === "layers-translation-incomplete"
@@ -694,7 +680,7 @@ export function processorName(id: string): string {
 }
 
 /**
- * A session's step, named by what it was for (page specs “Agent 会话”):
+ * A session's step, named by what it was for (“模型原始记录”):
  * the subject's kind first (the operation or the archive step that called
  * the model), then the model role; never “Agent 处理”.
  */
@@ -709,18 +695,18 @@ const AGENT_STEP_NAMES: Readonly<Record<string, string>> = {
   metadata: "书目",
   "archive-metadata": "书目",
   "read-bibliography-from-text": "识别书目",
-  "archive-references": "引用关系",
-  tags: "文献标签",
-  "archive-tags": "文献标签",
-  tagging: "文献标签",
+  "archive-references": "参考文献",
+  tags: "标签",
+  "archive-tags": "标签",
+  tagging: "标签",
   "archive-consolidate": "词表整理",
   "tag-consolidation": "词表整理",
-  layers: "分层",
-  "archive-layers": "分层",
+  layers: "要点",
+  "archive-layers": "要点",
   translate: "翻译",
   "archive-translate": "翻译",
-  align: "译文对应",
-  "archive-align": "译文对应",
+  align: "译文对照",
+  "archive-align": "译文对照",
   "translation-selection": "划词翻译",
   "build-archive": "解析全文",
   "run-processor": "运行算子",
@@ -769,9 +755,9 @@ export function estimateStageName(kind: string) {
         proofread: "校对",
         render: "全文发布",
         translate: "翻译",
-        align: "译文对应",
-        layers: "分层",
-        references: "引用关系",
+        align: "译文对照",
+        layers: "要点",
+        references: "参考文献",
         structure: "结构",
         metadata: "书目",
         tags: "标签",
@@ -830,4 +816,28 @@ export function shortTime(value: unknown, now: Date = new Date()): string {
   if (date.getMonth() === now.getMonth() && date.getDate() === now.getDate())
     return clock;
   return `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+}
+/** “07:59”, for a list that says the day above. */
+export function clockTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "时间未知"
+    : `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+/** “07:59:53”: the steps of one paper follow each other within seconds. */
+export function secondTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "—"
+    : `${clockTime(value)}:${String(date.getSeconds()).padStart(2, "0")}`;
+}
+/** “今天”, “12月26日”, “2025年11月19日”: the head of a day's rows. */
+export function dayName(value: string, now: Date = new Date()): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "时间未知";
+  if (date.toDateString() === now.toDateString()) return "今天";
+  const day = `${date.getMonth() + 1}月${date.getDate()}日`;
+  return date.getFullYear() === now.getFullYear()
+    ? day
+    : `${date.getFullYear()}年${day}`;
 }

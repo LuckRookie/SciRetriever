@@ -11,9 +11,9 @@ import { useUrlState } from "../data/url.js";
 
 /**
  * The panels that stand at the window's right edge over the page: the
- * library's right column, the task detail panel, the reader's right panel.
+ * library's right column and the reader's right panel.
  */
-const SIDE_PANELS = ".library-preview, .task-panel, .reader-information";
+const SIDE_PANELS = ".library-preview, .reader-information";
 /** The area's width and its two margins: less room than this beside a panel, and it stays put. */
 const AREA_ROOM = 340 + 2 * 16;
 /**

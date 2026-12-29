@@ -32,7 +32,6 @@
     .ui-option,
     .ui-menu-item,
     .ui-choice,
-    .ui-master-item,
     .ui-clear,
     .ui-number-step,
     .ui-disclosure-trigger,
@@ -1254,25 +1253,6 @@
   .ui-skeleton > span:last-child {
     width: 60%;
   }
-  /* A card is a block (design core rule 1): a soft sunken ground, no frame
-     and no shadow; only floating things are white with a shadow. */
-  .ui-card {
-    --field-fill: var(--surface);
-    border-radius: var(--radius-lg);
-    padding: var(--space-4) var(--space-5);
-    background: var(--surface-sunken);
-  }
-  .ui-card > header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-    margin-bottom: var(--space-3);
-  }
-  .ui-card h2 {
-    margin: 0;
-    font-size: var(--text-literature);
-  }
   .ui-clipboard {
     position: fixed;
     left: -10000px;
@@ -1461,138 +1441,6 @@
     width: 100%;
   }
   .ui-definition-value {
-    color: var(--fg2);
-    font-size: var(--text-caption);
-  }
-  .ui-master-detail {
-    display: grid;
-    grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
-    height: max(440px, calc(100dvh - 220px));
-    border: 1px solid var(--line2);
-    border-radius: var(--radius-lg);
-    background: var(--surface);
-    overflow: hidden;
-  }
-  .ui-master {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    background: var(--surface-sunken);
-    border-right: 1px solid var(--line2);
-  }
-  .ui-master-toolbar {
-    display: grid;
-    gap: var(--space-2);
-    padding: var(--space-3);
-    border-bottom: 1px solid var(--line);
-  }
-  .ui-master-toolbar .ui-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  .ui-master-list {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    display: grid;
-    align-content: start;
-    gap: 2px;
-    padding: var(--space-2);
-  }
-  .ui-master-list > .ui-empty {
-    padding: var(--space-6) var(--space-3);
-  }
-  .ui-master-footer {
-    display: flex;
-    gap: var(--space-2);
-    justify-content: center;
-    padding: var(--space-2);
-    border-top: 1px solid var(--line);
-  }
-  .ui-master-item {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-md);
-    transition: var(--feedback);
-  }
-  .ui-master-item:hover {
-    background: var(--hover);
-  }
-  .ui-master-item[data-selected] {
-    background: var(--surface-raised);
-    box-shadow: var(--shadow-1);
-  }
-  .ui-master-item-text {
-    flex: 1;
-    min-width: 0;
-    display: grid;
-    gap: 2px;
-  }
-  .ui-master-item-open {
-    border: 0;
-    padding: 0;
-    background: transparent;
-    color: var(--fg);
-    font-size: var(--text-control);
-    font-weight: 500;
-    line-height: 1.4;
-    text-align: left;
-    overflow-wrap: anywhere;
-    cursor: pointer;
-  }
-  /* Stretch the title button over the item; leading controls stay above it. */
-  .ui-master-item-open::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: var(--radius-md);
-  }
-  .ui-master-item > :not(.ui-master-item-text) {
-    position: relative;
-    z-index: 1;
-  }
-  .ui-master-item-meta {
-    font-size: var(--text-caption);
-    color: var(--fg2);
-    overflow-wrap: anywhere;
-  }
-  .ui-detail {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    overflow: auto;
-    padding: var(--space-5) var(--space-6);
-  }
-  .ui-detail > .ui-empty:only-child {
-    margin: auto;
-  }
-  @media (max-width: 900px) {
-    .ui-master-detail {
-      grid-template-columns: minmax(0, 1fr);
-      height: auto;
-    }
-    .ui-master {
-      max-height: 50vh;
-      border-right: 0;
-      border-bottom: 1px solid var(--line2);
-    }
-    .ui-detail {
-      padding: var(--space-4);
-    }
-  }
-  .ui-page-note {
-    margin-top: var(--space-6);
-    padding-top: var(--space-3);
-    border-top: 1px solid var(--line);
     color: var(--fg2);
     font-size: var(--text-caption);
   }

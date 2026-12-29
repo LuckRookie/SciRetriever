@@ -3792,7 +3792,12 @@ const LibraryRow = memo(function LibraryRow({
                   variant="text"
                   size="compact"
                   onPress={() =>
-                    navigate({ view: "archive", literature: null })
+                    navigate({
+                      view: "task",
+                      literature: null,
+                      open: "incomplete",
+                      focusLiterature: item.literature.literature_id,
+                    })
                   }
                 >
                   查看问题

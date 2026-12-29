@@ -137,27 +137,6 @@ export function Skeleton({
     </div>
   );
 }
-export function Card({
-  title,
-  children,
-  action,
-}: {
-  title?: string;
-  children: ReactNode;
-  action?: ReactNode;
-}) {
-  return (
-    <section className="ui-card">
-      {title ? (
-        <header>
-          <h2>{title}</h2>
-          {action}
-        </header>
-      ) : null}
-      {children}
-    </section>
-  );
-}
 /** A titled page section whose content sits in a soft sunken block, like the library filter panel. */
 export function Section({
   title,
@@ -254,68 +233,6 @@ export function RichTitle({ parts }: { parts: readonly RichTitlePart[] }) {
         ),
       )}
     </>
-  );
-}
-export function PageNote({ children }: { children: ReactNode }) {
-  return <p className="ui-page-note">{children}</p>;
-}
-/** A list beside the selected item's detail, framed as one container with two visible panes. */
-export function MasterDetail({
-  label,
-  toolbar,
-  list,
-  footer,
-  detail,
-}: {
-  label: string;
-  toolbar?: ReactNode;
-  list: ReactNode;
-  footer?: ReactNode;
-  detail: ReactNode;
-}) {
-  return (
-    <div className="ui-master-detail">
-      <div className="ui-master" role="region" aria-label={label}>
-        {toolbar ? <div className="ui-master-toolbar">{toolbar}</div> : null}
-        <div className="ui-master-list">{list}</div>
-        {footer ? <div className="ui-master-footer">{footer}</div> : null}
-      </div>
-      <div className="ui-detail">{detail}</div>
-    </div>
-  );
-}
-/** The whole item is clickable, but only the title names the button. */
-export function MasterItem({
-  title,
-  meta,
-  badge,
-  leading,
-  selected = false,
-  onPress,
-}: {
-  title: ReactNode;
-  meta?: ReactNode;
-  badge?: ReactNode;
-  leading?: ReactNode;
-  selected?: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <div className="ui-master-item" data-selected={selected || undefined}>
-      {leading}
-      <div className="ui-master-item-text">
-        <button
-          type="button"
-          className="ui-master-item-open"
-          aria-current={selected || undefined}
-          onClick={onPress}
-        >
-          {title}
-        </button>
-        {meta ? <span className="ui-master-item-meta">{meta}</span> : null}
-      </div>
-      {badge}
-    </div>
   );
 }
 /** A copy the person pressed for; plain HTTP falls back to a selection copy. */

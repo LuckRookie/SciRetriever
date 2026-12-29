@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Button,
   Checkbox,
-  Disclosure,
   ErrorNotice,
   Menu,
   Select,
@@ -17,7 +16,7 @@ import { useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import { readLiterature, paperTitleParts } from "../../data/library.js";
 import { record } from "../../data/wire.js";
-import { navigate, useUrlState } from "../../data/url.js";
+import { navigate } from "../../data/url.js";
 import {
   archiveStrings,
   errorMessage,
@@ -33,7 +32,6 @@ import {
   paperSubject,
   trackTask,
 } from "../../data/progress-tasks.js";
-import { TaskPage } from "../tasks/TaskPage.js";
 import "./archive.css";
 function PaperName({ id }: { id: string }) {
   const api = useApi();
@@ -47,11 +45,58 @@ function PaperName({ id }: { id: string }) {
     </span>
   );
 }
-export default function Archive() {
+/**
+ * 重做 (technical 04 §6.8): the build again for these papers, the skipped
+ * steps done and what is done kept; followed in “进行中”. 忽略: the items
+ * leave the list, nothing made up for them.
+ */
+function useSettle() {
+  const action = useArchiveAction();
+  const settle = async (
+    ids: readonly string[],
+    resolution: "redo" | "acknowledge",
+    of: readonly string[],
+  ) => {
+    const papers = [...new Set(of)];
+    const request = {
+      name: "archive",
+      request: {
+        operation: "resolve",
+        request: { issue_ids: [...ids], resolution },
+      },
+    };
+    if (resolution === "acknowledge") {
+      await action.mutateAsync(request);
+      return;
+    }
+    await trackTask(
+      {
+        ...paperSubject("重做解析全文", papers),
+        stage: "排队中",
+        kind: "parse",
+        literatureIds: papers,
+      },
+      async () => answeredTask(await action.mutateAsync(request)),
+      {
+        noTask: "无需重做的步骤",
+        ending: () => ({
+          result: "已重做",
+          actions:
+            papers.length === 1 ? [openPaperAction(papers[0]!, "打开")] : [],
+        }),
+      },
+    );
+  };
+  return { action, settle };
+}
+/**
+ * “整理未完成” (page specs): the steps of the full text that were skipped, for
+ * papers that can be read; or everything open for the one paper in `focus`,
+ * opened from a step of a task (2-B6).
+ */
+export default function Incomplete({ focus }: { focus: string | null }) {
   const api = useApi(),
-    action = useArchiveAction();
-  // One paper's issues, opened from a task's “查看解析待补” (2-B6).
-  const focus = useUrlState().parameters.get("focusLiterature");
+    { action, settle } = useSettle();
   const [offset, setOffset] = useState(0),
     [reason, setReason] = useState(""),
     [selected, setSelected] = useState<ReadonlySet<string>>(new Set()),
@@ -69,7 +114,7 @@ export default function Archive() {
               offset,
               limit: 50,
               ...(reason ? { reason } : {}),
-              ...(focus ? { literature_id: focus } : {}),
+              ...(focus ? { literature_id: focus } : { readable_only: true }),
             },
           },
           signal,
@@ -78,87 +123,24 @@ export default function Archive() {
       ),
     refetchInterval: (query) => pacedInterval(query, 10000),
   });
-  const stats = useQuery({
-    queryKey: ["archive", "stats"],
-    queryFn: async ({ signal }) =>
-      record(
-        await archiveQuery(
-          api,
-          "archive",
-          { operation: "stats", request: {} },
-          signal,
-        ),
-        "archive stats",
-      ),
-  });
   const issues = query.data ? rows(query.data) : [],
-    groups = query.data ? rows(query.data, "groups") : [],
-    reasons = groups.map((g) => String(g.reason));
-  /**
-   * 重做 (technical 04 §6.8): the build again for these papers, the skipped
-   * steps done and what is done kept; followed in “进行中”. 忽略: the items
-   * leave the list, nothing made up for them.
-   */
+    groups = query.data ? rows(query.data, "groups") : [];
   const resolve = async (
     ids: readonly string[],
     resolution: "redo" | "acknowledge",
   ) => {
-    const papers = [
-      ...new Set(
-        issues
-          .filter((issue) => ids.includes(String(issue.issue_id)))
-          .map((issue) => String(issue.literature_id)),
-      ),
-    ];
-    const request = {
-      name: "archive",
-      request: {
-        operation: "resolve",
-        request: { issue_ids: [...ids], resolution },
-      },
-    };
-    if (resolution === "acknowledge") await action.mutateAsync(request);
-    else
-      await trackTask(
-        {
-          ...paperSubject("重做解析全文", papers),
-          stage: "排队中",
-          kind: "parse",
-          literatureIds: papers,
-        },
-        async () => answeredTask(await action.mutateAsync(request)),
-        {
-          noTask: "无需重做的步骤",
-          ending: () => ({
-            result: "已重做",
-            actions:
-              papers.length === 1 ? [openPaperAction(papers[0]!, "打开")] : [],
-          }),
-        },
-      );
-    setSelected((prior) => {
-      const next = new Set(prior);
-      for (const id of ids) next.delete(id);
-      return next;
-    });
+    await settle(
+      ids,
+      resolution,
+      issues
+        .filter((issue) => ids.includes(String(issue.issue_id)))
+        .map((issue) => String(issue.literature_id)),
+    );
+    setSelected((prior) => marked(prior, ids, false));
   };
-  const stepName = archiveStepName;
-  const byReason = [
-    ...issues
-      .reduce((map, issue) => {
-        // Different codes can share one problem; group by its phrase.
-        const key = issueTitle(
-          String(issue.reason),
-          stepName(String(issue.step)),
-        );
-        map.set(key, [...(map.get(key) ?? []), issue]);
-        return map;
-      }, new Map<string, typeof issues>())
-      .entries(),
-  ];
   const paging = offset > 0 || query.data?.next_offset != null;
   return (
-    <TaskPage tab="archive" className="feature-page archive-page">
+    <div className="archive-page">
       {query.error || action.error ? (
         <ErrorNotice
           message={errorMessage(query.error ?? action.error)}
@@ -180,17 +162,8 @@ export default function Archive() {
                 setOffset(0);
                 setSelected(new Set());
               }}
-              options={[
-                { value: "", label: "全部原因" },
-                ...[...new Set([reason, ...reasons])]
-                  .filter(Boolean)
-                  .map((value) => ({
-                    value,
-                    label: `${problemPhrase(value) ?? "其他问题"} · ${groups.find((g) => g.reason === value)?.count ?? 0}`,
-                  })),
-              ]}
+              options={reasonOptions(groups, reason)}
             />
-            {/* The count the page header carried before it became a tab of 任务. */}
             <span className="archive-count" role="status">
               共 {Number(query.data?.total_count ?? 0)} 项
             </span>
@@ -204,30 +177,13 @@ export default function Archive() {
               />
             ) : null}
             {selected.size ? (
-              <>
-                <Button
-                  isDisabled={action.isPending}
-                  onPress={() =>
-                    void resolve([...selected], "redo").catch(() => {})
-                  }
-                >
-                  重做 {selected.size.toLocaleString()} 项
-                </Button>
-                <Button
-                  variant="text"
-                  isDisabled={action.isPending}
-                  confirm={{
-                    title: `忽略 ${selected.size.toLocaleString()} 项？`,
-                    description: "所选条目将移出清单，缺少的内容不会补全。",
-                    confirmLabel: "忽略",
-                  }}
-                  onPress={() =>
-                    void resolve([...selected], "acknowledge").catch(() => {})
-                  }
-                >
-                  忽略 {selected.size.toLocaleString()} 项
-                </Button>
-              </>
+              <SelectedTools
+                count={selected.size}
+                pending={action.isPending}
+                onSettle={(resolution) =>
+                  void resolve([...selected], resolution).catch(() => {})
+                }
+              />
             ) : null}
           </div>
           {selected.size ? (
@@ -239,7 +195,7 @@ export default function Archive() {
             />
           ) : null}
           <div className="archive-issues" aria-label="需处理的问题列表">
-            {byReason.map(([group, items]) => (
+            {byProblem(issues).map(([group, items]) => (
               <section key={group} className="archive-group">
                 <GroupHead title={group} items={items} />
                 {items.map((issue) => {
@@ -249,15 +205,10 @@ export default function Archive() {
                     <IssueRow
                       key={key}
                       issue={issue}
-                      stepName={stepName(String(issue.step))}
+                      stepName={archiveStepName(String(issue.step))}
                       selected={selected.has(key)}
                       onSelect={(checked) =>
-                        setSelected((prior) => {
-                          const next = new Set(prior);
-                          if (checked) next.add(key);
-                          else next.delete(key);
-                          return next;
-                        })
+                        setSelected((prior) => marked(prior, [key], checked))
                       }
                       editing={editing === id}
                       pending={action.isPending}
@@ -276,79 +227,113 @@ export default function Archive() {
             ) : null}
           </div>
           {paging ? (
-            <div className="form-actions archive-paging">
-              <Button
-                variant="text"
-                isDisabled={offset === 0}
-                onPress={() => {
-                  setOffset(Math.max(0, offset - 50));
-                  setSelected(new Set());
-                }}
-              >
-                上一页
-              </Button>
-              <Button
-                variant="text"
-                isDisabled={query.data?.next_offset == null}
-                onPress={() => {
-                  setOffset(Number(query.data?.next_offset));
-                  setSelected(new Set());
-                }}
-              >
-                下一页
-              </Button>
-            </div>
+            <Paging
+              offset={offset}
+              next={query.data?.next_offset}
+              onMove={(to) => {
+                setOffset(to);
+                setSelected(new Set());
+              }}
+            />
           ) : null}
         </>
       )}
-      <Disclosure title={archiveStrings.stats}>
-        {stats.error ? (
-          <ErrorNotice message={errorMessage(stats.error)} />
-        ) : stats.data ? (
-          <>
-            <table className="archive-table">
-              <caption>各步骤实际执行用量</caption>
-              <thead>
-                <tr>
-                  <th>步骤</th>
-                  <th>执行次数</th>
-                  <th>耗时</th>
-                  <th>模型调用</th>
-                  <th>输入 / 输出 token</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows(stats.data, "steps").map((s) => (
-                  <tr key={String(s.step)}>
-                    <th>
-                      {archiveStrings.steps[
-                        String(s.step) as keyof typeof archiveStrings.steps
-                      ] ?? String(s.step)}
-                    </th>
-                    <td>{Number(s.executions)}</td>
-                    <td>{(Number(s.elapsed_ms) / 1000).toFixed(1)} 秒</td>
-                    <td>{Number(s.calls)}</td>
-                    <td>
-                      {Number(s.input_tokens).toLocaleString()} /{" "}
-                      {Number(s.output_tokens).toLocaleString()}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {rows(stats.data, "parsing").map((p, i) => (
-              <p key={i}>
-                解析方式 {String(p.profile)} · {Number(p.pages)} 页 ·{" "}
-                {(Number(p.elapsed_ms) / 1000).toFixed(1)} 秒 ·{" "}
-                {Number(p.executions)} 次
-              </p>
-            ))}
-          </>
-        ) : (
-          <Skeleton label="正在读取解析全文的统计" />
-        )}
-      </Disclosure>
-    </TaskPage>
+    </div>
+  );
+}
+/** The set with these in it, or out of it. */
+function marked(
+  set: ReadonlySet<string>,
+  ids: readonly string[],
+  chosen: boolean,
+): ReadonlySet<string> {
+  const next = new Set(set);
+  for (const id of ids)
+    if (chosen) next.add(id);
+    else next.delete(id);
+  return next;
+}
+/** The reasons there are, with their counts; the chosen one stays listed. */
+const reasonOptions = (
+  groups: readonly Record<string, unknown>[],
+  chosen: string,
+) => [
+  { value: "", label: "全部原因" },
+  ...[...new Set([chosen, ...groups.map((g) => String(g.reason))])]
+    .filter(Boolean)
+    .map((value) => ({
+      value,
+      label: `${problemPhrase(value) ?? "其他问题"} · ${String(groups.find((g) => g.reason === value)?.count ?? 0)}`,
+    })),
+];
+/** Different codes can share one problem: grouped by its phrase. */
+function byProblem(issues: readonly Record<string, unknown>[]) {
+  const groups = new Map<string, Record<string, unknown>[]>();
+  for (const issue of issues) {
+    const title = issueTitle(
+      String(issue.reason),
+      archiveStepName(String(issue.step)),
+    );
+    groups.set(title, [...(groups.get(title) ?? []), issue]);
+  }
+  return [...groups];
+}
+function Paging({
+  offset,
+  next,
+  onMove,
+}: {
+  offset: number;
+  next: unknown;
+  onMove: (offset: number) => void;
+}) {
+  return (
+    <div className="form-actions archive-paging">
+      <Button
+        variant="text"
+        isDisabled={offset === 0}
+        onPress={() => onMove(Math.max(0, offset - 50))}
+      >
+        上一页
+      </Button>
+      <Button
+        variant="text"
+        isDisabled={next == null}
+        onPress={() => onMove(Number(next))}
+      >
+        下一页
+      </Button>
+    </div>
+  );
+}
+function SelectedTools({
+  count,
+  pending,
+  onSettle,
+}: {
+  count: number;
+  pending: boolean;
+  onSettle: (resolution: "redo" | "acknowledge") => void;
+}) {
+  const items = `${count.toLocaleString()} 项`;
+  return (
+    <>
+      <Button isDisabled={pending} onPress={() => onSettle("redo")}>
+        重做 {items}
+      </Button>
+      <Button
+        variant="text"
+        isDisabled={pending}
+        confirm={{
+          title: `忽略 ${items}？`,
+          description: "所选条目将移出清单，缺少的内容不会补全。",
+          confirmLabel: "忽略",
+        }}
+        onPress={() => onSettle("acknowledge")}
+      >
+        忽略 {items}
+      </Button>
+    </>
   );
 }
 /** One paper's issues (2-B6): its title, and “显示全部” back to the whole list. */
@@ -386,10 +371,10 @@ function GroupHead({
   const copy = useCopyDiagnostics();
   return (
     <header>
-      <h2>
+      <h3>
         {title}
         <span>{items.length}</span>
-      </h2>
+      </h3>
       <Menu
         label="更多"
         iconOnly
@@ -488,16 +473,16 @@ function IssueRow({
         onChange={onSelect}
       />
       <div className="archive-issue-text">
-        <h3>
+        <h4>
           <PaperName id={id} />
-        </h3>
+        </h4>
         <p className="archive-issue-steps">{hint.steps}</p>
         <p className="ui-description">{hint.reading}</p>
       </div>
       <div className="archive-issue-actions">
         {step === "metadata" || step === "tags" ? (
           <Button size="compact" variant="text" onPress={onEdit}>
-            {step === "metadata" ? "补全书目" : "编辑文献标签"}
+            {step === "metadata" ? "补全书目" : "编辑标签"}
           </Button>
         ) : null}
         <Button size="compact" isDisabled={pending} onPress={onRedo}>

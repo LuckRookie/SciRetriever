@@ -49,14 +49,14 @@
   padding: 0 var(--space-2) var(--space-2);
   border-bottom: 1px solid var(--line);
 }
-.archive-group h2 {
+.archive-group h3 {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
   margin: 0;
   font: 600 var(--type-section) / 1.35 var(--sans);
 }
-.archive-group h2 > span {
+.archive-group h3 > span {
   font-size: var(--text-caption);
   font-weight: 400;
   color: var(--fg2);
@@ -81,7 +81,7 @@
 .archive-issue-text {
   min-width: 0;
 }
-.archive-issue h3 {
+.archive-issue h4 {
   margin: 0 0 2px;
   font: 500 var(--text-literature) / 1.4 var(--serif);
   overflow-wrap: anywhere;
@@ -204,21 +204,6 @@
   overflow-wrap: anywhere;
   margin-block: 8px;
 }
-.archive-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-variant-numeric: tabular-nums;
-}
-.archive-table th,
-.archive-table td {
-  padding: 12px;
-  text-align: start;
-  border-bottom: 1px solid var(--line);
-}
-.archive-table caption {
-  text-align: start;
-  margin-block: 16px;
-}
 .archive-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -237,10 +222,6 @@
   }
   .archive-split {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .archive-table {
-    display: block;
-    overflow: auto;
   }
   .archive-issue {
     gap: 8px;

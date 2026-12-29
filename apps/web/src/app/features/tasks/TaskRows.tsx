@@ -1,0 +1,388 @@
+import { useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { taskInitiator, type TaskListBatch } from "@sciretriever/contracts";
+import { Button, OutcomeRow } from "../../components/index.js";
+import { useApi } from "../../data/query.js";
+import { intakeRoute } from "../../data/imports.js";
+import { batchRuns, batchText } from "../../data/batch-text.js";
+import { elapsedText, isEnded, useProgress } from "../../data/progress.js";
+import {
+  ACTION_NAMES,
+  STOP_CONFIRM,
+  useTaskControl,
+} from "../../data/task-control.js";
+import { taskHref, type TaskEntry } from "../../data/task-page.js";
+import { PHASE_WORDS } from "../../data/intake-words.js";
+import {
+  initiatorName,
+  taskNameParts,
+  taskNameText,
+  TASK_KIND_NAMES,
+} from "../../data/task-text.js";
+import { taskCount, taskStage } from "../../data/task-words.js";
+import {
+  parserPaused,
+  quotaPaused,
+  QUOTA_PAUSE_NOTE,
+  taskActions,
+  taskNotStarted,
+  taskPaperId,
+  taskStateLabel,
+  type TaskAction,
+} from "../../data/tasks.js";
+import { addressOf, navigate } from "../../data/url.js";
+import { useNow } from "../../data/use-now.js";
+import { useShell } from "../../shell/context.js";
+import { clockTime, localTime, shortTime } from "../../strings.js";
+import { openBatch, useFolders } from "../library/Folders.js";
+import { rememberRow } from "./list-place.js";
+import { ResultText, TaskName, TaskResult } from "./TaskNames.js";
+
+type TaskOf = Extract<TaskEntry, { type: "task" }>;
+
+/** A text button of a row, named with its row for assistive tools. */
+function RowButton({
+  children,
+  of,
+  ...props
+}: {
+  children: string;
+  of: string;
+  onPress: () => void | Promise<void>;
+  confirm?: typeof STOP_CONFIRM;
+}) {
+  return (
+    <Button
+      variant="text"
+      size="compact"
+      aria-label={`${children}：${of}`}
+      {...props}
+    >
+      {children}
+    </Button>
+  );
+}
+function useRowControl(id: string) {
+  const control = useTaskControl(),
+    shell = useShell();
+  return async (action: TaskAction) => {
+    const notice = await control(id, action);
+    if (notice) shell.notify(notice);
+  };
+}
+const open = (
+  id: string,
+  to: { literature?: string; unsuccessful?: boolean } = {},
+) => {
+  rememberRow(id);
+  navigate({
+    task: id,
+    paper: null,
+    focusLiterature: to.literature ?? null,
+    papers: to.unsuccessful ? "unsuccessful" : null,
+  });
+};
+const rowName = (
+  { summary }: TaskOf,
+  counted: boolean,
+): Pick<Parameters<typeof OutcomeRow>[0], "name" | "label" | "tail"> => {
+  const parts = taskNameParts(summary, counted);
+  return {
+    name: <TaskName summary={summary} counted={counted} />,
+    label: taskNameText(parts),
+    ...(parts.title && parts.rest ? { tail: parts.rest } : {}),
+  };
+};
+
+/** A task that runs, waits its turn or is held (page specs “任务 · 进行中”). */
+export function CurrentTask({
+  entry,
+  watched,
+}: {
+  entry: TaskOf;
+  /** The papers its Agent has open in the browser now. */
+  watched: readonly string[];
+}) {
+  const { id, job, summary } = entry;
+  const act = useRowControl(id);
+  const running = summary.status === "running",
+    now = useNow(running);
+  // The step of a task over one paper is read by “进行中”, once for all.
+  const item = useProgress().items.find(
+    (one) => one.taskId === id && !isEnded(one),
+  );
+  const count = taskCount(job);
+  const stage = !running
+    ? (quotaPaused(job) && `${taskStateLabel(job)}，${QUOTA_PAUSE_NOTE}`) ||
+      taskStage(job)
+    : count
+      ? (count.text ??
+        `${count.done.toLocaleString()} / ${count.total.toLocaleString()}${count.published === undefined ? "" : ` · 全文 ${count.published.toLocaleString()}`}`)
+      : (item?.stage ??
+        (summary.result.type === "discovery"
+          ? PHASE_WORDS.discovering
+          : taskStage(job)));
+  const started = Date.parse(String(job.started_at ?? summary.created_at));
+  const name = rowName(entry, true);
+  const actions = taskActions({
+    status: summary.status,
+    start_requested: job.start_requested,
+    pause_reason: job.pause_reason,
+  }).filter((action) => action !== "pause");
+  return (
+    <OutcomeRow
+      item={id}
+      {...name}
+      href={taskHref(id)}
+      onOpen={() => open(id)}
+      result={
+        taskNotStarted(job)
+          ? taskStateLabel(job)
+          : watched.length
+            ? `${stage} · 浏览器中 ${watched.length.toLocaleString()} 篇`
+            : stage
+      }
+      progress={running ? (count ?? item?.count ?? null) : null}
+      by={initiatorName(summary.initiator)}
+      at={running ? elapsedText(now - started) : shortTime(summary.created_at)}
+      atTitle={localTime(summary.created_at)}
+      actions={
+        <>
+          {watched.length ? (
+            <RowButton
+              of={name.label}
+              onPress={() => open(id, { literature: watched[0]! })}
+            >
+              观看 Agent
+            </RowButton>
+          ) : null}
+          {actions.map((action) => (
+            <RowButton
+              key={action}
+              of={name.label}
+              {...(action === "cancel" ? { confirm: STOP_CONFIRM } : {})}
+              onPress={() => act(action)}
+            >
+              {ACTION_NAMES[action]}
+            </RowButton>
+          ))}
+        </>
+      }
+    />
+  );
+}
+/** Held by a person, a quota or a service: after what runs. */
+export const isHeldTask = ({ summary, job }: TaskOf) =>
+  summary.status === "paused" || parserPaused(job) || taskNotStarted(job);
+
+/** What can be done about a task that has ended; mostly nothing. */
+function pastAction(entry: TaskOf): ReactNode {
+  const { id, job, summary } = entry,
+    { result, status } = summary;
+  const label = rowName(entry, false).label;
+  if (result.type === "pdf" && result.not_found > 0)
+    return (
+      <RowButton of={label} onPress={() => open(id, { unsuccessful: true })}>
+        补 PDF
+      </RowButton>
+    );
+  if (status === "failed" || status === "interrupted")
+    return <Again id={id} of={label} interrupted={status === "interrupted"} />;
+  if (result.type === "duplicates" && result.pairs > 0)
+    return (
+      <RowButton
+        of={label}
+        onPress={() =>
+          navigate({ view: "dups", task: null }, { clearSource: true })
+        }
+      >
+        查看
+      </RowButton>
+    );
+  const paper = taskPaperId(job);
+  if (paper && status === "completed" && summary.kind === "full-text")
+    return <Read paper={paper} of={label} />;
+  return null;
+}
+function Again({
+  id,
+  of,
+  interrupted,
+}: {
+  id: string;
+  of: string;
+  interrupted: boolean;
+}) {
+  const act = useRowControl(id);
+  return (
+    <RowButton of={of} onPress={() => act(interrupted ? "resume" : "retry")}>
+      {interrupted ? "继续" : "重试"}
+    </RowButton>
+  );
+}
+function Read({ paper, of }: { paper: string; of: string }) {
+  const shell = useShell();
+  return (
+    <RowButton of={of} onPress={() => shell.openPaper(paper, "doc")}>
+      打开阅读
+    </RowButton>
+  );
+}
+/** A task that has ended, by what came of it. */
+export function PastTask({ entry }: { entry: TaskOf }) {
+  const { id, summary, at } = entry;
+  return (
+    <OutcomeRow
+      item={id}
+      {...rowName(entry, false)}
+      href={taskHref(id)}
+      onOpen={() => open(id)}
+      result={<TaskResult summary={summary} />}
+      by={initiatorName(summary.initiator)}
+      at={clockTime(at)}
+      atTitle={localTime(at)}
+      actions={pastAction(entry)}
+    />
+  );
+}
+
+/** Topic discoveries one after another, folded into one line. */
+export function MergedDiscoveries({ entries }: { entries: readonly TaskOf[] }) {
+  const [shown, setShown] = useState(false);
+  const [first] = entries,
+    last = entries.at(-1);
+  if (!first || !last) return null;
+  // Named by the words searched first; the list is newest first.
+  const query = last.summary.subject.query ?? "";
+  const found = entries.reduce(
+    (sum, { summary: { result } }) =>
+      sum + (result.type === "discovery" ? (result.new ?? 0) : 0),
+    0,
+  );
+  const label = `${TASK_KIND_NAMES["topic-discovery"]} · “${query}”`;
+  return (
+    <>
+      <OutcomeRow
+        item={`group:${last.id}`}
+        name={label}
+        label={`${label} 等 ${entries.length} 次`}
+        tail={`等 ${entries.length} 次`}
+        href={taskHref(last.id)}
+        onOpen={() => setShown(!shown)}
+        result={
+          found ? `文献池新增 ${found.toLocaleString()} 篇` : "文献池无新增"
+        }
+        by={initiatorName(first.summary.initiator)}
+        at={clockTime(first.at)}
+        atTitle={localTime(first.at)}
+        actions={
+          <Button
+            variant="text"
+            size="compact"
+            aria-expanded={shown}
+            aria-label={`${shown ? "收起" : "展开"}：${label}`}
+            onPress={() => setShown(!shown)}
+          >
+            {shown ? "收起" : "展开"}
+          </Button>
+        }
+      />
+      {shown
+        ? entries.map((entry) => <PastTask key={entry.id} entry={entry} />)
+        : null}
+    </>
+  );
+}
+
+/** An import among the tasks; it opens its own page. */
+export function BatchEntry({
+  row: { batch, sending_stopped },
+  at,
+  past = false,
+}: {
+  row: TaskListBatch;
+  at: string;
+  past?: boolean;
+}) {
+  const api = useApi(),
+    queries = useQueryClient();
+  const folders = useFolders().data?.items;
+  const own = useProgress().items.find(
+    (one) => one.batch === batch.batch_id && !isEnded(one),
+  );
+  const { phase, parts, count } = batchText(batch, {
+    stopped: sending_stopped,
+    here: !!own,
+    sent: own?.count ?? null,
+  });
+  const running = batchRuns(phase),
+    now = useNow(running);
+  const kind = TASK_KIND_NAMES.import,
+    label = `${kind} · ${batch.label}`;
+  const folder = folders?.find(
+    ({ folder_id }) => folder_id === batch.folder_ids[0],
+  );
+  const place = {
+    view: "disc",
+    session: batch.batch_id,
+    literature: null,
+    task: null,
+  };
+  const stops = phase === "importing";
+  const cancel = async () => {
+    await api.call(intakeRoute(batch.batch_id, "cancel"), {});
+    for (const key of ["library", "tasks", "intake"])
+      void queries.invalidateQueries({ queryKey: [key] });
+  };
+  return (
+    <OutcomeRow
+      item={batch.batch_id}
+      name={label}
+      label={label}
+      href={addressOf(place).search}
+      onOpen={() => {
+        rememberRow(batch.batch_id);
+        navigate(place);
+      }}
+      result={<ResultText parts={parts} />}
+      {...(folder ? { aside: `到「${folder.name}」` } : {})}
+      progress={count}
+      by={initiatorName(taskInitiator(batch.initiated_by))}
+      at={
+        running
+          ? elapsedText(now - Date.parse(batch.created_at))
+          : past
+            ? clockTime(at)
+            : shortTime(batch.created_at)
+      }
+      atTitle={localTime(past ? at : batch.created_at)}
+      actions={
+        !past ? (
+          <RowButton
+            of={label}
+            confirm={
+              stops
+                ? {
+                    title: "停止此批次？",
+                    description: "已入库的文献保留，其余不再入库。",
+                    confirmLabel: "停止",
+                  }
+                : {
+                    title: "取消本次导入？",
+                    description: "已上传的文件将删除，文献库中不保留任何内容。",
+                    confirmLabel: "取消导入",
+                  }
+            }
+            onPress={cancel}
+          >
+            {stops ? "停止" : "取消"}
+          </RowButton>
+        ) : past && batch.state !== "withdrawn" && batch.counts.hits > 0 ? (
+          <RowButton of={label} onPress={() => openBatch(batch.batch_id)}>
+            查看
+          </RowButton>
+        ) : null
+      }
+    />
+  );
+}

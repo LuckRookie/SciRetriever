@@ -1,103 +1,8 @@
 @layer pages {
-  .source-results {
-    display: grid;
-    gap: var(--space-4);
-    min-width: 0;
-  }
-  .source-results-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2) var(--space-4);
-  }
-  .source-results-summary {
-    margin: 0;
-    font-variant-numeric: tabular-nums;
-  }
-  .source-results-unrecorded {
-    margin: 0;
-    color: var(--fg2);
-  }
-  /* Name, bar, number: the number reads right after the bar, not in a far column. */
-  .source-bars {
-    display: grid;
-    gap: var(--space-2);
-    margin: 0;
-  }
-  .source-bars figcaption {
-    font-size: var(--text-secondary);
-    color: var(--fg2);
-  }
-  .source-bars ul {
-    display: grid;
-    gap: var(--space-2);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .source-bars li {
-    display: grid;
-    grid-template-columns: minmax(6em, 9em) minmax(0, 1fr) minmax(5.5em, auto);
-    align-items: center;
-    gap: var(--space-3);
-  }
-  .source-bar-name {
-    overflow-x: clip;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .source-bar-track {
-    position: relative;
-    height: 10px;
-  }
-  .source-bar-track > i {
-    position: absolute;
-    inset: 0 auto 0 0;
-    min-width: 2px;
-    border-radius: var(--radius-xs);
-    background: var(--chart-ink);
-  }
-  .source-bar-track > .source-bar-behind {
-    background: var(--chart-muted);
-  }
-  /* Rule 4: failures take the middle tone of the failure colour. */
-  .source-bars li[data-tone="failed"] .source-bar-track > i {
-    background: var(--chart-problem);
-  }
-  .source-bar-value {
-    font-size: var(--text-secondary);
-    font-variant-numeric: tabular-nums;
-    color: var(--fg2);
-    white-space: nowrap;
-  }
-  .source-results-empty {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-1) var(--space-4);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    font-size: var(--text-secondary);
-    color: var(--fg2);
-  }
-  .source-results-empty li {
-    display: inline-flex;
-    align-items: baseline;
-    gap: var(--space-1);
-  }
-  .source-running {
-    color: var(--fg3);
-  }
-  .source-results-table td,
-  .source-results-table th {
-    font-variant-numeric: tabular-nums;
-  }
-  .source-results-table thead th,
   .source-statistics thead th {
     white-space: nowrap;
   }
-  .source-results-table td .problem-label,
+
   .source-statistics td .problem-label {
     margin-left: var(--space-2);
   }
@@ -219,14 +124,6 @@
       display: block;
       font-size: var(--text-caption);
       color: var(--fg3);
-    }
-    .source-bars li {
-      grid-template-columns: minmax(0, 1fr) auto;
-      row-gap: var(--space-1);
-    }
-    .source-bar-track {
-      grid-column: 1 / -1;
-      grid-row: 2;
     }
   }
 }

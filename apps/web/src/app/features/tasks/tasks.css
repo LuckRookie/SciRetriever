@@ -1,68 +1,21 @@
 @layer pages {
-  .tasks-page {
+  .task-page {
     max-width: var(--page-max);
-    padding: var(--space-6) var(--page-gutter) var(--space-5);
+    padding: var(--space-6) var(--page-gutter) var(--space-7);
   }
-  .tasks-list {
-    display: grid;
-    gap: 2px;
+  /* A task's papers, its process and its picture have the window. */
+  .task-page-detail {
+    max-width: none;
   }
-  /* minmax(0, 1fr): one unbreakable line must not widen the whole panel past a narrow screen. */
-  .task-detail {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-4);
-  }
-  .task-detail h2 {
-    margin: 0;
-  }
-  .task-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  /* A refused control, said in words beside the controls. */
-  .task-notice {
-    margin: 0;
-    color: var(--fg2);
-    font-size: var(--text-caption);
-  }
-  .mapped-paper {
-    padding-block: var(--space-4);
-    border-bottom: 1px solid var(--line);
-  }
-  .mapped-paper strong {
-    overflow-wrap: anywhere;
-  }
-  /* The page's own action, then “⋯” with 浏览器, 全部 Agent 会话 and 来源统计. */
   .task-page-tools {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  /* The title sits where the other pages have it; under it, 浏览器 keeps
-     its sections apart. */
-  .task-page.browser-page {
-    gap: 0;
-  }
-  .browser-page > .task-subpage {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-5);
-  }
-  .tasks-toolbar {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-2) var(--space-4);
-    margin-bottom: var(--space-3);
+    gap: var(--space-3);
   }
-  .tasks-toolbar .ui-field {
-    width: 260px;
+  .task-page-tools .ui-field {
+    width: 220px;
   }
-  /* Toolbar fields keep their accessible name but show no label above. */
-  .tasks-toolbar .ui-label {
+  .task-page-tools .ui-label {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -70,68 +23,7 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .tasks-count {
-    margin-left: auto;
-    color: var(--fg2);
-    font-size: var(--text-caption);
-  }
-  .task-table {
-    width: 100%;
-  }
-  .task-table tbody tr {
-    cursor: pointer;
-    transition: var(--feedback);
-  }
-  .task-table tbody tr:hover,
-  .task-table tbody tr[data-selected] {
-    background: var(--hover);
-  }
-  .task-table tbody tr:hover {
-    transition: var(--feedback-hot);
-  }
-  .task-table .task-col-progress {
-    width: 200px;
-  }
-  .task-table th,
-  .task-table td:not(:first-child) {
-    white-space: nowrap;
-  }
-  /* With the detail panel open only task, progress and status remain. */
-  .tasks-page[data-panel="open"]
-    .task-table
-    :is(.task-col-actor, .task-col-time) {
-    display: none;
-  }
-  .tasks-page[data-panel="open"] .task-table .task-col-progress {
-    width: 140px;
-  }
-  .task-open {
-    border: 0;
-    padding: 0;
-    background: none;
-    color: var(--fg);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-  .task-open:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
-    border-radius: var(--radius-xs);
-  }
-  .task-time {
-    color: var(--fg2);
-    font-size: var(--text-caption);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .task-progress {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  /* 本月某类额度已用 80% (page specs “任务与 Agent 会话”): one quiet line a
-     kind under the page title, with its close. */
+  /* 本月某类额度已用 80%: one quiet line a kind, with its close. */
   .task-quota-warnings {
     display: grid;
     gap: var(--space-2);
@@ -148,312 +40,697 @@
     background: var(--surface-sunken);
     color: var(--fg2);
   }
-  .task-progress-track {
-    flex: 1;
-    height: 4px;
-    border-radius: var(--radius-pill);
-    background: var(--chart-muted);
-    overflow: hidden;
+
+  /* The list: 需处理, 进行中, 已结束, 整理未完成. */
+  .task-section {
+    margin-top: var(--space-6);
   }
-  /* Beside the open panel the two lanes' numbers leave no room for a bar. */
-  .tasks-page[data-panel="open"]
-    .task-progress[data-lanes]
-    .task-progress-track {
-    display: none;
+  .task-section-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-3);
+    min-height: var(--control-height);
   }
-  /* Ink while it runs; a finished or failed task's bar takes its status
-     tone (rule 4, `.ui-tone-fill`). */
-  .task-progress-track > i {
-    display: block;
-    height: 100%;
+  .task-section-head > h2 {
+    margin: 0;
+    font: 600 var(--type-section) / var(--lh-heading) var(--sans);
   }
-  .task-progress-track > i:not([data-tone]) {
-    background: var(--chart-ink);
+  .task-section-head > span {
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
   }
-  .tasks-page[data-panel="open"] {
-    padding-right: calc(560px + var(--space-6));
+  .task-section-head > .ui-button {
+    margin-inline-start: auto;
+    padding-inline: 0;
   }
-  .task-panel {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 20;
-    width: min(560px, 100%);
-    overflow-y: auto;
-    padding: var(--space-4) var(--space-5) var(--space-6);
-    background: var(--surface-raised);
-    box-shadow: var(--shadow-pop);
-    outline: none;
+  .task-day {
+    margin: var(--space-4) 0 0;
+    padding-inline: var(--space-2);
+    color: var(--fg2);
+    font: 400 var(--text-secondary) / var(--lh-control) var(--sans);
   }
-  .task-panel-header {
+  .task-queue {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: var(--space-3);
+    padding: var(--space-1) var(--space-2);
+    border-bottom: 1px solid var(--line);
+    color: var(--fg2);
+    font-size: var(--text-secondary);
   }
-  .task-panel-header h2 {
+  .task-queue .ui-button {
+    padding-inline: 0;
+  }
+  .task-earlier {
+    margin: var(--space-2) 0 0;
+    padding-inline: var(--space-2);
+  }
+
+  /* One cause a line; a red dot, what it stops, and the way out. */
+  .task-attention {
+    margin: var(--space-2) 0 0;
+    padding: 0 var(--space-4);
+    border-radius: var(--radius-lg);
+    background: var(--surface-sunken);
+    list-style: none;
+  }
+  .task-attention > li {
+    padding: var(--space-3) 0;
+  }
+  .task-attention > li + li {
+    border-top: 1px solid var(--line);
+  }
+  .task-attention-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-5);
+  }
+  .task-attention-line > :first-child {
+    flex: 1 1 280px;
+    position: relative;
+    min-width: 0;
+    padding-inline-start: 18px;
+  }
+  .task-attention-line > :first-child::before {
+    content: "";
+    position: absolute;
+    top: 0.6em;
+    left: 0;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--status-problem);
+  }
+  .task-attention h3 {
     margin: 0;
+    font: 600 var(--text-interface) / var(--lh-control) var(--sans);
+    overflow-wrap: anywhere;
   }
-  @media (max-width: 720px) {
-    .tasks-page {
-      padding: var(--space-5) var(--space-4);
+  .task-attention p {
+    margin: 0;
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
+  .task-attention-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+  }
+  .task-attention-actions > .ui-button[data-variant="text"] {
+    padding-inline: 0;
+  }
+  .task-attention-list {
+    max-height: 320px;
+    margin: var(--space-2) 0 0;
+    padding: 0 0 0 18px;
+    overflow: auto;
+    list-style: none;
+  }
+  .task-attention-list > li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-1) 0;
+  }
+  .task-attention-list button {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .task-attention-list button[data-literature] {
+    font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
+  }
+  .task-attention-list button:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .task-attention-list span {
+    flex: none;
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
+
+  /* A task: what it is and how it went, then its box. */
+  .task-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3) var(--space-5);
+    margin-bottom: var(--space-4);
+  }
+  .task-head > :first-child {
+    min-width: 0;
+  }
+  .task-head h1 {
+    margin: 0;
+    font: var(--title-weight) var(--type-page) / var(--lh-heading)
+      var(--title-face);
+    overflow-wrap: anywhere;
+  }
+  .task-head-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-1) var(--space-4);
+    margin: var(--space-2) 0 0;
+  }
+  .task-head-line .ui-outcome-result {
+    display: inline;
+  }
+  .task-head-line small,
+  .task-doing {
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .task-doing {
+    margin: var(--space-1) 0 0;
+  }
+  .task-head-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  /*
+   * Papers, process and picture. Narrow first: one under the other; from
+   * 720 px the papers stand at the left; from 1300 px three columns, each
+   * scrolling by itself in a box as high as the window leaves.
+   */
+  .task-box {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border: 1px solid var(--line2);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    overflow: clip;
+  }
+  .paper-list {
+    min-width: 0;
+    padding: var(--space-2);
+    background: var(--surface-sunken);
+  }
+  .paper-list > .ui-checkbox {
+    padding: var(--space-2);
+    font-size: var(--text-secondary);
+  }
+  .paper-list > ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .paper-list li > button {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px var(--space-3);
+    width: 100%;
+    padding: var(--space-3);
+    border: 0;
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .paper-list li > button:hover {
+    background: var(--hover-soft);
+  }
+  .paper-list li > button[aria-current] {
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-1);
+  }
+  .paper-list li > button:focus-visible,
+  .paper-process button.process-row:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .paper-list strong {
+    display: -webkit-box;
+    grid-column: 1 / -1;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
+    overflow-wrap: anywhere;
+  }
+  .paper-list span,
+  .paper-list small {
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .paper-list span[data-tone="problem"] {
+    color: var(--status-problem);
+  }
+  .paper-list span[data-tone="unavailable"] {
+    color: var(--status-unavailable);
+  }
+  .paper-list-more {
+    margin-inline: var(--space-1);
+  }
+  .task-process,
+  .task-picture {
+    min-width: 0;
+    padding: var(--space-4);
+  }
+  .task-picture {
+    border-top: 1px solid var(--line);
+  }
+  .task-box[data-wide] > :not(.task-picture) {
+    display: none;
+  }
+  .task-box[data-wide] > .task-picture {
+    grid-column: 1 / -1;
+    border: 0;
+  }
+  /* As large as the whole picture and its line still fit in the window. */
+  .task-box[data-wide] > .task-picture > * {
+    max-width: max(640px, calc((100dvh - 350px) * 1.6));
+    margin-inline: auto;
+  }
+  .paper-list-unfold.ui-button {
+    display: none;
+  }
+  /* A phone has one column: the picture is as wide as it gets. */
+  .picture-zoom.ui-button {
+    display: none;
+  }
+  @media (min-width: 720px) {
+    .picture-zoom.ui-button {
+      display: inline-flex;
     }
-    .tasks-toolbar .ui-field {
-      width: 100%;
+  }
+  @media (max-width: 719px) {
+    .task-head {
+      flex-wrap: wrap;
     }
-    .tasks-page[data-panel="open"] {
-      padding-right: var(--space-4);
-    }
-    .task-panel {
-      top: 0;
-    }
-    .task-table thead {
-      display: none;
-    }
-    .task-table,
-    .task-table tbody,
-    .task-table tr,
-    .task-table td {
-      display: block;
-    }
-    .task-table tr {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: var(--space-1) var(--space-3);
-      padding: var(--space-3) 0;
+    .paper-list {
       border-bottom: 1px solid var(--line);
     }
-    .task-table td {
+    .paper-list:not([data-folded]) > ul {
+      max-height: 60dvh;
+      overflow: auto;
+    }
+    .paper-list[data-folded] > :not(ul, .paper-list-unfold),
+    .paper-list[data-folded] li:not(:has([aria-current])) {
+      display: none;
+    }
+    .paper-list-unfold.ui-button {
+      display: inline-flex;
+    }
+    .task-page {
+      padding: var(--space-5) var(--space-4) var(--space-6);
+    }
+    .task-page-tools {
+      width: 100%;
+    }
+    .task-page-tools .ui-field {
+      width: 100%;
+    }
+  }
+  @media (min-width: 720px) {
+    .task-box:not([data-single], [data-wide]) {
+      grid-template-columns: 272px minmax(0, 1fr);
+      grid-template-rows: auto 1fr;
+    }
+    .task-box:not([data-single]) > .paper-list {
+      grid-row: 1 / span 2;
+      max-height: 100%;
+      border-inline-end: 1px solid var(--line2);
+    }
+    .task-box:not([data-single], [data-wide]) > :not(.paper-list) {
+      grid-column: 2;
+    }
+  }
+  @media (min-width: 1300px) {
+    .task-box {
+      min-height: 480px;
+      height: calc(100dvh - 232px);
+    }
+    .task-box > * {
+      min-height: 0;
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+    .task-box:not([data-single], [data-wide]) {
+      grid-template-columns: 350px minmax(360px, 470px) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+    .task-box[data-single]:not([data-wide]) {
+      grid-template-columns: minmax(360px, 470px) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+    .task-box:not([data-single]) > .paper-list {
+      grid-row: 1;
+    }
+    .task-box:not([data-single], [data-wide]) > .task-picture {
+      grid-column: 3;
+    }
+    .task-box:not([data-wide]) > .task-picture {
+      border-top: 0;
+      border-inline-start: 1px solid var(--line);
+    }
+    .task-box:not([data-single]) > .task-process[data-alone] {
+      grid-column: 2 / -1;
+    }
+    .task-box[data-single] > .task-process[data-alone] {
+      grid-column: 1 / -1;
+    }
+    /* One paper's steps need no box of their own. */
+    .task-box[data-single][data-kind="steps"],
+    .task-box[data-single]:has(> .task-process[data-alone]) {
+      min-height: 0;
+      height: auto;
+      border: 0;
+    }
+    .task-box[data-single][data-kind="steps"] > .task-process,
+    .task-box[data-single] > .task-process[data-alone] {
+      max-width: calc(var(--page-max) - 2 * var(--page-gutter));
+      padding: 0;
+    }
+  }
+
+  /* What was done, by time. */
+  .paper-process {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-5);
+  }
+  .paper-process > section > h3 {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin: 0 0 var(--space-1);
+    font: 600 var(--text-interface) / var(--lh-control) var(--sans);
+  }
+  .paper-process h3 > small {
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  .paper-process > section {
+    max-width: 720px;
+  }
+  .paper-process > section > ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .process-row {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr) auto;
+    gap: 0 var(--space-2);
+    align-items: baseline;
+    width: 100%;
+    padding: var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    text-align: start;
+  }
+  button.process-row {
+    cursor: pointer;
+  }
+  button.process-row:hover {
+    background: var(--hover-soft);
+  }
+  button.process-row[aria-current] {
+    background: var(--t-blue-bg);
+  }
+  .process-row > time,
+  .process-row small,
+  .process-row > p {
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .process-row > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .process-row > p {
+    grid-column: 2 / -1;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .process-note,
+  .process-readable {
+    margin: 0;
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
+  .process-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2) var(--space-4);
+  }
+  .process-foot:empty {
+    display: none;
+  }
+  .process-foot > .ui-button {
+    padding-inline: 0;
+  }
+  .process-foot > .model-record {
+    min-width: 0;
+  }
+  .process-foot > .model-record[data-open] {
+    flex: 1 0 100%;
+  }
+
+  /* Why it did not succeed, and what can be done. */
+  .task-cause {
+    padding: var(--space-3) var(--space-4) var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--status-problem-bg);
+  }
+  .task-cause[data-tone="unavailable"] {
+    background: var(--status-unavailable-bg);
+  }
+  .paper-process > .task-cause > h3 {
+    margin: 0;
+  }
+  .task-cause > p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .task-cause-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+  .task-cause-actions:empty {
+    display: none;
+  }
+
+  /* The picture of a step, and a ring where it pressed. */
+  .step-picture {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+  .step-picture-frame {
+    position: relative;
+    overflow: clip;
+    background: var(--surface-raised);
+  }
+  .step-picture-frame > img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .step-picture-frame > p {
+    display: grid;
+    place-content: center;
+    height: 100%;
+    margin: 0;
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
+  .step-picture-ring {
+    position: absolute;
+    width: 44px;
+    height: 44px;
+    margin: -22px 0 0 -22px;
+    border: 3px solid var(--blue);
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--blue) 12%, transparent);
+    pointer-events: none;
+  }
+  .step-picture-ring > b {
+    position: absolute;
+    top: 50%;
+    left: calc(100% + var(--space-2));
+    max-width: 260px;
+    padding: 2px var(--space-2);
+    overflow-x: clip;
+    border-radius: var(--radius-sm);
+    background: var(--fg);
+    color: var(--surface);
+    font: 400 var(--text-secondary) / var(--lh-control) var(--sans);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transform: translateY(-50%);
+  }
+  .step-picture-ring[data-side="left"] > b {
+    right: calc(100% + var(--space-2));
+    left: auto;
+  }
+
+  /* A line for each step of a full text, or each source of a search. */
+  .step-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  .step-table th,
+  .step-table td {
+    padding: var(--space-3) var(--space-2);
+    border-bottom: 1px solid var(--line);
+    font-weight: 400;
+    text-align: start;
+    vertical-align: baseline;
+  }
+  .step-table:not([data-discovery]) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .step-table thead th {
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
+  .step-table th[scope="row"] {
+    width: 9em;
+  }
+  .step-table[data-discovery] th[scope="row"] {
+    width: 14em;
+  }
+  .step-table small {
+    color: var(--fg2);
+  }
+  .step-table tbody > tr[data-status="pending"] > * {
+    color: var(--fg2);
+  }
+  .step-table em {
+    color: var(--status-problem);
+    font-style: normal;
+  }
+  .step-table [data-tone="quiet"] {
+    color: var(--fg2);
+  }
+  .step-table [data-tone="problem"] {
+    color: var(--status-problem);
+  }
+  .step-table:not([data-discovery]) td:nth-child(3) {
+    width: 8em;
+  }
+  .step-table:not([data-discovery]) td:nth-child(4) {
+    width: 7em;
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+    text-align: end;
+    white-space: nowrap;
+  }
+  .step-table .ui-button {
+    min-height: 0;
+    height: auto;
+    padding: 0;
+  }
+  @media (max-width: 719px) {
+    .step-table:not([data-discovery]) tbody > tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      padding: var(--space-2) 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .step-table:not([data-discovery]) tbody > tr > * {
+      width: auto;
       padding: 0;
       border: 0;
     }
-    .task-table td:nth-child(1) {
-      grid-column: 1 / -1;
+    .step-table:not([data-discovery]) td:nth-child(2) {
+      grid-row: 2;
+      grid-column: 1;
     }
-    .task-table .task-col-progress {
-      width: auto;
+    .step-table:not([data-discovery]) td:nth-child(3) {
+      grid-row: 2;
+      grid-column: 2;
     }
-    /* A card has no columns to hold open, so missing values simply drop out. */
-    .task-table td:has(> .task-empty:only-child) {
-      display: none;
+    .step-table:not([data-discovery]) td:nth-child(4) {
+      grid-row: 1;
+      grid-column: 2;
     }
   }
-  /* Task details open with a summary: status and time, then how it went. */
-  .task-detail-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2) var(--space-3);
-  }
-  .task-summary {
+
+  /* What a task did as a whole. */
+  .task-whole {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-3);
+    justify-items: start;
+    gap: var(--space-5);
+    max-width: calc(var(--page-max) - 2 * var(--page-gutter));
+    margin-top: var(--space-5);
   }
-  .task-summary-time {
-    margin: 0;
-    color: var(--fg2);
-    font-size: var(--text-caption);
-    font-variant-numeric: tabular-nums;
-  }
-  .task-summary-time span {
-    color: var(--fg3);
-  }
-  .ui-block.task-summary-block {
-    display: grid;
-    gap: var(--space-3);
-    padding: var(--space-4) var(--space-5);
-  }
-  .task-summary-headline {
-    margin: 0;
-    font: 600 var(--type-section) / var(--lh-heading) var(--sans);
-    font-variant-numeric: tabular-nums;
-  }
-  /* One proportion bar: each channel an ink shade, papers not obtained hatched. */
-  .task-split {
-    display: flex;
-    gap: 2px;
-    height: 10px;
-    border-radius: var(--radius-pill);
-    overflow: hidden;
-    background: var(--chart-muted);
-  }
-  .task-split > i,
-  .task-split-legend i {
-    display: block;
-    background: var(--fg);
-  }
-  .task-split > i[data-missed],
-  .task-split-legend i[data-missed] {
-    background: repeating-linear-gradient(
-      135deg,
-      var(--chart-problem) 0 1.5px,
-      transparent 1.5px 4.5px
-    );
-  }
-  .task-split-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-1) var(--space-4);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    color: var(--fg2);
-    font-size: var(--text-caption);
-  }
-  .task-split-legend li {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .task-split-legend i {
-    width: 10px;
-    height: 10px;
-    border-radius: 2px;
-  }
-  .task-split-legend span {
-    color: var(--fg);
-    font-variant-numeric: tabular-nums;
-  }
-  .task-summary-facts {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: var(--space-1) var(--space-4);
-    margin: 0;
-    padding-top: var(--space-3);
-    border-top: 1px solid var(--line);
-    font-size: var(--text-caption);
-    font-variant-numeric: tabular-nums;
-  }
-  .task-summary-facts dt {
-    color: var(--fg3);
-  }
-  .task-summary-facts dd {
-    margin: 0;
-  }
-  .task-summary-progress {
-    display: block;
-    height: 4px;
-    border-radius: var(--radius-pill);
-    background: var(--chart-muted);
-    overflow: hidden;
-  }
-  .task-summary-progress > i {
-    display: block;
-    height: 100%;
-    background: var(--chart-ink);
-    transition: width var(--dur-3) var(--ease-out);
-  }
-  /* A step without a count: a short stroke that keeps passing, no made-up share. */
-  .task-summary-progress[data-indeterminate] > i {
-    width: 30%;
-    animation: task-progress-pass 1.6s var(--ease-out) infinite;
-  }
-  @keyframes task-progress-pass {
-    from {
-      transform: translateX(-100%);
-    }
-    to {
-      transform: translateX(340%);
-    }
-  }
-  :root[data-reduced-motion="true"]
-    .task-summary-progress[data-indeterminate]
-    > i {
-    animation: none;
+  .task-whole > section {
     width: 100%;
-    opacity: 0.35;
   }
-  @media (prefers-reduced-motion: reduce) {
-    .task-summary-progress[data-indeterminate] > i {
-      animation: none;
-      width: 100%;
-      opacity: 0.35;
-    }
+  .task-out {
+    margin-top: var(--space-4);
   }
-  /* This run's steps in a line: done in ink, the current one bold, the rest quieter. */
-  .task-summary-steps,
-  .task-summary-doing {
-    margin: 0;
-    font-size: var(--text-secondary);
-    font-variant-numeric: tabular-nums;
-  }
-  .task-summary-doing {
-    color: var(--fg2);
-  }
-  .task-summary-step-gap,
-  .task-summary-steps > [data-status="pending"] {
-    color: var(--fg2);
-  }
-  .task-summary-steps > [data-status="live"] {
-    font-weight: 600;
-  }
-  /* What can be read before the run ends, with its way in beside it. */
-  .task-summary-readable {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0 var(--space-2);
-    margin: 0;
-    font-size: var(--text-secondary);
-  }
-  .task-papers h3 {
-    display: flex;
-    align-items: baseline;
-    gap: var(--space-2);
-    margin: var(--space-2) 0 var(--space-1);
-    font: 600 var(--type-section) / var(--lh-heading) var(--sans);
-  }
-  .task-papers-note {
-    font: 400 var(--text-caption) / 1 var(--sans);
-    color: var(--fg3);
-  }
-  .task-papers ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  /* Title, then what it ended with and how long it took; the route underneath. */
-  .task-paper {
+  .task-facts dl {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: var(--space-3);
-    row-gap: 2px;
-    padding: var(--space-3) 0;
+    max-width: 560px;
+    margin: 0;
+  }
+  .task-facts dl > div {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-2) 0;
     border-bottom: 1px solid var(--line);
   }
-  .task-paper .ui-button.task-paper-title {
-    grid-column: 1 / -1;
-    justify-content: flex-start;
-    height: auto;
-    min-height: 0;
-    margin: 0 calc(-1 * var(--space-2));
-    padding: 2px var(--space-2);
-    font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
-    color: var(--fg);
-    text-align: left;
-    white-space: normal;
-  }
-  .task-paper-outcome,
-  .task-paper-time,
-  .task-paper-path {
-    font-size: var(--text-caption);
-  }
-  .task-paper-outcome {
-    color: var(--fg2);
-  }
-  .task-paper-time {
-    color: var(--fg3);
-    text-align: right;
+  .task-facts dd {
+    margin: 0;
     font-variant-numeric: tabular-nums;
   }
-  .task-paper-path {
-    grid-column: 1 / -1;
+  .task-facts h3,
+  .citation-sources h3 {
+    margin: var(--space-4) 0 var(--space-1);
+    font: 600 var(--text-interface) / var(--lh-control) var(--sans);
+  }
+  .task-failures {
     margin: 0;
-    color: var(--fg3);
+    padding: 0;
+    color: var(--status-problem);
+    list-style: none;
+  }
+  .mapped-paper {
+    padding-block: var(--space-4);
+    border-bottom: 1px solid var(--line);
+  }
+  .mapped-paper strong {
     overflow-wrap: anywhere;
   }
+
   /* A citation expansion's rate-limited sources, one line each: the
      source's name in ink at body size, its state muted; a stopped source
      takes the warning colour on its state only. */
@@ -492,90 +769,9 @@
     flex-shrink: 0;
     color: var(--fg3);
   }
-  .task-run {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .task-run-facts {
-    margin: 0 0 var(--space-2);
-    color: var(--fg2);
-    font-size: var(--text-caption);
-    font-variant-numeric: tabular-nums;
-  }
-  /* The task's model usage: one quiet line under the summary block (design core rule 8). */
-  .task-usage {
-    margin: calc(-1 * var(--space-2)) 0 0;
-    color: var(--fg3);
-    font-size: var(--text-caption);
-    font-variant-numeric: tabular-nums;
-  }
-  .task-summary-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-  /* “查看解析待补” only when the paper has an issue there (2-B6). */
-  .task-summary-actions:empty {
-    display: none;
-  }
-  .task-panel-tools {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-  }
-  /* A paper of a parse or processing task: the title opens its steps; the
-     result and time beneath, as in a PDF task's rows. */
-  .task-run-toggle,
-  .task-run-title {
-    grid-column: 1 / -1;
-    display: flex;
-    align-items: baseline;
-    gap: var(--space-1);
+  .citation-sources > ul {
     margin: 0;
     padding: 0;
-    border: 0;
-    background: none;
-    font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
-    color: var(--fg);
-    text-align: left;
-    overflow-wrap: anywhere;
-  }
-  .task-run-toggle {
-    cursor: pointer;
-    border-radius: var(--radius-sm);
-  }
-  .task-run-toggle > svg {
-    flex: none;
-    align-self: center;
-    color: var(--fg3);
-    transform: rotate(-90deg);
-    transition: transform var(--dur-2) var(--ease-out);
-  }
-  .task-run-toggle[aria-expanded="true"] > svg {
-    transform: none;
-  }
-  .task-run-toggle:hover > span {
-    text-decoration: underline;
-    text-decoration-color: var(--line3);
-    text-underline-offset: 3px;
-  }
-  .task-run-steps {
-    font-variant-numeric: tabular-nums;
-  }
-  .task-run-steps > span[data-status="pending"] {
-    color: var(--fg3);
-  }
-  .task-run-actions {
-    grid-column: 1 / -1;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 var(--space-1);
-    margin: 0 calc(-1 * var(--space-2));
-  }
-  .task-run-actions:empty {
-    display: none;
-  }
-  .task-run-mapped {
-    grid-column: 1 / -1;
+    list-style: none;
   }
 }

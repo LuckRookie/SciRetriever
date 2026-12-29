@@ -1,5 +1,4 @@
 import type {
-  AcquisitionAttempt,
   AcquisitionRoute,
   AcquisitionRouteState,
 } from "@sciretriever/contracts";
@@ -47,45 +46,10 @@ export function routeStatus(route: AcquisitionRoute) {
   }[route.mode_reason];
 }
 
-const RESULTS: Readonly<Record<AcquisitionAttempt["result"], string>> = {
-  hit: "命中",
-  miss: "未命中",
-  "not-applicable": "不适用",
-  "not-enabled": "未启用",
-  unavailable: "不可用",
-  failed: "错误",
-  cooldown: "冷却中",
-  rejected: "候选被拒",
-  escalated: "转交 Agent",
-};
 /** A platform code in words; unknown codes stay visible as codes. */
 function codeText(code: string) {
   const known = serviceMessage(code);
   return known === serviceMessage("") ? code : known;
-}
-
-/**
- * One line per paper: each tried source and its result, in order. Sources the
- * platform skipped without a request read as skipped, never as a miss.
- */
-export function attemptsLine(attempts: readonly AcquisitionAttempt[]) {
-  return attempts
-    .map((attempt) =>
-      attempt.result === "escalated"
-        ? "→ 转交 Agent"
-        : `${sourceName(attempt.source)} ${RESULTS[attempt.result]}`,
-    )
-    .join(" · ")
-    .replace(" · →", " →");
-}
-/** Full text for a hover title: adds codes and whether a request was sent. */
-export function attemptsDetail(attempts: readonly AcquisitionAttempt[]) {
-  return attempts
-    .map(
-      (attempt) =>
-        `${STAGES[attempt.stage]} · ${sourceName(attempt.source)}：${RESULTS[attempt.result]}${attempt.requested ? "" : "（未发出请求）"}${attempt.code ? `，${codeText(attempt.code)}` : ""}`,
-    )
-    .join("\n");
 }
 
 export type { AcquisitionRouteState };

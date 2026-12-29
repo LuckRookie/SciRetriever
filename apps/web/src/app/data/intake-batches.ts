@@ -92,7 +92,7 @@ export async function readBatchesByState(
 export const readCollectingBatches = (api: ApiClient, signal?: AbortSignal) =>
   readBatchesByState(api, COLLECTING_STATES, signal);
 /**
- * The batches not yet ended (page specs “任务与 Agent 会话”): the ones
+ * The batches not yet ended (page specs “任务”): the ones
  * being formed and the ones running. One query wherever they show: the
  * shell reads it every 15 s for “进行中” and the count beside 任务, the
  * task page every 5 s for its rows, so it is never read twice.

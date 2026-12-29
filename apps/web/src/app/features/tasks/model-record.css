@@ -1,0 +1,109 @@
+@layer pages {
+  /* The calls made for one paper, a line each; opened, word for word. */
+  .model-record > .ui-button {
+    padding-inline: 0;
+  }
+  .model-record-note {
+    margin: var(--space-2) 0;
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
+  .model-record-session {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--space-2);
+    width: 100%;
+    padding: var(--space-2) 0;
+    border: 0;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .model-record-session > svg {
+    align-self: center;
+    color: var(--fg3);
+    transform: rotate(-90deg);
+  }
+  .model-record-session[aria-expanded="true"] > svg {
+    transform: none;
+  }
+  .model-record-session > small {
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  /* Verbatim conversation: one entry per message, role and local time first. */
+  .agent-conversation {
+    display: grid;
+    gap: var(--space-3);
+    margin: var(--space-2) 0 var(--space-3);
+    padding: 0;
+    list-style: none;
+  }
+  /* Every entry is the same kind of box: a sunken block, no frame, whatever
+     its role (the role is named in its header). */
+  .agent-message,
+  .agent-hook {
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--surface-sunken);
+  }
+  .agent-message > header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+    font-size: var(--text-caption);
+  }
+  .agent-message > header strong {
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .agent-text {
+    margin: 0;
+    font: var(--text-control) / 1.6 var(--mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .agent-raw {
+    margin-top: var(--space-2);
+  }
+  .agent-raw > summary {
+    cursor: pointer;
+    font-size: var(--text-caption);
+    color: var(--fg2);
+    margin-bottom: var(--space-1);
+  }
+  /* A prompt is one line: its header is what opens it. */
+  .agent-message > .agent-raw:first-child {
+    margin-top: 0;
+  }
+  .agent-raw > summary > strong {
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .agent-raw > summary > :not(:last-child) {
+    margin-inline-end: var(--space-1);
+  }
+  .agent-raw > .agent-text {
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    max-height: 480px;
+    overflow: auto;
+  }
+  .agent-image-omitted {
+    margin: var(--space-2) 0 0;
+    font-size: var(--text-caption);
+    color: var(--fg3);
+  }
+  .agent-hook {
+    font-size: var(--text-caption);
+    color: var(--fg2);
+    padding-block: var(--space-2);
+  }
+}

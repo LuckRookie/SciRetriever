@@ -18,19 +18,6 @@ import {
 } from "./wire.js";
 
 /**
- * A target's stage in a task's run; its plain states read as `statusLabels`.
- * The working stages have no name of their own: a paper at work says its
- * step, or “处理中” (page specs “进行中”).
- */
-const targetStageLabels: Readonly<Record<string, string>> = {
-  open: "待处理",
-  resolved: "已处理",
-};
-export function targetStatusLabel(status: unknown): string | undefined {
-  const value = String(status);
-  return targetStageLabels[value] ?? statusLabels[value];
-}
-/**
  * Paused because this month's quota of a shared service is used up
  * (technical 10, 11.3): it goes on by itself when the administrator raises
  * the quota or the month turns, so a person can only cancel it.
@@ -41,7 +28,7 @@ export function quotaPaused(job: {
 }): boolean {
   return job.status === "paused" && job.pause_reason === "quota-exhausted";
 }
-/** What 额度已用完 says when hovered (page specs “任务与 Agent 会话”). */
+/** What 额度已用完 says when hovered (page specs “任务”). */
 export const QUOTA_PAUSE_NOTE = "管理员调高额度或下月初会自动继续";
 /**
  * Paused because the parsing service does not answer (ADR 0089, 6): no
@@ -80,7 +67,7 @@ export function taskStateLabel(job: {
 }
 export type TaskAction = "start" | "pause" | "resume" | "retry" | "cancel";
 /**
- * The controls each state can use (page specs “任务与 Agent 会话”): 未启动
+ * The controls each state can use (page specs “任务”): 未启动
  * 启动、取消; 排队中 and 进行中 暂停、取消; 已暂停 and 已中断 继续、取消;
  * a failed task, or a finished one with skipped failures, 重试. An ended task
  * has nothing to cancel.
@@ -118,11 +105,11 @@ export function runningTaskCount(answer: unknown): number {
       ).length
     : 0;
 }
-/** Beside 任务: “2 进行中 · 12 解析待补”, a zero left out, nothing when both are. */
-export function taskCountText(running: number, issues: number): string {
+/** Beside 任务: “2 进行中 · 1 需处理”, a zero left out, nothing when both are. */
+export function taskCountText(running: number, attention: number): string {
   return [
     running > 0 ? `${running.toLocaleString()} 进行中` : "",
-    issues > 0 ? `${issues.toLocaleString()} 解析待补` : "",
+    attention > 0 ? `${attention.toLocaleString()} 需处理` : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -189,6 +176,7 @@ export const operationLabels: Readonly<Record<string, string>> = {
   "recognize-literature": "识别书目",
   "read-bibliography-from-text": "从原文识别书目",
   "duplicate-scan": "扫描疑似重复",
+  "fill-abstracts": "补全摘要",
 };
 
 /**
@@ -244,7 +232,7 @@ function operationLiterature(item: Json): string | null {
     : null;
 }
 /**
- * What a task works on (page specs “任务与 Agent 会话”): its kind, then the
+ * What a task works on (page specs “任务”): its kind, then the
  * one paper it names or how many. `paper` is the task's only paper, when
  * `taskPaperId` names one and its title has been read.
  */
@@ -332,15 +320,6 @@ export function taskTitle(job: Json, paperTitle?: string | null): string {
   const subject = taskSubject(job);
   if (typeof subject === "string") return subject;
   return `${subject.name} · ${subject.paper && paperTitle ? paperTitle : subject.scope}`;
-}
-
-/** Only PDF acquisition and metadata tasks carry per-source results worth showing. */
-export function acquisitionTask(job: Json): boolean {
-  const selector = record(job.selector, "task selector");
-  if (selector.schema_version !== 3) return selector.goal === "pdf";
-  return listField(record(selector.request, "processing request"), "operations")
-    .map((item) => record(item, "operation"))
-    .some((item) => item.operation === "acquire-metadata");
 }
 
 /** Topic discovery, citation expansion and bibliography lookup read as what they are. */

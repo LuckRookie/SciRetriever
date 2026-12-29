@@ -192,7 +192,7 @@ function Item({
  * chip's number. Pressed, it opens over the balls; 收起 or Esc folds it
  * again. Away from the reader the rules above hold.
  *
- * An open side panel (the library's right column, a task's details, the
+ * An open side panel (the library's right column, the
  * reader's right panel) keeps its whole height: the area stands to its left
  * (Owner 2026-12-12). Away from the reader it gives way to the operation
  * under way, and folds on the task page (`useProgressPlace`).

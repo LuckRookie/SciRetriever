@@ -43,8 +43,8 @@ const pageKinds: Record<string, string> = {
 /**
  * The live page: a canvas fed by the screencast and a hidden text field that carries
  * the person's keyboard, paste and input-method text to the page. Moving the pointer
- * only watches; the first press, scroll, key or text takes control and pauses the
- * Agent.
+ * or its wheel only watches; the first press, key or text takes control and pauses
+ * the Agent.
  */
 export const ScreencastStage = forwardRef<
   ScreencastStageHandle,
@@ -133,13 +133,14 @@ export const ScreencastStage = forwardRef<
       y: ((event.clientY - box.top) * size.height) / box.height,
     };
   };
+  const controlling = state?.control === "controlling";
   useEffect(() => {
     const node = canvas.current;
     if (!node) return;
-    // Wheel must be non-passive so the page, not the dialog, scrolls.
+    // A wheel passing over the picture scrolls our page, until a press took it.
     const wheel = (event: WheelEvent) => {
       const at = point(event);
-      if (!at || readOnly) return;
+      if (!at || readOnly || !controlling) return;
       event.preventDefault();
       const clamp = (v: number) => Math.max(-2000, Math.min(2000, v));
       send({
@@ -153,7 +154,6 @@ export const ScreencastStage = forwardRef<
     node.addEventListener("wheel", wheel, { passive: false });
     return () => node.removeEventListener("wheel", wheel);
   });
-  const controlling = state?.control === "controlling";
   // Moves are coalesced to one per frame and only sent once the person has control.
   const flushMove = () => {
     const next = move.current;

@@ -15,14 +15,20 @@ import {
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { sourceName, STAGES } from "../../data/acquisition-wording.js";
-import { errorMessage } from "../../strings.js";
+import { navigate } from "../../data/url.js";
+import { errorMessage, sectionLabels } from "../../strings.js";
 import { ProblemLabel } from "../sources/problem.js";
-import { TaskPage } from "./TaskPage.js";
-import { namedProblems, percent } from "./source-bars.js";
-import { StageHint } from "./SourceResults.js";
+import { SubPage } from "./SubPage.js";
+import { namedProblems, percent } from "./source-ratio.js";
 import "./tasks.css";
 import "./source-results.css";
 
+/** The stage is a hint after the name, left out where it would only repeat it. */
+function StageHint({ source, stage }: { source: string; stage: string }) {
+  return sourceName(source) === stage ? null : (
+    <span className="source-stage">{stage}</span>
+  );
+}
 const count = new Intl.NumberFormat("zh-CN");
 const STAGE_ORDER: readonly AcquisitionRoute["stage"][] = [
   "direct",
@@ -223,7 +229,17 @@ export default function SourceStatistics() {
     );
   const value = statistics.data;
   return (
-    <TaskPage tab="stats" className="tasks-page">
+    <SubPage
+      title={sectionLabels.stats}
+      back={{
+        label: "设置",
+        go: () =>
+          navigate(
+            { view: "set", setting: "acquire", literature: null },
+            { clearSource: true },
+          ),
+      }}
+    >
       <div className="source-statistics-toolbar">
         <SegmentedControl
           label="时间范围"
@@ -255,6 +271,6 @@ export default function SourceStatistics() {
           <MetadataTable metadata={value.metadata} />
         </div>
       )}
-    </TaskPage>
+    </SubPage>
   );
 }

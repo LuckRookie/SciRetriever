@@ -16,7 +16,7 @@ Browser 的轮询读取不会覆盖请求期间已经接纳的推送或操作回
 
 `connect.ts` 是登录入口里“允许浏览器扩展”“允许 Agent 连接”的请求：问登录的账号，为这一次写入取一个工作台客户端（页面没带工作台 Cookie 时先向工作台页面要一次），带 CSRF 令牌允许这个请求号，结果只有允许、请求已用过、钥匙已满三种；也由请求号算出核对码，并检查地址里给的 Agent 名字。
 
-`wire.ts` 保存通用 JSON 读取边界，`tasks.ts` 保存任务详情投影与状态/范围标签，`candidate-status.ts` 依据真实 publication/operation terminal 形成候选状态文字；这些都不创建 DOM 或改变业务事实。
+`wire.ts` 保存通用 JSON 读取边界，`tasks.ts` 保存任务详情投影与状态/范围标签，`task-page.ts` 是任务列表、任务详情、一篇的过程与截图的读取，`task-text.ts`、`process-text.ts`、`batch-text.ts`、`failure-words.ts` 把它们的代码与数字写成话，`task-control.ts` 是启动、暂停、继续、重试与停止，`candidate-status.ts` 依据真实 publication/operation terminal 形成候选状态文字；这些都不创建 DOM 或改变业务事实。
 
 `intake.ts` 读取发现与书目导入的实际回执，将接纳/匹配/逐项处置计数和完成/部分/失败状态投影给界面；HTTP 成功不等同于业务成功。
 

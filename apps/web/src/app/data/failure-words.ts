@@ -1,4 +1,4 @@
-import { knownServiceMessage, problemPhrase } from "../../strings.js";
+import { knownServiceMessage, problemPhrase } from "../strings.js";
 
 /**
  * The code task-run gives a failed target that recorded no failure of its

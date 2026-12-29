@@ -10,7 +10,6 @@ import { viewSort } from "./library.js";
 
 export const sections = [
   "lib",
-  "archive",
   "dups",
   "tags",
   "snapshots",
@@ -19,8 +18,6 @@ export const sections = [
   "syn",
   "ext",
   "task",
-  "web",
-  "agent",
   "stats",
   "set",
   "lab",
@@ -37,6 +34,7 @@ const retiredSections: readonly string[] = ["ins"];
 function moved(url: URL): URL {
   const next = new URL(url),
     p = next.searchParams;
+  if (intoTasks(p)) return next;
   if (p.get("view") !== "ask") {
     namePlace(p);
     return next;
@@ -47,6 +45,38 @@ function moved(url: URL): URL {
   if (results) p.set("tab", "results");
   else namePlace(p, "passage");
   return next;
+}
+/**
+ * 解析待补, 浏览器 and Agent 会话 were pages of their own; all three are part
+ * of the task page now (page specs “整体信息架构”): the first is its folded
+ * “整理未完成”, the others open the task they name, else the list.
+ */
+function intoTasks(p: URLSearchParams): boolean {
+  const view = p.get("view");
+  if (view !== "archive" && view !== "web" && view !== "agent") return false;
+  // A paper opened from that page: the reader, as from any other.
+  if (p.has("literature") && view === "archive") {
+    p.set("view", "lib");
+    return false;
+  }
+  p.set("view", "task");
+  if (view === "archive") p.set("open", "incomplete");
+  const task = p.get("agentTask") ?? p.get("task"),
+    paper = p.get("agentLiterature") ?? p.get("article") ?? p.get("literature");
+  for (const key of [
+    "agentTask",
+    "agentLiterature",
+    "agentSession",
+    "agentStatus",
+    "article",
+    "literature",
+    "session",
+    "task",
+  ])
+    p.delete(key);
+  if (task) p.set("task", task);
+  if (task && paper) p.set("focusLiterature", paper);
+  return true;
 }
 /**
  * Search words that name no place are looked for in the bibliographies, as
@@ -78,11 +108,16 @@ export type ReaderLayer = "map" | "overview" | "outline" | "full";
 const readerLayers: readonly ReaderLayer[] = ["map", "overview", "outline"];
 const eventName = "sciretriever:react-navigation";
 export const sourceParameterKeys = [
-  "agentSession",
-  // The Agent 会话 page narrowed to one task's paper (page specs “Agent 会话”).
-  "agentTask",
-  "agentLiterature",
   "focusLiterature",
+  // The task page: the paper shown, the list's filter and search, and
+  // “整理未完成” opened (page specs “任务”).
+  "paper",
+  "papers",
+  "taskStatus",
+  "taskKind",
+  "taskBy",
+  "taskText",
+  "open",
   "rerun",
   "rerunHash",
   "source",
