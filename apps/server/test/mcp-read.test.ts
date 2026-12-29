@@ -23,12 +23,8 @@ import {
 } from "../src/bootstrap/application.js";
 import { classifyMcpToolCall } from "../src/mcp/access-classification.js";
 import { holdsPlace, parsePlace, placeOf } from "../src/mcp/place.js";
-import {
-  captionsOf,
-  cutEnd,
-  findEntries,
-  joinUnits,
-} from "../src/mcp/read/passages.js";
+import { cutEnd, joinUnits } from "../src/proofread/pdf-page-text.js";
+import { captionsOf, findEntries } from "../src/mcp/read/passages.js";
 import {
   DocumentReadError,
   type DocumentReadService,

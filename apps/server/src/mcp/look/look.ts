@@ -16,7 +16,7 @@ import { placeOf } from "../place.js";
 import { compareQuote } from "../quote/compare.js";
 import type { Source } from "../read/material.js";
 import { paperFiles } from "../read/parts.js";
-import { textOf } from "../read/passages.js";
+import { textOf } from "../../proofread/pdf-page-text.js";
 import { args, NOTICE, quoted, said, type Answer } from "../read/voice.js";
 import { when } from "./ago.js";
 import { describeQuery } from "./conditions.js";

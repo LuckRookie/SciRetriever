@@ -1,5 +1,5 @@
 import { plainText } from "../../retrieval/readable-text.js";
-import { textOf, type TextUnit } from "../read/passages.js";
+import { textOf, type TextUnit } from "../../proofread/pdf-page-text.js";
 
 /** A paragraph or block, and the bytes it stands in. */
 export interface QuoteUnit extends TextUnit {

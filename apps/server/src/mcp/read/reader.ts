@@ -42,7 +42,7 @@ import {
   pdfPageText,
   textOf,
   type TextUnit,
-} from "./passages.js";
+} from "../../proofread/pdf-page-text.js";
 import { portionName, portionOf, type Portion } from "./portion.js";
 import { args, NOTICE, quoted, said, type Answer } from "./voice.js";
 

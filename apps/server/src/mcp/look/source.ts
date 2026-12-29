@@ -1,7 +1,11 @@
 import type { QueryApplication } from "../../bootstrap/application.js";
 import { PdfTextError } from "../../proofread/pdf-text.js";
 import { Materials, type Source } from "../read/material.js";
-import { joinUnits, pdfPageText, type TextUnit } from "../read/passages.js";
+import {
+  joinUnits,
+  pdfPageText,
+  type TextUnit,
+} from "../../proofread/pdf-page-text.js";
 
 /** What a place counts in, a full text or a PDF page, divided as by `read`. */
 export async function textBehind(

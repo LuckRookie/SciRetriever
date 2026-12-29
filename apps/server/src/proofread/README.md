@@ -9,6 +9,7 @@
 - `mupdf-script.ts`：在受限子进程（内存、CPU、输出上限）里对一个只读打开的 PDF 运行 `mutool run` 脚本，以及认不出的字形的还原；导入线索与 `pdf-text.ts` 共用。
 - `mupdf-turns.ts`：MuPDF 子进程的并发上限与排队：时限从轮到时算起，排队另有上限、可取消；`read` 先在只有一半名额的小闸里排，占不满全部位置，导入与校订不被它挤住。
 - `pdf-text.ts`：按页读 PDF 自带的文字层与书签，未校对；`PdfTextReader` 从资产库取文件并核验，供 MCP 的 `read` 使用。
+- `pdf-page-text.ts`：把一页的文字块整理成一段可以按字节定位的文字，并分成一段一段；MCP 的 `read` 与检索用同一份，位置串因此通用。
 - `correction.ts`、`engine.ts`：历史整篇校订格式的构造与回放工具；生产建档不组装旧 corrector 或调用旧 engine，旧调用上限不进入新的页会话。
 - `apply.ts`、`render.ts`：验证编辑范围与冲突，确定性生成区块、Markdown、UTF-8 区间和资源闭包。表格编辑必须提供 HTML 表格结构；保留已登记的原表图以支持化学结构等非文字内容核对。格式校验不代表科学内容正确。
 - `manual-document.ts`：整份 Markdown 人工保存的区块匹配、拆合历史与锁定快照；未改内容保留身份和来源，页归属显式绑定，原始输入变化拒绝覆盖。

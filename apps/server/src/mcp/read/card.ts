@@ -13,7 +13,7 @@ import {
   type Source,
 } from "./material.js";
 import { listMarks, listResults, paperFiles } from "./parts.js";
-import { pdfPageText } from "./passages.js";
+import { pdfPageText } from "../../proofread/pdf-page-text.js";
 import { named, quoted, said, type Answer } from "./voice.js";
 
 export const NO_PDF =

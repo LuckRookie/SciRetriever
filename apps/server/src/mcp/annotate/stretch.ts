@@ -18,7 +18,7 @@ import { checkQuote, PAGES } from "../quote/checker.js";
 import { placesOf } from "../quote/compare.js";
 import { NO_PDF, pdfProblem } from "../read/card.js";
 import { Materials, type Parsed, type Source } from "../read/material.js";
-import { textOf } from "../read/passages.js";
+import { textOf } from "../../proofread/pdf-page-text.js";
 import { quoted, said } from "../read/voice.js";
 
 const LISTED = 10;

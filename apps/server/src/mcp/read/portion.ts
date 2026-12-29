@@ -1,6 +1,6 @@
 import type { PageRange } from "./arguments.js";
 import { pageName, type Target } from "./material.js";
-import type { TextUnit } from "./passages.js";
+import type { TextUnit } from "../../proofread/pdf-page-text.js";
 
 /** What one answer gives of what was asked for: whole pages where it can. */
 export interface Portion<T extends TextUnit = TextUnit> {

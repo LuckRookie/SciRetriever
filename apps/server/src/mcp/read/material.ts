@@ -15,13 +15,15 @@ import { SqliteWorkerError } from "../../storage/sqlite/worker.js";
 import { ReadProblem } from "../agent-arguments.js";
 import type { PageRange } from "./arguments.js";
 import {
+  pdfPageText,
+  textOf,
+  type TextUnit,
+} from "../../proofread/pdf-page-text.js";
+import {
   captionQuery,
   captionsOf,
   findEntries,
-  pdfPageText,
-  textOf,
   type Entry,
-  type TextUnit,
 } from "./passages.js";
 import { named } from "./voice.js";
 
