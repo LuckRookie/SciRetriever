@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
-import { archiveFixture } from "./archive-fixture.js";
+import { archiveFixture, syntheticTextPagesPdf } from "./archive-fixture.js";
 import { connectOfflineMcp } from "./support/mcp-bugfix-harness.js";
 import { finalizeSeededDb, makeBibSeeder } from "./unified-search-fixture.js";
 
@@ -14,6 +14,7 @@ const PYRIDAZINE =
   "Polysubstituted Pyridazinones from Sequential Substitution of Tetrafluoropyridazine";
 const TWINS = "Magnesium-Catalyzed Hydroboration of Internal Alkynes";
 const BOTH = "Kagome Lattice Magnets with Large Anomalous Hall Effect";
+const OWN = "Niobium Catalysis of Amide Coupling Reactions";
 /** More papers than a ranking lists, each with two records. */
 const MANY = 1_050;
 
@@ -96,6 +97,16 @@ describe("find lists a paper once", () => {
     await add("10.1000/own.1", BOTH, { collected: true });
     await add("10.1002/chin.201001001", BOTH);
     await add("10.26434/chemrxiv.2", BOTH, { collected: true });
+    await add("10.1002/anie.300", OWN);
+    await add("10.1002/ange.300", OWN);
+    await e.app.maintenance!.ingestPdf({
+      literature_id: ids.get("10.1002/anie.300")!,
+      bytes: syntheticTextPagesPdf([
+        "A page of no interest.",
+        "Turquoise vials of the niobium salt were shaken overnight.",
+      ]),
+    });
+    await e.app.pdfTextFill.run();
     const db = new DatabaseSync(join(e.home, "catalog.sqlite"));
     db.function("sr_query_continue", () => 1);
     const seed = makeBibSeeder(db),
@@ -144,6 +155,24 @@ describe("find lists a paper once", () => {
     );
     const pool = await find({ query: TWINS, which: "pool" });
     expect(pool.dois).toEqual(["10.1002/anie.201902188"]);
+  });
+
+  it("lists the record whose PDF has the words, with their page, and names the others", async () => {
+    const { dois, entries } = await find({
+      query: "niobium amide coupling turquoise vials",
+    });
+    expect(dois).toEqual(["10.1002/anie.300"]);
+    expect(entries[0]).toContain(
+      "同一篇另有 1 条记录没有列出：《Angew. Chem.》德文版 1 条（10.1002/ange.300）。",
+    );
+    const { place } =
+      /引自正文第 2 页（PDF 自带文字，未校对）：\n▌\[(?<place>p2[^\]]+)\]\nTurquoise vials/u.exec(
+        entries[0]!,
+      )!.groups!;
+    const read = await mcp.call("read", {
+      ...{ paper: ids.get("10.1002/anie.300"), place },
+    });
+    expect(JSON.stringify(read.content)).toContain("Turquoise vials");
   });
 
   it("shows both when both are in the library", async () => {
