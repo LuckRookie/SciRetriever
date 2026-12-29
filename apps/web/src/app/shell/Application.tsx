@@ -1293,7 +1293,8 @@ function Workspace({ api }: { api: ApiClient }) {
       </Drawer>
       <CommandPalette isOpen={search} onOpenChange={setSearch} />
       <FileDrop />
-      <ProgressArea reader={!!route.literature} />
+      {/* A paper or a manuscript has the window: only the small label. */}
+      <ProgressArea reader={!!route.literature || !!route.manuscript} />
     </ShellContext.Provider>
   );
 }
