@@ -218,6 +218,7 @@ export function createTaskPage(
         limit: number(query.get("limit"), 50, 200),
         after: at && { rank: Number(at[1]), ordinal: Number(at[2]) },
         unsuccessful: flag(query.get("unsuccessful")),
+        via: words(query.get("via"), 96),
         now: now(),
       });
       if (!page) throw new ProcessingTaskError("processing-not-found");

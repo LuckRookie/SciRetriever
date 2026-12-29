@@ -1622,7 +1622,7 @@ HTTP 任务详情与 task-run、CLI `jobs inspect` 返回同一 source_results�
 | `GET /api/task-attention`                  | 需要人处理的事项与件数 `TaskAttention`，另带“整理未完成”的条数                    |
 | `POST /api/task-attention/ignore`          | 请求 `{job_ids?, batch_ids?}`，返回 `{ignored}`；有一个不在库里就都不记           |
 | `GET /api/tasks/:job_id?view=page`         | 任务详情另带 `summary` 与 `discovery_sources`（各来源找到、新增、没有查全的原因） |
-| `GET /api/tasks/:job_id/papers`            | `TaskPaperPage`；`limit`（≤200）、`cursor`、`unsuccessful=1`                      |
+| `GET /api/tasks/:job_id/papers`            | `TaskPaperPage`；`limit`（≤200）、`cursor`、`unsuccessful=1`、`via`               |
 | `GET /api/tasks/:job_id/papers/:target_id` | `{process: TaskPaperProcess}`；任务或文献不存在时都是 404 `processing-not-found`  |
 
 - **列表**：`status_group` 为 `current`（进行中，含暂停）或 `past`（已结束，含中断），不带时两部分都有。导入批次与任务按同一时间次序一起分页，页面按 `at` 与任务的结束时间合并两组即可；发现类批次属于各自的任务，不单列；当天一直开着的批次（网页收藏、补充文件）结束后才列。网页导入两分钟没有再送来内容，算已中断（`sending_stopped`）。
@@ -1632,6 +1632,7 @@ HTTP 任务详情与 task-run、CLI `jobs inspect` 返回同一 source_results�
   - 同一批文献后来由同类任务做成，或正在重做，就不算。取 PDF 的看现在有没有 PDF；解析与整理的看正文，有正文而缺某一步的归“整理未完成”。
   - 挡住阅读的问题只列在这里。`archive` 的 `issues` 与 `issue-count` 带 `readable_only: true` 时不含这些，条数与这里的 `incomplete` 相同。
 - **忽略**：写成一条操作记录 `task-ignore`。它不早于任务或批次结束的时间才有效，所以重试后再次失败会重新列出。
+- **按来源**：任务详情的 `source_results` 给各来源拿到的与试过的篇数，来源统计由同样的记录合计。`papers` 带 `via=<来源>` 时只列 PDF 由它拿到的，以每篇最后一次结果为准，与 `source_results` 的 `obtained` 对应；第一页另给 `elapsed`：做完与没成功的平均每篇用时和最长的一篇，不足两篇为 null。
 - **一篇的过程**：真正发过请求的来源按时间列为步骤，其余的给没有用到的原因；`doi-resolution` 与等待浏览器不列。浏览器步骤取自会话事件 `browser-step`（[存储 7](07-versioned-storage.md#7-运行审查存储)），截图地址由合同的 `browserFramePath` 给出；会话 7 天后清理，清理后凭任务里浏览器用过的时间答 `expired`。
 - **这一次从何时算起**：`summary.run_started_at` 是最近一次“继续”或“重试”的时间，取自 `task-control-requested` 事件；没有过的为 null，列表里已结束的任务不查，也为 null。
 - **密钥被拒绝**：模型服务另给 `provider`，是设置里的服务名，取自被拒绝的那次会话；没有留下时为 null。同一时间几个服务都被拒绝，各成一条，其中一个后来答复过，只撤下它的那一条。

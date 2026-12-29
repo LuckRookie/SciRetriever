@@ -597,6 +597,7 @@ it("counts a paper whose text is there as parsed, and names the steps it still l
   expect(summary!.failure).toEqual({ code: "parser-structure", step: "parse" });
   const page = parseTaskPaperPage({
     ...allPapers(catalog, "texts"),
+    elapsed: null,
     next_cursor: null,
   });
   expect(page.items.map((one) => [one.literature_id, one.unfinished])).toEqual([
@@ -666,6 +667,7 @@ it("orders a task's papers without success, at work, done, waiting, and pages th
     items: all.items,
     total: all.total,
     unsuccessful: all.unsuccessful,
+    elapsed: all.elapsed,
     next_cursor: null,
   });
   expect(all.items.map((item) => [item.title, item.state])).toEqual([
@@ -695,6 +697,59 @@ it("orders a task's papers without success, at work, done, waiting, and pages th
       now: NOW,
     }),
   ).toBeNull();
+});
+
+it("narrows a PDF task's papers to those one source gave, by its last result, and says how long they took", () => {
+  const catalog = taskPageCatalog();
+  const papers = Array.from({ length: 5 }, id);
+  papers.forEach((paper, n) => catalog.paper(paper, `Paper ${n}`));
+  catalog.job("get", {
+    selector: SELECTORS.pdf,
+    created: 0,
+    finished: 9,
+    targets: [
+      { literature: papers[0]!, minutes: 1 },
+      { literature: papers[1]!, minutes: 5 },
+      { literature: papers[2]!, minutes: 3 },
+      { literature: papers[3]!, disposition: "skipped", minutes: 7 },
+      { literature: papers[4]!, disposition: "skipped", minutes: 60 },
+    ],
+  });
+  const result = (n: number, source: string | null, minute: number) =>
+    catalog.event(
+      "get",
+      "pdf-source-result",
+      { target_id: `get-${n}`, result: { source, stage: "public-web" } },
+      minute,
+    );
+  result(0, "arxiv", 1);
+  result(1, "arxiv", 1);
+  result(1, "sci-hub", 5);
+  result(2, "sci-hub", 3);
+  result(3, null, 7);
+  catalog.event("get", "attempt-skipped", {
+    target_id: "get-3",
+    failure: { code: "pdf-not-found" },
+  });
+  const by = (via: string | null, after: null | object = null) =>
+    read(catalog, {
+      ...{ op: "papers" as const, job_id: "get", limit: 1, via },
+      ...{ after: after as null, unsuccessful: false, now: NOW },
+    })!;
+  const first = by("sci-hub");
+  expect(first.items.map(({ title }) => title)).toEqual(["Paper 1"]);
+  expect(by("sci-hub", first.after)).toMatchObject({
+    items: [{ title: "Paper 2", via: { source: "sci-hub" } }],
+    after: null,
+    elapsed: null,
+  });
+  expect(by("arxiv").items.map(({ title }) => title)).toEqual(["Paper 0"]);
+  expect(by("wiley").items).toEqual([]);
+  // The last one had nothing to do: its time is not in it.
+  expect(by(null).elapsed).toEqual({
+    average_ms: 4 * 60_000,
+    longest_ms: 7 * 60_000,
+  });
 });
 
 const process = (catalog: Catalog, job_id: string, now = NOW) => {
@@ -950,6 +1005,7 @@ it("reads one paper and the list without going through the whole task's events",
     });
     const list = { limit: 50, after: null, unsuccessful: false, now: NOW };
     readTaskPage(db, { op: "papers", job_id, ...list });
+    readTaskPage(db, { op: "papers", job_id, ...list, via: "sci-hub" });
     readTaskPage(db, { op: "summaries", job_ids: [job_id] });
     expect(plans.length).toBeGreaterThan(seen);
   }

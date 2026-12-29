@@ -409,7 +409,30 @@ export interface TaskPapersRequest {
   readonly limit: number;
   readonly after: { readonly rank: number; readonly ordinal: number } | null;
   readonly unsuccessful: boolean;
+  /** Only the papers whose PDF this source gave. */
+  readonly via?: string | null;
   readonly now: string;
+}
+/** The source a paper of a PDF task was obtained from: of its last result. */
+const VIA_SQL = `(SELECT json_extract(e.payload_json,'$.result.source') FROM execution_events e INDEXED BY task_event_target
+    WHERE e.job_id=p.job_id AND json_extract(e.payload_json,'$.target_id')=+p.target_id AND e.kind='pdf-source-result' ORDER BY e.sequence DESC LIMIT 1)`;
+/** How long the papers took that are over; those with nothing to do are left out. */
+function papersElapsed(db: DatabaseSync, job: string) {
+  const row = db
+    .prepare(
+      `SELECT count(*) AS n,avg(ms) AS average,max(ms) AS longest FROM (
+         SELECT sum(max(0,(julianday(a.finished_at)-julianday(a.started_at))*86400000)) AS ms
+         FROM execution_targets t JOIN execution_attempts a ON a.target_id=t.target_id
+         WHERE t.job_id=? AND ${visibleTargetSql("t")} AND a.finished_at IS NOT NULL
+           AND (t.disposition='completed' OR ${RANK}=0) GROUP BY t.target_id)`,
+    )
+    .get(job)!;
+  return Number(row.n) > 1
+    ? {
+        average_ms: Math.round(Number(row.average)),
+        longest_ms: Math.round(Number(row.longest)),
+      }
+    : null;
 }
 /** A task's papers, those without success first; null for a task that is not there. */
 export function readTaskPapers(
@@ -430,9 +453,15 @@ export function readTaskPapers(
     .all(job_id);
   const rows = db
     .prepare(
-      `SELECT * FROM (${targetSql}) WHERE ${request.unsuccessful ? "rank=0 AND " : ""}(rank,ordinal)>(?,?) ORDER BY rank,ordinal LIMIT ?`,
+      `SELECT * FROM (${targetSql}) p WHERE ${request.unsuccessful ? "rank=0 AND " : ""}(rank,ordinal)>(?,?) ${request.via ? `AND ${VIA_SQL}=?` : ""} ORDER BY rank,ordinal LIMIT ?`,
     )
-    .all(job_id, after?.rank ?? -1, after?.ordinal ?? -1, limit + 1) as Row[];
+    .all(
+      job_id,
+      after?.rank ?? -1,
+      after?.ordinal ?? -1,
+      ...(request.via ? [request.via] : []),
+      limit + 1,
+    ) as Row[];
   const last = rows[limit - 1];
   return {
     items: rows
@@ -457,6 +486,7 @@ export function readTaskPapers(
       ),
     total: ranked.reduce((sum, row) => sum + Number(row.n), 0),
     unsuccessful: Number(ranked.find((row) => row.rank === 0)?.n ?? 0),
+    elapsed: after ? null : papersElapsed(db, job_id),
     after:
       rows.length > limit && last
         ? { rank: Number(last.rank), ordinal: Number(last.ordinal) }
