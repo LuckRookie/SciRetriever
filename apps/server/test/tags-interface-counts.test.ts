@@ -1,11 +1,8 @@
 import { expect, it } from "vitest";
 import { parseTagListItem } from "@sciretriever/contracts";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { tagFixture } from "./tag-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { createMcpServer } from "../src/mcp/server.js";
 
 // Reached 4.1 s under Full (36/12) load, too close to the 5 s default.
 it("returns identical counts through HTTP and MCP after a merge deduplicates a paper", async () => {
@@ -34,12 +31,7 @@ it("returns identical counts through HTTP and MCP after a merge deduplicates a p
     expect((await e.tags.get(child))!.uses).toBe(1);
     const query = await createQueryApplication(e.home);
     const web = await startQueryOnlyHttp({ application: query });
-    const server = createMcpServer({ home: e.home });
-    const client = new Client({ name: "tag-counts-fixture", version: "1" });
-    const [a, b] = InMemoryTransport.createLinkedPair();
     try {
-      await server.connect(a);
-      await client.connect(b);
       for (const offset of [0, 2]) {
         const request = { limit: 2, offset };
         const page = await e.tags.list(request);
@@ -53,15 +45,6 @@ it("returns identical counts through HTTP and MCP after a merge deduplicates a p
         });
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({
-          protocol_version: 1,
-          result: page,
-        });
-        const mcp = await client.callTool({
-          name: "tags_query",
-          arguments: { operation: "list", request },
-        });
-        expect(mcp.isError).not.toBe(true);
-        expect(mcp.structuredContent).toEqual({
           protocol_version: 1,
           result: page,
         });
@@ -83,8 +66,6 @@ it("returns identical counts through HTTP and MCP after a merge deduplicates a p
         (await e.tags.list()).items.find((t) => t.tag_id === child)?.uses,
       ).toBe(1);
     } finally {
-      await client.close();
-      await server.close();
       await web.close();
       await query.close();
     }

@@ -57,7 +57,7 @@ await reader.close();
 
 ## 上下文检索
 
-`context.search` 检索已有元数据和文档；`knowledgeContext.search` 合并材料与处理器结果。对应 HTTP 为 `/api/v1/query/context` 与 `/api/v1/query/knowledge-context`，MCP 为 `search_context`，见[Agent 接口](agent-interface.md)。请求固定 scope、kinds、versions、budget，续页原样带回 continuation；无 tokenizer 时不接受 token_limit。
+`context.search` 检索已有元数据和文档；`knowledgeContext.search` 合并材料与处理器结果。对应 HTTP 为 `/api/v1/query/context` 与 `/api/v1/query/knowledge-context`；Agent 用 `find` 找、用 `read` 读，见[Agent 接口](agent-interface.md)。请求固定 scope、kinds、versions、budget，续页原样带回 continuation；无 tokenizer 时不接受 token_limit。
 
 材料索引缺失、过时或损坏会分别报告 `index-unavailable`、`index-stale`、`index-corrupt`。材料与混合知识上下文在索引过时时都继续返回可核实的命中和续页，混合结果也保留已核验的算子结果；部分最新内容可能暂时搜不到，来源已变化的命中在 gaps 说明后跳过。长驻工作台自动追赶，只读 MCP 本身不刷新。损坏回执给出 rebuild-index 维护提示。搜索前只做轻量身份和版本检查，不做全库健康扫描。用 `sciretriever maintenance verify-index --json` 显式核验全部索引文字、倒排和来源，或执行 `sciretriever maintenance rebuild-index --json` 完整重建材料投影；结果索引维护由[处理器入口](knowledge-processors.md)提供。查询不会调用修复。水位、游标与刷新触发见[材料合同](../architecture/technical/06-retrieval-context.md#49-材料-context-的实现边界)，混合覆盖与分页见[知识上下文](../architecture/technical/06-retrieval-context.md#410-处理器结果与混合-context)。
 
@@ -91,21 +91,21 @@ await reader.close();
 
 ## 查询工具与导出
 
-MCP `search_library`、`read_literature`、`read_references` 与 CLI `export metadata/pdf/content` 使用查询组装。未初始化或不可用库返回明确错误；需要新增事实时另行导入或维护。导出按显式目标写出副本，不修改库内原件。查询结果、任务完成标志与模型科学质量是不同事实。
+MCP `find`、`read` 与 CLI `export metadata/pdf/content` 使用查询组装。未初始化或不可用库返回明确错误；需要新增事实时另行导入或维护。导出按显式目标写出副本，不修改库内原件。查询结果、任务完成标志与模型科学质量是不同事实。
 
-入库批次与范围词频：`intake_batches` 列出批次或读取单个批次，`intake_batch_rename` 改名或恢复默认名，`library_facets` 统计一组筛选结果里最常见的作者关键词和主题词。改名需要维护模式，其余在默认只读模式即可用。筛选条件 `intake_batch_ids`、`subject_terms` 与其它 `LibraryQuery` 字段一起使用，见 [technical/06 §2.1.1](../architecture/technical/06-retrieval-context.md#211-libraryquery)。
+入库批次与范围词频：`POST /api/v1/query/intake-batches` 列出批次或读取单个批次，`maintenance/intake-batch-rename` 改名或恢复默认名，`query/library-facets` 统计一组筛选结果里最常见的作者关键词和主题词。Agent 用 `jobs` 看批次。筛选条件 `intake_batch_ids`、`subject_terms` 与其它 `LibraryQuery` 字段一起使用，见 [technical/06 §2.1.1](../architecture/technical/06-retrieval-context.md#211-libraryquery)。
 
 ## 连正文和加工结果一起搜
 
 检索词里的化学式、空间群与指数不必照原文的写法输入：`CO2`、`CO₂`、`CO<sub>2</sub>`、`$\mathrm{CO}_2$` 互相找得到，`Fe2O3`、`SO42-`、`P212121`、`10-3` 同样。数字在字母前面的（`13C`、`2H`）只认连写和上标字符；要找正文里的 `<sup>13</sup>C`，输入 `¹³C` 或照抄原文。单字母加数字的会多找到一些无关的段，例如 `C60` 也命中“80 °C, 60 min”，`N2` 也命中“n = 2”，因为索引不记标点；加一个别的检索词可以排除。
 
-在文献库查询里加 `match_in`，检索词就不只在书目里找：`passage` 只看正文，`result` 只看单篇加工结果，`all` 三处都看，每篇文献只出现一行；不写时与原来一样只查书目。例如 MCP `search_library`：
+在文献库查询里加 `match_in`，检索词就不只在书目里找：`passage` 只看正文，`result` 只看单篇加工结果，`all` 三处都看，每篇文献只出现一行；不写时与原来一样只查书目。例如 HTTP `POST /api/v1/query/search` 的请求：
 
 ```json
 { "query": { "text": "retrosynthesis", "match_in": "all" } }
 ```
 
-CLI 按查询导出书目时用 `--match-in`，例如 `export metadata bibtex OUTPUT --query retrosynthesis --match-in all`。同一个 `query` 可以交给 `library_counts`（另给四处各有多少篇的 `match_in_counts`）、取 PDF、解析、建档、加入文献库和保存的筛选，它们用的是同一批文献。
+CLI 按查询导出书目时用 `--match-in`，例如 `export metadata bibtex OUTPUT --query retrosynthesis --match-in all`。同一个 `query` 可以交给文献库计数（另给四处各有多少篇的 `match_in_counts`）、取 PDF、解析、建档、加入文献库和保存的筛选，它们用的是同一批文献。
 
 列表和计数可能带三种标记：
 
@@ -113,12 +113,12 @@ CLI 按查询导出书目时用 `--match-in`，例如 `export metadata bibtex OU
 - `match_index_stale`：索引建好之后有文献变化，刚变化的可能还找不到；更新索引后再搜。
 - `match_index_unavailable`：正文或结果索引现在读不了，这一处没有结果。
 
-对查询结果做批量操作（取 PDF、解析、建档、导出、加入文献库等）时会查全，不受列表窗口限制；要查的那一处索引读不了时以 `index-unavailable` 拒绝。正文索引还在更新时，批量操作只作用于已入索引的部分；快照、建档、导出、补全、用量估算与补初稿不会提示这一点，刚加入或改过的文献多时先更新索引。只取前几篇时按列表的相关度次序。要看命中的原文段落，用统一检索 `search_unified`。规则见[查询技术篇 2.1.9](../architecture/technical/06-retrieval-context.md#219-检索词在哪里命中match_in)。
+对查询结果做批量操作（取 PDF、解析、建档、导出、加入文献库等）时会查全，不受列表窗口限制；要查的那一处索引读不了时以 `index-unavailable` 拒绝。正文索引还在更新时，批量操作只作用于已入索引的部分；快照、建档、导出、补全、用量估算与补初稿不会提示这一点，刚加入或改过的文献多时先更新索引。只取前几篇时按列表的相关度次序。要看命中的原文段落，用统一检索；Agent 用 `find`，每篇附命中的一句。规则见[查询技术篇 2.1.9](../architecture/technical/06-retrieval-context.md#219-检索词在哪里命中match_in)。
 
 ## 按保存的筛选查询
 
-保存的筛选存在文献库里，是一组名称、条件（`LibraryQuery`）与排序（`LibrarySort`），不保存成员名单，每次按当前库重新查询。Web 在文献库“筛选”菜单里应用；Agent 先用 `filters_query` 的 `list`（HTTP `/api/v1/query/filters`）读出这一项，再把它的 `query` 与 `sort` 原样放进 `search_library`（`{query,sort,limit,cursor}`）或 `library_counts`（`{query}`）。条件里的文件夹已删除时，这一项带 `missing_folder_id`，按它查询命中零篇。保存、更新、导入与导出见 [Agent 接口](agent-interface.md#库组织与阅读记录)，规则见[用户整理 4](../architecture/technical/09-user-organization.md#4-保存的筛选)。
+保存的筛选存在文献库里，是一组名称、条件（`LibraryQuery`）与排序（`LibrarySort`），不保存成员名单，每次按当前库重新查询。Web 在文献库“筛选”菜单里应用；Agent 不读也不改它：使用者说出条件，Agent 用 `find` 照着查。HTTP `/api/v1/query/filters` 的 `list` 给出每一项的 `query` 与 `sort`。条件里的文件夹已删除时，这一项带 `missing_folder_id`，按它查询命中零篇。保存、更新、导入与导出的规则见[用户整理 4](../architecture/technical/09-user-organization.md#4-保存的筛选)。
 
 ## 全文取得情况
 
-“这个范围里多少篇已经有全文、多少还没有、其中多少自动途径已经试完”用文献库计数读：MCP `library_counts`（HTTP `/api/v1/query/library-counts`）的 `full_text` 给出 `total`、`obtained`、`missing`、`exhausted`。它按论文计，一篇论文的几个版本只算一次，有一个版本有主 PDF 即算已取得（排除的也算）；同一结果里的 statuses 与 with_primary_pdf 按版本计，与列表的条数对应。范围是请求的 `query`：空 `query` 是文献库（加 `collection_scope:"all"` 连同文献池），`{query:{intake_batch_ids:["批次 ID"]}}` 是一个批次，按某次筛选补过 PDF 就用那次的条件；其中 `statuses` 与 `needs_manual_pdf` 不起作用。“还可以再试”是 `missing − exhausted`。超过 10,000 个命中版本时带 `count_truncated`，准确数用 `library_exact_count`（`kind:"counts"`）。计数只读，不联网、不建任务。要列出还没有主 PDF 的文献，在 `search_library` 的 `query` 里加 `has_primary_pdf:false`（按版本）。Web 在批次页的报告里按同样的口径显示这一批的数（见 [Web 指南](web-workbench.md#添加文献检索与综合)）。口径见[查询技术篇 2.1.8](../architecture/technical/06-retrieval-context.md#218-文献库计数与全文取得情况)。
+“这个范围里多少篇已经有全文、多少还没有、其中多少自动途径已经试完”用文献库计数读：HTTP `/api/v1/query/library-counts` 的 `full_text` 给出 `total`、`obtained`、`missing`、`exhausted`。它按论文计，一篇论文的几个版本只算一次，有一个版本有主 PDF 即算已取得（排除的也算）；同一结果里的 statuses 与 with_primary_pdf 按版本计，与列表的条数对应。范围是请求的 `query`：空 `query` 是文献库（加 `collection_scope:"all"` 连同文献池），`{query:{intake_batch_ids:["批次 ID"]}}` 是一个批次，按某次筛选补过 PDF 就用那次的条件；其中 `statuses` 与 `needs_manual_pdf` 不起作用。“还可以再试”是 `missing − exhausted`。超过 10,000 个命中版本时带 `count_truncated`，准确数用 `library-exact-count`（`kind:"counts"`）。计数只读，不联网、不建任务。要列出还没有主 PDF 的文献，在文献查询的 `query` 里加 `has_primary_pdf:false`（按版本）。Web 在批次页的报告里按同样的口径显示这一批的数（见 [Web 指南](web-workbench.md#添加文献检索与综合)）。口径见[查询技术篇 2.1.8](../architecture/technical/06-retrieval-context.md#218-文献库计数与全文取得情况)。

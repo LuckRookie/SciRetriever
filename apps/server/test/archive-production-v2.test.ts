@@ -426,12 +426,6 @@ it("shares arrangement queries across HTTP, CLI and MCP and rejects obsolete arc
     try {
       await server.connect(a);
       await client.connect(b);
-      const result = await client.callTool({
-        name: "archive_arrangement",
-        arguments: request,
-      });
-      expect(result.isError).not.toBe(true);
-      expect(JSON.stringify(result)).toContain("arranged-v2");
       for (const operation of ["describe", "outline"] as const) {
         const request = {
           document_version_id: part.document_version_id!,

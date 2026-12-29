@@ -222,11 +222,7 @@ async function readTaskDetail(
     budget,
   };
 }
-export async function readTaskQuery(
-  q: QueryApplication,
-  _operation: "task-read" | "task-detail",
-  value: unknown,
-) {
+export async function readTaskQuery(q: QueryApplication, value: unknown) {
   const r = inputRecord(
     value,
     ["job_id"],
@@ -278,7 +274,7 @@ export async function readCliTaskInspect(q: QueryApplication, value: unknown) {
     r.target_cursor !== undefined ||
     r.target_limit !== undefined
   )
-    return readTaskQuery(q, "task-detail", value);
+    return readTaskQuery(q, value);
   if (
     typeof r.job_id !== "string" ||
     !/^[A-Za-z0-9._:-]{1,128}$/.test(r.job_id)

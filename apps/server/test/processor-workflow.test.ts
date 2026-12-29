@@ -5,8 +5,6 @@ import { join } from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, it, expect, vi } from "vitest";
 import { ProofreadDocumentService } from "../src/document/proofread-publication.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseLiteratureId,
   parseMetaLiteratureId,
@@ -24,7 +22,6 @@ import {
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { queryProcessors } from "../src/entry/processor-operations.js";
 type Env = Awaited<ReturnType<typeof coreProcessingFixture>>;
 const label = (
@@ -188,13 +185,11 @@ describe("processor application acceptance", () => {
       await env.close();
     }
   }, 60000);
-  it("composes labels and joint records into an evidence-linked synthesis; CLI and MCP read the same persisted content without models", async () => {
+  it("composes labels and joint records into an evidence-linked synthesis; what is persisted is read without models", async () => {
     const schemas: unknown[] = [];
     const env = await coreProcessingFixture({
       inspectResponseSchema: (schema) => schemas.push(schema),
     });
-    let host: ReturnType<typeof createMcpServer> | undefined;
-    let client: Client | undefined;
     try {
       env.setText(
         "The sample was exposed to air at 25 C. Conductivity was measured.",
@@ -363,22 +358,8 @@ describe("processor application acceptance", () => {
       const query = { query: "bodyonlytoken", limit: 20, offset: 0 };
       const reader = await createQueryApplication(env.home);
       try {
-        const directSearch = await queryProcessors(reader, "search", query);
-        host = createMcpServer({
-          queryFactory: () => createQueryApplication(env.home),
-        });
-        const [server, transport] = InMemoryTransport.createLinkedPair();
-        client = new Client({ name: "processor-fixture", version: "1" });
-        await host.connect(server);
-        await client.connect(transport);
-        const response = await client.callTool({
-          name: "processor_query",
-          arguments: { action: "search", request: query },
-        });
-        expect(response.isError, JSON.stringify(response)).not.toBe(true);
-        expect(
-          (response.structuredContent as { result: unknown }).result,
-        ).toEqual(directSearch);
+        const found = await queryProcessors(reader, "search", query);
+        expect(found).toMatchObject({ items: [expect.anything()] });
         for (const operator of ["eq", "ne"]) {
           const presence = {
             collection_id: null,
@@ -395,45 +376,24 @@ describe("processor application acceptance", () => {
                 ? []
                 : [expect.objectContaining({ record_id: expect.any(String) })],
           });
-          const machine = await client.callTool({
-            name: "processor_query",
-            arguments: { action: "query", request: presence },
-          });
-          expect(machine.isError).not.toBe(true);
-          expect(
-            (machine.structuredContent as { result: unknown }).result,
-          ).toEqual(filtered);
         }
-      } finally {
-        await reader.close();
-      }
-      const bad = await client.callTool({
-        name: "processor_query",
-        arguments: {
-          action: "query",
-          request: {
+        await expect(
+          queryProcessors(reader, "query", {
             collection_id: null,
             result_ids: [extracted.refs[0]!.result_id],
             filters: [{ field: "unknown", operator: "eq", value: 3 }],
             sort: null,
             limit: 10,
             offset: 0,
-          },
-        },
-      });
-      expect(bad.structuredContent).toMatchObject({
-        result: {
-          failure: {
-            code: "processor-field-unknown",
-            fields: expect.arrayContaining(["temperature"]),
-          },
-        },
-      });
+          }),
+        ).rejects.toMatchObject({
+          code: "processor-field-unknown",
+          fields: expect.arrayContaining(["temperature"]),
+        });
+      } finally {
+        await reader.close();
+      }
       expect(env.modelCalls).toBe(before);
-      await client.close();
-      client = undefined;
-      await host.close();
-      host = undefined;
       // Corrupt only rebuildable projections; published files and evidence remain authoritative.
       await env.app.close();
       const db = new DatabaseSync(join(env.home, "catalog.sqlite"));
@@ -454,8 +414,6 @@ describe("processor application acceptance", () => {
       ).toBeGreaterThan(0);
       expect(env.modelCalls).toBe(before);
     } finally {
-      await client?.close();
-      await host?.close();
       await env.close();
     }
   }, 60000);

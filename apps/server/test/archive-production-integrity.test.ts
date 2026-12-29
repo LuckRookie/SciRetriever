@@ -11,9 +11,6 @@ import { SqliteArchiveTextStorage } from "../src/storage/archive-text.js";
 import { parseArchiveUsageEstimateV2 } from "@sciretriever/contracts";
 import { PDF_PAGES_METHOD } from "../src/proofread/pdf-pages.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { createMcpServer } from "../src/mcp/server.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import * as bootstrap from "../src/bootstrap/application.js";
 import { runCli } from "../src/cli/main.js";
 
@@ -217,32 +214,13 @@ it("starts the V2 workflow over HTTP/MCP, exposes obsolete codes, and enforces c
     expect(raced.map((r) => r.status).sort()).toEqual([200, 409]);
     for (const r of raced) await r.arrayBuffer();
     expect(e.modelCalls).toBe(calls);
-    const server = createMcpServer({
-        maintenance: true,
-        applicationFactory: async () => e.app,
-        queryFactory: () => createQueryApplication(e.home),
-      }),
-      client = new Client({ name: "arranged-interface", version: "1" }),
-      [a, b] = InMemoryTransport.createLinkedPair();
-    try {
-      await server.connect(a);
-      await client.connect(b);
-      const result = await client.callTool({
-        name: "archive_manage",
-        arguments: build("mcp-arranged"),
-      });
-      expect(result.isError, JSON.stringify(result)).not.toBe(true);
-      const job = (
-        result.structuredContent as { result: { job: { job_id: string } } }
-      ).result.job;
-      expect((await e.app.processingTasks!.run(job.job_id)).failures).toEqual(
-        [],
-      );
-      expect((await e.app.archive.status(e.id)).status).toBe("READY");
-    } finally {
-      await client.close();
-      await server.close();
-    }
+    const { job } = (await executeMaintenance(
+      e.app,
+      "archive",
+      build("operation-arranged"),
+    )) as { job: { job_id: string } };
+    expect((await e.app.processingTasks!.run(job.job_id)).failures).toEqual([]);
+    expect((await e.app.archive.status(e.id)).status).toBe("READY");
   } finally {
     await http?.close();
     await q?.close();

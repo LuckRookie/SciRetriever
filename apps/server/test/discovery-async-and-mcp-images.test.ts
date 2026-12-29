@@ -1,3 +1,7 @@
+import { submitMetadataTask } from "../src/entry/metadata-task.js";
+import { executeQuery } from "../src/entry/query-operations.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
+import { withActivity } from "../src/logging/activity.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -31,7 +35,6 @@ import { ProofreadService } from "../src/proofread/service.js";
 import { SqliteProofreadStorage } from "../src/storage/proofread.js";
 import { SqliteRawParseStorage } from "../src/storage/raw-parsing.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { SharedViewService } from "../src/workbench/shared-view.js";
 import {
   FIXTURE_LITERATURE,
   workbenchPdf,
@@ -74,7 +77,7 @@ function artifactRef(bytes: Uint8Array, media_type: string): ArtifactRef {
 }
 
 describe("Task 30: async discovery {job_id} & MCP image content", () => {
-  it("returns {job_id} immediately from discover_metadata, discover_citations (multi-seed + both), and lookup_metadata (optional scan_limit) without waiting for provider completion", async () => {
+  it("begins topic, citation (multi-seed + both) and lookup tasks without waiting for the provider", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-async-disc-"));
     let releaseTopic!: () => void;
     const topicGate = new Promise<void>((resolve) => {
@@ -123,7 +126,6 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
         lookup_ports: [{ provider_name: "crossref", open_lookup: openLookup }],
       },
     });
-    const query = await createQueryApplication(home);
     const seed1 = FIXTURE_LITERATURE.literature_id;
     const seed2 = parseLiteratureId("00000000-0000-4000-8000-000000000099");
     await app.database.putLiterature(FIXTURE_LITERATURE);
@@ -138,124 +140,62 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
       },
     });
 
-    const host = createMcpServer({
-      home,
-      maintenance: true,
-      httpAccess: {
-        actor: "mcp:web-key",
-        key: () => ({ tier: "network-process" }),
-      },
-      sharedView: await SharedViewService.create(),
-      sharedApplications: true,
-      applicationFactory: async () => app,
-      queryFactory: async () => query,
-    });
-    const client = new Client({ name: "async-disc-test", version: "1" });
-    const [cTr, sTr] = InMemoryTransport.createLinkedPair();
+    const begin = (request: unknown) =>
+      withActivity({ actor: "mcp:test" }, () =>
+        submitMetadataTask(app, request, { start: true }),
+      );
+    const topic = {
+      kind: "topic",
+      query: "async-topic",
+      year_from: null,
+      year_to: null,
+      providers: [{ source: "crossref", scan_limit: 5 }],
+    };
+    const cite = {
+      kind: "citation",
+      seed_literature_ids: [seed1, seed2],
+      direction: "both",
+      max_depth: 1,
+      result_limit: 200,
+    };
     try {
-      await Promise.all([host.connect(sTr), client.connect(cTr)]);
-
-      // 1. All three return {job_id} IMMEDIATELY while their providers are still blocked!
-      const topicReply = await client.callTool({
-        name: "discover_metadata",
-        arguments: {
-          query: "async-topic",
-          year_from: null,
-          year_to: null,
-          providers: [{ provider_name: "crossref", scan_limit: 5 }],
-        },
-      });
-      expect(topicReply.isError, JSON.stringify(topicReply)).not.toBe(true);
-      const topicJobId = (
-        topicReply.structuredContent as { result: { job_id: string } }
-      ).result.job_id;
-      expect(topicReply.structuredContent).toEqual({
-        protocol_version: 1,
-        result: {
-          job_id: topicJobId,
+      // All three return while their providers are still blocked.
+      const begun = [
+        await begin(topic),
+        await begin(cite),
+        await begin({ kind: "lookup", literature_ids: [seed1] }),
+      ];
+      expect(begun).toEqual([
+        {
+          job_id: expect.any(String),
           scan_limit: 5,
           providers: [{ provider_name: "crossref", scan_limit: 5 }],
         },
-      });
+        { job_id: expect.any(String), result_limit: 200, scan_limit: null },
+        { job_id: expect.any(String) },
+      ]);
 
-      const citeReply = await client.callTool({
-        name: "discover_citations",
-        arguments: {
-          seed_literature_ids: [seed1, seed2],
-          direction: "both",
-        },
-      });
-      expect(citeReply.isError, JSON.stringify(citeReply)).not.toBe(true);
-      const citeJobId = (
-        citeReply.structuredContent as { result: { job_id: string } }
-      ).result.job_id;
-      expect(citeReply.structuredContent).toEqual({
-        protocol_version: 1,
-        result: { job_id: citeJobId, result_limit: 200, scan_limit: null },
-      });
-
-      // lookup_metadata via call_tool omitting optional scan_limit!
-      const lookupReply = await client.callTool({
-        name: "call_tool",
-        arguments: {
-          name: "lookup_metadata",
-          arguments: { literature_ids: [seed1] },
-        },
-      });
-      expect(lookupReply.isError, JSON.stringify(lookupReply)).not.toBe(true);
-      const lookupJobId = (
-        lookupReply.structuredContent as { result: { job_id: string } }
-      ).result.job_id;
-      expect(lookupReply.structuredContent).toEqual({
-        protocol_version: 1,
-        result: { job_id: lookupJobId },
-      });
-
-      // Synchronous admission errors reject immediately without creating a job.
+      // Admission errors reject at once without creating a job.
       const jobsBefore = (await app.jobs!.listJobs()).length;
-      const badQuery = await client.callTool({
-        name: "discover_metadata",
-        arguments: {
-          query: "   ",
-          year_from: null,
-          year_to: null,
-          providers: [{ provider_name: "crossref", scan_limit: 5 }],
-        },
-      });
-      expect(badQuery.isError).toBe(true);
-      const badSeeds = await client.callTool({
-        name: "discover_citations",
-        arguments: {
-          seed_literature_ids: [],
-          direction: "both",
-        },
-      });
-      expect(badSeeds.isError).toBe(true);
+      await expect(begin({ ...topic, query: "   " })).rejects.toThrow();
+      await expect(
+        begin({ ...cite, seed_literature_ids: [] }),
+      ).rejects.toThrow();
       expect((await app.jobs!.listJobs()).length).toBe(jobsBefore);
 
-      // Release all gates and confirm every task finishes and is readable via inspect_task.
+      // Release all gates and confirm every task finishes.
       releaseTopic();
       releaseCitation();
       releaseLookup();
-      for (const jobId of [topicJobId, citeJobId, lookupJobId]) {
+      for (const { job_id } of begun)
         await vi.waitFor(
           async () => {
-            const inspected = await client.callTool({
-              name: "inspect_task",
-              arguments: { job_id: jobId },
-            });
-            expect(inspected.isError).not.toBe(true);
-            expect(
-              (
-                inspected.structuredContent as {
-                  result: { job: { status: string } };
-                }
-              ).result.job.status,
-            ).toBe("completed");
+            expect((await app.processingTasks!.read(job_id)).job.status).toBe(
+              "completed",
+            );
           },
           { timeout: 20_000 },
         );
-      }
       expect(openTopic).toHaveBeenCalledTimes(1);
       // direction="both" queries references + cited-by across the two seeds.
       expect(openRef.mock.calls.length).toBeGreaterThanOrEqual(2);
@@ -264,9 +204,6 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
       releaseTopic();
       releaseCitation();
       releaseLookup();
-      await client.close();
-      await host.close();
-      await query.close();
       await app.close();
       await rm(home, { recursive: true, force: true });
     }
@@ -560,18 +497,6 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
       proofreadRead: stubProofread,
     };
 
-    const httpHost = createMcpServer({
-      home,
-      maintenance: true,
-      httpAccess: {
-        actor: "mcp:web-key",
-        key: () => ({ tier: "network-process" }),
-      },
-      sharedView: await SharedViewService.create(),
-      sharedApplications: true,
-      applicationFactory: async () => app,
-      queryFactory: async () => queryWithStub,
-    });
     const stdioHost = createMcpServer({
       home,
       maintenance: true,
@@ -579,34 +504,14 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
       applicationFactory: async () => app,
       queryFactory: async () => queryWithStub,
     });
-    const httpClient = new Client({ name: "http-img", version: "1" });
     const stdioClient = new Client({ name: "stdio-img", version: "1" });
-    const [hc, hs] = InMemoryTransport.createLinkedPair();
     const [sc, ss] = InMemoryTransport.createLinkedPair();
     const web = await startQueryOnlyHttp({ application: baseQuery });
 
     try {
-      await Promise.all([
-        httpHost.connect(hs),
-        httpClient.connect(hc),
-        stdioHost.connect(ss),
-        stdioClient.connect(sc),
-      ]);
+      await Promise.all([stdioHost.connect(ss), stdioClient.connect(sc)]);
 
-      // 1. document_inspect resource over HTTP call_tool AND stdio (without max_bytes/continuation).
-      const httpRes = await httpClient.callTool({
-        name: "call_tool",
-        arguments: {
-          name: "document_inspect",
-          arguments: {
-            operation: "resource",
-            request: {
-              document_version_id: docVersionId,
-              resource_id: resourceId,
-            },
-          },
-        },
-      });
+      // 1. document_inspect resource over stdio (without max_bytes/continuation).
       const stdioRes = await stdioClient.callTool({
         name: "document_inspect",
         arguments: {
@@ -617,7 +522,7 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
           },
         },
       });
-      for (const reply of [httpRes, stdioRes]) {
+      for (const reply of [stdioRes]) {
         expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
         const content = Array.isArray(reply.content) ? reply.content : [];
         expect(content).toHaveLength(2);
@@ -673,93 +578,24 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
         },
       });
 
-      // 3. proofread_page (>2 MiB page resized to JPEG q=85) + region crop (small PNG verbatim) over HTTP & stdio.
-      const bigPageReply = await httpClient.callTool({
-        name: "call_tool",
-        arguments: {
-          name: "proofread_page",
-          arguments: {
-            asset_id: ingested.asset_id,
-            page: 0,
-            region: null,
-          },
-        },
-      });
-      expect(bigPageReply.isError, JSON.stringify(bigPageReply)).not.toBe(true);
-      const bigPageContent = Array.isArray(bigPageReply.content)
-        ? bigPageReply.content
-        : [];
-      expect(bigPageContent).toHaveLength(2);
-      expect(bigPageContent[1]).toMatchObject({
-        type: "image",
-        mimeType: "image/jpeg",
-      });
-      expect(bigPageReply.structuredContent).toMatchObject({
-        protocol_version: 1,
-        result: {
-          image: {
-            mime_type: "image/jpeg",
-            width: 2000,
-            height: 1000,
-            page: 0,
-            source: {
-              kind: "pdf-page",
-              asset_id: ingested.asset_id,
-              asset_sha256: pdfSha,
-              page: 0,
-              region: null,
-            },
-            resized: {
-              width: 2200,
-              height: 1100,
-              bytes: bigPagePng.byteLength,
-            },
-          },
-        },
-      });
-
-      const regionReply = await stdioClient.callTool({
-        name: "proofread_page",
-        arguments: {
+      // 3. An original page is given as it is, and refused above 2 MiB.
+      const page = (region: readonly number[] | null) =>
+        executeQuery(queryWithStub, "proofread-page", {
           asset_id: ingested.asset_id,
           page: 0,
-          region: [10, 20, 400, 500],
-        },
+          region,
+        });
+      expect(await page([10, 20, 400, 500])).toMatchObject({
+        page: 0,
+        media_type: "image/png",
+        image_base64: smallFigure.toString("base64"),
       });
-      expect(regionReply.isError, JSON.stringify(regionReply)).not.toBe(true);
-      const regionContent = Array.isArray(regionReply.content)
-        ? regionReply.content
-        : [];
-      expect(regionContent[1]).toEqual({
-        type: "image",
-        mimeType: "image/png",
-        data: smallFigure.toString("base64"),
-      });
-      expect(regionReply.structuredContent).toEqual({
-        protocol_version: 1,
-        result: {
-          image: {
-            mime_type: "image/png",
-            width: 120,
-            height: 80,
-            bytes: smallFigure.byteLength,
-            page: 0,
-            source: {
-              kind: "pdf-page",
-              asset_id: ingested.asset_id,
-              asset_sha256: pdfSha,
-              page: 0,
-              region: [10, 20, 400, 500],
-            },
-            resized: null,
-          },
-        },
+      await expect(page(null)).rejects.toMatchObject({
+        code: "proofread-response-budget",
       });
     } finally {
       await web.close();
-      await httpClient.close();
       await stdioClient.close();
-      await httpHost.close();
       await stdioHost.close();
       await baseQuery.close();
       await app.close();
@@ -767,7 +603,7 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
     }
   }, 30_000);
 
-  it("saves durable citation task via MCP create_task without executing until explicitly run", async () => {
+  it("saves a durable citation task without executing until explicitly run", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-mcp-disc-"));
     try {
       const app = await createApplication(home, {
@@ -786,17 +622,14 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
         ["sources"],
       );
 
-      const host = createMcpServer({ home, maintenance: true });
-      const client = new Client({ name: "test", version: "1.0.0" });
-      const [c, s] = InMemoryTransport.createLinkedPair();
-      await host.connect(s);
-      await client.connect(c);
+      const saving = await createApplication(home, {
+        indexRefreshIntervalMs: null,
+      });
       let jobId: string;
       try {
-        const saved = await client.callTool({
-          name: "create_task",
-          arguments: {
-            request: {
+        jobId = (
+          (await withActivity({ actor: "mcp:test" }, () =>
+            executeMaintenance(saving, "task-create", {
               kind: "metadata",
               idempotency_key: "cite-save-only-both",
               request: {
@@ -804,15 +637,11 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
                 seed_literature_ids: [FIXTURE_LITERATURE.literature_id],
                 direction: "both",
               },
-            },
-          },
-        });
-        expect(saved.isError, JSON.stringify(saved)).not.toBe(true);
-        jobId = (saved.structuredContent as { result: { job_id: string } })
-          .result.job_id;
+            }),
+          )) as { job_id: string }
+        ).job_id;
       } finally {
-        await client.close();
-        await host.close();
+        await saving.close();
       }
       const shown = await runCli(["jobs", "show", jobId, "--json"], { home });
       expect(shown.code).toBe(0);

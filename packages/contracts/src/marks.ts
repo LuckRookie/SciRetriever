@@ -16,8 +16,6 @@ export {
   MARK_COLORS,
   MARK_KINDS,
   MARK_LIMITS,
-  MARKS_MANAGE_TOOL_SCHEMA,
-  MARKS_QUERY_TOOL_SCHEMA,
 } from "./marks-operation-schema.js";
 import { parseSchema, type Infer } from "./schema.js";
 import { tagRecord, tagText } from "./tags.js";

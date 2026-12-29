@@ -4,7 +4,6 @@ import { createQueryApplication } from "../src/bootstrap/application.js";
 import { startQueryOnlyWorkbench } from "../src/bootstrap/workbench.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
-import { MAINTENANCE_TOOLS } from "../src/mcp/tools.js";
 import { archiveFixture } from "./archive-fixture.js";
 
 // Spec 9.6.1 (ADR 0072): reads name a language; one paper is translated into
@@ -90,9 +89,6 @@ it("refuses a paper without a full text, with the reason, and estimates nothing 
     await expect(translate(e, "xx")).rejects.toMatchObject({
       name: "ContractValidationError",
     });
-    expect(MAINTENANCE_TOOLS.map((t) => t.name)).toContain(
-      "translate_document",
-    );
   } finally {
     await e.close();
   }

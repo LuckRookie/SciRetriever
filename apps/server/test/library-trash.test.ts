@@ -3,8 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseFolderNode,
   parseLibrarySearchRequest,
@@ -17,11 +15,6 @@ import {
 import { runCli } from "../src/cli/main.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
-import { createMcpServer } from "../src/mcp/server.js";
-import {
-  HTTP_CORE_TOOL_SET,
-  HTTP_ON_DEMAND_TOOL_SET,
-} from "../src/mcp/tools.js";
 import { manifestObject } from "../src/storage/sqlite/catalog-ddl.js";
 import { readCatalogLayout } from "../src/storage/sqlite/catalog-identity.js";
 import {
@@ -352,72 +345,49 @@ it("refuses oversized, duplicated and busy requests atomically and keeps the fol
     await repo.controlJob(jobId, "cancelled");
     expect(await f.trash("delete", [x, y])).toMatchObject({ changed: 2 });
     expect(f.rows("SELECT deleted_by FROM library_trash")).toHaveLength(2);
-
-    for (const name of ["library_trash_query", "library_trash_manage"])
-      expect(
-        HTTP_CORE_TOOL_SET.has(name) || HTTP_ON_DEMAND_TOOL_SET.has(name),
-      ).toBe(true);
   } finally {
     await f.close();
   }
 });
 
-it("answers the same over MCP and HTTP", async () => {
+it("answers the same through the operations and HTTP", async () => {
   const f = await trashFixture(["m", "n"]);
-  const server = createMcpServer({ home: f.home, maintenance: true }),
-    client = new Client({ name: "trash-tests", version: "1" });
   let q: Awaited<ReturnType<typeof createQueryApplication>> | undefined,
     web: Awaited<ReturnType<typeof startQueryOnlyHttp>> | undefined;
   try {
     const [m, n] = f.ids as [string, string];
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    await server.connect(a);
-    await client.connect(b);
-    const deleted = await client.callTool({
-      name: "library_trash_manage",
-      arguments: { operation: "delete", selector: selector([m]) },
+    const manage = (operation: string, ids: readonly string[]) =>
+      executeMaintenance(f.app, "library-trash", {
+        operation,
+        selector: selector(ids),
+      });
+    expect(await manage("delete", [m])).toEqual({
+      operation: "delete",
+      target_count: 1,
+      changed: 1,
     });
-    expect(deleted.isError, JSON.stringify(deleted)).not.toBe(true);
-    expect(deleted.structuredContent).toEqual({
-      protocol_version: 1,
-      result: { operation: "delete", target_count: 1, changed: 1 },
-    });
-    const dup = await client.callTool({
-      name: "library_trash_manage",
-      arguments: { operation: "delete", selector: selector([n, n]) },
-    });
-    expect(dup.isError).toBe(true);
-    expect(dup.structuredContent).toMatchObject({
-      result: { failure: { code: "invalid-request" } },
-    });
-    const counted = await client.callTool({
-      name: "library_trash_query",
-      arguments: { operation: "count", request: {} },
-    });
-    expect(counted.isError).not.toBe(true);
-    expect(counted.structuredContent).toMatchObject({
-      protocol_version: 1,
-      result: { total_count: 1 },
-    });
-    const listed = await client.callTool({
-      name: "library_trash_query",
-      arguments: { operation: "list", request: { limit: 10, cursor: null } },
-    });
-    expect(listed.isError, JSON.stringify(listed)).not.toBe(true);
-    expect(listed.structuredContent).toMatchObject({
-      result: {
-        items: [{ literature: { literature_id: m } }],
-        next_cursor: null,
-      },
-    });
-    const restored = await client.callTool({
-      name: "library_trash_manage",
-      arguments: { operation: "restore", selector: selector([m, n]) },
-    });
-    expect(restored.structuredContent).toMatchObject({
-      result: { operation: "restore", target_count: 2, changed: 1 },
-    });
+    await expect((async () => manage("delete", [n, n]))()).rejects.toThrow();
     q = await createQueryApplication(f.home);
+    expect(
+      await executeQuery(q, "library-trash", {
+        operation: "count",
+        request: {},
+      }),
+    ).toMatchObject({ total_count: 1 });
+    expect(
+      await executeQuery(q, "library-trash", {
+        operation: "list",
+        request: { limit: 10, cursor: null },
+      }),
+    ).toMatchObject({
+      items: [{ literature: { literature_id: m } }],
+      next_cursor: null,
+    });
+    expect(await manage("restore", [m, n])).toMatchObject({
+      operation: "restore",
+      target_count: 2,
+      changed: 1,
+    });
     web = await startQueryOnlyHttp({ application: q });
     const response = await fetch(web.origin + "/api/v1/query/library-trash", {
       method: "POST",
@@ -435,8 +405,6 @@ it("answers the same over MCP and HTTP", async () => {
   } finally {
     await web?.close();
     await q?.close();
-    await client.close();
-    await server.close();
     await f.close();
   }
 });
@@ -535,8 +503,7 @@ it("requires the library-trash addition, applies it explicitly and leaves older 
 
 it("serves deleted: true as a library view with full projection, deleted_at ordering, text search, counts, MCP parity, task exclusion and trash-only plans", async () => {
   const f = await trashFixture(["alpha", "beta", "gamma", "delta", "active"]);
-  const server = createMcpServer({ home: f.home, maintenance: false }),
-    client = new Client({ name: "trash-view-tests", version: "1" });
+  let q: Awaited<ReturnType<typeof createQueryApplication>> | undefined;
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     const [alpha, beta, gamma, delta, active] = f.ids as [
@@ -766,38 +733,21 @@ it("serves deleted: true as a library view with full projection, deleted_at orde
       }),
     ).rejects.toThrow();
 
-    // 6. MCP search_library and read_literature expose the deleted view and detail.
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    await server.connect(a);
-    await client.connect(b);
-    const mcpSearch = await client.callTool({
-      name: "search_library",
-      arguments: { query: { deleted: true }, limit: 10 },
-    });
-    expect(mcpSearch.isError, JSON.stringify(mcpSearch)).not.toBe(true);
+    // 6. The browsing query and the reading of one expose the deleted view and detail.
+    q = await createQueryApplication(f.home);
+    const browsed = (await executeQuery(q, "library-search", {
+      query: { deleted: true },
+      limit: 10,
+    })) as { items: { literature: { literature_id: string } }[] };
+    expect(browsed.items.map((i) => i.literature.literature_id)).toEqual(
+      expectedOrder,
+    );
     expect(
-      (
-        mcpSearch.structuredContent as {
-          result: {
-            items: {
-              literature: { literature_id: string };
-              deleted_at: string;
-            }[];
-          };
-        }
-      ).result.items.map((i) => i.literature.literature_id),
-    ).toEqual(expectedOrder);
-    const mcpRead = await client.callTool({
-      name: "read_literature",
-      arguments: { literature_id: alpha },
-    });
-    expect(mcpRead.isError, JSON.stringify(mcpRead)).not.toBe(true);
-    expect(mcpRead.structuredContent).toMatchObject({
-      result: {
-        literature: { literature_id: alpha },
-        deleted_at: "2026-12-10T03:00:00.000Z",
-        deleted_folder_paths: [["Energetic", "Tetrazole"], ["Review"]],
-      },
+      await executeQuery(q, "literature-read", { literature_id: alpha }),
+    ).toMatchObject({
+      literature: { literature_id: alpha },
+      deleted_at: "2026-12-10T03:00:00.000Z",
+      deleted_folder_paths: [["Energetic", "Tetrazole"], ["Review"]],
     });
 
     // 7. Restore removes the paper from deleted: true and drops deleted_at/deleted_folder_paths from detail.
@@ -819,9 +769,8 @@ it("serves deleted: true as a library view with full projection, deleted_at orde
       [childFolder, reviewFolder].sort(),
     );
   } finally {
+    await q?.close();
     vi.useRealTimers();
-    await client.close();
-    await server.close();
     await f.close();
   }
 

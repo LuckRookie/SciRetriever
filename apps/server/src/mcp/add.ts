@@ -83,6 +83,7 @@ const uploading = (folder: string | undefined) => ({
     "- SKILL_DIR 是 Skill 的目录；Windows 上用 py -3。地址和钥匙它自己从连接设置里读，不要写进命令。",
     "- 还没有装 Skill：照 <文献库地址>/agent/install.md 先装，地址就是这个 MCP 的地址去掉 /mcp。",
     "- PDF 的大小没有上限，页数最多 10,000；BibTeX、RIS 等导出文件每个最大 7 MB。文件夹会整个找一遍，并照样建成文件夹。",
+    "- PDF 认得出是库里哪一篇，就补给那一篇；认不出、又知道是哪一篇的，照 Skill 的 import.md 里“给库里已有的文献补 PDF”交。",
   ].join("\n"),
   next: "跑完它会写出加了哪几篇；中断了就原样再跑一次。",
 });

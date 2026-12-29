@@ -1,8 +1,6 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
 import {
   parseKnowledgeContextRequest,
@@ -14,7 +12,6 @@ import {
   type UnifiedSearchHit,
 } from "@sciretriever/contracts";
 import { createQueryApplication } from "../src/bootstrap/application.js";
-import { executeQuery } from "../src/entry/query-operations.js";
 import { KnowledgeContextService } from "../src/retrieval/knowledge-query.js";
 import { UnifiedSearchError } from "../src/retrieval/model.js";
 import { UnifiedSearchService } from "../src/retrieval/unified-search.js";
@@ -34,13 +31,6 @@ import {
   hydrateUnifiedSearchRefs,
 } from "../src/storage/sqlite/unified-search-engine.js";
 import { matchSearchEvidence } from "../src/storage/sqlite/search-evidence.js";
-import {
-  HTTP_CORE_TOOL_NAMES,
-  HTTP_ON_DEMAND_TOPICS,
-  QUERY_TOOLS,
-} from "../src/mcp/tools.js";
-import { classifyMcpToolCall } from "../src/mcp/access-classification.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { SqliteAnnotationStorage } from "../src/storage/structure-annotations.js";
 import { DocumentTranslationStore } from "../src/translation/document.js";
@@ -476,58 +466,6 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
       expect(await badCursorResp.json()).toMatchObject({
         code: "unified-search-cursor-invalid",
       });
-
-      // 7) MCP search_unified: on-demand only, read-only, description <= 400, parity via call_readonly_tool.
-      expect(HTTP_CORE_TOOL_NAMES).not.toContain("search_unified");
-      const readingTopic = HTTP_ON_DEMAND_TOPICS.find(
-        (t) => t.topic === "reading",
-      );
-      expect(readingTopic?.tools).toContain("search_unified");
-      expect(classifyMcpToolCall("search_unified", {})).toBe("read");
-      const toolDef = QUERY_TOOLS.find((t) => t.name === "search_unified");
-      expect(toolDef).toBeDefined();
-      expect(toolDef!.description!.length).toBeLessThanOrEqual(400);
-      expect(toolDef!.annotations?.readOnlyHint).toBe(true);
-
-      const mcp = createMcpServer({
-        home: e.home,
-        httpAccess: {
-          actor: "mcp:web-key",
-          key: () => ({ tier: "network-process" }),
-        },
-        sharedApplications: true,
-        queryFactory: async () => query!,
-      });
-      const [clientTransport, serverTransport] =
-        InMemoryTransport.createLinkedPair();
-      const client = new Client({ name: "test", version: "1" });
-      await Promise.all([
-        mcp.connect(serverTransport),
-        client.connect(clientTransport),
-      ]);
-      try {
-        const mcpRes = await client.callTool({
-          name: "call_readonly_tool",
-          arguments: {
-            name: "search_unified",
-            arguments: { request: { query: "spectroscopy", limit: 5 } },
-          },
-        });
-        expect(mcpRes.isError).toBeFalsy();
-        const mcpParsed = parseUnifiedSearchResponse(
-          (mcpRes.structuredContent as { result: unknown }).result,
-        );
-        const direct = parseUnifiedSearchResponse(
-          await executeQuery(query, "unified-search", {
-            query: "spectroscopy",
-            limit: 5,
-          }),
-        );
-        expect(mcpParsed.items).toEqual(direct.items);
-      } finally {
-        await client.close();
-        await mcp.close();
-      }
     } finally {
       await http?.close();
       await query?.close();

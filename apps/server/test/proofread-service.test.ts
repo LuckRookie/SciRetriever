@@ -1,6 +1,3 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { describe, expect, it } from "vitest";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
@@ -176,35 +173,23 @@ describe("durable proofreading and human locks", () => {
 });
 
 // Reached 2.1 s under Full (36/12) load, too close to the 5 s default.
-it("offers the same correction reads through CLI and MCP without parser/model calls", async () => {
+it("reads the corrections and refuses to build them again, without parser/model calls", async () => {
   const e = await coreProcessingFixture();
-  const host = createMcpServer({
-    maintenance: true,
-    applicationFactory: async () => e.app,
-    queryFactory: () => createQueryApplication(e.home),
-  });
-  const [serverTransport, clientTransport] =
-    InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "fixture", version: "1" });
   try {
     await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
     const built = await e.app.proofreading!.build({
       asset_id: e.asset.asset_id,
     });
     const receipt = built.version;
-    await host.connect(serverTransport);
-    await client.connect(clientTransport);
-    const response = await client.callTool({
-      name: "proofread_inspect",
-      arguments: {
-        asset_id: e.asset.asset_id,
-        unresolved_only: false,
-        limit: 1,
-      },
-    });
-    expect(response.isError).not.toBe(true);
-    expect(response.structuredContent).toMatchObject({
-      result: {
+    const q = await createQueryApplication(e.home);
+    try {
+      expect(
+        await executeQuery(q, "proofread-inspect", {
+          asset_id: e.asset.asset_id,
+          unresolved_only: false,
+          limit: 1,
+        }),
+      ).toMatchObject({
         current: { proofread_id: receipt.proofread_id },
         items: expect.arrayContaining([
           {
@@ -217,32 +202,18 @@ it("offers the same correction reads through CLI and MCP without parser/model ca
             decisions: [],
           },
         ]),
-      },
-    });
-    const reused = await client.callTool({
-      name: "proofread_build",
-      arguments: { asset_id: e.asset.asset_id },
-    });
-    expect(reused.isError).toBe(true);
-    expect(JSON.stringify(reused)).toContain("archive-contract-obsolete");
-    const q = await createQueryApplication(e.home);
-    try {
-      expect(response.structuredContent).toEqual({
-        protocol_version: 1,
-        result: await executeQuery(q, "proofread-inspect", {
-          asset_id: e.asset.asset_id,
-          unresolved_only: false,
-          limit: 1,
-        }),
       });
     } finally {
       await q.close();
     }
+    await expect(
+      executeMaintenance(e.app, "proofread-build", {
+        asset_id: e.asset.asset_id,
+      }),
+    ).rejects.toMatchObject({ code: "archive-contract-obsolete" });
     expect(e.parseCalls).toBe(2);
     expect(e.modelCalls).toBe(0);
   } finally {
-    await client.close();
-    await host.close();
     await e.close();
   }
 }, 20000);

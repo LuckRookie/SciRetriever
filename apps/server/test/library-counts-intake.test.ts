@@ -1,9 +1,8 @@
+import { executeQuery } from "../src/entry/query-operations.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseLiterature,
   parseMetadataObservation,
@@ -16,7 +15,6 @@ import {
 } from "../src/bootstrap/application.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { createMcpServer } from "../src/mcp/server.js";
 
 const id = (n: number) =>
   `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
@@ -26,8 +24,6 @@ it(
   async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-library-counts-"));
     const app = await createApplication(home);
-    const mcp = createMcpServer({ home });
-    const client = new Client({ name: "counts-test", version: "1" });
     let web: Awaited<ReturnType<typeof startQueryOnlyHttp>> | undefined;
     let q: Awaited<ReturnType<typeof createQueryApplication>> | undefined;
     try {
@@ -134,17 +130,6 @@ it(
       expect(((await response.json()) as { result: unknown }).result).toEqual(
         expected,
       );
-      const [a, b] = InMemoryTransport.createLinkedPair();
-      await mcp.connect(a);
-      await client.connect(b);
-      const result = await client.callTool({
-        name: "library_counts",
-        arguments: request,
-      });
-      expect(result.isError).not.toBe(true);
-      expect((result.structuredContent as { result: unknown }).result).toEqual(
-        expected,
-      );
       const exact = { kind: "counts", ...request };
       const http = await fetch(
         web.origin + "/api/v1/query/library-exact-count",
@@ -155,26 +140,16 @@ it(
         },
       );
       expect(http.status).toBe(200);
-      const resultExact = await client.callTool({
-        name: "library_exact_count",
-        arguments: exact,
-      });
-      expect(resultExact.isError).not.toBe(true);
-      for (const transport of [
-        await http.json(),
-        resultExact.structuredContent,
-      ]) {
-        expect(
-          parseLibraryExactCount((transport as { result: unknown }).result),
-        ).toMatchObject({
+      for (const got of [
+        ((await http.json()) as { result: unknown }).result,
+        await executeQuery(q, "library-exact-count", exact),
+      ])
+        expect(parseLibraryExactCount(got)).toMatchObject({
           kind: "counts",
           snapshot_at: expect.any(String),
           counts: expected,
         });
-      }
     } finally {
-      await client.close();
-      await mcp.close();
       await web?.close();
       await q?.close();
       await app.close();

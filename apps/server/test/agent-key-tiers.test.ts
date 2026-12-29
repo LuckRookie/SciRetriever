@@ -1,3 +1,4 @@
+import { AGENT_TOOL_NAMES, agentTools } from "../src/mcp/agent-tools.js";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
@@ -19,11 +20,6 @@ import {
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { classifyMcpToolCall } from "../src/mcp/access-classification.js";
 import { authOfKey, keyInstructions } from "../src/mcp/key-tier.js";
-import {
-  MAINTENANCE_TOOLS,
-  QUERY_TOOLS,
-  SHARED_VIEW_TOOLS,
-} from "../src/mcp/tools.js";
 import {
   accountsDbPath,
   AccountStore,
@@ -166,85 +162,41 @@ describe("what each tool needs", () => {
     classifyMcpToolCall(name, args);
 
   it("puts whatever goes out, calls a model, parses or runs a task in the highest tier, and imports in the second", () => {
-    const names = [
-      ...QUERY_TOOLS,
-      ...MAINTENANCE_TOOLS,
-      ...SHARED_VIEW_TOOLS,
-    ].map((t) => t.name);
-    expect(names.filter((n) => needs(n) === NETWORK).sort()).toEqual([
-      "acquire_pdf",
-      "archive_manage",
-      "control_task",
-      "create_task",
-      "discover_citations",
-      "discover_metadata",
-      "lookup_metadata",
-      "proofread_build",
-      "rebuild_index",
-      "rebuild_library_search",
-      "rebuild_processor_index",
-      "recognize_literatures",
-      "refresh_index",
-      "submit_processing",
-      "submit_processor",
-      "tags_manage",
-      "translate_document",
-      "verify_catalog",
-      "verify_index",
-      "verify_projections",
-    ]);
-    for (const name of [
-      "add",
-      "add_literatures",
-      "import_bibliography",
-      "supplement_pdf_upload",
-      "library_trash_manage",
-      "duplicates_merge",
-    ])
-      expect(needs(name), name).toBe(ORGANIZE);
-    // Nothing that writes, by its own definition, is for a key that only reads.
-    for (const t of MAINTENANCE_TOOLS)
-      if (!t.annotations?.readOnlyHint)
-        expect(needs(t.name), t.name).not.toBe(READ);
+    const of = (tier: AgentKeyTier, args: Record<string, unknown>) =>
+      AGENT_TOOL_NAMES.filter((name) => needs(name, args) === tier).sort();
+    // What the person agreed to, or what is not known.
+    const asked = { do: "something", confirm: "00000000" };
+    expect(of(NETWORK, asked)).toEqual(["discover", "get", "jobs", "process"]);
+    expect(of(ORGANIZE, asked)).toEqual(
+      ["add", "annotate", "folders", "organize", "suggest"].sort(),
+    );
+    // Only told about, or listed.
+    expect(of(NETWORK, {})).toEqual([]);
     expect(needs("no_such_tool")).toBeNull();
+    expect(needs("acquire_pdf")).toBeNull();
   });
 
-  it("goes by the operation only where it is written exactly, and by the highest otherwise", () => {
-    for (const operation of [
-      "change",
-      "assign",
-      "add",
-      "remove",
-      "promote",
-      "lock",
-    ])
-      expect(needs("tags_manage", { operation }), operation).toBe(ORGANIZE);
-    for (const operation of [
-      "build",
-      "BUILD",
-      "Add",
-      ["add"],
-      null,
-      "toString",
-    ])
-      expect(needs("tags_manage", { operation }), String(operation)).toBe(
-        NETWORK,
-      );
-    for (const action of ["pause", "cancel"])
-      expect(needs("control_task", { action })).toBe(ORGANIZE);
-    for (const action of ["run", "resume", "retry", "Cancel", ["cancel"], null])
-      expect(needs("control_task", { action }), String(action)).toBe(NETWORK);
-    const resolve = (request: unknown, operation: unknown = "resolve") =>
-      needs("archive_manage", { operation, request });
-    expect(resolve({ resolution: "acknowledge", more: 1 })).toBe(ORGANIZE);
-    for (const request of [
-      { resolution: "redo" },
-      { resolution: ["acknowledge"] },
-      [{ resolution: "acknowledge" }],
-      null,
-    ])
-      expect(resolve(request), JSON.stringify(request)).toBe(NETWORK);
-    expect(resolve({ resolution: "acknowledge" }, "build")).toBe(NETWORK);
+  it("goes by what is to be done only where it is written exactly, and by the highest otherwise", () => {
+    for (const [name, does, tier] of [
+      ["folders", undefined, READ],
+      ["folders", "list", READ],
+      ["folders", "delete", ORGANIZE],
+      ["folders", "List", ORGANIZE],
+      ["folders", ["list"], ORGANIZE],
+      ["jobs", undefined, READ],
+      ["jobs", "show", READ],
+      ...["pause", "cancel", "withdraw", "restore"].map(
+        (does) => ["jobs", does, ORGANIZE] as const,
+      ),
+      ...["run", "resume", "retry", "Cancel", ["cancel"], "toString"].map(
+        (does) => ["jobs", does, NETWORK] as const,
+      ),
+    ] as const)
+      expect(needs(name, { do: does }), `${name} ${String(does)}`).toBe(tier);
+    for (const name of ["get", "discover", "process"]) {
+      expect(needs(name, { confirm: "" }), name).toBe(READ);
+      expect(needs(name, { confirm: ["1"] }), name).toBe(NETWORK);
+    }
   });
 });
 
@@ -455,43 +407,29 @@ describe("keys of three tiers through the portal", () => {
     await rm(home, { recursive: true, force: true });
   });
 
-  it("lets each tier do its own and what is below, called directly, by an earlier name or passed on", async () => {
+  it("lets each tier do its own and what is below, and says of an earlier name only that it is gone", async () => {
     // Arguments that no allowed call can act on, so nothing goes out.
     const calls: Record<AgentKeyTier, [string, object][]> = {
       read: [
         ["status", {}],
         ["folders", {}],
-        ["folders_query", { operation: "list", request: {} }],
-        ["call_readonly_tool", { name: "index_status" }],
-        ["call_write_tool", { name: "index_status" }],
-        ["call_tool", { name: "notes_query", arguments: {} }],
         ["show", {}],
-        ["shared_view_show", {}],
-        ["call_readonly_tool", { name: "shared_view_show" }],
-        ["more_tools", {}],
-        ["more_tools", { tool: "acquire_pdf" }],
+        ["tags", {}],
+        ["jobs", {}],
         ["process", {}],
         ["get", { what: "translation" }],
       ],
       "organize-intake": [
         ["folders", { do: "rename" }],
-        ["add_literatures", {}],
-        ["notes_manage", {}],
-        ["call_write_tool", { name: "notes_manage" }],
-        ["call_tool", { name: "tags_manage", arguments: { operation: "add" } }],
-        ["control_task", { action: "cancel" }],
+        ["add", {}],
+        ["annotate", {}],
+        ["organize", {}],
+        ["jobs", { do: "withdraw" }],
       ],
       "network-process": [
-        ["acquire_pdf", {}],
         ["get", { confirm: "00000000" }],
-        ["discover_metadata", {}],
-        ["control_task", { action: "run" }],
-        ["call_write_tool", { name: "translate_document" }],
-        [
-          "call_write_tool",
-          { name: "archive_manage", arguments: { operation: "build" } },
-        ],
-        ["call_tool", { name: "verify_catalog", arguments: { x: 1 } }],
+        ["discover", { confirm: "00000000" }],
+        ["jobs", { do: "run" }],
       ],
     };
     for (const [held, tier] of AGENT_KEY_TIERS.entries()) {
@@ -501,19 +439,19 @@ describe("keys of three tiers through the portal", () => {
         `这把钥匙“${tier}”现在是“${["只读", "整理与导入", "联网与加工"][held]}”档`,
       );
       const listed = await rpc(key, "tools/list", {}, opened.session);
-      expect(listed.body.result.tools).toHaveLength(20);
+      expect(listed.body.result.tools).toHaveLength(
+        agentTools({ sharedView: {} as never }).length,
+      );
       for (const [needed, needs] of AGENT_KEY_TIERS.entries())
         for (const [name, args] of calls[needs]) {
           const answer = await call(key, opened.session, name, args),
             what = `${tier}: ${name} ${JSON.stringify(args)}: ${answer.text.slice(0, 200)}`;
           expect(answer.refused, what).toBe(held < needed);
-          if (answer.failure && held < needed)
-            expect(answer.failure, what).toMatchObject({
-              code: "agent-key-tier",
-              tier,
-              needs,
-            });
         }
+      // Whatever the key, it is not there: told that, and not a tier.
+      const gone = await call(key, opened.session, "acquire_pdf");
+      expect(gone.refused).toBe(false);
+      expect(gone.text).toContain("acquire_pdf 这个工具已经去掉了");
     }
   }, 60_000);
 
@@ -536,18 +474,6 @@ describe("keys of three tiers through the portal", () => {
       { do: "list", Do: "create", name: "Not made" },
     ])
       expect((await call(key, session, "folders", args)).error).toBe(true);
-    // Passed on as reading it is told the tier at once, not another way to call.
-    const asReading = { name: "notes_manage", arguments: {} };
-    expect(
-      (await call(key, session, "call_readonly_tool", asReading)).failure,
-    ).toMatchObject({ code: "agent-key-tier", tier: READ, needs: ORGANIZE });
-    expect(
-      (await call(keys[ORGANIZE].key, session, "call_readonly_tool", asReading))
-        .failure,
-    ).toMatchObject({
-      code: "mcp-input-invalid",
-      message: expect.stringContaining("call_write_tool"),
-    });
     expect(await folderNames()).not.toContain("Not made");
   });
 
@@ -597,7 +523,7 @@ describe("keys of three tiers through the portal", () => {
     };
     const { session } = await connect(keys.read.key);
     expect(
-      (await call(keys.read.key, session, "acquire_pdf", {}, forged)).refused,
+      (await call(keys.read.key, session, "add", {}, forged)).refused,
     ).toBe(true);
     const straight = (tier: Record<string, string | string[]>) =>
       new Promise<number>((done, failed) => {
@@ -864,7 +790,8 @@ describe("keys of three tiers through the portal", () => {
     const { session, body } = await connect(WORKBENCH_TEST_PASSWORD);
     expect(body.result.instructions).toContain("“联网与加工”档");
     expect(
-      (await call(WORKBENCH_TEST_PASSWORD, session, "acquire_pdf")).refused,
+      (await call(WORKBENCH_TEST_PASSWORD, session, "jobs", { do: "run" }))
+        .refused,
     ).toBe(false);
   });
 });

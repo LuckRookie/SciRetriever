@@ -933,17 +933,75 @@ describe("organize and export", () => {
     }
   });
 
-  it("lists the new tools instead of the old, which answer by name as before", async () => {
-    const listed = (await client.listTools()).tools.map((t) => t.name);
-    for (const name of ["organize", "export"]) expect(listed).toContain(name);
-    for (const name of ["folders_manage", "collect_literatures"])
-      expect(listed).not.toContain(name);
-    const reply = await client.callTool({
-      name: "folders_manage",
-      arguments: { operation: "create", request: { name: "By the old name" } },
+  it("exports the notes and highlights of those papers that have some", async () => {
+    const top = await folder("With notes"),
+      [one, two, bare] = await papers(3, (i) => ({
+        title: i ? `Noted paper ${i}` : "▌Noted paper",
+        venue: "Synthetic Letters",
+      })),
+      write = (operation: "marks" | "notes", request: object) =>
+        executeMaintenance(app, operation, { operation: "create", request });
+    await organize({ papers: [one, two, bare], into_folders: ["With notes"] });
+    await write("notes", {
+      ...{ literature_id: one, title: "To cite" },
+      body: "▌ first line\n\nsecond",
     });
-    expect(reply.structuredContent).toMatchObject({
-      result: { name: "By the old name" },
+    await write("notes", { literature_id: two, title: null, body: "Short." });
+    const { text } = await call("export", { folder: top, format: "notes" });
+    expect(text).toContain(
+      "共 3 篇，笔记和划线（Markdown），这里是第 1–3 篇。这里有 1 篇没有笔记和划线，不在文件里。",
+    );
+    expect(text).toContain("\n# |Noted paper\n");
+    expect(text).toContain(`· id ${one}\n`);
+    expect(text).toContain("## To cite\n\n| first line\n\nsecond\n");
+    expect(text).toContain("# Noted paper 1\n");
+    expect(text).toContain("\nShort.\n");
+    expect(text).not.toContain("Noted paper 2");
+    expect(text).not.toContain("引用要用的信息");
+
+    // Too much for one answer: the parts in order are the whole of it.
+    for (const literature_id of [one, two])
+      await write("notes", {
+        ...{ literature_id, title: "Long" },
+        body: "words ".repeat(4_000),
+      });
+    const first = await call("export", { folder: top, format: "notes" }),
+      more = /more: "([^"]+)"/u.exec(first.text)![1]!,
+      rest = await call("export", { folder: top, format: "notes", more });
+    expect(first.text).toMatch(/还剩 [12] 篇/u);
+    const parts = first.text + rest.text;
+    for (const once of ["# |Noted paper\n", "# Noted paper 1\n", "Short."])
+      expect(parts.split(once)).toHaveLength(2);
+    expect(parts.split("## Long\n")).toHaveLength(3);
+    expect(
+      await call("export", { papers: [bare], format: "notes" }),
+    ).toMatchObject({
+      error: true,
+      text: expect.stringContaining("都没有笔记"),
     });
+    expect(
+      (
+        await call("export", {
+          ...{ papers: [one], format: "notes", no_abstracts: true },
+        })
+      ).error,
+    ).toBe(true);
+  });
+
+  it("corrects what export says a citation lacks", async () => {
+    const id = await paper({ publication_form: null, issue: null }),
+      lacking = await call("export", { papers: [id] });
+    expect(lacking.text).toMatch(new RegExp(`id ${id}：.*文献类型`, "u"));
+    const { text } = await organize({
+      papers: [id],
+      bibliography: { type: "conference-paper", issue: "4" },
+    });
+    expect(text).toContain("▌type 改前：\n（空）\n▌改后：\nconference-paper");
+    expect(
+      (await q.query!.detail(id as never)).literature.metadata,
+    ).toMatchObject({ publication_form: "conference-paper", issue: "4" });
+    expect((await call("export", { papers: [id] })).text).not.toContain(
+      "文献类型",
+    );
   });
 });

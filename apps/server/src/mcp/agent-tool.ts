@@ -18,6 +18,8 @@ import { named, NOTICE, quoted, said, type Answer } from "./read/voice.js";
 export interface AgentHost {
   /** Whether anything may be written. */
   readonly maintenance?: boolean;
+  /** The Application is that of the running service. */
+  readonly sharedApplications?: boolean;
   readonly application: () => Promise<Application>;
   /** How long `add` stands and waits; tests give less. */
   readonly patience?: number;

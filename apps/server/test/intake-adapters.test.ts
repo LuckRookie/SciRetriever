@@ -1,9 +1,9 @@
+import { executeQuery } from "../src/entry/query-operations.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it } from "vitest";
 import {
   parseIntakeBatchPage,
@@ -17,7 +17,6 @@ import {
   createQueryApplication,
 } from "../src/bootstrap/application.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { startIntake, finishIntake } from "../src/literature/intake.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { facetTag, facetAssignments } from "./library-facets-fixture.js";
@@ -59,24 +58,8 @@ it("shares batch, facets, preview and rename shapes over HTTP and MCP without st
       parseDocuments: app.maintenance!.parseDocuments,
     },
     archiveOperation: (op, request, signal) =>
-      import("../src/entry/maintenance-operations.js").then((m) =>
-        m.executeMaintenance(app, op, request, signal),
-      ),
+      executeMaintenance(app, op, request, signal),
   });
-  const host = createMcpServer({
-    home,
-    maintenance: true,
-    queryFactory: () => createQueryApplication(home),
-    applicationFactory: async () => app,
-  });
-  const [server, clientTransport] = InMemoryTransport.createLinkedPair(),
-    client = new Client({ name: "intake-test", version: "1" });
-  const readonlyHost = createMcpServer({
-      home,
-      queryFactory: () => createQueryApplication(home),
-    }),
-    [readonlyServer, readonlyTransport] = InMemoryTransport.createLinkedPair(),
-    readonlyClient = new Client({ name: "intake-reader-test", version: "1" });
   const web = async (operation: string, request: unknown) => {
     const r = await fetch(`${http.origin}/api/v1/query/${operation}`, {
       method: "POST",
@@ -86,19 +69,7 @@ it("shares batch, facets, preview and rename shapes over HTTP and MCP without st
     expect(r.status).toBe(200);
     return ((await r.json()) as { result: unknown }).result;
   };
-  const mcp = async (name: string, args: Record<string, unknown>) => {
-    const r = await client.callTool({ name, arguments: args });
-    expect(r.isError, JSON.stringify(r)).not.toBe(true);
-    return (r.structuredContent as { result: unknown }).result;
-  };
   try {
-    await host.connect(server);
-    await client.connect(clientTransport);
-    await readonlyHost.connect(readonlyServer);
-    await readonlyClient.connect(readonlyTransport);
-    expect(
-      (await readonlyClient.listTools()).tools.map((tool) => tool.name),
-    ).not.toContain("intake_batch_rename");
     const summaryRequest = { operation: "list-summary", request: { limit: 1 } };
     const summaries = parseIntakeBatchSummaryPage(
       await web("intake-batches", summaryRequest),
@@ -107,36 +78,12 @@ it("shares batch, facets, preview and rename shapes over HTTP and MCP without st
       items: [{ batch_id: batch, counts: { hits: 1, created: 1 } }],
       next_cursor: null,
     });
-    expect(
-      (
-        await readonlyClient.callTool({
-          name: "intake_batches",
-          arguments: { request: summaryRequest },
-        })
-      ).isError,
-    ).toBe(true);
-    for (const [operation, tool, request, mcpRequest] of [
-      [
-        "intake-batches",
-        "intake_batches",
-        { operation: "list", request: {} },
-        true,
-      ],
-      [
-        "intake-batches",
-        "intake_batches",
-        { operation: "get", request: { batch_id: batch } },
-        true,
-      ],
-      [
-        "library-facets",
-        "library_facets",
-        { query: { intake_batch_ids: [batch] }, limit: 10 },
-        false,
-      ],
+    for (const [operation, request] of [
+      ["intake-batches", { operation: "list", request: {} }],
+      ["intake-batches", { operation: "get", request: { batch_id: batch } }],
+      ["library-facets", { query: { intake_batch_ids: [batch] }, limit: 10 }],
       [
         "acquire-pdf-preview",
-        "acquire_pdf_preview",
         {
           selector: {
             kind: "query",
@@ -147,7 +94,6 @@ it("shares batch, facets, preview and rename shapes over HTTP and MCP without st
             limit: 1,
           },
         },
-        false,
       ],
     ] as const) {
       const expected = await web(operation, request);
@@ -162,27 +108,20 @@ it("shares batch, facets, preview and rename shapes over HTTP and MCP without st
           ],
           subject_terms: [{ value: "Physics", count: 1 }],
         });
-      expect(
-        await mcp(tool, mcpRequest ? { request } : { ...request }),
-      ).toEqual(expected);
-      const readonlyResult = await readonlyClient.callTool({
-        name: tool,
-        arguments: mcpRequest ? { request } : { ...request },
-      });
-      expect(readonlyResult.isError, JSON.stringify(readonlyResult)).not.toBe(
-        true,
+      expect(await executeQuery(queryApp, operation, request)).toEqual(
+        expected,
       );
-      expect(
-        (readonlyResult.structuredContent as { result: unknown }).result,
-      ).toEqual(expected);
     }
-    const changed = await mcp("intake_batch_rename", {
+    const changed = await executeMaintenance(app, "intake-batch-rename", {
       batch_id: batch,
       label: "Renamed",
     });
     expect(changed).toMatchObject({ label: "Renamed", renamed: true });
     expect(
-      await mcp("intake_batch_rename", { batch_id: batch, label: null }),
+      await executeMaintenance(app, "intake-batch-rename", {
+        batch_id: batch,
+        label: null,
+      }),
     ).toMatchObject({ label: "scope", renamed: false });
     const denied = await fetch(
       `${http.origin}/api/v1/maintenance/intake-batch-rename`,
@@ -202,10 +141,6 @@ it("shares batch, facets, preview and rename shapes over HTTP and MCP without st
       ).items[0]?.label,
     ).toBe("scope");
   } finally {
-    await readonlyClient.close();
-    await readonlyHost.close();
-    await client.close();
-    await host.close();
     await http.close();
     await queryApp.close();
     await app.close();

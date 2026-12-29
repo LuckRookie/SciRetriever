@@ -35,6 +35,7 @@ import {
   taskState,
   type Task,
 } from "./task.js";
+import { takeBack } from "./withdraw.js";
 import { codeWords } from "./words.js";
 
 const LISTED = 20;
@@ -43,16 +44,23 @@ const RECENT = 100;
 export const JOBS_TOOL: Tool = {
   name: "jobs",
   description:
-    "Running and recent jobs, imports included; or one job: how far it is, what became of each paper, why some failed and what to do about it. Can pause, resume, cancel or retry it. A cancelled job cannot go on. resume and retry may use the network or cost money: ask the person first.",
+    "Running and recent jobs, imports included; or one job: how far it is, what became of each paper, why some failed and what to do about it. Can pause, resume, cancel or retry it. A cancelled job cannot go on. resume and retry may use the network or cost money: ask the person first. withdraw takes back what an import added, and restore puts it back.",
   inputSchema: {
     type: "object",
     properties: {
       job: text(128, "Its id; without it, lists them."),
       do: {
         type: "string",
-        enum: ["show", "pause", "resume", "cancel", "retry"],
+        enum: [
+          ...["show", "pause", "resume", "cancel", "retry"],
+          ...["withdraw", "restore"],
+        ],
         default: "show",
       },
+      confirm: text(
+        40,
+        "Only for withdraw, after the person agreed: the code the first call gave.",
+      ),
       more: text(10, "From the last answer, to go on."),
     },
     additionalProperties: false,
@@ -65,6 +73,8 @@ export const JOBS_TOOL: Tool = {
   },
 };
 type Doing = "pause" | "resume" | "cancel" | "retry";
+/** What can be done to an import that is over. */
+type Undoing = "withdraw" | "restore";
 const coded = (error: unknown) =>
   String((error as { code?: unknown } | null)?.code);
 /** The store says that there is none; anything else is a failure. */
@@ -208,14 +218,22 @@ async function control(
   );
 }
 const FINISHED = "没有做：它已经做完了，没有可以取消的。";
-/** The same for an import, which can only be cancelled. */
+/** The same for an import, which can only be cancelled, and taken back when over. */
 async function importJob(
   host: AgentHost,
   found: IntakeBatch,
-  doing: Doing | "show",
+  doing: Doing | Undoing | "show",
+  confirm: string | undefined,
   tell: () => Promise<Answer>,
 ): Promise<Answer> {
   if (doing === "show") return tell();
+  if (doing === "withdraw" || doing === "restore") {
+    if (!batchEnded(found))
+      throw new ReadProblem(
+        `没有做：它还没有结束，现在是“${batchState(found)}”。先取消或等它结束，再撤回。`,
+      );
+    return takeBack(host, found, doing, confirm);
+  }
   if (doing !== "cancel" || batchEnded(found) || found.kind !== "import")
     throw new ReadProblem(
       doing !== "cancel"
@@ -242,10 +260,12 @@ export const manageJobs: AgentWork = (q, input, signal, host) =>
           job,
           do: doing = "show",
           more = "0",
+          confirm,
         } = takeArguments(JOBS_TOOL, input) as {
           readonly job?: string;
-          readonly do?: Doing | "show";
+          readonly do?: Doing | Undoing | "show";
           readonly more?: string;
+          readonly confirm?: string;
         },
         from = Number(/^\d{1,6}$/u.exec(more)?.[0] ?? NaN),
         page = [from, from ? Infinity : LISTED] as const;
@@ -257,21 +277,27 @@ export const manageJobs: AgentWork = (q, input, signal, host) =>
             ? "这个 MCP 是以只读方式启动的，只能看任务。请使用者在网页上操作，或在启动命令里加上 --maintenance 再连接。"
             : `${doing} 要用 job 写是哪一个任务。不写 do 和 job 就列出来。`,
         );
+      if (confirm && doing !== "withdraw")
+        throw new ReadProblem('没有做：confirm 只和 do: "withdraw" 一起写。');
       if (!job) return list(q, from);
       if (/^[\da-f]{8}-[\da-f-]{27}$/iu.test(job)) {
         const batch = await q
           .importSessions!.status(job.toLowerCase())
           .catch(none);
         if (batch)
-          return importJob(host, batch, doing, () =>
+          return importJob(host, batch, doing, confirm, () =>
             batchAnswer(q, host, signal, batch.batch_id, ...page),
           );
       } else if (/^[\w.:-]+$/u.test(job)) {
         const task = await q.tasks!.read(job).catch(none);
-        if (task)
-          return doing === "show"
-            ? taskAnswer(q, host.key, task, ...page)
-            : control(q, host, task, doing);
+        if (task) {
+          if (doing === "show") return taskAnswer(q, host.key, task, ...page);
+          if (doing === "withdraw" || doing === "restore")
+            throw new ReadProblem(
+              "没有做：只有加文献的任务能撤回。不要这个任务找来或取来的，用 organize 移出或删除那几篇。",
+            );
+          return control(q, host, task, doing);
+        }
       }
       throw new ReadProblem(
         `没有编号为“${named(job)}”的任务。编号要写全；不写 job 就列出最近的。`,

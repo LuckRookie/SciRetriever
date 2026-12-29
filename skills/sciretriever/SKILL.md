@@ -1,6 +1,6 @@
 ---
 name: sciretriever
-description: 代使用者使用自己的 SciRetriever 文献库（literature library, papers, PDF）。使用者要把书目或 PDF 导进文献库（Zotero 的库或分类、BibTeX/RIS 等导出文件、一个文件夹的 PDF、DOI 列表、参考文献），检索与阅读文献、问“这篇”“这段”“我正在看的”讲了什么，读写批注与划线，整理文件夹、标签与筛选，导出书目，看他在这里写的 LaTeX 稿件并提修改意见，主题搜索与引用扩展，获取 PDF、解析全文、翻译与加工，或查看任务为什么失败时使用。Use for Zotero import, citations, highlights, the user's own manuscripts and the papers the user is currently viewing.
+description: 代使用者使用自己的 SciRetriever 文献库（literature library, papers, PDF）。使用者要把书目或 PDF 导进文献库（Zotero 的库或分类、BibTeX/RIS 等导出文件、一个文件夹的 PDF、DOI 列表、参考文献），检索与阅读文献、问“这篇”“这段”“我正在看的”讲了什么，读写批注与划线，整理文件夹与标签，导出书目与笔记，看他在这里写的 LaTeX 稿件并提修改意见，主题搜索与引用扩展，获取 PDF、解析全文、翻译与加工，或查看任务为什么失败时使用。Use for Zotero import, citations, highlights, the user's own manuscripts and the papers the user is currently viewing.
 ---
 
 # SciRetriever 文献库
@@ -13,7 +13,7 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 - Python 命令：Linux、macOS 用 `python3`，Windows 用 `py -3` 或 `python`。
 - **skill 的版本**：从文献库装的 skill，标题下面写着版本号。MCP 连接时会说文献库现在的版本；与这里不同，或这里没有版本号，就是旧了：先问使用者要不要更新，他同意后运行 `python3 "$SKILL_DIR/scripts/connection.py" update`，再重新读本文件。它只更新 skill，不动钥匙与 MCP 登记。
 - **钥匙的档位**：Agent 钥匙分只读、整理与导入、联网与加工三档，后一档包含前一档；连接时会告诉你是哪一档，使用者可以随时改，以调用结果为准。回答“没有做。这把钥匙……是……档”（入库接口是 403 `agent-key-tier`）时什么都没有做：把要哪一档告诉使用者，请他在网页“设置 → Agent 与扩展”里改，改完再调用一次，不用重新连接；不要换别的工具或密钥绕过。
-- **按需取用的工具**：HTTP 版 MCP 只列出常用的核心工具。文中提到的工具不在你的工具列表里时，它是按需取用的：`more_tools({})` 列出类别（阅读与全文 `reading`、整理 `organize`、入库 `intake`、任务 `tasks`、加工与翻译 `processing`、提取 `extraction`、校订 `proofread`、配置只读 `configuration`、维护 `maintenance`），`more_tools({topic})` 取那一类工具的定义，`more_tools({tool})` 单取任一核心或按需工具的完整定义；随后只读工具用 `call_readonly_tool({name, arguments})` 调用（服务端校验工具与具体操作，拒绝非只读），写入/联网/加工工具用 `call_write_tool({name, arguments})` 调用（旧名 `call_tool` 保留为 `call_write_tool` 别名）。修改配置、凭据或探测来源不在 MCP 提供，请使用者在网页或本机命令行操作。
+- **工具**：MCP 列出来的就是全部，按名字直接调用，回答都是写给你读的文字。回答“没有做。……这个工具已经去掉了”时，照它说的换一个，不要再试旧名字。本 skill 写明“在网页上做”的事没有对应的工具：告诉使用者去网页的哪里做。修改配置、凭据或探测来源也在网页或本机命令行。
 - 调 MCP 工具时，客户端里已接上 MCP 就直接调；没接上时用 `python3 "$SKILL_DIR/scripts/connection.py" mcp <工具名> --args @<JSON 文件>`。参数写进文件再传，Windows 的 PowerShell 也不会弄坏引号；工具返回业务失败（`isError: true`）或 JSON-RPC 错误时命令以非 0 退出并把错误写到 stderr（stdout 保留原响应）。
 - 入库接口的请求文件外层都是 `{"protocol_version":1,"request":…}`；`empty.json` 指 `{"protocol_version":1,"request":{}}`。
 
@@ -31,7 +31,7 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 | 加入、移出、删除、识别书目                      | [use.md](use.md#整理文献库)             |
 | 划线与笔记                                      | [use.md](use.md#批注)                   |
 | 看他写的稿件，提修改意见，核对稿件里的引用      | [writing.md](writing.md)                |
-| 文件夹、标签、保存的筛选、导出书目              | [organize.md](organize.md)              |
+| 文件夹、标签、保存的筛选、导出书目与笔记        | [organize.md](organize.md)              |
 | 附件                                            | [organize.md](organize.md#附件与笔记)   |
 | 找出并合并疑似重复的文献                        | [organize.md](organize.md#疑似重复)     |
 | 获取 PDF、解析全文                              | [use.md](use.md#获取-pdf-与解析全文)    |

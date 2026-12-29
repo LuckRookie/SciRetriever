@@ -1,6 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { parseIndexRefreshStatus } from "@sciretriever/contracts";
 import { RetrievalIndexService } from "../src/retrieval/index.js";
 import { RetrievalIndexError } from "../src/retrieval/model.js";
@@ -10,7 +8,6 @@ import { createQueryApplication } from "../src/bootstrap/application.js";
 import { startQueryOnlyWorkbench } from "../src/bootstrap/workbench.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { runCli } from "../src/cli/main.js";
-import { createMcpServer } from "../src/mcp/server.js";
 
 it.each(["arranged-v2", "legacy-v1"] as const)(
   "does not block %s publication on a running refresh and exposes a durable retryable failure",
@@ -149,22 +146,6 @@ it.each(["arranged-v2", "legacy-v1"] as const)(
         ).code,
       ).toBe(0);
       expect(JSON.parse(stdout).result).toEqual(expected);
-      const server = createMcpServer({ home: env.home }),
-        client = new Client({ name: "index-refresh", version: "1" }),
-        [a, b] = InMemoryTransport.createLinkedPair();
-      try {
-        await server.connect(a);
-        await client.connect(b);
-        const reply = await client.callTool({
-          name: "index_status",
-          arguments: {},
-        });
-        expect(reply.isError).not.toBe(true);
-        expect(JSON.stringify(reply)).toContain("index-source-invalid");
-      } finally {
-        await client.close();
-        await server.close();
-      }
       expect(spy).toHaveBeenCalledTimes(1);
       await env.app.maintenance!.rebuildIndex();
       expect(await env.app.indexRefreshStatus!()).toMatchObject({

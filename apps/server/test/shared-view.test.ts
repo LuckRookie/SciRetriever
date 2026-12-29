@@ -16,7 +16,6 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   SHARED_VIEW_LIMITS,
   type SharedShow,
-  type SharedViewQueryResult,
   type SharedViewSettings,
 } from "@sciretriever/contracts";
 import {
@@ -267,6 +266,10 @@ async function startSharedViewFixture(options: {
   };
 }
 
+/** What an Agent reads of the open pages. */
+const seen = (f: { sharedView: SharedViewService }) =>
+  f.sharedView.queryViews({}, "mcp:web-key");
+
 describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", () => {
   it("tracks open views, heartbeats, 3-min TTL, 16-view cap eviction, unique current, client_id stripping (preserving session), and server-filled browser", async () => {
     const home = await makeTempHome();
@@ -328,9 +331,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
         ).status,
       ).toBe(200);
 
-      const firstRead = await mcp.callTool("shared_view_query", {});
-      expect(firstRead.isError).toBe(false);
-      const q1 = firstRead.result as SharedViewQueryResult;
+      const q1 = await seen(f);
       expect(q1.enabled).toBe(true);
       expect(q1.views).toHaveLength(2);
       expect(q1.views[0]).toMatchObject({
@@ -361,8 +362,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
         },
       });
       now += 61 * 1000; // total 3m01s since view2's last heartbeat, 1m01s since view1's heartbeat
-      const q2 = (await mcp.callTool("shared_view_query", {}))
-        .result as SharedViewQueryResult;
+      const q2 = await seen(f);
       expect(q2.views).toHaveLength(1);
       expect(q2.views[0]!.view_id).toBe(view1);
       expect(q2.views[0]!.current).toBe(true);
@@ -382,8 +382,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
           },
         });
       }
-      const q3 = (await mcp.callTool("shared_view_query", {}))
-        .result as SharedViewQueryResult;
+      const q3 = await seen(f);
       expect(q3.views).toHaveLength(SHARED_VIEW_LIMITS.views);
       expect(q3.views.some((v) => v.view_id === view1)).toBe(false);
       expect(q3.views.filter((v) => v.current)).toHaveLength(1);
@@ -394,8 +393,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
         view_id: ids[ids.length - 1],
       });
       expect(closeRes.status).toBe(200);
-      const q4 = (await mcp.callTool("shared_view_query", {}))
-        .result as SharedViewQueryResult;
+      const q4 = await seen(f);
       expect(q4.views).toHaveLength(SHARED_VIEW_LIMITS.views - 1);
       expect(q4.views.some((v) => v.view_id === ids[ids.length - 1])).toBe(
         false,
@@ -417,14 +415,12 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
     const f = await startSharedViewFixture({ home, now: () => now });
     const mcp = await createHttpMcpSession(f.server.origin);
     try {
-      // HTTP MCP lists look and show; the tools they replace answer by name
+      // HTTP MCP lists look and show
       const httpTools = await mcp.listTools();
       expect(httpTools).toContain("look");
       expect(httpTools).toContain("show");
-      expect(httpTools).not.toContain("shared_view_query");
-      expect(httpTools).not.toContain("shared_view_show");
 
-      // stdio MCP does NOT expose shared_view_query or shared_view_show
+      // stdio MCP has no open page to look at
       const stdioHost = createMcpServer({ home, maintenance: true });
       const [cT, sT] = InMemoryTransport.createLinkedPair();
       const stdioClient = new Client({ name: "stdio-test", version: "1" });
@@ -436,8 +432,6 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
         );
         expect(stdioTools).not.toContain("look");
         expect(stdioTools).not.toContain("show");
-        expect(stdioTools).not.toContain("shared_view_query");
-        expect(stdioTools).not.toContain("shared_view_show");
       } finally {
         await stdioClient.close();
         await stdioHost.close();
@@ -519,7 +513,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
         view_id: viewId,
         view: { page: "lib" },
       });
-      await mcp.callTool("shared_view_query", {});
+      await mcp.callTool("look");
       expect((await stat(settingsFile)).mode & 0o777).toBe(0o600);
       const disk1 = JSON.parse(await readFile(settingsFile, "utf8")) as {
         enabled: boolean;
@@ -534,7 +528,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
 
       // Second read 20s later: in-memory settings updates immediately, disk file NOT rewritten yet
       now += 20_000;
-      await mcp.callTool("shared_view_query", {});
+      await mcp.callTool("look");
       const memSettings = JSON.parse(
         (await web.get("/api/shared-view/settings")).text,
       ) as SharedViewSettings;
@@ -546,7 +540,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
 
       // Third read after >= 60s: disk file updates!
       now += SHARED_VIEW_READ_WRITE_INTERVAL_MS;
-      await mcp.callTool("shared_view_query", {});
+      await mcp.callTool("look");
       const disk2 = JSON.parse(await readFile(settingsFile, "utf8")) as {
         last_read_at: string;
       };
@@ -564,8 +558,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
       });
       expect(postWhileOff.status).toBe(200);
       expect(JSON.parse(postWhileOff.text)).toEqual({ enabled: false });
-      const afterOff = (await mcp.callTool("shared_view_query", {}))
-        .result as SharedViewQueryResult;
+      const afterOff = await seen(f);
       expect(afterOff.enabled).toBe(false);
       expect(afterOff.views).toEqual([]);
       expect(
@@ -589,7 +582,8 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
       app: cf.app,
       now: () => now,
     });
-    const mcp = await createHttpMcpSession(f.server.origin);
+    const show = (request: unknown) =>
+      f.sharedView.createShow(request, "mcp:web-key");
     try {
       // Seed real parsed document version on FIXTURE_LITERATURE + mark, folder, saved filter, and intake batch.
       const litId = FIXTURE_LITERATURE.literature_id;
@@ -710,14 +704,9 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
         ],
       ];
       for (const [target, expectedCode] of missingCases) {
-        const err = await mcp.callTool("shared_view_show", {
-          target,
-          note: "Check this",
-        });
-        expect(err.isError).toBe(true);
-        expect((err.result as { failure: { code: string } }).failure.code).toBe(
-          expectedCode,
-        );
+        await expect(
+          show({ target, note: "Check this" }),
+        ).rejects.toMatchObject({ code: expectedCode });
       }
 
       // Valid shows for all target variants: literature (mark, pdf, doc), scope (folder, batch, filter, query), address
@@ -756,24 +745,21 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
       ];
       const createdIds: string[] = [];
       for (let i = 0; i < validTargets.length; i++) {
-        const res = await mcp.callTool("shared_view_show", {
+        const body = await show({
           target: validTargets[i],
           note: `Valid show #${i + 1}`,
         });
-        expect(res.isError).toBe(false);
-        const body = res.result as { show_id: string; open_pages: number };
         expect(body.open_pages).toBe(1);
         createdIds.push(body.show_id);
       }
 
       // Add 4 more to exceed cap of 10 -> only most recent 10 remain
       for (let i = 0; i < 4; i++) {
-        const res = await mcp.callTool("shared_view_show", {
+        const { show_id } = await show({
           target: { kind: "address", address: "/?view=task" },
           note: `Extra #${i + 1}`,
         });
-        expect(res.isError).toBe(false);
-        createdIds.push((res.result as { show_id: string }).show_id);
+        createdIds.push(show_id);
       }
       const listA = JSON.parse(
         (await pageA.get("/api/shared-view/shows")).text,
@@ -832,7 +818,6 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
           .every((s) => s.status === "expired"),
       ).toBe(true);
     } finally {
-      await mcp.close();
       await f.close();
       await cf.close();
     }

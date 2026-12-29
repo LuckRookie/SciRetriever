@@ -9,6 +9,7 @@ import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { createTaskOperations } from "../src/entry/task-operations.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { runCli } from "../src/cli/main.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import {
   WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
@@ -20,7 +21,7 @@ import {
   catalogRows,
 } from "./intake-withdrawal-fixture.js";
 
-it("requires Web login, client, Origin and CSRF for all five HTTP routes; Bearer HTTP and CLI are refused while HTTP MCP exposes on-demand withdrawal tools", async () => {
+it("requires Web login, client, Origin and CSRF for all five HTTP routes; Bearer HTTP and CLI are refused while an Agent asks through jobs", async () => {
   const f = await withdrawalFixture(),
     screen = new ProductionWorkbenchSession(null, undefined);
   const server = await startWorkbenchHttp({
@@ -81,33 +82,15 @@ it("requires Web login, client, Origin and CSRF for all five HTTP routes; Bearer
       },
     );
     await client.connect(new SdkTransportAdapter(transport));
-    const call = async (
-      c: Client,
-      name: string,
-      args: Record<string, unknown>,
-    ) =>
-      (await c.callTool({ name, arguments: args })).structuredContent as {
-        result: Record<string, unknown>;
-      };
-    const more = (
-      (await call(client, "more_tools", { topic: "intake" })).result.tools as {
-        name: string;
-      }[]
-    ).map((t) => t.name);
-    expect(more).toEqual(
-      expect.arrayContaining([
-        "intake_batch_withdrawal_preview",
-        "intake_batch_withdraw",
-        "intake_batch_restore",
-      ]),
+    const beforeAsking = catalogRows(f.db);
+    const asked = await client.callTool({
+      name: "jobs",
+      arguments: { job: b.id, do: "withdraw" },
+    });
+    expect((asked.content as { text: string }[])[0]!.text).toMatch(
+      /^▌还没有撤回。会拿掉这次加进来的 2 篇文献，以后可以整个恢复。\n[^]*confirm: "[\da-f]{8}"$/u,
     );
-    const mcpPreview = (
-      await call(client, "call_tool", {
-        name: "intake_batch_withdrawal_preview",
-        arguments: { batch_id: b.id },
-      })
-    ).result;
-    expect(mcpPreview.preview_token).toMatch(/^[0-9a-f]{32}$/u);
+    expect(catalogRows(f.db)).toEqual(beforeAsking);
     let output = "";
     expect(
       (
@@ -196,10 +179,6 @@ it("requires Web login, client, Origin and CSRF for all five HTTP routes; Bearer
       batch: { batch_id: b.id },
       withdrawal: { remove: { literatures: 2 }, registered: true },
     });
-    expect({
-      batch: mcpPreview.batch,
-      withdrawal: mcpPreview.withdrawal,
-    }).toEqual(webPreview);
     const withdrawn = await post(paths[1]!, headers, suffix);
     expect(withdrawn.status).toBe(200);
     const withdrawnBody = await withdrawn.json();
@@ -273,134 +252,90 @@ it("requires Web login, client, Origin and CSRF for all five HTTP routes; Bearer
   }
 });
 
-it("MCP withdrawal enforces preview_token, matches Web withdraw/restore, and blocks writes in read-only mode", async () => {
+it("lets an Agent take an import back and put it back, once the person agreed to just that", async () => {
   const f = await withdrawalFixture();
-  let clock = Date.parse("2026-12-13T12:00:00Z");
-  const rwHost = createMcpServer({
-    home: f.home,
-    maintenance: true,
-    sharedApplications: true,
-    applicationFactory: async () => f.app,
-    now: () => clock,
-  });
-  const roHost = createMcpServer({ home: f.home, maintenance: false });
-  const rw = new Client({ name: "w-rw", version: "1" }),
-    ro = new Client({ name: "w-ro", version: "1" });
-  const [rwC, rwS] = InMemoryTransport.createLinkedPair(),
-    [roC, roS] = InMemoryTransport.createLinkedPair();
-  const run = async (
-    c: Client,
-    name: string,
-    args: Record<string, unknown>,
-  ) => {
-    const r = await c.callTool({ name, arguments: args });
+  const connect = async (maintenance: boolean) => {
+    const host = createMcpServer({
+        home: f.home,
+        maintenance,
+        sharedApplications: true,
+        applicationFactory: async () => f.app,
+      }),
+      client = new Client({ name: "withdrawal", version: "1" }),
+      [one, other] = InMemoryTransport.createLinkedPair();
+    await Promise.all([host.connect(other), client.connect(one)]);
     return {
-      err: r.isError === true,
-      body: (r.structuredContent as { result: Record<string, unknown> }).result,
+      jobs: async (args: Record<string, unknown>) => {
+        const reply = await client.callTool({ name: "jobs", arguments: args });
+        return {
+          error: reply.isError === true,
+          text: (reply.content as { text: string }[])[0]!.text,
+        };
+      },
+      close: async () => {
+        await client.close();
+        await host.close();
+      },
     };
   };
-  const codeOf = (r: Awaited<ReturnType<typeof run>>) =>
-    (r.body.failure as { code: string }).code;
+  const agent = await connect(true),
+    reader = await connect(false);
   try {
-    await Promise.all([
-      rwHost.connect(rwS),
-      rw.connect(rwC),
-      roHost.connect(roS),
-      ro.connect(roC),
-    ]);
     const b = await f.batch([
-      withdrawalRecord("mcp-one"),
-      withdrawalRecord("mcp-two"),
-    ]);
-    const roNames = (await ro.listTools()).tools.map((t) => t.name);
-    expect(roNames).toContain("intake_batch_withdrawal_preview");
-    expect(roNames).not.toContain("intake_batch_withdraw");
-    expect(roNames).not.toContain("intake_batch_restore");
-    const rowsBefore = catalogRows(f.db);
-    const roPreview = await run(ro, "intake_batch_withdrawal_preview", {
-      batch_id: b.id,
+        withdrawalRecord("mcp-one"),
+        withdrawalRecord("mcp-two"),
+      ]),
+      job = b.id,
+      codeIn = (text: string) => /confirm: "([\da-f]{8})"/u.exec(text)![1]!,
+      withdraw = (confirm?: string) =>
+        agent.jobs({ job, do: "withdraw", ...(confirm ? { confirm } : {}) });
+    const before = catalogRows(f.db);
+    expect(await reader.jobs({ job, do: "withdraw" })).toMatchObject({
+      error: true,
+      text: expect.stringContaining("只读方式"),
     });
-    expect(roPreview.err).toBe(false);
-    expect(roPreview.body.withdrawal).toEqual(
-      (await f.app.importSessions.withdrawalPreview(b.id)).withdrawal,
+    const early = await withdraw();
+    expect(early.text).toContain("会拿掉这次加进来的 2 篇文献");
+    expect((await withdraw("0badc0de")).text).toContain("确认码对不上");
+    expect((await agent.jobs({ job, do: "restore" })).text).toContain(
+      "它没有被撤回",
     );
-    expect(catalogRows(f.db)).toEqual(rowsBefore);
-    for (const [tool, args] of [
-      ["intake_batch_withdraw", { batch_id: b.id, preview_token: "x" }],
-      ["intake_batch_restore", { batch_id: b.id }],
-    ] as const) {
-      const denied = await run(ro, tool, args);
-      expect(denied.err && codeOf(denied)).toBe("unknown-tool");
-    }
-    const p1 = (
-      await run(rw, "intake_batch_withdrawal_preview", { batch_id: b.id })
-    ).body;
-    clock += 11 * 60 * 1000;
-    for (const [args, expected] of [
-      [{ batch_id: b.id }, "invalid-request"],
-      [
-        { batch_id: b.id, preview_token: "forged" },
-        "intake-withdrawal-preview-required",
-      ],
-      [
-        { batch_id: b.id, preview_token: p1.preview_token },
-        "intake-withdrawal-preview-expired",
-      ],
-    ] as const)
-      expect(codeOf(await run(rw, "intake_batch_withdraw", args))).toBe(
-        expected,
-      );
-    const p2 = (
-      await run(rw, "intake_batch_withdrawal_preview", { batch_id: b.id })
-    ).body;
-    await run(rw, "reading_open", {
+    expect(catalogRows(f.db)).toEqual(before);
+
+    // The person opened one of them since: what was agreed to is no more.
+    await executeMaintenance(f.app, "reading-open", {
       literature_id: b.report.items[0]!.literature_id!,
     });
-    expect(
-      codeOf(
-        await run(rw, "intake_batch_withdraw", {
-          batch_id: b.id,
-          preview_token: p2.preview_token,
-        }),
-      ),
-    ).toBe("intake-withdrawal-preview-stale");
-    const p3 = (
-      await run(rw, "intake_batch_withdrawal_preview", { batch_id: b.id })
-    ).body;
-    const w = (
-      await run(rw, "intake_batch_withdraw", {
-        batch_id: b.id,
-        preview_token: p3.preview_token,
-      })
-    ).body;
-    expect(w).toMatchObject({
-      batch: { state: "withdrawn" },
-      withdrawal: {
-        by: "web",
-        remove: { literatures: 1 },
-        keep: { literatures: 1 },
-      },
-    });
-    expect(w.withdrawal).toEqual(
-      (await f.app.importSessions.withdrawal(b.id)).withdrawal,
+    const now = await withdraw(codeIn(early.text));
+    expect(now.text).toMatch(
+      /^▌还没有撤回。确认码对不上[^]*会拿掉这次加进来的 1 篇文献[^]*▌留下 1 篇[^]*▌- 1 篇：已经打开读过。/u,
     );
-    const res = (await run(rw, "intake_batch_restore", { batch_id: b.id }))
-      .body;
-    expect(res).toMatchObject({
-      batch: { state: "finished" },
-      restoration: { by: "web", restore: { literatures: 1 } },
+    expect(now.text).toContain(`▌留下：id ${b.report.items[0]!.literature_id}`);
+    const done = await withdraw(codeIn(now.text));
+    expect(done).toMatchObject({
+      error: false,
+      text: expect.stringContaining("▌撤回了：1 篇文献；留下 1 篇。"),
     });
-    expect((await f.app.importSessions.withdrawal(b.id)).withdrawal).toBeNull();
     expect(
-      codeOf(
-        await run(rw, "intake_batch_withdraw", {
-          batch_id: b.id,
-          preview_token: p3.preview_token,
-        }),
-      ),
-    ).toBe("intake-withdrawal-preview-required");
+      (await f.app.importSessions.withdrawal(job)).withdrawal,
+    ).toMatchObject({ remove: { literatures: 1 }, keep: { literatures: 1 } });
+    expect((await withdraw()).text).toContain("它已经撤回了");
+    expect((await agent.jobs({ job })).text).toContain("已撤回");
+    expect((await agent.jobs({ job, do: "restore" })).text).toBe(
+      "▌恢复了：1 篇文献。",
+    );
+    expect((await f.app.importSessions.withdrawal(job)).withdrawal).toBeNull();
+    expect(
+      f.db
+        .prepare(
+          "SELECT operation FROM operation_records WHERE operation LIKE 'intake-batch-%' ORDER BY rowid",
+        )
+        .all()
+        .map((row) => (row as { operation: string }).operation),
+    ).toEqual(["intake-batch-withdraw", "intake-batch-restore"]);
   } finally {
-    await Promise.all([rw.close(), ro.close(), rwHost.close(), roHost.close()]);
+    await agent.close();
+    await reader.close();
     await f.close();
   }
 });

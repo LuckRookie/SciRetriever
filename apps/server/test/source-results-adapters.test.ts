@@ -1,3 +1,5 @@
+import { executeQuery } from "../src/entry/query-operations.js";
+import { submitMetadataTask } from "../src/entry/metadata-task.js";
 import { DatabaseSync } from "node:sqlite";
 import { citationLimitsSource } from "./citation-limits-fixture.js";
 import { withActivity } from "../src/logging/activity.js";
@@ -8,8 +10,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseMetadataObservation,
   parseLiteratureId,
@@ -24,7 +24,6 @@ import {
 import { createTaskReader } from "../src/entry/task-read.js";
 import { runMetadataTask as runMetadataTaskInternal } from "../src/entry/metadata-task.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { networkRequestDispatched } from "../src/network/request-activity.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 it("reads identical metadata task summaries and source statistics over HTTP and MCP without reopening a provider", async () => {
@@ -79,15 +78,6 @@ it("reads identical metadata task summaries and source statistics over HTTP and 
   });
   const query = await createQueryApplication(home);
   const web = await startQueryOnlyHttp({ application: query });
-  const applicationFactory = vi.fn(async () => app);
-  const host = createMcpServer({
-    maintenance: true,
-    queryFactory: () => createQueryApplication(home),
-    applicationFactory,
-  });
-  const [serverTransport, clientTransport] =
-    InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "source-parity", version: "1" });
   const http = async (operation: string, request: unknown) => {
     const res = await fetch(web.origin + "/api/v1/query/" + operation, {
       method: "POST",
@@ -97,29 +87,21 @@ it("reads identical metadata task summaries and source statistics over HTTP and 
     expect(res.status).toBe(200);
     return ((await res.json()) as { result: unknown }).result;
   };
-  const mcp = async (name: string, args: Record<string, unknown>) => {
-    const res = await client.callTool({ name, arguments: args });
-    expect(res.isError, JSON.stringify(res)).not.toBe(true);
-    return (res.structuredContent as { result: unknown }).result;
-  };
   try {
-    await host.connect(serverTransport);
-    await client.connect(clientTransport);
     const job = await runMetadataTask(app, {
       kind: "topic",
       query: "synthetic",
       year_from: null,
       year_to: null,
     });
+    const taskOf = (job_id: string) => createTaskReader(app.jobs!).read(job_id);
     const expected = parseTaskSourceResults(
-      (await createTaskReader(app.jobs!).read(job.job_id)).source_results,
+      (await taskOf(job.job_id)).source_results,
     );
     const args = { job_id: job.job_id };
     for (const raw of [
       await http("task-run", args),
-      await mcp("task_run", args),
-      await mcp("read_task", args),
-      await mcp("inspect_task", args),
+      await executeQuery(query, "task-run", args),
     ])
       expect(
         parseTaskSourceResults(
@@ -129,14 +111,13 @@ it("reads identical metadata task summaries and source statistics over HTTP and 
     const records = [];
     for (const raw of [
       await http("source-statistics", { range: "all" }),
-      await mcp("source_statistics", { range: "all" }),
+      await executeQuery(query, "source-statistics", { range: "all" }),
     ]) {
       const { as_of, ...rest } = parseSourceStatistics(raw);
       expect(Date.parse(as_of)).not.toBeNaN();
       records.push(rest);
     }
     expect(records[1]).toEqual(records[0]);
-    expect(applicationFactory).not.toHaveBeenCalled();
     expect(open).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(expected)).not.toMatch(
       /https|authorization|cookie|headers|token/,
@@ -144,56 +125,54 @@ it("reads identical metadata task summaries and source statistics over HTTP and 
     expect(
       (await http("source-statistics", { range: "last-30-days" })) as unknown,
     ).toMatchObject({ history: "recorded-only" });
-    const discovered = (await mcp("discover_metadata", {
-      query: "synthetic",
-      year_from: null,
-      year_to: null,
-      providers: [{ provider_name: "crossref", scan_limit: 50000 }],
-    })) as { job_id: string };
-    expect(discovered).toEqual({
-      job_id: expect.any(String),
-      scan_limit: 50000,
-      providers: [{ provider_name: "crossref", scan_limit: 50000 }],
-    });
-    await vi.waitFor(
-      async () => {
-        const inspected = (await mcp("inspect_task", {
-          job_id: discovered.job_id,
-        })) as { job: { status: string }; source_results: unknown };
-        expect(inspected.job.status).toBe("completed");
-        expect(inspected.source_results).toMatchObject({
-          metadata: { returned: 1, merged: 1 },
-        });
+    /** Begun as an Agent does, then read when it is done. */
+    const done = async (request: unknown) => {
+      const begun = await withActivity({ actor: "mcp:test" }, () =>
+        submitMetadataTask(app, request, { start: true }),
+      );
+      return vi.waitFor(
+        async () => {
+          const task = await taskOf(begun.job_id);
+          expect(task.job.status).toBe("completed");
+          return { begun, source_results: task.source_results };
+        },
+        { timeout: 20_000 },
+      );
+    };
+    expect(
+      await done({
+        kind: "topic",
+        query: "synthetic",
+        year_from: null,
+        year_to: null,
+        providers: [{ source: "crossref", scan_limit: 50000 }],
+      }),
+    ).toMatchObject({
+      begun: {
+        scan_limit: 50000,
+        providers: [{ provider_name: "crossref", scan_limit: 50000 }],
       },
-      { timeout: 20_000 },
-    );
+      source_results: { metadata: { returned: 1, merged: 1 } },
+    });
     const literatureId = (
       await app.database.findLiteratureByIdentifiers(
         FIXTURE_LITERATURE.metadata.identifiers,
       )
     )[0]!.literature_id;
-    const lookedUp = (await mcp("lookup_metadata", {
-      literature_ids: [literatureId],
-      scan_limit: 50000,
-    })) as { job_id: string };
-    expect(lookedUp).toEqual({ job_id: expect.any(String) });
-    await vi.waitFor(
-      async () => {
-        const inspected = (await mcp("inspect_task", {
-          job_id: lookedUp.job_id,
-        })) as { job: { status: string }; source_results: unknown };
-        expect(inspected.job.status).toBe("completed");
-        expect(inspected.source_results).toMatchObject({
-          metadata: {
-            records: [{ purpose: "lookup", requested: true, result: "hit" }],
-          },
-        });
+    expect(
+      await done({
+        kind: "lookup",
+        literature_ids: [literatureId],
+        scan_limit: 50000,
+      }),
+    ).toMatchObject({
+      source_results: {
+        metadata: {
+          records: [{ purpose: "lookup", requested: true, result: "hit" }],
+        },
       },
-      { timeout: 20_000 },
-    );
+    });
   } finally {
-    await client.close();
-    await host.close();
     await web.close();
     await query.close();
     await app.close();
@@ -201,7 +180,7 @@ it("reads identical metadata task summaries and source statistics over HTTP and 
   }
 }, 30000);
 
-it("keeps citation limits null through MCP execution, stored Runs and read-only HTTP/MCP task reports", async () => {
+it("keeps citation limits null through execution, stored Runs and read-only task reports", async () => {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-citation-mcp-"));
   const source = citationLimitsSource();
   const app = await createApplication(home, {
@@ -209,51 +188,36 @@ it("keeps citation limits null through MCP execution, stored Runs and read-only 
     indexRefreshIntervalMs: null,
   });
   await app.database.putLiterature(FIXTURE_LITERATURE);
-  const runHost = createMcpServer({
-    home,
-    maintenance: true,
-    applicationFactory: async () => app,
+  const jobId = (
+    await withActivity({ actor: "mcp:test" }, () =>
+      submitMetadataTask(
+        app,
+        {
+          kind: "citation",
+          seed_literature_ids: [FIXTURE_LITERATURE.literature_id],
+          direction: "references",
+          max_depth: 1,
+          result_limit: null,
+        },
+        { start: true },
+      ),
+    )
+  ).job_id;
+  await vi.waitFor(async () => {
+    expect((await app.processingTasks!.read(jobId)).job.status).toBe(
+      "completed",
+    );
   });
-  const runClient = new Client({ name: "nullable-citation-run", version: "1" });
-  const [rs, rc] = InMemoryTransport.createLinkedPair();
-  let jobId = "";
-  let discoveryRunId = "";
-  let resultCount = 0;
-  try {
-    await runHost.connect(rs);
-    await runClient.connect(rc);
-    const reply = await runClient.callTool({
-      name: "discover_citations",
-      arguments: {
-        seed_literature_id: FIXTURE_LITERATURE.literature_id,
-        direction: "references",
-        result_limit: null,
-      },
-    });
-    expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
-    jobId = (reply.structuredContent as { result: { job_id: string } }).result
-      .job_id;
-    await vi.waitFor(async () => {
-      expect((await app.processingTasks!.read(jobId)).job.status).toBe(
-        "completed",
-      );
-    });
-    const detail = await app.processingTasks!.read(jobId);
-    const first = (
-      detail.results[0] as {
-        result: { discovery_run_id: string; result_count: number };
-      }
-    ).result;
-    discoveryRunId = first.discovery_run_id;
-    resultCount = first.result_count;
-  } finally {
-    await runClient.close();
-    await runHost.close();
-  }
+  const detail = await app.processingTasks!.read(jobId);
+  const first = (
+    detail.results[0] as {
+      result: { discovery_run_id: string; result_count: number };
+    }
+  ).result;
   const report = {
     job_id: jobId,
-    discovery_run_id: discoveryRunId,
-    result_count: resultCount,
+    discovery_run_id: first.discovery_run_id,
+    result_count: first.result_count,
   };
   expect(report.result_count).toBe(source.count);
   expect(source.stats).toEqual({
@@ -282,19 +246,7 @@ it("keeps citation limits null through MCP execution, stored Runs and read-only 
   }
   const query = await createQueryApplication(home);
   const web = await startQueryOnlyHttp({ application: query });
-  const host = createMcpServer({
-    maintenance: true,
-    queryFactory: () => createQueryApplication(home),
-    applicationFactory: async () => {
-      throw new Error("Reads must not reopen the writable application");
-    },
-  });
-  const client = new Client({ name: "nullable-citation-read", version: "1" });
-  const [serverTransport, clientTransport] =
-    InMemoryTransport.createLinkedPair();
   try {
-    await host.connect(serverTransport);
-    await client.connect(clientTransport);
     const response = await fetch(web.origin + "/api/v1/query/task-run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -305,19 +257,14 @@ it("keeps citation limits null through MCP execution, stored Runs and read-only 
     });
     expect(response.status).toBe(200);
     const http = (await response.json()) as { result: unknown };
-    const mcp = await client.callTool({
-      name: "read_task",
-      arguments: { job_id: report.job_id },
-    });
-    expect(mcp.isError, JSON.stringify(mcp)).not.toBe(true);
     expect(http).toMatchObject({
       result: {
         job: { status: "completed" },
         source_results: { metadata: { returned: source.count } },
       },
     });
-    expect(mcp.structuredContent).toMatchObject({
-      result: {
+    expect(await createTaskReader(app.jobs!).read(report.job_id)).toMatchObject(
+      {
         job: {
           selector: {
             request: {
@@ -334,15 +281,13 @@ it("keeps citation limits null through MCP execution, stored Runs and read-only 
           },
         },
       },
-    });
+    );
     expect(source.stats).toEqual({
       opens: 1,
       pulls: source.count + 1,
       exhausted: 1,
     });
   } finally {
-    await client.close();
-    await host.close();
     await web.close();
     await query.close();
     await app.close();

@@ -177,14 +177,14 @@ function usage(options: CliOptions): CliResult {
     "Usage: sciretriever [--account USERNAME] <web|mcp|browser|jobs|storage|maintenance|document|config|import|export|archive|accounts|doctor> ...\n" +
     "  web [--port 4174] [--host IPv4]  # login required; writes Web key to ~/.sciretriever/web-key (uses SCIRETRIEVER_WEB_PASSWORD if set)\n" +
     "  accounts reset-password USERNAME  # reset password offline from stdin (stop web first)\n" +
-    "  mcp [--maintenance] [--workbench-url http://127.0.0.1:PORT]\n" +
+    "  mcp [--maintenance]\n" +
     "  browser session --workbench-url URL --request FILE|- [--maintenance]  # NDJSON connection\n" +
     "  jobs runtime --workbench-url URL --request FILE|- [--maintenance]  # operate in the Web owner\n" +
     "  doctor  # check local startup dependencies\n" +
     "  storage inspect|backup --path PATH|restore-check --path PATH\n" +
     "  storage retrieval-inspect|schema-inspect|schema-init --catalog PATH\n" +
     "  storage schema-apply --catalog PATH --addition NAME | storage upgrade-libraries [--check]\n" +
-    "  maintenance rebuild-index|refresh-index [--full-text]|verify-index|verify-catalog|verify-projections|rebuild-library-search|index-status\n" +
+    "  maintenance rebuild-index|refresh-index [--full-text]|verify-index|verify-catalog|verify-projections|rebuild-library-search|rebuild-processor-index|index-status\n" +
     "  maintenance fill-abstracts [--limit N] [--preview]  # abstracts of papers in the pool; goes on where it stopped\n" +
     "  maintenance publisher-names (--all | --literature-id ID... | --query TEXT) [--ai] [--scan-limit N] [--cursor CURSOR] [--max-ai-requests N] [--output PATH]\n" +
     "  maintenance publisher-names-accept --report FILE|- --name NAME [--name NAME...]\n" +
@@ -678,18 +678,11 @@ async function executeWebAndMcp(
       await running.close();
     }
   }
-  const origin = argument(args, "--workbench-url");
-  const flags = args.slice(1).filter((v) => v !== "--maintenance");
-  if (
-    flags.length &&
-    (flags.length !== 2 || flags[0] !== "--workbench-url" || !origin)
-  )
-    invalidInput();
+  if (args.slice(1).some((flag) => flag !== "--maintenance")) invalidInput();
   const { runMcpStdio } = await import("../mcp/server.js");
   await runMcpStdio(
     {
       maintenance: args.includes("--maintenance"),
-      ...(origin ? { workbenchUrl: origin } : {}),
       ...(options.accountTarget
         ? {
             home: options.accountTarget.libraryHome,
@@ -1127,7 +1120,10 @@ async function executeMaintenanceGroup(
       : command === "rebuild-library-search" && args.length === 2
         ? (app: Application) =>
             app.database.reprojectLibrarySearch(options.signal)
-        : null;
+        : command === "rebuild-processor-index" && args.length === 2
+          ? async ({ processors }: Application) =>
+              processors?.rebuild() ?? invalidInput()
+          : null;
   return output(
     await withApplication<unknown>(options, run ?? invalidInput()),
     options,

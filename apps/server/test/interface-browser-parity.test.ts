@@ -2,15 +2,13 @@ import {
   workbenchTestAccess,
   WORKBENCH_TEST_PASSWORD,
 } from "./workbench-auth-fixture.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { PassThrough } from "node:stream";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { sha256, type WorkbenchView } from "@sciretriever/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMcpServer } from "../src/mcp/server.js";
 import { runCli } from "../src/cli/main.js";
 import {
   MachineWorkbenchClient,
+  type WorkbenchOperation,
   workbenchOrigin,
 } from "../src/workbench/machine-client.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
@@ -83,13 +81,6 @@ async function fixture() {
     },
   };
 }
-async function connect(host: ReturnType<typeof createMcpServer>) {
-  const [server, transport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "browser-parity", version: "1" });
-  await host.connect(server);
-  await client.connect(transport);
-  return client;
-}
 type View = WorkbenchView & { controlled_by_client: boolean };
 const binding = (view: View, kind: string) => ({
   kind,
@@ -111,7 +102,7 @@ function action(view: View, request_id: string) {
   };
 }
 describe("machine connections to the live Web owner", () => {
-  it("creates through MCP and runs through CLI in the same Web runtime without a second execution owner", async () => {
+  it("creates through the machine client and runs through CLI in the same Web runtime", async () => {
     const env = await coreProcessingFixture();
     const session = new ProductionWorkbenchSession(null, undefined);
     const tasks = createTaskOperations(env.app)!;
@@ -123,33 +114,18 @@ describe("machine connections to the live Web owner", () => {
         ["/", { contentType: "text/html", body: "offline tasks" }],
       ]),
     });
-    const factory = vi.fn();
-    const host = createMcpServer({
-      workbenchUrl: web.origin,
-      maintenance: true,
-      applicationFactory: factory,
-      queryFactory: factory,
-    });
-    const client = await connect(host);
-    const call = async (name: string, arguments_: Record<string, unknown>) => {
-      const result = await client.callTool({ name, arguments: arguments_ });
-      expect(result.isError, JSON.stringify(result)).not.toBe(true);
-      return (result.structuredContent as { result: Record<string, unknown> })
-        .result;
-    };
+    const machine = new MachineWorkbenchClient(web.origin, true);
     try {
-      const saved = await call("runtime_create_task", {
+      const saved = (await machine.execute("task-create", {
+        kind: "processing",
         request: {
-          kind: "processing",
-          request: {
-            schema_version: 1,
-            idempotency_key: "runtime-parity",
-            operations: [
-              { operation: "parse-documents", request: env.rawParseRequest },
-            ],
-          },
+          schema_version: 1,
+          idempotency_key: "runtime-parity",
+          operations: [
+            { operation: "parse-documents", request: env.rawParseRequest },
+          ],
         },
-      });
+      })) as Record<string, unknown>;
       const job = saved.task as { job_id: string };
       expect(job.job_id).toBeTruthy();
       expect(env.parseCalls).toBe(0);
@@ -180,10 +156,13 @@ describe("machine connections to the live Web owner", () => {
         },
         { timeout: 20_000 },
       );
-      const detail = await call("runtime_read_task", { job_id: job.job_id });
+      const detail = await machine.execute("task-read", { job_id: job.job_id });
       expect(detail).toEqual({ task: await tasks.read(job.job_id) });
       expect(
-        await call("runtime_list_tasks", { status_group: "ended", limit: 10 }),
+        await machine.execute("task-list", {
+          status_group: "ended",
+          limit: 10,
+        }),
       ).toMatchObject({
         tasks: [
           {
@@ -194,10 +173,8 @@ describe("machine connections to the live Web owner", () => {
         ],
       });
       expect(env.parseCalls).toBe(2);
-      expect(factory).not.toHaveBeenCalled();
     } finally {
-      await client.close();
-      await host.close();
+      await machine.close();
       await web.close();
       await session.close();
       await env.close();
@@ -205,32 +182,28 @@ describe("machine connections to the live Web owner", () => {
   }, 20000);
   it("shares observation, guidance and control with Web, rejects stale actions and revokes leases on disconnect", async () => {
     const env = await fixture();
-    const factory = vi.fn();
-    const host = createMcpServer({
-      maintenance: true,
-      workbenchUrl: env.http.origin,
-      applicationFactory: factory,
-      queryFactory: factory,
-    });
-    const client = await connect(host);
+    const machine = new MachineWorkbenchClient(env.http.origin, true);
     const viewer = new MachineWorkbenchClient(env.http.origin, true);
-    const call = async (name: string, args: Record<string, unknown> = {}) => {
-      const result = await client.callTool({ name, arguments: args });
-      expect(result.isError, JSON.stringify(result)).not.toBe(true);
-      const wire = JSON.stringify(result);
-      expect(wire).not.toMatch(/sr_workbench_|"csrf"|"cookie"/u);
-      return (result.structuredContent as { result: unknown }).result;
+    const call = async (
+      operation: WorkbenchOperation,
+      args: Record<string, unknown> = {},
+    ) => {
+      const result = await machine.execute(operation, args);
+      expect(JSON.stringify(result)).not.toMatch(
+        /sr_workbench_|"csrf"|"cookie"/u,
+      );
+      return result;
     };
     try {
-      let view = (await call("browser_view")) as View;
+      let view = (await call("view")) as View;
       expect(view.control.controller_id).toBeNull();
       expect(view.controlled_by_client).toBe(false);
       expect(view.observation?.text).toBe("Synthetic text");
-      await call("browser_select", { session_id: view.session_id });
+      await call("select", { session_id: view.session_id });
       expect(
         ((await viewer.execute("view", {})) as View).control.controller_id,
       ).toBeNull();
-      const guidance = await call("browser_guidance", {
+      const guidance = await call("guidance", {
         guidance_id: "guide-1",
         session_id: view.session_id,
         article_id: view.article_id,
@@ -239,17 +212,14 @@ describe("machine connections to the live Web owner", () => {
       });
       expect(guidance).toMatchObject({ guidance: { state: "accepted" } });
       expect(
-        await call("browser_cancel_guidance", {
+        await call("cancel-guidance", {
           guidance_id: "guide-1",
           session_id: view.session_id,
         }),
       ).toMatchObject({ guidance: { state: "cancelled" } });
-      view = (await call("browser_view")) as View;
-      expect(
-        (await client.listTools()).tools.map((tool) => tool.name),
-      ).not.toContain("browser_frame");
+      view = (await call("view")) as View;
       view = (
-        (await call("browser_control", binding(view, "takeover"))) as {
+        (await call("control", binding(view, "takeover"))) as {
           view: View;
         }
       ).view;
@@ -260,38 +230,31 @@ describe("machine connections to the live Web owner", () => {
         binding(view, "takeover"),
       )) as { view: View };
       expect(second.view.controlled_by_client).toBe(true);
-      const denied = await client.callTool({
-        name: "browser_action",
-        arguments: stale,
-      });
-      expect(denied.isError).toBe(true);
+      await expect(machine.execute("action", stale)).rejects.toThrow();
       expect(env.apply).not.toHaveBeenCalled();
       await viewer.execute("control", binding(second.view, "release"));
-      view = (await call("browser_view")) as View;
+      view = (await call("view")) as View;
       view = (
-        (await call("browser_control", binding(view, "takeover"))) as {
+        (await call("control", binding(view, "takeover"))) as {
           view: View;
         }
       ).view;
-      const applied = (await call(
-        "browser_action",
-        action(view, "valid-action"),
-      )) as { view: View };
+      const applied = (await call("action", action(view, "valid-action"))) as {
+        view: View;
+      };
       expect(env.apply).toHaveBeenCalledTimes(1);
       expect(applied.view.controlled_by_client).toBe(true);
-      await call("browser_control", binding(applied.view, "release"));
+      await call("control", binding(applied.view, "release"));
       expect(env.session.view().control.controller_id).toBeNull();
-      view = (await call("browser_view")) as View;
-      await call("browser_control", binding(view, "takeover"));
-      await call("browser_disconnect");
+      view = (await call("view")) as View;
+      await call("control", binding(view, "takeover"));
+      await machine.close();
       expect(env.session.view().control.controller_id).toBeNull();
       expect(env.session.view().state).toBe("paused");
-      expect(factory).not.toHaveBeenCalled();
       await viewer.close();
       expect(env.session.view().control.viewers).toBe(0);
     } finally {
-      await client.close();
-      await host.close();
+      await machine.close();
       await viewer.close();
       await env.close();
     }
@@ -358,7 +321,7 @@ describe("machine connections to the live Web owner", () => {
       await env.close();
     }
   });
-  it("does not offer write tools in readonly mode, and rejects arbitrary origins, paths and browser scripts", async () => {
+  it("refuses to act when only reading, and rejects arbitrary origins, paths and browser scripts", async () => {
     for (const origin of [
       "https://127.0.0.1:1234",
       "http://example.test:1234",
@@ -368,21 +331,12 @@ describe("machine connections to the live Web owner", () => {
     ])
       expect(() => workbenchOrigin(origin)).toThrow();
     const env = await fixture();
-    const host = createMcpServer({ workbenchUrl: env.http.origin });
-    const client = await connect(host);
+    const reader = new MachineWorkbenchClient(env.http.origin);
     try {
-      const tools = (await client.listTools()).tools.map((t) => t.name);
-      expect(tools).toContain("browser_view");
-      expect(tools).not.toContain("browser_action");
-      expect(
-        (await client.callTool({ name: "browser_control", arguments: {} }))
-          .isError,
-      ).toBe(true);
-      const view = await client.callTool({
-        name: "browser_view",
-        arguments: {},
-      });
-      expect(view.isError).not.toBe(true);
+      const view = (await reader.execute("view", {})) as View;
+      await expect(
+        reader.execute("control", binding(view, "takeover")),
+      ).rejects.toThrow();
       expect(env.apply).not.toHaveBeenCalled();
       const machine = new MachineWorkbenchClient(env.http.origin, true);
       try {
@@ -393,8 +347,7 @@ describe("machine connections to the live Web owner", () => {
         await machine.close();
       }
     } finally {
-      await client.close();
-      await host.close();
+      await reader.close();
       await env.close();
     }
   });

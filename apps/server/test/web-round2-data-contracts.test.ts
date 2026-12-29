@@ -1,8 +1,7 @@
+import { executeQuery } from "../src/entry/query-operations.js";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseFolderNode,
   parseLibrarySearchRequest,
@@ -13,7 +12,6 @@ import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { AgentTraceService } from "../src/application/agent-traces.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { ApiClient } from "../../web/src/app/data/api.js";
 import {
   readLibraryCounts,
@@ -37,13 +35,11 @@ import { readAgentConversation } from "../../web/src/app/data/agent-conversation
 import { readProcessorResult } from "../../web/src/app/data/processor-results.js";
 
 it(
-  "round-trips round-two Web data through HTTP with CLI/MCP reading-status parity and no query side effects",
+  "round-trips round-two Web data through HTTP with the same reading status by its operation and no query side effects",
   { timeout: 0 },
   async () => {
     const e = await processorFixture();
     const traces = new AgentTraceService(e.app.database);
-    const mcp = createMcpServer({ home: e.home });
-    const client = new Client({ name: "round-two-data", version: "1" });
     let q: Awaited<ReturnType<typeof createQueryApplication>> | undefined;
     let web: Awaited<ReturnType<typeof startQueryOnlyHttp>> | undefined;
     const nativeFetch = globalThis.fetch;
@@ -238,18 +234,11 @@ it(
       expect(status.blocks.parser).toBeGreaterThan(0);
       expect(status.total_pages).toBeGreaterThan(0);
       expect(status.last_manual_edit).toBeNull();
-      const [a, b] = InMemoryTransport.createLinkedPair();
-      await mcp.connect(a);
-      await client.connect(b);
-      const request = { asset_id: e.parseRequest.asset_id };
-      const tool = await client.callTool({
-        name: "reading_status",
-        arguments: request,
-      });
-      expect(tool.isError).not.toBe(true);
       expect(
         parseReadingStatus(
-          (tool.structuredContent as { result: unknown }).result,
+          await executeQuery(q, "reading-status", {
+            asset_id: e.parseRequest.asset_id,
+          }),
         ),
       ).toEqual(status);
       const trace = await traces.start({
@@ -302,8 +291,6 @@ it(
       expect(e.parseCalls).toBe(parses);
     } finally {
       vi.unstubAllGlobals();
-      await client.close();
-      await mcp.close();
       await web?.close();
       await q?.close();
       await traces.close();

@@ -4,8 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   initializeCurrentCatalog,
   CURRENT_CATALOG_CONFIG,
@@ -34,7 +32,6 @@ import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
 import { parseConfiguration } from "../src/configuration/index.js";
 import { parseCredentialText } from "../src/configuration/credentials.js";
 import { runCli } from "../src/cli/main.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 
@@ -406,7 +403,7 @@ it("does not turn SQLITE_NOTADB into an uninitialized or merely unavailable cata
     }
   }));
 
-it("verifies a catalog without a retrieval generation through CLI, HTTP and MCP and detects foreign-key damage", async () => {
+it("verifies a catalog without a retrieval generation through CLI and HTTP and detects foreign-key damage", async () => {
   const e = await coreProcessingFixture();
   // Keep this negative fixture unindexed across transport-owned Applications.
   // Automatic startup catch-up is covered by retrieval-stale-serving instead.
@@ -418,9 +415,6 @@ it("verifies a catalog without a retrieval generation through CLI, HTTP and MCP 
     application: q,
     maintenance: e.app.maintenance!,
   });
-  const server = createMcpServer({ home: e.home, maintenance: true });
-  const client = new Client({ name: "catalog-maintenance", version: "1" });
-  const [a, b] = InMemoryTransport.createLinkedPair();
   try {
     const cli = await runCli(["maintenance", "verify-catalog"], {
       home: e.home,
@@ -457,14 +451,6 @@ it("verifies a catalog without a retrieval generation through CLI, HTTP and MCP 
     expect(await ok.json()).toMatchObject({
       result: { integrity: "ok", active_generation: null },
     });
-    await server.connect(a);
-    await client.connect(b);
-    const result = await client.callTool({
-      name: "verify_catalog",
-      arguments: {},
-    });
-    expect(result.isError).not.toBe(true);
-    expect(JSON.stringify(result)).toContain('"integrity":"ok"');
     const broken = new DatabaseSync(join(e.home, "catalog.sqlite"));
     try {
       broken.exec("PRAGMA foreign_keys=OFF");
@@ -482,15 +468,7 @@ it("verifies a catalog without a retrieval generation through CLI, HTTP and MCP 
       code: "catalog-corrupt",
       maintenance_hint: "verify-catalog",
     });
-    const mcp = await client.callTool({
-      name: "verify_catalog",
-      arguments: {},
-    });
-    expect(mcp.isError).toBe(true);
-    expect(JSON.stringify(mcp)).toContain("verify-catalog");
   } finally {
-    await client.close();
-    await server.close();
     await web.close();
     await q.close();
     await e.close();

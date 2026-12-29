@@ -533,10 +533,6 @@ export async function startProductionWorkbench(
     ),
   );
 }
-const probeSeams = (options: ProductionWorkbenchOptions) =>
-  options.configurationProbeSeams
-    ? { probeSeams: options.configurationProbeSeams }
-    : {};
 async function startProductionWorkbenchOwned(
   options: ProductionWorkbenchOptions,
 ): Promise<
@@ -675,9 +671,7 @@ async function startProductionWorkbenchOwned(
     http = await startWorkbenchHttp({
       machine: {
         routes: machineBusinessRoutes(app, query, undefined, {
-          configurationOwner,
           sharedView,
-          ...probeSeams(options),
           writing: options.writing,
         }),
       },
@@ -1021,7 +1015,6 @@ export async function startSyntheticWorkbench(options: {
     http = await startWorkbenchHttp({
       machine: {
         routes: machineBusinessRoutes(application, query, undefined, {
-          configurationOwner,
           sharedView,
         }),
       },

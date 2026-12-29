@@ -8,7 +8,9 @@
 
 ## 当前处理器
 
-MCP `processor_query`（`action: "list", request: {}`）返回处理器版本、输入类型、规范 schema 与方法描述。
+Agent 用 MCP 的 `process` 运行算子（不写 `operator` 就列出算子与 `inputs` 的写法），用 `read` 的 `part: "results"` 看一篇的结果。下面的请求形状是网页与 TypeScript 调用用的：查询为 `POST /api/v1/query/processors`，提交为 `POST /api/v1/maintenance/processor-submit`。
+
+查询的 `{action: "list", request: {}}` 返回处理器版本、输入类型、规范 schema 与方法描述。
 
 正式 HTTP 也提供 `POST /api/v1/query/processors`（`{protocol_version:1, operation:action, request}`）和受认证保护的 `POST /api/v1/maintenance/processor-submit`（`{protocol_version:1, request:ProcessorBatchRequest, start}`），使用同一应用边界。Web 的“提取”提供标签/记录表单、持久任务、已有结果/集合、字段筛选与证据，以及选定记录综合和完整结果导出。接口认证、请求／响应上限和只读边界见[产品接口技术说明](../architecture/technical/01-product-interface.md#421-统一处理器-http-适配)。
 
@@ -56,14 +58,14 @@ MCP `processor_query`（`action: "list", request: {}`）返回处理器版本、
 }
 ```
 
-stdio 版 MCP 的写工具需以 maintenance 模式启动。`submit_processor` 接收 `{request: 上述对象}`，提交后启动后台任务并返回 job；用 `read_task` 查看，`control_task` 暂停、恢复、取消或显式重试失败目标。运行依赖所属进程持续存活；重启后用 `control_task` 显式运行同一 job 即可恢复。
+提交后启动后台任务并返回 job；进度、暂停、恢复、取消与重试在网页的任务页，Agent 用 `jobs`。运行依赖所属进程持续存活；重启后显式继续同一 job 即可恢复。
 
 输入使用 `{kind:"literature",literature_id}` 或 `{kind:"snapshot",snapshot_id}`。提交固定当时的校订内容版本；未就绪单篇记为可见缺口，不自动建档。快照创建只纳入 READY 成员，回执单列排除数量。多篇只能选一个快照；同一文献的多条记录不会成为多篇独立证据。
 
-- 创建快照：`snapshot_create`，`{kind:"literatures",literature_ids}` 或 `{kind:"query",query:LibraryQuery}`，可带 `name`；
-- 读取与比较快照：`snapshots_query` 的 `read {snapshot_id,offset,limit,max_bytes}`、`list {after,limit}` 与 `diff {before,after}`；
-- 对单篇或快照运行算子：`submit_processor`，请求的 `inputs` 为 literature 或 snapshot，`knowledge-synthesis` 的规范写在 `spec`；
-- 读取结果：`processor_query` 的 `results`（`stale:true` 只列过时结果）与 `read {result_id}`。
+- 创建快照：`POST /api/v1/maintenance/snapshots`，`{kind:"literatures",literature_ids}` 或 `{kind:"query",query:LibraryQuery}`，可带 `name`；
+- 读取与比较快照：`POST /api/v1/query/snapshots` 的 `read {snapshot_id,offset,limit,max_bytes}`、`list {after,limit}` 与 `diff {before,after}`；
+- 对单篇或快照运行算子：请求的 `inputs` 为 literature 或 snapshot，`knowledge-synthesis` 的规范写在 `spec`；
+- 读取结果：查询的 `results`（`stale:true` 只列过时结果）与 `read {result_id}`。
 
 快照与大结果读取均分页有界，按 next_offset / next_after / continuation 续读。快照固定成员及描述，不原地更新；比较明确区分新增、移除、内容变化和描述变化。
 
@@ -87,7 +89,7 @@ stdio 版 MCP 的写工具需以 maintenance 模式启动。`submit_processor` �
 
 ## 查询、组合与导出
 
-MCP `processor_query` 的参数为 `{action,request}`；`list`、`results`、`collections` 可用空请求。
+查询的参数为 `{action,request}`；`list`、`results`、`collections` 可用空请求。
 
 | action                          | request                                                                                           |
 | ------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -113,7 +115,7 @@ MCP `processor_query` 的参数为 `{action,request}`；`list`、`results`、`co
 }
 ```
 
-`collection_id:null` 时使用 `result_ids`。支持 `eq/ne/gt/ge/lt/le`，字段可为顶层名称或 schema 声明的嵌套 JSON Pointer；字段拼错会返回可用字段。`eq/ne` 的 `value:null` 表示路径为空／非空测试，同时覆盖 JSON null、路径缺失及可空父对象；零、false 和空字符串仍是非空值。非空比较仍校验字段类型，未知字段仍拒绝。筛选、排序和分页由服务端执行。FTS 是词法检索，不是语义或自动翻译；不同语言或同义词需要调用方调整查询。索引陈旧时显式报错，通过 MCP `rebuild_processor_index` 重建，不调用模型。
+`collection_id:null` 时使用 `result_ids`。支持 `eq/ne/gt/ge/lt/le`，字段可为顶层名称或 schema 声明的嵌套 JSON Pointer；字段拼错会返回可用字段。`eq/ne` 的 `value:null` 表示路径为空／非空测试，同时覆盖 JSON null、路径缺失及可空父对象；零、false 和空字符串仍是非空值。非空比较仍校验字段类型，未知字段仍拒绝。筛选、排序和分页由服务端执行。FTS 是词法检索，不是语义或自动翻译；不同语言或同义词需要调用方调整查询。索引陈旧时显式报错，通过 CLI `maintenance rebuild-processor-index` 重建，不调用模型。
 
 ```json
 {
@@ -129,11 +131,11 @@ MCP `processor_query` 的参数为 `{action,request}`；`list`、`results`、`co
 
 导出返回内容及媒体类型，CSV/Markdown 同时返回追溯元数据；JSON 保留整个不可变结果。CSV 用 payload_json/evidence_json 列保持嵌套数据，适合程序再次展开，不把复杂记录默默压平。调用方保存整个返回对象或保留配套 metadata。
 
-外部提取交付仍只产生原来的回执。要长期托管，显式调用 MCP `retain_extraction {request: 完整 ExtractionSubmission}`。平台经原交付校验后保存候选、关系、规范、manifest 与来源，登记独立保护关系；回执过期不会解除长期结果的证据保护。记录包装在 `record` 字段，原候选完整保存在 provenance；历史回执本身没有正文，不能凭回执重建候选。
+外部提取交付仍只产生原来的回执。要长期托管，显式调用 stdio 版 MCP 的 `retain_extraction {request: 完整 ExtractionSubmission}`。平台经原交付校验后保存候选、关系、规范、manifest 与来源，登记独立保护关系；回执过期不会解除长期结果的证据保护。记录包装在 `record` 字段，原候选完整保存在 provenance；历史回执本身没有正文，不能凭回执重建候选。
 
-`results.literature_id` 通过已有的固定材料、文档、知识及上游结果输入查找关联产物，不推断标签含义，也不以缺少字段证据排除“无法判断”结果。结果仍按 result_id 排序，用 next_after 续读；它是只读投影，不新增 catalog schema。Web 阅读辅助区和 MCP 共用此参数。
+`results.literature_id` 通过已有的固定材料、文档、知识及上游结果输入查找关联产物，不推断标签含义，也不以缺少字段证据排除“无法判断”结果。结果仍按 result_id 排序，用 next_after 续读；它是只读投影，不新增 catalog schema。
 
-单份结果文件最多 8 MiB，MCP 单次响应仍受 4 MiB 预算约束；查找局部内容优先用记录分页与字段证据。完整大结果和导出使用 Web 与 MCP 共有的 `transfer`：固定 result_id/hash，首次 continuation:null、max_bytes:262144，逐次把 next 传为 continuation，直到 next:null。按 start/end 拼接 text，校验 total_bytes 与 transfer_sha256 后解析 JSON。format:result 返回完整 read 对象；json/csv/markdown 返回完整 export 封套，CSV/Markdown 的 metadata 必须一起保存。每块是有效 UTF-8，不会把截断当成完整结果。
+单份结果文件最多 8 MiB；查找局部内容优先用记录分页与字段证据。完整大结果和导出使用 `transfer`：固定 result_id/hash，首次 continuation:null、max_bytes:262144，逐次把 next 传为 continuation，直到 next:null。按 start/end 拼接 text，校验 total_bytes 与 transfer_sha256 后解析 JSON。format:result 返回完整 read 对象；json/csv/markdown 返回完整 export 封套，CSV/Markdown 的 metadata 必须一起保存。每块是有效 UTF-8，不会把截断当成完整结果。
 
 当前离线测试证明执行、保存、复用、恢复和证据链机制；真实语料的抽取准确率、漏抽率和领域适用性仍须单独评估。
 

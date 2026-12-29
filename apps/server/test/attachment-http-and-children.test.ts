@@ -1,9 +1,8 @@
+import { executeQuery } from "../src/entry/query-operations.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseLiterature,
   type AttachmentFileItem,
@@ -16,7 +15,6 @@ import {
 } from "../src/bootstrap/application.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { sendAttachmentBytes } from "../src/workbench/attachment-bytes.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
@@ -64,7 +62,7 @@ function makeLiterature(title: string, doi?: string) {
   });
 }
 
-describe("attachment HTTP byte serving, upload route, has_children, MCP and CLI", () => {
+describe("attachment HTTP byte serving, upload route, has_children, operations and CLI", () => {
   it("serves /attachment-bytes with spec 5.6.7 security headers and PDF Range, accepts Web login & Web key raw uploads, and computes has_children", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-att-http-"));
     const app = await createApplication(home, { indexRefreshIntervalMs: null });
@@ -84,8 +82,6 @@ describe("attachment HTTP byte serving, upload route, has_children, MCP and CLI"
         routes: machineBusinessRoutes(app, q),
       },
     });
-    const mcpServer = createMcpServer({ home, maintenance: true });
-    const mcpClient = new Client({ name: "att-test", version: "1" });
     try {
       const paper1 = makeLiterature("Paper With Attachments", "10.1000/http-1");
       const paper2 = makeLiterature("Empty Paper", "10.1000/http-2");
@@ -422,104 +418,45 @@ describe("attachment HTTP byte serving, upload route, has_children, MCP and CLI"
       const restoredPage = await q.query!.search({ query: {} });
       expect(byId(restoredPage, paper2.literature_id)?.has_children).toBe(true);
 
-      // MCP organize tools: attachments_query, attachments_manage, notes_query, notes_manage.
-      const [clientTransport, serverTransport] =
-        InMemoryTransport.createLinkedPair();
-      await Promise.all([
-        mcpServer.server.connect(serverTransport),
-        mcpClient.connect(clientTransport),
-      ]);
-      const mcpLink = await mcpClient.callTool({
-        name: "attachments_manage",
-        arguments: {
-          operation: "add-link",
-          request: {
-            literature_id: paper2.literature_id,
-            url: "https://example.com/mcp-link",
-            label: "MCP Link",
-          },
-        },
+      // The same through the operations that the Web page and the CLI use.
+      const manage = (operation: string, request: object) =>
+        executeMaintenance(app, "attachments", { operation, request });
+      await manage("add-link", {
+        literature_id: paper2.literature_id,
+        url: "https://example.com/a-link",
+        label: "A link",
       });
-      expect(mcpLink.isError).not.toBe(true);
-      const mcpList = await mcpClient.callTool({
-        name: "attachments_query",
-        arguments: {
-          operation: "list",
-          request: { literature_id: paper2.literature_id },
-        },
-      });
-      expect(mcpList.isError).not.toBe(true);
-      const mcpListJson = JSON.parse(
-        (mcpList.content as { type: string; text: string }[])[0]!.text,
-      ) as { result: { links: { url: string }[] } };
-      expect(mcpListJson.result.links.map((l) => l.url)).toEqual([
-        "https://example.com/mcp-link",
+      const listed = (await executeQuery(q, "attachments", {
+        operation: "list",
+        request: { literature_id: paper2.literature_id },
+      })) as { links: { url: string }[] };
+      expect(listed.links.map((l) => l.url)).toEqual([
+        "https://example.com/a-link",
       ]);
-
-      // MCP smoke check: attachments upload + add-file & notes list.
       const csvBytes = Buffer.from("x,y\n3,4\n");
       const csvSha = createHash("sha256").update(csvBytes).digest("hex");
-      const begun = await mcpClient.callTool({
-        name: "attachments_manage",
-        arguments: {
-          operation: "upload-begin",
-          request: {
-            literature_id: paper2.literature_id,
-            file_name: "mcp-data.csv",
-            sha256: csvSha,
-            byte_size: csvBytes.length,
-            media_type: "text/csv",
-          },
-        },
+      const { upload_id } = (await manage("upload-begin", {
+        literature_id: paper2.literature_id,
+        file_name: "data.csv",
+        sha256: csvSha,
+        byte_size: csvBytes.length,
+        media_type: "text/csv",
+      })) as { upload_id: string };
+      await manage("upload-append", {
+        upload_id,
+        offset: 0,
+        bytes_base64: csvBytes.toString("base64"),
       });
-      expect(begun.isError, JSON.stringify(begun)).not.toBe(true);
-      const { upload_id } = (
-        begun.structuredContent as { result: { upload_id: string } }
-      ).result;
-      const appended = await mcpClient.callTool({
-        name: "attachments_manage",
-        arguments: {
-          operation: "upload-append",
-          request: {
-            upload_id,
-            offset: 0,
-            bytes_base64: csvBytes.toString("base64"),
-          },
-        },
+      expect(await manage("add-file", { upload_id })).toMatchObject({
+        attachment: { sha256: csvSha },
       });
-      expect(appended.isError, JSON.stringify(appended)).not.toBe(true);
-      const mcpAdd = await mcpClient.callTool({
-        name: "attachments_manage",
-        arguments: {
-          operation: "add-file",
-          request: {
-            upload_id,
-          },
-        },
-      });
-      expect(mcpAdd.isError, JSON.stringify(mcpAdd)).not.toBe(true);
       expect(
-        (
-          mcpAdd.structuredContent as {
-            result: { attachment: AttachmentFileItem };
-          }
-        ).result.attachment.sha256,
-      ).toBe(csvSha);
-      const mcpNotes = await mcpClient.callTool({
-        name: "notes_query",
-        arguments: {
+        await executeQuery(q, "notes", {
           operation: "list",
           request: { literature_id: paper2.literature_id },
-        },
-      });
-      expect(mcpNotes.isError, JSON.stringify(mcpNotes)).not.toBe(true);
-      expect(
-        (mcpNotes.structuredContent as { result: { items: unknown[] } }).result
-          .items,
-      ).toHaveLength(1);
+        }),
+      ).toMatchObject({ items: [expect.anything()] });
     } finally {
-      await mcpClient.close().catch(() => undefined);
-      await mcpServer.close().catch(() => undefined);
       await web.close();
       await q.close();
       await app.close();

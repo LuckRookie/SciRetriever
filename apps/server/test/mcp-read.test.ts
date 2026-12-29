@@ -741,41 +741,12 @@ describe("read: papers with only a PDF", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("is listed and read-only, while the tools it replaces still answer by name", async () => {
+  it("is listed and read-only", async () => {
     const http = await connect(q, app);
     try {
       const listed = (await http.client.listTools()).tools.map((t) => t.name);
       expect(listed).toContain("read");
       expect(classifyMcpToolCall("read", { paper: "x" })).toBe("read");
-      for (const old of ["read_literature", "document_read", "read_references"])
-        expect(listed).not.toContain(old);
-      const direct = await http.call("read_literature", {
-        literature_id: id.paper,
-      });
-      expect(direct.error).toBe(false);
-      expect(direct.reply.structuredContent).toMatchObject({
-        result: { literature: { literature_id: id.paper } },
-      });
-      const relayed = await http.call("call_readonly_tool", {
-        name: "read_references",
-        arguments: {
-          request: {
-            literature_id: id.paper,
-            direction: "references",
-            limit: 5,
-            cursor: null,
-          },
-        },
-      });
-      expect(relayed.error).toBe(false);
-      // The old text reader keeps its own words for a paper it cannot read.
-      const old = await http.call("document_read", {
-        operation: "describe",
-        request: { literature_id: id.paper },
-      });
-      expect(old.reply.structuredContent).toMatchObject({
-        result: { failure: { code: "document-missing" } },
-      });
       expect((await http.read({ paper: id.paper, pages: "1" })).error).toBe(
         false,
       );

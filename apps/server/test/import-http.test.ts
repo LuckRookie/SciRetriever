@@ -39,7 +39,7 @@ it("says what scope is, with complete create requests and no confirm or decide r
   const docs = importInterface(["file"]);
   const text = docs.semantics.join(" ");
   expect(text).toContain("scope is required plain text");
-  expect(text).toContain("usage_estimate");
+  expect(text).toContain("the first call of the HTTP MCP tool get");
   expect(text).toContain(
     '{"kind":"query","query":{"intake_batch_ids":[batch_id]}}',
   );

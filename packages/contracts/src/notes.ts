@@ -283,12 +283,6 @@ const noteExportAllBranch = obj({
     limit: defaulted(int({ min: 1, max: NOTES_EXPORT_PAGE_LIMIT }), 100),
   }),
 });
-export const NOTES_QUERY_TOOL_SCHEMA = discriminatedUnion("operation", [
-  noteListBranch,
-  noteReadBranch,
-  noteExportBranch,
-  noteExportAllBranch,
-]);
 const NOTE_OPERATION_SCHEMA = discriminatedUnion("operation", [
   noteListBranch,
   noteReadBranch,

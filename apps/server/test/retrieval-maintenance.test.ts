@@ -1,14 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { parseIndexVerificationResult } from "@sciretriever/contracts";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { runCli } from "../src/cli/main.js";
-import { createMcpServer } from "../src/mcp/server.js";
 
 it("verifies through CLI/HTTP/MCP and exposes verified corruption as index-corrupt with a rebuild hint", async () => {
   const e = await coreProcessingFixture();
@@ -53,22 +50,6 @@ it("verifies through CLI/HTTP/MCP and exposes verified corruption as index-corru
     parseIndexVerificationResult(
       ((await response.json()) as { result: unknown }).result,
     );
-    const server = createMcpServer({ home: e.home, maintenance: true }),
-      client = new Client({ name: "verify-index", version: "1" }),
-      [a, b] = InMemoryTransport.createLinkedPair();
-    try {
-      await server.connect(a);
-      await client.connect(b);
-      const result = await client.callTool({
-        name: "verify_index",
-        arguments: {},
-      });
-      expect(result.isError).not.toBe(true);
-      expect(JSON.stringify(result)).toContain("verified");
-    } finally {
-      await client.close();
-      await server.close();
-    }
     const db = new DatabaseSync(join(e.home, "catalog.sqlite"));
     try {
       db.exec("UPDATE retrieval_fts SET title='changed synthetic text'");

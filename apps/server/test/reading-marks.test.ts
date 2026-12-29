@@ -5,10 +5,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseLiterature,
   parseLiteratureId,
@@ -27,9 +23,7 @@ import {
 } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
-import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
@@ -130,8 +124,6 @@ it(
   async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-marks-")),
       app = await createApplication(home);
-    const server = createMcpServer({ home, maintenance: true }),
-      client = new Client({ name: "marks-tests", version: "1" });
     let q: Awaited<ReturnType<typeof createQueryApplication>> | undefined;
     const manage = async (operation: string, request: unknown) =>
       parseReadingMark(
@@ -248,7 +240,7 @@ it(
       );
       expect(markdown.content).toContain("  讨论第二段用 #综述 #待补实验");
 
-      // The independent query application and MCP read the same marks.
+      // The independent query application reads the same marks.
       const items = await list();
       q = await createQueryApplication(home);
       expect(
@@ -258,51 +250,19 @@ it(
         }),
       ).toEqual({ items });
 
-      const [a, b] = InMemoryTransport.createLinkedPair();
-      await server.connect(a);
-      await client.connect(b);
-      const mcpListBefore = await client.callTool({
-        name: "marks_query",
-        arguments: { operation: "list", request: { literature_id: paper } },
-      });
-      expect(mcpListBefore.isError, JSON.stringify(mcpListBefore)).not.toBe(
-        true,
-      );
-      expect(mcpListBefore.structuredContent).toEqual({
-        protocol_version: 1,
-        result: { items },
-      });
-      const mcpExport = await client.callTool({
-        name: "marks_query",
-        arguments: {
+      expect(
+        await executeQuery(q, "marks", {
           operation: "export",
           request: { literature_id: paper, format: "markdown" },
-        },
+        }),
+      ).toMatchObject({ content: markdown.content });
+      await manage("create", {
+        literature_id: paper,
+        kind: "highlight",
+        color: "red",
+        quote: "understate the damage",
+        pdf: anchor(1, 400),
       });
-      expect(mcpExport.isError, JSON.stringify(mcpExport)).not.toBe(true);
-      expect(
-        (mcpExport.structuredContent as { result: { content: string } }).result
-          .content,
-      ).toBe(markdown.content);
-      const created = await client.callTool({
-        name: "marks_manage",
-        arguments: {
-          operation: "create",
-          request: {
-            literature_id: paper,
-            kind: "highlight",
-            color: "red",
-            quote: "understate the damage",
-            pdf: anchor(1, 400),
-          },
-        },
-      });
-      expect(created.isError, JSON.stringify(created)).not.toBe(true);
-      const read = await client.callTool({
-        name: "marks_query",
-        arguments: { operation: "list", request: { literature_id: paper } },
-      });
-      expect(read.isError, JSON.stringify(read)).not.toBe(true);
       expect(await list()).toHaveLength(3);
 
       // Marks are user data on the paper, and go with it.
@@ -317,7 +277,6 @@ it(
       }
     } finally {
       await q?.close();
-      await client.close();
       await app.close();
       await rm(home, { recursive: true, force: true });
     }
@@ -749,7 +708,7 @@ it("records and replaces relocation caches without rewriting anchors or literatu
   }
 }, 90000);
 
-it("shares place writes, complete lists and JSON exports across Web, CLI, actual stdio and Web-key HTTP MCP", async () => {
+it("serves place writes, complete lists and JSON exports over the Web, and never to a key", async () => {
   const e = await relocationFixture(),
     q = await createQueryApplication(e.f.home),
     screen = new ProductionWorkbenchSession(null, undefined);
@@ -767,35 +726,6 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
         executeMaintenance(e.f.app, op, value, signal),
     },
   });
-  const entry = new URL("../dist/cli/main.js", import.meta.url).href;
-  const stdio = new StdioClientTransport({
-    command: process.execPath,
-    args: [
-      "--input-type=module",
-      "--eval",
-      `import {runCli} from ${JSON.stringify(entry)}; process.exitCode=(await runCli(['mcp','--maintenance'],{home:process.argv[1]})).code;`,
-      e.f.home,
-    ],
-    stderr: "pipe",
-  });
-  const local = new Client({ name: "relocation-stdio", version: "1" }),
-    remotes: { client: Client; transport: StreamableHTTPClientTransport }[] =
-      [];
-  const connect = async () => {
-    const transport = new StreamableHTTPClientTransport(
-        new URL("/mcp", web.origin),
-        {
-          requestInit: {
-            headers: { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}` },
-          },
-        },
-      ),
-      client = new Client({ name: "relocation-http", version: "1" });
-    client.onerror = () => {};
-    remotes.push({ client, transport });
-    await client.connect(new SdkTransportAdapter(transport));
-    return { client };
-  };
   const base = {
     mark_id: e.original.mark_id,
     similarity: 0.9,
@@ -841,27 +771,13 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
       protocol_version: 1,
       result: (await e.list()).items[0],
     });
-    await local.connect(stdio);
     const textEnvelope = {
       operation: "place",
       request: { ...base, target: { document: e.document } },
     };
-    const stdioWrite = await local.callTool({
-      name: "marks_manage",
-      arguments: textEnvelope,
-    });
-    expect(stdioWrite.isError).not.toBe(true);
-    expect(stdioWrite.structuredContent).toEqual({
-      protocol_version: 1,
-      result: (await e.list()).items[0],
-    });
-    const remote = await connect();
-    const remoteWrite = await remote.client.callTool({
-      name: "marks_manage",
-      arguments: textEnvelope,
-    });
-    expect(remoteWrite.isError).not.toBe(true);
-    expect(remoteWrite.structuredContent).toEqual({
+    const textWrite = await post("maintenance", textEnvelope);
+    expect(textWrite.status).toBe(200);
+    expect(await textWrite.json()).toEqual({
       protocol_version: 1,
       result: (await e.list()).items[0],
     });
@@ -876,14 +792,6 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
         await post("query", { operation, request })
       ).json()) as { protocol_version: number; result: unknown };
       expect(webBody.protocol_version).toBe(1);
-      for (const client of [local, remote.client]) {
-        const result = await client.callTool({
-          name: "marks_query",
-          arguments: { operation, request },
-        });
-        expect(result.isError).not.toBe(true);
-        expect(result.structuredContent).toEqual(webBody);
-      }
       if (operation === "export")
         expect(
           JSON.parse((webBody.result as { content: string }).content).items.map(
@@ -906,12 +814,6 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
     }
     expect(e.f.modelCalls).toBe(0);
   } finally {
-    await local.close();
-    await stdio.close();
-    for (const remote of remotes) {
-      await remote.client.close();
-      await remote.transport.close();
-    }
     await web.close();
     await screen.close();
     await q.close();
@@ -945,7 +847,7 @@ function twoPagePdf(identifier = "10.5555/two-page-marks"): Uint8Array {
   return new Uint8Array(Buffer.from(body, "utf8"));
 }
 
-it("persists and exports cross-page PDF continued anchors and places across CLI, HTTP and MCP", async () => {
+it("persists and exports cross-page PDF continued anchors and places over HTTP", async () => {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-marks-continued-"));
   const app = await createApplication(home, { indexRefreshIntervalMs: null });
   const q = await createQueryApplication(home);
@@ -964,8 +866,6 @@ it("persists and exports cross-page PDF continued anchors and places across CLI,
       routes: machineBusinessRoutes(app, q),
     },
   });
-  const mcpServer = createMcpServer({ home, maintenance: true });
-  const mcpClient = new Client({ name: "continued-marks", version: "1" });
   try {
     await app.database.putLiterature(parseLiterature(FIXTURE_LITERATURE));
     const pdf = twoPagePdf();
@@ -1115,7 +1015,7 @@ it("persists and exports cross-page PDF continued anchors and places across CLI,
       }),
     ).rejects.toMatchObject({ code: "mark-anchor-invalid" });
 
-    // HTTP and MCP return identical list, JSON export and Markdown export.
+    // The list, the JSON export and the Markdown export say the same.
     const listedHttp = (
       await (
         await post("query", {
@@ -1128,67 +1028,19 @@ it("persists and exports cross-page PDF continued anchors and places across CLI,
     expect(found.pdf).toEqual(continuedAnchor);
     expect(found.places[0]!.target).toEqual({ pdf: placedTarget });
 
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    await mcpServer.connect(a);
-    await mcpClient.connect(b);
-    const mcpJson = await mcpClient.callTool({
-      name: "marks_query",
-      arguments: {
+    const exported = async (format: "json" | "markdown") => {
+      const response = await post("query", {
         operation: "export",
-        request: { literature_id: paper, format: "json" },
-      },
-    });
-    expect(mcpJson.isError, JSON.stringify(mcpJson)).not.toBe(true);
-    expect(
-      JSON.parse(
-        (mcpJson.structuredContent as { result: { content: string } }).result
-          .content,
-      ).items,
-    ).toEqual(listedHttp.items);
-
-    const mcpMd = await mcpClient.callTool({
-      name: "marks_query",
-      arguments: {
-        operation: "export",
-        request: { literature_id: paper, format: "markdown" },
-      },
-    });
-    expect(mcpMd.isError, JSON.stringify(mcpMd)).not.toBe(true);
-    expect(
-      (mcpMd.structuredContent as { result: { content: string } }).result
-        .content,
-    ).toContain(
+        request: { literature_id: paper, format },
+      });
+      return ((await response.json()) as { result: { content: string } }).result
+        .content;
+    };
+    expect(JSON.parse(await exported("json")).items).toEqual(listedHttp.items);
+    expect(await exported("markdown")).toContain(
       "- **结论**（第 1–2 页） > Sentence starting on page 1 and finishing on page 2.",
     );
-    const mcpCreated = await mcpClient.callTool({
-      name: "marks_manage",
-      arguments: {
-        operation: "create",
-        request: {
-          literature_id: paper,
-          kind: "highlight",
-          color: "blue",
-          quote: "MCP cross-page highlight.",
-          pdf: continuedAnchor,
-        },
-      },
-    });
-    expect(mcpCreated.isError, JSON.stringify(mcpCreated)).not.toBe(true);
-    expect(mcpCreated.structuredContent).toMatchObject({
-      result: { pdf: continuedAnchor },
-    });
-    const mcpList = await mcpClient.callTool({
-      name: "marks_query",
-      arguments: { operation: "list", request: { literature_id: paper } },
-    });
-    expect(mcpList.isError, JSON.stringify(mcpList)).not.toBe(true);
-    expect(
-      (mcpList.structuredContent as { result: { items: ReadingMark[] } }).result
-        .items,
-    ).toHaveLength(3);
   } finally {
-    await mcpClient.close();
-    await mcpServer.close();
     await web.close();
     await screen.close();
     await q.close();

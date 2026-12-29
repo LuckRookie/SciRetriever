@@ -1,7 +1,6 @@
+import { executeQuery } from "../src/entry/query-operations.js";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   MARK_LOCATE_METHOD,
   canonicalJsonBytes,
@@ -26,14 +25,11 @@ import type { DuplicateScanPaperRow } from "../src/storage/sqlite/duplicates-eng
 import { normalizeRecognitionTitle } from "../src/literature/import-clues.js";
 import { recognitionSimilarity } from "../src/literature/intake-recognition.js";
 import { IntakeWithdrawalService } from "../src/literature/intake-withdrawal.js";
-import { createMcpServer } from "../src/mcp/server.js";
-import { MAINTENANCE_TOOLS, QUERY_TOOLS } from "../src/mcp/tools.js";
 import {
   ExecutionRepository,
   normalizeExecutionPolicy,
 } from "../src/storage/execution/repository.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { SharedViewService } from "../src/workbench/shared-view.js";
 import {
   FIXTURE_LITERATURE,
   workbenchPdf,
@@ -1294,47 +1290,9 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
     }
   });
 
-  it("exposes matching HTTP routes, MCP on-demand tools, annotations, and error codes (400/404/409/mcp-input-invalid)", async () => {
-    // Check MCP tool annotations directly.
-    const scanTool = MAINTENANCE_TOOLS.find(
-      (t) => t.name === "duplicates_scan",
-    )!;
-    const queryTool = QUERY_TOOLS.find((t) => t.name === "duplicates_query")!;
-    const mergeTool = MAINTENANCE_TOOLS.find(
-      (t) => t.name === "duplicates_merge",
-    )!;
-    expect(scanTool.annotations).toEqual({
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false,
-    });
-    expect(queryTool.annotations).toEqual({
-      readOnlyHint: true,
-      idempotentHint: true,
-      openWorldHint: false,
-    });
-    expect(mergeTool.annotations).toEqual({
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: false,
-    });
-
+  it("exposes matching HTTP routes and error codes (400/404/409)", async () => {
     const f = await withdrawalFixture();
     const q = await createQueryApplication(f.home);
-    const sharedView = await SharedViewService.create();
-    const mcpHost = createMcpServer({
-      home: f.home,
-      maintenance: true,
-      httpAccess: { actor: "mcp", key: () => ({ tier: "organize-intake" }) },
-      sharedView,
-      sharedApplications: true,
-      applicationFactory: async () => f.app,
-      queryFactory: async () => q,
-    });
-    const mcpClient = new Client({ name: "dup-mcp", version: "1" });
-    const [cTr, sTr] = InMemoryTransport.createLinkedPair();
     const web = await startQueryOnlyHttp({
       application: q,
       maintenance: f.app.maintenance!,
@@ -1363,17 +1321,15 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
       });
 
     try {
-      await Promise.all([mcpHost.connect(sTr), mcpClient.connect(cTr)]);
-
       const imported = await f.batch([
         paperRecord("http-a", {
-          title: "HTTP And MCP Duplicate Scan Integration Paper",
+          title: "HTTP Duplicate Scan Integration Paper",
           authors: [{ name: "Alan Turing" }],
           publication_year: 2024,
           doi: "10.5555/turing",
         }),
         paperRecord("http-b", {
-          title: "HTTP And MCP Duplicate Scan Integration Paper",
+          title: "HTTP Duplicate Scan Integration Paper",
           authors: [{ name: "A. Turing" }],
           publication_year: 2024,
           doi: null,
@@ -1391,7 +1347,7 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
       };
       await waitForJobCompleted(f, scanBody.result.job_id);
 
-      // Query via HTTP and via MCP call_tool.
+      // Query via HTTP and via the operation.
       const queryRes = await post("/api/v1/query/duplicates", { limit: 10 });
       expect(queryRes.status).toBe(200);
       const queryBody = (await queryRes.json()) as {
@@ -1401,14 +1357,11 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
       expect(queryBody.result.items).toHaveLength(1);
       const pairId = queryBody.result.items[0]!.pair_id;
 
-      const mcpQuery = await mcpClient.callTool({
-        name: "call_tool",
-        arguments: { name: "duplicates_query", arguments: { limit: 10 } },
-      });
-      expect(mcpQuery.isError).not.toBe(true);
-      expect(mcpQuery.structuredContent).toEqual(queryBody);
+      expect(await executeQuery(q, "duplicates", { limit: 10 })).toEqual(
+        queryBody.result,
+      );
 
-      // 404 duplicate-pair-missing over HTTP and MCP.
+      // 404 duplicate-pair-missing over HTTP.
       const missingHttp = await post("/api/v1/maintenance/duplicates-merge", {
         pair_id: "nonexistent-pair",
         keep: aId,
@@ -1418,19 +1371,7 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
         protocol_version: 1,
         code: "duplicate-pair-missing",
       });
-      const missingMcp = await mcpClient.callTool({
-        name: "call_tool",
-        arguments: {
-          name: "duplicates_merge",
-          arguments: { pair_id: "nonexistent-pair", keep: aId },
-        },
-      });
-      expect(missingMcp.isError).toBe(true);
-      expect(missingMcp.structuredContent).toMatchObject({
-        result: { failure: { code: "duplicate-pair-missing" } },
-      });
-
-      // 400 duplicate-keep-invalid over HTTP, mcp-input-invalid over MCP!
+      // 400 duplicate-keep-invalid over HTTP.
       const badKeep = randomUUID();
       const badKeepHttp = await post("/api/v1/maintenance/duplicates-merge", {
         pair_id: pairId,
@@ -1441,23 +1382,6 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
         protocol_version: 1,
         code: "duplicate-keep-invalid",
       });
-      const badKeepMcp = await mcpClient.callTool({
-        name: "call_tool",
-        arguments: {
-          name: "duplicates_merge",
-          arguments: { pair_id: pairId, keep: badKeep },
-        },
-      });
-      expect(badKeepMcp.isError).toBe(true);
-      expect(badKeepMcp.structuredContent).toMatchObject({
-        result: {
-          failure: {
-            code: "mcp-input-invalid",
-            data: { hint: expect.stringContaining("keep") },
-          },
-        },
-      });
-
       // 409 duplicate-pair-busy when a queued/running job targets one paper.
       const repo = new ExecutionRepository(f.app.database);
       const busyJobId = `busy-${randomUUID()}`;
@@ -1493,19 +1417,13 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
       });
       await repo.controlJob(busyJobId, "cancelled");
 
-      // Successful merge via MCP call_tool.
-      const mergedMcp = await mcpClient.callTool({
-        name: "call_tool",
-        arguments: {
-          name: "duplicates_merge",
-          arguments: { pair_id: pairId, keep: aId },
-        },
-      });
-      expect(mergedMcp.isError).not.toBe(true);
-      expect(mergedMcp.structuredContent).toEqual({
-        protocol_version: 1,
-        result: { pair_id: pairId, kept: aId, removed: bId },
-      });
+      // Successful merge via the operation.
+      expect(
+        await executeMaintenance(f.app, "duplicates-merge", {
+          pair_id: pairId,
+          keep: aId,
+        }),
+      ).toEqual({ pair_id: pairId, kept: aId, removed: bId });
 
       // 409 duplicate-pair-stale on second merge over HTTP.
       const staleHttp = await post("/api/v1/maintenance/duplicates-merge", {
@@ -1519,8 +1437,6 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
       });
     } finally {
       await web.close();
-      await mcpClient.close();
-      await mcpHost.close();
       await q.close();
       await f.close();
     }

@@ -9,9 +9,6 @@ import { NoteError } from "../literature/notes.js";
 import { presentActors } from "../logging/actor-label.js";
 import {
   ContractValidationError,
-  IMPORT_LIMITS,
-  importInteger,
-  createInputManifest,
   parseAssetId,
   parseDocumentReadRequest,
   parseDocumentDraftDifferencesRequest,
@@ -26,7 +23,6 @@ import {
   parseFormDraftsPartResult,
   parseLiteratureId,
   type DocumentReadOperation,
-  type InputManifestItem,
 } from "@sciretriever/contracts";
 import { SnapshotError } from "../analysis/snapshots.js";
 import { ArchiveError } from "../archive/orchestrator.js";
@@ -53,13 +49,7 @@ import {
   UnifiedSearchError,
 } from "../retrieval/model.js";
 import { TagError } from "../tags/rules.js";
-import {
-  exportBibliographyRequest,
-  LibraryTransferError,
-  readLibraryArtifact,
-} from "./library-transfer.js";
 import { queryTags } from "./tag-operations.js";
-import { readTaskQuery } from "./task-read.js";
 import {
   locateDocumentQuery,
   readLiteratureQuery,
@@ -125,8 +115,6 @@ export async function executeExtractionRead(
 }
 const PDF_PREVIEW = { previewOnly: true } as const;
 export const QUERY_OPERATIONS = [
-  "intake-batch-status",
-  "intake-batch-report",
   "operation-history",
   "agent-sessions",
   "task-run",
@@ -156,15 +144,9 @@ export const QUERY_OPERATIONS = [
   "attachments",
   "notes",
   "literature-read",
-  "literature-read-mcp",
-  "artifact-chunk",
-  "bibliography-export",
   "references",
   "reference-read",
-  "article-identity",
-  "task-read",
   "task-list",
-  "task-detail",
   "document-annotation",
   "document-figures",
   "document-reference-texts",
@@ -189,7 +171,6 @@ export const QUERY_OPERATIONS = [
   "document-resource",
   "document-evidence",
   "document-material",
-  "analysis-inputs",
   "context",
   "knowledge-context",
   "unified-search",
@@ -208,33 +189,6 @@ async function readQuery(
   signal?: AbortSignal,
 ): Promise<unknown> {
   if (signal?.aborted) throw new ProductOperationError("operation-cancelled");
-  if (
-    operation === "intake-batch-status" ||
-    operation === "intake-batch-report"
-  ) {
-    const r = operationRecord(
-      value,
-      ["batch_id"],
-      operation === "intake-batch-report" ? ["cursor", "limit"] : [],
-    );
-    if (!q.importSessions) unavailable();
-    const sessionId = parseAssetId(r.batch_id);
-    if (operation === "intake-batch-status")
-      return { batch: await q.importSessions.status(sessionId) };
-    const cursor =
-      r.cursor === undefined || r.cursor === null ? null : r.cursor;
-    if (
-      cursor !== null &&
-      (typeof cursor !== "string" || !/^\d{1,4}:\d{1,6}$/u.test(cursor))
-    )
-      throw new ContractValidationError();
-    const limit =
-      r.limit === undefined
-        ? 50
-        : importInteger(r.limit, IMPORT_LIMITS.page_items);
-    if (limit < 1) throw new ContractValidationError();
-    return q.importSessions.report(sessionId, cursor, limit);
-  }
   if (operation === "status") {
     operationRecord(value, []);
     // Source names in use; null before the library is ready.
@@ -613,10 +567,6 @@ async function readQuery(
       searches[operation as keyof typeof searches] ?? unavailable()
     ).search(value, signal);
   switch (operation) {
-    case "artifact-chunk":
-      return readLibraryArtifact(q, value, signal);
-    case "bibliography-export":
-      return exportBibliographyRequest(q, value);
     case "library-counts": {
       const r = operationRecord(value, ["query"], ["window_cursor"]);
       return q.query.counts(r.query, signal, r.window_cursor);
@@ -626,23 +576,13 @@ async function readQuery(
     case "library-search":
       return q.query.search(value, signal, "browse");
     case "literature-read":
-      return readLiteratureQuery(q, value, true);
-    case "literature-read-mcp":
-      return readLiteratureQuery(q, value, false);
+      return readLiteratureQuery(q, value);
     case "references":
       return q.query.references(value);
     case "reference-read":
       return q.query.referenceDetail(
         operationRecord(value, ["reference_id"]).reference_id,
       );
-    case "article-identity":
-      if (!q.articleIdentityRead) unavailable();
-      return q.articleIdentityRead(
-        parseAssetId(operationRecord(value, ["assessment_id"]).assessment_id),
-      );
-    case "task-read":
-    case "task-detail":
-      return readTaskQuery(q, operation, value);
     case "task-list": {
       if (!q.tasks) unavailable();
       const r = operationRecord(value, [], ["limit", "cursor", "status_group"]);
@@ -677,75 +617,6 @@ async function readQuery(
         value,
         signal,
       );
-    case "analysis-inputs": {
-      if (!q.documentRead) unavailable();
-      const input = operationRecord(value, ["literature_ids"]);
-      if (
-        !Array.isArray(input.literature_ids) ||
-        !input.literature_ids.length ||
-        input.literature_ids.length > 100 ||
-        new Set(input.literature_ids).size !== input.literature_ids.length
-      )
-        throw new ContractValidationError();
-      input.literature_ids = input.literature_ids.map(parseLiteratureId);
-      const items: InputManifestItem[] = [];
-      const identities = [];
-      for (const [i, id] of (input.literature_ids as string[]).entries()) {
-        if (signal?.aborted)
-          throw Object.assign(new Error("cancelled"), {
-            code: "operation-cancelled",
-          });
-        const detail = await q.query.detail(id);
-        const asset = detail.primary_pdf?.asset;
-        identities.push({
-          literature_id: id,
-          metadata_revision: detail.metadata_revision,
-          metadata_sha256: detail.metadata_sha256,
-        });
-        if (!asset) {
-          items.push({
-            input_id: `paper-${i + 1}`,
-            literature_id: id,
-            material: null,
-            document: null,
-            capabilities: [],
-            gaps: ["material-missing"],
-          });
-          continue;
-        }
-        const current = await q.documentRead.default(
-          {
-            literature_id: id,
-            asset_id: asset.asset_id,
-            asset_sha256: asset.sha256,
-          },
-          signal,
-        );
-        const described = current.default
-          ? await q.documentRead.describe(
-              { document_version_id: current.default.document_version_id },
-              signal,
-            )
-          : null;
-        items.push({
-          input_id: `paper-${i + 1}`,
-          literature_id: id,
-          material: current.material,
-          document: described?.document ?? null,
-          capabilities: described
-            ? [
-                "material-file-v1",
-                "document-segment-v1",
-                "document-text-v1",
-                "document-outline-v1",
-                "document-resources-v1",
-              ]
-            : ["material-file-v1"],
-          gaps: described ? [] : ["document-missing"],
-        });
-      }
-      return { input: await createInputManifest(items), identities };
-    }
     default:
       throw new ContractValidationError();
   }
@@ -770,7 +641,6 @@ export function isQueryFailure(
     error instanceof MetadataFieldError ||
     error instanceof AnnotationError ||
     error instanceof ProofreadError ||
-    error instanceof LibraryTransferError ||
     error instanceof DocumentReadError ||
     error instanceof MaterialContextError ||
     error instanceof KnowledgeContextError ||

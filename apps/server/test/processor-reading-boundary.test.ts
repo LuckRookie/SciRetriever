@@ -1,8 +1,5 @@
 import { expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import {
   queryProcessors,
   submitProcessor,
@@ -13,9 +10,6 @@ it(
   { timeout: 0 },
   async () => {
     const e = await coreProcessingFixture();
-    const server = createMcpServer({ home: e.home, maintenance: true });
-    const client = new Client({ name: "reading-boundary-test", version: "1" });
-    const [a, b] = InMemoryTransport.createLinkedPair();
     try {
       const registry = await queryProcessors({}, "list", {});
       expect(JSON.stringify(registry)).not.toContain("max_chunk_bytes");
@@ -36,19 +30,9 @@ it(
       await expect(
         submitProcessor(e.app, request, false),
       ).rejects.toMatchObject({ code: "processor-spec" });
-      await server.connect(a);
-      await client.connect(b);
-      const result = await client.callTool({
-        name: "submit_processor",
-        arguments: { request },
-      });
-      expect(result.isError).toBe(true);
-      expect(JSON.stringify(result)).toContain("processor-spec");
       expect(await e.app.jobs!.listJobs()).toEqual([]);
       expect(e.modelCalls).toBe(0);
     } finally {
-      await client.close();
-      await server.close();
       await e.close();
     }
   },

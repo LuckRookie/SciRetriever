@@ -3,14 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { parseTaskProgress } from "@sciretriever/contracts";
-import { createQueryApplication } from "../src/bootstrap/application.js";
 import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
 import { ARCHIVE_LANE1_PUBLISHED_EVENT } from "../src/application/jobs/processing.js";
 import { runCli } from "../src/cli/main.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import {
   WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
@@ -23,7 +19,7 @@ beforeEach(() =>
 afterEach(() => vi.unstubAllEnvs());
 
 describe("task detail progress.published parity", () => {
-  it("returns the same progress.published as task lists over HTTP, MCP and CLI", async () => {
+  it("returns the same progress.published as task lists over HTTP and CLI", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-task-published-"));
     const server = await startProductionWorkbench({
       home,
@@ -34,18 +30,7 @@ describe("task detail progress.published parity", () => {
         browserHost: () => null,
       },
     });
-    const host = createMcpServer({
-      home,
-      workbenchUrl: server.origin,
-      queryFactory: () => createQueryApplication(home),
-    });
-    const [serverTransport, clientTransport] =
-      InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "task-published-parity", version: "1" });
     try {
-      await host.connect(serverTransport);
-      await client.connect(clientTransport);
-
       const auth = await workbenchLogin(server.origin);
       const index = await fetch(server.origin, { headers: { Cookie: auth } });
       const cookie =
@@ -85,13 +70,6 @@ describe("task detail progress.published parity", () => {
         );
         expect(res.status).toBe(200);
         return (await res.json()) as Record<string, unknown>;
-      };
-
-      const mcpCall = async (name: string, args: Record<string, unknown>) => {
-        const res = await client.callTool({ name, arguments: args });
-        expect(res.isError, JSON.stringify(res)).not.toBe(true);
-        return (res.structuredContent as { result: Record<string, unknown> })
-          .result;
       };
 
       const cliInspect = async (jobId: string) => {
@@ -274,23 +252,7 @@ describe("task detail progress.published parity", () => {
         expectedTranslate,
       );
 
-      // 3. MCP read_task, inspect_task, and runtime_read_task.
-      for (const tool of ["read_task", "inspect_task"] as const) {
-        const detail = await mcpCall(tool, { job_id: archiveJobId });
-        expect(parseTaskProgress(detail.progress)).toEqual(expectedArchive);
-        const translateDetail = await mcpCall(tool, { job_id: translateJobId });
-        expect(parseTaskProgress(translateDetail.progress)).toEqual(
-          expectedTranslate,
-        );
-      }
-      const runtimeDetail = (
-        await mcpCall("runtime_read_task", { job_id: archiveJobId })
-      ).task as Record<string, unknown>;
-      expect(parseTaskProgress(runtimeDetail.progress)).toEqual(
-        expectedArchive,
-      );
-
-      // 4. CLI jobs inspect.
+      // 3. CLI jobs inspect.
       const cliArchive = await cliInspect(archiveJobId);
       expect(parseTaskProgress(cliArchive.progress)).toEqual(expectedArchive);
       const cliTranslate = await cliInspect(translateJobId);
@@ -298,8 +260,6 @@ describe("task detail progress.published parity", () => {
         expectedTranslate,
       );
     } finally {
-      await client.close();
-      await host.close();
       await server.close();
       await rm(home, { recursive: true, force: true });
     }

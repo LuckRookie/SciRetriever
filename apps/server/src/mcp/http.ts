@@ -15,10 +15,6 @@ import {
   type Application,
   type QueryApplication,
 } from "../bootstrap/application.js";
-import type {
-  ConfigurationProbeSeams,
-  TypeScriptConfigurationOwner,
-} from "../configuration/owner.js";
 import { activityContext } from "../logging/activity.js";
 import { createLogger } from "../logging/index.js";
 import type { MachineRoute } from "../workbench/machine-http.js";
@@ -52,8 +48,6 @@ interface Session {
 }
 export interface McpHttpOptions {
   readonly now?: () => number;
-  readonly configurationOwner?: TypeScriptConfigurationOwner;
-  readonly probeSeams?: ConfigurationProbeSeams;
   readonly sharedView?: SharedViewService;
   readonly writing?: AgentWriting | undefined;
   /** The version of the skill this library hands out now; null when it has none to give. */
@@ -68,10 +62,7 @@ function readingCall(payload: unknown) {
   const call = CallToolRequestSchema.safeParse(payload);
   if (!call.success || !isJSONRPCRequest(payload)) return undefined;
   const { name, arguments: args } = call.data.params;
-  return name === "call_readonly_tool" ||
-    classifyMcpToolCall(name, args) === "read"
-    ? payload.id
-    : undefined;
+  return classifyMcpToolCall(name, args) === "read" ? payload.id : undefined;
 }
 function failure(
   res: ServerResponse,
@@ -156,8 +147,6 @@ export class McpHttpService {
   private readonly now: () => number;
   private readonly limits;
   private timer: ReturnType<typeof setInterval> | undefined;
-  private readonly configurationOwner: TypeScriptConfigurationOwner | undefined;
-  private readonly probeSeams: ConfigurationProbeSeams | undefined;
   private readonly host: Pick<AgentHost, "sharedView" | "writing">;
   private readonly skillVersion: () => string | null;
   private readonly logger = createLogger("mcp-http");
@@ -171,8 +160,6 @@ export class McpHttpService {
   ) {
     this.now = options.now ?? Date.now;
     this.limits = { ...MCP_HTTP_LIMITS, ...options.limits };
-    this.configurationOwner = options.configurationOwner;
-    this.probeSeams = options.probeSeams;
     this.host = {
       ...(options.sharedView ? { sharedView: options.sharedView } : {}),
       ...(options.writing ? { writing: options.writing } : {}),
@@ -279,14 +266,8 @@ export class McpHttpService {
     }
     const id = randomUUID();
     const host = createMcpServer({
-      home: this.app.home,
-      now: this.now,
       maintenance: true,
       sharedApplications: true,
-      ...(this.configurationOwner
-        ? { configurationOwner: this.configurationOwner }
-        : {}),
-      ...(this.probeSeams ? { probeSeams: this.probeSeams } : {}),
       ...this.host,
       httpAccess: {
         actor: holder.startsWith("account:") ? holder : "mcp:web-key",

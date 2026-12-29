@@ -1,6 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
   parseLiteratureMetadataField,
+  PUBLICATION_FORMS,
   type Author,
   type Identifier,
   type LiteratureId,
@@ -46,7 +47,9 @@ const BIBLIOGRAPHY: Tool["inputSchema"] = {
     year: { type: "integer" },
     venue: text(500),
     volume: text(100),
+    issue: text(100),
     pages: text(100),
+    type: { type: "string", enum: [...PUBLICATION_FORMS] },
     doi: text(300),
     abstract: text(20_000),
   },
@@ -149,7 +152,11 @@ const spelled = ({
   ].map(normalizeIdentityText);
 const fieldOf = (name: string) =>
   ((
-    ({ year: "publication_year", doi: "identifiers" }) as Record<string, string>
+    ({
+      year: "publication_year",
+      doi: "identifiers",
+      type: "publication_form",
+    }) as Record<string, string>
   )[name] ?? name) as "title";
 /** A field of a bibliography as a person reads it. */
 const shown = (m: LiteratureMetadata, name: string): string =>

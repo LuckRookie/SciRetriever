@@ -1,5 +1,3 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it, vi } from "vitest";
 import {
   canonicalJsonBytes,
@@ -19,7 +17,6 @@ import { documentRepresentationHash } from "../src/document/contract.js";
 import { SqliteDocumentStorage } from "../src/document/storage.js";
 import { SqliteAnnotationStorage } from "../src/storage/structure-annotations.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import type { RawParserBackend } from "../src/parsing/ports.js";
 
 const oldId = "00000000-0000-0000-0000-000000000071";
@@ -245,10 +242,8 @@ async function fixture() {
   }
 }
 
-it("republishes an existing v3 equation-image document through maintenance and MCP with no model, parser or page tools", async () => {
+it("republishes an existing v3 equation-image document through maintenance with no model, parser or page tools", async () => {
   const f = await fixture();
-  let client: Client | undefined,
-    server: ReturnType<typeof createMcpServer> | undefined;
   try {
     const calls = f.e.modelCalls,
       parses = f.parses;
@@ -343,34 +338,22 @@ it("republishes an existing v3 equation-image document through maintenance and M
         })
       ).resources,
     ).toHaveLength(1);
-    server = createMcpServer({
-      maintenance: true,
-      home: f.e.home,
-      applicationFactory: async () => f.e.app,
-    });
-    client = new Client({ name: "republish-test", version: "1" });
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    await server.connect(a);
-    await client.connect(b);
-    const again = await client.callTool({
-      name: "document_publish_proofread",
-      arguments: f.request,
-    });
-    expect(again.isError).not.toBe(true);
-    expect(again.structuredContent).toMatchObject({
-      result: {
-        document_version_id: first.document_version_id,
-        published: false,
-        default_revision: 2,
-      },
+    expect(
+      await executeMaintenance(
+        f.e.app,
+        "document-publish-proofread",
+        f.request,
+      ),
+    ).toMatchObject({
+      document_version_id: first.document_version_id,
+      published: false,
+      default_revision: 2,
     });
     expect(f.e.modelCalls).toBe(calls);
     expect(f.parses).toBe(parses);
     expect(inspect).not.toHaveBeenCalled();
   } finally {
     vi.restoreAllMocks();
-    await client?.close();
-    await server?.close();
     await f.e.close();
   }
 }, 30000);

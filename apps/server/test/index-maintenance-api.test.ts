@@ -1,6 +1,5 @@
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseIndexRefreshStatus,
   parseRetrievalGenerationReceipt,
@@ -9,7 +8,6 @@ import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { runCli } from "../src/cli/main.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { RetrievalStorageClient } from "../src/storage/sqlite/retrieval-client.js";
 import { RetrievalIndexService } from "../src/retrieval/index.js";
 import { archiveFixture } from "./archive-fixture.js";
@@ -28,9 +26,6 @@ it("reads missing/ready/corrupt state through all transports and authenticates d
   const release = gate(),
     entered = gate();
   let restore: (() => void) | undefined;
-  const mcp = createMcpServer({ home: e.home }),
-    client = new Client({ name: "index-state", version: "1" }),
-    [a, b] = InMemoryTransport.createLinkedPair();
   const store = new RetrievalStorageClient(e.app.database);
   async function serve() {
     web = await startQueryOnlyHttp({
@@ -72,13 +67,6 @@ it("reads missing/ready/corrupt state through all transports and authenticates d
       json: true,
     });
     expect(cli.value).toMatchObject({ result: { index_state: "missing" } });
-    await mcp.connect(a);
-    await client.connect(b);
-    expect(
-      await client.callTool({ name: "index_status", arguments: {} }),
-    ).toMatchObject({
-      structuredContent: { result: { index_state: "missing" } },
-    });
     const post = await serve();
     expect(
       (
@@ -139,11 +127,6 @@ it("reads missing/ready/corrupt state through all transports and authenticates d
     expect(
       (await runCli(["maintenance", "index-status"], { home: e.home })).value,
     ).toMatchObject({ result: { index_state: "corrupt" } });
-    expect(
-      await client.callTool({ name: "index_status", arguments: {} }),
-    ).toMatchObject({
-      structuredContent: { result: { index_state: "corrupt" } },
-    });
     const postBuild = await serve(),
       readEntered = gate(),
       allowRead = gate();
@@ -228,8 +211,6 @@ it("reads missing/ready/corrupt state through all transports and authenticates d
   } finally {
     release.resolve();
     restore?.();
-    await client.close();
-    await mcp.close();
     await web?.close();
     await q.close();
     await e.close();
@@ -273,23 +254,13 @@ it("counts metadata and fixed document versions as rebuild sources rather than t
   }
 }, 30000);
 
-it("exposes refresh_index and optional background rebuild in the maintenance MCP session", async () => {
+it("refreshes and rebuilds in the background when asked to", async () => {
   const e = await coreProcessingFixture(),
     q = await createQueryApplication(e.home);
-  const server = createMcpServer({ home: e.home, maintenance: true }),
-    client = new Client({ name: "background-index", version: "1" }),
-    [a, b] = InMemoryTransport.createLinkedPair();
   try {
     await e.app.maintenance!.rebuildIndex();
-    await server.connect(a);
-    await client.connect(b);
-    const result = await client.callTool({
-      name: "refresh_index",
-      arguments: {},
-    });
-    expect(result.isError).not.toBe(true);
     parseIndexRefreshStatus(
-      (result.structuredContent as { result: unknown }).result,
+      await executeMaintenance(e.app, "index-refresh", {}),
     );
     await vi.waitFor(
       async () =>
@@ -299,13 +270,8 @@ it("exposes refresh_index and optional background rebuild in the maintenance MCP
         }),
       { timeout: 20_000 },
     );
-    const built = await client.callTool({
-      name: "rebuild_index",
-      arguments: { background: true },
-    });
-    expect(built.isError).not.toBe(true);
     parseIndexRefreshStatus(
-      (built.structuredContent as { result: unknown }).result,
+      await executeMaintenance(e.app, "rebuild-index", { background: true }),
     );
     await vi.waitFor(
       async () =>
@@ -317,8 +283,6 @@ it("exposes refresh_index and optional background rebuild in the maintenance MCP
       { timeout: 20_000 },
     );
   } finally {
-    await client.close();
-    await server.close();
     await q.close();
     await e.close();
   }

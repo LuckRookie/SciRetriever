@@ -1,18 +1,16 @@
+import { withActivity } from "../src/logging/activity.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   type Identifier,
   type IntakeLookupResult,
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { runCli } from "../src/cli/main.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { IntakeRecognitionService } from "../src/literature/intake-recognition.js";
@@ -425,34 +423,24 @@ it("recognizes lookup lines and automatically admits unique/existing hits while 
   }
 }, 60000);
 
-it("adds named papers synchronously over CLI and stdio MCP and lists the lines not added", async () => {
+/** As an Agent's request comes to it. */
+const lookup = (f: Awaited<ReturnType<typeof fixture>>, request: object) =>
+  withActivity({ actor: "mcp:lookup-fixture" }, () =>
+    executeMaintenance(f.app, "import-lookup", request),
+  ) as Promise<IntakeLookupResult>;
+
+it("adds named papers synchronously for an Agent and over the CLI and lists the lines not added", async () => {
   const f = await fixture();
-  const host = createMcpServer({
-    home: f.home,
-    maintenance: true,
-    sharedApplications: true,
-    applicationFactory: async () => f.app,
-  });
-  const [server, transport] = InMemoryTransport.createLinkedPair(),
-    client = new Client({ name: "lookup-fixture", version: "1" });
   const cliHome = await mkdtemp(join(tmpdir(), "sciretriever-lookup-cli-"));
   try {
-    await host.connect(server);
-    await client.connect(transport);
-    const mcp = await client.callTool({
-      name: "add_literatures",
-      arguments: {
-        lines: [
-          "10.5555/known",
-          "Twin titled synthetic article",
-          "",
-          "https://example.org/x",
-        ],
-      },
+    const result = await lookup(f, {
+      lines: [
+        "10.5555/known",
+        "Twin titled synthetic article",
+        "",
+        "https://example.org/x",
+      ],
     });
-    expect(mcp.isError).not.toBe(true);
-    const result = (mcp.structuredContent as { result: IntakeLookupResult })
-      .result;
     expect(result.added).toMatchObject([
       {
         line: 1,
@@ -496,16 +484,11 @@ it("adds named papers synchronously over CLI and stdio MCP and lists the lines n
         request: { batch_id: result.intake_batch_id },
       }),
     ).toMatchObject({ kind: "import", origin: "mcp", state: "finished" });
-    const tooMany = await client.callTool({
-      name: "add_literatures",
-      arguments: {
+    await expect(
+      lookup(f, {
         text: Array.from({ length: 201 }, (_, i) => `10.5555/n${i}`).join("\n"),
-      },
-    });
-    expect(tooMany.isError).toBe(true);
-    expect(JSON.stringify(tooMany.structuredContent)).toContain(
-      "intake-lookup-too-many",
-    );
+      }),
+    ).rejects.toMatchObject({ code: "intake-lookup-too-many" });
 
     // CLI with no metadata sources configured: nothing is recognized.
     await mkdir(join(cliHome, ".sciretriever"), { mode: 0o700 });
@@ -556,8 +539,6 @@ it("adds named papers synchronously over CLI and stdio MCP and lists the lines n
     ]);
     expect(value.summary).toMatchObject({ lines: 2, unrecognized: 1 });
   } finally {
-    await client.close();
-    await host.close();
     await f.close();
     await rm(cliHome, { recursive: true, force: true });
   }
@@ -591,20 +572,10 @@ it("cancels lookup recognition promptly when recognizeNamed ignores AbortSignal"
   }
 }, 20_000);
 
-it("supports optional folder_ids on synchronous add_literatures and CLI import lookup", async () => {
+it("supports optional folder_ids on the lookup operation and CLI import lookup", async () => {
   const f = await fixture();
-  const host = createMcpServer({
-    home: f.home,
-    maintenance: true,
-    sharedApplications: true,
-    applicationFactory: async () => f.app,
-  });
-  const [server, transport] = InMemoryTransport.createLinkedPair(),
-    client = new Client({ name: "lookup-folder-fixture", version: "1" });
   const cliHome = await mkdtemp(join(tmpdir(), "sciretriever-lookup-folder-"));
   try {
-    await host.connect(server);
-    await client.connect(transport);
     const seed = await f.app.importSessions.addLiteratures(
       "10.5555/kept",
       "web",
@@ -621,21 +592,15 @@ it("supports optional folder_ids on synchronous add_literatures and CLI import l
       })) as { folder_id: string }
     ).folder_id;
 
-    // 1. MCP add_literatures with folder_ids: existing (matched) + new (created) enter folder; unrecognized does not.
-    const ok = await client.callTool({
-      name: "add_literatures",
-      arguments: {
-        lines: [
-          "10.5555/kept",
-          "10.5555/known",
-          "Completely unrecognized synthetic title here",
-        ],
-        folder_ids: [targetFolder],
-      },
+    // 1. Lookup with folder_ids: existing (matched) + new (created) enter folder; unrecognized does not.
+    const result = await lookup(f, {
+      lines: [
+        "10.5555/kept",
+        "10.5555/known",
+        "Completely unrecognized synthetic title here",
+      ],
+      folder_ids: [targetFolder],
     });
-    expect(ok.isError).not.toBe(true);
-    const result = (ok.structuredContent as { result: IntakeLookupResult })
-      .result;
     expect(result.added).toMatchObject([
       {
         line: 1,
@@ -671,28 +636,13 @@ it("supports optional folder_ids on synchronous add_literatures and CLI import l
     // 2. Missing folder UUID or duplicate folder UUID fails whole request with intake-folder-target-missing before recognition.
     const lookupBefore = sources.lookup.mock.calls.length,
       searchBefore = sources.search.mock.calls.length;
-    const missing = await client.callTool({
-      name: "add_literatures",
-      arguments: {
-        lines: ["A uniquely titled synthetic survey"],
-        folder_ids: [randomUUID()],
-      },
-    });
-    expect(missing.isError).toBe(true);
-    expect(JSON.stringify(missing.structuredContent)).toContain(
-      "intake-folder-target-missing",
-    );
-    const dup = await client.callTool({
-      name: "add_literatures",
-      arguments: {
-        lines: ["A uniquely titled synthetic survey"],
-        folder_ids: [targetFolder, targetFolder],
-      },
-    });
-    expect(dup.isError).toBe(true);
-    expect(JSON.stringify(dup.structuredContent)).toContain(
-      "intake-folder-target-missing",
-    );
+    for (const folder_ids of [[randomUUID()], [targetFolder, targetFolder]])
+      await expect(
+        lookup(f, {
+          lines: ["A uniquely titled synthetic survey"],
+          folder_ids,
+        }),
+      ).rejects.toMatchObject({ code: "intake-folder-target-missing" });
     expect(sources.lookup.mock.calls.length).toBe(lookupBefore);
     expect(sources.search.mock.calls.length).toBe(searchBefore);
     expect(
@@ -702,17 +652,12 @@ it("supports optional folder_ids on synchronous add_literatures and CLI import l
     ).toEqual([keptId, knownId].sort());
 
     // 3. from_reference + folder_ids is rejected.
-    const refWithFolder = await client.callTool({
-      name: "add_literatures",
-      arguments: {
+    await expect(
+      lookup(f, {
         from_reference: { literature_id: keptId, reference_id: "1" },
         folder_ids: [targetFolder],
-      },
-    });
-    expect(refWithFolder.isError).toBe(true);
-    expect(JSON.stringify(refWithFolder.structuredContent)).toContain(
-      "invalid-contract",
-    );
+      }),
+    ).rejects.toMatchObject({ code: "invalid-contract" });
 
     // 4. CLI import lookup with missing folder_ids fails whole request with intake-folder-target-missing.
     await mkdir(join(cliHome, ".sciretriever"), { mode: 0o700 });
@@ -735,8 +680,6 @@ it("supports optional folder_ids on synchronous add_literatures and CLI import l
     expect(cli.code).not.toBe(0);
     expect(err.join("")).toContain("intake-folder-target-missing");
   } finally {
-    await client.close();
-    await host.close();
     await f.close();
     await rm(cliHome, { recursive: true, force: true });
   }

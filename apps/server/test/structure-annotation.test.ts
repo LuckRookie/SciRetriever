@@ -1,7 +1,4 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { createHash } from "node:crypto";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { it, expect, vi } from "vitest";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { SqliteAnnotationStorage } from "../src/storage/structure-annotations.js";
@@ -628,25 +625,16 @@ it("rejects annotated segment cursor tampering and cross-version reuse while pre
   }
 }, 30000);
 
-it("reads the same historical annotation through CLI and MCP and rejects obsolete writes", async () => {
+it("reads the same historical annotation through the operations and rejects obsolete writes", async () => {
   const { e, id } = await prepared(false);
-  const server = createMcpServer({
-    home: e.home,
-    maintenance: true,
-    applicationFactory: async () => e.app,
-    queryFactory: () => createQueryApplication(e.home),
-  });
-  const [left, right] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "annotation-test", version: "1" });
   try {
-    await server.connect(left);
-    await client.connect(right);
-    const published = await client.callTool({
-      name: "document_annotate",
-      arguments: { document_version_id: id, max_prefix_characters: 20 },
-    });
-    expect(published.isError).toBe(true);
-    expect(JSON.stringify(published)).toContain("archive-contract-obsolete");
+    await expect(
+      (async () =>
+        executeMaintenance(e.app, "document-annotate", {
+          document_version_id: id,
+          max_prefix_characters: 20,
+        }))(),
+    ).rejects.toMatchObject({ code: "archive-contract-obsolete" });
     const { annotation_id } = await e.app.structureAnnotations!.build({
       document_version_id: id,
       max_prefix_characters: 20,
@@ -659,39 +647,23 @@ it("reads the same historical annotation through CLI and MCP and rejects obsolet
       continuation: null,
     };
     const q = await createQueryApplication(e.home);
-    let direct: unknown;
     try {
-      direct = await executeQuery(q, "document-annotation", request);
-    } finally {
-      await q.close();
-    }
-    const reply = await client.callTool({
-      name: "document_annotation",
-      arguments: request,
-    });
-    expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
-    expect(reply.structuredContent).toEqual({
-      protocol_version: 1,
-      result: direct,
-    });
-    const figures = await client.callTool({
-      name: "document_inspect",
-      arguments: {
-        operation: "figures",
-        request: {
+      expect(
+        await executeQuery(q, "document-annotation", request),
+      ).toMatchObject({ text: expect.stringContaining(annotation_id) });
+      expect(
+        await executeQuery(q, "document-figures", {
           document_version_id: id,
           annotation_id,
           max_bytes: 65536,
           continuation: null,
-        },
-      },
-    });
-    expect(figures.isError, JSON.stringify(figures)).not.toBe(true);
-    expect(figures.structuredContent).toMatchObject({ result: { text: "[]" } });
+        }),
+      ).toMatchObject({ text: "[]" });
+    } finally {
+      await q.close();
+    }
     expect(e.modelCalls).toBe(0);
   } finally {
-    await client.close();
-    await server.close();
     await e.close();
   }
 }, 30000);

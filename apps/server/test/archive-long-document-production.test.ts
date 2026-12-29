@@ -365,20 +365,6 @@ it("publishes a long part as READY, scopes kept and dropped metadata to the end 
         protocol_version: 1,
         result: { long_document: state.long_document },
       });
-      const status = await client.callTool({
-        name: "archive_query",
-        arguments: { operation: "status", request: { literature_id: e.id } },
-      });
-      expect(status.isError).not.toBe(true);
-      expect(status.structuredContent).toMatchObject({
-        protocol_version: 1,
-        result: {
-          long_document: state.long_document,
-          parts: [
-            expect.objectContaining({ long_document: state.long_document }),
-          ],
-        },
-      });
       const statusHttp = await fetch(web!.origin + "/api/v1/query/archive", {
         method: "POST",
         headers: {
@@ -391,9 +377,12 @@ it("publishes a long part as READY, scopes kept and dropped metadata to the end 
         }),
       });
       expect(statusHttp.status).toBe(200);
-      expect((await statusHttp.json()).result.long_document).toEqual(
-        state.long_document,
-      );
+      expect((await statusHttp.json()).result).toMatchObject({
+        long_document: state.long_document,
+        parts: [
+          expect.objectContaining({ long_document: state.long_document }),
+        ],
+      });
       let cliStatus = "";
       expect(
         (

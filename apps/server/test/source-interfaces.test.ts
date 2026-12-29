@@ -2,8 +2,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it } from "vitest";
 import { parseSourceDirectory } from "@sciretriever/contracts";
 import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
@@ -11,11 +9,10 @@ import {
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { runCli } from "../src/cli/main.js";
 import { RestartAdmission } from "../src/application/restart-admission.js";
 import { networkRequestDispatched } from "../src/network/request-activity.js";
-it("uses one source contract and CAS through HTTP, CLI and MCP without literature writes or model calls", async () => {
+it("uses one source contract and CAS through HTTP and CLI without literature writes or model calls", async () => {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-source-interfaces-"));
   const fake = {
     metadata_assembly: {
@@ -36,12 +33,6 @@ it("uses one source contract and CAS through HTTP, CLI and MCP without literatur
     ]),
     configurationProbeSeams: fake,
   });
-  const host = createMcpServer({ home, maintenance: true, probeSeams: fake });
-  const client = new Client({ name: "synthetic-source-test", version: "1" });
-  const [serverTransport, clientTransport] =
-    InMemoryTransport.createLinkedPair();
-  await host.connect(serverTransport);
-  await client.connect(clientTransport);
   try {
     const before = await web.application.database.inspectExecutionRuntime();
     const auth = await workbenchLogin(web.origin),
@@ -102,14 +93,6 @@ it("uses one source contract and CAS through HTTP, CLI and MCP without literatur
     );
     expect(cliDirectory.runtime).toBeNull();
     expect(cliDirectory.catalog_revision).toBe(http.catalog_revision);
-    const mcp = await client.callTool({
-      name: "configuration_sources",
-      arguments: {},
-    });
-    expect(mcp.isError).toBe(true);
-    expect(mcp.structuredContent).toMatchObject({
-      result: { failure: { code: "unknown-tool" } },
-    });
     const secret = "synthetic-source-value-never-echo";
     const saved = await call("source-save", {
       source: "wiley",
@@ -156,17 +139,7 @@ it("uses one source contract and CAS through HTTP, CLI and MCP without literatur
       current_revision: conflict.body.current_revision,
       problem: { display: "error" },
     });
-    const rejectedMcp = await client.callTool({
-      name: "configuration_source_save",
-      arguments: stale,
-    });
-    expect(rejectedMcp.isError).toBe(true);
-    expect(rejectedMcp.structuredContent).toMatchObject({
-      result: { failure: { code: "unknown-tool" } },
-    });
-    expect(JSON.stringify([conflict, errors, rejectedMcp])).not.toContain(
-      secret,
-    );
+    expect(JSON.stringify([conflict, errors])).not.toContain(secret);
     const next = parseSourceDirectory((await call("sources")).result);
     expect(next.catalog_revision).not.toBe(http.catalog_revision);
     const admission = new RestartAdmission(home);
@@ -197,31 +170,11 @@ it("uses one source contract and CAS through HTTP, CLI and MCP without literatur
         expect(JSON.parse(error)).toMatchObject({
           code: "configuration-apply-busy",
         });
-        const mcpResult = await client.callTool({
-          name: "configuration_source_save",
-          arguments: input,
-        });
-        expect(mcpResult.isError).toBe(true);
-        expect(mcpResult.structuredContent).toMatchObject({
-          result: { failure: { code: "unknown-tool" } },
-        });
       } finally {
         await intent.release();
       }
     });
     const source = next.rows.find((r) => r.source === "opencitations")!;
-    const mcpTested = await client.callTool({
-      name: "configuration_source_test",
-      arguments: {
-        source: "opencitations",
-        source_revision: source.source_revision,
-        request_id: randomUUID(),
-      },
-    });
-    expect(mcpTested.isError).toBe(true);
-    expect(mcpTested.structuredContent).toMatchObject({
-      result: { failure: { code: "unknown-tool" } },
-    });
     const tested = await call("source-test", {
       source: "opencitations",
       source_revision: source.source_revision,
@@ -243,8 +196,6 @@ it("uses one source contract and CAS through HTTP, CLI and MCP without literatur
       (await web.application.database.inspectExecutionRuntime()).counts,
     ).toEqual(before.counts);
   } finally {
-    await client.close();
-    await host.close();
     await web.close();
     await rm(home, { recursive: true, force: true });
   }

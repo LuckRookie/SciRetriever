@@ -189,7 +189,7 @@ export function processingError(error: unknown) {
     "processor-unknown": "当前服务不支持所选处理器版本，请刷新后核对。",
     "processor-spec": "处理规范不受支持，请核对问题、字段类型与读取范围。",
     "processor-index-stale":
-      "结果索引需要维护。已有结果仍保留；请通过 CLI 或 MCP 手动重建结果索引后重试，本页不会自动重建。",
+      "结果索引需要维护。已有结果仍保留；请在服务器上执行 sciretriever maintenance rebuild-processor-index 重建后重试，本页不会自动重建。",
   };
   return (
     messages[code] ??

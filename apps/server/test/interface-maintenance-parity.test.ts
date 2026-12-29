@@ -1,3 +1,6 @@
+import { withActivity } from "../src/logging/activity.js";
+import { createTaskOperations } from "../src/entry/task-operations.js";
+import { executeQuery } from "../src/entry/query-operations.js";
 import { processorFixture } from "./processor-fixture.js";
 import {
   EXTRACTION_SCHEMA_URI,
@@ -39,13 +42,11 @@ async function connect(host: ReturnType<typeof createMcpServer>) {
   return client;
 }
 describe("machine interfaces over shared maintenance owners", () => {
-  it("returns identical draft facts, filters, ordered cursors, part defaults and archive state over authenticated Web and MCP", async () => {
+  it("returns identical draft facts, filters, ordered cursors, part defaults and archive state over authenticated Web, the operations and CLI", async () => {
     const e = await proofreadFactsFixture(),
       query = await createQueryApplication(e.f.e.home),
       screen = new ProductionWorkbenchSession(null, undefined);
-    let web: Awaited<ReturnType<typeof startWorkbenchHttp>> | undefined,
-      host: ReturnType<typeof createMcpServer> | undefined,
-      client: Client | undefined;
+    let web: Awaited<ReturnType<typeof startWorkbenchHttp>> | undefined;
     try {
       const b = await e.paper(2, "draft", {
         differs_segments: 2,
@@ -68,12 +69,6 @@ describe("machine interfaces over shared maintenance owners", () => {
         ]),
         query: { application: query },
       });
-      host = createMcpServer({
-        home: e.f.e.home,
-        sharedApplications: true,
-        queryFactory: async () => query,
-      });
-      client = await connect(host);
       const login = await workbenchLogin(web.origin),
         landing = await fetch(web.origin, { headers: { Cookie: login } }),
         cookies = `${login}; ${landing.headers.get("set-cookie")!.split(";")[0]!}`,
@@ -106,11 +101,6 @@ describe("machine interfaces over shared maintenance owners", () => {
         expect(response.status).toBe(200);
         return (await response.json()) as Record<string, unknown>;
       };
-      const call = async (name: string, args: Record<string, unknown>) => {
-        const result = await client!.callTool({ name, arguments: args });
-        expect(result.isError).not.toBe(true);
-        return result.structuredContent;
-      };
       let cursor: string | null = null;
       const all: string[] = [];
       do {
@@ -124,16 +114,13 @@ describe("machine interfaces over shared maintenance owners", () => {
             limit: 1,
             cursor,
           },
-          mcp = (await call("search_library", request)) as {
-            result: {
-              next_cursor: string | null;
-              items: {
-                literature: { literature_id: string };
-                draft_facts: unknown;
-              }[];
-            };
+          page = (await executeQuery(query, "library-search", request)) as {
+            next_cursor: string | null;
+            items: {
+              literature: { literature_id: string };
+              draft_facts: unknown;
+            }[];
           };
-        const page = mcp.result;
         expect((await post("search", request)).page).toEqual(page);
         expect(page.items[0]!.draft_facts).toBeTruthy();
         all.push(...page.items.map((row) => row.literature.literature_id));
@@ -141,41 +128,17 @@ describe("machine interfaces over shared maintenance owners", () => {
       } while (cursor);
       expect(all).toEqual([factId(2), factId(3)]);
       const input = { literature_id: b.lit },
-        mcpRead = (await call("read_literature", input)) as {
-          result: Record<string, unknown>;
-        },
         httpRead = (await post("read", input)).detail as Record<
           string,
           unknown
         >;
-      const observationCount = (httpRead.metadata_observations as unknown[])
-        .length;
-      const { metadata_observations: _rawObs, ...httpReadSlim } = httpRead;
-      void _rawObs;
-      // Since 4b6707a3 (01-product-interface.md), MCP read_literature omits raw
-      // observations by default and returns them when include: ["observations"].
-      expect(mcpRead.result).not.toHaveProperty("metadata_observations");
-      expect(mcpRead.result).toEqual({
-        ...httpReadSlim,
-        metadata_observations_count: observationCount,
-      });
-      expect(
-        (
-          (await call("read_literature", {
-            ...input,
-            include: ["observations"],
-          })) as { result: unknown }
-        ).result,
-      ).toEqual({
-        ...httpRead,
-        metadata_observations_count: observationCount,
-      });
-      expect(mcpRead).toMatchObject({
-        result: {
-          draft_facts: { citing_results: 1, unfound_citations: 1 },
-          primary_pdf: {
-            default_text: { document_version_id: b.vid, text_level: "draft" },
-          },
+      expect(await executeQuery(query, "literature-read", input)).toEqual(
+        httpRead,
+      );
+      expect(httpRead).toMatchObject({
+        draft_facts: { citing_results: 1, unfound_citations: 1 },
+        primary_pdf: {
+          default_text: { document_version_id: b.vid, text_level: "draft" },
         },
       });
       const state = await runCli(["archive", "status", b.lit, "--json"], {
@@ -184,9 +147,6 @@ describe("machine interfaces over shared maintenance owners", () => {
       expect(state.code).toBe(0);
       expect(
         await post("archive", { operation: "status", request: input }),
-      ).toEqual({ protocol_version: 1, result: state.value });
-      expect(
-        await call("archive_query", { operation: "status", request: input }),
       ).toEqual({ protocol_version: 1, result: state.value });
       e.insert("archive_issues", {
         issue_id: "interface-parity-issue",
@@ -205,17 +165,14 @@ describe("machine interfaces over shared maintenance owners", () => {
       expect(countCli).toMatchObject({ code: 0, value: { total_count: 1 } });
       const expected = { protocol_version: 1, result: countCli.value };
       expect(await post("archive", issueCount)).toEqual(expected);
-      expect(await call("archive_query", issueCount)).toEqual(expected);
     } finally {
-      await client?.close();
-      await host?.close();
       await web?.close();
       await screen.close();
       await query.close();
       await e.close();
     }
   }, 60_000);
-  it("previews and starts the same frozen draft task through authenticated Web and shared MCP", async () => {
+  it("previews and starts the same frozen draft task through authenticated Web and an Agent over stdio", async () => {
     const env = await coreProcessingFixture({ offline: true });
     let query: Awaited<ReturnType<typeof createQueryApplication>> | undefined,
       web: Awaited<ReturnType<typeof startWorkbenchHttp>> | undefined,
@@ -342,18 +299,6 @@ describe("machine interfaces over shared maintenance owners", () => {
       expect(await webTask.json()).toMatchObject({
         task: { scope: cliRead.scope, results: cliRead.results },
       });
-      const mcpTask = await client.callTool({
-        name: "inspect_task",
-        arguments: taskRequest,
-      });
-      expect(mcpTask.isError).not.toBe(true);
-      expect(mcpTask.structuredContent).toMatchObject({
-        protocol_version: 1,
-        result: {
-          scope: cliRead.scope,
-          results: cliRead.results,
-        },
-      });
       expect(cliTask.value).toMatchObject({
         result: {
           results: [
@@ -428,7 +373,7 @@ describe("machine interfaces over shared maintenance owners", () => {
     },
     30_000,
   );
-  it("returns the same verified draft receipt through CLI, HTTP, MCP and durable processing results", async () => {
+  it("returns the same verified draft receipt through CLI, HTTP and durable processing results", async () => {
     const env = await coreProcessingFixture({ offline: true });
     const input = { ...env.rawParseRequest, profiles: ["vlm-engine"] };
     try {
@@ -477,13 +422,6 @@ describe("machine interfaces over shared maintenance owners", () => {
           ["/", { contentType: "text/html", body: "synthetic" }],
         ]),
       });
-      const host = createMcpServer({
-        home: env.home,
-        maintenance: true,
-        applicationFactory: async () => env.app,
-        queryFactory: () => createQueryApplication(env.home),
-      });
-      const client = await connect(host);
       try {
         const landing = await fetch(web.origin);
         const cookie = landing.headers
@@ -514,18 +452,12 @@ describe("machine interfaces over shared maintenance owners", () => {
             ((await response.json()) as { receipt: unknown }).receipt,
           ),
         ).toEqual(expected);
-        const submitted = await client.callTool({
-          name: "submit_processing",
-          arguments: {
-            schema_version: 1,
-            idempotency_key: "draft-receipt-parity",
-            operations: [{ operation: "parse-documents", request: input }],
-          },
+        const { job_id } = await env.app.processingTasks!.submit({
+          schema_version: 1,
+          idempotency_key: "draft-receipt-parity",
+          operations: [{ operation: "parse-documents", request: input }],
         });
-        expect(submitted.isError).not.toBe(true);
-        const { job_id } = (
-          submitted.structuredContent as { result: { job_id: string } }
-        ).result;
+        await env.app.processingTasks!.start(job_id);
         await vi.waitFor(
           async () =>
             expect(
@@ -533,19 +465,11 @@ describe("machine interfaces over shared maintenance owners", () => {
             ).toBe("completed"),
           { timeout: 30_000 },
         );
-        const read = await client.callTool({
-          name: "read_task",
-          arguments: { job_id },
-        });
-        expect(read.isError).not.toBe(true);
-        const results = (
-          read.structuredContent as {
-            result: { results: { result: unknown }[] };
-          }
-        ).result.results;
+        const { results } = await env.app.processingTasks!.read(job_id);
         expect(results).toHaveLength(1);
-        expect(parseDocumentReceipt(results[0]!.result)).toEqual(expected);
-        await host.close();
+        expect(
+          parseDocumentReceipt((results[0] as { result: unknown }).result),
+        ).toEqual(expected);
         await env.reopen();
         expect((await env.app.processingTasks!.read(job_id)).results).toEqual(
           results,
@@ -553,8 +477,6 @@ describe("machine interfaces over shared maintenance owners", () => {
         expect(env.modelCalls).toBe(0);
         expect(env.parseCalls).toBe(1);
       } finally {
-        await client.close();
-        await host.close();
         await web.close();
         await query.close();
       }
@@ -563,29 +485,18 @@ describe("machine interfaces over shared maintenance owners", () => {
       await env.close();
     }
   }, 60_000);
-  it("imports from MCP, reads through MCP/Web, and exposes saved task scope and policy without implicit execution", async () => {
+  it("imports and reads through the operations and Web, and exposes saved task scope and policy without implicit execution", async () => {
     const env = await coreProcessingFixture();
-    const host = createMcpServer({
-      home: env.home,
-      maintenance: true,
-      applicationFactory: async () => env.app,
-      queryFactory: () => createQueryApplication(env.home),
-    });
-    const client = await connect(host);
     const query = await createQueryApplication(env.home);
     const web = await startQueryOnlyHttp({ application: query });
-    const call = async (name: string, args: Record<string, unknown>) => {
-      const response = await client.callTool({ name, arguments: args });
-      expect(response.isError, JSON.stringify(response)).not.toBe(true);
-      return (response.structuredContent as { result: Record<string, unknown> })
-        .result;
-    };
     try {
-      await call("import_bibliography", {
-        format: "bibtex",
-        content:
-          "@article{fixture,title={A newly imported parity article},author={Tester, Agent},year={2026},doi={10.5555/parity-import}}",
-      });
+      await withActivity({ actor: "mcp:parity" }, () =>
+        executeMaintenance(env.app, "import-bibliography", {
+          format: "bibtex",
+          content:
+            "@article{fixture,title={A newly imported parity article},author={Tester, Agent},year={2026},doi={10.5555/parity-import}}",
+        }),
+      );
       const request = {
         query: {
           identifiers: [{ namespace: "doi", value: "10.5555/parity-import" }],
@@ -594,34 +505,30 @@ describe("machine interfaces over shared maintenance owners", () => {
         cursor: null,
         sort: "title-asc",
       };
-      const mcpPage = await call("search_library", request);
-      expect(mcpPage).toMatchObject({ total_count: 1 });
+      const page = await executeQuery(query, "library-search", request);
+      expect(page).toMatchObject({ total_count: 1 });
       const response = await fetch(web.origin + "/api/v1/query/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ protocol_version: 1, request }),
       });
       expect(response.status).toBe(200);
-      expect(((await response.json()) as { page: unknown }).page).toEqual(
-        mcpPage,
-      );
-      const task = await call("create_task", {
+      expect(((await response.json()) as { page: unknown }).page).toEqual(page);
+      const task = (await executeMaintenance(env.app, "task-create", {
+        kind: "processing",
         request: {
-          kind: "processing",
-          request: {
-            schema_version: 1,
-            idempotency_key: "parity-saved-task",
-            operations: [
-              { operation: "parse-documents", request: env.rawParseRequest },
-            ],
-          },
+          schema_version: 1,
+          idempotency_key: "parity-saved-task",
+          operations: [
+            { operation: "parse-documents", request: env.rawParseRequest },
+          ],
         },
-      });
+      })) as { job_id: string };
       expect(env.parseCalls).toBe(0);
-      const listed = await call("list_tasks", {
+      const listed = (await executeQuery(query, "task-list", {
         status_group: "active",
         limit: 1,
-      });
+      })) as { tasks: unknown };
       expect(listed.tasks).toMatchObject([
         {
           job_id: task.job_id,
@@ -635,7 +542,9 @@ describe("machine interfaces over shared maintenance owners", () => {
       });
       expect(cliList.code).toBe(0);
       expect(cliList.value).toEqual({ protocol_version: 1, result: listed });
-      const detail = await call("inspect_task", { job_id: task.job_id });
+      const detail = (await createTaskOperations(env.app)!.read(
+        task.job_id,
+      )) as unknown as Record<string, unknown>;
       const inspected = await runCli(["jobs", "inspect", "--request", "-"], {
         home: env.home,
         stdin: stdin({ job_id: task.job_id }),
@@ -655,26 +564,11 @@ describe("machine interfaces over shared maintenance owners", () => {
       expect(detail).toHaveProperty("events");
       expect(env.parseCalls).toBe(0);
       expect(env.modelCalls).toBe(0);
-      const cancelled = await call("control_task", {
-        job_id: task.job_id,
-        action: "cancel",
-      });
-      expect(cancelled.job).toMatchObject({ status: "cancelled" });
+      await env.app.processingTasks!.control(task.job_id, "cancel");
       expect(
-        (
-          await client.callTool({
-            name: "resolve_intervention",
-            arguments: {
-              job_id: task.job_id,
-              intervention_id: "unrelated",
-              resolution: "continue",
-            },
-          })
-        ).isError,
-      ).toBe(true);
+        (await env.app.processingTasks!.read(task.job_id)).job,
+      ).toMatchObject({ status: "cancelled" });
     } finally {
-      await client.close();
-      await host.close();
       await web.close();
       await query.close();
       await env.close();
@@ -683,12 +577,6 @@ describe("machine interfaces over shared maintenance owners", () => {
   it("publishes noninteractive configuration through the same CAS owner, refuses stale edits and never returns credential values", async () => {
     const env = await coreProcessingFixture();
     const owner = new TypeScriptConfigurationOwner(env.home);
-    const host = createMcpServer({
-      home: env.home,
-      maintenance: true,
-      configurationOwner: owner,
-    });
-    const client = await connect(host);
     try {
       const snapshot = await owner.read();
       const configuration = {
@@ -705,15 +593,6 @@ describe("machine interfaces over shared maintenance owners", () => {
           metadata: { ...snapshot.configuration.sources.metadata, limit: 123 },
         },
       };
-      const preview = await client.callTool({
-        name: "configuration_preview",
-        arguments: { baseline: snapshot.revision, configuration },
-      });
-      expect(preview.isError, JSON.stringify(preview)).toBe(true);
-      expect(preview.structuredContent).toMatchObject({
-        result: { failure: { code: "unknown-tool" } },
-      });
-      expect((await owner.read()).revision).toBe(snapshot.revision);
       const published = await runCli(
         ["config", "publish", "--request", "-", "--json"],
         {
@@ -729,18 +608,19 @@ describe("machine interfaces over shared maintenance owners", () => {
       expect((await owner.read()).configuration.sources.metadata.limit).toBe(
         123,
       );
-      const stale = await client.callTool({
-        name: "configuration_publish",
-        arguments: {
-          baseline: snapshot.revision,
-          configuration,
-          sections: ["sources", "providers"],
+      const stale = await runCli(
+        ["config", "publish", "--request", "-", "--json"],
+        {
+          home: env.home,
+          stdin: stdin({
+            baseline: snapshot.revision,
+            configuration,
+            sections: ["sources", "providers"],
+          }),
+          stderr: () => undefined,
         },
-      });
-      expect(stale.isError).toBe(true);
-      expect(stale.structuredContent).toMatchObject({
-        result: { failure: { code: "unknown-tool" } },
-      });
+      );
+      expect(stale.code).not.toBe(0);
       const baseline = (await owner.read()).revision;
       const secret = "synthetic-interface-key-not-for-output";
       const edit = {
@@ -749,14 +629,6 @@ describe("machine interfaces over shared maintenance owners", () => {
         kind: "set",
         value: secret,
       };
-      const credential = await client.callTool({
-        name: "configuration_credential",
-        arguments: { baseline, edit },
-      });
-      expect(credential.isError, JSON.stringify(credential)).toBe(true);
-      expect(credential.structuredContent).toMatchObject({
-        result: { failure: { code: "unknown-tool" } },
-      });
       const setViaCli = await runCli(
         ["config", "credential", "--request", "-"],
         {
@@ -766,12 +638,6 @@ describe("machine interfaces over shared maintenance owners", () => {
       );
       expect(setViaCli.code).toBe(0);
       expect(JSON.stringify(setViaCli)).not.toContain(secret);
-      const read = await client.callTool({
-        name: "configuration_read",
-        arguments: {},
-      });
-      expect(read.isError).not.toBe(true);
-      expect(JSON.stringify(read)).not.toContain(secret);
       const removed = await runCli(["config", "credential", "--request", "-"], {
         home: env.home,
         stdin: stdin({
@@ -786,8 +652,6 @@ describe("machine interfaces over shared maintenance owners", () => {
       expect(removed.code).toBe(0);
       expect(JSON.stringify(removed)).not.toContain(secret);
     } finally {
-      await client.close();
-      await host.close();
       await env.close();
     }
   }, 30000);
@@ -925,19 +789,16 @@ describe("machine interfaces over shared maintenance owners", () => {
       await env.close();
     }
   }, 30000);
-  it("keeps configuration writes and maintenance tools unavailable in read-only MCP mode", async () => {
+  it("keeps what changes the library out of read-only MCP", async () => {
     const env = await coreProcessingFixture();
     const host = createMcpServer({ home: env.home });
     const client = await connect(host);
     try {
       const names = (await client.listTools()).tools.map((t) => t.name);
-      expect(names).toContain("configuration_read");
+      expect(names).toContain("prepare_extraction");
       for (const name of [
-        "configuration_publish",
-        "configuration_credential",
-        "configuration_probe",
-        "create_task",
-        "import_bibliography",
+        "create_extraction",
+        "form_drafts",
         "submit_extraction",
       ]) {
         expect(names).not.toContain(name);

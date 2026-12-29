@@ -106,7 +106,7 @@ function languageOf(value: string): TranslationLanguage {
 }
 
 /** The one way a job for these PDFs is made. */
-export async function submitPdfs(
+async function submitPdfs(
   { jobService }: Application,
   literature_ids: readonly LiteratureId[],
   idempotency_key: string,

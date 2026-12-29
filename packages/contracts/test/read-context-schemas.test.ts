@@ -1,20 +1,14 @@
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import {
-  ARCHIVE_MANAGE_TOOL_SCHEMA,
   ContractValidationError,
-  DEFAULT_SIG_DEPTH,
-  DEFAULT_SIG_LEN,
   DOCUMENT_READ_TOOL_SCHEMA,
-  LIBRARY_QUERY_STUBS,
-  SEARCH_CONTEXT_TOOL_SCHEMA,
   parseDocumentLayersRequest,
   parseDocumentLocateRequest,
   parseDocumentReadRequest,
   parseKnowledgeContextRequest,
   parseMaterialContextRequest,
   toJsonSchema,
-  toWireSignature,
   type Schema,
 } from "../src/index.js";
 
@@ -246,7 +240,7 @@ describe("Step 4b schemas byte-for-byte parity (baseline from 9f304fe6)", () => 
     );
   });
 
-  it("compiles strict schemas under Ajv2020, accepts valid samples, and keeps signature headroom", () => {
+  it("compiles the document reading schema under Ajv2020 and accepts valid samples", () => {
     const ajv = new Ajv2020({ strict: false, allErrors: true });
     const cases: readonly [Schema<unknown>, readonly unknown[]][] = [
       [
@@ -284,101 +278,11 @@ describe("Step 4b schemas byte-for-byte parity (baseline from 9f304fe6)", () => 
           },
         ],
       ],
-      [
-        SEARCH_CONTEXT_TOOL_SCHEMA,
-        [
-          { kind: "material", request: { query: "  optics  " } },
-          {
-            kind: "material",
-            request: {
-              query: "q",
-              budget: { token_limit: { tokenizer: "gpt-4o", max_tokens: 100 } },
-            },
-          },
-          {
-            kind: "knowledge",
-            request: {
-              query: "q",
-              schema_version: 3,
-              kinds: ["knowledge"],
-              continuation: "a".repeat(4096),
-            },
-          },
-        ],
-      ],
-      [
-        ARCHIVE_MANAGE_TOOL_SCHEMA,
-        [
-          {
-            operation: "build",
-            request: {
-              schema_version: 2,
-              selector: { kind: "literatures", literature_ids: [] },
-              mode: "full",
-              from_step: null,
-              idempotency_key: "k1",
-            },
-          },
-          {
-            operation: "build",
-            request: {
-              schema_version: 2,
-              selector: { kind: "query", query: {} },
-              mode: "legacy-vlm-markdown",
-              from_step: "proofread",
-              idempotency_key: "k2",
-            },
-          },
-          { operation: "resume", request: { literature_id: ID } },
-          {
-            operation: "resolve",
-            request: { issue_ids: ["i1"], resolution: "acknowledge" },
-          },
-        ],
-      ],
     ];
     for (const [schema, samples] of cases) {
-      const validate = ajv.compile(toJsonSchema(schema, { mode: "strict" }));
+      const validate = ajv.compile(toJsonSchema(schema));
       for (const sample of samples)
         expect(validate(sample), JSON.stringify(sample)).toBe(true);
-      const ws = schema._meta?.wireSignature;
-      const cap =
-        typeof ws === "object"
-          ? (ws.maxLen ?? DEFAULT_SIG_LEN)
-          : DEFAULT_SIG_LEN;
-      const maxDepth =
-        typeof ws === "object"
-          ? (ws.maxDepth ?? DEFAULT_SIG_DEPTH)
-          : DEFAULT_SIG_DEPTH;
-      const sig = toWireSignature(schema, {
-        maxLen: cap,
-        maxDepth,
-        stubs: LIBRARY_QUERY_STUBS,
-      });
-      expect(
-        cap - sig.length,
-        `${cap}:${sig.slice(0, 20)}`,
-      ).toBeGreaterThanOrEqual(100);
     }
-    const buildValidate = ajv.compile(
-      toJsonSchema(ARCHIVE_MANAGE_TOOL_SCHEMA, { mode: "strict" }),
-    );
-    expect(
-      buildValidate({
-        operation: "build",
-        request: {
-          schema_version: 1,
-          selector: { kind: "literatures", literature_ids: [ID] },
-          mode: "full",
-          from_step: null,
-          idempotency_key: "k",
-        },
-      }),
-    ).toBe(false);
-    const docSig = toWireSignature(DOCUMENT_READ_TOOL_SCHEMA, {
-      stubs: LIBRARY_QUERY_STUBS,
-    });
-    expect(docSig).toContain("end_utf8>start_utf8");
-    expect(docSig).toContain("a-z0-9 start; . _ : / -");
   });
 });

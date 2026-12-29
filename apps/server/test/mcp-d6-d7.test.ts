@@ -1,3 +1,7 @@
+import {
+  executeQuery,
+  type QueryOperation,
+} from "../src/entry/query-operations.js";
 import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -6,7 +10,6 @@ import {
   parseLiterature,
   parseLiteratureDetail,
   parseLiteratureSearchItem,
-  type LiteratureDetail,
   type MarkCreateAmbiguousResult,
   type ReadingMark,
 } from "@sciretriever/contracts";
@@ -174,6 +177,10 @@ async function createD6D7Fixture() {
       failure: resultObj?.failure as Record<string, unknown> | undefined,
     };
   };
+  const query = (operation: QueryOperation, request: unknown) =>
+    executeQuery(queryApp, operation, request);
+  const mark = (request: Record<string, unknown>) =>
+    executeMaintenance(e.app, "marks", { operation: "create", request });
 
   return {
     e,
@@ -183,6 +190,8 @@ async function createD6D7Fixture() {
     mdBytes,
     post,
     callMcp,
+    query,
+    mark,
     async close() {
       await mcpClient.close();
       await mcpServer.close();
@@ -193,17 +202,15 @@ async function createD6D7Fixture() {
   };
 }
 
-describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positioning", () => {
-  it("covers all 9 items across both MCP and HTTP", async () => {
+describe("Task 176 (1-D6 step 1, 1-D7): response slimming & quote positioning", () => {
+  it("covers all 9 items across the operations, HTTP and MCP over stdio", async () => {
     const f = await createD6D7Fixture();
     try {
-      // 1. search_library returns default document_version_id (and null when absent)
-      const mcpSearch = await f.callMcp("search_library", {
-        query: { collection_scope: "all" },
-      });
-      expect(mcpSearch.isError).toBe(false);
+      // 1. a search returns the default document_version_id (and null when absent)
       const searchItems = (
-        mcpSearch.data.result as { items: unknown[] }
+        (await f.query("library-search", {
+          query: { collection_scope: "all" },
+        })) as { items: unknown[] }
       ).items.map(parseLiteratureSearchItem);
       expect(
         searchItems.find((i) => i.literature.literature_id === f.litId)
@@ -266,30 +273,7 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
       expect(mcpNoDoc.isError).toBe(true);
       expect(mcpNoDoc.failure?.code).toBe("document-missing");
 
-      // 3. read_literature omits raw metadata_observations by default, opt-in via include
-      const mcpReadDefault = await f.callMcp("read_literature", {
-        literature_id: f.litId,
-      });
-      expect(mcpReadDefault.isError).toBe(false);
-      const rawDefault = mcpReadDefault.data.result as Record<string, unknown>;
-      expect("metadata_observations" in rawDefault).toBe(false);
-      expect(typeof rawDefault.metadata_observations_count).toBe("number");
-      const parsedSlim: LiteratureDetail =
-        await parseLiteratureDetail(rawDefault);
-      expect(parsedSlim.metadata_observations).toEqual([]);
-
-      const mcpReadWithObs = await f.callMcp("read_literature", {
-        literature_id: f.litId,
-        include: ["observations"],
-      });
-      expect(mcpReadWithObs.isError).toBe(false);
-      expect(
-        Array.isArray(
-          (mcpReadWithObs.data.result as Record<string, unknown>)
-            .metadata_observations,
-        ),
-      ).toBe(true);
-
+      // 3. raw metadata_observations can be left out
       // HTTP /api/v1/query/read without new params keeps full metadata_observations unchanged
       const httpReadDefault = await f.post("/api/v1/query/read", {
         literature_id: f.litId,
@@ -308,6 +292,14 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
         "metadata_observations" in
           (httpReadSlim.body.detail as Record<string, unknown>),
       ).toBe(false);
+      expect(
+        typeof (httpReadSlim.body.detail as Record<string, unknown>)
+          .metadata_observations_count,
+      ).toBe("number");
+      expect(
+        (await parseLiteratureDetail(httpReadSlim.body.detail))
+          .metadata_observations,
+      ).toEqual([]);
 
       // 4. layers(overview): MCP defaults to brief (points: [], no paragraph points in md);
       // HTTP without `detail` keeps full sections[].points unchanged for Web.
@@ -377,7 +369,7 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
       expect(outPage1.points).toHaveLength(2);
       expect(outPage1.next_cursor).not.toBeNull();
 
-      // 5. folders_query list: request:{} keeps original {items} shape; name/limit/cursor returns paged shape
+      // 5. folders list: request:{} keeps original {items} shape; name/limit/cursor returns paged shape
       const httpFoldersPlain = await f.post("/api/v1/query/folders", {
         operation: "list",
         request: {},
@@ -390,12 +382,10 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
       expect(Object.keys(plainFolders)).toEqual(["items"]);
       expect(plainFolders.items).toHaveLength(4);
 
-      const mcpFolders1 = await f.callMcp("folders_query", {
+      const fp1 = (await f.query("folders", {
         operation: "list",
         request: { name: "catalysis", limit: 2 },
-      });
-      expect(mcpFolders1.isError).toBe(false);
-      const fp1 = mcpFolders1.data.result as {
+      })) as {
         items: { name: string }[];
         total: number;
         next_cursor: string | null;
@@ -423,14 +413,13 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
         "Catalysis Gamma",
       ]);
 
-      // 6. search_context optional defaults (collected-only default!) + field-path errors
-      const mcpCtxDefault = await f.callMcp("search_context", {
-        kind: "material",
-        request: { query: "zirconprobe42" },
-      });
-      expect(mcpCtxDefault.isError).toBe(false);
+      // 6. context optional defaults (collected-only default!) + field-path errors
       expect(
-        (mcpCtxDefault.data.result as { items: unknown[] }).items,
+        (
+          (await f.query("context", { query: "zirconprobe42" })) as {
+            items: unknown[];
+          }
+        ).items,
       ).toHaveLength(0);
 
       const httpCtxAll = await f.post("/api/v1/query/context", {
@@ -444,26 +433,23 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
         ).items.map((i) => i.literature_id),
       ).toContain(f.candidateId);
 
-      const mcpCtxCollected = await f.callMcp("search_context", {
-        kind: "knowledge",
-        request: { query: "420" },
-      });
-      expect(mcpCtxCollected.isError).toBe(false);
       expect(
-        (mcpCtxCollected.data.result as { items: { literature_id: string }[] })
-          .items.length,
+        (
+          (await f.query("knowledge-context", { query: "420" })) as {
+            items: unknown[];
+          }
+        ).items.length,
       ).toBeGreaterThan(0);
 
-      const mcpCtxBad = await f.callMcp("search_context", {
-        kind: "material",
-        request: { query: "test", budget: { max_items: 999 } },
+      await expect(
+        f.query("context", { query: "test", budget: { max_items: 999 } }),
+      ).rejects.toMatchObject({
+        fields: expect.arrayContaining([
+          expect.objectContaining({
+            path: expect.stringContaining("budget.max_items"),
+          }),
+        ]),
       });
-      expect(mcpCtxBad.isError).toBe(true);
-      expect(
-        (mcpCtxBad.failure?.fields as { path: string }[]).some((fld) =>
-          fld.path.includes("budget.max_items"),
-        ),
-      ).toBe(true);
 
       const httpCtxBad = await f.post("/api/v1/query/context", {
         query: "test",
@@ -577,20 +563,15 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
       expect(locDup.ambiguous).toBe(true);
       expect(locDup.total_matches).toBe(2);
 
-      // 8. marks_manage create with quote + prefix/suffix positioning
+      // 8. a mark is made with quote + prefix/suffix positioning
       // 8a. Multi-byte UTF-8 single match -> creates mark directly with verified UTF-8 range
-      const mcpMarkCreate = await f.callMcp("marks_manage", {
-        operation: "create",
-        request: {
-          literature_id: f.litId,
-          kind: "highlight",
-          color: "yellow",
-          quote: MULTI_BYTE_QUOTE,
-          note: "Multi-byte quote mark",
-        },
-      });
-      expect(mcpMarkCreate.isError).toBe(false);
-      const createdMb = mcpMarkCreate.data.result as ReadingMark;
+      const createdMb = (await f.mark({
+        literature_id: f.litId,
+        kind: "highlight",
+        color: "yellow",
+        quote: MULTI_BYTE_QUOTE,
+        note: "Multi-byte quote mark",
+      })) as ReadingMark;
       expect(createdMb.mark_id).toBeTruthy();
       expect(createdMb.document).toEqual(m0.document);
       expect(
@@ -603,17 +584,12 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
       ).toBe(MULTI_BYTE_QUOTE);
 
       // 8b. Multiple matches without disambiguating context -> does NOT create, returns candidates
-      const mcpMarkAmbig = await f.callMcp("marks_manage", {
-        operation: "create",
-        request: {
-          literature_id: f.litId,
-          kind: "highlight",
-          color: "blue",
-          quote: REPEAT_PHRASE,
-        },
-      });
-      expect(mcpMarkAmbig.isError).toBe(false);
-      const ambig = mcpMarkAmbig.data.result as MarkCreateAmbiguousResult;
+      const ambig = (await f.mark({
+        literature_id: f.litId,
+        kind: "highlight",
+        color: "blue",
+        quote: REPEAT_PHRASE,
+      })) as MarkCreateAmbiguousResult;
       expect(ambig.created).toBe(false);
       expect(ambig.ambiguous).toBe(true);
       expect(ambig.total_matches).toBe(2);
@@ -666,17 +642,17 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
       );
 
       // 8d. 0 matches -> error with closest snippet on both MCP and HTTP
-      const mcpMarkMiss = await f.callMcp("marks_manage", {
-        operation: "create",
-        request: {
+      const missFailure = (await f
+        .mark({
           literature_id: f.litId,
           kind: "highlight",
           color: "red",
           quote: "催化反应速率在 999 nm 处达到峰值",
-        },
-      });
-      expect(mcpMarkMiss.isError).toBe(true);
-      const missFailure = mcpMarkMiss.failure as {
+        })
+        .catch(({ code, details }: { code: string; details: object }) => ({
+          code,
+          ...details,
+        }))) as {
         code: string;
         closest: { snippet: string; similarity: number } | null;
       };
@@ -698,20 +674,14 @@ describe("Task 176 (1-D6 step 1, 1-D7): MCP response slimming & quote positionin
       expect(httpMarkMiss.body.closest).not.toBeNull();
 
       // 8e. Direct start_utf8/end_utf8 anchor path remains unchanged
-      const directMark = await f.callMcp("marks_manage", {
-        operation: "create",
-        request: {
-          literature_id: f.litId,
-          kind: "highlight",
-          color: "purple",
-          quote: "Arbitrary legacy quote text",
-          document: m0.document,
-        },
-      });
-      expect(directMark.isError).toBe(false);
-      expect((directMark.data.result as ReadingMark).document).toEqual(
-        m0.document,
-      );
+      const directMark = (await f.mark({
+        literature_id: f.litId,
+        kind: "highlight",
+        color: "purple",
+        quote: "Arbitrary legacy quote text",
+        document: m0.document,
+      })) as ReadingMark;
+      expect(directMark.document).toEqual(m0.document);
     } finally {
       await f.close();
     }

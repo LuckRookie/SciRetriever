@@ -702,7 +702,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
       ).status,
     ).toBeLessThan(300);
 
-    // Perform an MCP write (folders_manage create) and verify operation-history records `account:<aliceId>/agent:科研助手`.
+    // Perform an MCP write (folders, create) and verify operation-history records `account:<aliceId>/agent:科研助手`.
     const folderCreate = await mcpPost(
       origin,
       key1Body.key,
@@ -711,11 +711,8 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
         id: 2,
         method: "tools/call",
         params: {
-          name: "folders_manage",
-          arguments: {
-            operation: "create",
-            request: { name: "AgentFolder", parent_id: null },
-          },
+          name: "folders",
+          arguments: { do: "create", name: "AgentFolder" },
         },
       },
       sid1,
@@ -750,8 +747,8 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
           id: 10 + attempt,
           method: "tools/call",
           params: {
-            name: "search_library",
-            arguments: { query: {} },
+            name: "find",
+            arguments: { query: "Paper" },
           },
         },
         sid1,
@@ -1108,8 +1105,8 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
     await mcpClient.connect(clientTransport);
     try {
       const searchResult = await mcpClient.callTool({
-        name: "search_library",
-        arguments: { query: {} },
+        name: "find",
+        arguments: { query: "Paper" },
       });
       const text = JSON.stringify(searchResult);
       expect(text).toContain("Alice CLI Paper One");

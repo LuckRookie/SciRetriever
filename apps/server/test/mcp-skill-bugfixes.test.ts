@@ -1,3 +1,9 @@
+import { readTaskQuery } from "../src/entry/task-read.js";
+import {
+  executeQuery,
+  type QueryOperation,
+} from "../src/entry/query-operations.js";
+import { createQueryApplication } from "../src/bootstrap/application.js";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -13,15 +19,8 @@ import {
 import { describe, expect, it } from "vitest";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { activityContext, withActivity } from "../src/logging/activity.js";
-import {
-  MAINTENANCE_TOOLS,
-  QUERY_TOOLS,
-  SHARED_VIEW_TOOLS,
-} from "../src/mcp/tools.js";
-import { validationFailureMessage } from "../src/mcp/task-read-schema.js";
 import { importHttpRoutes } from "../src/workbench/import-http.js";
 import {
-  connectOfflineMcp,
   createOfflineApp,
   fixtureId as id,
   fixturePaper,
@@ -42,38 +41,36 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
         selector: { kind: "literatures", literature_ids: [id(1)] },
       });
 
-      const mcp = await connectOfflineMcp(home, true);
+      const q = await createQueryApplication(home);
       try {
-        const res = async (name: string, args: Record<string, unknown>) => {
-          const out = await mcp.call(name, args);
-          expect(out.isError).not.toBe(true);
-          return (out.structuredContent as { result: Record<string, unknown> })
-            .result;
-        };
+        const res = (name: QueryOperation, args: Record<string, unknown>) =>
+          executeQuery(q, name, args) as Promise<Record<string, unknown>>;
 
-        // Unfiltered MCP counts/facets/exact-count/preview default to collected and echo it.
-        const counts = await res("library_counts", { query: {} });
+        // What is asked of the collected echoes it; the preview goes by it unless told.
+        const counts = await res("library-counts", {
+          query: { collection_scope: "collected" },
+        });
         expect(counts).toMatchObject({
           collection_scope: "collected",
           total: 1,
         });
 
-        const exact = await res("library_exact_count", {
+        const exact = await res("library-exact-count", {
           kind: "counts",
-          query: {},
+          query: { collection_scope: "collected" },
         });
         expect(exact.counts).toMatchObject({
           collection_scope: "collected",
           total: 1,
         });
 
-        const facets = await res("library_facets", { query: {}, limit: 10 });
+        const facets = await res("library-facets", { query: {}, limit: 10 });
         expect(facets).toMatchObject({
           collection_scope: "collected",
           total: 1,
         });
 
-        const preview = await res("acquire_pdf_preview", {
+        const preview = await res("acquire-pdf-preview", {
           selector: {
             kind: "query",
             query: {},
@@ -88,7 +85,7 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
         });
 
         // Explicit collection_scope="all" still counts all 3 and echoes "all".
-        const allCounts = await res("library_counts", {
+        const allCounts = await res("library-counts", {
           query: { collection_scope: "all" },
         });
         expect(allCounts).toMatchObject({
@@ -105,22 +102,21 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
           collection_counts: { collected: 1, discovered_only: 2 },
         });
 
-        // Query-based task creation via MCP defaults to collected (only id(1)) and echoes scope.
-        const created = await res("create_task", {
-          request: {
-            kind: "acquire-pdf",
-            idempotency_key: "b2-scope-check",
-            selector: {
-              kind: "query",
-              query: {},
-              sort: "title-asc",
-              limit: 10,
-            },
+        // Query-based task creation defaults to collected (only id(1)) and echoes scope.
+        const { job_id } = (await executeMaintenance(app, "task-create", {
+          kind: "acquire-pdf",
+          idempotency_key: "b2-scope-check",
+          selector: {
+            kind: "query",
+            query: {},
+            sort: "title-asc",
+            limit: 10,
           },
-        });
-        const taskRead = await res("inspect_task", {
-          job_id: String((created as { job_id: string }).job_id),
-        });
+        })) as { job_id: string };
+        const taskRead = (await readTaskQuery(q, { job_id })) as {
+          scope: unknown;
+          targets: unknown[];
+        };
         expect(taskRead.scope).toMatchObject({
           counts: { collection_scope: "collected", matched: 1, process: 1 },
         });
@@ -147,7 +143,7 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
         );
         expect(streamed).toEqual([id(1)]);
       } finally {
-        await mcp.close();
+        await q.close();
       }
     } finally {
       await app.close();
@@ -155,7 +151,7 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
     }
   }, 30000);
 
-  it("B4: reports missing/unexpected fields on exactRecord contracts and avoids misleading empty-fields message", async () => {
+  it("B4: reports missing/unexpected fields on exactRecord contracts", async () => {
     // Since 4b6707a3 (01-product-interface.md), only `query` is required on
     // search_context requests; scope/kinds/versions/budget/continuation default.
     let materialExtraError: unknown;
@@ -209,65 +205,35 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-b4-"));
     const app = await createOfflineApp(home);
     try {
-      const mcp = await connectOfflineMcp(home, false);
+      const q = await createQueryApplication(home);
       try {
-        // Missing/unexpected keys populate data.fields and message names them.
-        const missingRes = await mcp.call("search_context", {
-          kind: "material",
-          request: { query: "test", unknown_field: true },
-        });
-        expect(missingRes.isError).toBe(true);
-        const missingErr = (
-          missingRes.structuredContent as {
-            result: {
-              failure: {
-                code: string;
-                message: string;
-                fields?: { path: string; reason: string }[];
-              };
-            };
-          }
-        ).result.failure;
-        expect(missingErr.code).toBe("invalid-contract");
-        expect(missingErr.fields?.length).toBeGreaterThan(0);
-        expect(missingErr.message).toContain("Fix the reported fields");
-
-        // Since 4b6707a3 (and DSL migration ae3c01e8), blank query also reports its field path.
-        const blankQueryRes = await mcp.call("search_context", {
-          kind: "material",
-          request: {
-            query: "   ",
-            scope: { kind: "library" },
-            kinds: ["document"],
-            versions: { kind: "default" },
-            budget: { max_items: 5, max_bytes: 4096, token_limit: null },
-            continuation: null,
-          },
-        });
-        expect(blankQueryRes.isError).toBe(true);
-        const blankErr = (
-          blankQueryRes.structuredContent as {
-            result: {
-              failure: {
-                code: string;
-                message: string;
-                fields?: { path: string; reason: string }[];
-              };
-            };
-          }
-        ).result.failure;
-        expect(blankErr.code).toBe("invalid-contract");
-        expect(blankErr.fields).toEqual([
-          { path: "request.query", reason: "min 1 chars" },
+        // The operation behind the search reports them the same way.
+        const failure = (request: object) =>
+          Promise.resolve()
+            .then(() => executeQuery(q, "context", request))
+            .then(
+              () => null,
+              (error: ContractValidationError) => error,
+            );
+        const missing = await failure({ query: "test", unknown_field: true });
+        expect(missing).toBeInstanceOf(ContractValidationError);
+        expect(missing!.fields).toEqual([
+          { path: "unknown_field", reason: "unexpected field" },
         ]);
-        expect(blankErr.message).toContain("Fix the reported fields");
-
-        // Value-level contract failure with empty fields does NOT falsely claim "Fix the reported fields".
-        expect(validationFailureMessage(false, "")).not.toContain(
-          "Fix the reported fields",
-        );
+        const blank = await failure({
+          query: "   ",
+          scope: { kind: "library" },
+          kinds: ["document"],
+          versions: { kind: "default" },
+          budget: { max_items: 5, max_bytes: 4096, token_limit: null },
+          continuation: null,
+        });
+        expect(blank).toBeInstanceOf(ContractValidationError);
+        expect(blank!.fields).toEqual([
+          { path: "query", reason: "min 1 chars" },
+        ]);
       } finally {
-        await mcp.close();
+        await q.close();
       }
     } finally {
       await app.close();
@@ -319,7 +285,7 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
     expect(seenActors).toEqual(["account:acct-1/agent:codex", "web-key"]);
   });
 
-  it("B13: paginates events and targets on inspect_task and makes read_task an identical alias", async () => {
+  it("B13: paginates events and targets when a task is read in parts", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-b13-"));
     const app = await createOfflineApp(home);
     try {
@@ -357,43 +323,34 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
         });
       }
 
-      const mcp = await connectOfflineMcp(home, false);
+      const q = await createQueryApplication(home);
       try {
-        const inspect0 = (
-          (await mcp.call("inspect_task", { job_id: jobId }))
-            .structuredContent as { result: Record<string, unknown> }
-        ).result;
-        const read0 = (
-          (await mcp.call("read_task", { job_id: jobId }))
-            .structuredContent as { result: Record<string, unknown> }
-        ).result;
-        expect(read0).toEqual(inspect0);
+        const read = (more: object) =>
+          readTaskQuery(q, {
+            job_id: jobId,
+            ...more,
+          }) as Promise<unknown> as Promise<{
+            events: { sequence: number }[];
+            events_truncated: boolean;
+            next_event_cursor: number | null;
+            targets: { ordinal: number }[];
+            targets_truncated: boolean;
+            next_target_cursor: number | null;
+          }>;
+        const inspect0 = await read({});
         // Default omits events, flags truncation, and provides next_event_cursor.
         expect(inspect0.events).toEqual([]);
         expect(inspect0.events_truncated).toBe(true);
         expect(inspect0.next_event_cursor).toBe(0);
-        expect((inspect0.targets as unknown[]).length).toBe(5);
+        expect(inspect0.targets.length).toBe(5);
         expect(inspect0.targets_truncated).toBe(false);
         expect(inspect0.next_target_cursor).toBeNull();
 
         // Paginate events 2 at a time via event_cursor & event_limit.
         const seenSeqs: number[] = [];
-        let evCursor: number | null = inspect0.next_event_cursor as number;
+        let evCursor: number | null = inspect0.next_event_cursor;
         while (evCursor !== null) {
-          const evCall = await mcp.call("inspect_task", {
-            job_id: jobId,
-            event_cursor: evCursor,
-            event_limit: 2,
-          });
-          const page = (
-            evCall.structuredContent as {
-              result: {
-                events: { sequence: number }[];
-                events_truncated: boolean;
-                next_event_cursor: number | null;
-              };
-            }
-          ).result;
+          const page = await read({ event_cursor: evCursor, event_limit: 2 });
           seenSeqs.push(...page.events.map((e) => e.sequence));
           evCursor = page.next_event_cursor;
         }
@@ -403,26 +360,13 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
         const seenOrdinals: number[] = [];
         let tCursor: number | null = 0;
         while (tCursor !== null) {
-          const tCall = await mcp.call("read_task", {
-            job_id: jobId,
-            target_cursor: tCursor,
-            target_limit: 2,
-          });
-          const page = (
-            tCall.structuredContent as {
-              result: {
-                targets: { ordinal: number }[];
-                targets_truncated: boolean;
-                next_target_cursor: number | null;
-              };
-            }
-          ).result;
+          const page = await read({ target_cursor: tCursor, target_limit: 2 });
           seenOrdinals.push(...page.targets.map((t) => t.ordinal));
           tCursor = page.next_target_cursor;
         }
         expect(seenOrdinals).toEqual([0, 1, 2, 3, 4]);
       } finally {
-        await mcp.close();
+        await q.close();
       }
     } finally {
       await app.close();
@@ -430,41 +374,7 @@ describe("Task 163 MCP & skill verified bugfixes", () => {
     }
   }, 30000);
 
-  it("B3/B6/B7/B9/B15: aligns MCP tool descriptions and intake HTTP instructions with current behavior", async () => {
-    const allTools = [
-      ...QUERY_TOOLS,
-      ...MAINTENANCE_TOOLS,
-      ...SHARED_VIEW_TOOLS,
-    ];
-    const desc = (name: string) =>
-      allTools.find((t) => t.name === name)?.description ?? "";
-
-    // B3: recognize_literatures documents model fallback, not "no model".
-    expect(desc("recognize_literatures")).not.toMatch(/no model/i);
-    expect(desc("recognize_literatures")).toMatch(/analysis model/i);
-
-    // B6: supplement_pdf_upload documents attached, not conflict.
-    expect(desc("supplement_pdf_upload")).toContain("attached");
-    expect(desc("supplement_pdf_upload")).not.toContain("intake-file-conflict");
-
-    // B9: read_artifact_chunk only documents primary-pdf; shared_view_query notes timestamp write.
-    expect(desc("read_artifact_chunk")).not.toMatch(/Markdown/i);
-    expect(desc("shared_view_query")).toMatch(/timestamp/i);
-
-    // B13: read_task explicitly says it is an alias of inspect_task.
-    expect(desc("read_task")).toMatch(/Alias of inspect_task/i);
-
-    // B15: 1-based vs 0-based page conversion documented on both sides.
-    expect(desc("proofread_page")).toContain(
-      "proofread_page = shared_view_page - 1",
-    );
-    expect(desc("shared_view_query")).toContain(
-      "proofread_page = shared_view_page - 1",
-    );
-    expect(desc("shared_view_show")).toContain(
-      "proofread_page = shared_view_page - 1",
-    );
-
+  it("B3/B6/B7: aligns the intake HTTP instructions with current behavior", async () => {
     // B3/B6/B7: intake HTTP instructions via GET /api/v1/intake/instructions.
     const routes = importHttpRoutes({ formats: () => ["records"] } as never);
     const instrRoute = routes.find(

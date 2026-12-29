@@ -1,8 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, it, vi, type MockInstance } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseKnowledgeContextRequest,
   parseLiterature,
@@ -17,7 +15,6 @@ import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { archiveFixture } from "./archive-fixture.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { createMcpServer } from "../src/mcp/server.js";
 
 const id = (n: number) =>
   `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
@@ -82,23 +79,6 @@ it("serves the same verified hits after a no-op source write and advances only t
       });
     } finally {
       await web.close();
-    }
-    const server = createMcpServer({ home: e.home }),
-      client = new Client({ name: "stale-context", version: "1" }),
-      [a, b] = InMemoryTransport.createLinkedPair();
-    try {
-      await server.connect(a);
-      await client.connect(b);
-      const result = await client.callTool({
-        name: "search_context",
-        arguments: { kind: "material", request: request() },
-      });
-      expect(result.isError).not.toBe(true);
-      expect(JSON.stringify(result)).toContain("index-stale");
-      expect(JSON.stringify(result)).toContain("indexed_revision");
-    } finally {
-      await client.close();
-      await server.close();
     }
     const read = vi.spyOn(e.app.library, "detail");
     const store = new RetrievalStorageClient(e.app.database),

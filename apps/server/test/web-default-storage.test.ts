@@ -69,7 +69,7 @@ describe("Web default storage", () => {
   });
 
   // Reached 2.7 s under Full (36/12) load, too close to the 5 s default.
-  it("shares the persisted library with CLI and MCP and reopens existing facts", async () => {
+  it("shares the persisted library with the CLI and an Agent and reopens existing facts", async () => {
     const home = await mkdtemp(
       join(tmpdir(), "sciretriever-web-default-shared-"),
     );
@@ -101,15 +101,13 @@ describe("Web default storage", () => {
       await mcp.connect(serverTransport);
       await client.connect(clientTransport);
       const result = await client.callTool({
-        name: "read_literature",
-        arguments: { literature_id: FIXTURE_LITERATURE.literature_id },
+        name: "read",
+        arguments: { paper: FIXTURE_LITERATURE.literature_id },
       });
       expect(result.isError).not.toBe(true);
-      expect(result.structuredContent).toMatchObject({
-        result: {
-          literature: { literature_id: FIXTURE_LITERATURE.literature_id },
-        },
-      });
+      expect(JSON.stringify(result.content)).toContain(
+        FIXTURE_LITERATURE.metadata.title,
+      );
       await web.close();
       web = await open(home);
       expect(

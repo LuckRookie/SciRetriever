@@ -1,3 +1,5 @@
+import { executeQuery } from "../src/entry/query-operations.js";
+import { createQueryApplication } from "../src/bootstrap/application.js";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,29 +8,18 @@ import { parseLibrarySearchRequest } from "@sciretriever/contracts";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../src/cli/main.js";
 import { streamBibliographyExport } from "../src/entry/bibliography-export.js";
-import { executeMaintenance } from "../src/entry/maintenance-operations.js";
+import {
+  executeMaintenance,
+  type MaintenanceOperation,
+} from "../src/entry/maintenance-operations.js";
 import { readTaskQuery } from "../src/entry/task-read.js";
 import {
-  connectOfflineMcp,
   createOfflineApp,
   fixtureId as id,
   fixturePaper,
 } from "./support/mcp-bugfix-harness.js";
 
 const paper = (n: number) => fixturePaper(n, 300, "Review fix paper");
-
-async function openOkMcp(home: string, maintenance = true) {
-  const mcp = await connectOfflineMcp(home, maintenance);
-  return {
-    call: async (name: string, args: Record<string, unknown>) => {
-      const out = await mcp.call(name, args);
-      expect(out.isError).not.toBe(true);
-      return (out.structuredContent as { result: Record<string, unknown> })
-        .result;
-    },
-    close: mcp.close,
-  };
-}
 
 describe("Task 163 review fixes", () => {
   it("B13: filters deleted literature targets in SQL during pagination and keeps CLI jobs inspect unpaginated", async () => {
@@ -81,11 +72,14 @@ describe("Task 163 review fixes", () => {
       });
       await app.jobs!.updateJob(jobId, "completed", now);
 
-      const mcp = await openOkMcp(home, false);
+      const q = await createQueryApplication(home);
+      const read = (more: object) =>
+        readTaskQuery(q, { job_id: jobId, ...more }) as Promise<
+          Record<string, unknown>
+        >;
       try {
         // Page 1 (limit=1): returns only paper 1 and signals paper 3 follows.
-        const page1 = await mcp.call("inspect_task", {
-          job_id: jobId,
+        const page1 = await read({
           target_limit: 1,
         });
         expect(
@@ -99,8 +93,7 @@ describe("Task 163 review fixes", () => {
         expect(page1.events_truncated).toBe(true);
 
         // Page 2 (cursor=1, limit=1): skips deleted paper 2 in SQL and returns paper 3 as the last page.
-        const page2 = await mcp.call("read_task", {
-          job_id: jobId,
+        const page2 = await read({
           target_cursor: page1.next_target_cursor,
           target_limit: 1,
         });
@@ -117,8 +110,7 @@ describe("Task 163 review fixes", () => {
           operation: "delete",
           selector: { kind: "literatures", literature_ids: [id(3)] },
         });
-        const onlyOne = await mcp.call("inspect_task", {
-          job_id: jobId,
+        const onlyOne = await read({
           target_limit: 1,
         });
         expect(
@@ -129,7 +121,7 @@ describe("Task 163 review fixes", () => {
         expect(onlyOne.targets_truncated).toBe(false);
         expect(onlyOne.next_target_cursor).toBeNull();
       } finally {
-        await mcp.close();
+        await q.close();
       }
 
       // CLI jobs inspect preserves full unpaginated output (events included, deleted targets filtered).
@@ -173,25 +165,27 @@ describe("Task 163 review fixes", () => {
         selector: { kind: "literatures", literature_ids: [id(1)] },
       });
 
-      const mcp = await openOkMcp(home, true);
+      const q = await createQueryApplication(home);
+      const run = (name: MaintenanceOperation, request: object) =>
+        executeMaintenance(app, name, request) as Promise<
+          Record<string, unknown>
+        >;
       try {
-        // 1. MCP create_task with query: {} echoes collection_scope: "collected".
-        const task = await mcp.call("create_task", {
-          request: {
-            kind: "acquire-pdf",
-            idempotency_key: "r163-create-task",
-            selector: {
-              kind: "query",
-              query: {},
-              sort: "title-asc",
-              limit: 10,
-            },
+        // 1. The operation with query: {} echoes collection_scope: "collected".
+        const task = await run("task-create", {
+          kind: "acquire-pdf",
+          idempotency_key: "r163-create-task",
+          selector: {
+            kind: "query",
+            query: {},
+            sort: "title-asc",
+            limit: 10,
           },
         });
         expect(task.collection_scope).toBe("collected");
 
-        // 2. MCP collect_literatures with query: {} targets only collected and echoes collection_scope: "collected".
-        const collected = await mcp.call("collect_literatures", {
+        // 2. The operation with query: {} targets only collected and echoes collection_scope: "collected".
+        const collected = await run("library-collect", {
           selector: { kind: "query", query: {} },
         });
         expect(collected).toEqual({
@@ -200,8 +194,8 @@ describe("Task 163 review fixes", () => {
           collection_scope: "collected",
         });
 
-        // 3. MCP uncollect_literatures with query: {} removes only collected and echoes collection_scope: "collected".
-        const uncollected = await mcp.call("uncollect_literatures", {
+        // 3. The operation with query: {} removes only collected and echoes collection_scope: "collected".
+        const uncollected = await run("library-uncollect", {
           selector: { kind: "query", query: {} },
         });
         expect(uncollected).toEqual({
@@ -218,17 +212,17 @@ describe("Task 163 review fixes", () => {
 
         const empty = parseLibrarySearchRequest({ query: {} }).query;
 
-        // 4. MCP snapshot_create with query: {} echoes collection_scope: "collected" and excludes only collected paper 1.
-        const snap = await mcp.call("snapshot_create", {
+        // 4. The operation with query: {} echoes collection_scope: "collected" and excludes only collected paper 1.
+        const snap = (await run("snapshots", {
           name: "r163-snap",
           kind: "query",
           query: empty,
-        });
+        })) as Record<string, unknown>;
         expect(snap.collection_scope).toBe("collected");
         expect(snap.excluded_count).toBe(1);
 
-        // 5. MCP archive_manage build with query: {} echoes collection_scope: "collected".
-        const archived = await mcp.call("archive_manage", {
+        // 5. The operation build with query: {} echoes collection_scope: "collected".
+        const archived = await run("archive", {
           operation: "build",
           request: {
             schema_version: 2,
@@ -240,13 +234,13 @@ describe("Task 163 review fixes", () => {
         });
         expect(archived.collection_scope).toBe("collected");
 
-        // 6. MCP form_drafts_preview and form_drafts with query: {} echo collection_scope: "collected".
-        const draftPreview = await mcp.call("form_drafts_preview", {
+        // 6. The operation and form_drafts with query: {} echo collection_scope: "collected".
+        const draftPreview = await executeQuery(q, "form-drafts-preview", {
           selector: { kind: "query", query: {}, sort: "title-asc", limit: 10 },
           include_older_method: false,
         });
-        expect(draftPreview.collection_scope).toBe("collected");
-        const draftJob = await mcp.call("form_drafts", {
+        expect(draftPreview).toMatchObject({ collection_scope: "collected" });
+        const draftJob = await run("form-drafts", {
           idempotency_key: "r163-drafts",
           selector: { kind: "query", query: {}, sort: "title-asc", limit: 10 },
           include_older_method: false,
@@ -265,7 +259,7 @@ describe("Task 163 review fixes", () => {
         expect(summary.exported_count).toBe(1);
         expect(summary.selected_literature_ids).toEqual([id(1)]);
       } finally {
-        await mcp.close();
+        await q.close();
       }
     } finally {
       await app.close();
@@ -278,7 +272,6 @@ describe("Task 163 review fixes", () => {
       {
         taskRead: async (jobId: string) => ({ job_id: jobId, via: "taskRead" }),
       } as never,
-      "task-detail",
       { job_id: "job-fallback" },
     );
     expect(fallback).toEqual({ job_id: "job-fallback", via: "taskRead" });

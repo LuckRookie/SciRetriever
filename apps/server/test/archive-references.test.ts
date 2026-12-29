@@ -1,7 +1,4 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createMcpServer } from "../src/mcp/server.js";
-import { createQueryApplication } from "../src/bootstrap/application.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { randomUUID } from "node:crypto";
 import { parseMetadataObservation } from "@sciretriever/contracts";
 import { expect, it } from "vitest";
@@ -257,34 +254,16 @@ it("preserves a relation supported by metadata when obsolete archive support is 
 });
 
 // Reached 2.1 s under Full (36/12) load, too close to the 5 s default.
-it("uses the same explicit reference owner through Entry and MCP", async () => {
+it("uses the same explicit reference owner through the maintenance operation", async () => {
   const { e, request } = await preparedReferences();
-  const server = createMcpServer({
-    home: e.home,
-    maintenance: true,
-    applicationFactory: async () => e.app,
-    queryFactory: () => createQueryApplication(e.home),
-  });
-  const client = new Client({ name: "archive-reference-test", version: "1" });
   try {
     const direct = await e.app.archiveReferences.build(request);
-    const [left, right] = InMemoryTransport.createLinkedPair();
-    await server.connect(left);
-    await client.connect(right);
-    const result = await client.callTool({
-      name: "archive_references",
-      arguments: request,
-    });
-    expect(result.isError, JSON.stringify(result)).not.toBe(true);
-    expect(result.structuredContent).toEqual({
-      protocol_version: 1,
-      result: direct,
-    });
+    expect(
+      await executeMaintenance(e.app, "archive-references", request),
+    ).toEqual(direct);
     expect(await e.app.database.referenceSnapshot()).toHaveLength(1);
     expect(e.modelCalls).toBe(0);
   } finally {
-    await client.close();
-    await server.close();
     await e.close();
   }
 }, 30_000);

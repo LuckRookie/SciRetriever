@@ -1,15 +1,12 @@
 import { expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { processorFixture } from "./processor-fixture.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { withActivity, activityContext } from "../src/logging/activity.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 
 it(
-  "attributes maintenance and MCP proofreading to entry identity and retains the job creator across contexts",
+  "attributes proofreading to the entry that did it and retains the job creator across contexts",
   { timeout: 0 },
   async () => {
     const e = await processorFixture();
@@ -61,58 +58,36 @@ it(
         changed: true,
         rebuild: { status: "done" },
       });
-      const server = createMcpServer({
-          home: e.home,
-          maintenance: true,
-          // Same synthetic page source as the save above.
-          applicationFactory: () => e.openAnother(),
-        }),
-        client = new Client({ name: "review-test", version: "1" }),
-        [a, b] = InMemoryTransport.createLinkedPair();
+      const machine = await e.openAnother(),
+        queryReader = await createQueryApplication(e.home);
       try {
-        await server.connect(a);
-        await client.connect(b);
-        const mcpRead = await client.callTool({
-          name: "proofread_text",
-          arguments: { asset_id: asset },
-        });
-        expect(mcpRead.isError).not.toBe(true);
-        const latest = (
-          mcpRead.structuredContent as {
-            result: {
-              proofread_id: string;
-              arrangement_id: string;
-              manual_revision: number;
-              text: string;
-            };
-          }
-        ).result;
+        const latest = (await executeQuery(queryReader, "proofread-text", {
+          asset_id: asset,
+        })) as typeof read;
         expect(latest.proofread_id).toBe(saved.proofread_id);
-        const write = await client.callTool({
-          name: "proofread_save",
-          arguments: {
-            schema_version: 2,
-            literature_id: id,
-            asset_id: asset,
-            proofread_id: latest.proofread_id,
-            expected_arrangement_id: latest.arrangement_id,
-            expected_manual_revision: latest.manual_revision,
-            markdown: latest.text.replace(
-              "Web revision.",
-              "Web and MCP revision.",
-            ),
-          },
-        });
-        expect(write.isError, JSON.stringify(write)).not.toBe(true);
-        expect(write.structuredContent).toMatchObject({
-          result: { saved: true, changed: true },
-        });
-        const history = await client.callTool({
-          name: "operation_history",
-          arguments: { operation: "proofread-save" },
-        });
-        expect(history.isError).not.toBe(true);
-        expect(JSON.stringify(history)).toContain("mcp:");
+        expect(
+          await withActivity({ actor: "mcp:review-test" }, () =>
+            executeMaintenance(machine, "proofread-save", {
+              schema_version: 2,
+              literature_id: id,
+              asset_id: asset,
+              proofread_id: latest.proofread_id,
+              expected_arrangement_id: latest.arrangement_id,
+              expected_manual_revision: latest.manual_revision,
+              markdown: latest.text.replace(
+                "Web revision.",
+                "Web and machine revision.",
+              ),
+            }),
+          ),
+        ).toMatchObject({ saved: true, changed: true });
+        expect(
+          JSON.stringify(
+            await executeQuery(queryReader, "operation-history", {
+              operation: "proofread-save",
+            }),
+          ),
+        ).toContain("mcp:");
         const pending = await e.app.processors!.submit({
           schema_version: 1,
           idempotency_key: "machine-review-queries",
@@ -124,19 +99,16 @@ it(
         const operations = [
           {
             queryOp: "agent-sessions" as const,
-            tool: "agent_sessions",
             request: { operation: "list", request: { limit: 10 } },
             field: "items",
           },
           {
             queryOp: "task-run" as const,
-            tool: "task_run",
             request: { job_id: pending.job_id },
             field: "items",
           },
           {
             queryOp: "usage-estimate" as const,
-            tool: "usage_estimate",
             request: {
               kind: "archive",
               request: {
@@ -147,43 +119,26 @@ it(
           },
           {
             queryOp: "processor-runs" as const,
-            tool: "processor_runs",
             request: { literature_id: id },
             field: "items",
           },
           {
             queryOp: "literature-results" as const,
-            tool: "literature_results",
             request: { literature_id: id },
             field: "items",
           },
         ];
         const calls = e.modelCalls,
           jobs = await e.app.jobs!.listJobs();
-        const queryReader = await createQueryApplication(e.home);
-        try {
-          for (const operation of operations) {
-            const direct = await executeQuery(
-              queryReader,
-              operation.queryOp,
-              operation.request,
-            );
-            expect(direct).toHaveProperty(operation.field);
-            const mcp = await client.callTool({
-              name: operation.tool,
-              arguments: operation.request,
-            });
-            expect(mcp.isError, operation.tool).not.toBe(true);
-            expect(JSON.stringify(mcp)).toContain(operation.field);
-          }
-        } finally {
-          await queryReader.close();
-        }
+        for (const { queryOp, request, field } of operations)
+          expect(
+            await executeQuery(queryReader, queryOp, request),
+          ).toHaveProperty(field);
         expect(e.modelCalls).toBe(calls);
         expect(await e.app.jobs!.listJobs()).toEqual(jobs);
       } finally {
-        await client.close();
-        await server.close();
+        await queryReader.close();
+        await machine.close();
       }
       const records = await e.app.database.review<{
         items: { actor: string; status: string }[];

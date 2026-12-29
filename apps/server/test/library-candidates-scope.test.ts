@@ -1,5 +1,3 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseLiterature,
   type LibrarySearchPage,
@@ -16,7 +14,6 @@ import {
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { IntakeWithdrawalService } from "../src/literature/intake-withdrawal.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 
@@ -175,22 +172,10 @@ it("lists only visible papers outside the library, with counter totals, filters 
     await app.close();
   }
 
-  // The same scope over MCP and query HTTP.
-  const mcp = createMcpServer({ home });
-  const [host, transport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "candidates-scope", version: "1" });
+  // The same scope over query HTTP.
   const query = await createQueryApplication(home);
   const web = await startQueryOnlyHttp({ application: query });
   try {
-    await mcp.connect(host);
-    await client.connect(transport);
-    const viaMcp = await client.callTool({
-      name: "search_library",
-      arguments: { query: candidates },
-    });
-    expect(
-      ids((viaMcp.structuredContent as { result: LibrarySearchPage }).result),
-    ).toEqual([id(5), id(6)]);
     const response = await fetch(web.origin + "/api/v1/query/search", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -204,8 +189,6 @@ it("lists only visible papers outside the library, with counter totals, filters 
       ids(((await response.json()) as { page: LibrarySearchPage }).page),
     ).toEqual([id(5), id(6)]);
   } finally {
-    await client.close();
-    await mcp.close();
     await web.close();
     await query.close();
     await rm(home, { recursive: true, force: true });

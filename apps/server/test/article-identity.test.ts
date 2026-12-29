@@ -192,7 +192,7 @@ describe("post-parse article identity", () => {
             .primary_pdf?.article_identity_status,
         ).toBe("match-supported");
         expect(
-          await query.articleIdentityRead!(result.assessment.assessment_id),
+          await env.app.articleIdentity!.read(result.assessment.assessment_id),
         ).toMatchObject({ current: true });
         env.setText("# New parser representation\nNo identity extracted.\n");
         await correctedDocumentFixture(env.app).parseDocuments({
@@ -204,7 +204,7 @@ describe("post-parse article identity", () => {
             .primary_pdf?.article_identity_status,
         ).toBe("unverified");
         expect(
-          await query.articleIdentityRead!(result.assessment.assessment_id),
+          await env.app.articleIdentity!.read(result.assessment.assessment_id),
         ).toMatchObject({ current: false });
       } finally {
         await query.close();

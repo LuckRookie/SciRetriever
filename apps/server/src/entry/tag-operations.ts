@@ -8,17 +8,6 @@ import {
 } from "@sciretriever/contracts";
 import type { TagService } from "../tags/service.js";
 import { TagError } from "../tags/rules.js";
-export const TAG_MANAGE_OPERATIONS = Object.freeze([
-  "change",
-  "assign",
-  "add",
-  "remove",
-  "promote",
-  "lock",
-  "build",
-  "consolidate",
-  "backfill",
-] as const);
 
 export async function queryTags(
   tags: TagService,

@@ -21,97 +21,52 @@ stdout 专用于 MCP JSON-RPC，诊断写 stderr。查询模式不会启动维�
 
 ## 工具与流程
 
-| 工具                                          | 行为                                                                                                                                                                                                                                                                 |
-| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `find`                                        | 找文献：书目、正文和加工结果一起找，或按条件列出；每篇写明能读到什么、命中在哪里                                                                                                                                                                                     |
-| `check_quote`                                 | 一句话是不是原话、出自哪篇哪页：一字不差、不是一字不差、没找到；给出原文里的整句，由你逐字对照                                                                                                                                                                       |
-| `read`                                        | 读一篇文献：只写 `paper`（id 或 DOI）给概况，再按 `pages`、`section` 或 `place` 读正文，`as: "image"` 看页面图像；没解析过、只有 PDF 的也能读。参数见[产品接口](../architecture/technical/01-product-interface.md#http-版-mcp)                                       |
-| `manuscript`、`suggest`                       | 读使用者在网页里写的稿件、在上面写批注，正文只由人改；只在有写作的服务的 HTTP 版有。参数见[产品接口](../architecture/technical/01-product-interface.md#核心工具与按需取用)                                                                                           |
-| `status`、`search_library`、`read_literature` | 本地 readiness、库内查询和详情；缺口不扩库                                                                                                                                                                                                                           |
-| `document_read`、`document_inspect`           | document_read 读 describe/outline/layers/slice/locate（支持传 `literature_id` 自动解析默认正文）；default/segments/translation/reference-texts（按条分页 JSON）/resources/resource/evidence/material 等在 document_inspect；使用[固定文档读取合同](library-query.md) |
-| `prepare_analysis_inputs`                     | 从明确 Literature ID 固定已有材料和默认文档，返回 InputManifest 与元数据身份快照                                                                                                                                                                                     |
-| `snapshots_query`、`snapshot_create`          | 查询或显式创建固定文献快照；创建需要维护权限                                                                                                                                                                                                                         |
-| `processor_query`、`search_context`           | 读取已有单篇/集合知识和检索上下文                                                                                                                                                                                                                                    |
-| `read_task`、`read_article_identity`          | 读取执行结果引用、失败和已保存的身份判断                                                                                                                                                                                                                             |
-| `submit_processing`                           | 显式加工已有材料，返回持久任务 ID；使用工具声明的封闭请求 schema                                                                                                                                                                                                     |
-| `get`、`discover`、`process`                  | 补摘要、取 PDF、解析并翻译、校对、译成别的语言；到外面找文献；运行算子。先说明再确认，见[产品接口](../architecture/technical/01-product-interface.md#http-版-mcp)                                                                                                    |
-| `control_task`                                | run/pause/cancel/resume/retry；保留完成结果                                                                                                                                                                                                                          |
+列出来的就是全部工具，返回是写给模型读的文字。参数与规则见[产品接口](../architecture/technical/01-product-interface.md#工具)。
 
-读取和准备输入的工具无需维护模式。`submit_processing`、`acquire_pdf`、`discover_metadata`、
-`control_task` 只在 `--maintenance` 下声明；Agent 只应执行用户已明确启动的任务。
-响应包含 `protocol_version:1` 和 `result`；MCP 的 `isError` 表示操作调用失败。任务 accepted/queued
-不是 PDF 或知识产物完成，须读取任务目标及结果引用。所有异常只返回稳定 code，不回显原始异常或请求。
+| 工具                    | 做什么                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------ |
+| `status`                | 文献库能不能用，解析服务在不在，向哪些书目来源问                               |
+| `find`                  | 找文献：书目、正文和加工结果一起找，或按条件列出                               |
+| `read`                  | 读一篇：概况、正文、页面图像、参考文献、笔记、加工结果、附件；没解析过的也能读 |
+| `check_quote`           | 一句话是不是原话、出自哪篇哪页                                                 |
+| `annotate`              | 划线、写笔记                                                                   |
+| `folders`、`organize`   | 管文件夹；放文件夹、加减标签、加入或移出文献库、删除与恢复、改书目             |
+| `tags`                  | 有哪些标签，一篇有哪些标签                                                     |
+| `export`                | 导出书目，或笔记与划线                                                         |
+| `add`                   | 加文献：标识、标题或一个书目文件                                               |
+| `discover`              | 到外面找文献，新的进文献池                                                     |
+| `get`                   | 补摘要、取 PDF、解析并翻译、校对、译成别的语言                                 |
+| `process`               | 运行算子                                                                       |
+| `jobs`                  | 看导入和任务，暂停、继续、重做、取消；撤回或恢复一次导入                       |
+| `look`、`show`          | 使用者打开着的网页在看什么；放一处给他看（只在 HTTP 版）                       |
+| `manuscript`、`suggest` | 读使用者的稿件、在上面写批注（只在有写作的服务的 HTTP 版）                     |
 
-推荐顺序：查询/发现 → 明确获取 PDF → 显式原始解析 → 显式建档 → 算子加工 → 读取固定结果。各阶段分别发起；外部提取和身份核验按自己的明确输入调用。
-每一步都可以独立使用；解析、分析、身份核验不会为了补输入而暗中下载。
+- 不带 `--maintenance` 的 stdio 版只能读，写操作会说明怎样打开。HTTP 版按钥匙的档位。
+- 会花钱或影响多篇的，第一次调用只说明要做什么并给确认码，使用者同意后带上再调用。
+- 获取、解析、校对、加工各自发起，不会为了补输入而暗中下载。任务开始了不等于做成了，用 `jobs` 看每篇的结果。
+- 用旧名字调用已去掉的工具，会得到一句说明：现在用哪个工具，或在网页的哪里做。
+- 保存的筛选、疑似重复的合并、附件的增改、框选图表、快照、标签词表、“需处理”的条目与设置都在网页上做。
 
-Browser 获取在一篇文章内保留模型工具历史、人工指导和真实下载反馈。模型返回动作或文本不等于取得 PDF；调用方仍以 `read_task` 的文件验收、发布结果和失败信息判断完成。内置模型历史不是独立公开调用合同，也不跨进程恢复；外部 Agent 可按下文显式连接持有该会话的 Web runtime，使用受控 Browser 协作工具。知识分析通过 DSH 持续阅读固定校订稿与图片、回查和提交有证据的结果；不因此获得 Browser 探索权限。
+stdio 版另有一组提取交付的工具，给在服务器本机、按自己的规范提取的程序用：`prepare_extraction`、`read_extraction`、`read_extraction_receipt`、`document_read`、`document_inspect` 只读；`create_extraction`、`submit_extraction`、`close_extraction`、`cancel_extraction`、`retain_extraction`、`cleanup_extractions` 要 `--maintenance`。补初稿的 `form_drafts_preview` 与 `form_drafts` 也在这里。这一组返回 `{protocol_version:1,result}`，失败为 `isError: true` 与稳定的 `code`，不回显原始异常或请求。
 
-## 业务能力覆盖与结构化请求
-
-MCP 按 Agent 要办的事提供工具，不逐项覆盖 Web，见 [ADR 0087](../architecture/decisions/0087-agent-interface-from-tasks.md)；2026-10-15 的接口适配范围与验收见历史能力矩阵（本地留存：`docs/archive/2026-10-15-interface-capability-parity/capability-matrix.md`）。纯 UI 偏好不做机器接口。
-
-结果封套为 `{protocol_version:1,result}`；空查询不会启动加工。
-
-| MCP                                                                                                                                  | 请求与效果                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`                                                                                                                             | 本地库状态，不初始化                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `search_library`                                                                                                                     | 完整 LibrarySearchRequest：query、sort、limit、cursor；旧 text/limit/cursor 格式保留；每条返回默认可读正文的 `document_version_id`（无则为 `null`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `read_literature`、`read_reference`、`read_references`、`read_article_identity`                                                      | 稳定 ID 或既有关系分页合同；`read_literature` 默认省略原始 `metadata_observations`（返回 `metadata_observations_count`），传 `include:["observations"]` 显式包含；`read_references` 通过 request 字段提交                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `document_read`、`document_inspect`                                                                                                  | `document_read` 支持 `describe`/`outline`/`layers`/`slice`/`locate` 并接受 `literature_id` 或 `document_version_id`（回显 `document.document_version_id`）；`layers(overview)` 支持可选 `detail:"full"\|"brief"`，MCP 默认 `"brief"`（只返回全篇总览与各节节旨，逐段批语改由分页 `outline` 读取），HTTP 默认 `"full"`；`document_inspect` 的 `reference-texts` 按条分页返回完整 JSON 对象；均不下载或解析                                                                                                                                                                                                                                                               |
-| `read_artifact_chunk`                                                                                                                | 有界读取主 PDF（`kind: "primary-pdf"`），固定 hash 与 offset；读正文文本用 `document_read`，读固定文档资源用 `document_inspect` 的 `resource`，同机完整原始导出可用 CLI `export pdf/content`                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `begin_pdf_upload/append_pdf_upload/commit_pdf_upload/discard_pdf_upload`                                                            | PDF 字节显式接纳；MCP 分块上传，提交后走同一验收 owner；服务器本机文件可由 CLI `import pdf ID SOURCE` 批量接纳                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `prepare_analysis_inputs`                                                                                                            | `{literature_ids:[...]}`，固定已有材料与身份元数据快照                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `search_context`                                                                                                                     | `kind:"material"\|"knowledge"`，仅 `request.query` 必填，其余字段带默认值（`scope` 默认已收录文献库，需 `scope.collection_scope:"all"` 才含文献池）；校验失败在 `fields` 中指明失败字段路径                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `add`、`jobs`                                                                                                                        | 加文献；看任务、控制任务，见[产品接口](../architecture/technical/01-product-interface.md#核心工具与按需取用)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `list_tasks`、`inspect_task`                                                                                                         | 供脚本用：列表支持 limit/cursor/status_group；详情提供任务结果、活动、策略、预算和干预；均为只读                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `create_task`                                                                                                                        | Web 任务请求：`{kind:"processing",request:...}`、`{kind:"metadata",idempotency_key,request}` 或 `{kind:"acquire-pdf"\|"parse-documents",idempotency_key,selector,policy?}`；`parse-documents` 可带 `translate:{target_language}`，每篇解析完接着翻译；只保存，随后用 `control_task` 的 run 显式运行                                                                                                                                                                                                                                                                                                                                                                     |
-| `import_bibliography`                                                                                                                | `{format,content}`；书目接纳不自动获取 PDF                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `intake_batch_withdrawal_preview`、`intake_batch_withdraw`、`intake_batch_restore`                                                   | 入库批次撤回预估、确认撤回与整批恢复（HTTP 版归入 `intake` 按需主题）。`intake_batch_withdrawal_preview({batch_id})` 只读返回 `{batch,withdrawal,preview_token,preview_expires_at}`；`intake_batch_withdraw({batch_id,preview_token})` 与 `intake_batch_restore({batch_id})` 仅在 `--maintenance` 或 HTTP MCP 写入授权模式下开放，撤回必须携带同会话未过期且结果未变化的 `preview_token`（缺失/跨批次返回 `intake-withdrawal-preview-required`，超时返回 `intake-withdrawal-preview-expired`，库状态变化返回 `intake-withdrawal-preview-stale`），与 Web 复用同一撤回/恢复规则（[technical/03 6.4.11](../architecture/technical/03-literature-materials.md#6411-撤回)） |
-| `add_literatures`                                                                                                                    | 供脚本用，三选一：`{text}`、`{lines:[...]}`（规则见 [technical/03 6.4.12](../architecture/technical/03-literature-materials.md#6412-指定文献逐行给出标识或标题)），或 `{from_reference:{literature_id,reference_id,doi?}}` 从已解析的参考文献加一篇（结果 `{outcome,literature_id,batch_id,title}`，规则见 [technical/03 6.4.15](../architecture/technical/03-literature-materials.md#6415-从参考文献加入一篇)）                                                                                                                                                                                                                                                        |
-| `recognize_literatures`                                                                                                              | `{selector:{kind:"literatures",literature_ids}\|{kind:"needs-metadata"}}`：用已保存的 PDF 经入库规则和已配置书目来源重新识别书目待补的文献，建任务；仍未认出且配置了分析模型时会把 PDF 前几页文字交给模型；不下载 PDF；缺 MuPDF 时返回 `pdf-reader-missing`。规则见 [technical/03 8.4](../architecture/technical/03-literature-materials.md#84-书目待补)                                                                                                                                                                                                                                                                                                                |
-| `prepare_extraction`                                                                                                                 | 只读提取准备，使用 request 字段                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `create_extraction/read_extraction/submit_extraction/read_extraction_receipt/close_extraction/cancel_extraction/cleanup_extractions` | 复用候选验收、幂等回执与保留策略；`read_extraction` 与 `read_extraction_receipt` 只读，其余需要维护权限；create/submit 的参数置于 request；没有内置自动提取执行器                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `configuration_read`、`configuration_status`                                                                                         | `configuration_read` 返回经字段白名单脱敏的公开配置快照（不含凭据、密钥、私有服务/代理地址或服务器路径）；`configuration_status` 返回本地配置与凭据存在状态、获取路线，以及解析服务现在在不在（`parser.reachable`，只问在不在，至多等 1 秒）；此外无外部请求                                                                                                                                                                                                                                                                                                                                                                                                            |
-
-配置修改、凭据变更、应用切换与来源/服务探测不在 MCP 暴露（仅保留在 Web 工作台与本机 CLI `config preview/publish/credential/probe/test`）。`configuration_read` 与 `configuration_status` 不需要初始化文献库，在只读模式与维护模式下均可用。
-
-新查询/维护入口返回同一领域结果；协议外壳可能不同，例如 Web 对缺失知识返回 HTTP 404，而机器读取可以返回 null。保留的 CLI 命令接受 JSON 请求时使用 `--request /absolute/path/request.json` 或 `--request -`（stdin），支持 `--json`；退出码 2 表示输入非法，3 表示业务失败，4 表示配置失败，130 表示取消；不以原始异常回显请求或密钥。
+保留的 CLI 命令接受 JSON 请求时使用 `--request /absolute/path/request.json` 或 `--request -`（stdin），支持 `--json`；退出码 2 表示输入非法，3 表示业务失败，4 表示配置失败，130 表示取消；不以原始异常回显请求或密钥。
 
 ## 文本等级与核对依据
+
+这一节说的是文档读取合同（HTTP 查询接口与 stdio 版的 `document_read`、`document_inspect`）。Agent 平常用 `read`，它每次写明读的是哪一种材料。
 
 全文的译文：`describe` 的 `translation` 说明这一版全文有没有译文（`state`：`none`、`complete`、`partial`、`same-language`、`stale`）以及总单元数、已译单元数和已对齐单元数（`aligned`）；正在翻译时另有 `in_progress: true`，已译的当时就能读；`source_level` 说明译自初稿（`draft`）还是校订稿（`proofread`）；`slice` 加 `text: "translation"` 或 `"bilingual"` 读译文或原文译文对照的 Markdown，范围仍用原文的位置；`translation` 操作按段返回译文，并附 `alignment_state`（`complete`、`partial` 或 null）及每段的块级对照 `alignment`（`{ pairs }` 或 null，原文与译文的 UTF-8 字节范围）。译文是机器翻译，结果带 `machine_translation`，不能用来定位证据，引用一律回到原文。没有译文时这两种读法返回 `translation-unavailable`。
 
 概览与脉络：`describe` 的 `layers.state` 说明这一版全文有没有阅读层（`none`、`complete`、`stale`、`not-applicable`）。`layers` 操作取它：`part: "overview"` 给题名、作者列的关键词（`keywords`，作者没有列时为空）、提要、主干批语（各带所据的原文）、数据、作者自己写出的局限，以及按章节分组的节旨与批语；`part: "outline"` 按批语分页，正文每一段一条，每条带依据（这一段原文里的摘录或图表，附证据定位，可以照常解析回原文）。先取概览，需要时取脉络，再取全文。`text` 同样可取 `translation` 或 `bilingual`；`format: "markdown"` 导出。批语与提要是机器写的（结果带 `machine_written`），只复述原文，不含模型自己的评判；引用一律用依据里的原文。旧结果里可能还有 `advice`（精读建议），已不再写，不要使用。没有阅读层时返回 `layers-unavailable`，不触发任何加工。
 
-文档读取（describe、outline、segments、slice、resources、evidence）、文献库条目、建档状态与查找命中都带 `text_level`（`draft` 或 `proofread`），取自所读的固定版本。初稿的 describe 另有 `draft_summary`，片段位置的 `basis` 是初稿的三种取值；按章节角色读初稿时返回整篇并带 `coverage_note`。初稿与文字层的差异经 `document_inspect` 的 `draft-differences` 分段读取，收齐后再解析。从自己的电脑凭 Web 密钥经 HTTP 版 MCP 读取。字段见[文档与证据 8.4](../architecture/technical/04-document-evidence.md#84-文本等级的标注)与[查询技术篇 2.1.7](../architecture/technical/06-retrieval-context.md#217-文本等级与选择校订范围的事实)。
+文档读取（describe、outline、segments、slice、resources、evidence）、文献库条目、建档状态与查找命中都带 `text_level`（`draft` 或 `proofread`），取自所读的固定版本。初稿的 describe 另有 `draft_summary`，片段位置的 `basis` 是初稿的三种取值；按章节角色读初稿时返回整篇并带 `coverage_note`。初稿与文字层的差异经 `document_inspect` 的 `draft-differences` 分段读取，收齐后再解析。字段见[文档与证据 8.4](../architecture/technical/04-document-evidence.md#84-文本等级的标注)与[查询技术篇 2.1.7](../architecture/technical/06-retrieval-context.md#217-文本等级与选择校订范围的事实)。
 
 ## 材料传输与导出
 
-MCP 请求 JSON 上限为 1 MiB + 4096 字节，领域合同自己的限制仍然有效；结构化结果上限为 4 MiB，以覆盖合法的单个知识/综合产物。过大的批量结果返回 `response-budget`，须缩小分页或 ID 范围，不会静默截断。Browser 图像使用独立 image 内容块，最大原始字节为 4 MiB，不重复塞入文本结果。
-
-PDF 上传按以下顺序调用（stdio 版只在 `--maintenance` 下提供）。能运行程序的 Agent 优先用入库 HTTP 的 `POST /api/v1/intake/literatures/<literature_id>/pdf` 流式上传，文件内容不经过模型的上下文：
-
-1. `begin_pdf_upload`：传入 `literature_id`、完整文件 `sha256` 和 `byte_size`。返回 `upload_id`、`max_chunk_bytes` 和过期时间。
-2. `append_pdf_upload`：传入 `upload_id`、`offset` 和规范 `bytes_base64`，每块最多 192 KiB。offset 必须连续；已经收到的相同字节可重试，跳跃或不一致的重放会拒绝。
-3. `commit_pdf_upload` 或 `supplement_pdf_upload`（stdio `--maintenance` 与 HTTP 版 MCP 都提供）：只传 `upload_id`，完整大小和 hash 匹配后消费暂存并调用共用的补 PDF 通道。`commit_pdf_upload` 保留旧 receipt 响应并在已有主 PDF 时拒绝；`supplement_pdf_upload` 返回 `{batch_id, file}`（`uploaded`、`existing` 或 `attached`：已有主 PDF 且 sha256 不同时不覆盖，将其保存为该文献的附件；文献池里的文献补上 PDF 后进入文献库）。接纳不等于文章身份已核验。
-4. 放弃时调用 `discard_pdf_upload`。上传暂存到本机磁盘且只属于当前 MCP 连接，最长存在十分钟；最多四个在途句柄（含正在提交的），不设单文件或总字节上限（追加时要求暂存目录所在磁盘至少保留 256 MiB 可用空间），断开清理。完整性校验前失败可继续补传；开始接纳后句柄已消费，遇到结果不明应先读文献事实，不盲目再次提交。
-
-这些工具不接收服务器文件路径；调用方选择和读取自己的输入文件。`read_artifact_chunk` 使用：
-
-```json
-{
-  "literature_id": "文献 UUID",
-  "kind": "primary-pdf",
-  "expected_sha256": null,
-  "offset": 0,
-  "max_bytes": 196608
-}
-```
-
-首次读取返回完整 `sha256`、`byte_size`、`chunk_sha256`、`bytes_base64` 和 `next_offset`。后续请求必须带回完整 hash，直到 `next_offset:null`；版本不同返回 `artifact-changed`。`kind` 只接受 `primary-pdf`；正文文本用 `document_read`，固定文档资源用 `document_inspect` 的 `resource` 操作。每次读取经过目录引用和文件完整性校验，不接受任意资产路径。分块会重复校验文件；同机大文件批量导出可优先用 CLI 的原始文件导出。
-
-书目支持 BibTeX、BibLaTeX、RIS、CSL-JSON。知识、综合、上下文的结构化读取结果本身可交付或保存为 JSON，保留稳定引用与证据；无需新增产物或任务来“导出”。展示型 Markdown 可由调用方从这些结果生成。
+- **交 PDF**：MCP 不传文件。`add` 的 `upload: true` 给出 skill 脚本的命令；给库里已有的文献补 PDF 用 `POST /api/v1/intake/literatures/<literature_id>/pdf`，文件内容不经过模型的上下文。服务器本机可以用 CLI `import pdf ID SOURCE`。
+- **补 PDF 的结果**：`{batch_id, file}`，`file.status` 为 `uploaded`、`existing` 或 `attached`（已有主 PDF 且内容不同时不覆盖，挂成附件）。接纳不等于文章身份已核验。
+- **导出**：`export` 给 BibTeX、BibLaTeX、RIS、CSL-JSON 或笔记的 Markdown，分段给出；同机的大批量导出用 CLI 的 `export metadata/pdf/content`。
+- **返回的大小**：文字工具一次约 32 KB，没给完时写明怎样接着取。
 
 ## 从自己的电脑连接
 
@@ -123,38 +78,24 @@ PDF 上传按以下顺序调用（stdio 版只在 `--maintenance` 下提供）�
 - 凭密钥/钥匙的会话只用于 MCP 与入库接口，不签发 Web 登录 Cookie。
 - 重启不换密钥。网页上单独吊销某把 `sra_` Agent 钥匙后，只有该钥匙立即失效，Agent 重新运行 `connection.py setup --approve`，由使用者在网页上再允许一次；若使用管理员 Web 密钥，删掉 `~/.sciretriever/web-key` 重新生成或换了固定密码后旧密钥立即失效，经 SSH 拷贝的 Agent 收到 401 时可自动再拷一次（需输密码时请使用者运行拷贝命令）。
 - skill 是装在 Agent 电脑上的一份拷贝，不会自己更新。MCP 连接时说明文献库现在的 skill 版本；与 `SKILL.md` 里写的不同时，Agent 先问使用者，同意后运行 `connection.py update`。步骤见[安装说明](../agent/install.md#只更新-skill)。
-- 装好之后，导入（含 Zotero）、检索、阅读与发起任务都按 skill（源文件在 [`skills/sciretriever/`](../../skills/sciretriever/SKILL.md)）与 MCP 的工具去做。HTTP 是明文，只在可信局域网、VPN 或 SSH 端口转发中使用。下面“连接正在运行的 Web 服务”是在服务器上用 CLI 与 stdio 版 MCP 的方式，两者并存。
-- HTTP 版 MCP 列出核心工具与 `more_tools`、`call_readonly_tool`、`call_write_tool`、`call_tool`（`call_write_tool` 的兼容别名），其余工具按 9 个类别用 `more_tools({topic})` 取定义，也可用 `more_tools({tool})` 单取任一核心或按需工具的完整定义；服务端按“工具 + 具体操作”分类表校验，`call_readonly_tool` 只放行只读工具，`call_write_tool`/`call_tool` 用于写入、联网或加工类按需工具；`document_read` 提供概况、目录、阅读层、片段与按原文定位（`locate`）五种读法，其余在 `document_inspect`。名单见[产品接口](../architecture/technical/01-product-interface.md#核心工具与按需取用)，决定见 [ADR 0078](../architecture/decisions/0078-mcp-core-tools-and-on-demand.md)。
-- HTTP 版 MCP 另提供仅适用于连着网页工作台的两个共同视野工具（stdio 版不提供）：`look`（只读，用文字说明使用者打开着的网页在看什么，并记录最近读取时间）与 `show`（把一篇文献、其中一段、一个文件夹或一次检索附一句话放到网页“进行中”等人点开）。它们取代的 `shared_view_query` 与 `shared_view_show` 不再列出，按名称调用照旧；批次、保存的筛选、划线和工作台地址仍用后者指。合同见[产品接口 4.6](../architecture/technical/01-product-interface.md#46-共同视野)。
+- 装好之后，导入（含 Zotero）、检索、阅读与发起任务都按 skill（源文件在 [`skills/sciretriever/`](../../skills/sciretriever/SKILL.md)）与 MCP 的工具去做。HTTP 是明文，只在可信局域网、VPN 或 SSH 端口转发中使用。下面“连接正在运行的 Web 服务”是在服务器上用 CLI 的方式，两者并存。
 
 ## 连接正在运行的 Web 服务
 
 活 Browser 会话和后台执行属于持有它们的服务进程。机器入口显式指定服务地址：
 
 ```bash
-sciretriever mcp --maintenance --workbench-url http://127.0.0.1:4174
 sciretriever browser session --workbench-url http://127.0.0.1:4174 --request - --maintenance
 sciretriever jobs runtime --workbench-url http://127.0.0.1:4174 --request /absolute/path/runtime-task.json --maintenance
 ```
 
-地址接受显式 IPv4 HTTP origin 与明确端口（`localhost` 规范为 `127.0.0.1`）；不接受域名、HTTPS、用户信息、路径、查询串，不跟随重定向。按 [ADR 0035](../architecture/decisions/0035-authenticated-remote-web-access.md)，所有 Web 连接均须在 CLI/MCP 进程环境中设置 `SCIRETRIEVER_WEB_PASSWORD`，值为服务的 Web 密钥（`~/.sciretriever/web-key` 里的固定密码或自动密钥）；本机连接也不免除认证。客户端拒绝连接未提供统一登录协议的服务。认证材料不进入工具结果或持久化文件；退出客户端撤销自己的登录，不影响其它登录者。不会从 catalog 自动发现或接管其它进程。
+地址接受显式 IPv4 HTTP origin 与明确端口（`localhost` 规范为 `127.0.0.1`）；不接受域名、HTTPS、用户信息、路径、查询串，不跟随重定向。按 [ADR 0035](../architecture/decisions/0035-authenticated-remote-web-access.md)，所有 Web 连接均须在 CLI 进程环境中设置 `SCIRETRIEVER_WEB_PASSWORD`，值为服务的 Web 密钥（`~/.sciretriever/web-key` 里的固定密码或自动密钥）；本机连接也不免除认证。客户端拒绝连接未提供统一登录协议的服务。认证材料不进入工具结果或持久化文件；退出客户端撤销自己的登录，不影响其它登录者。不会从 catalog 自动发现或接管其它进程。
 
-例如 `sciretriever mcp --maintenance --workbench-url http://192.0.2.10:4174` 连接指定服务器；先通过环境变量提供密码或启动密钥，不把密码放进参数、请求 JSON 或 URL。HTTP 不加密传输，应在可信网络使用。普通不带 `--workbench-url` 的 CLI/MCP 仍直接使用本机业务 owner，无需 Web 密码。
+连接别的服务器时把地址换成它的；先通过环境变量提供密码或启动密钥，不把密码放进参数、请求 JSON 或 URL。HTTP 不加密传输，应在可信网络使用。不带 `--workbench-url` 的 CLI 与 stdio 版 MCP 仍直接使用本机业务 owner，无需 Web 密码。
 
-配置了 `--workbench-url` 后，MCP 增加以下工具；普通模式只可观察，变更仍需 `--maintenance`：
+实时画面使用已认证 WebSocket 投屏；机器观察读取结构化的 `view`。协议见 [Browser 控制](../architecture/technical/08-browser-control.md#411-人类投屏协议)。
 
-| 范围     | 工具                                                    | 行为                                                                        |
-| -------- | ------------------------------------------------------- | --------------------------------------------------------------------------- |
-| 观察     | `browser_view/select/tabs`                              | 当前会话/观察、选择文章、列出页面；观看不暂停 Agent                         |
-| 控制     | `browser_control/action/activate_tab`                   | 取得/交还/暂停/恢复/取消控制，以及带页面绑定的 OperatorInput；不暴露 JS/CDP |
-| 指导     | `browser_guidance/cancel_guidance`                      | 提交或撤销当前连接的待处理指导                                              |
-| 候选     | `browser_accept_candidate/abandon_candidate`            | 既有候选操作，仍校验当前控制权与 transfer hash                              |
-| 生命周期 | `browser_disconnect`                                    | 撤销当前连接，不停止 Web 服务                                               |
-| 服务任务 | `runtime_list_tasks/read_task/create_task/control_task` | 在连接的 Web 服务内读、保存、启动、暂停、取消、恢复或重试任务               |
-
-实时画面使用已认证 WebSocket 投屏；`browser_frame` 和 NDJSON 的 `frame` 操作已移除，机器观察读取结构化 `browser_view`。协议见 [Browser 控制](../architecture/technical/08-browser-control.md#411-人类投屏协议)。
-
-`browser_view` 返回既有 WorkbenchView，并补充 `controlled_by_client`。先观察，再用返回的 `session_id/article_id/control.epoch` 请求 takeover；取得控制后重新读取观察，用确切的 session/page/document/observation/viewport/epoch 和唯一 `request_id` 发送动作。支持 `click-element`、`click-point`、`scroll-surface`、`go-back`、`wait-for-change`、`type-text`、`press-key`、`stop`，字段使用既有 OperatorInput 合同；旧 epoch/页面版本拒绝，不自动重放。调用 action 超时不代表动作被撤销，应重新观察再判断。
+`view` 返回既有 WorkbenchView，并补充 `controlled_by_client`。先观察，再用返回的 `session_id/article_id/control.epoch` 请求 takeover；取得控制后重新读取观察，用确切的 session/page/document/observation/viewport/epoch 和唯一 `request_id` 发送动作。支持 `click-element`、`click-point`、`scroll-surface`、`go-back`、`wait-for-change`、`type-text`、`press-key`、`stop`，字段使用既有 OperatorInput 合同；旧 epoch/页面版本拒绝，不自动重放。调用 action 超时不代表动作被撤销，应重新观察再判断。
 
 CLI `browser session` 是持续连接，输入为 NDJSON，每行 `{operation,request}`，每行输出 `{protocol_version:1,result}`。可用操作：`view/select/tabs/control/action/guidance/cancel-guidance/activate-tab/accept-candidate/abandon-candidate`；也支持 `task-list/task-read/task-create/task-control`。单行不超过 256 KiB。Agent 可以边读回复边生成下一行，无需人类交互。错误行返回稳定 failure.code，后续行可继续；有错误时最终退出码为 3。例：
 
@@ -162,21 +103,19 @@ CLI `browser session` 是持续连接，输入为 NDJSON，每行 `{operation,re
 { "operation": "view", "request": {} }
 ```
 
-连接的观察请求维持 viewer 生命周期，但不隐式获取/恢复控制。明确结束介入时先 `release`，确认成功再关闭连接；CLI EOF、MCP 关闭或 disconnect 会撤销连接，仍持有控制权时遵守服务端暂停政策。异常断线最终由服务端三分钟 grant 过期撤销，不推断已经交还成功。
+连接的观察请求维持 viewer 生命周期，但不隐式获取/恢复控制。明确结束介入时先 `release`，确认成功再关闭连接；CLI EOF 会撤销连接，仍持有控制权时遵守服务端暂停政策。异常断线最终由服务端三分钟 grant 过期撤销，不推断已经交还成功。
 
-`runtime_create_task` 的 `request` 与 `create_task` 相同且只保存。`runtime_control_task` 接收 `{job_id,action}`，action 为 `run/pause/cancel/resume/retry`；后台执行由 Web 服务持有，机器客户端退出后服务可以继续工作。CLI `jobs runtime` 使用一次性 JSON：
+任务的 `create` 只保存；`control` 接收 `{job_id,action}`，action 为 `run/pause/cancel/resume/retry`。后台执行由 Web 服务持有，机器客户端退出后服务可以继续工作。CLI `jobs runtime` 使用一次性 JSON：
 
 ```json
 { "operation": "control", "request": { "job_id": "任务 ID", "action": "run" } }
 ```
 
-operation 还支持 `list/read/create`。这条路径操作明确连接的服务所绑定的库，不使用另一份本地配置重新组装执行器。stdio 版 MCP 的 `control_task` 仍在自己的进程运行，共享 catalog 不会绕过执行锁；存在活 Web 执行器时，应使用 runtime 入口。
+operation 还支持 `list/read/create`。这条路径操作明确连接的服务所绑定的库，不使用另一份本地配置重新组装执行器。stdio 版 MCP 的任务在自己的进程运行，共享 catalog 不会绕过执行锁；存在活 Web 执行器时，应使用这个入口或 HTTP 版 MCP。
 
 ## 任务的提交、运行与控制
 
-- `submit_processing`（参数就是下面的请求对象）：保存加工任务并在服务进程内立即启动，返回 `job_id`；
-- `create_task {request:{kind:"processing",request}}`：只保存，随后用 `control_task {job_id,action:"run"}` 显式运行；
-- `read_task`、`inspect_task`、`list_tasks` 读取进度与结果；`control_task` 的 `pause/cancel/resume/retry` 控制任务，resume/retry 会在服务进程内重新启动。
+Agent 用 `get`、`discover`、`process` 发起任务，用 `jobs` 看和控制；`resume`、`retry` 会在服务进程内重新启动。程序可以直接提交下面的请求对象：HTTP 的建任务操作 `{kind:"processing",request}` 只保存，随后显式运行；TypeScript 用 `Application.processingTasks`。
 
 服务退出后不会继续运行；重新启动后显式恢复。CLI 的 `jobs list|show|inspect` 只读，`jobs pause|cancel|resume|retry` 只改任务状态，不创建业务任务。
 
@@ -216,7 +155,7 @@ TypeScript 使用 `Application.processingTasks.submit/run/read/control`；只读
 或 assessment 的稳定 ID/hash，后续通过对应读取接口展开内容。局部失败不撤销其它目标结果。
 重启后只重试未完成目标；外部服务恰好调用一次不在保证范围内。
 
-`read_task` 的 `skipped` 保留跳过原因和预算耗尽记录，`failures` 保留失败历史，包含因失败而跳过、
+任务读取的 `skipped` 保留跳过原因和预算耗尽记录，`failures` 保留失败历史，包含因失败而跳过、
 等待协助或安排重试的目标及其 code/reason/action。`completed` 表示本轮执行已结束，
 应结合 targets、skipped、failures 和结果引用判断是否达成请求；成功重试后历史失败记录仍保留。
 已满足目标不会被标为失败，也不会触发人工协助。
@@ -235,13 +174,12 @@ metadata_revision、metadata_sha256
 budget: {max_input_bytes, max_output_tokens}
 ```
 
-文档字段来自 DocumentRead，元数据绑定来自 Literature detail 或 prepare_analysis_inputs。
+文档字段来自 DocumentRead，元数据绑定来自 Literature detail。
 核验复用配置中的 analyze 模型，明确消耗一次模型调用；模型未配置、超预算或坏证据会报告失败。
 完整请求序列化字节受 `max_input_bytes` 限制，不能只按原文长度估算。已存在同一当前输入的判断时复用。
 
 返回 `match-supported`、`conflict` 或 `insufficient-evidence`，包含实际原文片段、方法和模型来源。
-详情标签投影当前判断；没有判断或输入已变化时仍为 `unverified`。历史判断可由
-`QueryApplication.articleIdentityRead(assessmentId)` 读取，`current:false` 表示已不适用于当前输入。
+详情标签投影当前判断；没有判断或输入已变化时仍为 `unverified`。
 这不是下载验收门槛，也不自动删除、失效或重新下载任何材料。模型提取的语义准确率需独立验收。
 当前证据定位到单个文档片段；跨片段断行的字段尚不能作为一条完整字段证据提交，不能据此宣称所有排版均可识别。
 
@@ -250,9 +188,9 @@ budget: {max_input_bytes, max_output_tokens}
 
 ## 发现结果与扫描预算
 
-主题发现（`discover_metadata`）、引用扩展（`discover_citations`）与补全书目（`lookup_metadata {literature_ids}`）的 MCP 入口保存 durable 元数据任务后立即返回任务编号与生效上限，进度与结果用 `jobs` 读取，结构化的用 `inspect_task`。参数与缺省值见[产品接口](../architecture/technical/01-product-interface.md#http-版-mcp)；网页 HTTP `/api/discovery` 省略上限时不设上限。只保存待执行任务可用 `create_task` 的 `{kind:"metadata",idempotency_key,request}`（request 为 topic/citation/lookup，省略 providers 时冻结进程当前选择），再用 `control_task` 显式启动。`acquire-metadata` 是 `ProcessingTaskRequest` 的封闭操作之一，不调用 PDF 或解析。
+主题发现、引用扩展与补全书目都保存 durable 元数据任务后立即返回任务编号，进度与结果用 `jobs` 读取。Agent 用 `discover`，参数与缺省值见[产品接口](../architecture/technical/01-product-interface.md#工具)；网页 HTTP `/api/discovery` 省略上限时不设上限。`acquire-metadata` 是 `ProcessingTaskRequest` 的封闭操作之一，不调用 PDF 或解析。
 
-任务详情与 `task_run` 带 `source_results`，来源统计用 `source_statistics`（`{range:"last-30-days"}` 或 all）。比例返回分子分母，零分母为 null，历史无记录排除；精确统计口径见[任务技术篇 10.1](../architecture/technical/02-task-coordination.md#101-获取来源记录与统计)。旧发现 source_results 的 failure 由公开适配改为安全 problem；原因码仅在 technical_details。
+HTTP 的任务详情与 `task-run` 带 `source_results`，来源统计用 `source-statistics`（`{range:"last-30-days"}` 或 all）。比例返回分子分母，零分母为 null，历史无记录排除；精确统计口径见[任务技术篇 10.1](../architecture/technical/02-task-coordination.md#101-获取来源记录与统计)。旧发现 source_results 的 failure 由公开适配改为安全 problem；原因码仅在 technical_details。
 
 种子查询同时携带已知稳定标识（如 DOI）与该 Provider 的来源 observation 中保存的原生记录 ID；存在 DOI 不会丢弃已有原生 ID。部分反向接口要求原生 ID，尚无该 Provider 观察时仍可能受其 key 能力限制；来源失败不会撤销其它已接纳结果。
 
@@ -277,7 +215,7 @@ budget: {max_input_bytes, max_output_tokens}
 
 PDF 获取与元数据名称维护可以分别启动。下载默认先消费已有 PDF 线索和稳定公开地址，再依次尝试出版社专用 API、聚合/开放获取 API、公共网站和独立准入的 Browser；同阶段以配置顺序为基础，出版社 API 可按唯一名称候选稳定优先。凭据存在与名称归类都不证明文章授权，未知名称也不会阻断其它有依据的路线。
 
-名称维护目前使用显式 CLI（不新增同名 MCP 工具）：
+名称维护使用显式 CLI：
 
 ```bash
 sciretriever maintenance publisher-names --all --output /absolute/path/publishers.json
@@ -289,39 +227,32 @@ sciretriever maintenance publisher-names-accept --report /absolute/path/publishe
 
 Browser 复用前四层的实际响应准备有限文章入口，不增加 HEAD/GET 预检。普通 HTTP 403/404 不构成 Browser 永久拒绝；首次模型派发前，只有 Browser 实际 404/410 或明确 DNS/连接失败才自动尝试备用入口，已有在途下载优先结算，模型接管后不自动换页。每篇默认共享 300 秒活跃时间与 30 次实际模型派发预算，先到上限停止进一步探索，动作保留统计而默认不独立设限；5 秒节奏、平台准入/冷却继续执行，换入口或恢复不重置预算。最后一次合法调用可以完成动作及有界页面反馈与下载交接，时间和控制版本检查仍有效；已开始的文件传输使用独立寿命。预算耗尽不推断永久无权限或全渠道耗尽。此能力的离线验证不证明真实站点成功率或机构 entitlement。
 
-统一处理器由 `submit_processor`、`processor_query`、`rebuild_processor_index`、`retain_extraction` 提供；任务控制沿用 `read_task/control_task`，见[完整合同与例子](knowledge-processors.md)。
+统一处理器的请求、结果与查询见[完整合同与例子](knowledge-processors.md)。
 
 ## 校订与运行审查入口
 
-以下读操作共享 HTTP `/api/v1/query/<操作名>` 与 MCP，不调用模型或启动任务。
+以下读操作是网页用的 HTTP `/api/v1/query/<操作名>`，不调用模型或启动任务，不给 Agent。
 
-| HTTP 操作            | MCP                  | 请求                                                                                                                      |
-| -------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `proofread-text`     | `proofread_text`     | `asset_id`，可选固定 `proofread_id/start/max_bytes`                                                                       |
-| `agent-sessions`     | `agent_sessions`     | `operation:list/read/revision` 与 `request`；read 固定 session_id，按 after/limit 续读                                    |
-| `task-run`           | `task_run`           | job_id、offset/limit；综合逐篇页另传 target_id、member_offset/member_limit                                                |
-| `usage-estimate`     | `usage_estimate`     | kind 为 processor/archive/parse-documents/document-translate/synthesis/tags/archive-issues/processing；request 为相应范围 |
-| `processor-runs`     | `processor_runs`     | 算子、快照、来源文献、过时筛选及 offset/limit                                                                             |
-| `literature-results` | `literature_results` | literature_id、offset/limit                                                                                               |
-| `operation-history`  | `operation_history`  | 可选 actor/operation，after/limit                                                                                         |
+| 操作                 | 请求                                                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `proofread-text`     | `asset_id`，可选固定 `proofread_id/start/max_bytes`                                                                       |
+| `agent-sessions`     | `operation:list/read/revision` 与 `request`；read 固定 session_id，按 after/limit 续读                                    |
+| `task-run`           | job_id、offset/limit；综合逐篇页另传 target_id、member_offset/member_limit                                                |
+| `usage-estimate`     | kind 为 processor/archive/parse-documents/document-translate/synthesis/tags/archive-issues/processing；request 为相应范围 |
+| `processor-runs`     | 算子、快照、来源文献、过时筛选及 offset/limit                                                                             |
+| `literature-results` | literature_id、offset/limit                                                                                               |
+| `operation-history`  | 可选 actor/operation，after/limit                                                                                         |
 
-`proofread_save` 是显式维护操作，保存语义见[校订指南](literature-archive.md#校订全文与单步处理)。Web 使用独立登录会话身份，CLI/MCP 使用入口及系统用户身份；调用方传入的 actor 不能冒充登录身份。任务发起身份在创建时固定，后续控制另记控制者。过程记录有界且结束 7 天后清理，已发布结果和任务用量不随之删除，不应把过程记录当作永久模型会话或续接协议。
+`proofread-save` 是显式维护操作，保存语义见[校订指南](literature-archive.md#校订全文与单步处理)。Web 使用独立登录会话身份，CLI/MCP 使用入口及系统用户身份；调用方传入的 actor 不能冒充登录身份。任务发起身份在创建时固定，后续控制另记控制者。过程记录有界且结束 7 天后清理，已发布结果和任务用量不随之删除，不应把过程记录当作永久模型会话或续接协议。
 
 ## 库组织与阅读记录
 
-- 文献检索默认 `intake-desc`，`intake_at` 为最早关联元数据观测的 UTC 时间，缺失排末尾。`library_counts` 接收 `{query: LibraryQuery}`，返回 total、statuses、unavailable_pdf、recently_opened、with_primary_pdf 与 `full_text`；忽略 `statuses` 与 `needs_manual_pdf` 两项快速筛选，其余条件都生效。
-- 全文取得情况读 `library_counts` 结果里 `full_text` 的三个数：`obtained`（已取得）、`missing`（未取得）、`exhausted`（未取得中自动途径已试完），按论文计；读法与口径见[独立文献库阅读](library-query.md#全文取得情况)。
-- `filters_query` 读保存的筛选：`list` 返回每项的 `filter_id`、`name`、`query`、`sort` 与 `missing_folder_id`（条件里的文件夹已删除时不为 null）；`export` 返回 `sciretriever-filters` 格式的完整文件。`filters_manage` 为显式写操作：create `{name,query,sort}`，rename `{filter_id,name}`，update `{filter_id,query,sort}`（名称不变），delete `{filter_id}`，import `{items}`（1–200 项，逐项返回 imported、renamed、skipped 或 invalid）。最多 200 项，名称唯一。保存的筛选与 Web 文献库的“保存的筛选”菜单共用；按它查询时，把这一项的 `query` 与 `sort` 原样放进 `search_library` 或 `library_counts` 的请求。规则见[用户整理 4](../architecture/technical/09-user-organization.md#4-保存的筛选)。
-- `folders` 管文件夹，`organize` 整理文献（文件夹、标签、加入与移出文献库、删除与恢复、改书目），`export` 导出书目，见[产品接口](../architecture/technical/01-product-interface.md#核心工具与按需取用)。以下几个旧工具不再列出，按原名仍能调用，供脚本使用，字段是结构化的。
-- `folders_query` 列出目录树；查询封套 `{operation:"list",request:{name?,limit?,cursor?}}` 不带参数时返回 `{items}`，带过滤或分页参数时支持按名子串过滤与游标分页并返回 `{items,total,next_cursor}`。delete-preview 的 request 为 `{folder_id}`，返回子树与受影响文献数。`folders_query` 的 `export` 导出分组（`sciretriever-folders`）：request 为 `{cursor:null,limit:1..1000}`，第一页带完整的文件夹树，每页一批成员（`folder_id`、`literature_id`、已有的 DOI/arXiv/PMID/PMCID、`title`、`year`），按 `next_cursor` 续读到 null；只读。格式见[用户整理 9](../architecture/technical/09-user-organization.md#9-分组与筛选的导出)。
-- `folders_manage` 为显式写操作，封套 `{operation,request}`。create：`{name,parent_id?:null|id,position?:number}`；rename：`{folder_id,name}`；move：`{folder_id,parent_id,position}`；delete：`{folder_id}`；add/remove：`{folder_id,literature_ids}`（最多 1000，幂等），返回 `{folder_id,changed,changed_ids}`，`changed_ids` 是实际加入或移出的文献，可用于精确撤销。删除包含子目录，只解除成员，不删除文献。
-- `annotate` 划线、写笔记，改、去掉、放回，只有 PDF 的文献也能划（见[产品接口](../architecture/technical/01-product-interface.md#核心工具与按需取用)）。以下两个工具供脚本使用。
-- `marks_query` 读取一篇文献的批注（高亮、框选与笔记），按阅读顺序返回；list 的 request 为 `{literature_id}`，export 为 `{literature_id,format:"markdown"|"json"}`。`marks_manage` 的 create/update/delete/restore 为显式写操作：create 需要 `literature_id`、`kind`（highlight 或 region）、`color`（yellow、blue、green、red、purple）；框选必须带 `pdf`；高亮必须带 `quote`，既可以直接传锚点（`pdf:{sha256,page,rects:[[x,y,w,h]]}` 或 `document:{document_version_id,start_utf8,end_utf8}`，只能指向这篇文献自己的材料），也可以只传 `quote` 由服务端在正文中定位（返回见[产品接口](../architecture/technical/01-product-interface.md#核心工具与按需取用)）。删除后 30 天内可 restore。`marks_manage` 的 `place` 记下批注在另一份 PDF 或另一个文档版本上重新找到的位置（`{mark_id,target,similarity,method}`，Web 阅读器找到后自动写入），list 与 JSON 导出的每条带 `places`；批注自己的锚点不改写（[用户整理 5.7](../architecture/technical/09-user-organization.md#57-材料换版本时重新定位并记录)）。规则见 ADR 0046。
-- `LibraryQuery.folder:{id,include_descendants}` 与其它筛选组合，可直接用于快照和算子范围。搜索结果包含 folder_ids；父目录的 total_count 按子树文献去重。
-- `library_trash_manage {operation,selector}` 把文献移到最近删除（delete）或恢复（restore）；`selector` 为 `{kind:"literatures",literature_ids}`（1–1000 个不重复 ID），返回 `{operation,target_count,changed}`。有排队或运行中的任务以其中某篇为目标时返回 `library-trash-busy`。规则见[用户整理 6.5](../architecture/technical/09-user-organization.md#65-文献的删除与恢复)。
-- `library_trash_query` 的 `list` 分页读最近删除（request `{limit:1..100,cursor}`，首次 cursor 为 null）；`count`（request `{}`）返回 `{total_count}`。
-- `uncollect_literatures {selector}` 把文献移出文献库、回到文献池，同时离开所有文件夹，其余数据保留；`selector` 与 `collect_literatures` 相同，返回 `{target_count,removed,folder_members_removed}`，库还在回填时返回 `library-collection-pending`。规则见[用户整理 7](../architecture/technical/09-user-organization.md#7-三个入口)。
-- `search_library` 的 `query.collection_scope:"candidates"` 只列文献池（不在文献库里、未撤回、未删除），默认 `intake-desc`，`collected-desc` 返回 `invalid-request`；可与其他条件组合，也可用作 `collect_literatures` 的 `QuerySelector`。
-- `reading_open {literature_id}` 显式更新共享阅读历史，不把文献池里的文献加入文献库。`recently_opened:true` 选最近 30 天内满足其它筛选的最近 100 篇，未给 `collection_scope` 时包含打开过的文献池里的文献，支持 `opened-desc`；查询本身不写入历史。
-- `snapshot_create` 可提供名称。`snapshot_rename {snapshot_id,name}` 改显示名，空名恢复默认，不改变内容哈希。
-- `reading_status {asset_id}` 读取校订稿块来源、文字层页数及最后人工修改。Agent 会话的 read 按 events.sequence 续读；其 value 中的 sequence 是会话内部序号，不能用作数据库游标。文本保持换行、图片留占位、隐藏推理和凭据不保存。
+Agent 用 `find`、`folders`、`organize`、`tags`、`annotate` 与 `export`。下面是网页与程序用的 HTTP 操作（`/api/v1/query/<操作名>` 与 `/api/v1/maintenance/<操作名>`）里容易看错的几处，完整规则见[用户整理](../architecture/technical/09-user-organization.md)与[查询](../architecture/technical/06-retrieval-context.md)。
+
+- 文献检索默认 `intake-desc`，`intake_at` 为最早关联元数据观测的 UTC 时间，缺失排末尾。`library-counts` 接收 `{query: LibraryQuery}`，忽略 `statuses` 与 `needs_manual_pdf` 两项快速筛选，其余条件都生效；`full_text` 的 `obtained`、`missing`、`exhausted` 按论文计，口径见[独立文献库阅读](library-query.md#全文取得情况)。
+- `folders` 的 `list` 不带参数时返回 `{items}`，带 `name`、`limit`、`cursor` 时返回 `{items,total,next_cursor}`；`export` 第一页带完整的文件夹树，每页一批成员，按 `next_cursor` 续读到 null，格式见[用户整理 9](../architecture/technical/09-user-organization.md#9-分组与筛选的导出)。加入与移出返回 `changed_ids`，可用于精确撤销。
+- `filters` 的 `list` 返回每项的 `query`、`sort` 与 `missing_folder_id`；`import` 一次 1–200 项，逐项返回 imported、renamed、skipped 或 invalid。
+- `marks` 的 `create` 对高亮可以只传 `quote`，由服务端在正文里定位；有几处时不写，返回候选。`place` 记下批注在另一份材料上重新找到的位置，批注自己的锚点不改写。
+- `library-trash` 有任务以其中某篇为目标时返回 `library-trash-busy`；`library-uncollect` 在库还在回填时返回 `library-collection-pending`。
+- `LibraryQuery` 的 `collection_scope:"candidates"` 只列文献池；`recently_opened:true` 选最近 30 天内打开过的最近 100 篇，包含文献池里的。`reading-open` 只由网页打开一篇时写。
+- `reading-status {asset_id}` 读取校订稿块来源、文字层页数及最后人工修改。Agent 会话的 read 按 events.sequence 续读；其 value 中的 sequence 是会话内部序号，不能用作数据库游标。文本保持换行、图片留占位、隐藏推理和凭据不保存。

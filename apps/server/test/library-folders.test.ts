@@ -3,8 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   encodeCursor,
   parseLiterature,
@@ -18,7 +16,6 @@ import {
 } from "../src/bootstrap/application.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 const id = (n: number) =>
   `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
@@ -29,8 +26,6 @@ it(
   async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-folders-")),
       app = await createApplication(home);
-    const server = createMcpServer({ home, maintenance: true }),
-      client = new Client({ name: "folder-tests", version: "1" });
     let raw: DatabaseSync | undefined,
       q: Awaited<ReturnType<typeof createQueryApplication>> | undefined,
       web: Awaited<ReturnType<typeof startQueryOnlyHttp>> | undefined;
@@ -215,25 +210,7 @@ it(
       expect(((await response.json()) as { result: unknown }).result).toEqual(
         tree,
       );
-      const [a, b] = InMemoryTransport.createLinkedPair();
-      await server.connect(a);
-      await client.connect(b);
-      const listed = await client.callTool({
-        name: "folders_query",
-        arguments: { operation: "list", request: {} },
-      });
-      expect(listed.isError, JSON.stringify(listed)).not.toBe(true);
-      expect((listed.structuredContent as { result: unknown }).result).toEqual(
-        tree,
-      );
-      const renamed = await client.callTool({
-        name: "folders_manage",
-        arguments: {
-          operation: "rename",
-          request: { folder_id: root.folder_id, name: "Materials" },
-        },
-      });
-      expect(renamed.isError, JSON.stringify(renamed)).not.toBe(true);
+      await manage("rename", { folder_id: root.folder_id, name: "Materials" });
       const preview = parseFolderImpact(
         await app.folders.query({
           operation: "delete-preview",
@@ -258,8 +235,6 @@ it(
       raw?.close();
       await web?.close();
       await q?.close();
-      await client.close();
-      await server.close();
       await app.close();
       await rm(home, { recursive: true, force: true });
     }

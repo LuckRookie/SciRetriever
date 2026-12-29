@@ -4,35 +4,25 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createMcpServer } from "../src/mcp/server.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
-import { executeQuery } from "../src/entry/query-operations.js";
+import {
+  executeQuery,
+  type QueryOperation,
+} from "../src/entry/query-operations.js";
 import { queryProcessors } from "../src/entry/processor-operations.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { LIBRARY_MEMBER_SCORE_BUDGET } from "../src/storage/sqlite/library-search-rank.js";
 
-describe("shared Web and MCP query operations", () => {
-  it("returns the same filtered library, fixed document and knowledge through Web and MCP without querying external services", async () => {
+describe("shared query operations", () => {
+  it("returns the same filtered library, fixed document and knowledge through Web and the operations without querying external services", async () => {
     const env = await processorFixture();
     const query = await createQueryApplication(env.home);
     const web = await startQueryOnlyHttp({ application: query });
-    const maintenance = vi.fn(async () => env.app);
-    const mcp = createMcpServer({
-      queryFactory: () => createQueryApplication(env.home),
-      applicationFactory: maintenance,
-    });
-    const [serverTransport, clientTransport] =
-      InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "parity-test", version: "1" });
-    await mcp.connect(serverTransport);
-    await client.connect(clientTransport);
-    const machine = async (name: string, request: Record<string, unknown>) => {
-      const reply = await client.callTool({ name, arguments: request });
-      expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
-      return (reply.structuredContent as { result: unknown }).result;
-    };
+    const direct = (name: QueryOperation, request: Record<string, unknown>) =>
+      executeQuery(query, name, request);
     const http = async (
       operation: string,
       request: unknown,
@@ -74,7 +64,7 @@ describe("shared Web and MCP query operations", () => {
         total_count: 1,
         items: [{ literature: { literature_id } }],
       });
-      expect(await machine("search_library", search)).toEqual(expected);
+      expect(await direct("library-search", search)).toEqual(expected);
       const terms = Array.from({ length: 80 }, (_, n) => `budgetword${n}`);
       {
         using db = new DatabaseSync(join(env.home, "catalog.sqlite"));
@@ -103,12 +93,12 @@ describe("shared Web and MCP query operations", () => {
         items: [{ literature: { literature_id } }],
         next_cursor: null,
       });
-      expect(await machine("search_library", budgeted)).toEqual(partial);
+      expect(await direct("library-search", budgeted)).toEqual(partial);
       const miss = {
         ...search,
         query: { title: "nonexistent synthetic title" },
       };
-      expect(await machine("search_library", miss)).toMatchObject({
+      expect(await direct("library-search", miss)).toMatchObject({
         total_count: 0,
       });
       expect(env.parseCalls).toBe(0);
@@ -120,20 +110,7 @@ describe("shared Web and MCP query operations", () => {
         asset_sha256: env.asset.sha256,
       };
       const document = await http("document-default", source);
-      expect(
-        await machine("document_inspect", {
-          operation: "default",
-          request: source,
-        }),
-      ).toEqual(document);
-      const prepared = await executeQuery(query, "analysis-inputs", {
-        literature_ids: [literature_id],
-      });
-      expect(
-        await machine("prepare_analysis_inputs", {
-          literature_ids: [literature_id],
-        }),
-      ).toEqual(prepared);
+      expect(await direct("document-default", source)).toEqual(document);
       const job = await env.app.processors!.submit({
         schema_version: 1,
         idempotency_key: "parity-summary",
@@ -151,18 +128,10 @@ describe("shared Web and MCP query operations", () => {
       const selection = { result_id };
       const saved = await http("processors", selection);
       expect(saved).toMatchObject({ ref: { result_id } });
-      expect(
-        await machine("processor_query", {
-          action: "read",
-          request: selection,
-        }),
-      ).toEqual(saved);
-      expect(maintenance).not.toHaveBeenCalled();
+      expect(await queryProcessors(query, "read", selection)).toEqual(saved);
       expect(env.parseCalls).toBe(before.parse);
       expect(env.modelCalls).toBe(before.model);
     } finally {
-      await client.close();
-      await mcp.close();
       await web.close();
       await query.close();
       await env.close();
@@ -199,9 +168,7 @@ describe("shared Web and MCP query operations", () => {
       ).rejects.toMatchObject({ code: "processor-cancelled" });
       const status = await client.callTool({ name: "status", arguments: {} });
       expect(status.isError).not.toBe(true);
-      expect(status.structuredContent).toMatchObject({
-        result: { status: "not-initialized" },
-      });
+      expect(JSON.stringify(status.content)).toContain("文献库还没有建好");
       await expect(stat(missing)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await client.close();

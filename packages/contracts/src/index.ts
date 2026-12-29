@@ -12,20 +12,12 @@ import {
   type VersionRole,
 } from "./library-query-schema.js";
 export {
-  ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA,
   COLLECTION_SCOPES,
-  COLLECT_LITERATURES_TOOL_SCHEMA,
-  LIBRARY_COUNTS_TOOL_SCHEMA,
   LIBRARY_MATCH_LOCATIONS,
-  LIBRARY_QUERY_PARTIAL_SCHEMA,
   LIBRARY_QUERY_SCHEMA,
-  LIBRARY_QUERY_STUBS,
-  LIBRARY_QUERY_STUB_SCHEMA,
   LITERATURE_STATUSES,
   MIN_MATERIAL_LEVELS,
   MISSING_STEPS,
-  SEARCH_LIBRARY_TOOL_SCHEMA,
-  SHARED_VIEW_SHOW_TOOL_SCHEMA,
   TEXT_LEVELS,
   VERSION_ROLES,
   type CollectionScope,
@@ -4059,8 +4051,6 @@ export * from "./quote-locate.js";
 export {
   arr,
   bool,
-  DEFAULT_SIG_DEPTH,
-  DEFAULT_SIG_LEN,
   defaulted,
   discriminatedUnion,
   enumOf,
@@ -4076,18 +4066,14 @@ export {
   sha256 as sha256Schema,
   str,
   toJsonSchema,
-  toWireSignature,
   union,
   uuid,
   type Infer,
   type JsonSchema,
-  type JsonSchemaMode,
-  type JsonSchemaOptions,
   type ObjSchema,
   type Schema,
   type SchemaMeta,
   type TextMode,
-  type WireSignatureOptions,
 } from "./schema.js";
 
 /** The bibliographic sources in use, by name, in the order they are asked. */

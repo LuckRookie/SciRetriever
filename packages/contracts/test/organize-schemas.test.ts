@@ -2,11 +2,6 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import {
   ContractValidationError,
-  FOLDERS_MANAGE_TOOL_SCHEMA,
-  FOLDERS_QUERY_TOOL_SCHEMA,
-  MARKS_MANAGE_TOOL_SCHEMA,
-  MARKS_QUERY_TOOL_SCHEMA,
-  NOTES_QUERY_TOOL_SCHEMA,
   TAGS_QUERY_TOOL_SCHEMA,
   parseFolderOperation,
   parseMarkOperation,
@@ -519,7 +514,7 @@ describe("organize core tool schemas byte-for-byte parity (baseline from 5b62d81
       );
   });
 
-  it("compiles all 6 strict schemas under Ajv2020, preserves accepts => Ajv accepts, and reports branch paths", () => {
+  it("compiles the tag query schema under Ajv2020, preserves accepts => Ajv accepts, and reports branch paths", () => {
     const ajv = new Ajv2020({ strict: false, allErrors: true });
     const cases: readonly [Schema<unknown>, readonly unknown[]][] = [
       [
@@ -554,139 +549,9 @@ describe("organize core tool schemas byte-for-byte parity (baseline from 5b62d81
           { operation: "undo-preview", request: { change_version: 1 } },
         ],
       ],
-      [
-        FOLDERS_QUERY_TOOL_SCHEMA,
-        [
-          { operation: "list", request: {} },
-          { operation: "delete-preview", request: { folder_id: ID } },
-          { operation: "export", request: { cursor: null, limit: 10 } },
-        ],
-      ],
-      [
-        FOLDERS_MANAGE_TOOL_SCHEMA,
-        [
-          { operation: "create", request: { name: "Inbox" } },
-          { operation: "rename", request: { folder_id: ID, name: "New" } },
-          {
-            operation: "move",
-            request: { folder_id: ID, parent_id: null, position: 0 },
-          },
-          { operation: "delete", request: { folder_id: ID } },
-          {
-            operation: "add",
-            request: { folder_id: ID, literature_ids: [ID, ID] },
-          },
-        ],
-      ],
-      [
-        MARKS_QUERY_TOOL_SCHEMA,
-        [
-          { operation: "list", request: { literature_id: ID } },
-          {
-            operation: "export",
-            request: { literature_id: ID, format: "markdown" },
-          },
-        ],
-      ],
-      [
-        MARKS_MANAGE_TOOL_SCHEMA,
-        [
-          {
-            operation: "create",
-            request: {
-              literature_id: ID,
-              kind: "highlight",
-              color: "yellow",
-              quote: "q",
-              prefix: "p",
-              suffix: "s",
-              document_version_id: ID2,
-            },
-          },
-          {
-            operation: "create",
-            request: {
-              literature_id: ID,
-              kind: "highlight",
-              color: "yellow",
-              quote: "q",
-              note: null,
-              quote_prefix: null,
-              quote_suffix: null,
-              prefix: null,
-              suffix: null,
-              document_version_id: ID2,
-            },
-          },
-          {
-            operation: "create",
-            request: {
-              literature_id: ID,
-              kind: "region",
-              color: "blue",
-              note: null,
-              quote: null,
-              quote_prefix: null,
-              quote_suffix: null,
-              prefix: null,
-              suffix: null,
-              pdf: {
-                sha256: HASH,
-                page: 1,
-                rects: [[10.006, 0.004, 10.006, 5.004]],
-              },
-            },
-          },
-          {
-            operation: "create",
-            request: {
-              literature_id: ID,
-              kind: "highlight",
-              color: "yellow",
-              quote: "q",
-              prefix: null,
-              quote_prefix: "",
-              document_version_id: ID2,
-            },
-          },
-          { operation: "update", request: { mark_id: ID, note: "n" } },
-          { operation: "delete", request: { mark_id: ID } },
-          { operation: "restore", request: { mark_id: ID } },
-          {
-            operation: "place",
-            request: {
-              mark_id: ID,
-              target: {
-                document: {
-                  document_version_id: ID2,
-                  start_utf8: 0,
-                  end_utf8: 4,
-                },
-              },
-              similarity: 0.9,
-              method: "mark-locate-v1",
-            },
-          },
-        ],
-      ],
-      [
-        NOTES_QUERY_TOOL_SCHEMA,
-        [
-          {
-            operation: "list",
-            request: { literature_id: ID, include_removed: false },
-          },
-          { operation: "read", request: { note_id: ID } },
-          {
-            operation: "export",
-            request: { literature_id: ID, format: "json" },
-          },
-          { operation: "export-all", request: {} },
-        ],
-      ],
     ];
     for (const [schema, samples] of cases) {
-      const validate = ajv.compile(toJsonSchema(schema, { mode: "strict" }));
+      const validate = ajv.compile(toJsonSchema(schema));
       for (const sample of samples)
         expect(validate(sample), JSON.stringify(sample)).toBe(true);
     }

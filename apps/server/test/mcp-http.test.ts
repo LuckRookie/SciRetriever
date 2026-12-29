@@ -1,38 +1,25 @@
-import { createHash, randomUUID } from "node:crypto";
+import { executeQuery } from "../src/entry/query-operations.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
+import { agentTools } from "../src/mcp/agent-tools.js";
 import { join } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it, vi } from "vitest";
-import { parseLiterature } from "@sciretriever/contracts";
 import { createMcpServer } from "../src/mcp/server.js";
-import {
-  HTTP_CORE_TOOL_NAMES,
-  HTTP_DISCOVERY_TOOLS,
-  QUERY_TOOLS,
-  MAINTENANCE_TOOLS,
-  TOOL_STRICT_SCHEMAS,
-} from "../src/mcp/tools.js";
 import { mcpHttpFixture as fixture } from "./mcp-http-fixture.js";
-import {
-  FIXTURE_LITERATURE,
-  workbenchPdf,
-} from "../src/workbench/synthetic-fixture.js";
 import {
   WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
 
-/** Core tools about open pages and manuscripts, which a library by itself has not. */
-const NOT_ALONE = new Set<string>(["look", "show", "manuscript", "suggest"]);
+/** What a tool answers in words. */
+const words = (result: unknown) =>
+  (result as { content: { text: string }[] }).content[0]!.text;
 
-function structured(result: unknown): unknown {
-  return (result as { structuredContent: unknown }).structuredContent;
-}
-
-it("status names the bibliographic sources in use over Web-key HTTP MCP, names only", async () => {
+it("status says which bibliographic sources are in use over Web-key HTTP MCP", async () => {
   const f = await fixture(undefined, {
     lookup_ports: [],
     topic_search_ports: [],
@@ -44,12 +31,8 @@ it("status names the bibliographic sources in use over Web-key HTTP MCP, names o
       arguments: {},
     });
     expect(result.isError).not.toBe(true);
-    expect(structured(result)).toMatchObject({
-      result: {
-        status: "ready",
-        metadata_sources: { topic_search: [], lookup: [] },
-      },
-    });
+    expect(words(result)).toMatch(/^▌文献库可以用。/u);
+    expect(words(result).match(/没有可问的来源/gu)).toHaveLength(2);
     expect([
       ...f.app.metadata.topic_selection,
       ...f.app.metadata.lookup_selection,
@@ -67,71 +50,36 @@ it("status names the bibliographic sources in use over Web-key HTTP MCP, names o
   }
 }, 30000);
 
-it("exposes draft and saved-filter tools over HTTP MCP while refusing Bearer on direct query/maintenance HTTP", async () => {
+it("has drafts and saved filters as operations while refusing Bearer on direct query/maintenance HTTP", async () => {
   const f = await fixture();
   try {
-    const remote = await f.connect();
-    const names = (await remote.client.listTools()).tools.map((t) => t.name);
-    expect(names).toContain("more_tools");
-    expect(names).toContain("call_tool");
-    const moreResult = await remote.client.callTool({
-      name: "more_tools",
-      arguments: {},
-    });
-    expect(moreResult.isError).not.toBe(true);
-    const topicTools = (
-      structured(moreResult) as {
-        result: { topics: { tools: string[] }[] };
-      }
-    ).result.topics.flatMap((t) => t.tools);
-    for (const expected of [
-      "form_drafts_preview",
-      "form_drafts",
-      "filters_query",
-      "filters_manage",
-    ])
-      expect(topicTools).toContain(expected);
-
     const selector = {
       kind: "query",
       query: {},
       sort: "title-asc",
       limit: null,
     };
-    const preview = await remote.client.callTool({
-      name: "form_drafts_preview",
-      arguments: { selector },
+    expect(
+      await executeQuery(f.query, "form-drafts-preview", { selector }),
+    ).toMatchObject({ matched: 0, process: 0, process_parts: 0 });
+    expect(
+      await executeMaintenance(f.app, "form-drafts", {
+        selector,
+        idempotency_key: "draft-web-key",
+      }),
+    ).toMatchObject({
+      selector: { goal: "draft", scope: { counts: { process: 0 } } },
     });
-    expect(preview.isError).not.toBe(true);
-    expect(structured(preview)).toMatchObject({
-      result: { matched: 0, process: 0, process_parts: 0 },
+    await executeMaintenance(f.app, "filters", {
+      operation: "import",
+      request: { items: [{ name: "Synthetic", query: {}, sort: "title-asc" }] },
     });
-    const drafted = await remote.client.callTool({
-      name: "form_drafts",
-      arguments: { selector, idempotency_key: "draft-web-key" },
-    });
-    expect(drafted.isError).not.toBe(true);
-    expect(structured(drafted)).toMatchObject({
-      result: {
-        selector: { goal: "draft", scope: { counts: { process: 0 } } },
-      },
-    });
-
-    const listed = await remote.client.callTool({
-      name: "filters_query",
-      arguments: { operation: "list", request: {} },
-    });
-    expect(listed.isError).not.toBe(true);
-    const imported = await remote.client.callTool({
-      name: "filters_manage",
-      arguments: {
-        operation: "import",
-        request: {
-          items: [{ name: "Synthetic", query: {}, sort: "title-asc" }],
-        },
-      },
-    });
-    expect(imported.isError).not.toBe(true);
+    expect(
+      await executeQuery(f.query, "filters", {
+        operation: "list",
+        request: {},
+      }),
+    ).toMatchObject({ items: [{ name: "Synthetic" }] });
 
     for (const path of [
       "/api/v1/query/form-drafts-preview",
@@ -157,7 +105,7 @@ it("exposes draft and saved-filter tools over HTTP MCP while refusing Bearer on 
   }
 }, 60_000);
 
-it("uses the official HTTP client, lists the full tool set and matches the shared stdio implementation", async () => {
+it("uses the official HTTP client, and lists and answers the same as over stdio", async () => {
   const f = await fixture();
   const stdio = createMcpServer({
     home: f.home,
@@ -174,43 +122,18 @@ it("uses the official HTTP client, lists the full tool set and matches the share
     const remote = await f.connect();
     const tools = (await remote.client.listTools()).tools;
     const localTools = (await local.listTools()).tools;
-    const expectedHttpNames = [
-      ...HTTP_CORE_TOOL_NAMES.filter((n) => !NOT_ALONE.has(n)),
-      ...HTTP_DISCOVERY_TOOLS.map((t) => t.name),
-    ];
-    expect(tools.map((t) => t.name)).toEqual(expectedHttpNames);
-    expect(localTools.map((t) => t.name)).toEqual(
-      [...QUERY_TOOLS, ...MAINTENANCE_TOOLS].map((t) => t.name),
+    expect(tools.map((t) => t.name)).toEqual(
+      agentTools({}).map(({ tool }) => tool.name),
     );
-    expect(JSON.stringify(localTools)).not.toContain("more_tools");
-    const localByName = new Map(localTools.map((t) => [t.name, t]));
-    for (const t of tools) {
-      if (
-        t.name === "more_tools" ||
-        t.name === "call_readonly_tool" ||
-        t.name === "call_write_tool" ||
-        t.name === "call_tool"
-      )
-        continue;
-      const localTool = localByName.get(t.name);
-      if (TOOL_STRICT_SCHEMAS.has(t.name)) {
-        expect(localTool?.inputSchema).toEqual(TOOL_STRICT_SCHEMAS.get(t.name));
-        expect(localTool?.description).toBe(t.description);
-        expect(localTool?.annotations).toEqual(t.annotations);
-      } else {
-        expect(t).toEqual(localTool);
-      }
-    }
+    expect(localTools.slice(0, tools.length)).toEqual(tools);
     for (const [name, args] of [
       ["status", {}],
-      ["search_library", { text: null, limit: 20, cursor: null }],
-      ["library_counts", { query: {} }],
+      ["find", { query: "nothing like it" }],
+      ["jobs", {}],
     ] as const) {
       const response = await remote.client.callTool({ name, arguments: args });
       expect(response.isError).not.toBe(true);
-      expect(structured(response)).toEqual(
-        structured(await local.callTool({ name, arguments: args })),
-      );
+      expect(response).toEqual(await local.callTool({ name, arguments: args }));
     }
     await remote.transport.terminateSession();
     await remote.client.close();
@@ -221,7 +144,7 @@ it("uses the official HTTP client, lists the full tool set and matches the share
   }
 }, 30000);
 
-it("keeps import status/report read-only and shared with stdio, including report continuation", async () => {
+it("reads an import without opening the library to write, and its report in parts", async () => {
   const f = await fixture();
   const localHost = createMcpServer({
     home: f.home,
@@ -259,61 +182,18 @@ it("keeps import status/report read-only and shared with stdio, including report
     const before = db.prepare("SELECT * FROM library_state_revision").all();
     await localHost.connect(server);
     await local.connect(transport);
-    const remote = await f.connect();
-    for (const old of ["import_session_status", "import_session_report"]) {
-      expect(
-        (
-          await local.callTool({
-            name: old,
-            arguments: { session_id: s.batch_id },
-          })
-        ).isError,
-      ).toBe(true);
-      expect(
-        (
-          await remote.client.callTool({
-            name: old,
-            arguments: { session_id: s.batch_id },
-          })
-        ).isError,
-      ).toBe(true);
-    }
+    const remote = await f.connect(),
+      asked = { name: "jobs", arguments: { job: s.batch_id } },
+      told = await remote.client.callTool(asked);
+    expect(told.isError).not.toBe(true);
+    expect(words(told)).toContain("新加入 2 篇");
+    expect(told).toEqual(await local.callTool(asked));
+    const first = await f.query.importSessions!.report(s.batch_id, null, 1);
+    expect(first.items).toHaveLength(1);
+    expect(first.next_cursor).toBeTypeOf("string");
     expect(
-      (
-        await local.callTool({
-          name: "intake_batch_status",
-          arguments: { session_id: s.batch_id },
-        })
-      ).isError,
-    ).toBe(true);
-    for (const name of ["intake_batch_status", "intake_batch_report"]) {
-      const args = {
-        batch_id: s.batch_id,
-        ...(name.endsWith("report") ? { limit: 1 } : {}),
-      };
-      const actual = await remote.client.callTool({ name, arguments: args });
-      expect(actual.isError).not.toBe(true);
-      expect(structured(actual)).toEqual(
-        structured(await local.callTool({ name, arguments: args })),
-      );
-      if (name.endsWith("report")) {
-        const result = (
-          structured(actual) as {
-            result: { next_cursor: string; items: unknown[] };
-          }
-        ).result;
-        expect(result.items).toHaveLength(1);
-        expect(result.next_cursor).toBeTypeOf("string");
-        const second = await remote.client.callTool({
-          name,
-          arguments: { ...args, cursor: result.next_cursor },
-        });
-        expect(second.isError).not.toBe(true);
-        expect(structured(second)).toMatchObject({
-          result: { items: [expect.any(Object)], next_cursor: null },
-        });
-      }
-    }
+      await f.query.importSessions!.report(s.batch_id, first.next_cursor, 1),
+    ).toMatchObject({ items: [expect.any(Object)], next_cursor: null });
     expect(db.prepare("SELECT * FROM library_state_revision").all()).toEqual(
       before,
     );
@@ -392,11 +272,8 @@ it("keeps secret and Cookie material out of SDK context, tool results, audit row
       WORKBENCH_TEST_PASSWORD,
     );
     const output = await remote.client.callTool({
-      name: "folders_manage",
-      arguments: {
-        operation: "create",
-        request: { name: "Safe folder", parent_id: null },
-      },
+      name: "folders",
+      arguments: { do: "create", name: "Safe folder" },
     });
     expect(output.isError).not.toBe(true);
     const db = new DatabaseSync(join(f.home, "catalog.sqlite"), {
@@ -433,22 +310,21 @@ it("runs a discovery through the existing task owner with MCP/web-key attributio
     topic_search_ports: [
       { provider_name: "crossref", open_topic_search: open },
     ],
+    // A source counts as usable once all it can do is there.
+    lookup_ports: [{ provider_name: "crossref", open_lookup: open }],
+    reference_query_ports: [
+      { provider_name: "crossref", open_reference_query: open },
+    ],
   });
   try {
     const remote = await f.connect();
     const response = await remote.client.callTool({
-      name: "discover_metadata",
-      arguments: {
-        query: "synthetic-only",
-        year_from: null,
-        year_to: null,
-        providers: [{ provider_name: "crossref", scan_limit: 1 }],
-      },
+      name: "discover",
+      arguments: { topic: "synthetic-only", limit: 1 },
     });
-    expect(response.isError).not.toBe(true);
-    const { job_id } = (structured(response) as { result: { job_id: string } })
-      .result;
-    expect(job_id).toEqual(expect.any(String));
+    expect(response.isError, words(response)).not.toBe(true);
+    expect(words(response)).toContain("已经找完");
+    const { job_id } = (await f.app.jobs!.listJobs(1))[0]!;
     await vi.waitFor(async () => {
       const detail = await f.app.processingTasks!.read(job_id);
       expect(detail.job.status).toBe("completed");
@@ -475,111 +351,8 @@ it("runs a discovery through the existing task owner with MCP/web-key attributio
   }
 }, 30000);
 
-it("supplements a candidate literature's primary PDF over HTTP MCP without overwriting", async () => {
-  const f = await fixture();
-  try {
-    const litId = randomUUID();
-    await f.app.database.putLiterature(
-      parseLiterature({
-        ...FIXTURE_LITERATURE,
-        literature_id: litId,
-        meta_literature_id: randomUUID(),
-        metadata: {
-          ...FIXTURE_LITERATURE.metadata,
-          identifiers: [{ namespace: "doi", value: "10.5555/mcp-supplement" }],
-        },
-      }),
-    );
-    expect((await f.app.library.detail(litId)).collected).toBe(false);
-    const remote = await f.connect();
-    const uploadViaMcp = async (pdf: Buffer, name: string) => {
-      const sha = createHash("sha256").update(pdf).digest("hex");
-      const begin = await remote.client.callTool({
-        name: "begin_pdf_upload",
-        arguments: {
-          literature_id: litId,
-          sha256: sha,
-          byte_size: pdf.length,
-          file_name: name,
-        },
-      });
-      expect(begin.isError, JSON.stringify(begin)).not.toBe(true);
-      const { upload_id, max_chunk_bytes } = (
-        structured(begin) as {
-          result: { upload_id: string; max_chunk_bytes: number };
-        }
-      ).result;
-      for (let offset = 0; offset < pdf.length; offset += max_chunk_bytes) {
-        const part = await remote.client.callTool({
-          name: "append_pdf_upload",
-          arguments: {
-            upload_id,
-            offset,
-            bytes_base64: pdf
-              .subarray(offset, offset + max_chunk_bytes)
-              .toString("base64"),
-          },
-        });
-        expect(part.isError, JSON.stringify(part)).not.toBe(true);
-      }
-      const done = await remote.client.callTool({
-        name: "supplement_pdf_upload",
-        arguments: { upload_id },
-      });
-      expect(done.isError, JSON.stringify(done)).not.toBe(true);
-      return (
-        structured(done) as {
-          result: {
-            batch_id: string;
-            file: {
-              literature_id: string;
-              status: string;
-              sha256: string;
-              reason: string | null;
-            };
-          };
-        }
-      ).result;
-    };
-    const pdf1 = Buffer.from(workbenchPdf("10.5555/mcp-supplement-1"));
-    const pdf2 = Buffer.from(workbenchPdf("10.5555/mcp-supplement-2"));
-    const first = await uploadViaMcp(pdf1, "paper.pdf");
-    expect(first.file).toMatchObject({
-      literature_id: litId,
-      status: "uploaded",
-      reason: null,
-    });
-    expect((await f.app.library.detail(litId)).collected).toBe(true);
-    expect(
-      await f.app.library.intakeBatches({
-        operation: "get",
-        request: { batch_id: first.batch_id },
-      }),
-    ).toMatchObject({
-      confirmation: "per-item",
-      initiated_by: "web-key",
-    });
-    const same = await uploadViaMcp(pdf1, "paper.pdf");
-    expect(same).toMatchObject({
-      batch_id: first.batch_id,
-      file: { status: "existing", sha256: first.file.sha256, reason: null },
-    });
-    const attached = await uploadViaMcp(pdf2, "paper-v2.pdf");
-    expect(attached).toMatchObject({
-      batch_id: first.batch_id,
-      file: { status: "attached", reason: null },
-    });
-    expect((await f.app.library.detail(litId)).primary_pdf?.asset.sha256).toBe(
-      first.file.sha256,
-    );
-    await remote.client.close();
-  } finally {
-    await f.close();
-  }
-}, 30000);
-
 it.each(["password", "api-key"] as const)(
-  "authenticates HTTP MCP with the Web %s, grants the full maintenance tool set, issues no Web Cookie and leaks no secret",
+  "authenticates HTTP MCP with the Web %s, grants what the highest tier may do, issues no Web Cookie and leaks no secret",
   async (credentialKind) => {
     const f = await fixture(
       undefined,
@@ -640,80 +413,22 @@ it.each(["password", "api-key"] as const)(
 
       const remote = await f.connect(secret, secret);
       const tools = (await remote.client.listTools()).tools;
-      const expectedHttpNames = [
-        ...HTTP_CORE_TOOL_NAMES.filter((n) => !NOT_ALONE.has(n)),
-        ...HTTP_DISCOVERY_TOOLS.map((t) => t.name),
-      ];
-      expect(tools.map((t) => t.name)).toEqual(expectedHttpNames);
-      for (const expected of [
-        "status",
-        "organize",
-        "export",
-        "add",
-        "more_tools",
-        "call_readonly_tool",
-        "call_write_tool",
-        "call_tool",
-      ])
-        expect(
-          tools.some((t) => t.name === expected),
-          expected,
-        ).toBe(true);
-      expect(tools.some((t) => t.name === "import_bibliography")).toBe(false);
-      const topicList = (
-        structured(
-          await remote.client.callTool({ name: "more_tools", arguments: {} }),
-        ) as { result: { topics: { topic: string; tools: string[] }[] } }
-      ).result.topics;
-      expect(topicList.find((t) => t.topic === "intake")?.tools).toContain(
-        "import_bibliography",
+      expect(tools.map((t) => t.name)).toEqual(
+        agentTools({}).map(({ tool }) => tool.name),
       );
-      const topics = topicList.flatMap((t) => t.tools);
-      for (const onDemand of [
-        "verify_catalog",
-        "configuration_status",
-        "configuration_read",
-        "source_statistics",
-        "begin_pdf_upload",
-        "supplement_pdf_upload",
-      ])
-        expect(topics, onDemand).toContain(onDemand);
-      for (const removed of [
-        "configuration_publish",
-        "configuration_credential",
-      ])
-        expect(topics, removed).not.toContain(removed);
 
       const status = await remote.client.callTool({
         name: "status",
         arguments: {},
       });
       expect(status.isError).not.toBe(true);
-      expect(structured(status)).toMatchObject({ result: { status: "ready" } });
-
-      const configStatus = await remote.client.callTool({
-        name: "configuration_status",
-        arguments: {},
-      });
-      expect(configStatus.isError).not.toBe(true);
+      expect(words(status)).toMatch(/^▌文献库可以用。/u);
 
       const created = await remote.client.callTool({
-        name: "folders_manage",
-        arguments: {
-          operation: "create",
-          request: { name: "Web-key folder", parent_id: null },
-        },
+        name: "folders",
+        arguments: { do: "create", name: "Web-key folder" },
       });
       expect(created.isError).not.toBe(true);
-
-      const verified = await remote.client.callTool({
-        name: "verify_catalog",
-        arguments: {},
-      });
-      expect(verified.isError).not.toBe(true);
-      expect(structured(verified)).toMatchObject({
-        result: { integrity: "ok", foreign_keys: "ok", hashes: "verified" },
-      });
 
       for (let i = 0; i < 12; i++) {
         const repeat = await remote.client.callTool({
@@ -769,7 +484,6 @@ it.each(["password", "api-key"] as const)(
       for (const value of [
         ...captured,
         JSON.stringify(status),
-        JSON.stringify(configStatus),
         JSON.stringify(created),
         audit,
         ...logs,

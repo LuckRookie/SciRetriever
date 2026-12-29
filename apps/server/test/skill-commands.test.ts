@@ -353,7 +353,8 @@ it("executes every import.md skill command against a synthetic production HTTP l
     };
 
     const intake = await bashBlocks(join(skill, "import.md"));
-    expect(intake).toHaveLength(7);
+    expect(intake).toHaveLength(8);
+    const [givePdf] = intake.splice(1, 1);
     const fillPlaceholders = (block: string, bid = "") =>
       block
         .replaceAll("<BID>", bid)
@@ -427,6 +428,18 @@ it("executes every import.md skill command against a synthetic production HTTP l
         ).toEqual([]);
       }
     }
+
+    // A PDF for a paper that is there; this one has it already.
+    const [paper] = await env.app.database.findLiteratureByIdentifiers([
+      { namespace: "doi", value: "10.5555/sciretriever.fixture" },
+    ]);
+    const supplement = await shell(
+      givePdf!
+        .replace("<literature_id>", paper!.literature_id)
+        .replace("<PDF 文件>", `"${join(FILES_DIR, "files/a.pdf")}"`)
+        .replace("<百分号编码的文件名>", encodeURIComponent("附件 a.pdf")),
+    );
+    expect(supplement).toMatch(/"status": ?"existing"/u);
 
     // The first import.md block runs the unified import_files.py on plain PDFs.
     expect(intake[0]).toContain("import_files.py");
@@ -505,7 +518,7 @@ it("executes every import.md skill command against a synthetic production HTTP l
 
     // MCP over Streamable HTTP + connection.py mcp --args-file.
     const argsFile = join(WORK_DIR, "mcp-args.json");
-    await writeFile(argsFile, JSON.stringify({ batch_id: lastBatch }), {
+    await writeFile(argsFile, JSON.stringify({ job: lastBatch }), {
       mode: 0o600,
     });
     const cliMcp = await execute(
@@ -516,7 +529,7 @@ it("executes every import.md skill command against a synthetic production HTTP l
         "--config-dir",
         CONFIG_DIR,
         "mcp",
-        "intake_batch_report",
+        "jobs",
         "--args-file",
         argsFile,
       ],
@@ -533,35 +546,16 @@ it("executes every import.md skill command against a synthetic production HTTP l
     await client.connect(new SdkTransportAdapter(transport));
     const listed = await client.listTools();
     expect(listed.tools.some((tool) => tool.name === "find")).toBe(true);
-    expect(
-      listed.tools.some((tool) => tool.name === "intake_batch_status"),
-    ).toBe(false);
-    const intakeTopic = await client.callTool({
-      name: "more_tools",
-      arguments: { topic: "intake" },
-    });
-    expect(
-      (
-        intakeTopic.structuredContent as {
-          result: { tools: { name: string }[] };
-        }
-      ).result.tools.map((tool) => tool.name),
-    ).toContain("intake_batch_status");
-    expect(listed.tools.some((tool) => tool.name === "more_tools")).toBe(true);
-    expect(listed.tools.some((tool) => tool.name === "call_tool")).toBe(true);
     const report = await client.callTool({
-      name: "call_tool",
-      arguments: {
-        name: "intake_batch_report",
-        arguments: { batch_id: lastBatch },
-      },
+      name: "jobs",
+      arguments: { job: lastBatch },
     });
     expect(report.isError).not.toBe(true);
     expect(
       (
         await client.callTool({
-          name: "search_library",
-          arguments: { query: { text: "Synthetic" }, limit: 20 },
+          name: "find",
+          arguments: { query: "Synthetic", limit: 20 },
         })
       ).isError,
     ).not.toBe(true);

@@ -1,9 +1,6 @@
 import { expect, it } from "vitest";
 import { parseLibrarySearchRequest } from "@sciretriever/contracts";
 import { startQueryOnlyWorkbench } from "../src/bootstrap/workbench.js";
-import { createMcpServer } from "../src/mcp/server.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   sequentialLiteratureId as id,
   withReadOnlyCatalog,
@@ -83,10 +80,6 @@ it("counts 9,999 and 10,000 exactly, limits a larger sample, and bounds selectio
         ).rejects.toMatchObject({ code: "library-sort-scope-limit" });
       const badSort = { query: full, sort: "title-desc", limit: 2 };
       const server = await startQueryOnlyWorkbench({ home, assets: new Map() });
-      const mcp = createMcpServer({ home });
-      const [hostTransport, clientTransport] =
-        InMemoryTransport.createLinkedPair();
-      const client = new Client({ name: "sorting-fixture", version: "1" });
       try {
         const http = await fetch(`${server.origin}/api/v1/query/search`, {
           method: "POST",
@@ -101,17 +94,7 @@ it("counts 9,999 and 10,000 exactly, limits a larger sample, and bounds selectio
           protocol_version: 1,
           code: "library-sort-scope-limit",
         });
-        await mcp.connect(hostTransport);
-        await client.connect(clientTransport);
-        const result = await client.callTool({
-          name: "search_library",
-          arguments: badSort,
-        });
-        expect(result.isError).toBe(true);
-        expect(JSON.stringify(result)).toContain("library-sort-scope-limit");
       } finally {
-        await client.close();
-        await mcp.close();
         await server.close();
       }
       const exact = await service.exactCount({ kind: "counts", query: full });

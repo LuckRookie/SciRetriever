@@ -1,8 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   parseKnowledgeContextBundle,
   parseKnowledgeContextRequest,
@@ -13,7 +11,6 @@ import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { archiveFixture } from "./archive-fixture.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { createMcpServer } from "../src/mcp/server.js";
 
 const id = (n: number) =>
   `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
@@ -81,25 +78,6 @@ it("serves stale mixed-context hits and gaps through HTTP, CLI and MCP without s
       });
     } finally {
       await web.close();
-    }
-    const server = createMcpServer({ home: e.home }),
-      client = new Client({ name: "stale-knowledge", version: "1" }),
-      [a, b] = InMemoryTransport.createLinkedPair();
-    try {
-      await server.connect(a);
-      await client.connect(b);
-      const result = await client.callTool({
-        name: "search_context",
-        arguments: { kind: "knowledge", request: input },
-      });
-      expect(result.isError).not.toBe(true);
-      expect(result.structuredContent).toEqual({
-        protocol_version: 1,
-        result: stale,
-      });
-    } finally {
-      await client.close();
-      await server.close();
     }
     expect((await q.indexRefreshStatus!()).request_sequence).toBe(
       status.request_sequence,

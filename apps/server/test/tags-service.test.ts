@@ -1,3 +1,5 @@
+import { createQueryApplication } from "../src/bootstrap/application.js";
+import { executeQuery } from "../src/entry/query-operations.js";
 import { expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
@@ -8,9 +10,6 @@ import {
 } from "@sciretriever/contracts";
 import { tagFixture, topicDraft } from "./tag-fixture.js";
 import type { TagModel } from "../src/tags/service.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createMcpServer } from "../src/mcp/server.js";
 const usage = { calls: 1, input_tokens: 20, output_tokens: 10 };
 // Reached 2.1 s under Full (36/12) load, too close to the 5 s default.
 it("uses two model steps, requires candidate rejection and corrected evidence, and reuses an existing alias", async () => {
@@ -152,31 +151,16 @@ it("filters primary/any/parent/aliases consistently for pages and frozen selecti
       total_count: 0,
       tag_backfill_pending: 1,
     });
-    const mcp = createMcpServer({ home: e.home }),
-      client = new Client({ name: "tags-fixture", version: "1" }),
-      [a, b] = InMemoryTransport.createLinkedPair();
+    const q = await createQueryApplication(e.home);
     try {
-      await mcp.connect(a);
-      await client.connect(b);
-      const searched = await client.callTool({
-        name: "search_library",
-        arguments: { query: { tags: { ids: [parent], mode: "any" } } },
-      });
-      expect(searched.isError).not.toBe(true);
-      expect(searched.structuredContent).toMatchObject({
-        result: { total_count: 1 },
-      });
-      const response = await client.callTool({
-        name: "tags_query",
-        arguments: { operation: "show", request: { tag_id: child } },
-      });
-      expect(response.isError).not.toBe(true);
-      expect(response.structuredContent).toMatchObject({
-        result: { tag: { tag_id: child } },
-      });
+      expect(
+        await executeQuery(q, "tags", {
+          operation: "show",
+          request: { tag_id: child },
+        }),
+      ).toMatchObject({ tag: { tag_id: child } });
     } finally {
-      await client.close();
-      await mcp.close();
+      await q.close();
     }
   } finally {
     await e.close();

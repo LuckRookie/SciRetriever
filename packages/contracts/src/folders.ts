@@ -134,18 +134,6 @@ const folderMemberBranch = obj({
     literature_ids: arr(uuid(), { min: 1, max: 1000 }),
   }),
 });
-export const FOLDERS_QUERY_TOOL_SCHEMA = discriminatedUnion("operation", [
-  folderListBranch,
-  folderDeletePreviewBranch,
-  folderExportBranch,
-]);
-export const FOLDERS_MANAGE_TOOL_SCHEMA = discriminatedUnion("operation", [
-  folderCreateBranch,
-  folderRenameBranch,
-  folderMoveBranch,
-  folderDeleteBranch,
-  folderMemberBranch,
-]);
 const FOLDER_OPERATION_SCHEMA = discriminatedUnion("operation", [
   folderListBranch,
   folderExportBranch,

@@ -1,13 +1,12 @@
+import { withActivity } from "../src/logging/activity.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it, vi } from "vitest";
 import { EMPTY_METADATA } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { runCli } from "../src/cli/main.js";
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
 
@@ -469,16 +468,8 @@ it("keeps file channels session-bound without importing groups or reusable exter
   }
 }, 30000);
 
-it("allows file sessions for all local actors and preserves real CLI/stdio bibliography entry semantics", async () => {
+it("allows file sessions for all local actors and preserves the bibliography entry semantics of the CLI and an Agent", async () => {
   const f = await fixture();
-  const host = createMcpServer({
-    home: f.home,
-    maintenance: true,
-    sharedApplications: true,
-    applicationFactory: async () => f.app,
-  });
-  const [server, transport] = InMemoryTransport.createLinkedPair(),
-    client = new Client({ name: "adhoc-fixture", version: "1" });
   try {
     for (const origin of ["web", "cli", "mcp"] as const) {
       const s = await f.app.importSessions.create(
@@ -509,20 +500,13 @@ it("allows file sessions for all local actors and preserves real CLI/stdio bibli
       home: f.home,
     });
     expect(cli.code).toBe(0);
-    await host.connect(server);
-    await client.connect(transport);
-    const mcp = await client.callTool({
-      name: "import_bibliography",
-      arguments: {
+    const result = (await withActivity({ actor: "mcp:adhoc-fixture" }, () =>
+      executeMaintenance(f.app, "import-bibliography", {
         format: "bibtex",
         content: withAttachment,
         file_name: "batch-fixture.bib",
-      },
-    });
-    expect(mcp.isError).not.toBe(true);
-    const result = (
-      mcp.structuredContent as { result: { intake_batch_id: string } }
-    ).result;
+      }),
+    )) as { intake_batch_id: string };
     expect(
       await f.app.library.intakeBatches({
         operation: "get",
@@ -553,8 +537,6 @@ it("allows file sessions for all local actors and preserves real CLI/stdio bibli
       ).toContainEqual({ kind: "metadata-only-attachment", count: 1 });
     }
   } finally {
-    await client.close();
-    await host.close();
     await f.close();
   }
 }, 30000);

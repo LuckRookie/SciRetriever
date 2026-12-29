@@ -2,7 +2,6 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, it, vi } from "vitest";
 import {
   canonicalJsonBytes,
@@ -23,7 +22,6 @@ import { SqliteDocumentStorage } from "../src/document/storage.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
@@ -709,7 +707,7 @@ it("counts draft content in cold and warm verification budgets, invalidates cont
   }
 }, 30_000);
 
-it("returns identical draft differences through Web, CLI and MCP, while refusing direct device queries and non-read MCP purposes", async () => {
+it("returns identical draft differences through Web and stdio MCP, while refusing direct device queries", async () => {
   const f = await fixture();
   const query = await createQueryApplication(f.home);
   const screen = new ProductionWorkbenchSession(null, undefined);
@@ -731,8 +729,6 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
   const [serverTransport, clientTransport] =
     InMemoryTransport.createLinkedPair();
   const local = new Client({ name: "synthetic-draft-stdio", version: "1" });
-  const remote = new Client({ name: "synthetic-draft-http", version: "1" });
-  remote.onerror = () => {};
   try {
     const request = {
       document_version_id: f.id,
@@ -824,25 +820,9 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     );
     expect(invalid.status).toBe(400);
     expect(await invalid.json()).toMatchObject({ code: "invalid-command" });
-    const transport = new StreamableHTTPClientTransport(
-      new URL("/mcp", http.origin),
-      {
-        requestInit: {
-          headers: { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}` },
-        },
-      },
-    );
-    await remote.connect(new SdkTransportAdapter(transport));
-    const rpc = await remote.callTool({
-      name: "call_tool",
-      arguments: { name: "document_inspect", arguments: args },
-    });
-    expect(rpc.isError).not.toBe(true);
-    expect(rpc.structuredContent).toEqual(envelope);
     expect(f.modelCalls).toBe(0);
     expect(f.parseCalls).toBe(1);
   } finally {
-    await remote.close();
     await local.close();
     await host.close();
     await http.close();

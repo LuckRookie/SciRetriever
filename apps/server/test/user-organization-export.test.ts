@@ -1,3 +1,4 @@
+import { executeQuery } from "../src/entry/query-operations.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5,9 +6,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, it } from "vitest";
 import {
   canonicalJsonBytes,
@@ -30,7 +28,6 @@ import {
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { LiteratureQueryService } from "../src/literature/query.js";
-import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { SCHEMA_MANIFEST } from "../src/storage/sqlite/schema.js";
 import {
   startQueryOnlyHttp,
@@ -587,7 +584,7 @@ it("releases the export snapshot on consumer failure and cancellation", async ()
   }
 });
 
-it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves Web/device read boundaries", async () => {
+it("gives the exports over the Web and in the query application alike, never to a key, and changes nothing", async () => {
   const f = await fixture();
   const screen = new ProductionWorkbenchSession(null, undefined);
   const web = await startWorkbenchHttp({
@@ -599,24 +596,6 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
     },
     query: { application: f.query },
   });
-  const entry = new URL("../dist/cli/main.js", import.meta.url).href;
-  const stdio = new StdioClientTransport({
-    command: process.execPath,
-    args: [
-      "--input-type=module",
-      "--eval",
-      "import {runCli} from " +
-        JSON.stringify(entry) +
-        "; process.exitCode=(await runCli(['mcp'],{home:process.argv[1]})).code;",
-      f.home,
-    ],
-    stderr: "pipe",
-  });
-  const local = new Client({ name: "export-stdio", version: "1" });
-  const remotes: {
-    client: Client;
-    transport: StreamableHTTPClientTransport;
-  }[] = [];
   try {
     await seed(f);
     const login = await workbenchLogin(web.origin);
@@ -652,47 +631,6 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
           body: JSON.stringify({ protocol_version: 1, request }),
         },
       );
-    await local.connect(stdio);
-    const transport = new StreamableHTTPClientTransport(
-      new URL("/mcp", web.origin),
-      {
-        requestInit: {
-          headers: { Authorization: "Bearer " + WORKBENCH_TEST_PASSWORD },
-        },
-      },
-    );
-    const client = new Client({ name: "export-http", version: "1" });
-    await client.connect(new SdkTransportAdapter(transport));
-    remotes.push({ client, transport });
-    const names = (await client.listTools()).tools.map((t) => t.name);
-    expect(names).not.toContain("folders_query");
-    expect(names).toContain("folders");
-    expect(names).toContain("more_tools");
-    expect(names).toContain("call_tool");
-    expect(names).not.toContain("filters_query");
-    // filters_query is an on-demand organize tool over HTTP (ADR 0078).
-    const organize = await client.callTool({
-      name: "more_tools",
-      arguments: { topic: "organize" },
-    });
-    expect(organize.isError).not.toBe(true);
-    expect(
-      (
-        organize.structuredContent as {
-          result: { tools: { name: string }[] };
-        }
-      ).result.tools.map((t) => t.name),
-    ).toContain("filters_query");
-    const foldersResult = await client.callTool({
-      name: "folders_query",
-      arguments: command(),
-    });
-    expect(foldersResult.isError).not.toBe(true);
-    const filtersResult = await client.callTool({
-      name: "call_tool",
-      arguments: { name: "filters_query", arguments: filterCommand },
-    });
-    expect(filtersResult.isError).not.toBe(true);
     const direct = await fetch(web.origin + "/api/v1/query/folders-export", {
       method: "POST",
       headers: {
@@ -707,30 +645,18 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
     const bytes = await readFile(join(f.home, "catalog.sqlite"));
     const wal = await readFile(join(f.home, "catalog.sqlite-wal"));
     let webFolderResult: unknown;
-    for (const [name, path, args, parse] of [
-      ["folders_query", "folders", command(), parseFolderExportPage],
-      ["filters_query", "filters", filterCommand, parseFiltersExportFile],
+    for (const [path, args, parse] of [
+      ["folders", command(), parseFolderExportPage],
+      ["filters", filterCommand, parseFiltersExportFile],
     ] as const) {
       const response = await webPost(path, args);
       expect(response.status).toBe(200);
       const rawResult = ((await response.json()) as { result: unknown }).result;
       if (path === "folders") webFolderResult = rawResult;
       const expected = withoutTime(parse(rawResult));
-      for (const client of [local, remotes[0]!.client]) {
-        const response =
-          client === remotes[0]!.client && name === "filters_query"
-            ? await client.callTool({
-                name: "call_tool",
-                arguments: { name, arguments: args },
-              })
-            : await client.callTool({ name, arguments: args });
-        expect(response.isError).not.toBe(true);
-        expect(
-          withoutTime(
-            parse((response.structuredContent as { result: unknown }).result),
-          ),
-        ).toEqual(expected);
-      }
+      expect(
+        withoutTime(parse(await executeQuery(f.query, path, args))),
+      ).toEqual(expected);
     }
     const download = await webPost("folders-export", {});
     expect(download.status).toBe(200);
@@ -754,12 +680,6 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
     expect(await readFile(join(f.home, "catalog.sqlite"))).toEqual(bytes);
     expect(await readFile(join(f.home, "catalog.sqlite-wal"))).toEqual(wal);
   } finally {
-    await local.close();
-    await stdio.close();
-    for (const remote of remotes) {
-      await remote.client.close();
-      await remote.transport.close();
-    }
     await web.close();
     await screen.close();
     await f.close();

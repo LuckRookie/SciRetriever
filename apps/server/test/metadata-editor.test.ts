@@ -1,6 +1,3 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -144,53 +141,29 @@ describe("metadata editor", () => {
         metadata_revision: before.metadata_revision + 1,
       });
       q = await createQueryApplication(home);
-      const result = await executeQuery(q, "metadata-fields", {
+      expect(
+        await executeQuery(q, "metadata-fields", { literature_id: id }),
+      ).toMatchObject({
+        fields: expect.arrayContaining([
+          expect.objectContaining({ field: "article_kind", locked: true }),
+        ]),
+      });
+      await executeMaintenance(app, "metadata-edit", {
         literature_id: id,
+        expected_revision: before.metadata_revision + 1,
+        set: [],
+        unlock: ["article_kind"],
       });
-      const server = createMcpServer({
-        home,
-        maintenance: true,
-        applicationFactory: async () => app,
-        queryFactory: () => createQueryApplication(home),
-      });
-      const [left, right] = InMemoryTransport.createLinkedPair();
-      const client = new Client({ name: "metadata-test", version: "1" });
-      try {
-        await server.connect(left);
-        await client.connect(right);
-        const read = await client.callTool({
-          name: "metadata_fields",
-          arguments: { literature_id: id },
-        });
-        expect(read.isError).not.toBe(true);
-        expect(read.structuredContent).toEqual({
-          protocol_version: 1,
-          result,
-        });
-        const unlock = await client.callTool({
-          name: "metadata_edit",
-          arguments: {
-            literature_id: id,
-            expected_revision: before.metadata_revision + 1,
-            set: [],
-            unlock: ["article_kind"],
-          },
-        });
-        expect(unlock.isError, JSON.stringify(unlock)).not.toBe(true);
-        expect(
-          (await app.metadataFields.read(id)).field_states.find(
-            (f) => f.field === "article_kind",
-          )?.locked,
-        ).toBe(false);
-        const removed = await client.callTool({
-          name: "search_library",
-          arguments: { query: { document_type: "article" } },
-        });
-        expect(removed.isError).toBe(true);
-      } finally {
-        await client.close();
-        await server.close();
-      }
+      expect(
+        (await app.metadataFields.read(id)).field_states.find(
+          (f) => f.field === "article_kind",
+        )?.locked,
+      ).toBe(false);
+      await expect(
+        executeQuery(q, "library-search", {
+          query: { document_type: "article" },
+        }),
+      ).rejects.toMatchObject({ name: "ContractValidationError" });
 
       await expect(
         executeMaintenance(app, "metadata-edit", {

@@ -1,6 +1,6 @@
 # `manuscript` 与 `suggest` 工具
 
-使用者的稿件：`manuscript` 读，`suggest` 写批注。只在有写作的服务的 HTTP 版列出；没有写作时仍可调用，回答一句“没有写作”。规格在 `docs/architecture/technical/` 的 01“核心工具与按需取用”与 11 的 3.6。
+使用者的稿件：`manuscript` 读，`suggest` 写批注。只在有写作的服务的 HTTP 版列出；没有写作时仍可调用，回答一句“没有写作”。规格在 `docs/architecture/technical/` 的 01“工具”与 11 的 3.6。
 
 - [arguments.ts](arguments.ts)：两个工具的定义；`suggest` 里嵌套的参数自己核对，全部读得懂才开始写。
 - [desk.ts](desk.ts)：向写作进程提问的唯一出口。`AgentWriting` 由库进程实现（`cli/writing-ask-ipc.ts`）；拒绝的代码在这里换成一句话，并说明只是这一条不成（`one`）、后面的也不必试（`all`），还是不知道写成没有（`unknown`）。

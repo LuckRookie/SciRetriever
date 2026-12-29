@@ -573,6 +573,9 @@ describe("get, discover and process", () => {
     const cited = await discover({ from_papers: [a], direction: "cited_by" });
     expect(cited.text).toContain("引用了它们的文献");
     expect(cited.text).toContain("已经找完");
+    expect((await discover({ from_papers: [a] })).text).toContain(
+      "引用了它们的和它们引用的文献",
+    );
     w.sources.down = true;
     const failed = await discover({ topic: "nothing answers" });
     w.sources.down = false;

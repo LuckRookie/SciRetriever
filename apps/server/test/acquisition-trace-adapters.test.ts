@@ -3,11 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
-import { createQueryApplication } from "../src/bootstrap/application.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { runCli } from "../src/cli/main.js";
 import { initializeCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
 import {
@@ -72,15 +68,7 @@ it("persists per-article attempts and reads the same safe projection through HTT
       },
     },
   });
-  const host = createMcpServer({
-    home,
-    queryFactory: () => createQueryApplication(home),
-  });
-  const [transport, clientTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "synthetic-trace", version: "1" });
   try {
-    await host.connect(transport);
-    await client.connect(clientTransport);
     const auth = await workbenchLogin(server.origin);
     const index = await fetch(server.origin, { headers: { Cookie: auth } });
     const cookie =
@@ -220,25 +208,6 @@ it("persists per-article attempts and reads the same safe projection through HTT
       (cli.value as { result: { acquisition_traces: unknown } }).result
         .acquisition_traces,
     ).toEqual(first.acquisition_traces);
-    for (const name of ["read_task", "inspect_task"]) {
-      const response = await client.callTool({
-        name,
-        arguments: { job_id: job.job_id },
-      });
-      expect(response.isError).not.toBe(true);
-      const result = (
-        response.structuredContent as {
-          result: { acquisition_traces: unknown };
-        }
-      ).result;
-      expect(
-        parseTaskSourceResults(
-          (result as { acquisition_traces: unknown; source_results?: unknown })
-            .source_results,
-        ),
-      ).toEqual(sourceResults);
-      expect(result.acquisition_traces).toEqual(first.acquisition_traces);
-    }
     expect(JSON.stringify(first.acquisition_traces)).not.toMatch(
       /https|synthetic-private|token|headers/,
     );
@@ -255,17 +224,7 @@ it("persists per-article attempts and reads the same safe projection through HTT
       parseConfigurationReadiness(configCli.value).acquisition_routes
         ?.effective,
     ).toBeNull();
-    const configMcp = await client.callTool({
-      name: "configuration_status",
-      arguments: {},
-    });
-    const config = (configMcp.structuredContent as { result: unknown }).result;
-    expect(parseConfigurationReadiness(config).acquisition_routes).toEqual(
-      parseConfigurationReadiness(configCli.value).acquisition_routes,
-    );
   } finally {
-    await client.close();
-    await host.close();
     await server.close();
     await rm(home, { recursive: true, force: true });
   }

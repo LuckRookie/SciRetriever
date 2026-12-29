@@ -39,40 +39,32 @@ const markRectsSchema = arr(
   { min: 1, max: MARK_LIMITS.rects },
 );
 export const markPdfAnchorSchema = refine(
-  obj(
-    {
-      sha256: sha256(),
-      page: int({ min: 1 }),
-      rects: markRectsSchema,
-      continued: optional(
-        obj({ page: int({ min: 1 }), rects: markRectsSchema }),
-      ),
-    },
-    { wireSignature: true },
-  ),
+  obj({
+    sha256: sha256(),
+    page: int({ min: 1 }),
+    rects: markRectsSchema,
+    continued: optional(obj({ page: int({ min: 1 }), rects: markRectsSchema })),
+  }),
   (v) =>
     v.continued && v.continued.page !== v.page + 1
       ? [{ path: "continued.page", reason: "must be page + 1" }]
       : [],
 );
 export const markDocAnchorSchema = refine(
-  obj(
-    {
-      document_version_id: uuid(),
-      start_utf8: int({ min: 0 }),
-      end_utf8: int({ min: 1 }),
-    },
-    { wireSignature: true },
-  ),
+  obj({
+    document_version_id: uuid(),
+    start_utf8: int({ min: 0 }),
+    end_utf8: int({ min: 1 }),
+  }),
   (v) =>
     v.end_utf8 <= v.start_utf8
       ? [{ path: "end_utf8", reason: "must be greater than start_utf8" }]
       : [],
 );
-export const markTargetSchema = union(
-  [obj({ pdf: markPdfAnchorSchema }), obj({ document: markDocAnchorSchema })],
-  { wireSignature: true },
-);
+export const markTargetSchema = union([
+  obj({ pdf: markPdfAnchorSchema }),
+  obj({ document: markDocAnchorSchema }),
+]);
 const markListBranch = obj({
   operation: lit("list"),
   request: obj({ literature_id: uuid() }),
@@ -129,16 +121,6 @@ const markPlaceBranch = obj({
     method: str({ min: 1, max: 4096, noControl: "tag" }),
   }),
 });
-export const MARKS_QUERY_TOOL_SCHEMA = discriminatedUnion("operation", [
-  markListBranch,
-  markExportBranch,
-]);
-export const MARKS_MANAGE_TOOL_SCHEMA = discriminatedUnion("operation", [
-  markCreateBranch,
-  markUpdateBranch,
-  markIdBranch,
-  markPlaceBranch,
-]);
 export const MARK_OPERATION_SCHEMA = discriminatedUnion("operation", [
   markListBranch,
   markExportBranch,

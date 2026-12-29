@@ -1,27 +1,18 @@
-import { DRAFT_FACT_SORTS } from "./draft-facts.js";
 import type { DiscoveryRunId, LibraryQuery } from "./index.js";
 import type { IntakeBatchId } from "./intake.js";
-import { LIBRARY_BASE_SORTS } from "./library-table.js";
-import {
-  markDocAnchorSchema,
-  markPdfAnchorSchema,
-} from "./marks-operation-schema.js";
 import { ARTICLE_KINDS, PUBLICATION_FORMS } from "./metadata-types.js";
 import {
   arr,
   bool,
   defaulted,
-  discriminatedUnion,
   enumOf,
   int,
-  lit,
   nullable,
   obj,
   optional,
   parseSchema,
   refine,
   str,
-  union,
   uuid,
   type Infer,
   type Schema,
@@ -70,20 +61,9 @@ export const LIBRARY_MATCH_LOCATIONS = [
 export type LibraryMatchLocation = (typeof LIBRARY_MATCH_LOCATIONS)[number];
 export const TEXT_LEVELS = ["draft", "proofread"] as const;
 export type TextLevel = (typeof TEXT_LEVELS)[number];
-const QUERY_SORTS = [...LIBRARY_BASE_SORTS, ...DRAFT_FACT_SORTS] as const;
-const LIBRARY_QUERY_STUB_KEY = "LibraryQuery";
-
-export const LIBRARY_QUERY_STUBS: Readonly<Record<string, string>> =
-  Object.freeze({
-    [LIBRARY_QUERY_STUB_KEY]:
-      "Same as search_library.query; fetch full definition with more_tools({tool}).",
-  });
-
 const contractNonblank = () => str({ noControl: "contract", min: 1 });
 const nullableText = () => nullable(contractNonblank());
 const yearBound = () => nullable(int({ min: 1, max: 9999 }));
-const windowCursor = () =>
-  str({ min: 1, max: 1024, pattern: /^[A-Za-z0-9_-]+$/u });
 
 const identifierSchema = obj({
   namespace: contractNonblank(),
@@ -144,14 +124,6 @@ const trailingOptionalFields = {
   match_in: optional(nullable(enumOf(LIBRARY_MATCH_LOCATIONS))),
 };
 
-type BaseQueryFields = typeof headQueryFields &
-  typeof midQueryFields & {
-    readonly discovery_run_ids: typeof discoveryRunIdsField;
-  };
-type OptionalQueryFields = typeof leadingOptionalFields &
-  typeof midOptionalFields &
-  typeof trailingOptionalFields;
-
 const checkYearOrder = (v: {
   readonly publication_year_from?: number | null | undefined;
   readonly publication_year_to?: number | null | undefined;
@@ -185,45 +157,6 @@ const _lockLibraryQuery: AssertEqual<
   LibraryQuery
 > = true;
 void _lockLibraryQuery;
-
-const partialQueryShape = {
-  ...leadingOptionalFields,
-  ...Object.fromEntries(
-    Object.entries(headQueryFields).map(([k, v]) => [
-      k,
-      optional(v as Schema<unknown>),
-    ]),
-  ),
-  intake_batch_ids: optional(intakeBatchIdsField),
-  subject_terms: optional(arr(contractNonblank())),
-  ...Object.fromEntries(
-    Object.entries(midQueryFields).map(([k, v]) => [
-      k,
-      optional(v as Schema<unknown>),
-    ]),
-  ),
-  ...midOptionalFields,
-  discovery_run_ids: optional(discoveryRunIdsField),
-  ...trailingOptionalFields,
-} as {
-  readonly [K in keyof BaseQueryFields]: Schema<
-    BaseQueryFields[K] extends Schema<infer T> ? T : never
-  > & { _presence: "optional" };
-} & {
-  readonly subject_terms: Schema<readonly string[]> & { _presence: "optional" };
-  readonly intake_batch_ids: Schema<readonly IntakeBatchId[]> & {
-    _presence: "optional";
-  };
-} & OptionalQueryFields;
-
-export const LIBRARY_QUERY_PARTIAL_SCHEMA = refine(
-  obj(partialQueryShape),
-  checkYearOrder,
-);
-export const LIBRARY_QUERY_STUB_SCHEMA = refine(
-  obj(partialQueryShape, { stubKey: LIBRARY_QUERY_STUB_KEY }),
-  checkYearOrder,
-);
 
 const STRIP_NULL_KEYS = [
   "min_material_level",
@@ -264,87 +197,3 @@ export function parseLibraryQueryFromDsl(
   }
   return Object.freeze(out);
 }
-
-const cursorSchema = nullable(str({ trim: true, min: 1 }));
-const mcpLimit = int({ min: 1, max: 100 });
-
-export const SEARCH_LIBRARY_TOOL_SCHEMA = union([
-  obj({
-    text: nullableText(),
-    limit: optional(mcpLimit),
-    cursor: optional(cursorSchema),
-    window_cursor: optional(windowCursor()),
-  }),
-  obj({
-    query: LIBRARY_QUERY_PARTIAL_SCHEMA,
-    limit: optional(mcpLimit),
-    cursor: optional(cursorSchema),
-    window_cursor: optional(windowCursor()),
-    sort: optional(
-      enumOf(["deleted-desc", ...QUERY_SORTS], {
-        description:
-          "added-* uses scope added time; missing values sort last; >10,000 rows accept indexed sorts.",
-      }),
-    ),
-  }),
-]);
-
-export const LIBRARY_COUNTS_TOOL_SCHEMA = obj({
-  query: LIBRARY_QUERY_STUB_SCHEMA,
-  window_cursor: optional(windowCursor()),
-});
-
-export const COLLECT_LITERATURES_TOOL_SCHEMA = obj({
-  selector: discriminatedUnion("kind", [
-    obj({
-      kind: lit("literatures"),
-      literature_ids: arr(uuid(), { min: 1 }),
-    }),
-    obj({
-      kind: lit("query"),
-      query: LIBRARY_QUERY_STUB_SCHEMA,
-    }),
-  ]),
-});
-
-export const ACQUIRE_PDF_PREVIEW_TOOL_SCHEMA = obj({
-  selector: discriminatedUnion("kind", [
-    obj({
-      kind: lit("literatures"),
-      literature_ids: arr(uuid(), { min: 1, max: 10000 }),
-    }),
-    obj({
-      kind: lit("query"),
-      query: LIBRARY_QUERY_STUB_SCHEMA,
-      sort: enumOf(QUERY_SORTS),
-      limit: nullable(int({ min: 1 })),
-    }),
-  ]),
-});
-
-export const SHARED_VIEW_SHOW_TOOL_SCHEMA = obj({
-  target: union([
-    obj({
-      kind: lit("literature"),
-      literature_id: uuid(),
-      location: optional(
-        union([
-          obj({ mark_id: uuid() }),
-          obj({ pdf: markPdfAnchorSchema }),
-          obj({ document: markDocAnchorSchema }),
-        ]),
-      ),
-    }),
-    obj({ kind: lit("scope"), folder_id: uuid() }),
-    obj({ kind: lit("scope"), batch_id: uuid() }),
-    obj({ kind: lit("scope"), filter_id: uuid() }),
-    obj({ kind: lit("scope"), query: LIBRARY_QUERY_STUB_SCHEMA }),
-    obj({ kind: lit("address"), address: str({ min: 1, max: 2048 }) }),
-  ]),
-  note: str({
-    noControl: "contract",
-    min: 1,
-    max: 200,
-    description: "1-200 chars",
-  }),
-});

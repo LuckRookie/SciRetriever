@@ -49,7 +49,7 @@ Owner 2026-12-24 同意把批注与修改建议提前到这一步：“加上，
 
 ## 第三步：Agent 参与
 
-Owner 2026-12-24 把这一件排在“写和读在同一页”之前，看过设计与样图后：“同意，开工”。合同见[技术正文 3.6](../../architecture/technical/11-writing.md#36-agent-参与)，工具见[产品接口](../../architecture/technical/01-product-interface.md#核心工具与按需取用)，页面见[批注](../../architecture/web/page-specs.md#批注)。
+Owner 2026-12-24 把这一件排在“写和读在同一页”之前，看过设计与样图后：“同意，开工”。合同见[技术正文 3.6](../../architecture/technical/11-writing.md#36-agent-参与)，工具见[产品接口](../../architecture/technical/01-product-interface.md#工具)，页面见[批注](../../architecture/web/page-specs.md#批注)。
 
 | 块  | 内容                                                              | 依赖   | 状态 |
 | --- | ----------------------------------------------------------------- | ------ | ---- |

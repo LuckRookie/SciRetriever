@@ -1,7 +1,4 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
-  type LibrarySearchPage,
   parseLiterature,
   parseLiteratureSearchItem,
 } from "@sciretriever/contracts";
@@ -18,7 +15,6 @@ import {
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { IntakeWithdrawalService } from "../src/literature/intake-withdrawal.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import type { DiscoveryPublication } from "../src/storage/sqlite/worker.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 
@@ -370,15 +366,12 @@ it("returns the newest evidenced batch for the specific version, ordered by crea
   }
 });
 
-it("shares collection results, business errors and search fields across CLI, MCP and HTTP", async () => {
+it("shares collection results, business errors and search fields across the operation and HTTP", async () => {
   const f = await fixture();
-  const mcp = createMcpServer({ home: f.home, maintenance: true });
-  const [host, transport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "collect-origin", version: "1" });
   let server: Awaited<ReturnType<typeof startMaintenanceWorkbench>> | undefined;
   let reader: Awaited<ReturnType<typeof startQueryOnlyWorkbench>> | undefined;
-  const call = (name: string, args: Record<string, unknown>) =>
-    client.callTool({ name, arguments: args });
+  const collectHere = (request: object) =>
+    executeMaintenance(f.app, "library-collect", request);
   try {
     for (const n of [1, 2, 3, 4]) await f.app.database.putLiterature(paper(n));
     const citation = await discoveryFixture(f.app, {
@@ -401,14 +394,6 @@ it("shares collection results, business errors and search fields across CLI, MCP
       assets: new Map(),
       port: 0,
     });
-    await mcp.connect(host);
-    await client.connect(transport);
-    expect(
-      (await client.listTools()).tools.find(
-        (tool) => tool.name === "collect_literatures",
-      )?.annotations?.readOnlyHint,
-    ).toBe(false);
-
     const origin = server.origin;
     const root = await fetch(origin);
     const cookie = root.headers.getSetCookie()[0]!.split(";")[0]!;
@@ -449,10 +434,7 @@ it("shares collection results, business errors and search fields across CLI, MCP
       sort: "title-asc",
     };
     const checkSearch = async () => {
-      const mcpPage = await call("search_library", search);
-      expect(mcpPage.isError).not.toBe(true);
-      const page = (mcpPage.structuredContent as { result: LibrarySearchPage })
-        .result;
+      const page = await f.app.library.search(search as never);
       const httpPage = await post("query/search", search);
       expect(httpPage.status).toBe(200);
       expect(await httpPage.json()).toEqual({ protocol_version: 1, page });
@@ -468,18 +450,8 @@ it("shares collection results, business errors and search fields across CLI, MCP
       discovery_origin: null,
     });
 
-    const firstWrite = await call("collect_literatures", selected(1));
-    expect(firstWrite.isError).not.toBe(true);
-    expect(firstWrite.structuredContent).toEqual({
-      protocol_version: 1,
-      result: result(1, 1),
-    });
-    const mcpWrite = await call("collect_literatures", selected(1, 2));
-    expect(mcpWrite.isError).not.toBe(true);
-    expect(mcpWrite.structuredContent).toEqual({
-      protocol_version: 1,
-      result: result(2, 1),
-    });
+    expect(await collectHere(selected(1))).toEqual(result(1, 1));
+    expect(await collectHere(selected(1, 2))).toEqual(result(2, 1));
     const httpWrite = await post(
       collect,
       {
@@ -506,11 +478,8 @@ it("shares collection results, business errors and search fields across CLI, MCP
       [selected(4, 99), "literature-not-found"],
       [{ selector: { kind: "query", query: {}, limit: 1 } }, "invalid-request"],
     ] as const) {
-      const mcpFailure = await call("collect_literatures", request);
-      expect(mcpFailure.isError).toBe(true);
-      expect(mcpFailure.structuredContent).toMatchObject({
-        protocol_version: 1,
-        result: { failure: { code } },
+      await expect((async () => collectHere(request))()).rejects.toMatchObject({
+        code,
       });
       const failure = await post(collect, request, true);
       expect(failure.status).toBeGreaterThanOrEqual(400);
@@ -539,8 +508,6 @@ it("shares collection results, business errors and search fields across CLI, MCP
       discovered_only: 1,
     });
   } finally {
-    await client.close();
-    await mcp.close();
     await reader?.close();
     await server?.close();
     await f.close();

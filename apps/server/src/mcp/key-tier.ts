@@ -79,24 +79,11 @@ export const shortOfTier = (
 export const tierNote = (key: HeldKey, advised: boolean) =>
   advised && shortOfTier(key, "network-process", "上面让做的");
 
-/** The refusal of a call that needs more than the key has, in the tool's own form. */
-export function beyondKeyTier(
-  inWords: boolean,
+/** The refusal of a call that needs more than the key has. */
+export const beyondKeyTier = (
   key: HeldKey,
   needs: AgentKeyTier,
-): CallToolResult {
-  const message = `没有做。${shortOfTier(key, needs)}`;
-  if (inWords)
-    return { isError: true, content: [{ type: "text", text: said(message) }] };
-  const structuredContent = {
-    protocol_version: 1,
-    result: {
-      failure: { code: "agent-key-tier", tier: key.tier, needs, message },
-    },
-  };
-  return {
-    isError: true,
-    content: [{ type: "text", text: JSON.stringify(structuredContent) }],
-    structuredContent,
-  };
-}
+): CallToolResult => ({
+  isError: true,
+  content: [{ type: "text", text: said(`没有做。${shortOfTier(key, needs)}`) }],
+});

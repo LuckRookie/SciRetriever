@@ -1,10 +1,7 @@
 import { expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { processorFixture } from "./processor-fixture.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
@@ -20,12 +17,10 @@ import {
 import { generatedSnapshotName } from "../src/analysis/snapshot-names.js";
 
 it(
-  "keeps labels outside snapshot identity and exposes audited rename through MCP",
+  "keeps labels outside snapshot identity and exposes audited rename",
   { timeout: 0 },
   async () => {
     const e = await processorFixture();
-    const server = createMcpServer({ home: e.home, maintenance: true });
-    const client = new Client({ name: "snapshot-names", version: "1" });
     let q: Awaited<ReturnType<typeof createQueryApplication>> | undefined;
     try {
       await e.build(e.parseRequest);
@@ -64,16 +59,13 @@ it(
         name_source: "manual",
         content_sha256: before.content_sha256,
       });
-      const [a, b] = InMemoryTransport.createLinkedPair();
-      await server.connect(a);
-      await client.connect(b);
-      const reset = await client.callTool({
-        name: "snapshot_rename",
-        arguments: { snapshot_id: created.snapshot_id, name: "" },
-      });
-      expect(reset.isError, JSON.stringify(reset)).not.toBe(true);
       const label = parseSnapshotHeader(
-        (reset.structuredContent as { result: unknown }).result,
+        await withActivity({ actor: "mcp:snapshot-names" }, () =>
+          executeMaintenance(e.app, "snapshot-rename", {
+            snapshot_id: created.snapshot_id,
+            name: "",
+          }),
+        ),
       );
       expect(label).toMatchObject({
         name: "手选 1 篇",
@@ -173,8 +165,6 @@ it(
       ).toBe("最近读过 · 1 篇");
     } finally {
       await q?.close();
-      await client.close();
-      await server.close();
       await e.close();
     }
   },

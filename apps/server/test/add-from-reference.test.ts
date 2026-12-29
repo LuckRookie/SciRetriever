@@ -1,9 +1,11 @@
+import {
+  createApplication,
+  type Application,
+} from "../src/bootstrap/application.js";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   EMPTY_METADATA,
   parseIdentifier,
@@ -15,7 +17,6 @@ import type { MetadataLookupPort } from "../src/metadata/ports.js";
 import { parseReferenceCitationMetadata } from "../src/literature/reference-citation.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { withActivity } from "../src/logging/activity.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { processorHttpAdapters } from "../src/bootstrap/workbench.js";
@@ -828,7 +829,7 @@ describe("add-from-reference (spec 6.4.15)", () => {
     }
   });
 
-  it("exposes MCP add_literatures from_reference mutually exclusive with text/lines, and CLI literature add --from-reference", async () => {
+  it("adds from a reference by its own DOI, a given one or its parsed text, with and without sources", async () => {
     const remoteObs = syntheticObservation(
       "MCP Remote Resolved Paper",
       "10.5555/remote-known",
@@ -836,86 +837,29 @@ describe("add-from-reference (spec 6.4.15)", () => {
     const f = await referenceFixture({
       external: new Map([["10.5555/remote-known", remoteObs]]),
     });
-    const host = createMcpServer({
-      home: f.e.home,
-      maintenance: true,
-      sharedApplications: true,
-      applicationFactory: async () => f.e.app,
-    });
-    const client = new Client({ name: "add-from-ref-test", version: "1.0.0" });
-    const [clientTransport, serverTransport] =
-      InMemoryTransport.createLinkedPair();
-    try {
-      await host.connect(serverTransport);
-      await client.connect(clientTransport);
-
-      // Mutual exclusion: text + from_reference rejected
-      const both = await client.callTool({
-        name: "add_literatures",
-        arguments: {
-          text: "10.5555/remote-known",
-          from_reference: {
-            literature_id: f.reading.literature_id,
-            reference_id: "2",
-          },
-        },
-      });
-      expect(both.isError).toBe(true);
-
-      // MCP add_literatures with from_reference (added via fake source)
-      const mcpAdded = await client.callTool({
-        name: "add_literatures",
-        arguments: {
-          from_reference: {
-            literature_id: f.reading.literature_id,
-            reference_id: "2",
-          },
-        },
-      });
-      expect(mcpAdded.isError).not.toBe(true);
-      const mcpPayload = mcpAdded.structuredContent as {
-        result: {
-          outcome: string;
-          literature_id: string;
-          batch_id: string | null;
-          title: string | null;
-        };
-      };
-      expect(mcpPayload.result.outcome).toBe("added");
-      expect(mcpPayload.result.batch_id).not.toBeNull();
-      expect(mcpPayload.result.title).toBe("MCP Remote Resolved Paper");
-
-      // MCP reference-without-doi error
-      const mcpNoDoi = await client.callTool({
-        name: "add_literatures",
-        arguments: {
-          from_reference: {
-            literature_id: f.reading.literature_id,
-            reference_id: "4",
-          },
-        },
-      });
-      expect(mcpNoDoi.isError).toBe(true);
-      expect(JSON.stringify(mcpNoDoi.content)).toContain(
-        "reference-without-doi",
+    const adding = (app: Application, request: Record<string, unknown>) =>
+      withActivity({ actor: "mcp:test" }, () =>
+        executeMaintenance(app, "add-from-reference", request),
       );
-
-      // MCP from_reference with optional doi on reference without parsed DOI
-      const mcpFromLinkDoi = await client.callTool({
-        name: "add_literatures",
-        arguments: {
-          from_reference: {
-            literature_id: f.reading.literature_id,
-            reference_id: "4",
-            doi: "10.5555/remote-known",
-          },
-        },
-      });
-      expect(mcpFromLinkDoi.isError).not.toBe(true);
+    try {
+      const reading = f.reading.literature_id;
       expect(
-        (mcpFromLinkDoi.structuredContent as { result: { outcome: string } })
-          .result.outcome,
-      ).toBe("in-library");
+        await adding(f.e.app, { literature_id: reading, reference_id: "2" }),
+      ).toMatchObject({
+        outcome: "added",
+        batch_id: expect.any(String),
+        title: "MCP Remote Resolved Paper",
+      });
+      await expect(
+        adding(f.e.app, { literature_id: reading, reference_id: "4" }),
+      ).rejects.toMatchObject({ code: "reference-without-doi" });
+      expect(
+        await adding(f.e.app, {
+          literature_id: reading,
+          reference_id: "4",
+          doi: "10.5555/remote-known",
+        }),
+      ).toMatchObject({ outcome: "in-library" });
 
       // Also verify executeMaintenance directly matches for linked literature_references UUID
       await f.e.app.archiveReferences.build({
@@ -952,85 +896,47 @@ describe("add-from-reference (spec 6.4.15)", () => {
         ),
       ).rejects.toMatchObject({ code: "reference-not-found" });
 
-      await client.close();
-      await host.close();
-
-      // Close fixture app and verify MCP with no configured sources (candidate -> collected, fallback, normalized DOI, invalid DOI)
-      const home = f.e.home;
-      const readingId = f.reading.literature_id;
-      const candidateId = f.candidate.literature_id;
+      // With no configured sources (candidate -> collected, fallback, normalized DOI, invalid DOI)
+      const { home } = f.e;
       await f.e.app.close();
-      const offlineHost = createMcpServer({ home, maintenance: true });
-      const offlineClient = new Client({
-        name: "add-ref-offline",
-        version: "1",
+      const offline = await createApplication(home, {
+        indexRefreshIntervalMs: null,
+        metadata: { lookup_ports: [], topic_search_ports: [] },
       });
-      const [os, oc] = InMemoryTransport.createLinkedPair();
       try {
-        await offlineHost.connect(os);
-        await offlineClient.connect(oc);
-        const collected = await offlineClient.callTool({
-          name: "add_literatures",
-          arguments: {
-            from_reference: { literature_id: readingId, reference_id: "1" },
-          },
+        expect(
+          await adding(offline, { literature_id: reading, reference_id: "1" }),
+        ).toEqual({
+          outcome: "collected",
+          literature_id: f.candidate.literature_id,
+          batch_id: null,
+          title: "Candidate Paper From Discovery",
         });
-        expect(collected.isError).not.toBe(true);
-        expect(collected.structuredContent).toEqual({
-          protocol_version: 1,
-          result: {
-            outcome: "collected",
-            literature_id: candidateId,
-            batch_id: null,
-            title: "Candidate Paper From Discovery",
-          },
+        expect(
+          await adding(offline, { literature_id: reading, reference_id: "3" }),
+        ).toMatchObject({
+          outcome: "added",
+          batch_id: expect.any(String),
+          title: "Fallback Parsed Reference Title",
         });
-        const fallback = await offlineClient.callTool({
-          name: "add_literatures",
-          arguments: {
-            from_reference: { literature_id: readingId, reference_id: "3" },
-          },
-        });
-        expect(fallback.isError).not.toBe(true);
-        expect(fallback.structuredContent).toMatchObject({
-          result: {
-            outcome: "added",
-            batch_id: expect.any(String),
-            title: "Fallback Parsed Reference Title",
-          },
-        });
-        const withDoi = await offlineClient.callTool({
-          name: "add_literatures",
-          arguments: {
-            from_reference: {
-              literature_id: readingId,
-              reference_id: "4",
-              doi: "https://doi.org/10.5555/MCP-LINK-DOI",
-            },
-          },
-        });
-        expect(withDoi.isError).not.toBe(true);
-        expect(withDoi.structuredContent).toMatchObject({
-          result: { outcome: "added", batch_id: expect.any(String) },
-        });
-        const invalidDoi = await offlineClient.callTool({
-          name: "add_literatures",
-          arguments: {
-            from_reference: {
-              literature_id: readingId,
-              reference_id: "4",
-              doi: "not-a-doi",
-            },
-          },
-        });
-        expect(invalidDoi.isError).toBe(true);
+        expect(
+          await adding(offline, {
+            literature_id: reading,
+            reference_id: "4",
+            doi: "https://doi.org/10.5555/MCP-LINK-DOI",
+          }),
+        ).toMatchObject({ outcome: "added", batch_id: expect.any(String) });
+        await expect(
+          adding(offline, {
+            literature_id: reading,
+            reference_id: "4",
+            doi: "not-a-doi",
+          }),
+        ).rejects.toThrow();
       } finally {
-        await offlineClient.close();
-        await offlineHost.close();
+        await offline.close();
       }
     } finally {
-      await client.close().catch(() => undefined);
-      await host.close().catch(() => undefined);
       await f.e.close().catch(() => undefined);
     }
   });

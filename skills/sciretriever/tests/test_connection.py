@@ -759,7 +759,7 @@ class ConnectionTests(unittest.TestCase):
 
             payload_path = self.root / "args.json"
             payload_path.write_text(
-                json.dumps({"query": {"text": 'quoted "phrase" & space'}}),
+                json.dumps({"query": 'quoted "phrase" & space'}),
                 encoding="utf-8",
             )
 
@@ -770,7 +770,7 @@ class ConnectionTests(unittest.TestCase):
                     "--config-dir",
                     str(cfg),
                     "mcp",
-                    "search_library",
+                    "find",
                     "--args-file",
                     str(payload_path),
                 ],
@@ -783,14 +783,14 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual(
                 reply["result"]["params"],
                 {
-                    "name": "search_library",
-                    "arguments": {"query": {"text": 'quoted "phrase" & space'}},
+                    "name": "find",
+                    "arguments": {"query": 'quoted "phrase" & space'},
                 },
             )
 
             # 2. --args-file - (stdin) via subprocess
             script = self._standalone_script()
-            stdin_payload = json.dumps({"query": {"text": "from-stdin"}})
+            stdin_payload = json.dumps({"query": "from-stdin"})
             res = subprocess.run(
                 [
                     sys.executable,
@@ -799,7 +799,7 @@ class ConnectionTests(unittest.TestCase):
                     "--config-dir",
                     str(cfg),
                     "mcp",
-                    "search_library",
+                    "find",
                     "--args-file",
                     "-",
                 ],
@@ -815,8 +815,8 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual(
                 reply2["result"]["params"],
                 {
-                    "name": "search_library",
-                    "arguments": {"query": {"text": "from-stdin"}},
+                    "name": "find",
+                    "arguments": {"query": "from-stdin"},
                 },
             )
 
@@ -828,7 +828,7 @@ class ConnectionTests(unittest.TestCase):
                     "--config-dir",
                     str(cfg),
                     "mcp",
-                    "search_library",
+                    "find",
                     "--args",
                     "{}",
                     "--args-file",

@@ -1,37 +1,19 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { queryProcessors } from "../src/entry/processor-operations.js";
 import { expect } from "vitest";
 import type { StoredProcessorResult } from "../src/analysis/processor.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
-import { createMcpServer } from "../src/mcp/server.js";
 export async function assertMachineReadsWebResult(
   home: string,
   expected: StoredProcessorResult,
 ) {
-  const server = createMcpServer({
-    queryFactory: () => createQueryApplication(home),
-  });
-  const client = new Client({ name: "web-result-parity", version: "1" });
-  const [a, b] = InMemoryTransport.createLinkedPair();
+  const reader = await createQueryApplication(home);
   try {
-    await server.connect(a);
-    await client.connect(b);
-    const response = await client.callTool({
-      name: "processor_query",
-      arguments: {
-        action: "read",
-        request: { result_id: expected.ref.result_id },
-      },
-    });
-    expect(response.isError).not.toBe(true);
-    expect((response.structuredContent as { result: unknown }).result).toEqual(
-      expected,
-    );
-    expect((await client.listTools()).tools.map((t) => t.name)).not.toContain(
-      "submit_processor",
-    );
+    expect(
+      await queryProcessors(reader, "read", {
+        result_id: expected.ref.result_id,
+      }),
+    ).toEqual(expected);
   } finally {
-    await client.close();
-    await server.close();
+    await reader.close();
   }
 }

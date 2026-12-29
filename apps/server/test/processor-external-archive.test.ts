@@ -1,3 +1,4 @@
+import { queryProcessors } from "../src/entry/processor-operations.js";
 import { expect, it } from "vitest";
 import {
   EXTRACTION_SCHEMA_URI,
@@ -6,10 +7,7 @@ import {
   parseProcessorInvocation,
 } from "@sciretriever/contracts";
 import { archiveFixture } from "./archive-fixture.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 it("prepares only READY corrected documents and preserves external submissions and retained evidence", async () => {
   const e = await archiveFixture();
   try {
@@ -114,8 +112,6 @@ it("prepares only READY corrected documents and preserves external submissions a
 // Reached 2.9 s under Full (36/12) load, too close to the 5 s default.
 it("exposes direct CLI/MCP archive execution and refuses retired input kinds", async () => {
   const e = await archiveFixture();
-  let client: Client | undefined,
-    server: ReturnType<typeof createMcpServer> | undefined;
   try {
     const request = {
       schema_version: 1,
@@ -155,33 +151,22 @@ it("exposes direct CLI/MCP archive execution and refuses retired input kinds", a
     expect(state.failures).toEqual([]);
     const result_id = (state.results[0] as { result: { result_id: string } })
       .result.result_id;
-    server = createMcpServer({
-      queryFactory: () => createQueryApplication(e.home),
-    });
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    client = new Client({ name: "archive-processor-fixture", version: "1" });
-    await server.connect(a);
-    await client.connect(b);
-    const response = await client.callTool({
-      name: "processor_query",
-      arguments: { action: "read", request: { result_id } },
-    });
-    expect(response.isError).not.toBe(true);
-    expect(response.structuredContent).toMatchObject({
-      result: { outcomes: { incomplete: 1 }, freshness: { state: "current" } },
-    });
-    const filtered = await client.callTool({
-      name: "processor_query",
-      arguments: { action: "results", request: { stale: true } },
-    });
-    expect(filtered.isError).not.toBe(true);
-    expect(filtered.structuredContent).toMatchObject({
-      result: { items: [] },
-    });
+    const reader = await createQueryApplication(e.home);
+    try {
+      expect(
+        await queryProcessors(reader, "read", { result_id }),
+      ).toMatchObject({
+        outcomes: { incomplete: 1 },
+        freshness: { state: "current" },
+      });
+      expect(
+        await queryProcessors(reader, "results", { stale: true }),
+      ).toMatchObject({ items: [] });
+    } finally {
+      await reader.close();
+    }
     expect(e.modelCalls).toBe(0);
   } finally {
-    await client?.close();
-    await server?.close();
     await e.close();
   }
 }, 30_000);

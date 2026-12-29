@@ -114,7 +114,6 @@ export {
   DEFAULT_CONTEXT_BUDGET,
   KNOWLEDGE_CONTEXT_REQUEST_SCHEMA,
   MATERIAL_CONTEXT_REQUEST_SCHEMA,
-  SEARCH_CONTEXT_TOOL_SCHEMA,
   parseMaterialContextRequest,
 } from "./retrieval-context-request.js";
 

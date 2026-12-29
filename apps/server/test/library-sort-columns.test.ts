@@ -3,14 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  LIBRARY_SORTS,
   type IntakeOrigin,
   type LibrarySort,
   type LiteratureSearchItem,
 } from "@sciretriever/contracts";
 import { describe, expect, it } from "vitest";
 import { LiteratureQueryService } from "../src/literature/query.js";
-import { QUERY_TOOLS } from "../src/mcp/tools.js";
 import {
   CURRENT_CATALOG_CONFIG,
   initializeCurrentCatalog,
@@ -668,15 +666,6 @@ describe("library table sorts, row fields, >10k limits, and added-at migration",
         );
         expect(row?.added_at, label).toBe(expectedAddedAt);
       }
-
-      // MCP search_library enum exposes every LibrarySort + deleted-desc.
-      const searchTool = QUERY_TOOLS.find((t) => t.name === "search_library");
-      const sortEnum = (
-        searchTool?.inputSchema as {
-          anyOf?: Array<{ properties?: { sort?: { enum?: string[] } } }>;
-        }
-      )?.anyOf?.[1]?.properties?.sort?.enum;
-      expect(sortEnum).toEqual(["deleted-desc", ...LIBRARY_SORTS]);
     } finally {
       db.close();
       await worker.close();

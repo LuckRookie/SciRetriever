@@ -1,3 +1,4 @@
+import { agentTools } from "../src/mcp/agent-tools.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
@@ -11,7 +12,6 @@ import {
 } from "../src/literature/import-adapters.js";
 import { decodeBibliography } from "../src/literature/bibliography-import.js";
 import { ImportSessionService } from "../src/entry/import-sessions.js";
-import { MAINTENANCE_TOOLS, QUERY_TOOLS } from "../src/mcp/tools.js";
 import { IMPORT_FORMATS } from "../../web/src/app/data/imports.js";
 import { INTAKE_TABS } from "../../web/src/app/features/intake/Intake.js";
 
@@ -308,9 +308,7 @@ it("aligns every intake pathway across Web, Agent (MCP or skill script) and skil
   const repo = resolve(import.meta.dirname, "../../..");
   const read = (p: string) => readFileSync(join(repo, p), "utf8");
   const skillDoc = (f: string) => read(`skills/sciretriever/${f}`);
-  const mcp = new Map(
-    [...QUERY_TOOLS, ...MAINTENANCE_TOOLS].map((t) => [t.name, t]),
-  );
+  const mcp = new Map(agentTools({}).map(({ tool }) => [tool.name, tool]));
   const webTabs = new Set<string>(INTAKE_TABS.map((t) => t.id));
   const webFormats = new Set<string>(IMPORT_FORMATS.map((f) => f.value));
   const adapters = importAdapters();
@@ -326,18 +324,13 @@ it("aligns every intake pathway across Web, Agent (MCP or skill script) and skil
     },
   };
 
-  // 1. Bibliography formats: adapter, Web IMPORT_FORMATS, MCP enum, and import.md.
-  const bibProps = mcp.get("import_bibliography")!.inputSchema.properties;
-  const bibEnum = new Set(
-    (bibProps as { format: { enum: readonly string[] } }).format.enum,
-  );
+  // 1. Bibliography formats: adapter, Web IMPORT_FORMATS and import.md; `add` recognizes them itself.
   const importMd = skillDoc("import.md");
   expect(webTabs.has("files")).toBe(true);
   expect(importMd).toContain("`file_text`");
   for (const f of INTAKE_BIBLIOGRAPHY_FORMATS) {
     expect(adapters.has(f), `adapter:${f}`).toBe(true);
     expect(webFormats.has(f), `web:${f}`).toBe(true);
-    expect(bibEnum.has(f), `mcp:${f}`).toBe(true);
     expect(importMd, `skill:${f}`).toContain(f);
   }
 
@@ -357,8 +350,8 @@ it("aligns every intake pathway across Web, Agent (MCP or skill script) and skil
       "SKILL.md:浏览器扩展",
     ],
     records: [null, null, "import.md:/api/v1/intake/instructions"],
-    topic: ["search", "discover_metadata", "use.md:discover_metadata"],
-    citation: ["search", "discover_citations", "use.md:discover_citations"],
+    topic: ["search", "discover.topic", "use.md:`discover`"],
+    citation: ["search", "discover.from_papers", "use.md:`from_papers`"],
     from_reference: [
       "file:reader/pdf-link-services.ts:/api/library/add-from-reference",
       // An Agent lists the references, then adds them by their DOIs.
@@ -367,8 +360,9 @@ it("aligns every intake pathway across Web, Agent (MCP or skill script) and skil
     ],
     supplement: [
       "file:library/OperationDialog.tsx:supplementPdf",
-      "begin_pdf_upload,append_pdf_upload,supplement_pdf_upload,discard_pdf_upload",
-      "import.md:supplement_pdf_upload",
+      // The bytes do not pass through a model: the skill's program sends them.
+      "py:connection.py",
+      "import.md:/api/v1/intake/literatures/<literature_id>/pdf",
     ],
   };
   const bibSet = new Set<string>(INTAKE_BIBLIOGRAPHY_FORMATS);

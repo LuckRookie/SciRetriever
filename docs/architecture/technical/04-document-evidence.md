@@ -23,7 +23,7 @@
 - PDF 的译文页用 MuPDF 删去原文字形，再排上译文（[9.10](#910-译文页的版面)）。
 - 概览与脉络是全文的阅读层，随建档产生，不是算子结果（[第 10 节](#10-阅读层概览与脉络)）。
 - 引用固定到具体版本，以后重新解析不会改变它指向的内容（[第 4 节](#4-证据定位版本与生命周期)）。
-- 没有解析过的 PDF，Agent 用 `read` 直接读它自带的文字和页面图像（[01 核心工具](01-product-interface.md#核心工具与按需取用)）。
+- 没有解析过的 PDF，Agent 用 `read` 直接读它自带的文字和页面图像（[01 工具](01-product-interface.md#工具)）。
 
 **容易看错的**
 
@@ -803,7 +803,7 @@ interface DraftDifference {
 - 结果：`{document, segment_id, location, text_level, basis, encoding: "json-utf8", text, actual_range, total_bytes, continuation}`。`text` 是该片段差异列表（`DraftDifference[]`，可能为空）规范 JSON 的有界字节片段，不截断 UTF-8 字符；按 `continuation` 收集后再解析，可以无损读取。`location` 同片段读取，页码从 1 起。
 - 继续位置绑定版本、片段与字节位置，不能用于别的版本。
 - 版本不是初稿（`schema_version` 不是 3）时返回 `document-unsupported`；片段不存在时按请求无效拒绝。
-- HTTP 为 `POST /api/v1/query/document-draft-differences`，MCP 为 `document_inspect` 的 `draft-differences` 操作。两者共用同一合同与上限。这条 HTTP 路由只对 Web 登录开放；Agent 凭 Web 密钥经 HTTP 版 MCP 的 `document_inspect` 读取（[01 §2.4.1](01-product-interface.md#241-机器接入web-密钥)）。
+- HTTP 为 `POST /api/v1/query/document-draft-differences`，stdio 版 MCP 为 `document_inspect` 的 `draft-differences` 操作。两者共用同一合同与上限。这条 HTTP 路由只对 Web 登录开放。
 - 读取不形成初稿，不打开页面工具，不调用模型。
 
 **长文档。** 长文档（6.5）里未逐页校订的页（`unreviewed`）的文字没有经过校订：
@@ -953,7 +953,7 @@ interface DraftDifference {
 | 标签、元数据、参考文献                                                                  | 不接受。它们是建档步骤，只读校订稿（6.5）；初稿不提供，不返回缺口也不改读初稿                                                                    |
 | 整理与人工保存（6.6）                                                                   | 不接受。请求绑定 proofread ID，初稿没有，无从提交；初稿不接受人工改字（8.3）                                                                     |
 | 校订对照（`corrections`）                                                               | 不接受，返回 `document-unsupported`；初稿的差异用 8.3 的 `draft-differences` 读取                                                                |
-| 结构注释（`document_annotate`）                                                         | 不接受，返回 `document-unsupported`；初稿没有结构注释                                                                                            |
+| 结构注释（`document-annotate`）                                                         | 不接受，返回 `document-unsupported`；初稿没有结构注释                                                                                            |
 | READY 判定（6.5）                                                                       | 不变：默认文本是初稿时不成立 READY                                                                                                               |
 
 ### 8.11 补形成初稿的维护操作
@@ -1081,7 +1081,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 读取合同在 HTTP、CLI 与 MCP 上相同。
 
 - `describe` 的结果多一项 `translation`：`{target_language, state, units, translated}`。`state` 取 `none`（没有译文）、`complete`、`partial`、`same-language`、`stale`。`stale` 指这一版内容没有译文，而这篇文献在这种语言下有别的内容版本的译文。正在翻译时另有 `in_progress: true`；有译文时 `source_level` 说明译自初稿还是校订稿（9.11）。`translation`、`slice` 与 PDF 的译文接口同样带这两项。
-- 新增操作 `translation`（HTTP `/api/v1/query/document-translation`，MCP `document_inspect` 的 `translation`）：请求 `{document_version_id, section_id, limit, cursor}`，`limit` 最多 200，一页的译文合计不超过 64 KiB；返回各单元的 `{unit_id, segment_ids, translation}` 与 `state`、`target_language`、`total`、`next_cursor`，没有译文的单元 `translation` 为 null。阅读页的对照与 PDF 视图用它。
+- 新增操作 `translation`（HTTP `/api/v1/query/document-translation`，stdio 版 MCP `document_inspect` 的 `translation`）：请求 `{document_version_id, section_id, limit, cursor}`，`limit` 最多 200，一页的译文合计不超过 64 KiB；返回各单元的 `{unit_id, segment_ids, translation}` 与 `state`、`target_language`、`total`、`next_cursor`，没有译文的单元 `translation` 为 null。阅读页的对照与 PDF 视图用它。
 - `slice` 多一个可选项 `text`，取 `original`（默认）、`translation`、`bilingual`：
   - 范围仍用原文的字节位置；返回的 Markdown 由范围内的片段重新排出，结构标记（标题层级、列表符号、图注位置）与原文相同。
   - `translation`：可译单元换成译文；不翻译的内容与缺译的单元保持原文。
@@ -1101,7 +1101,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 - **阅读层**：阅读层的译文部分只有一种语言（10.5）。请求的语言与它不同时，`layers` 的 `translation`、`bilingual` 返回 `translation-unavailable`，阅读页改读原文的阅读层。
 - **当场翻译**：新增一种操作“把一篇文献翻译成某种语言”：请求 `{literature_id, target_language}`。它执行 9.3 的 `translate` 与 9.9 的 `align` 两步，用指定的语言，作为任务运行，与建档共用模型名额；输入、沿用、分批、重试、结果、发布与问题都按 9.3、9.4。已经有这种语言的完整译文时这一步跳过。没有全文时不能发起，返回原因。预估用量同建档的翻译一步。HTTP、CLI 与 MCP 都有；需要维护权限。
 - **译哪一版**：译这篇文献当前的默认文本。默认文本是初稿时只有翻译这一件事，没有 `align`，不写步骤记录，也不改变文献的状态；下面两条只适用于校订稿。
-- **入口**：维护操作 `document-translate`（HTTP `POST /api/v1/maintenance/document-translate`，CLI `archive translate <文献> --target-language <语言>`，MCP `translate_document`）。结果是 `{literature_id, target_language, outcome, state, job}`：`outcome` 为 `queued`（建了任务）或 `skipped`（这种语言已有完整译文，或原文就是这种语言，不建任务）。没有任何全文返回 `translation-needs-text`（422），默认文本是校订稿而正在建档时返回 `archive-busy`（409）。任务是一个只含翻译一步的建档任务（请求里 `translate_only` 写语言），进度与问题的看法和建档相同；运行期间文献的状态是 `ARCHIVING`。
+- **入口**：维护操作 `document-translate`（HTTP `POST /api/v1/maintenance/document-translate`，CLI `archive translate <文献> --target-language <语言>`；Agent 用 `get` 的 `what: "translation"`）。结果是 `{literature_id, target_language, outcome, state, job}`：`outcome` 为 `queued`（建了任务）或 `skipped`（这种语言已有完整译文，或原文就是这种语言，不建任务）。没有任何全文返回 `translation-needs-text`（422），默认文本是校订稿而正在建档时返回 `archive-busy`（409）。任务是一个只含翻译一步的建档任务（请求里 `translate_only` 写语言），进度与问题的看法和建档相同；运行期间文献的状态是 `ARCHIVING`。
 - **预估**：`usage-estimate` 的 `kind: "document-translate"`，请求同上，只算翻译一步，按主 PDF 的页数与翻译一步的历史（当场翻译的历史也算样本）；另给 `refusal` 与这种语言已有译文的 `state`。`kind: "parse-documents"` 的请求是 `{selector, translate?}`，按选出来还没有做完的文献估：篇数、`total_pdf_pages`，以及翻译的 token；解析本身不用模型。
 - **步骤记录按语言分开**：翻译成库默认语言的记在 `translate`；当场翻译成别的语言的记在 `translate-<语言代码的小写>`（如 `translate-ja`、`translate-zh-hant`）。对应同样分开，记在 `align` 与 `align-<语言代码的小写>`。因此再建档时 `translate` 不受当场翻译影响；建档预估不因当场翻译把这篇算作待翻译；各语言的问题各自关闭。
 - **库结构**：不变。登记表本来按语言分行；步骤记录的步骤名只检查格式（9.4）。
@@ -1114,7 +1114,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 - 同一单元的原文与译文都命中时，只算一条，按原文命中显示。合并段的译文只与它第一个叶块的原文命中归并，后面几个叶块的原文命中仍各自出现。
 - 中文、日文、韩文的索引与查询按字切分（规则 `cjk-char-v1`）：每个汉字、假名、谚文各成一个词；查询里连续的这类字按相邻的短语匹配，短语不跨标点、不跨单元。拉丁等其他文字不变。文献库的书目检索用同一规则。查询里的化学式按几种写法展开，见[检索与上下文](06-retrieval-context.md)的“检索词的写法”。
 - 索引的每一代记下建它时的切分规则与译文语言。与当前不一致时，检索结果的 `coverage` 为 `index-stale`，照常返回结果；增量刷新不消除它，要显式重建（`maintenance rebuild-index`）。启动不自动重建。改了 `[translation].target_language` 同样要重建一次。
-- 书目检索的旧行按旧规则写成，中文的部分词查不到；`rebuild-library-search`（CLI `maintenance rebuild-library-search`，HTTP 维护路由与 MCP `rebuild_library_search`，权限同重建索引）按当前规则重写全部行，元数据有改动的文献会自动按新规则重写。
+- 书目检索的旧行按旧规则写成，中文的部分词查不到；`rebuild-library-search`（CLI `maintenance rebuild-library-search`，HTTP 维护路由）按当前规则重写全部行，元数据有改动的文献会自动按新规则重写。
 - 索引状态多三项可选字段：`rule_current`（这一代是否按当前规则与译文语言建成）、`rule_reason`（`text-rule` 或 `translation-language`，一致时为 null）、`library_search_rule_current`（书目检索的行是否都已按当前规则重写）。
 
 ### 9.8 验证
@@ -1404,7 +1404,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 读取合同在 HTTP、CLI 与 MCP 上相同；只读已有的内容，不触发建档或模型调用。
 
 - `describe` 的结果多一项 `layers`：`{state, points, target_language, reason}`。`state` 取 `none`、`complete`、`stale`、`not-applicable`；`reason` 在 `not-applicable` 时为 `long-document` 或 `too-short`；`target_language` 在阅读层有译文部分时给出，否则为 null；译文文件被替换后依据的译文位置失效，是读取时的回退（见下），不影响这一项。`stale` 指这一版内容没有阅读层，而这篇文献别的内容版本有。初稿恒为 `none`。
-- 新增操作 `layers`（HTTP `/api/v1/query/document-layers`，MCP `document_read` 的 `layers`）。请求 `{document_version_id, part, text, limit, cursor}`：
+- 新增操作 `layers`（HTTP `/api/v1/query/document-layers`，stdio 版 MCP `document_read` 的 `layers`）。请求 `{document_version_id, part, text, limit, cursor}`：
   - 每条批语都带 `number`、`unit_id`、段号 `paragraph`、`statement`、`reason`、`label`、`key_terms`、`section_id` 与章节标题、`primary`、`kind`、`relations`（指向批语的目标另带它的段号，指向图表的另带类别与段号）。
   - `part: "overview"`：题名；`summary`；`primary`（主干要点，各带 `basis`：原文的那一段或那件图表，以及 `fallback`）；`keywords`：`{source, items}`，`source` 为 `author`（取自结构注释里角色为 `keywords` 的段，一段一个词，去掉“关键词”“Keywords”这一类引导的段）或 null（作者没有列，`items` 为空）；`data`（出处带段号）；`limits`；`advice`（照旧给出，`places` 的去处带章节编号、标题与段号，或图表的类别与段号）；`sections`（按章节分组：章节编号、标题、节旨与它的题，以及这一节的全部批语，不带依据）。一次给全。
   - `part: "outline"`：按批语分页，`limit` 最多 50，默认 20；每页另带这一页涉及的各节的节旨。每条批语带依据：`sentence` 给出 `unit_id`、`segment_ids`、字节范围、段号 `paragraph`、句号 `sentences` 与这几句原文；`block` 给出片段编号、类别与图注。结果的 `evidence` 列出这些依据的证据定位，与 `slice` 的相同，可以照常解析。

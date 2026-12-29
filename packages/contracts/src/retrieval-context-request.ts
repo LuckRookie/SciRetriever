@@ -158,15 +158,6 @@ export const KNOWLEDGE_CONTEXT_REQUEST_SCHEMA = refine(
   checkExplicitDocsInScope,
   { description: "explicit docs in scope.literature_ids" },
 );
-export const SEARCH_CONTEXT_TOOL_SCHEMA = discriminatedUnion(
-  "kind",
-  [
-    obj({ kind: lit("material"), request: MATERIAL_CONTEXT_REQUEST_SCHEMA }),
-    obj({ kind: lit("knowledge"), request: KNOWLEDGE_CONTEXT_REQUEST_SCHEMA }),
-  ],
-  { wireSignature: { maxLen: 2400, maxDepth: 4 } },
-);
-
 export function parseMaterialContextRequest(
   value: unknown,
 ): MaterialContextRequest {

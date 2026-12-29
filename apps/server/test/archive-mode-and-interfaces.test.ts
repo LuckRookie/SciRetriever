@@ -5,13 +5,10 @@ import {
   parseRawParseInput,
   rawParseIdentity,
 } from "@sciretriever/contracts";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { archiveFixture } from "./archive-fixture.js";
 import { SqliteArchiveTextStorage } from "../src/storage/archive-text.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeQuery } from "../src/entry/query-operations.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { runCli } from "../src/cli/main.js";
 it("uses the explicitly registered Markdown-only VLM source and exposes read-only CLI/MCP status", async () => {
   const e = await archiveFixture();
@@ -100,22 +97,6 @@ it("uses the explicitly registered Markdown-only VLM source and exposes read-onl
       }),
     ).toMatchObject({ code: 0 });
     expect(JSON.parse(out).status).toBe("READY");
-    const server = createMcpServer({ home: e.home }),
-      client = new Client({ name: "archive-fixture", version: "1" }),
-      [a, b] = InMemoryTransport.createLinkedPair();
-    try {
-      await server.connect(a);
-      await client.connect(b);
-      const response = await client.callTool({
-        name: "archive_query",
-        arguments: { operation: "status", request: { literature_id: e.id } },
-      });
-      expect(response.isError).not.toBe(true);
-      expect(JSON.stringify(response)).toContain("READY");
-    } finally {
-      await client.close();
-      await server.close();
-    }
   } finally {
     await e.close();
   }

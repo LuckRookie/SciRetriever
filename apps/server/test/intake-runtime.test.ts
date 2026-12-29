@@ -1,3 +1,5 @@
+import { withActivity } from "../src/logging/activity.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
@@ -7,8 +9,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   EMPTY_METADATA,
   parseLiterature,
@@ -21,7 +21,6 @@ import { createApplication } from "../src/bootstrap/application.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { SqliteWorkerError } from "../src/storage/sqlite/worker.js";
 import { WriteAdmissionError } from "../src/storage/write-admission.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { runCli } from "../src/cli/main.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
@@ -429,33 +428,19 @@ it("resumes an HTTP batch after a committed identity and restart, while a local 
     const local = cli.value as { intake_batch_id: string };
     expect((await f.status(local.intake_batch_id!)).state).toBe("finished");
     expect((await f.status(id)).state).toBe("running");
-    const localHost = createMcpServer({ maintenance: true, home: f.home });
-    const [localServer, localTransport] = InMemoryTransport.createLinkedPair();
-    const localClient = new Client({
-      name: "synthetic-local-bibliography",
-      version: "1",
-    });
-    try {
-      await localHost.connect(localServer);
-      await localClient.connect(localTransport);
-      const r = await localClient.callTool({
-        name: "import_bibliography",
-        arguments: {
+    const synchronous = (await withActivity(
+      { actor: "mcp:synthetic-agent" },
+      () =>
+        executeMaintenance(f.app, "import-bibliography", {
           format: "bibtex",
           content:
-            "@article{mcp,title={MCP synchronous import},doi={10.5555/local-mcp-runtime}}",
-        },
-      });
-      expect(r.isError).not.toBe(true);
-      const result = (
-        r.structuredContent as { result: { intake_batch_id: string } }
-      ).result;
-      expect((await f.status(result.intake_batch_id)).state).toBe("finished");
-      expect((await f.status(id)).progress!.processed_items).toBe(checkpoint);
-    } finally {
-      await localClient.close();
-      await localHost.close();
-    }
+            "@article{agent,title={Synchronous import},doi={10.5555/local-agent-runtime}}",
+        }),
+    )) as { intake_batch_id: string };
+    expect((await f.status(synchronous.intake_batch_id)).state).toBe(
+      "finished",
+    );
+    expect((await f.status(id)).progress!.processed_items).toBe(checkpoint);
     await f.restart(true);
     await until(async () => (await f.status(id)).state === "finished");
     expect(await f.status(id)).toMatchObject({
@@ -875,51 +860,28 @@ it("streams a PDF larger than 16 MiB via authenticated Web, shares the local-day
   }
 }, 60_000);
 
-it("keeps CLI and official stdio MCP upload receipts while streaming PDFs above 16 MiB into separate daily batches", async () => {
+it("keeps the upload receipts of the CLI and of an Agent while streaming PDFs above 16 MiB into separate daily batches", async () => {
   const f = await fixture();
-  const host = createMcpServer({
-    maintenance: true,
-    home: f.home,
-    applicationFactory: async () => f.app,
-    sharedApplications: true,
-  });
-  const [serverTransport, clientTransport] =
-    InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "synthetic-intake-runtime", version: "1" });
   try {
-    await host.connect(serverTransport);
-    await client.connect(clientTransport);
     await f.app.database.putLiterature(parseLiterature(FIXTURE_LITERATURE));
     const pdf = largePdf(),
       sha = createHash("sha256").update(pdf).digest("hex");
-    const call = async (name: string, args: Record<string, unknown>) => {
-      const r = await client.callTool({ name, arguments: args });
-      expect(r.isError, JSON.stringify(r)).not.toBe(true);
-      return (r.structuredContent as { result: Record<string, unknown> })
-        .result;
-    };
     const allocation = vi.spyOn(Buffer, "alloc");
-    const begin = await call("begin_pdf_upload", {
-      literature_id: FIXTURE_LITERATURE.literature_id,
-      byte_size: pdf.length,
-      sha256: sha,
-    });
+    const receipt = (await withActivity({ actor: "mcp:synthetic-agent" }, () =>
+      f.app.maintenance!.ingestPdfStream({
+        literature_id: FIXTURE_LITERATURE.literature_id,
+        size_bytes: pdf.length,
+        sha256: sha,
+        chunks: (async function* () {
+          for (let offset = 0; offset < pdf.length; offset += 1024 * 1024)
+            yield pdf.subarray(offset, offset + 1024 * 1024);
+        })(),
+      }),
+    )) as unknown as Record<string, unknown>;
     expect(allocation.mock.calls.some(([size]) => size > 1024 * 1024)).toBe(
       false,
     );
     allocation.mockRestore();
-    const chunkSize = Number(begin.max_chunk_bytes);
-    for (let offset = 0; offset < pdf.length; offset += chunkSize)
-      await call("append_pdf_upload", {
-        upload_id: begin.upload_id,
-        offset,
-        bytes_base64: pdf
-          .subarray(offset, offset + chunkSize)
-          .toString("base64"),
-      });
-    const receipt = await call("commit_pdf_upload", {
-      upload_id: begin.upload_id,
-    });
     expect(Object.keys(receipt).sort()).toEqual([
       "asset_id",
       "created",
@@ -961,8 +923,6 @@ it("keeps CLI and official stdio MCP upload receipts while streaming PDFs above 
     ).toBe(2);
   } finally {
     vi.restoreAllMocks();
-    await client.close();
-    await host.close();
     await f.close();
   }
 }, 90_000);

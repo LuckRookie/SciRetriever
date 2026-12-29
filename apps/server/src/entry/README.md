@@ -17,7 +17,6 @@
 - [manual-pdf.ts](manual-pdf.ts)：旧 PDF 维护入口的 receipt 适配；显式字节和流都委托入库文件通道，不另做发布。旧入口保留已有主 PDF 的冲突响应，新补 PDF 接口用文件状态返回 existing/conflict。
 - [capture.ts](capture.ts)、[capture-follow-up.ts](capture-follow-up.ts)、[capture-helpers.ts](capture-helpers.ts)：凭 Web 密钥接入的单篇网页入库、只读身份预览、按日开放批次、幂等接纳、已有元数据任务补全与收藏后可选自动获取 PDF / 解析全文（`follow_up`）；不接收浏览器 Cookie 或自定义 provenance，页面 URL 只作为原始数据。文件清单统一保存在批次下，[import-files.ts](import-files.ts) 拥有流式接收、哈希重放、磁盘保护、PDF 验收、metadata CAS 与不可变发布，[capture-helpers.ts](capture-helpers.ts) 另提供普通页面文件在途交付跟踪与无标识页面恢复重建。
 - [intake-digest.ts](intake-digest.ts)：入库与单篇收藏共用的规范 JSON hash 和稳定编号格式，保持既有重放键不变。
-- [library-transfer.ts](library-transfer.ts)：目录所有的原始材料有界读取与书目导出；调用既有文件校验和编码 owner，不接受任意服务器路径。
 - [discovery.ts](discovery.ts)、[topic-discovery.ts](topic-discovery.ts)：引用扩展与主题发现操作。主题发现先在短事务中以 `RUNNING` 创建 Run 并关联入库批次，再按段在 `writeMetadataSegment` 内随书目接纳分段登记结果与原因（段间让出写许可），末尾只做一次短事务写入来源结果并切换完成状态；中途失败、取消或退出时该轮停留在未完成状态（`RUNNING` / `INTERRUPTED`）对读者隔离，重跑新起一轮。
 - [pdf-acquisition.ts](pdf-acquisition.ts)：单目标 PDF 获取入口。
 - [database-completion.ts](database-completion.ts)、[completion-execution.ts](completion-execution.ts)：数据库范围冻结与批次补全。处理名额（`max_concurrency`）仅用于 Browser 之前的快渠道；需转交 Browser 时立即让出名额，按冻结目标顺序经任务内队列交由 [browser-scheduler.ts](browser-scheduler.ts)，全部目标结算后才结束，取消/暂停作用于排队项。软件条目在目标冻结后、进入任何自动获取渠道前直接按 `skipped`（`software-item`）落定，不进入 Browser，也不写自动获取已穷尽。实际完成解析的 completed 条目保留单篇完整 receipt（含独立 draft 结果）；初稿失败仍按原始解析的成功结果计数。PDF 补全与旧报告没有 receipt 字段时仍合法，报告不落库。
@@ -43,7 +42,7 @@ CLI/MCP/HTTP 只适配请求；供应商协议、材料验收和事实写入仍�
 
 入库批次读取（intake-batches）、批次改名（intake-batch-rename）、范围词频（library-facets）与 PDF 预览（acquire-pdf-preview）复用 Literature/SQLite owner。PDF 任务创建在 catalog admission 内固定成员：query 按筛选、排序排除已有/无法获取项并应用 limit；literatures 保留全部显式 ID，包括已有 PDF 和无法获取项，并在执行时允许清除无法获取标记后重试。scope 保存原选择器与 disjoint 计数；任务详情和列表读取同一 scope。
 
-批次和报告的 full_text 按论文现算，estimates 给出获取 PDF 与解析的版本数；不写入批次事实。create_task 的 parse-documents 包装复用既有解析目标与队列，只选择有主 PDF、缺当前部署 profile 原始解析的版本（带 `translate` 时还有缺完整译文的）；创建不执行、不另建入库批次。HTTP 列文件夹调用 FolderService 的 list，不套用批次归属。
+批次和报告的 full_text 按论文现算，estimates 给出获取 PDF 与解析的版本数；不写入批次事实。建任务的 parse-documents 包装复用既有解析目标与队列，只选择有主 PDF、缺当前部署 profile 原始解析的版本（带 `translate` 时还有缺完整译文的）；创建不执行、不另建入库批次。HTTP 列文件夹调用 FolderService 的 list，不套用批次归属。
 
 预览与确认每次只解码一遍分段；HTTP 准入与紧随其后的后台确认共用此次准备结果，进入执行后即释放缓存引用，重启与重试按持久化分段重新准备。分组校验共用当前链和已完成深度表，不逐层复制集合。
 

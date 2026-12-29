@@ -317,35 +317,6 @@ export function browseQuery(q: LibraryQuery): LibraryQuery {
     ? { ...q, collection_scope: "collected" }
     : q;
 }
-export function applyBrowseQueryArgs(
-  args: Record<string, unknown>,
-  toolName?: string,
-): unknown {
-  if (Object.hasOwn(args, "request")) return args.request;
-  if (
-    toolName !== undefined &&
-    toolName !== "library_counts" &&
-    !(toolName === "library_exact_count" && args.kind === "counts")
-  )
-    return args;
-  if (
-    !Object.hasOwn(args, "query") ||
-    !args.query ||
-    typeof args.query !== "object" ||
-    Array.isArray(args.query)
-  )
-    return args;
-  const parsed = parseLibrarySearchRequest({ query: args.query }).query;
-  const effective = browseQuery(parsed);
-  if (effective.collection_scope === parsed.collection_scope) return args;
-  return {
-    ...args,
-    query: {
-      ...(args.query as Record<string, unknown>),
-      collection_scope: effective.collection_scope,
-    },
-  };
-}
 export function queryFingerprint(query: LibraryQuery): string {
   const contains = (value: string | null) =>
     value === null ? null : normalizeQueryText(value);

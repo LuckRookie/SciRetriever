@@ -297,7 +297,7 @@ async function resolve(f: Fixture, evidence: EvidenceRef) {
   });
 }
 
-it("reports stale default CAS consistently through Web, CLI and MCP and accepts their retry with the draft revision", async () => {
+it("reports stale default CAS consistently through Web and the operation and accepts their retry with the draft revision", async () => {
   const f = await coreProcessingFixture({ offline: true });
   const queryApp = await createQueryApplication(f.home);
   const screen = new ProductionWorkbenchSession(null, undefined);
@@ -371,12 +371,11 @@ it("reports stale default CAS consistently through Web, CLI and MCP and accepts 
       protocol_version: 1,
       code: "publication-conflict",
     });
-    const denied = await client.callTool({
-      name: "document_publish_proofread",
-      arguments: request,
+    const publish = (value: object) =>
+      executeMaintenance(f.app, "document-publish-proofread", value);
+    await expect(publish(request)).rejects.toMatchObject({
+      code: "publication-conflict",
     });
-    expect(denied.isError).toBe(true);
-    expect(JSON.stringify(denied)).toContain("publication-conflict");
     const material = {
       literature_id: request.literature_id,
       asset_id: f.asset.asset_id,
@@ -406,25 +405,10 @@ it("reports stale default CAS consistently through Web, CLI and MCP and accepts 
     expect(await accepted.json()).toMatchObject({
       result: { default_updated: true, default_revision: 2 },
     });
-    const again = await client.callTool({
-      name: "document_publish_proofread",
-      arguments: retry,
+    expect(await publish(retry)).toMatchObject({
+      default_updated: true,
+      default_revision: 2,
     });
-    expect(again.isError).not.toBe(true);
-    expect(again.structuredContent).toMatchObject({
-      result: { default_updated: true, default_revision: 2 },
-    });
-    const tools = (await client.listTools()).tools;
-    const description = tools.find(
-      (tool) => tool.name === "document_publish_proofread",
-    )!.description;
-    for (const term of [
-      "expected_default_revision",
-      "draft",
-      "publication-conflict",
-      "document_inspect/default",
-    ])
-      expect(description).toContain(term);
     expect(f.modelCalls).toBe(calls);
     expect(f.parseCalls).toBe(parses);
   } finally {

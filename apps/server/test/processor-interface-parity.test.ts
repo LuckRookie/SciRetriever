@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it } from "vitest";
 import {
   parseProcessorInvocation,
@@ -16,10 +14,9 @@ import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { SqliteProcessorStorage } from "../src/storage/processor-results.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { queryProcessors } from "../src/entry/processor-operations.js";
 
-it("reassembles results larger than the MCP response budget through HTTP and MCP, with fixed hashes and complete export envelopes", async () => {
+it("reassembles results larger than one answer through HTTP and the operation, with fixed hashes and complete export envelopes", async () => {
   const env = await coreProcessingFixture();
   const store = new SqliteProcessorStorage(
     env.app.database,
@@ -28,13 +25,6 @@ it("reassembles results larger than the MCP response budget through HTTP and MCP
   );
   const query = await createQueryApplication(env.home);
   const web = await startQueryOnlyHttp({ application: query });
-  const mcp = createMcpServer({
-    queryFactory: () => createQueryApplication(env.home),
-  });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "processor-transfer-test", version: "1" });
-  await mcp.connect(a);
-  await client.connect(b);
   try {
     const material = await env.app.documentRead.materialEvidence({
       literature_id: env.parseRequest.literature_id,
@@ -145,14 +135,6 @@ it("reassembles results larger than the MCP response budget through HTTP and MCP
     expect(((await httpRelated.json()) as { result: unknown }).result).toEqual(
       related,
     );
-    const mcpRelated = await client.callTool({
-      name: "processor_query",
-      arguments: { action: "results", request: relatedRequest },
-    });
-    expect(mcpRelated.isError).not.toBe(true);
-    expect(
-      (mcpRelated.structuredContent as { result: unknown }).result,
-    ).toEqual(related);
     expect(
       await queryProcessors(query, "results", { literature_id: randomUUID() }),
     ).toEqual({ items: [], next_after: null });
@@ -162,14 +144,6 @@ it("reassembles results larger than the MCP response budget through HTTP and MCP
     expect(processorResultBytes(large.result).length).toBeLessThan(
       8 * 1024 * 1024,
     );
-    const read = await client.callTool({
-      name: "processor_query",
-      arguments: {
-        action: "read",
-        request: { result_id: large.ref.result_id },
-      },
-    });
-    expect(read.isError).toBe(true);
     const transports = {
       http: async (request: ProcessorTransferRequest) => {
         const r = await fetch(`${web.origin}/api/v1/query/processors`, {
@@ -184,17 +158,8 @@ it("reassembles results larger than the MCP response budget through HTTP and MCP
         expect(r.status).toBe(200);
         return ((await r.json()) as { result: unknown }).result;
       },
-      mcp: async (request: ProcessorTransferRequest) => {
-        const r = await client.callTool({
-          name: "processor_query",
-          arguments: { action: "transfer", request: { ...request } },
-        });
-        expect(r.isError, JSON.stringify(r)).not.toBe(true);
-        expect(Buffer.byteLength(JSON.stringify(r))).toBeLessThan(
-          4 * 1024 * 1024,
-        );
-        return (r.structuredContent as { result: unknown }).result;
-      },
+      operation: (request: ProcessorTransferRequest) =>
+        queryProcessors(query, "transfer", { ...request }),
     };
     for (const [name, transport] of Object.entries(transports)) {
       for (const format of ["result", "json", "csv", "markdown"] as const) {
@@ -273,11 +238,11 @@ it("reassembles results larger than the MCP response budget through HTTP and MCP
       { ...request, continuation: first.next, ...large.ref },
       { ...request, content_sha256: "0".repeat(64) },
     ]) {
-      const response = await client.callTool({
-        name: "processor_query",
-        arguments: { action: "transfer", request: invalid },
-      });
-      expect(response.isError).toBe(true);
+      const refusal = await queryProcessors(query, "transfer", invalid).then(
+        () => null,
+        (error: { code: string }) => error.code,
+      );
+      expect(refusal).toEqual(expect.any(String));
       const http = await fetch(`${web.origin}/api/v1/query/processors`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -287,10 +252,7 @@ it("reassembles results larger than the MCP response budget through HTTP and MCP
           request: invalid,
         }),
       });
-      const code = (
-        response.structuredContent as { result: { failure: { code: string } } }
-      ).result.failure.code;
-      expect((await http.json()) as unknown).toMatchObject({ code });
+      expect((await http.json()) as unknown).toMatchObject({ code: refusal });
     }
     await expect(
       queryProcessors(query, "transfer", request, AbortSignal.abort()),
@@ -303,8 +265,6 @@ it("reassembles results larger than the MCP response budget through HTTP and MCP
     expect(env.parseCalls).toBe(0);
     expect(await env.app.jobs!.listJobs(10)).toHaveLength(0);
   } finally {
-    await client.close();
-    await mcp.close();
     await web.close();
     await query.close();
     await store.close();

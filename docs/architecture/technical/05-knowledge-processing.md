@@ -1102,7 +1102,7 @@ Agent 的分层读取（需求[用2](../requirements.md#用2-agent-取用知识)
 
 按资料取用时，Agent 先取这份资料的概览，再取脉络，需要时再进原文（需求[用2](../requirements.md#用2-agent-取用知识)、8.16）。概览与脉络各自仍按上面四层读取。
 
-**按资料的阅读读取（目标，尚未实现）。** 下面十个操作与 8.13 的能力报告都没有实现：没有 `material-reading` 路由，也没有 `material_reading` 工具（与[统一产品接口](01-product-interface.md)的“目标（尚未实现）”一致）。现行阅读页的概览与脉络读取已存的阅读层，Agent 经 MCP `document_read` 的 `layers` 操作读取。
+**按资料的阅读读取（目标，尚未实现）。** 下面十个操作与 8.13 的能力报告都没有实现：没有 `material-reading` 路由，也没有 `material_reading` 工具（与[统一产品接口](01-product-interface.md)的“目标（尚未实现）”一致）。现行阅读页的概览与脉络读取已存的阅读层，Agent 用 `read` 的 `part: "overview"` 读概览。
 
 阅读页对一份资料要读的内容（[阅读体验](../web/reading-experience.md)第 7 节），由下面十个读取操作给出。它们是应用层的同一组只读操作：Web 经 HTTP 调用（[统一产品接口 2.4](01-product-interface.md#24-当前只读-api)），CLI 与 MCP 调用同一组操作，得到同样的结果（[ADR 0033](../decisions/0033-machine-interfaces-cover-web-capabilities.md)）。入口与工具名见 8.13。
 
@@ -1113,7 +1113,7 @@ Agent 的分层读取（需求[用2](../requirements.md#用2-agent-取用知识)
 - 有界：列表操作的 `limit` 默认 50、最多 200，每个响应不超过 1 MiB，放不下时少给几条并给出续读位置 `next_cursor`。续读位置绑定资料、文档版本与所读结果的 ID，不能用于别的对象。
 - 证据照常携带：每个引用带文档版本、文本等级、核对依据（8.2），以及出处角标 `mark`：`{paragraph, sentences}`，按[文档与证据 3.5](04-document-evidence.md#35-分句与出处角标)的规则计算，句号算不出时 `sentences` 为 `null`。
 - 结果描述 `ResultDescriptor`：`{result_id, content_sha256, producer（算子或汇总模式的 id@版本）, method_sha256, created_at, built_on: {document_version_id, text_level}, on_read_version, freshness, method_current, coverage}`。`freshness` 是 8.4 的内容过时标记（`current` 或 `outdated`）；`on_read_version` 说明它是否建在正在读的版本上；`method_current` 说明方法是否为当前版本。过时的结果照常返回，只是这样标明。
-- 部分结果不作为“当前结果”返回。一份资料的全部结果（含部分与旧结果）仍由既有的 `literature_results` 列出。
+- 部分结果不作为“当前结果”返回。一份资料的全部结果（含部分与旧结果）仍由既有的 `literature-results` 列出。
 
 选取“当前”的概览与脉络：
 

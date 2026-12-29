@@ -619,7 +619,7 @@ Entry 编排可以并行等待不同 `Literature` 的网络、浏览器、Parser
 
 **引用扩展的运行与发布**：引用扩展写第一段时建立 DiscoveryRun 并即为 `RUNNING`，入库批次同时为 `running`。DiscoveryResult、发现原因与批次成员随各段写入（[3.1.2](#312-引用发现)），已写入的立即可读；结算只写终态（run 状态、各 Provider 的终止结果、批次的状态与结果），不再在结束时一次发布全部结果。主题搜索仍在结束时一次原子发布。
 
-**中断与结算**：任务收到中断（运行任务的进程收到 SIGTERM 或 SIGINT、停服、取消）时，中断信号传到引用与补查的 Provider HTTP 请求、段的写许可等待与来源冷却的等待；从中断到结算不超过 20 s。收尾期间再收到信号时提示并继续收尾。结算后任务、目标与批次为 `interrupted`，run 为 `INTERRUPTED`，可以用 `control_task` 的 resume（或 Web 任务页的“继续”）在同一 run 与批次上续跑。进程被 SIGKILL 时来不及结算；下次服务或写入型 CLI 启动时，按在途尝试的最新检查点结算 run 与批次。
+**中断与结算**：任务收到中断（运行任务的进程收到 SIGTERM 或 SIGINT、停服、取消）时，中断信号传到引用与补查的 Provider HTTP 请求、段的写许可等待与来源冷却的等待；从中断到结算不超过 20 s。收尾期间再收到信号时提示并继续收尾。结算后任务、目标与批次为 `interrupted`，run 为 `INTERRUPTED`，可以用 `jobs` 的 `resume`（或 Web 任务页的“继续”）在同一 run 与批次上续跑。进程被 SIGKILL 时来不及结算；下次服务或写入型 CLI 启动时，按在途尝试的最新检查点结算 run 与批次。
 
 **引用扩展的进度**：每查完一篇，它的引用结果按段与 `citation-write-checkpoint` 执行事件在同一事务里写入，最后一段记下“已查”。这些检查点按首次提交的顺序保存新发现的文献及其深度，与任务保存的种子一起足以还原待查队列与已查集合，不另建队列表。续跑时按 `task_event_target` 索引分页读取检查点，在进程外的临时 SQLite 文件里重建队列并按页取出待查项，进程内存与扩展规模无关；查询顺序与一次跑完相同（种子在前，其余按首次提交入队）。中断时正在查的那一篇最多重查一次。续跑时，旧检查点里已提交、但还没有作为结果发布的部分先幂等地补发，再接着查。续跑时 Provider 的返回与上次写到一半时不同的，保留已提交的关系，写入新的返回，记一条 `citation-response-replaced` 事件后继续，任务不因此失败。没有检查点的任务（由 `56d843ab` 及更早版本开始）续跑时从种子重新开始一轮，已提交的书目、引用与批次保留。`citation-write-checkpoint` 只供续跑读取，任务详情与事件列表不显示。
 
@@ -1556,7 +1556,7 @@ ProcessingTaskService 执行中每 500 ms 读取控制状态，可观察其它�
 显式 retry 只重新排入失败、中断及最新结算为失败跳过的目标；已完成、正常耗尽和预算耗尽不重跑。
 旧事件无 skipped_reason 时允许对带 failure 的跳过项显式重试；不改写历史事件、不迁移任务状态枚举。
 completed 仍表示本轮执行结束，不能代替目标结果判定。
-HTTP `/api/tasks`、`/api/tasks/:id`、CLI `jobs list` / `jobs inspect` 与 MCP `list_tasks` / `runtime_list_tasks` / `read_task` / `inspect_task` / `runtime_read_task` 共享同一任务进度聚合投影 `progress:{total,done,published?}`。`total` 为当前可见持久目标数；`done` 只计当前处置为 `completed`、`failed`、`skipped` 的目标；全量建档（`build-archive` 且非 `translate_only`）另带 `published`（已完成或已记录 `archive-lane1-published` 事件的篇数），无目标时均为 0。重试回到 pending 的目标不计完成，多次 attempt 不重复累计。列表与详情共用同一条 SQL 聚合与 `projectTaskProgress` 合同投影，不是新增持久化事实。
+HTTP `/api/tasks`、`/api/tasks/:id`、与 CLI `jobs list` / `jobs inspect` 共享同一任务进度聚合投影 `progress:{total,done,published?}`。`total` 为当前可见持久目标数；`done` 只计当前处置为 `completed`、`failed`、`skipped` 的目标；全量建档（`build-archive` 且非 `translate_only`）另带 `published`（已完成或已记录 `archive-lane1-published` 事件的篇数），无目标时均为 0。重试回到 pending 的目标不计完成，多次 attempt 不重复累计。列表与详情共用同一条 SQL 聚合与 `projectTaskProgress` 合同投影，不是新增持久化事实。
 生产组装和生命周期回归见 `processing-tasks.test.ts`、`processing-retry.test.ts`、
 `execution-runtime-owner.test.ts`、`mcp.test.ts`、`mcp-stdio.test.ts`；
 调用见[Agent 接口指南](../../guides/agent-interface.md)。
@@ -1565,7 +1565,7 @@ HTTP `/api/tasks`、`/api/tasks/:id`、CLI `jobs list` / `jobs inspect` 与 MCP 
 
 `source-results.ts` 中的中性合同由应用层同一个 `SourceResultAggregation` 归约器投影为任务 `source_results: TaskSourceResults` 与 `SourceStatistics`，不从当前文献状态反推历史。没有来源事件的任务返回 `availability: unrecorded`；已有记录但缺最终 PDF 结果的篇目计入 `unknown`，不伪造未获取或 Browser 成功。统计只供人判断，不改变来源选择或调度。
 
-三类元数据请求统一为 `MetadataTaskRequest`：topic 固定查询与年份，citation 固定种子、方向、深度和结果上限，lookup 固定文献 ID。准入时按当前进程对应用途冻结 `{source, scan_limit}`，显式来源列表保留其顺序；之后配置保存不改写已接纳任务。它们以 `acquire-metadata` 加工操作进入现有 job/target/attempt/queue。`POST /api/tasks` 的 `kind: metadata` 只保存，启动仍是单独动作。发现类入口提交后立即返回 `{job_id}`，不等运行结束：MCP `discover_metadata`、`discover_citations`、`lookup_metadata`（输入见[产品接口 HTTP 版 MCP](01-product-interface.md#核心工具与按需取用)）与 HTTP `/api/discovery` 保存并在服务进程里启动同一任务。进度、来源结果与新增和已在库的篇数用任务读取（10.2）。引用扩展一次接受 1–1,000 篇起点，与网页相同。书目导入保持独立，不冒充来源请求。
+三类元数据请求统一为 `MetadataTaskRequest`：topic 固定查询与年份，citation 固定种子、方向、深度和结果上限，lookup 固定文献 ID。准入时按当前进程对应用途冻结 `{source, scan_limit}`，显式来源列表保留其顺序；之后配置保存不改写已接纳任务。它们以 `acquire-metadata` 加工操作进入现有 job/target/attempt/queue。`POST /api/tasks` 的 `kind: metadata` 只保存，启动仍是单独动作。发现类入口提交后立即返回 `{job_id}`，不等运行结束：MCP `discover`（输入见[产品接口 HTTP 版 MCP](01-product-interface.md#工具)）与 HTTP `/api/discovery` 保存并在服务进程里启动同一任务。进度、来源结果与新增和已在库的篇数用任务读取（10.2）。引用扩展一次接受 1–1,000 篇起点，与网页相同。书目导入保持独立，不冒充来源请求。
 
 `metadata-source` 事件以 schema 1、record_id、target_id、source、purpose、role、unit_id 和 UTC 时间绑定一次逻辑来源调用，阶段为 started、requested、returned、rejected、observed、included、finished。Network 实际派发才写 requested；进入来源、缺配置、未启用、冷却都不能制造请求。returned 按原始 item 累加，在后续分页未结束时即可读取；included 按稳定 MetaLiterature ID 去重。observed 记录已接纳的 created/matched 身份，只在任务层计算新增与合并已有总数，同一任务的新文献后来再次命中不再算合并已有。引用主查询为 primary；解析关系目标所做的补全为 supporting，有独立请求/错误记录，但不增加独立补全或引用命中的分母。
 
@@ -1582,11 +1582,11 @@ PDF 保留原 `acquisition-attempt`；Browser 的 escalated 不算实际请求�
 
 这里的 request 是一次实际派发过网络的逻辑来源调用；来源内部分页、重定向与 HTTP 自动重试不另算一次逻辑调用。进度事件只有受限标识、枚举、时间与数字，不带 URL、正文、headers 或凭据。所有来源问题复用 `SourceProblem`：error、not-configured、credential-invalid、no-fulltext-permission；只有认证通过且有明确全文拒绝证据才可给出最后一种，裸 403 是 error。码与 HTTP 状态只放 technical_details。历史码仍只读解码，公开来源轨迹与 Browser 错误经安全投影输出。
 
-HTTP 任务详情与 task-run、CLI `jobs inspect`、MCP `read_task/inspect_task/task_run` 返回同一 source_results。统计读取为 `POST /api/v1/query/source-statistics` 与 MCP `source_statistics`。读取仅使用现有任务事件，不初始化执行 runtime、不恢复或启动任务，也不探测来源。直接测试为 `source-results`、`metadata-source-results`、`source-results-adapters`、`source-presentation` 与既有 acquisition-trace 测试。
+HTTP 任务详情与 task-run、CLI `jobs inspect` 返回同一 source_results。统计读取为 `POST /api/v1/query/source-statistics`。读取仅使用现有任务事件，不初始化执行 runtime、不恢复或启动任务，也不探测来源。直接测试为 `source-results`、`metadata-source-results`、`source-results-adapters`、`source-presentation` 与既有 acquisition-trace 测试。
 
 ### 10.2 任务详情的读取
 
-任务详情（HTTP `/api/tasks/:job_id`、CLI `jobs inspect`、MCP `read_task` / `inspect_task`）里的来源合计与事件摘要由这个任务的执行事件归约而来。执行事件只追加，所以读取是增量的，耗时与任务的记录条数无关：
+任务详情（HTTP `/api/tasks/:job_id`、CLI `jobs inspect`）里的来源合计与事件摘要由这个任务的执行事件归约而来。执行事件只追加，所以读取是增量的，耗时与任务的记录条数无关：
 
 - **进程内缓存**：每个 SQLite worker 按任务缓存归约状态与已读到的位置，最多 32 个任务；再次读取只读新增的事件。续读前核对任务的创建时间、已读前缀的条数与尾事件、catalog 身份与 schema，不符时整读重建。
 - **整读**：没有可用缓存时整读，在长请求道上分段执行，每段最多 1,000 条事件（[存储 2.5](07-versioned-storage.md#25-sqlite-连接策略)），不挡短请求；耗时与任务的事件条数成正比。

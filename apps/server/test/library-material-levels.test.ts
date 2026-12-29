@@ -283,11 +283,9 @@ it("returns consistent stored material_level across list, search, detail, and co
       expect(listById.get(litId)).toBe(level);
       const detail = await parseLiteratureDetail(await app.library.detail(id));
       expect(detail.material_level).toBe(level);
-      const mcpDetail = (await readLiteratureQuery(
-        mcpApp,
-        { literature_id: id },
-        false,
-      )) as { material_level: MaterialLevel };
+      const mcpDetail = (await readLiteratureQuery(mcpApp, {
+        literature_id: id,
+      })) as { material_level: MaterialLevel };
       expect(mcpDetail.material_level).toBe(level);
       if (id !== baseDraftLit) {
         expect(searchById.get(litId)).toBe(level);

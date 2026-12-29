@@ -2,8 +2,6 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
 import { LayeredConfigurationOwner } from "../src/configuration/account-layer.js";
 import {
@@ -17,7 +15,6 @@ import {
   sourceProbes,
 } from "../src/configuration/source-probes.js";
 import { sourceConfiguration } from "../src/configuration/sources.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { networkRequestDispatched } from "../src/network/request-activity.js";
 
 const SYSTEM_CONFIG = `
@@ -210,36 +207,6 @@ function offlineProbeSeams(hits: string[]) {
   return { configurationSeams, sourceSeams };
 }
 
-async function connectMcp(
-  owner: TypeScriptConfigurationOwner,
-  home: string,
-  systemHome: string,
-  probeSeams: ConfigurationProbeSeams,
-) {
-  const host = createMcpServer({
-    home,
-    systemHome,
-    configurationOwner: owner,
-    maintenance: true,
-    probeSeams,
-  });
-  const client = new Client({
-    name: "member-source-guard-test",
-    version: "1",
-  });
-  const [serverTransport, clientTransport] =
-    InMemoryTransport.createLinkedPair();
-  await host.connect(serverTransport);
-  await client.connect(clientTransport);
-  return {
-    client,
-    close: async () => {
-      await client.close();
-      await host.close();
-    },
-  };
-}
-
 describe("member configuration-layer guards for system sources and probes", () => {
   it("blocks member source save, selection, test, and test-all with admin-only while keeping system files byte-identical", async () => {
     const env = await createAccountHomes();
@@ -341,93 +308,10 @@ describe("member configuration-layer guards for system sources and probes", () =
     }
   });
 
-  it("returns explicit admin-only tool errors via MCP for member source mutations, source tests, and system probes", async () => {
+  it("keeps admin source save, selection, test and test-all working", async () => {
     const env = await createAccountHomes();
     const hits: string[] = [];
     const seams = offlineProbeSeams(hits);
-    const mcp = await connectMcp(
-      env.memberOwner,
-      env.memberHome,
-      env.sysHome,
-      seams.configurationSeams,
-    );
-    try {
-      const before = await env.snapshotSystemBytes();
-      const directory = await sourceConfiguration(env.memberOwner).directory();
-      const ocRow = directory.rows.find((r) => r.source === "opencitations")!;
-
-      const calls: readonly [string, Record<string, unknown>][] = [
-        [
-          "configuration_source_save",
-          {
-            source: "elsevier",
-            baseline: directory.catalog_revision,
-            parameters: { action: "keep" },
-            credentials: [
-              { field: "api_key", action: "replace", value: "member-key" },
-            ],
-            test_after_save: false,
-          },
-        ],
-        [
-          "configuration_source_selection",
-          {
-            domain: "metadata",
-            baseline: directory.catalog_revision,
-            selection: { mode: "custom", providers: ["openalex"] },
-          },
-        ],
-        [
-          "configuration_source_test",
-          {
-            source: "opencitations",
-            source_revision: ocRow.source_revision,
-            request_id: randomUUID(),
-          },
-        ],
-        [
-          "configuration_source_test_all",
-          {
-            catalog_revision: directory.catalog_revision,
-            request_id: randomUUID(),
-            scope: "configured",
-          },
-        ],
-        [
-          "configuration_probe",
-          { owner: "search", target: null, image: false },
-        ],
-        ["configuration_probe", { owner: "proxy", target: null, image: false }],
-      ];
-
-      for (const [name, args] of calls) {
-        const res = await mcp.client.callTool({ name, arguments: args });
-        expect(res.isError, name).toBe(true);
-        expect(res.structuredContent, name).toMatchObject({
-          result: { failure: { code: "unknown-tool" } },
-        });
-      }
-
-      const after = await env.snapshotSystemBytes();
-      expect(after.config.equals(before.config)).toBe(true);
-      expect(after.credentials.equals(before.credentials)).toBe(true);
-      expect(hits).toEqual([]);
-    } finally {
-      await mcp.close();
-      await env.close();
-    }
-  });
-
-  it("keeps admin source save, selection, test, test-all, and MCP source save working", async () => {
-    const env = await createAccountHomes();
-    const hits: string[] = [];
-    const seams = offlineProbeSeams(hits);
-    const mcp = await connectMcp(
-      env.adminOwner,
-      env.sysHome,
-      env.sysHome,
-      seams.configurationSeams,
-    );
     try {
       const adminSources = sourceConfiguration(env.adminOwner);
       const probes = sourceProbes(adminSources, undefined, seams.sourceSeams);
@@ -472,30 +356,7 @@ describe("member configuration-layer guards for system sources and probes", () =
       });
       expect(allTickets.tickets.length).toBeGreaterThan(0);
       await probes.settle();
-
-      const dAfter = await adminSources.directory();
-      const mcpSaved = await mcp.client.callTool({
-        name: "configuration_source_save",
-        arguments: {
-          source: "elsevier",
-          baseline: dAfter.catalog_revision,
-          parameters: { action: "keep" },
-          credentials: [
-            {
-              field: "api_key",
-              action: "replace",
-              value: "admin-mcp-elsevier-key",
-            },
-          ],
-          test_after_save: false,
-        },
-      });
-      expect(mcpSaved.isError).toBe(true);
-      expect(mcpSaved.structuredContent).toMatchObject({
-        result: { failure: { code: "unknown-tool" } },
-      });
     } finally {
-      await mcp.close();
       await env.close();
     }
   });

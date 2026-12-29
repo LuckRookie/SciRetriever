@@ -141,7 +141,7 @@
 ## 3. 最近阅读记录
 
 - 表 `reading_history`：`literature_id` 主键，`last_opened_at`，`open_count`（至少 1）。文献删除时级联删除。
-- 只在明确的“打开”操作时写入：Web 在使用者打开一篇文献的阅读页时调用一次，在已打开的文献之间切换标签不记；MCP 为 `reading_open`。查询、读取全文和读取批注都不写它。
+- 只在明确的“打开”操作时写入：Web 在使用者打开一篇文献的阅读页时调用一次，在已打开的文献之间切换标签不记。Agent 读一篇不算打开。查询、读取全文和读取批注都不写它。
 - 写入时 `last_opened_at` 只前进不后退，`open_count` 加一。
 - 筛选 `recently_opened: true` 取最近 30 天内打开过、且满足其它条件的文献，计数最多显示 100；排序 `opened-desc` 按最近打开时间。
 - 它是使用者的阅读足迹，不是文献事实，不影响文献状态和检索投影，也不把文献池里的文献加入文献库；“最近读过”因此包含打开过的这类文献（[查询 2.1.1](06-retrieval-context.md#211-libraryquery)）。
@@ -180,10 +180,10 @@
 
 **入口。** 与文件夹相同的形式：
 
-| 能力     | Web              | MCP              | HTTP（Web 登录）                   |
-| -------- | ---------------- | ---------------- | ---------------------------------- |
-| 读、导出 | 文献库“筛选”菜单 | `filters_query`  | `POST /api/v1/query/filters`       |
-| 写       | 文献库“筛选”菜单 | `filters_manage` | `POST /api/v1/maintenance/filters` |
+| 能力     | Web              | HTTP（Web 登录）                   |
+| -------- | ---------------- | ---------------------------------- |
+| 读、导出 | 文献库“筛选”菜单 | `POST /api/v1/query/filters`       |
+| 写       | 文献库“筛选”菜单 | `POST /api/v1/maintenance/filters` |
 
 **浏览器中已有筛选的导入。** schema 18 之前，保存的筛选只存在浏览器的 `localStorage`（键 `sciretriever:react:sciretriever:library-views:v1:<catalog>`，最多 50 项）。这些旧数据只由使用者在 Web 上明确导入，不自动搬迁：
 
@@ -388,18 +388,18 @@
 
 Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副本。能做什么由入口和授权决定：
 
-| 入口与授权                | 文件夹                                           | 阅读记录             | 批注与笔记                                      | 文献笔记                      |
-| ------------------------- | ------------------------------------------------ | -------------------- | ----------------------------------------------- | ----------------------------- |
-| Web 登录                  | 读、写                                           | 写（打开阅读页时）   | 读、写、导出 Markdown                           | 读、写、导出                  |
-| stdio MCP 只读模式        | 读（`folders` 的列出、`folders_query`）          | —                    | 读、导出（`marks_query`）                       | 读、导出（`notes_query`）     |
-| stdio MCP `--maintenance` | 读、写（`folders`，另加 `folders_manage`）       | 写（`reading_open`） | 读、写（另加 `marks_manage`）                   | 读、写（另加 `notes_manage`） |
-| HTTP MCP（Web 密钥）      | 读、写                                           | 写（`reading_open`） | 读、写、导出                                    | 读、写、导出                  |
-| 入库 HTTP（Web 密钥）     | 经入库新建文件夹、加入成员；收藏时加入所选文件夹 | —                    | 经入库导入 Zotero 批注（[5.8](#58-导入的批注)） | 经入库导入 Zotero 笔记        |
+| 入口与授权                | 文件夹                                           | 阅读记录           | 批注与笔记                                      | 文献笔记               |
+| ------------------------- | ------------------------------------------------ | ------------------ | ----------------------------------------------- | ---------------------- |
+| Web 登录                  | 读、写                                           | 写（打开阅读页时） | 读、写、导出 Markdown                           | 读、写、导出           |
+| stdio MCP 只读模式        | 读                                               | —                  | 读、导出                                        | 读、导出               |
+| stdio MCP `--maintenance` | 读、写                                           | —                  | 读、写、导出                                    | 读、写、导出           |
+| HTTP MCP（按钥匙的档位）  | 读、写                                           | —                  | 读、写、导出                                    | 读、写、导出           |
+| 入库 HTTP（Web 密钥）     | 经入库新建文件夹、加入成员；收藏时加入所选文件夹 | —                  | 经入库导入 Zotero 批注（[5.8](#58-导入的批注)） | 经入库导入 Zotero 笔记 |
 
-- HTTP 版 MCP 与 stdio MCP `--maintenance` 的工具相同，见[机器接入](01-product-interface.md#241-机器接入web-密钥)和 [HTTP 版 MCP](01-product-interface.md#http-版-mcp)。
+- HTTP 版 MCP 与 stdio MCP `--maintenance` 能做的整理相同，见[机器接入](01-product-interface.md#241-机器接入web-密钥)和 [HTTP 版 MCP](01-product-interface.md#http-版-mcp)。
 - Web 密钥不能调用 `/api/v1/query/*` 与 `/api/v1/maintenance/*`；这些 HTTP 路径只对 Web 登录开放。
 - Agent 删除文件夹或批注的效果与人相同：删除文件夹只解除成员，删除批注 30 天内可以恢复。
-- 文献笔记（[5.9](#59-文献笔记)）：人和 Agent 有同样的权力，读取、新建、编辑、移除与恢复的规则与网页相同（ADR 0080 第 3 节）。写入照旧按 Agent 的写操作授权：stdio 需要 `--maintenance`，HTTP MCP 凭 Web 密钥即可。附件的读写授权相同，规则见[文献与材料 5.6](03-literature-materials.md#56-附件)。
+- 文献笔记（[5.9](#59-文献笔记)）：人和 Agent 有同样的权力，读取、新建、编辑、移除与恢复的规则与网页相同（ADR 0080 第 3 节）。写入照旧按 Agent 的写操作授权：stdio 需要 `--maintenance`，HTTP MCP 要“整理与导入”档。附件 Agent 只能读，规则见[文献与材料 5.6](03-literature-materials.md#56-附件)。
 
 ### 6.4 操作人与操作记录
 
@@ -432,7 +432,7 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 **保存。** 一篇一行记在 `library_trash`（删除时间与操作人），行存在即在最近删除里，恢复即删除这一行。表、索引与维护计数的触发器由结构追加 `library-trash` 加入，见[⑦ 第 7 节](07-versioned-storage.md#7-运行审查存储)；删除与恢复后的计数在同一事务里更新。
 
-**授权。** HTTP 只对 Web 登录。MCP 的 `library_trash_manage` 与 `folders_manage` 相同：stdio 需要 `--maintenance`，HTTP MCP 凭 Web 密钥即可；`library_trash_query` 与 `folders_query` 相同。
+**授权。** HTTP 只对 Web 登录。Agent 用 MCP 的 `organize` 删除与恢复：stdio 需要 `--maintenance`，HTTP MCP 要“整理与导入”档。
 
 **移除的附件与笔记。** 单独移除的附件文件、链接（[文献与材料 5.6.5](03-literature-materials.md#565-移除与恢复)）与笔记（[5.9](#59-文献笔记)）也在“最近删除”里，保留期与文献的删除相同，当前没有永久删除。
 
@@ -443,26 +443,26 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 ## 7. 三个入口
 
-| 能力                   | Web                                                      | MCP                                       | HTTP（Web 登录）                                                 |
-| ---------------------- | -------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------- |
-| 读文件夹               | 侧栏目录树、阅读页信息栏                                 | `folders`、`folders_query`                | `POST /api/v1/query/folders`                                     |
-| 写文件夹               | 新建、改名、拖动、删除（先预览）、加入与移出、撤销加入   | `folders`、`folders_manage`               | `POST /api/v1/maintenance/folders`                               |
-| 记录打开               | 打开阅读页时                                             | `reading_open`                            | `POST /api/v1/maintenance/reading-open`                          |
-| 加入文献库             | 文献池里的行的“加入文献库”，选择栏“更多”的“加入文献库 n” | `collect_literatures`                     | `POST /api/v1/maintenance/library-collect`                       |
-| 移出文献库             | 文献操作菜单与选择栏“更多”的“移出文献库…”                | `uncollect_literatures`                   | `POST /api/v1/maintenance/library-uncollect`                     |
-| 删除与恢复文献         | —                                                        | `library_trash_manage`                    | `POST /api/v1/maintenance/library-trash`                         |
-| 读最近删除             | —                                                        | `library_trash_query`                     | `POST /api/v1/query/library-trash`                               |
-| 按文件夹或最近阅读筛选 | 文献库                                                   | 文献库查询工具的 `LibraryQuery`           | 文献库查询                                                       |
-| 读批注                 | 阅读器与批注栏                                           | `read`、`marks_query`                     | `POST /api/v1/query/marks`                                       |
-| 写批注                 | 阅读器中高亮、框选、改色、写笔记、删除与撤销             | `annotate`、`marks_manage`                | `POST /api/v1/maintenance/marks`                                 |
-| 保存的筛选             | 文献库“筛选”菜单                                         | `filters_query`、`filters_manage`         | `POST /api/v1/query/filters`、`POST /api/v1/maintenance/filters` |
-| 导出分组               | 侧栏“文件夹”一组的菜单                                   | `folders_query` 的 `export`               | `POST /api/v1/query/folders-export`                              |
-| 读文献笔记             | 阅读页的附件标签页                                       | `read`、`notes_query`                     | `POST /api/v1/query/notes`                                       |
-| 写文献笔记             | 阅读页的笔记：新建、编辑、移除；最近删除里恢复           | `annotate`、`notes_manage`                | `POST /api/v1/maintenance/notes`                                 |
-| 附件                   | 阅读页的附件标签页                                       | `attachments_query`、`attachments_manage` | 见[产品接口](01-product-interface.md#附件与笔记)                 |
+| 能力                   | Web                                                      | MCP                                          | HTTP（Web 登录）                                                 |
+| ---------------------- | -------------------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------- |
+| 读文件夹               | 侧栏目录树、阅读页信息栏                                 | `folders`                                    | `POST /api/v1/query/folders`                                     |
+| 写文件夹               | 新建、改名、拖动、删除（先预览）、加入与移出、撤销加入   | `folders`；加入与移出用 `organize`           | `POST /api/v1/maintenance/folders`                               |
+| 记录打开               | 打开阅读页时                                             | —                                            | `POST /api/v1/maintenance/reading-open`                          |
+| 加入文献库             | 文献池里的行的“加入文献库”，选择栏“更多”的“加入文献库 n” | `organize` 的 `status: "keep"`               | `POST /api/v1/maintenance/library-collect`                       |
+| 移出文献库             | 文献操作菜单与选择栏“更多”的“移出文献库…”                | `organize` 的 `status: "drop"`               | `POST /api/v1/maintenance/library-uncollect`                     |
+| 删除与恢复文献         | 文献操作菜单、最近删除                                   | `organize` 的 `status: "trash"`、`"restore"` | `POST /api/v1/maintenance/library-trash`                         |
+| 读最近删除             | —                                                        | `find` 的 `which: "deleted"`                 | `POST /api/v1/query/library-trash`                               |
+| 按文件夹或最近阅读筛选 | 文献库                                                   | `find` 的 `folder`                           | 文献库查询                                                       |
+| 读批注                 | 阅读器与批注栏                                           | `read` 的 `part: "notes"`                    | `POST /api/v1/query/marks`                                       |
+| 写批注                 | 阅读器中高亮、框选、改色、写笔记、删除与撤销             | `annotate`                                   | `POST /api/v1/maintenance/marks`                                 |
+| 保存的筛选             | 文献库“筛选”菜单                                         | —                                            | `POST /api/v1/query/filters`、`POST /api/v1/maintenance/filters` |
+| 导出分组               | 侧栏“文件夹”一组的菜单                                   | —                                            | `POST /api/v1/query/folders-export`                              |
+| 读文献笔记             | 阅读页的附件标签页                                       | `read` 的 `part: "notes"`                    | `POST /api/v1/query/notes`                                       |
+| 写文献笔记             | 阅读页的笔记：新建、编辑、移除；最近删除里恢复           | `annotate`                                   | `POST /api/v1/maintenance/notes`                                 |
+| 附件                   | 阅读页的附件标签页                                       | `read` 的 `part: "file"`，只读               | 见[产品接口](01-product-interface.md#附件与笔记)                 |
 
-- HTTP 的 request 就是 `FolderOperation` / `MarkOperation` 的 `request`；MCP 工具参数为 `{operation, request}`。HTTP 封套与认证见[产品接口 2.4](01-product-interface.md#24-当前只读-api)。
-- 删除与恢复文献：MCP 与 HTTP 传完整的写请求或查询（[6.5](#65-文献的删除与恢复)）。
+- HTTP 的 request 就是 `FolderOperation` / `MarkOperation` 的 `request`。Agent 用上表的 MCP 工具，参数见[产品接口](01-product-interface.md#工具)。HTTP 封套与认证见[产品接口 2.4](01-product-interface.md#24-当前只读-api)。
+- 删除与恢复文献：HTTP 传完整的写请求或查询（[6.5](#65-文献的删除与恢复)）。
 - “加入文献库”的 request 是 `{selector}`：`selector` 为 `literatures`（一篇或多篇 ID）或 `QuerySelector`（展开全部命中）。规则与 [查询 2.1.1](06-retrieval-context.md#211-libraryquery) 的加入相同：同一事务写入标记与加入时间，已经在文献库里的不改时间。结果为 `{target_count, newly_collected}`，`target_count` 含已经在文献库里的篇数。错误码为 `invalid-request`、`literature-not-found`、`operation-cancelled`。
 - “移出文献库”的 request 与“加入文献库”相同，校验、取消与按 `QuerySelector` 展开的做法也相同：任一 ID 不存在、已撤回或在最近删除里时整批返回 `literature-not-found`，`QuerySelector` 本来就不含它们。一个写入事务里删去这些文献的标记与加入时间，并删去它们的全部文件夹成员关系（文件夹计数与排序投影随之更新），快照不动；书目、来源记录、文件、全文、批注、标签、阅读记录、加工结果与批次成员关系都保留。结果为 `{target_count, removed, folder_members_removed}`：`removed` 是这次真正移出的篇数，原本就在文献池里的不算；`folder_members_removed` 是去掉的文件夹成员行数。移出之后它在文献池里，照常出现在搜索、批次与引用关系里；再次加入时取那一次的时间，原来的文件夹归属不恢复。耗时只与这一批的篇数和它们的文件夹成员数有关。“是否在文献库里”还在由历史证据回填时（`library_state_progress.collection_ready=0`），删行不会生效，请求返回 409 `library-collection-pending`，什么都不改。其余错误码同“加入文献库”。
 - Web 的操作步骤见 [Web 指南](../../guides/web-workbench.md#批注)；Agent 的调用示例见 [Agent 接口指南](../../guides/agent-interface.md#库组织与阅读记录)。
@@ -476,7 +476,7 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 | `apps/server/test/library-folders.test.ts`    | 嵌套文件夹与成员、最近阅读、CLI/MCP/HTTP 同一结果、不调用模型                                                                                               |
 | `apps/server/test/reading-marks.test.ts`      | 批注的建立、锚点校验、改色与笔记、删除与恢复、Markdown/JSON 导出、各入口一致、外键完整                                                                      |
 | `apps/server/test/import-sessions.test.ts`    | 导入的分组层级与多归属；使用者改名、移动后再次导入不被改回                                                                                                  |
-| `apps/server/test/mcp-http.test.ts`           | HTTP MCP 凭 Web 密钥列出与 `--maintenance` 相同的工具                                                                                                       |
+| `apps/server/test/mcp-http.test.ts`           | HTTP MCP 凭 Web 密钥连接、列出与调用工具                                                                                                                    |
 | `apps/server/test/library-trash.test.ts`      | 删除后各处读不到、恢复后原样回来（含文件夹成员与阅读记录）、列表顺序与分页、计数、拒绝与忙碌、再次入库恢复、CLI/MCP/HTTP、结构追加                          |
 | `apps/server/test/library-candidates.test.ts` | 移出文献库（文件夹成员去掉、其余保留、计数、再次加入取新时间、`QuerySelector`、回填未完成时拒绝、CLI/MCP/HTTP）；打开阅读不加入；发现批次不恢复已删除的文献 |
 | `apps/web/test/next-folders.test.ts`          | Web 文件夹对话框与拖动、按文件夹筛选、记录最近阅读                                                                                                          |
@@ -520,11 +520,11 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 **入口。**
 
-| 导出           | Web                                | MCP                           |
-| -------------- | ---------------------------------- | ----------------------------- |
-| 分组           | 侧栏“文件夹”一组的菜单：“导出分组” | `folders_query` 的 `export`   |
-| 保存的筛选     | 文献库“筛选”菜单：“导出筛选”       | `filters_query` 的 `export`   |
-| 笔记与附件清单 | 见[页面规格](../web/page-specs.md) | `notes_query` 的 `export-all` |
+| 导出           | Web                                |
+| -------------- | ---------------------------------- |
+| 分组           | 侧栏“文件夹”一组的菜单：“导出分组” |
+| 保存的筛选     | 文献库“筛选”菜单：“导出筛选”       |
+| 笔记与附件清单 | 见[页面规格](../web/page-specs.md) |
 
 ## 10. 方向：人和 Agent 产出的知识
 

@@ -29,7 +29,7 @@ NODE
 
 维护服务不需要 Browser 会话；它的 `POST /api/v1/maintenance/ingest-pdf` 经同源 cookie/CSRF 接收最多 16 MiB 的 `application/pdf` 字节，HTTP 不接受路径字段。公开 TypeScript `ingestPdf({ literature_id, bytes }, signal?)` 也执行同一 16 MiB 限额。程序消费者可直接使用上述 TypeScript API。读取端继续使用独立 `createQueryApplication`/`startQueryOnlyWorkbench`；只读入口不会顺便接纳文件。
 
-获取 PDF 与解析分别发起：先获取主 PDF，再用 MCP `create_task` 的 `{kind:"parse-documents",idempotency_key,selector}`（带 `translate:{target_language}` 时每篇解析完接着翻译） 或 `submit_processing` 的 `parse-documents` 生成部署 profile 的一份原始解析；不生成总结或默认阅读文档。解析不足、失败或取消时，已接纳的 PDF、来源、hash 和成功的原始解析保留。稍后明确重试会复用成功的 profile；解析失败不会把 PDF 当作坏文件重取。Acquisition 对非 PDF、损坏或不可读文件的拒绝仍独立生效，文章身份未验证不阻止接纳。
+获取 PDF 与解析分别发起：先获取主 PDF，再解析：Agent 用 `get` 的 `what: "full_text"`（解析完接着翻译），网页用“解析全文”，HTTP 用 `task-create` 的 `{kind:"parse-documents",idempotency_key,selector}`（带 `translate:{target_language}` 时接着翻译），生成部署 profile 的一份原始解析；不生成总结或默认阅读文档。解析不足、失败或取消时，已接纳的 PDF、来源、hash 和成功的原始解析保留。稍后明确重试会复用成功的 profile；解析失败不会把 PDF 当作坏文件重取。Acquisition 对非 PDF、损坏或不可读文件的拒绝仍独立生效，文章身份未验证不阻止接纳。
 
 SciRetriever 对数据库中已经存在的具体 Literature 补全主 PDF。主题发现和引用发现只接纳元数据，
 不会顺带下载全文。自动获取使用以下顺序，认证要求与阶段分别表示：
@@ -86,9 +86,9 @@ DOI、arXiv ID或标题；有效文件正常发布并标为文章身份未验证
 
 ### 查看实际来源与获取轨迹
 
-配置状态接口 `/api/configuration/status` 的 `status.acquisition_routes` 提供当前进程的 `effective` 路线和已保存配置的 `pending` 选择，以及 `changed` / `restart_required` 差异标记。路线按五层执行顺序列出；同一出版社阶段仍可能按单篇证据优先。独立 CLI `config status --json` 与 MCP `configuration_status` 没有组装获取进程时，`effective` 和差异标记为 `null`，不会把待生效选择冒充 4174 的运行状态。字段只说明本地配置或组装情况，不联网验证权限。
+配置状态接口 `/api/configuration/status` 的 `status.acquisition_routes` 提供当前进程的 `effective` 路线和已保存配置的 `pending` 选择，以及 `changed` / `restart_required` 差异标记。路线按五层执行顺序列出；同一出版社阶段仍可能按单篇证据优先。独立 CLI `config status --json` 没有组装获取进程时，`effective` 和差异标记为 `null`，不会把待生效选择冒充 4174 的运行状态。字段只说明本地配置或组装情况，不联网验证权限。
 
-`/api/tasks/:job_id`、CLI `jobs inspect --request request.json --json`（文件内容为 `{"job_id":"..."}`） 和 MCP `read_task` / `inspect_task` 共享 `acquisition_traces`。每组绑定目标、文献和本次 attempt，按发生顺序给出来源、阶段、起止时间、`requested`、结果、稳定原因码与候选数；成功会保留前序来源结果。`requested=true` 表示受控 HTTP 请求已开始发出；没有候选、配置缺失、准入前拒绝或冷却不算已请求。Browser 的 `escalated` 只说明交接，`requested=false` 不表示后续 Agent 没有联网。`not-enabled` 与已选但不可用的 `unavailable` 分开。
+`/api/tasks/:job_id`、CLI `jobs inspect --request request.json --json`（文件内容为 `{"job_id":"..."}`） 共享 `acquisition_traces`；MCP 的 `jobs` 把它说成每篇没拿到的原因。每组绑定目标、文献和本次 attempt，按发生顺序给出来源、阶段、起止时间、`requested`、结果、稳定原因码与候选数；成功会保留前序来源结果。`requested=true` 表示受控 HTTP 请求已开始发出；没有候选、配置缺失、准入前拒绝或冷却不算已请求。Browser 的 `escalated` 只说明交接，`requested=false` 不表示后续 Agent 没有联网。`not-enabled` 与已选但不可用的 `unavailable` 分开。
 
 任务来源轨迹最多返回 10,000 个事件，超过时 `acquisition_traces_truncated=true`；每文献/attempt 最多 64 条，组内另有 `truncated`。这与“技术活动记录”的最近 1,000 条独立。浏览器会话 `prior_attempts` 是最新 16 条前置轨迹，重启后仍应从任务读取持久记录。历史任务缺少轨迹时返回空数组，不补造旧记录。安全轨迹不保存 URL、header、凭据或正文，不改变获取、耗尽、取消和发布语义。
 
@@ -106,9 +106,9 @@ DOI、arXiv ID或标题；有效文件正常发布并标为文章身份未验证
 
 - 按筛选提交时，服务端展开全部命中，跳过已有 PDF 的和已标记无法获取的；可以限定本次最多 N 篇，按文献库当前排序取前 N 篇。
 - 点名的文献全部处理，已有 PDF 的会重新获取。
-- 提交前用 MCP `acquire_pdf_preview {selector}` 读出处理与跳过篇数；Web 的“获取 PDF”对话框显示同一组数字。
+- 提交前 Web 的“获取 PDF”对话框显示处理与跳过篇数；Agent 的 `get` 第一次调用时分开说要取的、已经有的和做不了的。
 - 成员在任务创建时固定，任务详情写明这次的范围与篇数。合同见 [technical/06 §2.1.6](../architecture/technical/06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)。
-- 补完之后看这个范围的全文取得情况：从批次发起的，打开批次页，报告第一行写“全文已取得 n / 总数 m，未取得 k（其中自动途径已试完 j）”；按筛选发起的，用同一组条件读 MCP `library_counts` 的 `full_text`。两处都按论文计、读取时现算，读法见[独立文献库阅读](library-query.md#全文取得情况)。任务详情的“拿到 n 篇 PDF”只说这一次任务的结果，不是范围的现状。
+- 补完之后看这个范围的全文取得情况：从批次发起的，打开批次页，报告第一行写“全文已取得 n / 总数 m，未取得 k（其中自动途径已试完 j）”；按筛选发起的，用同一组条件读文献库计数的 `full_text`。两处都按论文计、读取时现算，读法见[独立文献库阅读](library-query.md#全文取得情况)。任务详情的“拿到 n 篇 PDF”只说这一次任务的结果，不是范围的现状。
 
 通过全库、查询、历史发现或 MetaLiterature 范围补全时，系统按版本组处理：先检查同组是否已有版本
 达到目标，再按完成度和版本优先级选择候选。因此，查询只命中了预印本，而同组正式发表版已经有主
@@ -341,7 +341,7 @@ Chrome 可更新该 Profile 的站点状态，`persisted=false` 只表示没有�
 只有全部适用自动路线都正常结束，且不存在 deferred、action-required、配置、Network、权限或清理
 错误时，系统才提交 `NoPrimaryPdf`。后续 Parser/LLM 失败不会撤销已经发布的 PDF。
 
-常用入口：MCP `get` 的 `what: "pdf"`（最多 200 篇或一个文件夹）；按筛选或批次的范围用 `create_task` 的 `{kind:"acquire-pdf",idempotency_key,selector,policy?}` 保存，核对范围后用 `control_task` 的 run 启动。进度、来源结果与获取轨迹用 `read_task` / `inspect_task` 读取。图片、prompt、页面正文、完整 URL、Cookie、Profile 路径和 PDF 字节不会进入 Catalog、仓库或普通日志。
+常用入口：MCP `get` 的 `what: "pdf"`（最多 200 篇或一个文件夹）；按筛选或批次的范围在网页上发起。进度与每篇的原因用 `jobs` 读，来源结果与获取轨迹在网页的任务详情和 CLI `jobs inspect`。图片、prompt、页面正文、完整 URL、Cookie、Profile 路径和 PDF 字节不会进入 Catalog、仓库或普通日志。
 
 ### 失败诊断
 

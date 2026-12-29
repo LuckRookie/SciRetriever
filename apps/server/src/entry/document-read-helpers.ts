@@ -58,40 +58,35 @@ export async function resolveDocumentTarget(
 export async function readLiteratureQuery(
   q: QueryApplication,
   value: unknown,
-  defaultIncludeObservations = true,
 ): Promise<unknown> {
   const r = operationRecord(value, ["literature_id"], ["include"]);
-  let includeObservations = defaultIncludeObservations;
-  if (r.include !== undefined) {
-    if (
-      !Array.isArray(r.include) ||
+  if (
+    r.include !== undefined &&
+    (!Array.isArray(r.include) ||
       r.include.some((item) => item !== "observations") ||
-      new Set(r.include).size !== r.include.length
-    )
-      throw new ContractValidationError(
-        ["include"],
-        [
-          {
-            path: "include",
-            reason: "must be an array of unique values from ['observations']",
-          },
-        ],
-      );
-    includeObservations = r.include.includes("observations");
-  }
+      new Set(r.include).size !== r.include.length)
+  )
+    throw new ContractValidationError(
+      ["include"],
+      [
+        {
+          path: "include",
+          reason: "must be an array of unique values from ['observations']",
+        },
+      ],
+    );
   const detail = await q.query!.detail(parseLiteratureId(r.literature_id));
-  if (defaultIncludeObservations && r.include === undefined) return detail;
-  const count = detail.metadata_observations.length;
-  if (includeObservations)
-    return { ...detail, metadata_observations_count: count };
-  const { metadata_observations: _omitted, ...slim } = detail;
-  void _omitted;
-  return { ...slim, metadata_observations_count: count };
+  if (r.include === undefined) return detail;
+  const { metadata_observations, ...slim } = detail,
+    metadata_observations_count = metadata_observations.length;
+  return (r.include as readonly unknown[]).length
+    ? { ...detail, metadata_observations_count }
+    : { ...slim, metadata_observations_count };
 }
 
 /**
  * Read parsed reference texts from structure annotation.
- * - MCP (`forcePaged = true`) always returns complete paged JSON items.
+ * - stdio MCP (`forcePaged = true`) always returns complete paged JSON items.
  * - HTTP defaults to paged JSON items and keeps the legacy byte-stream shape
  *   when `max_bytes` or `continuation` is explicitly supplied.
  */

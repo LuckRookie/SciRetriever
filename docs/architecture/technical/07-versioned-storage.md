@@ -514,7 +514,7 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 
 生产与合成 Web 启动先用 `catalogNeedsInitialization` 探测目标：只校验路径/普通文件，并用一次 `sqlite_master ... LIMIT 1` 区分空库与非空库，不检查业务数据。非空库直接进入上述 Application 布局检查，不在启动门调用显式 inspection；合成启动另外保留位置授权。文件缺失或真正空库的初始化判据不放宽，已有目标不得覆盖。
 
-`maintenance verify-catalog` 显式核验 SQLite 数据、外键、当前布局及 active 检索代的计数/哈希证书；HTTP 为 `POST /api/v1/maintenance/verify-catalog`，使用 protocol_version=1 封套和 request `{kind:"verify"}`；MCP 为 `verify_catalog`，参数 `{}`。三者使用同一维护口径，不要求已建立全文索引，不修复、不读模型或 Provider。耗时检查在独立检索 worker 的固定读取快照中执行，不占用普通库查询 worker 或 catalog 写入 admission。`storage schema-inspect` 与 `storage retrieval-inspect` 也保留显式完整检查。退役代的回收与逻辑校验范围、来源正文与索引文字的逐条核验由[检索技术篇](06-retrieval-context.md#49-材料-context-的实现边界)定义。
+`maintenance verify-catalog` 显式核验 SQLite 数据、外键、当前布局及 active 检索代的计数/哈希证书；HTTP 为 `POST /api/v1/maintenance/verify-catalog`，使用 protocol_version=1 封套和 request `{kind:"verify"}`。两者使用同一维护口径，不要求已建立全文索引，不修复、不读模型或 Provider。耗时检查在独立检索 worker 的固定读取快照中执行，不占用普通库查询 worker 或 catalog 写入 admission。`storage schema-inspect` 与 `storage retrieval-inspect` 也保留显式完整检查。退役代的回收与逻辑校验范围、来源正文与索引文字的逐条核验由[检索技术篇](06-retrieval-context.md#49-材料-context-的实现边界)定义。
 
 源库实际读取/写入时报告 SQLITE_CORRUPT 或 SQLITE_NOTADB，边界返回 `catalog-corrupt`，附 `maintenance_hint="verify-catalog"` 和技术详情 sqlite_code；不转成 not-initialized 或吞为通用 unavailable。可重建检索投影继续使用检索合同的 index-corrupt 与重建提示。布局正确而数据页已损坏的库可以先通过轻量打开，在访问损坏页或显式核验时失败。只有文件不存在或真正空库属于未初始化。备份 `backupExecution`、恢复 `restoreCheck` 及显式 schema 转换继续保留完整检查；普通打开不会代替它们。
 

@@ -9,11 +9,6 @@ import {
   textField as text,
 } from "../agent-arguments.js";
 import { inWords, lines, type AgentWork } from "../agent-tool.js";
-import {
-  citationDiscoveryInput,
-  DEFAULT_CITATION_RESULT_LIMIT as USUAL,
-  topicDiscoveryInput,
-} from "../discovery-args.js";
 import { YEARS, yearsOf } from "../find/arguments.js";
 import { idOf } from "../papers.js";
 import { args, named, type Answer } from "../read/voice.js";
@@ -30,6 +25,7 @@ import {
   NOT_BEGUN,
 } from "./begin.js";
 
+const USUAL = 200;
 /** A search that is over by then is answered with what it found. */
 const WAIT_MS = 6_000;
 export const DISCOVER_TOOL: Tool = {
@@ -71,7 +67,7 @@ export const DISCOVER_TOOL: Tool = {
   annotations: STARTS_JOB,
 };
 
-const sourceName = (source: string) =>
+export const sourceName = (source: string) =>
   LITERATURE_PROVIDERS[source]?.displayName ?? named(source);
 const WHY: Readonly<Record<string, string>> = {
   "not-configured": "没有配置",
@@ -203,15 +199,17 @@ export const discoverPapers: AgentWork = (q, input, signal, host) =>
               await submitMetadataTask(
                 app,
                 topic
-                  ? topicDiscoveryInput({
-                      ...{ query: topic, year_from, year_to },
+                  ? {
+                      ...{ kind: "topic", query: topic },
+                      year_from: year_from ?? null,
+                      year_to: year_to ?? null,
                       scan_limit: limit,
-                    })
-                  : citationDiscoveryInput({
-                      ...{ seed_literature_ids: ids, max_depth: 1 },
+                    }
+                  : {
+                      ...{ kind: "citation", seed_literature_ids: ids },
+                      ...{ max_depth: 1, result_limit: limit },
                       direction: direction.replace("_", "-"),
-                      result_limit: limit,
-                    }),
+                    },
                 { idempotencyKey },
               )
             ).job_id),

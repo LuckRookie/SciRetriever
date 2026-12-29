@@ -11,7 +11,7 @@
 本模块在已有的库里找文献、正文和加工结果，并给出处。它只读：缺 PDF、缺全文或缺索引时说明缺什么，不下载、不解析、不调用模型。
 
 - 搜索词可以查书目、正文、加工结果，或三处一起查；接口上不指明位置时只查书目（[2.1.9](#219-检索词在哪里命中match_in)）。
-- 浏览列表、统一检索与 Agent 的 `find` 默认只看文献库；`search_library` 带搜索词而不写范围时，连文献池一起查（[2.1.1](#211-libraryquery)）。
+- 浏览列表、统一检索与 Agent 的 `find` 默认只看文献库；文献查询接口带搜索词而不写范围时，连文献池一起查（[2.1.1](#211-libraryquery)）。
 - 用 SQLite 的全文索引匹配词，没有向量检索，也不用模型重排（[4.3](#43-索引设计与读取一致性)）。
 - 三路结果用同一套规则合并排序（[4.11](#411-统一检索unified-search)）。
 - 每条结果能说明为什么命中，并给出原文片段；只在参考文献里命中的分开计（[4.12](#412-命中证据search-evidence)）。
@@ -249,7 +249,7 @@ LibrarySearchPage
 **一篇文献是一个容器。** 依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 与 Owner 2026-12-08：文献库里一篇文献像 Zotero 的条目一样可以展开，列出它装着的主 PDF 与附件（[文献与材料 5.6](03-literature-materials.md#56-附件)）。
 
 - **有没有子项。** `LiteratureSearchItem.has_children`：这一篇有主 PDF，或有任何未移除的附件文件、链接或笔记时为 true。只为这一页返回的条目计算，在组装页面的同一只读快照里按 `literature_id` 逐篇查索引（`literature_assets` 的主 PDF 关系，以及 `literature_attachments`、`literature_links`、`literature_notes` 按 `literature_id` 的索引），找到一行即止；`literature_assets` 里已有的补充角色关系不算子项；不加计数列，不物化，不参与筛选、排序与计数，耗时只与页大小有关。
-- **展开。** 展开一行时才读这一篇的子项，用附件的 `list`（[文献与材料 5.6.4](03-literature-materials.md#564-操作)）：主 PDF 在前，然后是笔记、文件、链接，每篇不超过 500 项。HTTP 与 MCP 都用这一个读接口（`attachments_query`），不另开。
+- **展开。** 展开一行时才读这一篇的子项，用附件的 `list`（[文献与材料 5.6.4](03-literature-materials.md#564-操作)）：主 PDF 在前，然后是笔记、文件、链接，每篇不超过 500 项。都用这一个读接口，不另开。
 - **搜索。** 文献库的搜索不匹配附件名与笔记内容。
 - 行上的显示、展开与键盘操作见[页面规格](../web/page-specs.md#文献库)。
 
@@ -397,7 +397,7 @@ Catalog、Report 或 `LiteratureDetail`。因此 Detail 本身不增加 `open()`
 
 决定见 [ADR 0052](../decisions/0052-intake-batches-and-explicit-scope.md) 与 [ADR 0063](../decisions/0063-unified-intake.md) 第 1、3 节。
 
-**读模型。** 一切入库都形成入库批次：主题发现、引用扩展，以及经[入库过程](03-literature-materials.md#642-过程与状态)的各种载体。`IntakeBatch` 是入库批次唯一的读模型：入库记录的列表、批次页，以及 HTTP 版 MCP 的 `intake_batch_status`，读的都是它。对外只有批次编号，没有另一套会话编号。
+**读模型。** 一切入库都形成入库批次：主题发现、引用扩展，以及经[入库过程](03-literature-materials.md#642-过程与状态)的各种载体。`IntakeBatch` 是入库批次唯一的读模型：入库记录的列表、批次页，以及 MCP 的 `jobs`，读的都是它。对外只有批次编号，没有另一套会话编号。
 
 **开放批次。** 网页收藏与补 PDF 是逐条确认的，每台设备、每个发起入口每天各一个开放批次。“一天”按服务端的系统时区划分，规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。
 
@@ -549,7 +549,7 @@ PDF 部分没有默认文本时为 null；非 PDF 资产没有这个字段。
 
 #### 2.1.8 文献库计数与全文取得情况
 
-`LibraryCounts` 是文献库计数的读取结果。MCP 为 `library_counts`，HTTP 为查询路径 `library-counts`；请求是 `{query: LibraryQuery, window_cursor?: str}`（`window_cursor` 见 [2.1.2](#212-搜索请求与页面)），两者共用同一合同。合同的边界解析在 `packages/contracts/src/library-counts.ts`。
+`LibraryCounts` 是文献库计数的读取结果。HTTP 为查询路径 `library-counts`；请求是 `{query: LibraryQuery, window_cursor?: str}`（`window_cursor` 见 [2.1.2](#212-搜索请求与页面)）。合同的边界解析在 `packages/contracts/src/library-counts.ts`。
 
 ```text
 LibraryCounts
@@ -588,7 +588,7 @@ FullTextCounts
 
 **计数器与截断。** 没有筛选，或只按文献库或文献池筛选时，各数来自写入时维护的计数器（文献池为全部文献减文献库），读取是常数级；计数器与文献状态在同一事务里增减，其他写入者的变更由触发器记下、后台按变化量改正，等待改正期间从同一快照精确计算。有筛选或搜索时，计数与分面取到第 10,001 个命中即停：超过时带 `count_truncated`，分面带 `facets_truncated`，表示分面的覆盖与排名来自前 10,000 个版本；全部文献与文献库的总数仍准确（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 2 条）。带文本时，计数与分面只数搜索窗口里的命中（[2.1.2](#212-搜索请求与页面)）；窗口之外还有更早的原始命中或成员时带 `scan_incomplete`，各数表示“至少 n”，两种标记可以同时出现。查询带 `match_in` 时的计数见 [2.1.9](#219-检索词在哪里命中match_in)。
 
-**准确数。** `LibraryExactCountRequest {kind: "counts" | "search-total", query} | {kind: "facets", query, limit}` 在长请求道上用一个读快照算出准确数，可取消，返回 `snapshot_at` 与对应结果；每次请求重新计算，不缓存。HTTP `/api/v1/query/library-exact-count` 与 MCP `library_exact_count` 共用这个合同。
+**准确数。** `LibraryExactCountRequest {kind: "counts" | "search-total", query} | {kind: "facets", query, limit}` 在长请求道上用一个读快照算出准确数，可取消，返回 `snapshot_at` 与对应结果；每次请求重新计算，不缓存。HTTP 为 `/api/v1/query/library-exact-count`。
 
 **一致性与只读。** 同一次读取的全部数字来自同一个只读快照。计数不联网、不调用模型、不创建任务，不写库（规1）。全部文献与文献库的各数读自写入时维护的计数器（[存储 2.3.6](07-versioned-storage.md#236-有意保存与有意推导)）；有筛选或搜索时的各数是查询时的聚合，不另存。
 
@@ -628,7 +628,7 @@ FullTextCounts
 
 **四个位置的篇数。** 查询带 `match_in` 时 `LibraryCounts` 另给 `match_in_counts: {all, bibliography, passage, result}`，每项是 `{total_count, count_truncated?}` 加上面三种标记：同一组条件换成那个取值会找到多少篇，与当前取值无关；和其他计数一样忽略快速筛选。
 
-MCP `search_library` 与 `library_counts` 在 `query.match_in` 里传，CLI 按查询导出书目（`export metadata`）用 `--match-in`；默认都不变。
+文献查询与计数的 HTTP 接口在 `query.match_in` 里传，Agent 用 `find` 的 `look_in`，CLI 按查询导出书目（`export metadata`）用 `--match-in`；默认都不变。
 
 ### 2.2 查询
 
@@ -913,7 +913,7 @@ Context 是临时读取结果，不持久化成 KnowledgeArtifact。若用户要
 
 **显式重建与验证**：`build()` 始终完整读源、创建新 generation，保留原整代校验/CAS；不复用旧 FTS 文字。`verify()` 逐篇从源重算预期条目，与 active 的条目和文字逐项比较，再执行 SQLite/外键健康检查、FTS integrity-check 和整份内容/倒排哈希。成功返回 `IndexVerificationResult {schema_version:1,status:"verified",generation_id,source_revision,entry_count,source_count,elapsed_ms}`。完整哈希扫描在业务写入 admission 外形成有界证明，最终短事务复核数据版本并保存证书；期间有来源或索引变化返回 index-stale，不把并发变化误标为损坏。
 
-**检索词的写法**（`literature/query-words.ts` 的 `queryWords`）：索引按原文切词，同一个词的单数与复数、同一个化学式的各种样子在索引里是不同的词，所以由检索词一侧展开，索引与库结构不变。一个词和它的各种写法是“任一”的关系，输入的写法排第一，词与词之间仍要全部命中；书目检索、统一检索、`match_in`、命中证据、`search_context` 都用这一条，片段的高亮也认同一组写法。加工结果在混合上下文（`knowledgeContext`）里的检索不经过它，按标识、作者、期刊、标签与文件夹名查找也不经过。`check_quote` 用统一检索挑候选文献时只展开化学式，不展开单复数（`asTyped`），否则单复数不同的相近文献会把有原句的那篇挤出去；逐字比对本来就不经过它。
+**检索词的写法**（`literature/query-words.ts` 的 `queryWords`）：索引按原文切词，同一个词的单数与复数、同一个化学式的各种样子在索引里是不同的词，所以由检索词一侧展开，索引与库结构不变。一个词和它的各种写法是“任一”的关系，输入的写法排第一，词与词之间仍要全部命中；书目检索、统一检索、`match_in`、命中证据、材料 Context（`context`）都用这一条，片段的高亮也认同一组写法。加工结果在混合上下文（`knowledgeContext`）里的检索不经过它，按标识、作者、期刊、标签与文件夹名查找也不经过。`check_quote` 用统一检索挑候选文献时只展开化学式，不展开单复数（`asTyped`），否则单复数不同的相近文献会把有原句的那篇挤出去；逐字比对本来就不经过它。
 
 **单数和复数算同一个词**（2026-12-23）：只管拉丁字母的词，含数字、上下标或中日韩文字的不动；输入单数或复数，得到的写法是同一组，所以结果相同。
 
@@ -927,7 +927,7 @@ Context 是临时读取结果，不持久化成 KnowledgeArtifact。若用户要
 
 - 复数可能来自两个单数时两个都查（caches：cache、cach），不存在的那个查不到东西。两个单数都是常用词时只认按规则的那一对：bases 归 base，`basis` 只查 `basis`，不然查 base 会命中每一句 on the basis of；leaves 归 leave，`leaf` 只和 leafs 一组。另一个单数少见时取文献里常用的一对：axes 归 axis，analyses 归 analysis。
 - 去掉或加上 s 会变成另一个词的，列在一张小表里不做：news、means、does、trans、Hans、Evans、Lucas、GaAs、InAs、CZTS、CMOS、SERS 等。-ies 除了 calorie、movie、die、tie 等几个只认 y 结尾的单数，所以 any 不连期刊缩写 Anie，mary 不连 Marie；theses 归 thesis，不连 these。
-- **计分**（`library-search-rank.ts` 的 `evenWays`、`weighWays`）：直接把单数和复数的 `bm25()` 相加有两处不对，少见的写法会因为稀有而得高分，两种写法各出现一次也比一种写法出现两次分高，只在摘要里写了 waters 和 water 的文献会排在标题有 Water 的前面。所以每个词在一篇里只按这篇有的、全库最常见的那一种写法计词频，稀有程度也按全库最常见的写法计；两种写法的稀有程度相差不到 20% 时不校正。做法是把 `(a OR b)` 写成 `(a OR (b NOT a))`，命中的文献不变，FTS5 对不成立的 `NOT` 不计词频；少见写法多计的部分再从分数里减去，只读窗口之内的命中。书目、统一检索的三路、`match_in`、成员一侧与按相关度的选择都是这样。只有每种写法都是一个纯字母的词时才这样算；化学式与指数的几种写法仍由 `bm25()` 各自计分再相加，因为写法多，又含 `co`、`2` 这样常见的词，校正要多花几倍的时间。`search_context` 按词频计分，与稀有程度无关，没有改。
+- **计分**（`library-search-rank.ts` 的 `evenWays`、`weighWays`）：直接把单数和复数的 `bm25()` 相加有两处不对，少见的写法会因为稀有而得高分，两种写法各出现一次也比一种写法出现两次分高，只在摘要里写了 waters 和 water 的文献会排在标题有 Water 的前面。所以每个词在一篇里只按这篇有的、全库最常见的那一种写法计词频，稀有程度也按全库最常见的写法计；两种写法的稀有程度相差不到 20% 时不校正。做法是把 `(a OR b)` 写成 `(a OR (b NOT a))`，命中的文献不变，FTS5 对不成立的 `NOT` 不计词频；少见写法多计的部分再从分数里减去，只读窗口之内的命中。书目、统一检索的三路、`match_in`、成员一侧与按相关度的选择都是这样。只有每种写法都是一个纯字母的词时才这样算；化学式与指数的几种写法仍由 `bm25()` 各自计分再相加，因为写法多，又含 `co`、`2` 这样常见的词，校正要多花几倍的时间。材料 Context 按词频计分，与稀有程度无关，没有改。
 - **已知的多余命中**：表外的缩写与姓名仍会相混，例如 Williams 与 William、EELS 与 eel、goods 与 good；形容词与名词同形的也分不出来（medium 会命中 media，maximum 会命中 maxima）。不做词干还原、同义词与拼写纠正。
 
 化学式的写法：
@@ -970,15 +970,15 @@ index-status 另有三个可选字段。`index_state=ready|missing|corrupt` 在�
 
 显式增量刷新和后台重建共用持久队列与工作者锁。sidecar 的私有 rebuild_requested/rebuild_settled 记录最新重建意图与已结算序列，不进入 IndexRefreshStatus；旧 sidecar 缺这些字段仍可读。它们区分正在执行的操作和排队意图，保留重建期间的新请求，并使取消/进程关闭后的重建下次继续按重建执行。已结算的失败不会无限重建；显式新请求可重试。请求在通过认证并持久接纳后属于 Application，浏览器连接断开不取消；关闭 Application 则停止本次执行并保留未完成意图。
 
-| 动作          | HTTP                                                               | CLI                                                         | MCP                                |
-| ------------- | ------------------------------------------------------------------ | ----------------------------------------------------------- | ---------------------------------- |
-| 读取状态      | POST /api/v1/query/index-status，request `{}`                      | maintenance index-status                                    | index_status                       |
-| 增量刷新      | POST /api/v1/maintenance/index-refresh，request `{kind:"refresh"}` | maintenance refresh-index（`--full-text` 重写有全文的文献） | refresh_index                      |
-| 完整重建/修复 | POST /api/v1/maintenance/rebuild-index，request `{kind:"rebuild"}` | maintenance rebuild-index                                   | rebuild_index                      |
-| 后台重建      | 同上，request `{kind:"rebuild",background:true}`                   | 使用同步重建命令                                            | rebuild_index，`{background:true}` |
-| 完整核验      | POST /api/v1/maintenance/verify-index，request `{kind:"verify"}`   | maintenance verify-index                                    | verify_index                       |
+| 动作          | HTTP                                                               | CLI                                                         |
+| ------------- | ------------------------------------------------------------------ | ----------------------------------------------------------- |
+| 读取状态      | POST /api/v1/query/index-status，request `{}`                      | maintenance index-status                                    |
+| 增量刷新      | POST /api/v1/maintenance/index-refresh，request `{kind:"refresh"}` | maintenance refresh-index（`--full-text` 重写有全文的文献） |
+| 完整重建/修复 | POST /api/v1/maintenance/rebuild-index，request `{kind:"rebuild"}` | maintenance rebuild-index                                   |
+| 后台重建      | 同上，request `{kind:"rebuild",background:true}`                   | 使用同步重建命令                                            |
+| 完整核验      | POST /api/v1/maintenance/verify-index，request `{kind:"verify"}`   | maintenance verify-index                                    |
 
-HTTP 继续使用 protocol_version=1 封套和现有维护认证/Origin/CSRF。增量刷新和后台重建立即返回 IndexRefreshStatus，后续通过 index-status 读取进度；不带 background 的同步重建继续返回原 generation receipt，并可由请求取消。CLI refresh-index 等到队列结算后返回状态，失败输出同一状态且退出码 3；MCP refresh_index 立即返回排队状态。显式成功重建清除失败，验证不自动修复源或投影。其它短命进程退出时可留下已接纳请求，由长驻 Web 或下一次 Application 续跑。scheduled 只表示排队事实，不承诺固定完成时间。
+HTTP 继续使用 protocol_version=1 封套和现有维护认证/Origin/CSRF。增量刷新和后台重建立即返回 IndexRefreshStatus，后续通过 index-status 读取进度；不带 background 的同步重建继续返回原 generation receipt，并可由请求取消。CLI refresh-index 等到队列结算后返回状态，失败输出同一状态且退出码 3。显式成功重建清除失败，验证不自动修复源或投影。其它短命进程退出时可留下已接纳请求，由长驻 Web 或下一次 Application 续跑。scheduled 只表示排队事实，不承诺固定完成时间。
 
 ### 4.10 处理器结果与混合 Context
 
@@ -986,15 +986,15 @@ HTTP 继续使用 protocol_version=1 封套和现有维护认证/Origin/CSRF。�
 
 混合读取的材料分支落后时，`KnowledgeContextBundle.coverage=index-stale`，仍可包含材料命中、已核验的算子结果及 continuation；不降成普通 partial，也不丢弃整页。`gaps` 保留材料返回的逐文献 index-stale 缺口，并给出 `material-index-stale` 汇总；重复项去重，超过 32 项时按原因归并为 literature_id=null。合同以该汇总标记核对落后覆盖，继续严格验证固定引用、范围、真实回执字节、条数、时效排序及 truncation/continuation。材料不可用/损坏与算子结果自己的缺口仍分别保留，不把它们伪装成普通落后。材料失效命中的跳过与证据验证复用 [4.9](#49-材料-context-的实现边界)，不建立第二套来源校验。
 
-混合游标 v3 绑定请求和 active 的同一 state_token，包裹材料续页与算子结果的固定水位及 `(freshness_rank, result_id, record_id)` 位置。材料分支读完后，后续只含算子结果的混合页仍以常数级标量探针核对 active；增量接纳或切代后返回 context-cursor-invalid。旧混合游标（v2 及更早）同样要求重新查询。请求 kinds 只有 knowledge 时不检索材料，也不受材料索引落后影响，继续使用算子结果自身的固定水位。HTTP knowledge-context、CLI context knowledge 与 MCP search_context(kind=knowledge) 共用此服务；CLI 文本提示落后，JSON 回执保持纯机器封套。
+混合游标 v3 绑定请求和 active 的同一 state_token，包裹材料续页与算子结果的固定水位及 `(freshness_rank, result_id, record_id)` 位置。材料分支读完后，后续只含算子结果的混合页仍以常数级标量探针核对 active；增量接纳或切代后返回 context-cursor-invalid。旧混合游标（v2 及更早）同样要求重新查询。请求 kinds 只有 knowledge 时不检索材料，也不受材料索引落后影响，继续使用算子结果自身的固定水位。HTTP knowledge-context 用此服务。
 
-结果记录与全文投影由结果存储维护：目录库内由增补集 `processor-projection-dirty` 提供 `processor_projection_dirty(result_id TEXT PRIMARY KEY, kind)`、`processor_collection_projection_state` 两表及 6 个纯内建函数触发器（缺增补集时以 `catalog-addition-required` 拒绝打开，由门户 `upgrade-libraries` 或显式 `storage schema-apply --addition processor-projection-dirty` 安装；已有结果或集合的旧库安装时写入 `('__reconcile__','reconcile')` 哨兵）。触发器在 `processor_results`/`processor_collections` 插入时自动写入脏标记，在 `processor_projection_state`/`processor_collection_projection_state` 写入或更新时自动删除脏标记，覆盖旧版本写入者。短读 `index-status` 始终只做 O(1) 尾水位/存在性探针并查真实脏行（同一次 `knowledgeContext` 检索作用域内只检查一次，不随候选数重复，即使存在 `__reconcile__` 哨兵也不在短读跑全量核对）；哨兵存在且无真实脏行时照常返回结果，不报 `result-index-stale`，而是在 `gaps` 中返回 `result-index-unverified` 缺口（`coverage` 不标 `complete`）。`Application` 启动后在空闲时于长读维护通道运行一次分组连接全量核验（`GROUP BY` 聚合后 `LEFT JOIN`，O(N) 线性；可取消、退出时安全中止、下次启动重来）：核验一致时清除 `__reconcile__`，之后短读不再带 `result-index-unverified`；核验发现不一致时同样清除 `__reconcile__` 并写入真实脏标记（`__verify__` / `__verify_collection__`），使短读改报过时直至重建修复。表缺失或读取失败等任何不确定情况一律保守报 `processor-index-stale`，检索不报 `complete`。候选查询按 `(freshness_rank, result_id, record_id)` 固定游标逐条 `LIMIT 1` 读取并同快照读取 `freshness`（不混入随全表变化的 BM25，也不加每结果 2 条记录上限），保障两页之间写入时分页不重不漏且兼容既有游标；统一检索的结果路独立使用有界 BM25 批查。单条候选的 `projection` 核对只按主键读取该结果状态与记录数，不扫描无索引的 `processor_result_fts.result_id`；逐条 FTS 行数与全表一致性核验（`verify-projections`，接入 CLI `maintenance verify-projections` 与 MCP `verify_projections`）在长读维护路径执行，不由短读触发。生成成功但索引失败时保留不可变结果，全量重建收尾只清 `__reconcile__`、`__verify__`、`__verify_collection__` 及已无对应结果/集合的孤儿脏行，真实脏行由投影触发器清除；投影不是另一份知识产物事实。结果输入及递归引用见[知识加工](05-knowledge-processing.md#3-结果格式与发布)，当前单一 catalog 与投影完整性见[存储](07-versioned-storage.md#4-知识版本依赖与回收)。
+结果记录与全文投影由结果存储维护：目录库内由增补集 `processor-projection-dirty` 提供 `processor_projection_dirty(result_id TEXT PRIMARY KEY, kind)`、`processor_collection_projection_state` 两表及 6 个纯内建函数触发器（缺增补集时以 `catalog-addition-required` 拒绝打开，由门户 `upgrade-libraries` 或显式 `storage schema-apply --addition processor-projection-dirty` 安装；已有结果或集合的旧库安装时写入 `('__reconcile__','reconcile')` 哨兵）。触发器在 `processor_results`/`processor_collections` 插入时自动写入脏标记，在 `processor_projection_state`/`processor_collection_projection_state` 写入或更新时自动删除脏标记，覆盖旧版本写入者。短读 `index-status` 始终只做 O(1) 尾水位/存在性探针并查真实脏行（同一次 `knowledgeContext` 检索作用域内只检查一次，不随候选数重复，即使存在 `__reconcile__` 哨兵也不在短读跑全量核对）；哨兵存在且无真实脏行时照常返回结果，不报 `result-index-stale`，而是在 `gaps` 中返回 `result-index-unverified` 缺口（`coverage` 不标 `complete`）。`Application` 启动后在空闲时于长读维护通道运行一次分组连接全量核验（`GROUP BY` 聚合后 `LEFT JOIN`，O(N) 线性；可取消、退出时安全中止、下次启动重来）：核验一致时清除 `__reconcile__`，之后短读不再带 `result-index-unverified`；核验发现不一致时同样清除 `__reconcile__` 并写入真实脏标记（`__verify__` / `__verify_collection__`），使短读改报过时直至重建修复。表缺失或读取失败等任何不确定情况一律保守报 `processor-index-stale`，检索不报 `complete`。候选查询按 `(freshness_rank, result_id, record_id)` 固定游标逐条 `LIMIT 1` 读取并同快照读取 `freshness`（不混入随全表变化的 BM25，也不加每结果 2 条记录上限），保障两页之间写入时分页不重不漏且兼容既有游标；统一检索的结果路独立使用有界 BM25 批查。单条候选的 `projection` 核对只按主键读取该结果状态与记录数，不扫描无索引的 `processor_result_fts.result_id`；逐条 FTS 行数与全表一致性核验（CLI `maintenance verify-projections`）在长读维护路径执行，不由短读触发。生成成功但索引失败时保留不可变结果，全量重建收尾只清 `__reconcile__`、`__verify__`、`__verify_collection__` 及已无对应结果/集合的孤儿脏行，真实脏行由投影触发器清除；投影不是另一份知识产物事实。结果输入及递归引用见[知识加工](05-knowledge-processing.md#3-结果格式与发布)，当前单一 catalog 与投影完整性见[存储](07-versioned-storage.md#4-知识版本依赖与回收)。
 
 ### 4.11 统一检索（Unified Search）
 
-统一检索（合同 `packages/contracts/src/unified-search.ts`，服务 `UnifiedSearchService`，HTTP `POST /api/v1/query/unified-search`，MCP 按需只读工具 `search_unified`）用同一请求同时检索书目（`bibliography`）、正文片段（`passage`）与加工结果（`result`）三路；当 `kinds` 为真子集时只执行被选中的分支，不跑未选分支的 SQL 与水合。三路共享同一套范围谓词构造器（默认 `scope.collection_scope: "collected"`，支持 `literature_ids`、文件夹及子树、标签 `any`/`primary`、`min_material_level`、`text_levels`、`has_primary_pdf`、`statuses`、年份、语言、出版形式与文章类型；加工结果通过 `processor_result_literatures` 叠加同套文献谓词）。
+统一检索（合同 `packages/contracts/src/unified-search.ts`，服务 `UnifiedSearchService`，HTTP `POST /api/v1/query/unified-search`；Agent 的 `find` 与 `check_quote` 也用它）用同一请求同时检索书目（`bibliography`）、正文片段（`passage`）与加工结果（`result`）三路；当 `kinds` 为真子集时只执行被选中的分支，不跑未选分支的 SQL 与水合。三路共享同一套范围谓词构造器（默认 `scope.collection_scope: "collected"`，支持 `literature_ids`、文件夹及子树、标签 `any`/`primary`、`min_material_level`、`text_levels`、`has_primary_pdf`、`statuses`、年份、语言、出版形式与文章类型；加工结果通过 `processor_result_literatures` 叠加同套文献谓词）。
 
-- **正文独立索引（`retrieval_document_fts`）**：由增补集 `retrieval-document-fts` 提供，仅索引 `retrieval_entries.kind='document' AND is_default=1` 的正文单元与译文（与百万级 `metadata` 行解耦）。回填未完成前，正文路标 `passage-index-partial` 并退回既有 `retrieval_fts`；`search_context` 与 `/context` 在该表就绪且未指定显式非默认版本时同样复用 `retrieval_document_fts`，对外合同不变。统一检索正文路使用有界 `ORDER BY rowid DESC LIMIT 4000` + `bm25(retrieval_document_fts, 4.0, 1.0)`，只匹配正文列（`body : (...)`），章节标题带检索词而正文没有的段不算命中；单独成段的标题也不算：文字等于所在章节的标题、是有标题章节的第一个单元（标题带标记或是译文时靠这一条，构建器的 `s-` 章节以正文开头，不适用），或等于这篇论文的题名（`headingUnitSql`，新旧索引行都适用）。同一单元原文与译文折叠保留较优分，每篇文献最多留前 3 个片段。
+- **正文独立索引（`retrieval_document_fts`）**：由增补集 `retrieval-document-fts` 提供，仅索引 `retrieval_entries.kind='document' AND is_default=1` 的正文单元与译文（与百万级 `metadata` 行解耦）。回填未完成前，正文路标 `passage-index-partial` 并退回既有 `retrieval_fts`；`/context` 在该表就绪且未指定显式非默认版本时同样复用 `retrieval_document_fts`，对外合同不变。统一检索正文路使用有界 `ORDER BY rowid DESC LIMIT 4000` + `bm25(retrieval_document_fts, 4.0, 1.0)`，只匹配正文列（`body : (...)`），章节标题带检索词而正文没有的段不算命中；单独成段的标题也不算：文字等于所在章节的标题、是有标题章节的第一个单元（标题带标记或是译文时靠这一条，构建器的 `s-` 章节以正文开头，不适用），或等于这篇论文的题名（`headingUnitSql`，新旧索引行都适用）。同一单元原文与译文折叠保留较优分，每篇文献最多留前 3 个片段。
 - **正文命中的原文**（`retrieval/unified-search-passages.ts`）：`snippet` 是论文原文（译文命中是已存译文），与建索引用同一个 `readableText` 去掉标记，以命中词为中心，最长 300 字符，两端截断处另加“…”；公式整段保留或整段略去，规则见 [4.12](#412-命中证据search-evidence)。只读该单元的字节区间，并核对索引记下的 `unit_sha256`，不核验整篇闭合；同一篇另读一次结构文件并核对 sha256（章节标题的原样文字只在那里，索引里的已折叠大小写）。同时读取的文献不超过 8 篇。读不到或不符时只缺这一条，由后面的名次补上，`gaps` 记 `passage-source-unavailable` 与文献 ID，不退回索引文字。结构标注里角色为 `references`/`si-references`、或列在 `references[].segment_ids` 中的段标 `in_references: true`。每篇在排名里仍至多占 3 个名次，候选多取到 10 段；翻页第一次遇到某篇时读一次它的结构标注，正文在前、参考文献在后，依次放进这篇的名次，并记在缓存的排名里，之后各页沿用。标注读不到时按相关度次序，同样记下；没有结构标注的文档不标。
 - **书目路与加工结果路**：融合模式下书目路 `literature_search_fts` 单窗扫描上限 10,000、取前 200（仅选书目一路时放宽至 75,000，支持同一窗口内按 `window_offset` 续读剩余命中及更早窗口续翻）；显式 `literature_ids`、小文件夹或已收录集合（`<= 8,000` 篇）精确查全：一次扫描全部命中，再按成员筛选，正文路与书目路相同。`bm25()` 本来就要数完全库命中，所以这样不增加量级；逐段或逐篇查询反而会把这个代价乘上段数。加工结果路独立使用有界 `4,000` 窗 BM25 + `freshness_rank ASC`，始终叠加 `visibleLiteratureSql` 可见性过滤，每结果最多留前 2 条记录，列表直接从 `processor_record_projection` 投影字段与摘要（不读磁盘文件）。两路的 `snippet` 与正文同一截法（`readableExcerpt`）：以命中词为中心，去掉标记，上下标写成 `$_{2}$`。
 - **纯 RRF 融合与翻页**：采用 `score_rule: "rrf-v1"`（`k = 60`、三路等权 `1.0`、不做跨路加分、`freshness === "stale"` 的加工结果乘以 `0.7`），同分按 `(bibliography < passage < result, 稳定主键)` 破平。任一路窗口内命中数大于实际入选数时 `branch_summary` 标 `capped: true` 且 `coverage` 为 `"partial"`。多路融合上限 `FUSION_CAP = 300`（超限置 `fusion_capped: true`）；排序后的轻量主键表缓存在进程内有界 LRU（最多 64 份，TTL 5 分钟），缓存命中时 O(1) 切片并对当前页（`<= 50` 条）重新过一遍可见性后水合，缓存失效或重启后凭游标 `fingerprint` 确定性重算并校验 `snapshot_tokens`（不一致返回 `unified-search-cursor-invalid`）；`rank` 按实际返回的条目连续编号（游标 `v: 2`，旧游标按失效处理）；同一篇内换位的正文命中保留自己的 `rrf_score`，所以分数不随名次单调；单路查询超出 300 名后自动切换 `mode: "single-branch"` 继续翻页至 1,000（书目单路继续读完同窗口剩余命中并切至更早 75,000 窗口）。

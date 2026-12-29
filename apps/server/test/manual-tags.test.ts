@@ -1,9 +1,9 @@
+import { executeQuery } from "../src/entry/query-operations.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it } from "vitest";
 import {
   EMPTY_METADATA,
@@ -15,7 +15,6 @@ import {
   createQueryApplication,
 } from "../src/bootstrap/application.js";
 import { manageTags, queryTags } from "../src/entry/tag-operations.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { archiveStates } from "../src/storage/sqlite/archive-engine.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
 import type { TagModel } from "../src/tags/service.js";
@@ -829,13 +828,9 @@ it("imports Zotero manual user_tags as evidence-free manual tags without creatin
   }
 }, 30_000);
 
-it("exposes controlled filtering, add, remove, and promote identically over MCP and HTTP", async () => {
+it("exposes controlled filtering, add, remove, and promote through the operations and HTTP", async () => {
   const f = await unparsedFixture();
   const query = await createQueryApplication(f.home);
-  const host = createMcpServer({ home: f.home, maintenance: true });
-  const [clientTransport, serverTransport] =
-    InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "manual-tags-test", version: "1.0.0" });
   const web = await startQueryOnlyHttp({
     application: query,
     maintenance: {
@@ -848,34 +843,21 @@ it("exposes controlled filtering, add, remove, and promote identically over MCP 
       op === "tags" ? manageTags(f.app.tags, req) : null,
   });
   try {
-    await host.connect(serverTransport);
-    await client.connect(clientTransport);
-
-    // MCP add free tag -> list(controlled:false) -> promote -> remove.
-    const mcpAdd = await client.callTool({
-      name: "tags_manage",
-      arguments: {
+    // Add free tag -> list(controlled:false) -> promote -> remove.
+    const added = parseTagAssignment(
+      await executeMaintenance(f.app, "tags", {
         operation: "add",
-        request: { literature_id: f.litId, name: "MCP Free Tag" },
-      },
-    });
-    expect(mcpAdd.isError).not.toBe(true);
-    const mcpAssigned = parseTagAssignment(
-      (mcpAdd.structuredContent as { result: unknown }).result,
+        request: { literature_id: f.litId, name: "Free Tag" },
+      }),
     );
-    const tagId = mcpAssigned.items[0]!.tag_id;
-
-    const mcpList = await client.callTool({
-      name: "tags_query",
-      arguments: { operation: "list", request: { controlled: false } },
-    });
-    expect(mcpList.isError).not.toBe(true);
-    const listedMcp = (
-      mcpList.structuredContent as { result: { items: unknown[] } }
-    ).result;
-    const parsedMcp = listedMcp.items.map(parseTagListItem);
-    expect(parsedMcp).toHaveLength(1);
-    expect(parsedMcp[0]).toMatchObject({ tag_id: tagId, controlled: false });
+    const tagId = added.items[0]!.tag_id;
+    const listed = (await executeQuery(query, "tags", {
+      operation: "list",
+      request: { controlled: false },
+    })) as { items: unknown[] };
+    const parsed = listed.items.map(parseTagListItem);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({ tag_id: tagId, controlled: false });
 
     // HTTP session & verify identical query/maintenance tag endpoints.
     const root = await fetch(`${web.origin}/`);
@@ -953,8 +935,6 @@ it("exposes controlled filtering, add, remove, and promote identically over MCP 
   } finally {
     await web.close();
     await query.close();
-    await client.close();
-    await host.close();
     await f.close();
   }
 }, 45_000);

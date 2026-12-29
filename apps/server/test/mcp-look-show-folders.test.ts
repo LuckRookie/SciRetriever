@@ -7,7 +7,7 @@ import {
   parseLibrarySearchRequest,
   parseLiterature,
   type AttachmentListResult,
-  type SharedViewQueryResult,
+  type SharedShow,
 } from "@sciretriever/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -322,12 +322,11 @@ describe("look, show and folders", () => {
       }),
       state = async () => [
         file.prepare("PRAGMA data_version").get(),
-        text(
-          await http.callTool({
-            name: "operation_history",
-            arguments: { limit: 200 },
-          }),
-        ),
+        (
+          file.prepare("SELECT count(*) n FROM operation_records").get() as {
+            n: number;
+          }
+        ).n,
       ];
     try {
       open(list({ text: "nickel" }));
@@ -530,10 +529,7 @@ describe("look, show and folders", () => {
     const passage = await ask("show", { paper: String(e.id), place, note });
     expect(passage.text).toMatch(/放上去了.*那一段/u);
     expect(passage.text).toMatch(/1 个网页.*“打开”/u);
-    const { shows } = (
-      (await http.callTool({ name: "shared_view_query", arguments: {} }))
-        .structuredContent as { result: SharedViewQueryResult }
-    ).result;
+    const { shows } = views.listShows();
     expect(shows[0]!.target).toMatchObject({
       kind: "literature",
       location: { document: { start_utf8: expect.any(Number) as number } },
@@ -547,10 +543,7 @@ describe("look, show and folders", () => {
       (await ask("read", { paper: String(e.id), place: original })).text,
     ).toMatch(/所给的位置\nAnnealing at 650 K/u);
     await ask("show", { paper: String(e.id), place: original, note });
-    const [{ target }] = (
-      (await http.callTool({ name: "shared_view_query", arguments: {} }))
-        .structuredContent as { result: SharedViewQueryResult }
-    ).result.shows as [SharedViewQueryResult["shows"][number]];
+    const [{ target }] = views.listShows().shows as [SharedShow];
     const { document } = (
       target as { location: { document: { start_utf8: number } } }
     ).location;
@@ -563,10 +556,7 @@ describe("look, show and folders", () => {
     expect(
       (await ask("show", { paper: id.pdf, place: inPdf, note })).text,
     ).toContain("第 2 页上的那几行");
-    const lines = (
-      (await http.callTool({ name: "shared_view_query", arguments: {} }))
-        .structuredContent as { result: SharedViewQueryResult }
-    ).result.shows[0]!.target as unknown as {
+    const lines = views.listShows().shows[0]!.target as unknown as {
       location: { pdf: { page: number; rects: number[][] } };
     };
     // A line of text in the upper part of an A4 page, not the whole of it.

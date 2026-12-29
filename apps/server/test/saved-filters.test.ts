@@ -2,9 +2,6 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, it } from "vitest";
 import {
   parseSavedFilter,
@@ -21,11 +18,9 @@ import {
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
-import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
-  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -432,7 +427,7 @@ it("leaves literature facts, state, source revision and result freshness unchang
   }
 }, 60000);
 
-it("returns identical saved filters over Web, CLI, actual stdio MCP and device HTTP MCP", async () => {
+it("gives the saved filters over the Web and in the query application alike", async () => {
   const f = await fixture(),
     q = await createQueryApplication(f.home),
     screen = new ProductionWorkbenchSession(null, undefined);
@@ -450,20 +445,6 @@ it("returns identical saved filters over Web, CLI, actual stdio MCP and device H
         executeMaintenance(f.app, op, value, signal),
     },
   });
-  const entry = new URL("../dist/cli/main.js", import.meta.url).href;
-  const stdio = new StdioClientTransport({
-    command: process.execPath,
-    args: [
-      "--input-type=module",
-      "--eval",
-      `import {runCli} from ${JSON.stringify(entry)}; process.exitCode=(await runCli(['mcp','--maintenance'],{home:process.argv[1]})).code;`,
-      f.home,
-    ],
-    stderr: "pipe",
-  });
-  const local = new Client({ name: "filters-stdio", version: "1" }),
-    remote = new Client({ name: "filters-http", version: "1" });
-  let http: StreamableHTTPClientTransport | undefined;
   try {
     const login = await workbenchLogin(web.origin),
       landing = await fetch(web.origin, { headers: { Cookie: login } }),
@@ -500,26 +481,13 @@ it("returns identical saved filters over Web, CLI, actual stdio MCP and device H
       request: viaWeb,
     });
     expect(created.status).toBe(200);
-    await local.connect(stdio);
-    http = new StreamableHTTPClientTransport(new URL("/mcp", web.origin), {
-      requestInit: {
-        headers: { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}` },
-      },
+    const again = await post("maintenance", {
+      operation: "import",
+      request: { items: [viaWeb] },
     });
-    await remote.connect(new SdkTransportAdapter(http));
-    for (const client of [local, remote]) {
-      const write = await client.callTool({
-        name: "filters_manage",
-        arguments: {
-          operation: "import",
-          request: { items: [viaWeb] },
-        },
-      });
-      expect(write.isError).not.toBe(true);
-      expect(write.structuredContent).toMatchObject({
-        result: { items: [{ status: "skipped" }] },
-      });
-    }
+    expect(await again.json()).toMatchObject({
+      result: { items: [{ status: "skipped" }] },
+    });
     const request = { operation: "list", request: {} };
     const webBody = (await (await post("query", request)).json()) as {
       protocol_version: number;
@@ -529,11 +497,7 @@ it("returns identical saved filters over Web, CLI, actual stdio MCP and device H
     expect(webBody.result).toMatchObject({
       items: [{ name: "via Web", sort: "collected-desc" }],
     });
-    for (const client of [local, remote])
-      expect(
-        (await client.callTool({ name: "filters_query", arguments: request }))
-          .structuredContent,
-      ).toEqual(webBody);
+    expect(await executeQuery(q, "filters", request)).toEqual(webBody.result);
     expect(
       (
         await post(
@@ -553,10 +517,6 @@ it("returns identical saved filters over Web, CLI, actual stdio MCP and device H
       ).status,
     ).toBe(401);
   } finally {
-    await local.close();
-    await stdio.close();
-    await remote.close();
-    await http?.close();
     await web.close();
     await screen.close();
     await q.close();

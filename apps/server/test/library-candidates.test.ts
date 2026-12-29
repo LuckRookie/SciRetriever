@@ -8,11 +8,8 @@ import {
   parseMetadataObservation,
 } from "@sciretriever/contracts";
 import { expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createApplication } from "../src/bootstrap/application.js";
 import { startMaintenanceWorkbench } from "../src/bootstrap/workbench.js";
-import { createMcpServer } from "../src/mcp/server.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { IntakeWithdrawalService } from "../src/literature/intake-withdrawal.js";
@@ -481,12 +478,9 @@ it("still restores a withdrawn paper for discovery, unless it is also deleted", 
   }
 }, 30_000);
 
-it("shares the removal across Entry, MCP and HTTP, with a 409 while membership is derived", async () => {
+it("shares the removal across the operation and HTTP, with a 409 while membership is derived", async () => {
   const f = await fixture();
   const { home } = f;
-  const mcp = createMcpServer({ home, maintenance: true });
-  const [host, transport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "uncollect", version: "1" });
   let server: Awaited<ReturnType<typeof startMaintenanceWorkbench>> | undefined;
   try {
     for (const n of [1, 2, 3]) await f.app.database.putLiterature(paper(n));
@@ -501,13 +495,6 @@ it("shares the removal across Entry, MCP and HTTP, with a 409 while membership i
       assets: new Map(),
       port: 0,
     });
-    await mcp.connect(host);
-    await client.connect(transport);
-    expect(
-      (await client.listTools()).tools.find(
-        (tool) => tool.name === "uncollect_literatures",
-      )?.annotations?.readOnlyHint,
-    ).toBe(false);
     const origin = server.origin;
     const cookie = (await fetch(origin)).headers
       .getSetCookie()[0]!
@@ -535,17 +522,10 @@ it("shares the removal across Entry, MCP and HTTP, with a 409 while membership i
       folder_members_removed: 0,
     });
     expect((await post(selected(id(1)), false)).status).toBe(403);
-    expect(
-      await executeMaintenance(f.app, "library-uncollect", selected(id(1))),
-    ).toEqual(removed(1));
-    const viaMcp = await client.callTool({
-      name: "uncollect_literatures",
-      arguments: selected(id(2)),
-    });
-    expect(viaMcp.structuredContent).toEqual({
-      protocol_version: 1,
-      result: removed(1),
-    });
+    for (const n of [1, 2])
+      expect(
+        await executeMaintenance(f.app, "library-uncollect", selected(id(n))),
+      ).toEqual(removed(1));
     const viaHttp = await post(selected(id(3)));
     expect(viaHttp.status).toBe(200);
     expect(await viaHttp.json()).toEqual({
@@ -578,17 +558,10 @@ it("shares the removal across Entry, MCP and HTTP, with a 409 while membership i
       protocol_version: 1,
       code: "library-collection-pending",
     });
-    const mcpPending = await client.callTool({
-      name: "uncollect_literatures",
-      arguments: selected(id(1)),
-    });
-    expect(mcpPending.isError).toBe(true);
-    expect(mcpPending.structuredContent).toMatchObject({
-      result: { failure: { code: "library-collection-pending" } },
-    });
+    await expect(
+      executeMaintenance(f.app, "library-uncollect", selected(id(1))),
+    ).rejects.toMatchObject({ code: "library-collection-pending" });
   } finally {
-    await client.close();
-    await mcp.close();
     await server?.close();
     await f.close();
   }

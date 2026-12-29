@@ -1201,7 +1201,7 @@ MaterialRef 的目标设计将已接纳 Asset/关系和 hash 作为最小材料�
 | 操作            | 输入                                                  | 结果与规则                                                                                                                                                                                                                                                                                                                |
 | --------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `list`          | `{literature_id, include_removed?}`                   | 这篇装着的全部内容，按种类分组：`{primary_pdf, notes, files, links}`，每篇不超过 500 项加主 PDF。主 PDF 给文件名、大小与 sha256，文件给名称、媒体类型、大小、sha256、来源编号、加入与移除时间；笔记只给摘要（用户整理 5.9），按修改时间从新到旧；文件与链接按加入时间从新到旧，同一时间按编号。文献库展开一行也用它。只读 |
-| `read-chunk`    | `{attachment_id, expected_sha256, offset, max_bytes}` | 一段原样的字节，最多 192 KiB，供 MCP 读取；绑定 sha256，不同时返回 `attachment-not-found`。只读                                                                                                                                                                                                                           |
+| `read-chunk`    | `{attachment_id, expected_sha256, offset, max_bytes}` | 一段原样的字节，最多 192 KiB；绑定 sha256，不同时返回 `attachment-not-found`。只读                                                                                                                                                                                                                                        |
 | `upload-begin`  | `{literature_id, file_name, sha256, byte_size}`       | 分段上传的暂存，规则同 PDF 的分段上传（每段最多 192 KiB，offset 连续）；`byte_size` 超过上限时直接拒绝                                                                                                                                                                                                                    |
 | `upload-append` | `{upload_id, offset, bytes_base64}`                   | 同 PDF 的分段上传                                                                                                                                                                                                                                                                                                         |
 | `add-file`      | `{upload_id, label?}`                                 | 大小与 sha256 核对无误后挂上；字节相同已挂时返回原来那一项，不新增                                                                                                                                                                                                                                                        |
@@ -1875,7 +1875,7 @@ IntakeFileStatus                      # 在现有字段上增加或改动
 
 **谁能撤回、撤回哪个批次。**
 
-- 撤回与恢复只接受网页登录的使用者。Web 密钥、CLI 与 MCP 都不能撤回或恢复。
+- 撤回与恢复的 HTTP 接口只接受网页登录。Agent 用 MCP 的 `jobs`（`do: "withdraw"`、`"restore"`，“整理与导入”档）：撤回先说明会拿掉和留下哪些，使用者同意后带确认码才做，规则与网页相同。CLI 不能撤回或恢复。
 - 可以撤回 `finished` 或 `cancelled` 的批次，包括主题发现与引用扩展的批次。
 - `running` 的批次不能撤回，返回 `intake-batch-state`。当天的开放批次在日期变更、转为 `finished` 之后才能撤回。
 - 有运行中或排队中的任务以这一批的文献为目标时，撤回返回 409 `intake-batch-busy`，要先等任务结束或取消。
@@ -2042,8 +2042,8 @@ IntakeRestorePreview               # 整批恢复之前，不写库
 | `noteexpress`    | `.net`，或知网导出的 `.txt` | 第一个非空行以 `{Reference Type}:` 开头 |
 | `endnote-xml`    | `.xml`                      | 根元素是 `xml`，下面有 `records`        |
 
-- **认格式**：网页的文件导入、CLI 与 `import_bibliography` 先看扩展名，扩展名是 `.txt`、`.xml` 或认不出时看内容的开头；第一个非空行以 `TY  -` 开头的 `.txt` 认作 RIS（知网的 RIS 导出是 `.txt`）。认不出的返回 `intake-format-unsupported` 并说明支持哪些格式。规则只有一份实现，在 contracts 包里，服务端与网页共用。
-- **编码**：读文件字节的入口（网页的文件导入、CLI）按 UTF-8 读（去掉开头的 BOM）；不是合法的 UTF-8 时按 GB18030 读。这条规则对 BibTeX、BibLaTeX、RIS 同样适用；CSL JSON 只接受 UTF-8。XML 里写的 `encoding` 声明不看。MCP 的 `content` 是调用方已经解码的文字，不经这一步。
+- **认格式**：网页的文件导入、CLI 与 MCP 的 `add` 先看扩展名，扩展名是 `.txt`、`.xml` 或认不出时看内容的开头；第一个非空行以 `TY  -` 开头的 `.txt` 认作 RIS（知网的 RIS 导出是 `.txt`）。认不出的返回 `intake-format-unsupported` 并说明支持哪些格式。规则只有一份实现，在 contracts 包里，服务端与网页共用。
+- **编码**：读文件字节的入口（网页的文件导入、CLI）按 UTF-8 读（去掉开头的 BOM）；不是合法的 UTF-8 时按 GB18030 读。这条规则对 BibTeX、BibLaTeX、RIS 同样适用；CSL JSON 只接受 UTF-8。XML 里写的 `encoding` 声明不看。MCP `add` 的 `file_text` 是调用方已经解码的文字，不经这一步。
 - **一条记录**：`endnote-tagged` 从 `%0` 行开始到下一个 `%0` 行之前；`noteexpress` 从 `{Reference Type}:` 行开始到下一个这样的行之前；`endnote-xml` 是一个 `record` 元素。没有标题、也没有标识的记录按 6.4.1 的最低条件拒绝。
 - **续行**：`endnote-tagged` 与 `noteexpress` 里不以标记开头的行接在上一个字段后面（摘要、关键词常见）。
 - **`endnote-xml` 的文字**：字段的文字可能包在 `style` 元素里，取其中的文字并按顺序接起来。解析有上限（8,000,000 个字符、32 层、400,000 个元素），带 `DOCTYPE` 的文件拒绝，不展开自定义实体。
@@ -2090,7 +2090,7 @@ IntakeRestorePreview               # 整批恢复之前，不写库
 - **不做的**：不获取 PDF，不放进文件夹，不对其他参考文献做任何事。
 - **结果**：`{outcome: "in-library" | "collected" | "added", literature_id, batch_id, title}`，`batch_id` 只在 `added` 时有值。请求等书目取完才返回，不建任务；网络与来源的预算同 6.4.12。
 - **撤回**：`added` 的按 6.4.11 撤回这个批次；`collected` 的移出文献库，回到文献池。
-- **入口**：HTTP `POST /api/library/add-from-reference`；MCP `add_literatures` 接受 `from_reference: {literature_id, reference_id}`，与逐行的标识二选一。两处的结果相同。
+- **入口**：HTTP `POST /api/library/add-from-reference`，网页用。Agent 用 `read` 的 `part: "references"` 读到标识或标题，再交给 `add` 的 `lines`。
 
 #### 6.4.16 导入文件的程序
 
@@ -2131,7 +2131,7 @@ IntakeRestorePreview               # 整批恢复之前，不写库
 - 随时可以发起，同时只有一个；已有一次在跑时再发起，返回那一次的任务编号。
 - 扫描在独立的 `worker_threads` worker 内使用一次性临时 SQLite 分区完成分块计算，不阻塞主线程事件循环；临时分区文件建在 `<库目录>/tmp`（权限 `0700`）下并在打开后立即 `unlink`，库进程启动时在主线程设置的进程级 `SQLITE_TMPDIR`（默认 `<库目录>/tmp`，外部已设时不覆盖，见[版本化存储 2.3](07-versioned-storage.md#23-sqlite-责任)）保证 `GROUP BY` / `CREATE INDEX` 的排序溢出文件同样落在 `<库目录>/tmp` 而非 `/var/tmp`。
 - 在建索引或 `GROUP BY` 期间取消扫描，要等当前这条同步 SQLite 语句跑完后 worker 才会退出；千万篇规模下可能要等几十秒，任务显示“已取消”会因此延后，但临时文件已 `unlink`、退出后即由系统回收，不会泄漏文件或锁。
-- 清单就是这次扫库任务的结果；网页与 MCP 读的是最近一次扫描的清单。
+- 清单就是这次扫库任务的结果；读的是最近一次扫描的清单。
 
 **清单。** 每一项是一对文献：
 
@@ -2156,7 +2156,7 @@ DuplicatePair
   - 另一篇的批注：两篇的主 PDF 逐字节相同（sha256 相同）时，改挂到保留的一篇（其中只有全文锚点的高亮，仅当保留的一篇已有同一 `source_sha256` 与 `representation_sha256` 的文档版本时改指向该版本，否则留在另一篇）；其余留在另一篇。留在另一篇的批注编号列在合并结果的 `unmoved_marks` 中。
   - 另一篇随后进入“最近删除”（[用户整理 6.5](09-user-organization.md#65-文献的删除与恢复)），30 天内可以恢复；恢复后是独立的一篇，已并入保留那一篇的内容不随它回去。
 
-**入口。** MCP 工具按需取用，属于 `organize` 一类：`duplicates_scan`（发起，返回任务编号）、`duplicates_query`（读清单与最近一次扫描的时间）、`duplicates_merge`（合并一对）；工具合同见[产品接口](01-product-interface.md)。网页在任务页的“疑似重复”标签页（[页面规格](../web/page-specs.md)）。
+**入口。** 只在网页上做，没有 MCP 工具；接口见[产品接口](01-product-interface.md#网页接口疑似重复与需处理)。网页在任务页的“疑似重复”标签页（[页面规格](../web/page-specs.md)）。
 
 **保存。** 不加新的表：
 
@@ -2480,7 +2480,7 @@ HTTP 和 Browser 测试使用本地受控站点，不连接真实供应商。
 **入库后重新识别。**
 
 - 一个后台任务，用已保存的主 PDF 重新读 6.4.4 的线索，按 6.4.6 走前三步，规则与来源和入库时相同。适用于入库时读不出线索的文献，例如当时服务器没有 MuPDF。
-- 提交是维护写操作 `literature-recognize`（HTTP `POST /api/v1/maintenance/literature-recognize`，MCP `recognize_literatures`，MCP 权限与发起获取元数据相同）：
+- 提交是维护写操作 `literature-recognize`（HTTP `POST /api/v1/maintenance/literature-recognize`）；没有 MCP 工具，Agent 逐篇读第一页后用 `organize` 改书目：
   - 请求 `{selector: {kind: "literatures", literature_ids} | {kind: "needs-metadata"}}`。`literatures` 为 1–1,000 个不重复的 ID；`needs-metadata` 在提交时固定为库里所有带书目待补标记、有主 PDF、未删除也未撤回的文献，超过 10,000 篇时以 `recognize-selection-too-large` 拒绝，不截断；一篇也没有时为 `recognize-selection-empty`。请求不合法为 `invalid-request`。
   - 这台服务器读不了 PDF（没有 MuPDF）时以 `pdf-reader-missing`（HTTP 409）拒绝，不建任务。
   - 返回所建的任务（与获取元数据任务提交后的形状相同），每篇文献是一个 `recognize-literature` 目标，在任务页可以暂停、继续、取消。CLI 等任务结束才返回。

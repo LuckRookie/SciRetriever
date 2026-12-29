@@ -1,3 +1,4 @@
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { describe, it, expect, vi } from "vitest";
 import {
   parseDocumentReadRequest,
@@ -437,19 +438,8 @@ it("lists and reads a supplementary PDF independently from the main default", as
   }
 }, 30000);
 
-it("exposes publication and part reads through MCP without opening a parser or model", async () => {
-  const { createMcpServer } = await import("../src/mcp/server.js");
-  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
-  const { InMemoryTransport } = await import(
-    "@modelcontextprotocol/sdk/inMemory.js"
-  );
+it("publishes and reads the parts through the operations without opening a parser or model", async () => {
   const e = await coreProcessingFixture();
-  const server = createMcpServer({
-    maintenance: true,
-    applicationFactory: async () => e.app,
-    queryFactory: () => createQueryApplication(e.home),
-  });
-  const client = new Client({ name: "fixture", version: "1" });
   try {
     await prepareRaw(e);
     await e.app.archiveText!.arrange(e.asset.asset_id, "full");
@@ -466,58 +456,34 @@ it("exposes publication and part reads through MCP without opening a parser or m
       proofread_id: proofread.proofread_id,
       expected_default_revision: null,
     };
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    await server.connect(a);
-    await client.connect(b);
-    const firstPublish = await client.callTool({
-      name: "document_publish_proofread",
-      arguments: input,
-    });
-    expect(firstPublish.isError).not.toBe(true);
-    const publication = (
-      firstPublish.structuredContent as {
-        result: {
-          published: boolean;
-          index_status: string;
-          document_version_id: string;
-        };
-      }
-    ).result;
+    const publish = () =>
+      executeMaintenance(e.app, "document-publish-proofread", input);
+    const publication = (await publish()) as {
+      published: boolean;
+      index_status: string;
+      document_version_id: string;
+    };
     expect(publication).toMatchObject({
       published: true,
       index_status: "scheduled",
     });
-    const result = await client.callTool({
-      name: "document_inspect",
-      arguments: {
-        operation: "parts",
-        request: {
+    const reader = await createQueryApplication(e.home);
+    try {
+      expect(
+        await executeQuery(reader, "document-parts", {
           literature_id: e.rawParseRequest.literature_id,
           offset: 0,
           limit: 20,
-        },
-      },
-    });
-    expect(result.isError).not.toBe(true);
-    expect(result.structuredContent).toMatchObject({
-      result: {
+        }),
+      ).toMatchObject({
         parts: [
-          {
-            default: {
-              document_version_id: publication.document_version_id,
-            },
-          },
+          { default: { document_version_id: publication.document_version_id } },
         ],
-      },
-    });
-    expect(
-      (
-        await client.callTool({
-          name: "document_publish_proofread",
-          arguments: input,
-        })
-      ).isError,
-    ).not.toBe(true);
+      });
+    } finally {
+      await reader.close();
+    }
+    await publish();
     const docId = publication.document_version_id;
     const segment = (
       await e.app.documentRead.segments({
@@ -527,23 +493,13 @@ it("exposes publication and part reads through MCP without opening a parser or m
         cursor: null,
       })
     ).segments[0]!;
-    const corrections = await client.callTool({
-      name: "document_inspect",
-      arguments: {
-        operation: "corrections",
-        request: {
-          document_version_id: docId,
-          segment_id: segment.segment_id,
-          max_bytes: 65536,
-          continuation: null,
-        },
-      },
-    });
-    expect(corrections.isError).not.toBe(true);
-    const envelope = corrections.structuredContent as {
-      result: { text: string };
-    };
-    expect(JSON.parse(envelope.result.text)).toMatchObject({
+    const corrections = (await e.app.documentRead.corrections({
+      document_version_id: docId,
+      segment_id: segment.segment_id,
+      max_bytes: 65536,
+      continuation: null,
+    })) as { text: string };
+    expect(JSON.parse(corrections.text)).toMatchObject({
       schema_version: 2,
       format: "arranged-v2",
       leaf: { leaf_id: segment.segment_id },
@@ -559,15 +515,13 @@ it("exposes publication and part reads through MCP without opening a parser or m
           max_bytes: 65536,
           continuation: null,
         }),
-      ).toEqual(envelope.result);
+      ).toEqual(corrections);
     } finally {
       await q.close();
     }
     expect(e.modelCalls).toBe(calls);
     expect(e.parseCalls).toBe(2);
   } finally {
-    await client.close();
-    await server.close();
     await e.close();
   }
 }, 30000);

@@ -21,7 +21,6 @@ import { runCli } from "../src/cli/main.js";
 import { SourceConfigurationOwner } from "../src/configuration/sources.js";
 import { SourceProbeService } from "../src/configuration/source-probes.js";
 import { NetworkBudgetCoordinator } from "../src/network/budget.js";
-import { MAINTENANCE_TOOLS } from "../src/mcp/tools.js";
 import { randomUUID } from "node:crypto";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -203,7 +202,7 @@ it("validates credential shapes without reflecting values, and routes by request
     ),
   ).toBe("direct");
 });
-it("offers authorized CONNECT-only proxy tests through the owner, CLI and MCP schema", async () => {
+it("offers authorized CONNECT-only proxy tests through the owner and CLI", async () => {
   const p = await connectProxyFixture();
   cleanup.push(p.close);
   const o = await owner();
@@ -247,12 +246,6 @@ it("offers authorized CONNECT-only proxy tests through the owner, CLI and MCP sc
   });
   expect(result.code).toBe(0);
   expect(result.value).toMatchObject({ outcome: "passed", egress: "proxy" });
-  expect(
-    MAINTENANCE_TOOLS.find((t) => t.name === "configuration_probe"),
-  ).toBeUndefined();
-  expect(
-    MAINTENANCE_TOOLS.find((t) => t.name === "configuration_publish"),
-  ).toBeUndefined();
 });
 it("preserves proxy failure and egress on real source/model/parser probe paths and invalidates cached source results", async () => {
   const p = await connectProxyFixture({ status: 407 });

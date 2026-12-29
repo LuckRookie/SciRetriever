@@ -531,10 +531,6 @@ export interface QueryApplication {
   readonly processorRead?: ProcessorReader | null;
   readonly tasks?: ReturnType<typeof createTaskReader>;
   readonly taskRead?: (jobId: string) => ReturnType<typeof readProcessingTask>;
-  readonly articleIdentityRead?: (assessmentId: string) => Promise<{
-    assessment: import("@sciretriever/contracts").ArticleIdentityAssessment;
-    current: boolean;
-  } | null>;
   readonly readiness: {
     readonly status: "ready" | "not-initialized" | "unavailable";
     readonly schema_version: number | null;
@@ -3279,18 +3275,6 @@ export async function createQueryApplication(
       ),
       taskRead: (jobId) =>
         readProcessingTask(new ExecutionRepository(database), jobId),
-      articleIdentityRead: async (id) => {
-        const assessment = await database.articleIdentity(id);
-        if (!assessment) return null;
-        const current = await database.currentArticleIdentity(
-          assessment.literature_id,
-          assessment.asset_id,
-        );
-        return {
-          assessment,
-          current: current?.assessment_id === assessment.assessment_id,
-        };
-      },
       literatureArtifacts: new LiteratureArtifactService(database, files),
       documentRead,
       pdfPages: pages,

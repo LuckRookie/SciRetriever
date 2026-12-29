@@ -1,6 +1,6 @@
 # 代使用者入库
 
-入库按批次进行：交数据与文件，文献库认完篇目就入库，然后读报告。发起之后一路跑完，中间没有“确认”，也没有要人逐条决定的条目；使用者要先看再导，在发起之前问他。批次在网页“添加文献”的批次记录里，进行中时也出现在右下角“进行中”。单篇网页收藏交给扩展；Zotero 见 [source-zotero.md](source-zotero.md)。本篇补交 PDF 的几个工具在按需取用的 `intake` 一类。
+入库按批次进行：交数据与文件，文献库认完篇目就入库，然后读报告。发起之后一路跑完，中间没有“确认”，也没有要人逐条决定的条目；使用者要先看再导，在发起之前问他。批次在网页“添加文献”的批次记录里，进行中时也出现在右下角“进行中”。单篇网页收藏交给扩展；Zotero 见 [source-zotero.md](source-zotero.md)。导入错了要整批退回，见 [tasks.md](tasks.md#看任务与控制任务)。
 
 ## 使用者给的是文件
 
@@ -21,14 +21,14 @@ python3 "$SKILL_DIR/scripts/import_files.py" <文件或文件夹>
 批次里的每一项按固定规则处理，报告照实列出，不需要谁再决定：
 
 - **新增**、**已在库**：已在文献库里。已在库指标识相同，或没有标识时题名、作者、年份与出版形式都相同；只补全那篇未填的字段。
-- **疑似重复**（标题很像库里某篇，但没有确凿依据）：照常作为新的一篇入库，报告列出像哪一篇。要合并时用扫库（[organize.md](organize.md#疑似重复)）。
-- **可能是这一篇**（一个文件的标题对上了几篇）：以文件名为暂时的标题入库，标为书目待补，以后可用 [use.md](use.md#整理文献库) 的“识别书目”再认。
+- **疑似重复**（标题很像库里某篇，但没有确凿依据）：照常作为新的一篇入库，报告列出像哪一篇。要合并时请使用者在网页上做（[organize.md](organize.md#疑似重复)）。
+- **可能是这一篇**（一个文件的标题对上了几篇）：以文件名为暂时的标题入库，标为“书目不全”，以后可用 [use.md](use.md#整理文献库) 的“补正书目”改对。
 - **没认出**的文件：同样按书目待补入库。入库认篇阶段用规则与已配置书目来源；入库完成后，若仍未认出且配置了分析模型，服务端会在后台运行原文补书目任务，把 PDF 前几页文字交给模型识别。
 - **未配对的文件**（导出文件里没有对应条目的 PDF）：不入库，报告列出文件名。
 - **被拒绝**：不是合法 PDF、加密、损坏等，按原因列出；其余照常入库，批次结果为 `partial`，不用重做整批。
 - **未交的文件**：导出文件里写了附件、却没找到的文件，报告列出。
 - **附件**：条目带的主 PDF 以外的文件、链接与笔记挂成这篇文献的附件（ADR 0080），报告写“已作为附件保存”“已添加链接”“已导入笔记”各几个；同样的文件已挂在这篇上就跳过。附件只保存、展示与导出，不解析，不改变文献状态。
-- **与主 PDF 不同，已作为附件保存**：库里这篇已有主 PDF、交来的 PDF 内容不同时，不替换主 PDF，把它挂成这篇的附件，文件的 `file.status` 为 `attached`。要换成主 PDF 由使用者决定：他可以在阅读页附件里点“设为主 PDF”，或经你用 `attachments_manage`（见 [organize.md](organize.md#附件与笔记)），先问他。
+- **与主 PDF 不同，已作为附件保存**：库里这篇已有主 PDF、交来的 PDF 内容不同时，不替换主 PDF，把它挂成这篇的附件，文件的 `file.status` 为 `attached`。要换成主 PDF 由使用者决定：请他在阅读页附件里点“设为主 PDF”（见 [organize.md](organize.md#附件与笔记)）。
 
 把摘要告诉使用者：新增几篇、已在库几篇，疑似重复、书目待补、未配对与未交的文件各是哪些，附件各几个，与主 PDF 不同而作为附件保存的是哪些。
 
@@ -48,10 +48,11 @@ python3 "$SKILL_DIR/scripts/import_files.py" <文件或文件夹>
 
 库里已经有某篇文献（已知它的 `literature_id`），使用者要把手里的一个 PDF 补给这一篇时，不要用单文件批次去猜认篇，直接指明 `literature_id` 补交：
 
-- **经入库 HTTP 接口（能运行程序时用这条）**：向 `POST /api/v1/intake/literatures/<literature_id>/pdf` 流式发送 PDF 字节（头带 `Content-Type: application/pdf`、`X-Sciretriever-Protocol-Version: 1`、`X-Sciretriever-File-Name` 百分号编码文件名），文件内容不经过你的上下文。
-- **经 HTTP 版 MCP（只在不能运行程序时用）**：按顺序调用 `begin_pdf_upload({ literature_id, sha256, byte_size, file_name? })` → 分块调用 `append_pdf_upload({ upload_id, offset, bytes_base64 })`（每块不超过返回的 `max_chunk_bytes`，默认 192 KiB；放弃时调 `discard_pdf_upload`）→ 调用 `supplement_pdf_upload({ upload_id })`。每块 base64 都要经过你的上下文，几 MB 的文件就要几十次调用。
+```bash
+python3 "$SKILL_DIR/scripts/connection.py" request POST /api/v1/intake/literatures/<literature_id>/pdf --data <PDF 文件> --content-type application/pdf --header X-Sciretriever-File-Name:<百分号编码的文件名>
+```
 
-两条路共用同一套通道与当天的开放批次，返回 `{ batch_id, file }`：
+文件内容不经过你的上下文。返回 `{ batch_id, file }`：
 
 - 原先没有主 PDF：`file.status` 为 `uploaded`，该 PDF 成为这篇文献的主 PDF；若这篇文献原先在文献池里，补上 PDF 后会进入文献库。
 - 原先已有主 PDF：不会覆盖。逐字节相同时 `file.status` 为 `existing`；内容不同时 `file.status` 为 `attached`，这个 PDF 挂成这篇的附件，这时照附件的单个文件上限。告诉使用者已作为附件保存；要换成主 PDF 时照上文“与主 PDF 不同，已作为附件保存”处理。

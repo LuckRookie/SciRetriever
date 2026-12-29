@@ -1,6 +1,6 @@
 /**
  * Contract schema DSL: single source for runtime parsing (with field paths)
- * and JSON Schema 2020-12 emission (`strict` for Ajv2020, `wire` for tools/list).
+ * and JSON Schema 2020-12 emission (for Ajv2020).
  *
  * Known strict-schema vs runtime-parser differences (always wider-or-equal, so
  * any input accepted by `parseSchema` is also accepted by Ajv2020):
@@ -16,48 +16,13 @@ import {
   type ContractValidationField,
 } from "./index.js";
 import { INVALID_CONTRACT_TEXT } from "./text-rules.js";
-import {
-  DEFAULT_SIG_DEPTH,
-  DEFAULT_SIG_LEN,
-  opReqField,
-  sigAtom,
-  sigNoDesc,
-  sigObject,
-  sigOf,
-  sigRange,
-  sigTypedRange,
-  toWireSignature,
-  wireStubType,
-  type SigCtx,
-  type WireSignatureOptions,
-} from "./schema-signature.js";
-export {
-  DEFAULT_SIG_DEPTH,
-  DEFAULT_SIG_LEN,
-  toWireSignature,
-  type WireSignatureOptions,
-};
-
 export type JsonSchema = Record<string, unknown>;
-export type JsonSchemaMode = "strict" | "wire";
-export interface JsonSchemaOptions {
-  readonly mode?: JsonSchemaMode;
-  readonly stubs?: Readonly<Record<string, string>>;
-  readonly signature?: WireSignatureOptions;
-}
 export interface SchemaMeta {
   readonly description?: string;
-  readonly stubKey?: string;
-  readonly wireSignature?: boolean | WireSignatureOptions;
 }
 type Issues = ContractValidationField[];
 type Presence = "optional" | "defaulted";
 type Scalar = string | number;
-type JsonCtx = {
-  readonly mode: JsonSchemaMode;
-  readonly stubs: Readonly<Record<string, string>>;
-  readonly signature: WireSignatureOptions | undefined;
-};
 type Shape = Record<string, Schema<unknown>>;
 export type TextMode =
   | boolean
@@ -72,8 +37,7 @@ export interface Schema<T> {
   readonly _presence?: Presence;
   readonly _meta?: SchemaMeta | undefined;
   readonly _parse: (v: unknown, p: string, i: Issues) => T;
-  readonly _toJson: (o: JsonCtx) => JsonSchema;
-  readonly _toSig: (c: SigCtx) => string;
+  readonly _toJson: () => JsonSchema;
 }
 export interface ObjSchema<T> extends Schema<T> {
   readonly kind: "object";
@@ -101,7 +65,7 @@ const MAX_ISSUES = 100;
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const SHA256_RE = /^[0-9a-f]{64}$/u;
 const discValues = (disc: Schema<unknown>) => {
-  const j = disc._toJson({ mode: "strict", stubs: {}, signature: undefined });
+  const j = disc._toJson();
   return Object.hasOwn(j, "const")
     ? [j.const]
     : Array.isArray(j.enum)
@@ -130,24 +94,6 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 const push = (i: Issues, p: string, reason: string) => {
   if (i.length < MAX_ISSUES) i.push({ path: root(p), reason });
 };
-const emit = (s: Schema<unknown>, o: JsonCtx): JsonSchema => {
-  if (o.mode === "wire") {
-    const k = s._meta?.stubKey;
-    if (k && Object.hasOwn(o.stubs, k))
-      return { type: wireStubType(s.kind), description: o.stubs[k] };
-    const ws = s._meta?.wireSignature;
-    if (ws) {
-      const opts = typeof ws === "object" ? ws : o.signature;
-      if (s.kind === "discriminated-union")
-        return s._toJson({ ...o, signature: opts });
-      return {
-        type: wireStubType(s.kind),
-        description: toWireSignature(s, { ...opts, stubs: o.stubs }),
-      };
-    }
-  }
-  return s._toJson(o);
-};
 const freezeDeep = <T>(v: T): T => {
   if (v && typeof v === "object" && !Object.isFrozen(v)) {
     for (const c of Object.values(v)) freezeDeep(c);
@@ -172,14 +118,12 @@ const mk = <T>(
   meta: SchemaMeta | undefined,
   _parse: Schema<T>["_parse"],
   j: Schema<T>["_toJson"],
-  _toSig: Schema<T>["_toSig"],
 ): Schema<T> => ({
   kind,
   _meta: meta,
   _parse,
-  _toJson: (o) =>
-    meta?.description ? { ...j(o), description: meta.description } : j(o),
-  _toSig,
+  _toJson: () =>
+    meta?.description ? { ...j(), description: meta.description } : j(),
 });
 const compilePattern = (re: RegExp): RegExp => {
   if (re.flags !== "" && re.flags !== "u")
@@ -236,7 +180,6 @@ export const str = (o: StrOpts = {}): Schema<string> => {
       ...(isContract ? {} : numField("maxLength", o.max)),
       ...(re && !normalizes ? { pattern: re.source } : {}),
     }),
-    () => sigTypedRange("str", o.min, o.max),
   );
 };
 const pat = (k: string, re: RegExp, msg: string, m?: SchemaMeta) =>
@@ -245,11 +188,7 @@ const pat = (k: string, re: RegExp, msg: string, m?: SchemaMeta) =>
     m,
     (v, p, i) =>
       typeof v === "string" && re.test(v) ? v : (push(i, p, msg), ""),
-    (o) =>
-      o.mode === "wire"
-        ? { type: "string" }
-        : { type: "string", pattern: re.source },
-    () => k,
+    () => ({ type: "string", pattern: re.source }),
   );
 export const uuid = (m?: SchemaMeta) =>
   pat("uuid", UUID_RE, "expected uuid", m);
@@ -267,24 +206,17 @@ const numeric = (k: "integer" | "number", o: Bounds = {}) =>
       chk(v, o, "", i, p);
       return v;
     },
-    (jo) => ({
+    () => ({
       type: k,
       ...numField(
         "minimum",
-        o.min ??
-          (k === "integer" && jo.mode === "strict"
-            ? Number.MIN_SAFE_INTEGER
-            : undefined),
+        o.min ?? (k === "integer" ? Number.MIN_SAFE_INTEGER : undefined),
       ),
       ...numField(
         "maximum",
-        o.max ??
-          (k === "integer" && jo.mode === "strict"
-            ? Number.MAX_SAFE_INTEGER
-            : undefined),
+        o.max ?? (k === "integer" ? Number.MAX_SAFE_INTEGER : undefined),
       ),
     }),
-    () => sigTypedRange(k === "integer" ? "int" : "num", o.min, o.max),
   );
 export const int = (o?: Bounds) => numeric("integer", o);
 export const num = (o?: Bounds) => numeric("number", o);
@@ -295,7 +227,6 @@ export const bool = (m?: SchemaMeta) =>
     (v, p, i) =>
       typeof v === "boolean" ? v : (push(i, p, "expected boolean"), false),
     () => ({ type: "boolean" }),
-    () => "bool",
   );
 export const jsonValue = (m?: SchemaMeta): Schema<unknown> =>
   mk(
@@ -303,7 +234,6 @@ export const jsonValue = (m?: SchemaMeta): Schema<unknown> =>
     m,
     (v) => v,
     () => ({}),
-    () => "any",
   );
 export const lit = <const V extends Scalar>(val: V, m?: SchemaMeta) =>
   mk(
@@ -312,7 +242,6 @@ export const lit = <const V extends Scalar>(val: V, m?: SchemaMeta) =>
     (v, p, i) =>
       v === val ? val : (push(i, p, `expected ${JSON.stringify(val)}`), val),
     () => ({ const: val }),
-    () => sigAtom(val),
   );
 export function enumOf<const V extends readonly Scalar[]>(
   values: V,
@@ -327,7 +256,6 @@ export function enumOf<const V extends readonly Scalar[]>(
       return v as V[number];
     },
     () => ({ enum: [...values] }),
-    () => values.map(sigAtom).join("|"),
   );
 }
 export const nullable = <T>(s: Schema<T>, m?: SchemaMeta): Schema<T | null> =>
@@ -335,8 +263,7 @@ export const nullable = <T>(s: Schema<T>, m?: SchemaMeta): Schema<T | null> =>
     "nullable",
     m,
     (v, p, i) => (v === null ? null : s._parse(v, p, i)),
-    (o) => ({ anyOf: [emit(s, o), { type: "null" }] }),
-    (c) => `${sigOf(s, c)}|null`,
+    () => ({ anyOf: [s._toJson(), { type: "null" }] }),
   );
 export function optional<T>(s: Schema<T>) {
   if (s._presence === "defaulted")
@@ -347,17 +274,14 @@ export function optional<T>(s: Schema<T>) {
 }
 export function defaulted<T>(s: Schema<T>, val: T) {
   const frozen = freezeDeep(parseSchema(s, val));
-  // The inner schema keeps the stub key: the default must wrap its projection.
   const description = s._meta?.description;
-  const def = JSON.stringify(frozen);
   return {
     ...s,
     _meta: description === undefined ? undefined : { description },
     _presence: "defaulted",
     _parse: (v: unknown, p: string, i: Issues) =>
       v === undefined ? frozen : s._parse(v, p, i),
-    _toJson: (o: JsonCtx) => ({ ...emit(s, o), default: frozen }),
-    _toSig: (c) => `${sigNoDesc(s, c)}=${def}`,
+    _toJson: () => ({ ...s._toJson(), default: frozen }),
   } as Schema<T> & { _presence: "defaulted" };
 }
 export const arr = <T>(
@@ -388,15 +312,13 @@ export const arr = <T>(
       }
       return Object.freeze(out);
     },
-    (jo) => ({
+    () => ({
       type: "array",
-      items: emit(item, jo),
+      items: item._toJson(),
       ...numField("minItems", o.min),
       ...numField("maxItems", o.max),
       ...(o.unique ? { uniqueItems: true } : {}),
     }),
-    (c) =>
-      `[${sigOf(item, c)}]${sigRange(o.min, o.max)}${o.unique ? " unique" : ""}`,
   );
 export function obj<S extends Shape>(
   shape: S,
@@ -432,13 +354,12 @@ export function obj<S extends Shape>(
         }
       return Object.freeze(out) as ObjOut<S>;
     },
-    (jo) => ({
+    () => ({
       type: "object",
-      properties: Object.fromEntries(keys.map((k) => [k, emit(shape[k]!, jo)])),
+      properties: Object.fromEntries(keys.map((k) => [k, shape[k]!._toJson()])),
       required,
       additionalProperties: !exact,
     }),
-    (c) => sigObject(shape, keys, c),
   );
   return { ...base, kind: "object", _shape: shape };
 }
@@ -458,18 +379,13 @@ export const union = <const V extends readonly Schema<unknown>[]>(
       push(i, p, "does not match any allowed input shape");
       return undefined as Infer<V[number]>;
     },
-    (o) => ({ anyOf: variants.map((v) => emit(v, o)) }),
-    (c) => variants.map((v) => sigOf(v, c)).join("|"),
+    () => ({ anyOf: variants.map((v) => v._toJson()) }),
   );
 export function discriminatedUnion<
   const K extends string,
   const V extends readonly ObjSchema<Record<string, unknown>>[],
 >(key: K, variants: V, m?: SchemaMeta): Schema<Infer<V[number]>> {
   const byTag = new Map<unknown, ObjSchema<Record<string, unknown>>>();
-  const branches: {
-    tag: string;
-    variant: ObjSchema<Record<string, unknown>>;
-  }[] = [];
   for (const variant of variants) {
     const disc = variant._shape[key];
     if (!disc) throw new Error(`missing discriminator key: ${key}`);
@@ -482,22 +398,9 @@ export function discriminatedUnion<
       if (byTag.has(val)) throw new Error(`duplicate tag: ${String(val)}`);
       byTag.set(val, variant);
     }
-    branches.push({
-      tag:
-        vals.length > 1
-          ? `(${vals.map((v) => sigAtom(v as Scalar)).join("|")})`
-          : sigAtom(vals[0] as Scalar),
-      variant,
-    });
   }
   const allowed = [...byTag.keys()].map(String).join(", ");
-  const isOpRequestEnvelope =
-    (key === "operation" || key === "kind") &&
-    variants.every((v) => Boolean(opReqField(v._shape, key)));
-  const envRequired = variants.every((v) => !v._shape.request?._presence)
-    ? [key, "request"]
-    : [key];
-  const self: Schema<Infer<V[number]>> = mk(
+  return mk(
     "discriminated-union",
     m,
     (v, p, i) => {
@@ -510,42 +413,8 @@ export function discriminatedUnion<
       }
       return match._parse(v, p, i) as Infer<V[number]>;
     },
-    (o) =>
-      o.mode === "wire" && isOpRequestEnvelope
-        ? {
-            type: "object",
-            properties: {
-              [key]: { enum: [...byTag.keys()] },
-              request: {
-                type: "object",
-                description: toWireSignature(self, {
-                  ...o.signature,
-                  stubs: o.stubs,
-                }),
-              },
-            },
-            required: envRequired,
-            additionalProperties: false,
-          }
-        : { oneOf: variants.map((v) => emit(v, o)) },
-    (c) =>
-      branches
-        .map(({ tag, variant }) => {
-          const req = isOpRequestEnvelope
-            ? opReqField(variant._shape, key)
-            : undefined;
-          if (req) return `${tag}${sigOf(req, c)}${req._presence ? "?" : ""}`;
-          const body = sigObject(
-            variant._shape,
-            Object.keys(variant._shape),
-            c,
-          );
-          const vd = variant._meta?.description;
-          return vd ? `${body} ${JSON.stringify(vd)}` : body;
-        })
-        .join("|"),
+    () => ({ oneOf: variants.map((v) => v._toJson()) }),
   );
-  return self;
 }
 export const refine = <S extends Schema<unknown>>(
   inner: S,
@@ -570,8 +439,8 @@ export const refine = <S extends Schema<unknown>>(
         }
       return parsed;
     },
-    _toJson: (o: JsonCtx) => {
-      const base = inner._toJson(o);
+    _toJson: () => {
+      const base = inner._toJson();
       return m?.description ? { ...base, description: m.description } : base;
     },
   }) as S;
@@ -585,9 +454,4 @@ export function parseSchema<T>(schema: Schema<T>, value: unknown, p = ""): T {
     );
   return parsed;
 }
-export const toJsonSchema = (s: Schema<unknown>, o: JsonSchemaOptions = {}) =>
-  emit(s, {
-    mode: o.mode ?? "strict",
-    stubs: o.stubs ?? {},
-    signature: o.signature,
-  });
+export const toJsonSchema = (s: Schema<unknown>) => s._toJson();
