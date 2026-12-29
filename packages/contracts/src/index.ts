@@ -105,6 +105,7 @@ export * from "./capture.js";
 export * from "./long-document.js";
 export * from "./unified-search.js";
 export * from "./search-evidence.js";
+export * from "./browser-steps.js";
 import {
   parseLongDocumentInfo,
   type LongDocumentInfo,
