@@ -227,6 +227,30 @@ it("pauses on controller disconnect until an explicit takeover and release, whil
   await session.close();
 });
 
+it("gives the page back to the Agent ten seconds after its controller has gone", async () => {
+  const { session, apply } = fixture(async (observation) => ({
+    kind: "go-back",
+    revision: observation.observation_revision,
+  }));
+  const controller = session.attach();
+  await session.refresh();
+  session.takeover(controller, session.view().control.epoch);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    session.detach(controller);
+    expect(session.view().state).toBe("paused");
+    vi.advanceTimersByTime(10_000);
+    expect(session.view().state).toBe("watching");
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await session.runAutomaticStep(new AbortController().signal)).toBe(
+    "applied",
+  );
+  expect(apply).toHaveBeenCalled();
+  await session.close();
+});
+
 it("keeps the model's observation binding stable while viewers poll frames", async () => {
   let decide!: (action: unknown) => void;
   const { session, apply } = fixture(

@@ -12,6 +12,7 @@ import type {
   WorkbenchScreencastObserver,
   WorkbenchScreencastState,
 } from "./screencast-port.js";
+import { ControllerReturn } from "./controller-return.js";
 import { presentWorkbenchSources } from "./source-presentation.js";
 import {
   parseAcquisitionAttempts,
@@ -100,6 +101,9 @@ export class WorkbenchSession {
     { digest: string; completion: Promise<void> }
   >();
   private readonly humans = new Set<string>();
+  private readonly handback = new ControllerReturn(() => {
+    if (this.stateValue === "paused") this.goOn();
+  });
   private readonly candidates = new Map<string, WorkbenchCandidate>();
   private readonly agentId = `agent-${randomUUID()}`;
   private current: BrowserObservation | undefined;
@@ -301,21 +305,17 @@ export class WorkbenchSession {
   detach(clientId: string): void {
     this.human(clientId);
     const controlled = this.control.state().controller_id === clientId;
-    if (this.control.state().controller_id === clientId)
-      this.publicationAbort?.abort();
-    if (this.control.state().controller_id === clientId)
-      this.abandonmentAbort?.abort();
     this.humans.delete(clientId);
     this.control.detach(clientId);
-    if (controlled) {
-      this.queueInputReset(this.page);
-    }
-    if (controlled && this.production) {
+    if (!controlled) return this.wake();
+    this.abortSettling();
+    this.queueInputReset(this.page);
+    if (this.production) {
       this.policy.pause();
       this.stateValue = "paused";
+      this.handback.gone();
     }
-    if (controlled) this.controlChanged();
-    else this.wake();
+    this.controlChanged();
   }
   private wake(): void {
     this.notifyScreencast();
@@ -358,9 +358,7 @@ export class WorkbenchSession {
 
   screencastState(clientId: string): WorkbenchScreencastState {
     const control = this.control.state();
-    const terminal =
-      this.closePromise ||
-      ["cancelled", "finished", "failed"].includes(this.stateValue);
+    const terminal = this.closePromise || this.ended;
     return {
       status: terminal ? "closed" : this.screenStatus,
       page_kind: this.screenKind,
@@ -408,7 +406,7 @@ export class WorkbenchSession {
       .then(async () => {
         if (
           !this.closePromise &&
-          !["cancelled", "finished", "failed"].includes(this.stateValue) &&
+          !this.ended &&
           this.screenPage === this.page &&
           this.screenStop &&
           this.screenViewers.size
@@ -420,12 +418,7 @@ export class WorkbenchSession {
         await this.screenStop?.();
         this.screenStop = undefined;
         this.screenPage = undefined;
-        if (
-          !this.screenViewers.size ||
-          this.closePromise ||
-          ["cancelled", "finished", "failed"].includes(this.stateValue)
-        )
-          return;
+        if (!this.screenViewers.size || this.closePromise || this.ended) return;
         const page = this.page;
         this.screenPage = page;
         this.screenStatus = "connecting";
@@ -563,7 +556,7 @@ export class WorkbenchSession {
       this.humans.has(clientId) &&
       this.control.state().controller_id === clientId &&
       this.control.state().epoch === lease &&
-      !["cancelled", "finished", "failed"].includes(this.stateValue);
+      !this.ended;
     const pending = this.directTail.then(async () => {
       if (!current()) throw new ScreencastError("screencast-control-stale");
       if (first) await page.screencast!.reset();
@@ -599,9 +592,10 @@ export class WorkbenchSession {
   }
   async disconnectScreencast(clientId: string): Promise<void> {
     if (this.control.state().controller_id !== clientId) return;
-    // Losing the viewing connection never silently hands a half-typed page to the Agent.
+    // A half-typed page is not the Agent's at once: see ControllerReturn.
     this.policy.pause();
     this.stateValue = "paused";
+    this.handback.gone();
     this.invalidateAgent();
     this.control.release(clientId, this.control.state().epoch);
     this.controlChanged();
@@ -692,11 +686,15 @@ export class WorkbenchSession {
       throw new WorkbenchSessionError("stale-command");
   }
   private live(): void {
-    if (
-      ["cancelled", "finished", "failed"].includes(this.stateValue) ||
-      this.closePromise
-    )
+    if (this.ended || this.closePromise)
       throw new WorkbenchSessionError("session-closed");
+  }
+  private abortSettling(): void {
+    this.publicationAbort?.abort();
+    this.abandonmentAbort?.abort();
+  }
+  private get ended(): boolean {
+    return ["cancelled", "finished", "failed"].includes(this.stateValue);
   }
   private invalidateAgent(): void {
     this.agentAbort?.abort();
@@ -705,28 +703,29 @@ export class WorkbenchSession {
   }
   takeover(clientId: string, epoch: number): void {
     this.human(clientId);
-    if (
-      this.closePromise ||
-      (!this.candidates.size &&
-        ["cancelled", "finished", "failed"].includes(this.stateValue))
-    )
+    if (this.closePromise || (!this.candidates.size && this.ended))
       throw new WorkbenchSessionError("session-closed");
     if (epoch !== this.control.state().epoch)
       throw new WorkbenchSessionError("stale-command");
     this.invalidateAgent();
     this.queueInputReset(this.page);
-    this.publicationAbort?.abort();
-    this.abandonmentAbort?.abort();
+    this.abortSettling();
     this.control.takeover(clientId);
-    if (this.stateValue === "agent-running") this.stateValue = "watching";
+    const waiting = this.handback.taken();
+    if (waiting) this.policy.resume();
+    if (waiting || this.stateValue === "agent-running")
+      this.stateValue = "watching";
     this.expireGuidance();
     this.controlChanged();
   }
   release(clientId: string, epoch: number): void {
     this.human(clientId);
     this.control.release(clientId, epoch);
-    this.publicationAbort?.abort();
-    this.abandonmentAbort?.abort();
+    this.abortSettling();
+    this.goOn();
+  }
+  private goOn(): void {
+    this.handback.onPurpose = false;
     if (this.stateValue === "paused") {
       this.policy.resume();
       this.stateValue = "watching";
@@ -739,9 +738,9 @@ export class WorkbenchSession {
     this.control.assertController(clientId, epoch);
     this.invalidateAgent();
     this.policy.pause();
-    this.publicationAbort?.abort();
-    this.abandonmentAbort?.abort();
+    this.abortSettling();
     this.stateValue = "paused";
+    this.handback.onPurpose = true;
     // Revoke even the current human's in-flight low-level input guard.
     this.control.takeover(clientId);
     this.controlChanged();
@@ -750,16 +749,13 @@ export class WorkbenchSession {
     this.human(clientId);
     this.live();
     this.control.assertController(clientId, epoch);
-    this.policy.resume();
-    this.stateValue = "watching";
-    this.controlChanged();
+    this.goOn();
   }
   cancel(clientId: string, epoch: number): void {
     this.human(clientId);
     this.live();
     this.control.assertController(clientId, epoch);
-    this.publicationAbort?.abort();
-    this.abandonmentAbort?.abort();
+    this.abortSettling();
     this.invalidateAgent();
     this.policy.cancel();
     this.stateValue = "cancelled";
@@ -956,7 +952,7 @@ export class WorkbenchSession {
       this.stateValue === "paused" ||
       (this.control.state().controller_id !== null &&
         this.control.state().controller_id !== this.agentId) ||
-      ["cancelled", "finished", "failed"].includes(this.stateValue)
+      this.ended
         ? "rejected"
         : "accepted";
     const item = {
@@ -1126,7 +1122,7 @@ export class WorkbenchSession {
           "closing",
           "closed",
         ].includes(this.execution.phase())) ||
-      ["cancelled", "finished", "failed"].includes(this.stateValue)
+      this.ended
     )
       return;
     if (this.refreshPromise) return this.refreshPromise;
@@ -1762,8 +1758,7 @@ export class WorkbenchSession {
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.invalidateAgent();
-    this.publicationAbort?.abort();
-    this.abandonmentAbort?.abort();
+    this.abortSettling();
     this.policy.cancel();
     this.stateValue = "cancelled";
     this.rebindScreencast();

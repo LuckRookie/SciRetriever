@@ -304,6 +304,45 @@ describe("screencast session and bounded frames", () => {
       await f.session.close();
     }
   });
+  it("goes on ten seconds after its controller has gone, but not when a person paused it", async () => {
+    const f = await attach(),
+      { session } = f;
+    const epoch = () => session.view().control.epoch;
+    const paused = () => session.screencastState(f.client).agent_paused;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      session.takeover(f.client, epoch());
+      await session.disconnectScreencast(f.client);
+      vi.advanceTimersByTime(9_999);
+      expect(session.view().state).toBe("paused");
+      vi.advanceTimersByTime(1);
+      expect(session.view().state).toBe("watching");
+      expect(paused()).toBe(false);
+
+      // Taken again before that: it is this person's, and held by nothing else.
+      session.takeover(f.client, epoch());
+      await session.disconnectScreencast(f.client);
+      const next = session.attach();
+      session.takeover(next, epoch());
+      expect(session.view().state).toBe("watching");
+      vi.advanceTimersByTime(60_000);
+      expect(session.view().control.controller_id).toBe(next);
+
+      // Paused on purpose: it waits for a person, whoever is there.
+      session.pause(next, epoch());
+      await session.disconnectScreencast(next);
+      vi.advanceTimersByTime(60_000);
+      expect(session.view().state).toBe("paused");
+      session.takeover(f.client, epoch());
+      expect(session.view().state).toBe("paused");
+      session.release(f.client, epoch());
+      expect(session.view().state).toBe("watching");
+    } finally {
+      vi.useRealTimers();
+      await f.stop();
+      await session.close();
+    }
+  });
   it("invalidates a pending Agent decision on the first direct input", async () => {
     let answer!: (value: unknown) => void;
     const f = createSyntheticScreencastSession({ automatic: false });
