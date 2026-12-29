@@ -329,13 +329,20 @@ function refusedSources(db: DatabaseSync, since: string) {
     .map(([source, { at }]) => ({ source, at }));
 }
 
-/** Whether a model has answered since: then its key is good again. */
-const modelAnsweredSince = (db: DatabaseSync, at: string) =>
+/** Whether the model service has answered since: then its key is good again. */
+const modelAnsweredSince = (
+  db: DatabaseSync,
+  provider: string | null,
+  at: string,
+) =>
   !!db
     .prepare(
-      "SELECT 1 FROM agent_sessions WHERE status='completed' AND calls>0 AND started_at>? LIMIT 1",
+      "SELECT 1 FROM agent_sessions WHERE status='completed' AND calls>0 AND started_at>? AND (? IS NULL OR provider=?) LIMIT 1",
     )
-    .get(at);
+    .get(at, provider, provider);
+/** The model service last asked in vain, by the name it has in the settings. */
+const failedProviderSql = (where: string) =>
+  `(SELECT s.provider FROM agent_sessions s WHERE ${where} AND s.status='failed' ORDER BY s.started_at DESC LIMIT 1)`;
 
 function refusedKeys(
   db: DatabaseSync,
@@ -349,27 +356,42 @@ function refusedKeys(
       job_ids: string[];
     }
   >();
-  const add = (service: string, code: string, at: string) => {
-    const item = items.get(service) ?? {
+  const add = (
+    service: string,
+    provider: string | null,
+    code: string,
+    at: string,
+  ) => {
+    const key = `${service}:${provider ?? ""}`;
+    const item = items.get(key) ?? {
       kind: "key" as const,
       service,
+      provider,
       code,
       at,
       tasks: 0,
       papers: 0,
       job_ids: [],
     };
-    items.set(service, item);
+    items.set(key, item);
     return item;
   };
   for (const { source, at } of refusedSources(db, since))
-    add(source, "credential-invalid", at);
+    add(source, null, "credential-invalid", at);
   const others = tasks.filter(({ summary, papers, ended }) => {
     const code = summary.failure?.code ?? "",
       service = REFUSED[code];
     if (!service || ended < since) return true;
-    if (service === "model" && modelAnsweredSince(db, ended)) return true;
-    const item = add(service, code, ended);
+    const provider =
+      service === "model"
+        ? ((db
+            .prepare(`SELECT ${failedProviderSql("s.job_id=?")} AS provider`)
+            .get(summary.job_id)?.provider as string | null | undefined) ??
+          null)
+        : null;
+    if (service === "model" && modelAnsweredSince(db, provider, ended))
+      return true;
+    const item = add(service, provider, code, ended);
     item.tasks++;
     item.papers += papers;
     item.job_ids.push(summary.job_id);
@@ -378,14 +400,18 @@ function refusedKeys(
   // A paper's step that met the refusal is an open archive item, not a failed task.
   for (const row of db
     .prepare(
-      `SELECT reason,count(DISTINCT literature_id) AS papers,max(updated_at) AS at FROM (SELECT * FROM archive_issues INDEXED BY archive_issues_unresolved WHERE resolution IS NULL LIMIT ?)
-       WHERE updated_at>=? AND reason IN (SELECT value FROM json_each(?)) GROUP BY reason`,
+      `SELECT i.reason,${failedProviderSql("s.literature_id=i.literature_id AND s.started_at<=i.updated_at")} AS provider,count(DISTINCT i.literature_id) AS papers,max(i.updated_at) AS at
+       FROM (SELECT * FROM archive_issues INDEXED BY archive_issues_unresolved WHERE resolution IS NULL LIMIT ?) i
+       WHERE i.updated_at>=? AND i.reason IN (SELECT value FROM json_each(?)) GROUP BY 1,2`,
     )
     .all(ISSUE_LIMIT, since, JSON.stringify(Object.keys(REFUSED))) as Row[]) {
     const reason = String(row.reason),
+      service = REFUSED[reason]!,
       at = String(row.at);
-    if (REFUSED[reason] === "model" && modelAnsweredSince(db, at)) continue;
-    add(REFUSED[reason]!, reason, at).papers += Number(row.papers);
+    const provider =
+      service === "model" ? (row.provider as string | null) : null;
+    if (service === "model" && modelAnsweredSince(db, provider, at)) continue;
+    add(service, provider, reason, at).papers += Number(row.papers);
   }
   return { keys: [...items.values()], others };
 }

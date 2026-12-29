@@ -111,7 +111,13 @@ it("gives each kind of task its own result, and why it failed", () => {
     kind: "topic-discovery",
     subject: { papers: null, query: "nitrogen rich rings" },
     initiator: { kind: "person" },
-    result: { type: "discovery", found: 2, new: 1, incomplete_sources: 1 },
+    result: {
+      type: "discovery",
+      found: 2,
+      new: 1,
+      batch_id: "batch",
+      incomplete_sources: 1,
+    },
     failure: null,
   });
 });
@@ -376,6 +382,63 @@ it("says a key is refused by what tasks recorded, until its service answers agai
     )
     .run(at(2));
   expect(attention(catalog).count).toBe(0);
+});
+
+it("names the model service that refused the key, apart from one that still answers", () => {
+  const catalog = taskPageCatalog();
+  const session = (
+    name: string,
+    provider: string,
+    status: string,
+    minute: number,
+    of: { job?: string; paper?: string } = {},
+  ) =>
+    catalog.db
+      .prepare(
+        "INSERT INTO agent_sessions(session_id,role,provider,model,actor,job_id,literature_id,subject_json,status,started_at,calls) VALUES(?,'knowledge',?,'m','local:web',?,?,'{}',?,?,1)",
+      )
+      .run(
+        name,
+        provider,
+        of.job ?? null,
+        of.paper ?? null,
+        status,
+        at(minute),
+      );
+  const [first, second, third] = [id(), id(), id()];
+  for (const paper of [first, second, third]) {
+    catalog.paper(paper, paper);
+    catalog.pdf(paper);
+  }
+  for (const [n, paper] of [first, second].entries())
+    catalog.job(`tags-${n}`, {
+      selector: { goal: "materials", request: { operations: [] } },
+      status: "failed",
+      created: n,
+      finished: 5 + n,
+      targets: [
+        { literature: paper, disposition: "failed", failure: "agent-auth" },
+      ],
+    });
+  session("a", "relay", "failed", 1, { job: "tags-0", paper: first });
+  session("b", "deepseek", "failed", 2, { job: "tags-1", paper: second });
+  // An open item of a third paper, refused by the same service as the second.
+  catalog.text(third);
+  catalog.issue(third, "tags", "agent-auth", 8);
+  session("c", "deepseek", "failed", 7, { job: "gone", paper: third });
+  const keys = () =>
+    attention(catalog)
+      .items.flatMap((item) =>
+        item.kind === "key" ? [[item.provider, item.papers]] : [],
+      )
+      .sort();
+  expect(keys()).toEqual([
+    ["deepseek", 2],
+    ["relay", 1],
+  ]);
+  // The other one answers again: what this one refused still stands.
+  session("d", "relay", "completed", 20);
+  expect(keys()).toEqual([["deepseek", 2]]);
 });
 
 it("counts the tasks that wait for quota, for the parser and for a source apart", () => {

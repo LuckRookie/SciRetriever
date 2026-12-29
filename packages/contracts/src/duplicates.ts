@@ -43,6 +43,8 @@ export interface DuplicatesScanResult {
 export interface DuplicatesQueryRequest {
   readonly cursor: string | null;
   readonly limit: number;
+  /** Only pairs of which both papers are in 文献库. */
+  readonly in_library: boolean;
 }
 
 export interface DuplicatesQueryResult {
@@ -182,7 +184,7 @@ export function parseDuplicateScanOperationRequest(
 export function parseDuplicatesQueryRequest(
   value: unknown,
 ): DuplicatesQueryRequest {
-  const r = objectRecord(value, ["cursor", "limit"]);
+  const r = objectRecord(value, ["cursor", "limit", "in_library"]);
   let cursor: string | null = null;
   if (r.cursor !== undefined && r.cursor !== null) {
     cursor = parsePairId(r.cursor);
@@ -198,7 +200,9 @@ export function parseDuplicatesQueryRequest(
       throw new ContractValidationError();
     limit = r.limit;
   }
-  return Object.freeze({ cursor, limit });
+  if (r.in_library !== undefined && typeof r.in_library !== "boolean")
+    throw new ContractValidationError();
+  return Object.freeze({ cursor, limit, in_library: r.in_library === true });
 }
 
 export function parseDuplicatesMergeRequest(

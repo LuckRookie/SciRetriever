@@ -43,6 +43,9 @@ const {
   "intake-duplicate-pairs",
 );
 
+const { inLibrarySql }: typeof import("./archive-issue-rules.js") =
+  await sibling("archive-issue-rules");
+
 export interface DuplicateScanPaperRow {
   readonly literature_id: LiteratureId;
   readonly title: string;
@@ -99,6 +102,7 @@ export type DuplicateStorageCommand =
       readonly kind: "query";
       readonly cursor: string | null;
       readonly limit: number;
+      readonly in_library?: boolean;
     }
   | {
       readonly kind: "merge-prepare";
@@ -370,6 +374,7 @@ function queryDuplicates(
   db: DatabaseSync,
   cursor: string | null,
   limit: number,
+  inLibrary: boolean,
 ): DuplicatesQueryResult {
   const latest = latestCompletedScan(db);
   const scan = latest?.scan ?? null;
@@ -381,7 +386,7 @@ function queryDuplicates(
     latest?.pairs ?? [],
     cursor,
     limit,
-    visibleLiteratureSql,
+    inLibrary ? inLibrarySql : visibleLiteratureSql,
   );
   if (!page.length) return { scan, items: [], next_cursor: null, ...updating };
   const sides = hydrateSides(
@@ -958,7 +963,14 @@ export function runDuplicateStorage(
   if (command.kind === "scan-page")
     return read(db, () => scanPage(db, command.after_id, command.limit));
   if (command.kind === "query")
-    return read(db, () => queryDuplicates(db, command.cursor, command.limit));
+    return read(db, () =>
+      queryDuplicates(
+        db,
+        command.cursor,
+        command.limit,
+        command.in_library === true,
+      ),
+    );
   if (command.kind === "merge-prepare")
     return read(db, () =>
       validatePairForMerge(db, command.pair_id, command.keep),

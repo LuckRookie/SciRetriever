@@ -134,6 +134,8 @@ const taskResult = discriminatedUnion("type", [
     /** Null while it runs and where it ended without a result. */
     found: nullable(count),
     new: nullable(count),
+    /** The batch what it found went into; null where it made none. */
+    batch_id: nullable(id),
     incomplete_sources: count,
   }),
   obj({ type: lit("duplicates"), papers: count, pairs: count }),
@@ -208,7 +210,15 @@ const attentionItem = discriminatedUnion("kind", [
   /** The parsing service is down now; what waits goes on by itself. */
   obj({ kind: lit("service"), service: lit("parser"), ...waiting }),
   /** A key was refused: a source by its name, `model` or `parser`. */
-  obj({ kind: lit("key"), service: code, code, at, ...waiting }),
+  obj({
+    kind: lit("key"),
+    service: code,
+    /** Which model service, by the name it has in the settings; null where not kept. */
+    provider: nullable(str({ max: 200 })),
+    code,
+    at,
+    ...waiting,
+  }),
   obj({
     kind: lit("quota"),
     category: enumOf(["agents", "parsing", "source"]),
@@ -369,6 +379,8 @@ const stepNumbers = obj({
   removed_blocks: optional(count),
   accepted_pages: optional(count),
   corrections: optional(count),
+  /** Bibliographic fields it changed. */
+  fields: optional(count),
   references: optional(count),
   linked_references: optional(count),
   tags: optional(count),

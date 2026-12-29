@@ -222,6 +222,17 @@ it("uses DSH over corrected front matter, keeps authority bibliography, applies 
     expect(after.literature.metadata.title).toBe(
       before.literature.metadata.title,
     );
+    // It had no authors either.
+    const [was, is] = [before, after].map(
+      ({ literature }) =>
+        literature.metadata as unknown as Record<string, unknown>,
+    );
+    expect(
+      Object.keys(is!).filter(
+        (field) => JSON.stringify(is![field]) !== JSON.stringify(was![field]),
+      ),
+    ).toEqual(["abstract", "authors"]);
+    expect(result.changed_fields).toBe(2);
     expect(
       after.field_states.find((f) => f.field === "abstract")?.evidence,
     ).toMatchObject({

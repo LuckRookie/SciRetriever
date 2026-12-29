@@ -240,6 +240,7 @@ function discoveryResult(db: DatabaseSync, jobId: string): TaskResult {
     type: "discovery",
     found: counts ? Number(counts.found) : null,
     new: counts ? Number(counts.new) : null,
+    batch_id: batch,
     incomplete_sources: sources.filter((s) => s.outcome !== "EXHAUSTED").length,
   };
 }

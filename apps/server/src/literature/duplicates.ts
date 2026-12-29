@@ -527,7 +527,7 @@ export class DuplicatesReader {
   ): Promise<DuplicatesQueryResult> {
     const request = parseDuplicatesQueryRequest(value);
     return (await this.database.duplicates(
-      { kind: "query", cursor: request.cursor, limit: request.limit },
+      { kind: "query", ...request },
       signal,
     )) as DuplicatesQueryResult;
   }

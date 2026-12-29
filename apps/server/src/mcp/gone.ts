@@ -74,7 +74,7 @@ const NOW: readonly (readonly [string, string])[] = [
     "filters_query filters_manage",
   ],
   [
-    "找出并合并疑似重复，请使用者在网页“任务”页的“疑似重复”里做",
+    "找出并合并疑似重复，请使用者在网页“任务”页的“⋯ → 疑似重复”里做",
     "duplicates_scan duplicates_query duplicates_merge",
   ],
   [
@@ -84,11 +84,11 @@ const NOW: readonly (readonly [string, string])[] = [
   ["导入批次不能再改名了，看导入用 jobs", "intake_batch_rename"],
   ["快照请使用者在网页上做", "snapshot_create snapshot_rename snapshots_query"],
   [
-    "校对的稿子和“需处理”的条目，请使用者在网页上看和改",
+    "校对的稿子在网页的阅读页看和改，没做完的步骤在“任务”页的“整理未完成”里，请使用者去做",
     "archive_query archive_arrangement archive_arrangement_edit archive_references document_annotate document_publish_proofread proofread_build proofread_inspect proofread_save proofread_text reading_status read_article_identity",
   ],
   [
-    "操作记录和 Agent 会话，请使用者在网页上看",
+    "操作记录请使用者在网页上看，Agent 会话在“任务”页点开那个任务，每篇过程末尾的“模型原始记录”",
     "operation_history agent_sessions",
   ],
   [

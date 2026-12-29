@@ -1724,11 +1724,11 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 **疑似重复：扫库**：扫库的判定、运行与合并的做法见[文献与材料 6.4.17](03-literature-materials.md#6417-疑似重复扫库)，这里只写接口。只在网页上做，没有 MCP 工具。路由用 `{protocol_version:1,request}` 封套，成功为 `{protocol_version:1,result}`，照 query 与 maintenance 路由的规则只认网页登录（[2.4.1](#241-机器接入web-密钥)）。
 
-| HTTP                                        | 输入                                                        | 返回                                                                            |
-| ------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `POST /api/v1/maintenance/duplicates-scan`  | `{}`                                                        | `{job_id}`；已有一次扫描在跑时返回那一次的 `job_id`，不另起                     |
-| `POST /api/v1/query/duplicates`             | `{cursor?:pair_id\|null, limit?:number}`，默认 50，最多 200 | `{scan:{job_id, state, finished_at}\|null, items:DuplicatePair[], next_cursor}` |
-| `POST /api/v1/maintenance/duplicates-merge` | `{pair_id, keep:LiteratureId}`                              | `{pair_id, kept:LiteratureId, removed:LiteratureId}`                            |
+| HTTP                                        | 输入                                                                                                                | 返回                                                                            |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `POST /api/v1/maintenance/duplicates-scan`  | `{}`                                                                                                                | `{job_id}`；已有一次扫描在跑时返回那一次的 `job_id`，不另起                     |
+| `POST /api/v1/query/duplicates`             | `{cursor?:pair_id\|null, limit?:number, in_library?:boolean}`，默认 50，最多 200；`in_library` 只要两篇都在文献库的 | `{scan:{job_id, state, finished_at}\|null, items:DuplicatePair[], next_cursor}` |
+| `POST /api/v1/maintenance/duplicates-merge` | `{pair_id, keep:LiteratureId}`                                                                                      | `{pair_id, kept:LiteratureId, removed:LiteratureId}`                            |
 
 ```text
 DuplicatePair

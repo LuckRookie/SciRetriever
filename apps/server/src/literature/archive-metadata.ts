@@ -2,6 +2,7 @@ import {
   annotationRecord,
   parseLiteratureId,
   parseAssetId,
+  type LiteratureMetadata,
 } from "@sciretriever/contracts";
 import { SqliteDocumentStorage } from "../document/storage.js";
 import { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
@@ -23,6 +24,27 @@ import {
   type MetadataFragment,
 } from "./metadata-proposals.js";
 import type { dshMetadataProposer } from "./metadata-agent.js";
+
+type Resolved = ReturnType<typeof adjudicateMetadataFields>;
+/** What the step came to: what is still missing, how many fields read otherwise now. */
+function outcome(
+  current: {
+    literature: { metadata: LiteratureMetadata };
+    metadata_revision: number;
+  },
+  { metadata: after }: Resolved,
+) {
+  const missing = missingArchiveMetadata(after),
+    before = current.literature.metadata;
+  return {
+    status: missing.length ? ("failed" as const) : ("completed" as const),
+    metadata_revision: current.metadata_revision + 1,
+    changed_fields: (Object.keys(after) as (keyof LiteratureMetadata)[]).filter(
+      (field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]),
+    ).length,
+    missing,
+  };
+}
 
 /** Internal archive step. It reads only the corrected main document and never starts parsing. */
 export class ArchiveMetadataService {
@@ -238,7 +260,7 @@ export class ArchiveMetadataService {
       },
       signal,
     );
-    let resolved: ReturnType<typeof adjudicateMetadataFields>;
+    let resolved: Resolved;
     try {
       resolved = adjudicate(result.candidates);
       await this.metadata.publish(current, resolved, null, signal, {
@@ -263,11 +285,8 @@ export class ArchiveMetadataService {
       }
       throw error;
     }
-    const missing = missingArchiveMetadata(resolved.metadata);
     return {
-      status: missing.length ? ("failed" as const) : ("completed" as const),
-      metadata_revision: current.metadata_revision + 1,
-      missing,
+      ...outcome(current, resolved),
       discarded: result.discarded,
       usage: result.usage,
       model: result.model,

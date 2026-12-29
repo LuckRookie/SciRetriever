@@ -722,6 +722,33 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
       expect(page2.items).toHaveLength(1);
       expect(page2.next_cursor).toBeNull();
 
+      // Only pairs of which both papers are in the library: the page asks for
+      // these, the pages of such a list are as full as any.
+      await executeMaintenance(f.app, "library-uncollect", {
+        selector: {
+          kind: "literatures",
+          literature_ids: [idByKey.get("p1b")!],
+        },
+      });
+      const both = await f.app.duplicates.query({ in_library: true, limit: 1 });
+      expect(both.items).toHaveLength(1);
+      expect(both.next_cursor).toBe(both.items[0]!.pair_id);
+      const rest = await f.app.duplicates.query({
+        in_library: true,
+        limit: 1,
+        cursor: both.next_cursor,
+      });
+      expect(rest.items).toHaveLength(1);
+      expect(rest.next_cursor).toBeNull();
+      expect(
+        [...both.items, ...rest.items]
+          .flatMap((pair) => pair.literatures.map((side) => side.literature_id))
+          .sort(),
+      ).toEqual(
+        ["p2a", "p2b", "p3a", "p3b"].map((k) => idByKey.get(k)!).sort(),
+      );
+      expect((await f.app.duplicates.query({})).items).toHaveLength(3);
+
       // Deleting one paper hides its pair immediately from duplicates_query.
       await executeMaintenance(f.app, "library-trash", {
         operation: "delete",

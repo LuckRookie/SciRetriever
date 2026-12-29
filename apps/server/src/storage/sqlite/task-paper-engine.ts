@@ -82,6 +82,9 @@ function stepNumbers(outputs: ReadonlyMap<string, Json>, step: string) {
       };
       break;
     }
+    case "metadata":
+      values = { fields: output?.changed_fields };
+      break;
     case "references":
       values = { references: output?.total, linked_references: output?.linked };
       break;
