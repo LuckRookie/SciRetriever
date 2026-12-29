@@ -1134,7 +1134,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "discovery-confirm",
     name: "添加文献 · 确认发现文献",
-    route: route("disc", "way=topic"),
+    route: route("disc", "&way=topic"),
     interaction: "填写主题后点“开始查找”（在用的来源为模拟）",
     // The sample's service has no source in use, which stops “开始查找”;
     // one source is given in use here, in the directory's own shape.

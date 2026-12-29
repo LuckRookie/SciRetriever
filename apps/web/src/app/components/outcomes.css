@@ -55,6 +55,9 @@
   .ui-outcome-name > a {
     display: -webkit-inline-box;
     overflow: clip;
+    /* Room for a formula's subscript on the last line. */
+    margin-block-end: -2px;
+    padding-block-end: 2px;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     color: var(--fg);
@@ -153,7 +156,7 @@
       display: block;
       flex: 0 1 auto;
       min-width: 0;
-      overflow-x: clip;
+      overflow: clip visible;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -180,7 +183,7 @@
       display: block;
       flex: 0 3 auto;
       min-width: 0;
-      overflow-x: clip;
+      overflow: clip visible;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
