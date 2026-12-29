@@ -923,7 +923,13 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "task-detail-pdf",
     name: "任务 · 获取 PDF 的过程",
-    route: (ids) => `/?view=task&task=${ids.pdfTask}`,
+    route: (ids) => `/?view=task&task=${ids.pdfTask}&paper=first`,
+    ready: ".paper-process",
+  },
+  {
+    id: "task-detail-wide",
+    name: "任务 · 放大后的整页",
+    route: (ids) => `/?view=task&task=${ids.pdfTask}&paper=first&wide=1`,
     ready: ".paper-process",
   },
   {

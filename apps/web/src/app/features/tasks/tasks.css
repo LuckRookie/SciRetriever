@@ -66,6 +66,10 @@
   .task-panel > .task-panel-close + * {
     margin-top: 0;
   }
+  /* Gone to, a paper is clear of the way back that stays at the top. */
+  .task-panel[data-covers] [data-paper] {
+    scroll-margin-top: 48px;
+  }
   .task-panel:not([data-covers]) [data-paper] > strong {
     padding-inline-end: var(--space-5);
   }
