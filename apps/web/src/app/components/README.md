@@ -6,6 +6,8 @@ React Aria 提供按下、键盘、焦点和弹层行为；`index.tsx` 是页面
 
 标题上方的返回用 `BackButton`（左箭头加去处）。
 
+`OutcomeRow`（`outcomes.tsx`、`outcomes.css`）是做过与正在做的事的一行：名称、结果、发起方、时间、动作，宽屏五列对齐，窄屏两三行；任务列表与“最近添加”共用，它不认识任务或批次。
+
 “复制诊断信息”（设计内核规则 8）：对象有菜单时用 `useCopyDiagnostics()` 作菜单项，没有菜单时用文字按钮 `CopyDiagnostics`，复制后提示“已复制诊断信息”。界面上不设“技术详情”折叠块。
 
 共享控件的交互、焦点与主题由测试专用宿主 `apps/web/test/component-harness.tsx` 在生产 CSP 下验证。[应用源码](../README.md)

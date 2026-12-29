@@ -44,8 +44,8 @@ interface OutcomeRowProps {
   /** The name opens it: its address, for a tab of its own, and here. */
   href: string;
   onOpen: () => void;
-  /** What came of it, or the step it is at. */
-  result?: string | undefined;
+  /** What came of it, or the step it is at; parts by `data-tone`. */
+  result?: ReactNode;
   /** The part of the result that asks for a look, in the problem colour. */
   problem?: string | undefined;
   /** Quiet, after the result. */

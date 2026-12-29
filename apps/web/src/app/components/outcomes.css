@@ -48,7 +48,8 @@
     color: var(--fg);
     text-decoration: none;
   }
-  .ui-outcome-name > a[data-literature] {
+  .ui-outcome-name > a[data-literature],
+  .ui-outcome-name [data-literature] {
     font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
   }
   .ui-outcome-name > a:hover {
@@ -70,6 +71,16 @@
   .ui-outcome-result em {
     color: var(--status-problem);
     font-style: normal;
+  }
+  .ui-outcome-result [data-tone="unavailable"] {
+    color: var(--status-unavailable);
+  }
+  .ui-outcome-result [data-tone="quiet"] {
+    color: var(--fg2);
+  }
+  /* “等 6 篇” stays whole where the name runs to a second line. */
+  .ui-outcome-tail {
+    white-space: nowrap;
   }
   .ui-outcome-track {
     display: block;

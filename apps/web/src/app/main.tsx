@@ -9,6 +9,7 @@ import "./styles/font-faces-cjk-whole.css";
 import "./styles/font-faces-kai.css";
 import "./styles/base.css";
 import "./styles/components.css";
+import "./components/outcomes.css";
 // The floating ball is shared by pages in several chunks: its layer is
 // declared here, in order, not by whichever chunk loads first.
 import "./components/ball.css";

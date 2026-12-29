@@ -9,3 +9,4 @@ export * from "./status.js";
 export * from "./rows.js";
 export * from "./outcomes.js";
 export * from "./Ball.js";
+export * from "./outcomes.js";
