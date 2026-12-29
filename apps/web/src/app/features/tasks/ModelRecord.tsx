@@ -25,8 +25,9 @@ import { useNow } from "../../data/use-now.js";
 import "./model-record.css";
 
 /**
- * “模型原始记录”, the end of a paper's process (page specs “任务详情”): the
- * calls made for it, word for word, folded until asked for.
+ * “模型原始记录”, the end of a paper's process, or of a task that names no
+ * paper (page specs “任务详情”): the calls made for it, word for word, folded
+ * until asked for.
  */
 export function ModelRecord({
   task,
@@ -34,7 +35,8 @@ export function ModelRecord({
   running,
 }: {
   task: string;
-  paper: string;
+  /** Null for all of the task's. */
+  paper: string | null;
   running: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -58,37 +60,94 @@ function Sessions({
   running,
 }: {
   task: string;
-  paper: string;
+  paper: string | null;
   running: boolean;
 }) {
   const api = useApi();
-  const list = useQuery({
+  const list = useInfiniteQuery({
     queryKey: ["agent-sessions", "list", task, paper],
-    queryFn: async ({ signal }) =>
-      rows(
+    initialPageParam: null as number | null,
+    queryFn: async ({ pageParam, signal }) => {
+      const page = record(
         await archiveQuery(
           api,
           "agent-sessions",
           {
             operation: "list",
-            request: { limit: 200, job_id: task, literature_id: paper },
+            request: {
+              limit: 200,
+              job_id: task,
+              ...(paper ? { literature_id: paper } : {}),
+              ...(pageParam === null ? {} : { before: pageParam }),
+            },
           },
           signal,
         ),
-      ),
+        "page",
+      );
+      return {
+        items: rows(page),
+        before: typeof page.next_before === "number" ? page.next_before : null,
+      };
+    },
+    getNextPageParam: (page) => page.before,
     refetchInterval: (query) => pacedInterval(query, running ? 5000 : false),
   });
   if (list.isPending) return <Skeleton label="正在读取模型记录" rows={2} />;
   if (!list.data) return <ErrorNotice message={errorMessage(list.error)} />;
-  if (!list.data.length)
+  const sessions = list.data.pages.flatMap(({ items }) => items);
+  if (!sessions.length)
     return (
       <p className="model-record-note">
         没有模型记录。记录在会话结束 7 天后清理。
       </p>
     );
-  return byStep(list.data).map(([name, items]) => (
-    <StepSessions key={name} name={name} items={items} />
-  ));
+  return (
+    <>
+      {list.hasNextPage ? (
+        <Button
+          variant="text"
+          size="compact"
+          isPending={list.isFetchingNextPage}
+          onPress={async () => {
+            await list.fetchNextPage();
+          }}
+        >
+          更早的
+        </Button>
+      ) : null}
+      {byStep(sessions).map(([name, items]) => (
+        <StepSessions key={name} name={name} items={items} />
+      ))}
+    </>
+  );
+}
+/** Those of a task as a whole; nothing where no model was asked. */
+export function TaskModelRecord({
+  task,
+  running,
+}: {
+  task: string;
+  running: boolean;
+}) {
+  const api = useApi();
+  const any = useQuery({
+    queryKey: ["agent-sessions", "any", task],
+    queryFn: async ({ signal }) =>
+      rows(
+        await archiveQuery(
+          api,
+          "agent-sessions",
+          { operation: "list", request: { limit: 1, job_id: task } },
+          signal,
+        ),
+      ).length > 0,
+    refetchInterval: (query) =>
+      pacedInterval(query, running && !query.state.data ? 10_000 : false),
+  });
+  return any.data ? (
+    <ModelRecord task={task} paper={null} running={running} />
+  ) : null;
 }
 /** The paper's sessions by step, in the order the steps first ran. */
 function byStep(sessions: readonly JsonRecord[]): [string, JsonRecord[]][] {

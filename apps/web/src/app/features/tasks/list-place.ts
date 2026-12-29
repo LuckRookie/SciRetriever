@@ -10,6 +10,8 @@ const scroller = () =>
 export const rememberRow = (id: string) => {
   place = { id, scroll: scroller()?.scrollTop ?? 0 };
 };
+/** Whether it is the row the list was left from, and not come back to yet. */
+export const leftFrom = (id: string) => place?.id === id;
 /** Once the rows are there again; true when there is nothing left to do. */
 export function returnToRow(): boolean {
   if (!place) return true;

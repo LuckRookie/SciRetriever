@@ -147,14 +147,16 @@ function ControlLine({
     return (
       <p className="browser-control-note" data-human="" role="status">
         <span>
-          人工操作中 · Agent 已暂停 · 停止操作 {hand.secondsLeft} 秒后继续
+          {hand.paused
+            ? "人工操作中 · 会话已暂停"
+            : `人工操作中 · Agent 已暂停 · 停止操作 ${hand.secondsLeft} 秒后继续`}
         </span>
         <Button
           size="compact"
           onPress={() => hand.run(hand.release)}
           isDisabled={hand.busy}
         >
-          立即继续
+          {hand.paused ? "继续" : "立即继续"}
         </Button>
       </p>
     );
@@ -166,6 +168,13 @@ function ControlLine({
         "另一个窗口正在操作"
       ) : ended ? (
         "流程已结束"
+      ) : hand.paused ? (
+        <>
+          <span>Agent 已暂停</span>
+          <Button size="compact" onPress={hand.goOn} isDisabled={hand.busy}>
+            继续
+          </Button>
+        </>
       ) : (
         <>
           <span className="browser-live-dot" aria-hidden="true" />

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import {
   useInfiniteQuery,
   useQuery,
@@ -276,7 +277,7 @@ export function useTaskProcess(
   running: boolean,
 ) {
   const api = useApi();
-  return useQuery({
+  const query = useQuery({
     queryKey: processKey(id, target),
     enabled: target !== null,
     queryFn: async ({ signal }) =>
@@ -290,6 +291,14 @@ export function useTaskProcess(
       ),
     refetchInterval: (query) => pacedInterval(query, running ? 2000 : false),
   });
+  // What was written as the paper ended is read once more.
+  const { refetch } = query,
+    ran = useRef(running);
+  useEffect(() => {
+    if (ran.current && !running) void refetch();
+    ran.current = running;
+  }, [refetch, running]);
+  return query;
 }
 
 /** What the Agent saw before a step, kept for seven days (ADR 0090). */
@@ -317,8 +326,8 @@ export function useFramesAhead() {
   };
 }
 
-/** The page of a task, at one of its papers when it is named. */
-const taskPlace = (
+/** The page of a task, at one of its papers when it is named; nothing of another's. */
+export const taskPlace = (
   id: string,
   paper: { readonly target?: string; readonly literature?: string } = {},
 ) => ({
@@ -327,6 +336,7 @@ const taskPlace = (
   session: null,
   task: id,
   paper: paper.target ?? null,
+  papers: null,
   focusLiterature: paper.literature ?? null,
 });
 /** Its address, for a tab of its own; the list's filter stays with it. */

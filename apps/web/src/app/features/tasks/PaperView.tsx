@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   TaskSummary,
   WorkbenchArticleSession,
@@ -6,6 +6,7 @@ import type {
 import { Button, ErrorNotice, Skeleton } from "../../components/index.js";
 import { useBrowserView } from "../../data/task-browser.js";
 import { useFramesAhead, useTaskProcess } from "../../data/task-page.js";
+import { navigationAllowed } from "../../data/url.js";
 import { errorMessage } from "../../strings.js";
 import { wordActions } from "../browser/action-text.js";
 import { LiveBrowser } from "../browser/LiveBrowser.js";
@@ -61,13 +62,20 @@ export function PaperView({
     : shown
       ? stepKey(shown)
       : null;
+  /** Leaving the page as it is now gives it back to the Agent first. */
+  const show = (key: string | null) => {
+    if (!live) return setChosen(key);
+    void navigationAllowed().then((ok) => {
+      if (ok) setChosen(key);
+    });
+  };
   const ahead = useFramesAhead();
   const move = (by: 1 | -1) => {
     const at = steps.findIndex((step) => stepKey(step) === selected),
       next = steps[at + by];
     // Past the last step of an open browser is the page as it is now.
     if (!next) return by === 1 && !!session && (setChosen(null), true);
-    setChosen(stepKey(next));
+    show(stepKey(next));
     ahead([steps[at + 2 * by]?.source.frame_url]);
     return true;
   };
@@ -115,6 +123,11 @@ export function PaperView({
       }
     />
   ) : null;
+  // A paper without a picture has nothing to enlarge.
+  const without = !picture && !query.isPending;
+  useEffect(() => {
+    if (wide && without) onWide(false);
+  }, [onWide, wide, without]);
   return (
     <>
       <section
@@ -132,7 +145,7 @@ export function PaperView({
             skipped={skipped}
             steps={steps}
             selected={selected}
-            onSelect={setChosen}
+            onSelect={show}
           />
         ) : query.error ? (
           <ErrorNotice
@@ -146,6 +159,10 @@ export function PaperView({
       {picture ? (
         <section className="task-picture" aria-label="画面">
           {picture}
+        </section>
+      ) : wide && !without ? (
+        <section className="task-picture" aria-label="画面">
+          <Skeleton label="正在读取过程" rows={6} />
         </section>
       ) : null}
     </>

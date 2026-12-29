@@ -38,7 +38,7 @@ import { clockTime, localTime, shortTime } from "../../strings.js";
 import { cancelConfirm, useWhere } from "../intake/BatchRow.js";
 import { openBatch } from "../library/Folders.js";
 import { titleText } from "../../../reading/title.js";
-import { rememberRow } from "./list-place.js";
+import { leftFrom, rememberRow } from "./list-place.js";
 import { TaskName, TaskResult } from "./TaskNames.js";
 
 type TaskOf = Extract<TaskEntry, { type: "task" }>;
@@ -124,7 +124,9 @@ export function CurrentTask({
       : summary.result.type === "discovery"
         ? PHASE_WORDS.discovering
         : (item?.stage ?? taskStage(job));
-  const started = Date.parse(String(job.started_at ?? summary.created_at));
+  const started = Date.parse(
+    String(summary.run_started_at ?? summary.created_at),
+  );
   const name = rowName(entry, true);
   const actions = taskActions({
     status: summary.status,
@@ -256,7 +258,10 @@ export function PastTask({ entry }: { entry: TaskOf }) {
 
 /** Topic discoveries one after another, folded into one line. */
 export function MergedDiscoveries({ entries }: { entries: readonly TaskOf[] }) {
-  const [shown, setShown] = useState(false);
+  // Left from a row inside, it is come back to there.
+  const [shown, setShown] = useState(() =>
+    entries.some(({ id }) => leftFrom(id)),
+  );
   const [first] = entries,
     last = entries.at(-1);
   if (!first || !last) return null;

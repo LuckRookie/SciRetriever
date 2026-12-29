@@ -46,20 +46,7 @@ export function useBrowserControl({
     [feedback, setFeedback] = useState("");
   const lock = useRef(false),
     lastInput = useRef(0);
-  const bound = useCallback(() => {
-    const current = api.view;
-    if (
-      !current ||
-      current.session_id !== sessionId ||
-      current.article_id !== articleId
-    )
-      throw new Error("当前文献或会话已变化，旧画面已停止接受输入。");
-    return current;
-  }, [api, articleId, sessionId]);
-  const mine = () =>
-    api.view?.session_id === sessionId &&
-    api.view.article_id === articleId &&
-    api.view.control.controller_id === api.clientId;
+  const { bound, mine } = useBound(sessionId, articleId);
   const active = view.session_id === sessionId && view.article_id === articleId;
   // The screencast answers first: its control state changes before the next
   // view arrives.
@@ -106,7 +93,15 @@ export function useBrowserControl({
     else if (mine()) await control("release");
     if (stillMine()) throw new Error("交还未确认");
   };
-  useHandBackFirst({ lock, setBusy, setFeedback, release, stillMine });
+  const paused = active && view.state === "paused";
+  useHandBackFirst({
+    lock,
+    setBusy,
+    setFeedback,
+    release,
+    // Paused on purpose it stays so when the person leaves.
+    holds: () => stillMine() && !paused,
+  });
   /** An input through the page's elements, for the one that was seen. */
   const input = async (
     action: OperatorInput,
@@ -145,17 +140,14 @@ export function useBrowserControl({
       api.accept(reply.view);
       setFeedback("页面操作已受理");
     });
-  const secondsLeft = useIdleReturn(
-    human,
-    view.state === "paused",
-    lastInput,
-    () => {
-      if (!lock.current) void run(release);
-    },
-  );
+  const secondsLeft = useIdleReturn(human, paused, lastInput, () => {
+    if (!lock.current) void run(release);
+  });
   return {
     active,
     human,
+    /** The session stands still, whoever stopped it. */
+    paused,
     busy,
     feedback,
     setFeedback,
@@ -175,10 +167,36 @@ export function useBrowserControl({
         lastInput.current = Date.now();
         if (!mine()) await control("takeover");
       }),
+    /** Lets the Agent go on where the session stands still. */
+    goOn: () =>
+      run(async () => {
+        if (!mine()) await control("takeover");
+        await control("release");
+      }),
     mine,
   };
 }
 export type BrowserControl = ReturnType<typeof useBrowserControl>;
+
+/** The view while it is still of this session, and whether this window has the page. */
+function useBound(sessionId: string, articleId: string | null) {
+  const api = useApi();
+  const bound = useCallback(() => {
+    const current = api.view;
+    if (
+      !current ||
+      current.session_id !== sessionId ||
+      current.article_id !== articleId
+    )
+      throw new Error("当前文献或会话已变化，旧画面已停止接受输入。");
+    return current;
+  }, [api, articleId, sessionId]);
+  const mine = () =>
+    api.view?.session_id === sessionId &&
+    api.view.article_id === articleId &&
+    api.view.control.controller_id === api.clientId;
+  return { bound, mine };
+}
 
 /** Leaving the page gives the Agent's page back first, and stays if it cannot. */
 function useHandBackFirst({
@@ -186,17 +204,18 @@ function useHandBackFirst({
   setBusy,
   setFeedback,
   release,
-  stillMine,
+  holds,
 }: {
   lock: RefObject<boolean>;
   setBusy: (busy: boolean) => void;
   setFeedback: (text: string) => void;
   release: () => Promise<void>;
-  stillMine: () => boolean;
+  /** Whether this window has a page to give back. */
+  holds: () => boolean;
 }) {
   // The guard is registered once; it reads the current hand-back functions.
-  const handback = useRef({ release, stillMine });
-  handback.current = { release, stillMine };
+  const handback = useRef({ release, holds });
+  handback.current = { release, holds };
   useEffect(
     () =>
       registerNavigationGuard(async () => {
@@ -204,7 +223,7 @@ function useHandBackFirst({
           setFeedback("页面操作正在确认，请稍后离开。");
           return false;
         }
-        if (!handback.current.stillMine()) return true;
+        if (!handback.current.holds()) return true;
         lock.current = true;
         setBusy(true);
         setFeedback("正在交还控制权…");

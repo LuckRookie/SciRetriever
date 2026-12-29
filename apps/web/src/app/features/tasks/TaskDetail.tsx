@@ -1,23 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { TaskPaper, TaskSummary } from "@sciretriever/contracts";
+import type { TaskSummary } from "@sciretriever/contracts";
 import { BackButton, ErrorNotice, Skeleton } from "../../components/index.js";
 import { useTasksBrowser } from "../../data/task-browser.js";
 import {
   isUnderWay,
   listedSummary,
   useTaskPage,
-  useTaskPapers,
-  useTargetOf,
   type TaskPageDetail,
 } from "../../data/task-page.js";
-import { navigate, useUrlState } from "../../data/url.js";
+import { navigate } from "../../data/url.js";
 import { skippedText } from "../../data/process-text.js";
 import { errorMessage } from "../../strings.js";
 import { PaperList } from "./PaperList.js";
 import { PaperView } from "./PaperView.js";
 import { usePageKeys } from "./page-keys.js";
 import { TaskHead } from "./TaskHead.js";
+import { useWalk } from "./use-walk.js";
 import { WholeTask } from "./WholeTask.js";
 
 const back = () =>
@@ -57,24 +56,6 @@ export function TaskDetailPage({ id }: { id: string }) {
   );
 }
 
-/** The paper shown: the address names it, else the one a link asked for, else the first. */
-function useChosenPaper(id: string, papers: readonly TaskPaper[]) {
-  const { parameters } = useUrlState();
-  const named = parameters.get("paper"),
-    literature = parameters.get("focusLiterature");
-  const target = useTargetOf(id, named ? null : literature);
-  const waiting = !named && !!literature && target.isPending;
-  const first = waiting
-    ? null
-    : (named ?? target.data ?? papers[0]?.target_id ?? null);
-  // Kept in the address: the order of the list changes while the task runs.
-  useEffect(() => {
-    if (first && !named)
-      navigate({ paper: first, focusLiterature: null }, { replace: true });
-  }, [first, named]);
-  return first;
-}
-
 function TaskBody({
   id,
   summary,
@@ -86,16 +67,10 @@ function TaskBody({
 }) {
   const queries = useQueryClient();
   const running = isUnderWay(summary.status);
-  const only = useUrlState().parameters.get("papers") === "unsuccessful";
-  const query = useTaskPapers(id, { unsuccessful: only, running });
-  const papers = [
-    ...new Map(
-      query.data?.pages.flatMap(({ items }) =>
-        items.map((paper) => [paper.target_id, paper] as const),
-      ),
-    ).values(),
-  ];
-  const chosen = useChosenPaper(id, papers);
+  const { only, query, papers, chosen, paper, select, step } = useWalk(
+    id,
+    running,
+  );
   const [wide, setWide] = useState(false);
   const sessions =
     useTasksBrowser(running && summary.kind === "acquire-pdf" ? [id] : []).get(
@@ -108,38 +83,27 @@ function TaskBody({
       void queries.invalidateQueries({ queryKey: ["tasks"] });
     ran.current = running;
   }, [queries, running]);
-  const select = (target: string) =>
-    navigate({ paper: target, focusLiterature: null }, { replace: true });
-  const step = (by: 1 | -1) => {
-    const next =
-      papers[papers.findIndex((one) => one.target_id === chosen) + by];
-    if (!next) return false;
-    select(next.target_id);
-    // The keys go on from the paper shown.
-    document
-      .querySelector<HTMLElement>(
-        `[data-paper="${CSS.escape(next.target_id)}"]`,
-      )
-      ?.focus({ preventScroll: true });
-    return true;
-  };
   usePageKeys({
     ArrowUp: () => step(-1),
     ArrowDown: () => step(1),
     // The picture gives the box back first.
     Escape: () => (wide ? setWide(false) : back(), true),
   });
-  const total = query.data?.pages[0]?.total ?? null,
-    paper = papers.find((one) => one.target_id === chosen);
+  const total = query.data?.pages[0]?.total ?? null;
   // A task as a whole: a search, a scan, papers done in one sweep. A
   // synthesis names no paper of its own either, and tells those it reads.
   if (
     total !== null &&
     summary.kind !== "run-processor" &&
+    // The filter may leave none of the papers there are.
+    (papers.length || !total) &&
     papers.every((one) => one.literature_id === null)
   )
     return <WholeTask summary={summary} task={task} />;
-  const single = total !== null ? total <= 1 : summary.subject.papers === 1;
+  const single =
+    total !== null
+      ? total <= 1 && papers.length === total
+      : summary.subject.papers === 1;
   const session =
     sessions.find((one) => one.article_id === paper?.literature_id) ?? null;
   return (

@@ -54,12 +54,15 @@ export function PaperList({
       aria-label="文献"
       data-folded={folded || undefined}
     >
-      {some && counts.total > 8 ? (
+      {counts && (only || (some && counts.total > 8)) ? (
         <Checkbox isSelected={only} onChange={onOnly}>
           只看未成功的 {counts.unsuccessful.toLocaleString()} 篇
         </Checkbox>
       ) : null}
       {query.isPending ? <Skeleton label="正在读取文献" rows={5} /> : null}
+      {only && counts && !papers.length ? (
+        <p className="process-note">没有未成功的文献</p>
+      ) : null}
       <ul ref={list}>
         {papers.map((paper) => {
           const { text, tone } = paperState(

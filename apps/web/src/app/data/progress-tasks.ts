@@ -16,6 +16,7 @@ import {
   taskScope,
   type TaskDetail,
 } from "./tasks.js";
+import { taskPlace } from "./task-page.js";
 import { targetPhrase, taskCount, taskStage } from "./task-words.js";
 import { navigate } from "./url.js";
 import type { JsonRecord as Json } from "./wire.js";
@@ -60,7 +61,7 @@ export const openPaperAction = (
 });
 export const openTask = (taskId: string): ProgressAction => ({
   label: "打开任务",
-  run: () => navigate({ view: "task", task: taskId }),
+  run: () => navigate(taskPlace(taskId)),
 });
 
 /** How a task is stopped: the shell gives the task page's own cancel. */

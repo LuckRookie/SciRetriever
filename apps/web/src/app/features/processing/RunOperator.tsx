@@ -26,6 +26,7 @@ import {
 } from "../../components/index.js";
 import { archiveQuery, rows } from "../../data/archive.js";
 import { useApi } from "../../data/query.js";
+import { taskPlace } from "../../data/task-page.js";
 import { navigate, useUrlState } from "../../data/url.js";
 import { jobRecord, record } from "../../data/wire.js";
 import { pageQuery } from "../../data/library.js";
@@ -421,11 +422,7 @@ export function RunOperatorDialog({
               <Button
                 onPress={() => {
                   onClose();
-                  navigate({
-                    view: "task",
-                    literature: null,
-                    task: outcome.jobId,
-                  });
+                  navigate(taskPlace(outcome.jobId!));
                 }}
               >
                 查看任务

@@ -5,8 +5,8 @@
 所有读取在 `data/task-page.ts`，说法在 `data/`：`task-text.ts`（任务名、发起方、结果）、`process-text.ts`（一篇的来源、步骤结果、原因）、`intake-result.ts`（导入批次）、`failure-words.ts`（失败原因）。这里只排布与交互。
 
 - `Tasks.tsx`：地址里有 `task` 时是详情，没有时是列表。
-- `TaskList.tsx`：需处理（`Attention.tsx`）、进行中与已结束（各行在 `TaskRows.tsx`，行本身是共享组件 `OutcomeRow`）、整理未完成（`features/archive/Incomplete.tsx`，展开时才读）。任务与批次由服务端按同一个时间顺序给出；搜索的一页可以是空的而后面还有，页面接着读。`list-place.ts` 记住点开的那一行，返回时还原滚动与焦点。
-- `TaskDetail.tsx`：页头（`TaskHead.tsx`）、文献栏（`PaperList.tsx`）、选中一篇的过程与画面（`PaperView.tsx`）。选中的一篇写进地址，运行中列表换了顺序也不变。没有逐篇文献的任务（主题发现、扫描等）用 `WholeTask.tsx`。
+- `TaskList.tsx`：需处理（`Attention.tsx`）、进行中与已结束（各行在 `TaskRows.tsx`，行本身是共享组件 `OutcomeRow`）、整理未完成（`features/archive/Incomplete.tsx`，展开时才读）。任务与批次由服务端按同一个时间顺序给出；搜索的一页可以是空的而后面还有，页面接着读。`list-place.ts` 记住点开的那一行，返回时还原滚动与焦点，它所在的一组仍展开。
+- `TaskDetail.tsx`：页头（`TaskHead.tsx`）、文献栏（`PaperList.tsx`）、选中一篇的过程与画面（`PaperView.tsx`）。`use-walk.ts` 管文献与选中的一篇：写进地址，运行中列表换了顺序也不变，不在已载入的里面时由它自己的过程得知是哪一篇。没有逐篇文献的任务（主题发现、扫描等）用 `WholeTask.tsx`。
 - 过程：`PaperProcess.tsx` 按时间排来源与 Agent 的步骤；`CauseBlock.tsx` 是没成功的原因与能做的事；`StepTable.tsx` 是解析与加工各步，进行中的页数与还没做的步骤取自 `task-run` 的这一行（`run-steps.ts`）；`ModelRecord.tsx` 是末尾的“模型原始记录”。
 - 画面：进行中用 `features/browser` 的 `LiveBrowser`，结束后 `StepPicture.tsx` 显示一步的截图。截图的地址要带页面的标识才能读，所以经 `data/task-page.ts` 取回后用对象地址显示，换下时释放。
 - `page-keys.ts`：↑ ↓ ← → Esc，输入框、菜单与对话框打开时不接管。

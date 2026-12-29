@@ -62,14 +62,19 @@ export function BrowserTools(props: ToolsProps) {
           暂停 Agent
         </Button>
         <Button
-          isDisabled={hand.busy || !hand.human || over}
-          onPress={() =>
-            hand.run(() =>
-              hand.control(view.state === "paused" ? "resume" : "pause"),
-            )
+          isDisabled={
+            hand.busy ||
+            over ||
+            (!hand.human && (!hand.paused || props.otherController))
           }
+          onPress={() => {
+            hand.touch();
+            return hand.human
+              ? hand.run(() => hand.control(hand.paused ? "resume" : "pause"))
+              : hand.goOn();
+          }}
         >
-          {view.state === "paused" ? "继续会话" : "暂停会话"}
+          {hand.paused ? "继续会话" : "暂停会话"}
         </Button>
         <Button
           variant="danger"

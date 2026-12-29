@@ -19,6 +19,7 @@ import {
   taskNameText,
   TASK_KIND_NAMES,
 } from "../../data/task-text.js";
+import { taskPlace } from "../../data/task-page.js";
 import { navigate } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage, shortTime } from "../../strings.js";
@@ -31,7 +32,7 @@ type Item<K extends TaskAttentionItem["kind"]> = Extract<
 const n = (value: number) => value.toLocaleString();
 const openTask = (id: string) => {
   rememberRow(id);
-  navigate({ task: id, paper: null });
+  navigate(taskPlace(id));
 };
 const toSettings = (setting: string) => () =>
   navigate({ view: "set", setting, literature: null });

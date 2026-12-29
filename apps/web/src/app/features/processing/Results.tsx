@@ -40,6 +40,7 @@ import {
 import { useApi } from "../../data/query.js";
 import type { ApiClient } from "../../data/api.js";
 import { operatorName, shownOperatorName } from "../../data/operator-names.js";
+import { taskPlace } from "../../data/task-page.js";
 import { navigate, useUrlState } from "../../data/url.js";
 import { paperTitle, readLiterature } from "../../data/library.js";
 import {
@@ -1209,9 +1210,7 @@ function Detail({
             <p role="status">{state.submission.note}</p>
             {state.submission.jobId ? (
               <Button
-                onPress={() =>
-                  navigate({ view: "task", task: state.submission!.jobId })
-                }
+                onPress={() => navigate(taskPlace(state.submission!.jobId!))}
               >
                 查看综合任务
               </Button>

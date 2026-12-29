@@ -52,10 +52,11 @@ export function TaskHead({
 }) {
   const running = summary.status === "running",
     now = useNow(running);
-  const start = String(task?.job.started_at ?? summary.created_at),
+  const { created_at } = summary,
+    // A task taken up again: this time, not the hours it lay still.
     spent =
       (summary.finished_at ? Date.parse(summary.finished_at) : now) -
-      Date.parse(start);
+      Date.parse(summary.run_started_at ?? created_at);
   const idle = !!task && taskNotStarted(jobOf(task));
   const label = taskNameText(taskNameParts(summary, true));
   return (
@@ -72,13 +73,13 @@ export function TaskHead({
               <Now summary={summary} task={task} now={now} />
             )}
           </span>
-          <small title={localTime(start)}>
+          <small title={localTime(created_at)}>
             {[
               `${initiatorName(summary.initiator)}发起`.replace(
                 /([a-z])发/iu,
                 "$1 发",
               ),
-              ...(running ? [] : [shortTime(start)]),
+              ...(running ? [] : [shortTime(created_at)]),
               ...(idle || !(spent >= 0) || (!running && !summary.finished_at)
                 ? []
                 : [`${running ? "已用" : "用时"} ${duration(spent)}`]),

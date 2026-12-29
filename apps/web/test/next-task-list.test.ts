@@ -235,3 +235,26 @@ it("opens “整理未完成” in place, 疑似重复 from “⋯”, and leads
     await w.close();
   }
 }, 60_000);
+
+it("comes back from a search inside “等 n 次” to its row, the group still open", async () => {
+  const w = await nextWorkspace();
+  try {
+    const page = w.page;
+    await serveTasks(page, taskScene(true, []));
+    await page.goto(`${w.origin}/?view=task`);
+    const merged = page.locator(".ui-outcome", { hasText: "等 4 次" });
+    await merged.getByRole("button", { name: /^展开/u }).click();
+    const inside = page.locator(".ui-outcome", {
+      hasText: "regioselective SNAr of polyhalogenated",
+    });
+    await inside.getByRole("link").click();
+    await page.locator(".task-head").waitFor();
+    await page.locator(".ui-back").click();
+    await inside.waitFor();
+    await expect
+      .poll(() => inside.getByRole("link").evaluate((a) => a.matches(":focus")))
+      .toBe(true);
+  } finally {
+    await w.close();
+  }
+}, 60_000);

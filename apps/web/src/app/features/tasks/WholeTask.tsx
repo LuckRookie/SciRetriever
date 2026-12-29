@@ -3,7 +3,7 @@ import type { TaskSummary } from "@sciretriever/contracts";
 import { Button, ErrorNotice } from "../../components/index.js";
 import { sourceName } from "../../data/acquisition-wording.js";
 import { DISCOVERY_ENDS } from "../../data/process-text.js";
-import type { TaskPageDetail } from "../../data/task-page.js";
+import { isUnderWay, type TaskPageDetail } from "../../data/task-page.js";
 import { navigate } from "../../data/url.js";
 import { useNow } from "../../data/use-now.js";
 import { record } from "../../data/wire.js";
@@ -11,6 +11,7 @@ import { failureCode, failureReason } from "../../data/failure-words.js";
 import { errorMessage } from "../../strings.js";
 import { openBatch } from "../library/Folders.js";
 import { CitationSources } from "./CitationSources.js";
+import { TaskModelRecord } from "./ModelRecord.js";
 
 /**
  * What a task did that is no single paper's: the sources of a search, the
@@ -96,13 +97,25 @@ export function WholeTask({
       </ul>
     ) : null,
   ].filter(Boolean);
-  if (!sections.length)
-    return beside ? null : (
-      <p className="process-note">
-        {summary.finished_at ? "未记录处理过程" : "尚无结果"}
-      </p>
-    );
-  return <div className="task-whole">{sections}</div>;
+  if (beside)
+    return sections.length ? (
+      <div className="task-whole">{sections}</div>
+    ) : null;
+  return (
+    <div className="task-whole">
+      {sections.length ? (
+        sections
+      ) : (
+        <p className="process-note">
+          {summary.finished_at ? "未记录处理过程" : "尚无结果"}
+        </p>
+      )}
+      <TaskModelRecord
+        task={summary.job_id}
+        running={isUnderWay(summary.status)}
+      />
+    </div>
+  );
 }
 
 function Facts({
