@@ -114,6 +114,8 @@
     align-self: start;
     justify-content: flex-end;
     gap: var(--space-3);
+    /* A button is taller than the line it is on: no wider gap under it. */
+    margin-block: calc(-1 * var(--space-1));
   }
   .ui-outcome-actions .ui-button {
     padding-inline: 0;

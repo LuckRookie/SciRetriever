@@ -118,10 +118,9 @@ export function CurrentTask({
     : count
       ? (count.text ??
         `${count.done.toLocaleString()} / ${count.total.toLocaleString()}${count.published === undefined ? "" : ` · 全文 ${count.published.toLocaleString()}`}`)
-      : (item?.stage ??
-        (summary.result.type === "discovery"
-          ? PHASE_WORDS.discovering
-          : taskStage(job)));
+      : summary.result.type === "discovery"
+        ? PHASE_WORDS.discovering
+        : (item?.stage ?? taskStage(job));
   const started = Date.parse(String(job.started_at ?? summary.created_at));
   const name = rowName(entry, true);
   const actions = taskActions({
