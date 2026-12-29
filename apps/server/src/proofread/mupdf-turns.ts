@@ -62,17 +62,19 @@ async function limited<T>(
     stop = signal
       ? AbortSignal.any([signal, deadline.signal])
       : deadline.signal;
+  let stopped = () => {};
   try {
     return await Promise.race([
       work(stop, () => clearTimeout(timer)),
-      new Promise<never>((_, reject) =>
-        stop.addEventListener("abort", () => reject(stop.reason as Error), {
-          once: true,
-        }),
-      ),
+      new Promise<never>((_, reject) => {
+        stopped = () => reject(stop.reason as Error);
+        stop.addEventListener("abort", stopped, { once: true });
+      }),
     ]);
   } finally {
     clearTimeout(timer);
+    // A combined signal that is listened to, and what it holds, is never freed.
+    stop.removeEventListener("abort", stopped);
   }
 }
 /**

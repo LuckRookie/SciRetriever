@@ -7,11 +7,17 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { getEventListeners } from "node:events";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { MupdfPageRenderer } from "../src/proofread/mupdf.js";
-import { mupdfChildren, mupdfTurn } from "../src/proofread/mupdf-turns.js";
+import {
+  backgroundTurn,
+  mupdfChildren,
+  mupdfTurn,
+  onDemandChildren,
+} from "../src/proofread/mupdf-turns.js";
 import { runMupdfScript } from "../src/proofread/mupdf-script.js";
 
 const CHILDREN_MAX = Math.max(
@@ -121,4 +127,35 @@ it("shares one limit between text and images, and lets a waiting call leave", as
     await file.close();
     await images.close();
   }
+});
+
+it("keeps nothing of a turn that is over, however long its signal lives", async () => {
+  const lasting = new AbortController();
+  let seen: AbortSignal | undefined;
+  await mupdfTurn(
+    [mupdfChildren],
+    async (stop) => (seen = stop),
+    30_000,
+    lasting.signal,
+  );
+  // Node never frees a combined signal that is still listened to.
+  expect(getEventListeners(seen!, "abort")).toEqual([]);
+});
+
+it("reads in the background only while nobody else has a PDF read", async () => {
+  let end = () => {};
+  const other = mupdfTurn(
+    [onDemandChildren],
+    () => new Promise<void>((done) => (end = done)),
+    30_000,
+  );
+  let began = false;
+  const background = backgroundTurn(async () => {
+    began = true;
+  }, 30_000);
+  await new Promise((done) => setTimeout(done, 250));
+  expect(began).toBe(false);
+  end();
+  await Promise.all([other, background]);
+  expect(began).toBe(true);
 });
