@@ -200,13 +200,21 @@ def main(argv=None, in_stream=None, output=None, err_output=None) -> int:
             running = [t for t in running if t.is_alive()] + [thread]
         for thread in running:
             thread.join(TIMEOUT_SECONDS)
+        _closing.set()
     finally:
         bridge.close()
     return 0
 
 
+# Clients close stdin and send a signal at once, or send more than one: once the
+# script is closing its session, a signal must not stop it from doing so.
+_closing = threading.Event()
+
+
 def _ended(number, _frame):
-    raise SystemExit(128 + number)
+    if not _closing.is_set():
+        _closing.set()
+        raise SystemExit(128 + number)
 
 
 if __name__ == "__main__":

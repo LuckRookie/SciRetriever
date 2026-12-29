@@ -15,6 +15,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 KEY = "sra_" + "k" * 40
@@ -160,6 +161,36 @@ class McpStdioTests(unittest.TestCase):
                 self.assertEqual(self.fake.seen[-1][0], "DELETE")
                 self.assertEqual(self.fake.sessions, set())
                 self.assertEqual(err, b"")
+
+    def test_closes_its_session_though_a_signal_comes_while_it_closes(self):
+        request = bridge.connection.authenticated_request
+
+        def signalled(config, key, method, *args, **options):
+            if method == "DELETE":
+                signal.raise_signal(signal.SIGTERM)
+            return request(config, key, method, *args, **options)
+
+        def messages(signalled_first):
+            yield b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n'
+            if signalled_first:
+                signal.raise_signal(signal.SIGTERM)
+
+        before = signal.signal(signal.SIGTERM, bridge._ended)
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        for signalled_first in (False, True):
+            with (
+                self.subTest(signalled_first=signalled_first),
+                mock.patch.object(bridge, "_closing", threading.Event()),
+                mock.patch.object(bridge.connection, "authenticated_request", signalled),
+            ):
+                self.fake.seen.clear()
+                try:
+                    bridge.main(
+                        [str(self.config_dir)], in_stream=messages(signalled_first), output=io.StringIO()
+                    )
+                except SystemExit:
+                    pass
+                self.assertEqual([s[0] for s in self.fake.seen], ["POST", "DELETE"])
 
     def test_closes_the_session_it_had_when_the_client_initializes_again(self):
         initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
