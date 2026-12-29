@@ -16,6 +16,7 @@ const summary = {
   status: "completed",
   created_at: "2026-12-29T07:00:00.000Z",
   finished_at: "2026-12-29T07:01:00.000Z",
+  run_started_at: null,
   subject: { papers: 6, first_title: "A paper", query: null, name: null },
   initiator: { kind: "agent", name: "Antigravity" },
   result: { type: "pdf", obtained: 5, not_found: 1, skipped: 0, failed: 0 },

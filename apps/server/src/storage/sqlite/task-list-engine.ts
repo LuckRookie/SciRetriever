@@ -189,7 +189,7 @@ export function readTaskList(
   return {
     tasks: readJobsById(db, ids("task")).map((job) => ({
       ...job,
-      summary: summarizeTask(db, job),
+      summary: summarizeTask(db, job, job.finished_at !== null),
     })),
     batches: chosen
       .filter((entry) => entry.type === "batch")

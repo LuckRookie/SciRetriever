@@ -415,9 +415,37 @@ function taskSubject(
   };
 }
 
+/** How far the events of each task were gone through for `runStart`. */
+const lookedAt = new WeakMap<
+  DatabaseSync,
+  Map<string, { readonly to: number; readonly at: string | null }>
+>();
+/**
+ * When a task last went on after 继续 or 重试. Only its events say so, among
+ * what may be a hundred thousand others; those gone through once are not read
+ * again, as the list asks every few seconds.
+ */
+function runStart(db: DatabaseSync, jobId: string): string | null {
+  let seen = lookedAt.get(db);
+  if (!seen || seen.size > 500) lookedAt.set(db, (seen = new Map()));
+  const known = seen.get(jobId) ?? { to: -1, at: null };
+  const row = db
+    .prepare(
+      `SELECT max(sequence) AS last,max(CASE WHEN kind='task-control-requested'
+         AND json_extract(payload_json,'$.action') IN ('resume','retry') THEN created_at END) AS at
+       FROM execution_events WHERE job_id=? AND sequence>?`,
+    )
+    .get(jobId, known.to)!;
+  const at = typeof row.at === "string" ? row.at : known.at;
+  seen.set(jobId, { to: Number(row.last ?? known.to), at });
+  return at;
+}
+
+/** `past`: for a list of ended tasks, which does not tell how long they took. */
 export function summarizeTask(
   db: DatabaseSync,
   job: ExecutionJobListItem,
+  past = false,
 ): TaskSummary {
   const selected = db
     .prepare(
@@ -432,6 +460,7 @@ export function summarizeTask(
     status: job.status,
     created_at: job.created_at,
     finished_at: job.finished_at,
+    run_started_at: past ? null : runStart(db, job.job_id),
     subject: taskSubject(db, job),
     initiator: taskInitiator(selected.actor as string | null),
     result: taskResult(db, job, kind, ends),

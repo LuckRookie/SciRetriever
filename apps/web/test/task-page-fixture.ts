@@ -35,6 +35,7 @@ export function task(
     status: "completed",
     created_at: ago(n * HOUR + 83_000),
     finished_at: done ? ago(n * HOUR) : null,
+    run_started_at: null,
     subject: { papers, first_title: title, query: null, name: null },
     initiator: { kind: "agent", name: "Antigravity" },
     result: { type: "pdf", obtained: 0, not_found: 0, skipped: 0, failed: 0 },
@@ -388,10 +389,23 @@ export async function serveTasks(page: Page, scene: TaskScene) {
     },
   );
   if (scene.sessions)
-    await answer("agent-sessions", ({ operation }: { operation: string }) =>
-      operation === "list"
-        ? { items: scene.sessions, next_before: null }
-        : undefined,
+    await answer(
+      "agent-sessions",
+      ({
+        operation,
+        request,
+      }: {
+        operation: string;
+        request: { before?: number; limit: number };
+      }) => {
+        if (operation !== "list") return undefined;
+        const from = request.before ?? 0,
+          to = from + request.limit;
+        return {
+          items: scene.sessions!.slice(from, to),
+          next_before: scene.sessions!.length > to ? to : null,
+        };
+      },
     );
   return { asked, sent };
 }

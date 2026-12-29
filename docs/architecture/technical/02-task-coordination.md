@@ -1633,6 +1633,7 @@ HTTP 任务详情与 task-run、CLI `jobs inspect` 返回同一 source_results�
   - 挡住阅读的问题只列在这里。`archive` 的 `issues` 与 `issue-count` 带 `readable_only: true` 时不含这些，条数与这里的 `incomplete` 相同。
 - **忽略**：写成一条操作记录 `task-ignore`。它不早于任务或批次结束的时间才有效，所以重试后再次失败会重新列出。
 - **一篇的过程**：真正发过请求的来源按时间列为步骤，其余的给没有用到的原因；`doi-resolution` 与等待浏览器不列。浏览器步骤取自会话事件 `browser-step`（[存储 7](07-versioned-storage.md#7-运行审查存储)），截图地址由合同的 `browserFramePath` 给出；会话 7 天后清理，清理后凭任务里浏览器用过的时间答 `expired`。
+- **这一次从何时算起**：`summary.run_started_at` 是最近一次“继续”或“重试”的时间，取自 `task-control-requested` 事件；没有过的为 null，列表里已结束的任务不查，也为 null。
 - **密钥被拒绝**：模型服务另给 `provider`，是设置里的服务名，取自被拒绝的那次会话；没有留下时为 null。同一时间几个服务都被拒绝，各成一条，其中一个后来答复过，只撤下它的那一条。
 - **发现任务的结果**另给 `batch_id`：找到的文献所在的批次，没有时为 null。
 - **各步的结果数**：`archive_steps` 只存最近一次运行的结果，任务的运行编号对得上时才给数，否则 `numbers` 为 null。单独解析的任务不记步骤，由执行记录给出一步，没有数。

@@ -122,6 +122,30 @@ it("gives each kind of task its own result, and why it failed", () => {
   });
 });
 
+it("says when a task taken up again began anew, and nothing for one that was not", () => {
+  const catalog = taskPageCatalog();
+  for (const name of ["once", "again"])
+    catalog.job(name, {
+      selector: SELECTORS.pdf,
+      created: 0,
+      status: "running",
+      targets: [{}],
+    });
+  const control = (action: string, minute: number) =>
+    catalog.event("again", "task-control-requested", { action }, minute);
+  const began = () =>
+    summaries(catalog, "once", "again").map((one) => one.run_started_at);
+  control("pause", 20);
+  expect(began()).toEqual([null, null]);
+  control("resume", 30);
+  expect(began()).toEqual([null, at(30)]);
+  // Read once more, only what came since is looked at.
+  control("retry", 45);
+  expect(began()).toEqual([null, at(45)]);
+  catalog.event("again", "attempt-started", { target_id: "again-0" }, 46);
+  expect(began()).toEqual([null, at(45)]);
+});
+
 it("pages tasks and import batches as one list, neither missing nor repeating any", () => {
   const catalog = taskPageCatalog();
   for (let n = 0; n < 7; n++)

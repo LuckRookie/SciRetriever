@@ -180,7 +180,7 @@ function endedTasks(
     if (job.ended < since) continue;
     if (any || (job.whole && listed.progress.done === listed.progress.total))
       tasks.push({
-        summary: summarizeTask(db, listed),
+        summary: summarizeTask(db, listed, true),
         papers,
         ended: job.ended,
       });

@@ -169,6 +169,8 @@ const taskSummary = obj({
   status: enumOf(TASK_STATUSES),
   created_at: at,
   finished_at: nullable(at),
+  /** When it last went on after 继续 or 重试; null when it never did, and for the ended tasks of a list. */
+  run_started_at: nullable(at),
   /** What the task is about, for its name. */
   subject: obj({
     papers: nullable(count),
