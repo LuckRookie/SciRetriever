@@ -619,6 +619,13 @@ describe("where the words are looked for is the search's own", () => {
           await dialog
             .getByRole("button", { name: "查看任务", exact: true })
             .click();
+          await page
+            .locator(".task-head")
+            .getByRole("button", { name: "更多", exact: true })
+            .click();
+          await page
+            .getByRole("menuitem", { name: "范围", exact: true })
+            .click();
           const scope = page.locator(".task-scope");
           await expect
             .poll(() => text(scope))

@@ -51,15 +51,12 @@ it("serves the React library under the production CSP with persisted preferences
       .poll(() => new URL(page.url()).searchParams.get("query"))
       .toContain('"publication_year_from":2020');
     await libraryStatus(page, "全部");
-    // 浏览器 is a page of 任务, in its “⋯”; the sidebar has no entry for it.
     await page
       .getByRole("complementary", { name: "主导航" })
       .getByRole("button", { name: /^任务/u })
       .click();
-    await page.getByRole("button", { name: "更多页面", exact: true }).click();
-    await page.getByRole("menuitem", { name: "浏览器", exact: true }).click();
-    await page.getByRole("heading", { name: "浏览器", exact: true }).waitFor();
-    expect(new URL(page.url()).searchParams.get("view")).toBe("web");
+    await page.getByRole("heading", { name: "任务", exact: true }).waitFor();
+    expect(new URL(page.url()).searchParams.get("view")).toBe("task");
     await page
       .getByRole("button", { name: /^文献库/ })
       .first()

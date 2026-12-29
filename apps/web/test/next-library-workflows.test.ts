@@ -118,7 +118,10 @@ it("opens keyboard search and the task page without starting work, and preserves
       .toBe("task");
     await expect
       .poll(
-        () => page.locator(`[data-task-id="${job.job_id}"]`).textContent(),
+        () =>
+          page
+            .getByRole("region", { name: "进行中", exact: true })
+            .textContent(),
         { timeout: 20_000 },
       )
       .toContain("获取 PDF");

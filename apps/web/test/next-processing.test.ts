@@ -703,10 +703,13 @@ it("cancels an explicit processor task and refuses its late model response", asy
     await expect.poll(() => w.env.modelCalls, { timeout: 20_000 }).toBe(1);
     const job = (await w.env.app.jobs!.listJobs(10))[0]!;
     await w.page.getByRole("button", { name: "查看任务", exact: true }).click();
-    await w.page.getByRole("button", { name: "取消任务", exact: true }).click();
     await w.page
-      .getByRole("dialog", { name: "取消此任务？" })
-      .getByRole("button", { name: "取消任务", exact: true })
+      .locator(".task-head")
+      .getByRole("button", { name: "停止", exact: true })
+      .click();
+    await w.page
+      .getByRole("dialog", { name: "停止此任务？" })
+      .getByRole("button", { name: "停止", exact: true })
       .click();
     release();
     // Background work started here can outlast the 1 s poll default under Full load.

@@ -196,10 +196,12 @@ it("records each import as a batch, narrows it by its keywords and gets PDFs for
     expect(jobs).toHaveLength(1);
     expect(JSON.stringify(jobs[0])).toContain("intake_batch_ids");
     await dialog.getByRole("button", { name: "查看任务", exact: true }).click();
-    await page.locator(".task-scope").waitFor();
-    expect(await page.locator(".task-scope").textContent()).toContain(
-      "作者关键词：Argyrodite",
-    );
+    const head = page.locator(".task-head");
+    await head.getByRole("button", { name: "更多", exact: true }).click();
+    await page.getByRole("menuitem", { name: "范围", exact: true }).click();
+    const scope = page.getByRole("dialog").locator(".task-scope");
+    await scope.waitFor();
+    expect(await scope.textContent()).toContain("作者关键词：Argyrodite");
     expect(w.env.modelCalls).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {

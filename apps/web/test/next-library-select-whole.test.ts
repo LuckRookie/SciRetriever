@@ -77,6 +77,11 @@ it("counts 获取 PDF by how it is submitted: the filter's preview for the whole
       .getByRole("button", { name: "获取 51 篇", exact: true })
       .click();
     await dialog.getByRole("button", { name: "查看任务", exact: true }).click();
+    await page
+      .locator(".task-head")
+      .getByRole("button", { name: "更多", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: "范围", exact: true }).click();
     await expect
       .poll(() => page.locator(".task-scope").textContent())
       .toContain("51 篇指定文献");
