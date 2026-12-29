@@ -290,7 +290,21 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     // The administrator resets the member's password: the member, signed
     // out, sets their own again and finds it in 维护记录.
     await settings(admin, portal.origin, "members");
-    await people.getByRole("button", { name: "reader", exact: true }).click();
+    // While it opens, a row shows what is asked for only as far as it is open:
+    // scrolled inside, 重置密码 would move away from under the pointer.
+    const opening = await people
+      .getByRole("button", { name: "reader", exact: true })
+      .evaluate(async (row: HTMLElement) => {
+        row.click();
+        await new Promise(requestAnimationFrame);
+        const clip = row
+          .closest("[data-item]")!
+          .querySelector(".ui-reveal-clip")!;
+        const folded = clip.clientHeight < clip.scrollHeight;
+        [...clip.querySelectorAll("button")].at(-1)!.scrollIntoView();
+        return { folded, scrolled: clip.scrollTop };
+      });
+    expect(opening).toEqual({ folded: true, scrolled: 0 });
     const reset = admin.getByRole("group", { name: "成员：reader" });
     // What is still being read moves the buttons below it when it arrives.
     await reset.getByText("正在读取…").waitFor({ state: "detached" });
