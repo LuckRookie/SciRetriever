@@ -2447,19 +2447,6 @@ export async function startWorkbenchHttp(
             });
             return;
           }
-          case "/api/library/intake-batches/rename":
-            if (!options.query?.archiveOperation) {
-              json(response, 503, { code: "operation-unavailable" });
-              return;
-            }
-            json(response, 200, {
-              result: await options.query.archiveOperation(
-                "intake-batch-rename",
-                value,
-                stopUploads.signal,
-              ),
-            });
-            return;
           case "/api/library/add-from-reference": {
             if (!options.query?.archiveOperation) {
               json(response, 503, { code: "operation-unavailable" });
@@ -3121,7 +3108,6 @@ export async function startWorkbenchHttp(
 
 const ARCHIVE_HTTP_WRITES = [
   "form-drafts",
-  "intake-batch-rename",
   "add-from-reference",
   "archive-arrangement-edit",
   "folders",

@@ -819,7 +819,7 @@ export function writeIntakeItem(db: DatabaseSync, r: IntakeItemWrite): unknown {
       r.now,
     );
     // Sourceless file-only batches derive their default name from uploaded files
-    // in arrival order until the user renames the batch (literature materials 6.4.2).
+    // in arrival order, unless it was given a name while that was possible (6.4.2).
     const fileBatch = db
       .prepare(
         "SELECT b.label FROM intake_batches b JOIN import_sessions s USING(batch_id) WHERE b.batch_id=? AND s.format='file' AND json_extract(s.library_json,'$.identity')='adhoc'",

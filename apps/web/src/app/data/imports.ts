@@ -3,6 +3,7 @@ import {
   INTAKE_BIBLIOGRAPHY_FORMATS,
   parseIntakeBatch,
   sha256 as bytesSha256,
+  taskInitiator,
   type IntakeAnnotationReason,
   type IntakeBatch,
   type IntakeBatchSummary,
@@ -15,6 +16,7 @@ import {
   type IntakeSummary,
 } from "@sciretriever/contracts";
 import { intakeStrings } from "../strings.js";
+import { initiatorName } from "./initiator.js";
 import { record, type JsonRecord } from "./wire.js";
 
 /** The intake interface (ADR 0063): one batch from creation to report. */
@@ -341,23 +343,15 @@ const SYSTEMS: Record<string, string> = {
 const systemName = (system: string) => SYSTEMS[system] ?? system;
 
 /**
- * Who started the batch, by name (page specs “任务”: 发起方): the person;
- * the browser extension for a saved web page; an Agent, whose own name a
- * batch does not keep; the command line; “设备” for a batch from a device
- * connection of before (ADR 0075), which are not looked up any more.
+ * Who started the batch: the browser extension for a saved web page, which
+ * comes in with an Agent's key; anyone else as for a task (`initiator.ts`).
  */
 export function initiator(batch: IntakeBatchSummary): string {
-  const by = batch.initiated_by;
-  if (by === "web-key")
-    return batch.source?.system === "web-page" ||
-      batch.request.format === "web-page"
-      ? "浏览器扩展"
-      : "Agent";
-  if (by.startsWith("device:")) return "设备";
-  return (
-    { "local:web": "本人", "local:cli": "命令行", "local:mcp": "Agent" }[by] ??
-    "本人"
-  );
+  const saved =
+    batch.source?.system === "web-page" || batch.request.format === "web-page";
+  return batch.initiated_by === "web-key" && saved
+    ? "浏览器扩展"
+    : initiatorName(taskInitiator(batch.initiated_by));
 }
 
 /** The formats an export may be read in, in the contract's order (literature materials 6.4.14). */

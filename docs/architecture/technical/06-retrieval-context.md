@@ -402,7 +402,7 @@ Catalog、Report 或 `LiteratureDetail`。因此 Detail 本身不增加 `open()`
 **开放批次。** 网页收藏与补 PDF 是逐条确认的，每台设备、每个发起入口每天各一个开放批次。“一天”按服务端的系统时区划分，规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。
 
 - 成员按文献去重，分类保留 created > enriched > matched。
-- 改名沿用原批次的改名入口；改名后，当天后续的条目仍归入，保留用户名称。
+- 批次不能改名；以前改过的（`renamed`）保留那个名称。
 
 精确类型与解析在 `packages/contracts/src/intake.ts`。
 

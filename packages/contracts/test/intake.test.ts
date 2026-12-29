@@ -9,7 +9,6 @@ import {
   parseIntakeBatchId,
   parseIntakeBatchPage,
   parseIntakeBatchQuery,
-  parseIntakeBatchRename,
   parseIntakeBatchSummary,
   parseIntakeBatchSummaryPage,
   parseIntakeBatchSummaryQuery,
@@ -180,14 +179,6 @@ it("bounds list, rename and facets requests without accepting unknown fields", (
     parseIntakeBatchQuery({ operation: "get", request: { batch_id: id } })
       .operation,
   ).toBe("get");
-  expect(
-    parseIntakeBatchRename({ batch_id: id, label: "  new name  " }).label,
-  ).toBe("new name");
-  expect(
-    parseIntakeBatchRename({ batch_id: id, label: null }).label,
-  ).toBeNull();
-  for (const label of ["  ", "x".repeat(121), "bad\nname"])
-    expect(() => parseIntakeBatchRename({ batch_id: id, label })).toThrow();
   expect(() =>
     parseIntakeBatchQuery({ operation: "list", request: { limit: 101 } }),
   ).toThrow();

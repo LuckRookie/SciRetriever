@@ -1,4 +1,3 @@
-import { parseIntakeBatchRename } from "@sciretriever/contracts";
 import { RetrievalStorageError } from "../retrieval/model.js";
 import {
   archiveHash,
@@ -109,7 +108,6 @@ export async function executeExtraction(
   }
 }
 export const MAINTENANCE_OPERATIONS = [
-  "intake-batch-rename",
   "snapshots",
   "snapshot-rename",
   "folders",
@@ -296,14 +294,6 @@ async function performMaintenance(
             browseQuery(request.selector.query).collection_scope ?? "all",
         }
       : job;
-  }
-  if (operation === "intake-batch-rename") {
-    const r = parseIntakeBatchRename(input);
-    await app.database.writeIntake({ operation: "rename", request: r });
-    return app.library.intakeBatches({
-      operation: "get",
-      request: { batch_id: r.batch_id },
-    });
   }
   if (operation === "archive-arrangement-edit")
     return app.archiveArrangement.edit(input, activityContext().actor, signal);

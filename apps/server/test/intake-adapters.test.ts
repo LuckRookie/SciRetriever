@@ -112,29 +112,6 @@ it("shares batch, facets, preview and rename shapes over HTTP and MCP without st
         expected,
       );
     }
-    const changed = await executeMaintenance(app, "intake-batch-rename", {
-      batch_id: batch,
-      label: "Renamed",
-    });
-    expect(changed).toMatchObject({ label: "Renamed", renamed: true });
-    expect(
-      await executeMaintenance(app, "intake-batch-rename", {
-        batch_id: batch,
-        label: null,
-      }),
-    ).toMatchObject({ label: "scope", renamed: false });
-    const denied = await fetch(
-      `${http.origin}/api/v1/maintenance/intake-batch-rename`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          protocol_version: 1,
-          request: { batch_id: batch, label: "forbidden" },
-        }),
-      },
-    );
-    expect(denied.status).toBe(403);
     expect(
       parseIntakeBatchPage(
         await app.library.intakeBatches({ operation: "list", request: {} }),

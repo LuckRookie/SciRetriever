@@ -460,7 +460,7 @@ it("counts skipped files by their three commonest extensions and the rest as 其
   });
 });
 
-it("names who started a batch: with the Web key the extension for collected pages and an Agent otherwise, a device of before as such", () => {
+it("names who started a batch: with the Web key the extension for collected pages and an Agent otherwise, by its name where it is kept; the rest as a task does", () => {
   const by = (
     initiated_by: string,
     rest: Partial<Parameters<typeof initiator>[0]> = {},
@@ -492,7 +492,9 @@ it("names who started a batch: with the Web key the extension for collected page
       },
     }),
   ).toBe("Agent");
-  expect(by("device:00000000-0000-4000-8000-0000000000e1")).toBe("设备");
+  expect(by("device:00000000-0000-4000-8000-0000000000e1")).toBe("Agent");
+  expect(by("agent:Antigravity")).toBe("Antigravity");
+  expect(by("account:a1/local:web")).toBe("本人");
   expect(by("local:web")).toBe("本人");
   expect(by("local:cli")).toBe("命令行");
   expect(by("local:mcp")).toBe("Agent");

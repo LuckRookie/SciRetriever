@@ -14,7 +14,6 @@ import {
 import { DirectPdfSource } from "../src/acquisition/sources/public.js";
 import { createApplication } from "../src/bootstrap/application.js";
 import { CaptureService } from "../src/entry/capture.js";
-import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { encodePortalHeaderValue } from "../src/workbench/access.js";
@@ -394,10 +393,6 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
         })
       ).status,
     ).toBe(409);
-    await executeMaintenance(f.app, "intake-batch-rename", {
-      batch_id: a.batch_id,
-      label: "Renamed day",
-    });
     const sameDay = await f.call(
       f.key,
       "pages/save",
@@ -409,7 +404,7 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
       request: { batch_id: a.batch_id },
     });
     expect(batch).toMatchObject({
-      label: "Renamed day",
+      renamed: false,
       state: "running",
       result: null,
       confirmation: "per-item",

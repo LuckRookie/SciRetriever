@@ -105,18 +105,6 @@ it("counts distinct created, enriched and matched members, supports rename/reset
       pending_decision: 0,
       needs_metadata: 0,
     });
-    await app.database.writeIntake({
-      operation: "rename",
-      request: { batch_id: id, label: "  edited  " },
-    });
-    expect(await get(app, id)).toMatchObject({
-      label: "edited",
-      renamed: true,
-    });
-    await app.database.writeIntake({
-      operation: "rename",
-      request: { batch_id: id, label: null },
-    });
     expect(await get(app, id)).toMatchObject({
       label: "scope",
       renamed: false,

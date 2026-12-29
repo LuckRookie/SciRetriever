@@ -388,13 +388,6 @@ export function parseAddFromReferenceResult(
     title: nullableText(r.title),
   };
 }
-export function parseIntakeBatchRename(value: unknown) {
-  const r = tagRecord(value, ["batch_id", "label"]);
-  return {
-    batch_id: parseIntakeBatchId(r.batch_id),
-    label: r.label === null ? null : text(r.label, 120),
-  };
-}
 export function parseLibraryFacetsRequest(value: unknown) {
   const r = tagRecord(value, ["query", "limit"], ["window_cursor"]);
   const limit = tagInteger(r.limit, 1);

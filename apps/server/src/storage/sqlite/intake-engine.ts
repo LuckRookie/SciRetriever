@@ -31,7 +31,6 @@ import {
   ContractValidationError,
   parseIntakeBatch,
   parseIntakeBatchQuery,
-  parseIntakeBatchRename,
   parseIntakeBatchSummary,
   type IntakeBatch,
   type IntakeBatchId,
@@ -103,8 +102,7 @@ export type IntakeWrite =
       readonly source_failures: number;
       readonly rejected: number;
     }
-  | { readonly operation: "sweep-orphaned"; readonly now: string }
-  | { readonly operation: "rename"; readonly request: unknown };
+  | { readonly operation: "sweep-orphaned"; readonly now: string };
 
 /**
  * Reliable OS-level liveness check for an intake owner PID.
@@ -764,20 +762,10 @@ export function writeIntakeBatch(db: DatabaseSync, action: IntakeWrite) {
         action.batch_id,
       );
     if (result.changes !== 1) throw new Error("intake batch already settled");
-  } else if (action.operation === "sweep-orphaned") {
+  } else {
     if (typeof action.now !== "string" || !action.now.trim())
       throw new ContractValidationError();
     return sweepOrphanedIntakeBatches(db, action.now).length > 0;
-  } else {
-    const r = parseIntakeBatchRename(action.request);
-    if (
-      db
-        .prepare("UPDATE intake_batches SET label=? WHERE batch_id=?")
-        .run(r.label, r.batch_id).changes !== 1
-    )
-      throw Object.assign(new Error("intake batch not found"), {
-        code: "intake-batch-missing",
-      });
   }
   return true;
 }

@@ -1934,11 +1934,12 @@ it("names sourceless file batches from uploaded files in arrival order and stops
     expect(batch.default_label).toBe("PhysRevB.57.12397 等 3 个文件");
     expect(batch.label).toBe("PhysRevB.57.12397 等 3 个文件");
 
-    // Once user renames, subsequent uploads must not alter label or default_label.
-    await f.app.database.writeIntake({
-      operation: "rename",
-      request: { batch_id: id, label: "金刚石表面研究" },
-    });
+    // A name given while batches could be renamed stays, whatever comes in after it.
+    const named = new DatabaseSync(join(f.home, "catalog.sqlite"));
+    named
+      .prepare("UPDATE intake_batches SET label=? WHERE batch_id=?")
+      .run("金刚石表面研究", id);
+    named.close();
     expect(
       (
         await f.upload(

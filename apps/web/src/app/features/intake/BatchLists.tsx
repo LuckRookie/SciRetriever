@@ -1,5 +1,8 @@
 import { useEffect, useId, useRef } from "react";
-import type { IntakeBatchSummary } from "@sciretriever/contracts";
+import {
+  taskInitiator,
+  type IntakeBatchSummary,
+} from "@sciretriever/contracts";
 import {
   BackButton,
   Button,
@@ -105,7 +108,7 @@ export function RecentBatches({
     .map((batch) => ({
       batch,
       fresh:
-        batch.initiated_by === "local:web" &&
+        taskInitiator(batch.initiated_by).kind === "person" &&
         (made.has(batch.batch_id) || !before.current?.has(batch.batch_id)),
     }))
     .filter(({ batch, fresh }) => listed(batch, fresh))
