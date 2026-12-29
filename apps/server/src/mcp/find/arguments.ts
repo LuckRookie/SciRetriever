@@ -54,8 +54,9 @@ export const FIND_TOOL: Tool = {
       years: YEARS,
       material: {
         type: "string",
-        enum: ["any", "pdf", "text", "proofread"],
-        description: "At least this.",
+        enum: ["any", "no_pdf", "pdf", "text", "proofread"],
+        description:
+          "At least this (text: a readable full text); no_pdf: those without a PDF, which get can fetch.",
       },
       which: {
         type: "string",
@@ -237,7 +238,8 @@ export function parseFindArguments(
     [query.publication_year_from, query.publication_year_to] = yearsOf(
       given.years,
     );
-  if (material && material !== "any")
+  if (material === "no_pdf") query.has_primary_pdf = false;
+  else if (material && material !== "any")
     query.min_material_level =
       material === "pdf" ? "original" : (material as "text" | "proofread");
   if (which === "deleted") query.deleted = true;

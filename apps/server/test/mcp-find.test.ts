@@ -494,6 +494,35 @@ describe("find and check_quote", () => {
       ).toHaveLength(n);
   });
 
+  it("lists the papers without a PDF, and those with a text to read", async () => {
+    const list = async (args: Record<string, unknown>) =>
+        [
+          ...(await find({ as: "titles", limit: 200, ...args })).text.matchAll(
+            /^\d+\. (\S+) · /gmu,
+          ),
+        ].map((m) => m[1]!),
+      every = await list({}),
+      lacking = await list({ material: "no_pdf" }),
+      having = await list({ material: "pdf" });
+    expect(lacking).toContain(id.bare);
+    expect(having).toEqual(expect.arrayContaining([id.pdf, id.scan]));
+    expect([...lacking, ...having].sort()).toEqual([...every].sort());
+    expect(await list({ material: "text" })).toEqual([e.id]);
+    // With words too, and in a folder.
+    expect(await list({ query: "zeolite", material: "no_pdf" })).toHaveLength(
+      13,
+    );
+    expect(
+      await list({ query: "zeolite film", material: "no_pdf" }),
+    ).not.toContain(id.pdf);
+    expect(await list({ folder: "Surfaces", material: "no_pdf" })).toEqual([
+      id.bare,
+    ]);
+    const none = await find({ query: "dimers", material: "no_pdf" });
+    expect(none.text).toContain("同时满足 material");
+    expect(none.text).toContain("- 去掉 material：有 1 篇");
+  });
+
   it("says beside the library's papers what the pool has", async () => {
     const pool = async (args: Record<string, unknown>) => {
       const { text, error } = await find(args);

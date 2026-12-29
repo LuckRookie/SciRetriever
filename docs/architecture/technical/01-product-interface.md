@@ -1519,7 +1519,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 按 [ADR 0087](../decisions/0087-agent-interface-from-tasks.md)，`tools/list` 列出的就是全部，没有另外取用的工具：`status`、`find`、`read`、`check_quote`、`look`、`show`、`annotate`、`folders`、`organize`、`export`、`tags`、`add`、`get`、`discover`、`process`、`jobs`；有写作的服务另列 `manuscript`、`suggest`。
 
 - **旧名字**：2026-12-29 以前的工具名都不能再调用。用旧名字调用什么都不做，回答一句话：这个工具去掉了，现在用哪个工具，或在网页的哪里做。对照表在 `mcp/gone.ts`。
-- **只在网页上做的**：保存的筛选；疑似重复的扫库与合并；附件的添加、改名、移除、恢复与设为主 PDF；框选图表；改导入批次的名字；快照；标签词表与模型打标签；“需处理”条目的重做与忽略；成批重新识别书目；设置。
+- **只在网页上做的**：保存的筛选；疑似重复的扫库与合并；附件的添加、改名、移除、恢复与设为主 PDF；框选图表；快照；标签词表与模型打标签；“需处理”条目的重做与忽略；成批重新识别书目；设置。
 - **描述与总量**：每个工具的描述写用途、什么时候用、关键输入与返回，不超过 400 个字符；`tools/list` 的结果序列化为 JSON 后不超过 23,500 个字符，由测试守住。执行顺序与判断写在 skill 里。
 - **连接时的说明**：`initialize` 返回的 `instructions` 写明这把钥匙叫什么、现在是哪一档、能做什么；档位之后可能会改，以每次调用的结果为准。随后写明文献库现在的 skill 版本（每次新会话读 `skill.version.json`），并让装了旧 skill 的 Agent 先问使用者再运行 `connection.py update`；读不到版本时不写这一句，连接照常。
 - **档位**：每次调用按工具与做的事（`do`、有没有 `confirm`）查一次表，写得不完全一致时按该工具最高的一档；不够时不执行，用一句话写明缺哪一档。工具全部列出，不按档隐藏。
@@ -1540,7 +1540,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 | `papers`                               | 不搜索，直接给这几篇的摘要（超过 1,500 字节截断）；最多 30 个 id 或 DOI，找不到的列出来，同时写了的其他参数不用，返回里说明                                                                                                                                      |
 | `look_in`                              | `everywhere`（缺省）、`bibliography`、`text`、`results`，即 `match_in` 的 `all`、`bibliography`、`passage`、`result`                                                                                                                                             |
 | `folder`、`tags`                       | 名字或 id。文件夹含子文件夹，也可写 `上级 / 下级`；标签认同义词，带其中任一个的都算。同名有几个时列出让调用方选，没有时列出相近的                                                                                                                                |
-| `author`、`venue`、`years`、`material` | 筛选；`years` 是起止两个年份，`null` 的一头不限；`material` 是至少有哪种材料                                                                                                                                                                                     |
+| `author`、`venue`、`years`、`material` | 筛选；`years` 是起止两个年份，`null` 的一头不限；`material` 是至少有哪种材料（`pdf`、`text` 有可读的全文、`proofread`），`no_pdf` 只要没有主 PDF 的，按记录算                                                                                                    |
 | `which`                                | `library`（缺省）、`pool`（文献池）、`both`、`deleted`（最近删除，只查书目）                                                                                                                                                                                     |
 | `sort`、`limit`                        | 有 `query` 时缺省按相关度，否则按所查范围的缺省次序；按别的次序排时只列词全的，`also` 不用，返回里说明。`matches` 每次最多 50 篇、缺省 10，`titles` 最多 200、缺省 100                                                                                           |
 | `more`                                 | 上一次返回里给的串，单独就能接着看。它包住翻页与续查更早两种游标，调用方不用分辨                                                                                                                                                                                 |

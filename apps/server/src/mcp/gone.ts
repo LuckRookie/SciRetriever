@@ -81,7 +81,7 @@ const NOW: readonly (readonly [string, string])[] = [
     "加、改、移除附件和换主 PDF，请使用者在网页的阅读页“附件”里做",
     "attachments_manage",
   ],
-  ["改导入批次的名字，请使用者在网页“添加文献”里做", "intake_batch_rename"],
+  ["导入批次不能再改名了，看导入用 jobs", "intake_batch_rename"],
   ["快照请使用者在网页上做", "snapshot_create snapshot_rename snapshots_query"],
   [
     "校对的稿子和“需处理”的条目，请使用者在网页上看和改",

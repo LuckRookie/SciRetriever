@@ -434,7 +434,7 @@ class Finder {
         author: ["author"],
         venue: ["venue"],
         years: ["publication_year_from", "publication_year_to"],
-        material: ["min_material_level"],
+        material: ["min_material_level", "has_primary_pdf"],
       } as const,
       given = Object.entries(conditions).filter(([, keys]) =>
         keys.some((key) => query[key] !== undefined),
