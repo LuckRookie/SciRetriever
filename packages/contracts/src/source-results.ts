@@ -88,34 +88,31 @@ export type MetadataSourceResult =
   | "not-enabled"
   | "cancelled";
 /** Safe, immutable deltas, carried by the existing metadata-source task event. */
-export type MetadataSourceProgress = {
+export type MetadataSourceProgress = MetadataUnit & {
   readonly schema_version: 1;
-  readonly record_id: string;
-  readonly source: string;
-  readonly purpose: MetadataSourcePurpose;
-  readonly role: "primary" | "supporting";
-  readonly unit_id: string;
   readonly at: string;
 } & (
-  | { readonly phase: "started" | "requested" }
-  | { readonly phase: "returned" | "rejected"; readonly count: number }
-  | {
-      readonly phase: "included" | "observed";
-      readonly result_id: string;
-      readonly disposition: "created" | "matched" | "related";
-    }
-  | {
-      readonly phase: "finished";
-      readonly result: MetadataSourceResult;
-      readonly problem: SourceProblem | null;
-    }
-);
-export interface MetadataSourceRecord {
+    | { readonly phase: "started" | "requested" }
+    | { readonly phase: "returned" | "rejected"; readonly count: number }
+    | {
+        readonly phase: "included" | "observed";
+        readonly result_id: string;
+        readonly disposition: "created" | "matched" | "related";
+      }
+    | {
+        readonly phase: "finished";
+        readonly result: MetadataSourceResult;
+        readonly problem: SourceProblem | null;
+      }
+  );
+interface MetadataUnit {
   readonly record_id: string;
   readonly source: string;
   readonly purpose: MetadataSourcePurpose;
   readonly role: "primary" | "supporting";
   readonly unit_id: string;
+}
+export interface MetadataSourceRecord extends MetadataUnit {
   readonly started_at: string;
   readonly finished_at: string | null;
   readonly requested: boolean;
@@ -173,6 +170,7 @@ export interface MetadataSourceCounts {
   readonly purpose: MetadataSourcePurpose | "mixed";
   readonly returned: number;
   readonly included: number;
+  readonly new_literatures?: number; // it brought first; absent where not kept
   readonly requests: number;
   readonly attempted_units: number;
   readonly hit_units: number;
@@ -733,7 +731,7 @@ export function parsePdfSourceSummary(value: unknown): PdfSourceSummary {
   return Object.freeze({ documents, obtained, not_obtained, unknown, sources });
 }
 function metadataCounts(value: unknown): MetadataSourceCounts {
-  const r = rec(value, [
+  const keys = [
       "source",
       "purpose",
       "returned",
@@ -745,25 +743,27 @@ function metadataCounts(value: unknown): MetadataSourceCounts {
       "coverage",
       "problems",
       "technical_details",
-    ]),
+    ],
+    r = rec(value, keys, ["new_literatures"]),
     requests = count(r.requests),
     errors = count(r.errors),
     attempted_units = count(r.attempted_units),
     hit_units = count(r.hit_units),
-    included = count(r.included),
     coverage = parseSourceRatio(r.coverage);
   if (
-    errors > requests ||
+    Math.max(errors, attempted_units) > requests ||
     hit_units > attempted_units ||
-    attempted_units > requests ||
-    coverage.numerator !== included
+    coverage.numerator !== r.included
   )
     fail();
   return Object.freeze({
     source: source(r.source),
     purpose: one(r.purpose, [...METADATA_SOURCE_PURPOSES, "mixed"]),
     returned: count(r.returned),
-    included,
+    included: coverage.numerator,
+    ...("new_literatures" in r && {
+      new_literatures: count(r.new_literatures),
+    }),
     requests,
     attempted_units,
     hit_units,

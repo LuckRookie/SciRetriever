@@ -5,6 +5,9 @@ import {
   parseTaskAttentionIgnore,
   parseTaskPaperProcess,
   parseTaskSummary,
+  taskInitiator,
+  taskInitiatorKey,
+  taskKind,
 } from "../src/index.js";
 
 const summary = {
@@ -14,8 +17,7 @@ const summary = {
   created_at: "2026-12-29T07:00:00.000Z",
   finished_at: "2026-12-29T07:01:00.000Z",
   subject: { papers: 6, first_title: "A paper", query: null, name: null },
-  actor: null,
-  actor_label: "历史记录",
+  initiator: { kind: "agent", name: "Antigravity" },
   result: { type: "pdf", obtained: 5, not_found: 1, skipped: 0, failed: 0 },
   failure: null,
 };
@@ -96,4 +98,22 @@ it("reads a browser step as the action record it is", () => {
   expect(() =>
     parseTaskPaperProcess(process({ ...action, kind: "thought" })),
   ).toThrow(ContractValidationError);
+});
+
+it("tells a task's kind and who started it", () => {
+  const kind = (goal: unknown, operation: unknown, metadata: unknown = null) =>
+    taskKind({ goal, operation, metadata });
+  expect(kind("pdf", null)).toBe("acquire-pdf");
+  expect(kind("parser", null)).toBe("full-text");
+  expect(kind(null, "build-archive")).toBe("full-text");
+  expect(kind(null, "acquire-metadata", "topic")).toBe("topic-discovery");
+  expect(kind(null, "fill-abstracts")).toBe("fill-abstracts");
+  expect(kind(null, "something-new")).toBe("other");
+  const who = (actor: string | null) => taskInitiatorKey(taskInitiator(actor));
+  expect(who("account:a1/agent:Antigravity")).toBe("agent:Antigravity");
+  expect(who("account:a1/web-session:s1")).toBe("person");
+  expect(who("local:web")).toBe("person");
+  expect(who("web-key")).toBe("agent");
+  expect(who("cli:me")).toBe("command-line");
+  expect(who(null)).toBe("unknown");
 });

@@ -49,6 +49,60 @@ export const TASK_KINDS = [
   "other",
 ] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
+const OPERATION_KINDS: Readonly<Record<string, TaskKind>> = {
+  "build-archive": "full-text",
+  "parse-documents": "full-text",
+};
+const METADATA_KINDS: Readonly<Record<string, TaskKind>> = {
+  topic: "topic-discovery",
+  citation: "citation-expansion",
+  lookup: "lookup-metadata",
+};
+/** The kind of a saved task, from what its selector says of itself. */
+export function taskKind(selector: {
+  readonly goal: unknown;
+  readonly operation: unknown;
+  /** `kind` of an `acquire-metadata` request. */
+  readonly metadata: unknown;
+}): TaskKind {
+  if (selector.goal === "pdf") return "acquire-pdf";
+  if (selector.goal === "parser") return "full-text";
+  if (selector.goal === "draft") return "form-drafts";
+  if (selector.operation === "acquire-metadata")
+    return METADATA_KINDS[String(selector.metadata)] ?? "other";
+  const operation = String(selector.operation);
+  return (
+    OPERATION_KINDS[operation] ??
+    TASK_KINDS.find((kind) => kind === operation) ??
+    "other"
+  );
+}
+
+/** Who started a task: `name` is the Agent's, where it is known. */
+export interface TaskInitiator {
+  readonly kind: "person" | "agent" | "command-line" | "system" | "unknown";
+  readonly name: string | null;
+}
+/** From the actor kept with a task, or `initiated_by` of an intake batch. */
+export function taskInitiator(actor: string | null): TaskInitiator {
+  const who = (actor ?? "").replace(/^account:[^/]+\//u, "");
+  const agent = /^agent:(.+)$/u.exec(who)?.[1];
+  if (agent)
+    return {
+      kind: "agent",
+      name: agent.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 80),
+    };
+  if (/^(?:mcp:|web-key$|device:|local:mcp$)/u.test(who))
+    return { kind: "agent", name: null };
+  if (/^(?:cli:|local:cli$)/u.test(who))
+    return { kind: "command-line", name: null };
+  if (/^(?:web-session:|local:web$)/u.test(who))
+    return { kind: "person", name: null };
+  return { kind: who.startsWith("system:") ? "system" : "unknown", name: null };
+}
+/** As `initiator=` of `GET /api/tasks` takes it: `person`, `agent:Antigravity`. */
+export const taskInitiatorKey = ({ kind, name }: TaskInitiator): string =>
+  name === null ? kind : `${kind}:${name}`;
 
 const id = str({ min: 1, max: 128 });
 const code = str({ min: 1, max: 256 });
@@ -122,8 +176,10 @@ const taskSummary = obj({
     /** The name given to a processor run. */
     name: nullable(str({ max: 10_000 })),
   }),
-  actor: nullable(str({ max: 1_000 })),
-  actor_label: str({ min: 1, max: 1_000 }),
+  initiator: obj({
+    kind: enumOf(["person", "agent", "command-line", "system", "unknown"]),
+    name: nullable(str({ max: 80 })),
+  }),
   result: taskResult,
   failure: nullable(taskFailure),
 });
@@ -169,10 +225,17 @@ const attentionItem = discriminatedUnion("kind", [
     papers: count,
     tasks: arr(taskSummary),
   }),
-  /** Files sent from a page that closed before the last of them. */
   obj({
     kind: lit("imports"),
-    batches: arr(obj({ batch_id: id, label: str(), created_at: at })),
+    batches: arr(
+      obj({
+        batch_id: id,
+        label: str(),
+        created_at: at,
+        /** `sending-stopped`: its page closed before the last file was sent. */
+        reason: enumOf(["sending-stopped", "failed", "interrupted"]),
+      }),
+    ),
   }),
   /** Papers of the library with a PDF and no text to read. */
   obj({
