@@ -48,6 +48,8 @@ export async function backgroundTurn<T>(
 
 /** Work that got no place in time, or did not end in time once it had one. */
 export class MupdfTimeout extends Error {}
+/** It got no place: nothing was tried. */
+export class MupdfBusy extends MupdfTimeout {}
 /** The longest wait for a place; a page image may keep one for a minute. */
 const QUEUE_MS = 5 * 60_000;
 
@@ -56,9 +58,10 @@ async function limited<T>(
   work: (stop: AbortSignal, started: () => void) => Promise<T>,
   ms: number,
   signal: AbortSignal | undefined,
+  Late: typeof MupdfTimeout = MupdfTimeout,
 ): Promise<T> {
   const deadline = new AbortController(),
-    timer = setTimeout(() => deadline.abort(new MupdfTimeout()), ms),
+    timer = setTimeout(() => deadline.abort(new Late()), ms),
     stop = signal
       ? AbortSignal.any([signal, deadline.signal])
       : deadline.signal;
@@ -97,5 +100,6 @@ export function mupdfTurn<T>(
       }, stop),
     QUEUE_MS,
     signal,
+    MupdfBusy,
   );
 }

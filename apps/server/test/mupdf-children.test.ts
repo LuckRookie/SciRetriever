@@ -18,7 +18,7 @@ import {
   mupdfTurn,
   onDemandChildren,
 } from "../src/proofread/mupdf-turns.js";
-import { runMupdfScript } from "../src/proofread/mupdf-script.js";
+import { MupdfGaveUp, runMupdfScript } from "../src/proofread/mupdf-script.js";
 
 const CHILDREN_MAX = Math.max(
   1,
@@ -158,4 +158,22 @@ it("reads in the background only while nobody else has a PDF read", async () => 
   end();
   await Promise.all([other, background]);
   expect(began).toBe(true);
+});
+
+it("tells a PDF its reader gave up on from a reader that could not run", async () => {
+  const file = await open(join(root, "mutool")),
+    run = () =>
+      runMupdfScript(runtime, "", [], file.fd, AbortSignal.timeout(20_000));
+  try {
+    await writeFile(runtime.executable, "#!/bin/sh\nexit 1\n");
+    await expect(run()).rejects.toBeInstanceOf(MupdfGaveUp);
+    await writeFile(runtime.executable, "#!/bin/sh\necho nonsense\n");
+    await expect(run()).rejects.toBeInstanceOf(MupdfGaveUp);
+    await rm(runtime.executable);
+    await expect(run()).rejects.not.toBeInstanceOf(MupdfGaveUp);
+    process.env.TMPDIR = join(root, "gone");
+    await expect(run()).rejects.not.toBeInstanceOf(MupdfGaveUp);
+  } finally {
+    await file.close();
+  }
 });

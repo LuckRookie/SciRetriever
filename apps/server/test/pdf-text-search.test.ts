@@ -2,7 +2,15 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseLiterature, type LibraryQuery } from "@sciretriever/contracts";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import {
@@ -26,6 +34,10 @@ import {
 } from "../src/storage/sqlite/pdf-text-schema.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { archiveFixture, syntheticTextPagesPdf } from "./archive-fixture.js";
+import {
+  withdrawalFixture,
+  withdrawalRecord,
+} from "./intake-withdrawal-fixture.js";
 
 /** Lines of one text block of a synthetic page. */
 const lines = (...text: string[]) => text.join(") Tj 0 -14 Td (");
@@ -523,5 +535,103 @@ describe("reading PDFs in the background", () => {
       await fill().run();
       expect(row("SELECT outcome FROM pdf_texts")).toEqual({ outcome: "read" });
     }
+  });
+});
+
+describe("PDFs that are not read at once", () => {
+  let e: Awaited<ReturnType<typeof withdrawalFixture>>;
+  let batch: string;
+  /** Three PDFs in the queue, the one to be read first at the front. */
+  let queued: readonly string[];
+  const outcomes = () =>
+    Object.fromEntries(
+      e
+        .rows("SELECT asset_id,outcome FROM pdf_texts")
+        .map((row) => [row.asset_id, row.outcome]),
+    );
+  const pending = () =>
+    e
+      .rows("SELECT asset_id FROM pdf_text_pending ORDER BY position DESC")
+      .map((row) => String(row.asset_id));
+  const read = (ids: readonly string[]) =>
+    Object.fromEntries(ids.map((id) => [id, "read"]));
+
+  beforeEach(async () => {
+    e = await withdrawalFixture();
+    const keys = ["a", "b", "c"];
+    ({ id: batch } = await e.batch(keys.map((key) => withdrawalRecord(key))));
+    for (const [n, { id }] of e
+      .rows("SELECT literature_id AS id FROM literature_metadata")
+      .entries())
+      await e.app.maintenance!.ingestPdf({
+        literature_id: String(id) as never,
+        bytes: syntheticTextPagesPdf([`Osmium wire ${n} was drawn thin.`]),
+      });
+    queued = pending();
+    expect(queued).toHaveLength(3);
+  }, 120_000);
+  afterEach(() => e.close());
+
+  it("are read though their batch is withdrawn, so that restoring it needs nothing", async () => {
+    await e.app.importSessions.withdraw(batch);
+    await e.app.pdfTextFill.run();
+    expect(outcomes()).toEqual(read(queued));
+    const query = await createQueryApplication(e.home);
+    try {
+      const found = async () =>
+        (await query.unifiedSearch!.pdfPages("osmium wire", 5)).length;
+      expect(await found()).toBe(0);
+      await e.app.importSessions.restore(batch);
+      expect(await found()).toBe(3);
+    } finally {
+      await query.close();
+    }
+  });
+
+  it("are not blamed for a fault of the machine", async () => {
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = "/nonexistent-folder";
+    try {
+      await expect(e.app.pdfTextFill.run()).rejects.toThrow();
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+    }
+    expect(outcomes()).toEqual({});
+    expect(pending()).toEqual(queued);
+    await e.app.pdfTextFill.run();
+    expect(outcomes()).toEqual(read(queued));
+  });
+
+  it("do not hold up the others while their file is missing", async () => {
+    const [missing, ...others] = queued;
+    const asked: string[] = [];
+    let there = false;
+    const pdfs = {
+      read: async ({ asset_id }: { asset_id: string }): Promise<PdfText> => {
+        asked.push(asset_id);
+        if (asset_id === missing && !there)
+          throw new PdfTextError("file-missing");
+        // Something about its paper changes: it is at the front again.
+        e.db
+          .prepare(
+            "UPDATE literature_assets SET source_url=source_url WHERE asset_id=?",
+          )
+          .run(missing!);
+        return {
+          ...{ page_count: 1, bookmarks: [], locked: false },
+          pages: [{ page: 1, blocks: ["Words enough.\n"], cut: false }],
+        };
+      },
+    } as unknown as Pick<PdfTextReader, "read">;
+    const fill = new PdfTextFill(() => e.app.database, pdfs);
+    await fill.run();
+    await fill.run();
+    expect(asked).toEqual([missing, ...others]);
+    expect(outcomes()).toEqual(read(others));
+    expect(pending()).toEqual([missing]);
+    there = true;
+    await new PdfTextFill(() => e.app.database, pdfs).run();
+    expect(outcomes()).toEqual(read(queued));
   });
 });

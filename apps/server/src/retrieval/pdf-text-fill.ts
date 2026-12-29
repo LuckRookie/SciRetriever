@@ -20,6 +20,8 @@ const logger = createLogger("pdf-text");
 const LOOK_MS = 15_000;
 /** Characters one write keeps, so that it is over in some 40 ms. */
 const WRITE_CHARS = 60_000;
+/** A PDF whose file was not there is looked for again after this time. */
+const ABSENT_MS = 60 * 60_000;
 /** The rest after each PDF is as long as the work was, between these. */
 const REST_MS = [20, 1_000] as const;
 
@@ -66,8 +68,8 @@ export class PdfTextFill {
   private readonly stop = new AbortController();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running: Promise<void> | undefined;
-  /** Their files were not there; they wait at the end of the queue for a restart. */
-  private readonly absent = new Set<string>();
+  /** When their files were not there; they keep their places in the queue. */
+  private readonly absent = new Map<string, number>();
   /** Without its reader nothing can be done until the program is installed anew. */
   private readerMissing = false;
   constructor(
@@ -115,7 +117,9 @@ export class PdfTextFill {
       catalog = this.catalog();
     while (!this.wait()) {
       signal.throwIfAborted();
-      const next = await catalog.pdfTextNext();
+      for (const [asset_id, since] of this.absent)
+        if (performance.now() - since > ABSENT_MS) this.absent.delete(asset_id);
+      const next = await catalog.pdfTextNext([...this.absent.keys()]);
       if (!next) return;
       if (next.todo === "queue") {
         await catalog.writePdfText({ op: "queue" }, signal);
@@ -123,15 +127,11 @@ export class PdfTextFill {
       }
       const { todo, asset, position } = next,
         { asset_id } = asset;
-      if (this.absent.has(asset_id)) return;
       const began = performance.now();
       if (todo === "remove") await this.remove(asset_id);
       const result = todo === "read" ? await this.read(asset) : null;
       if (this.readerMissing) return;
-      if (this.absent.has(asset_id)) {
-        await catalog.writePdfText({ op: "defer", position }, signal);
-        continue;
-      }
+      if (this.absent.has(asset_id)) continue;
       await catalog.writePdfText(
         { op: "settle", position, asset_id, result },
         signal,
@@ -152,7 +152,9 @@ export class PdfTextFill {
 
   /**
    * Reads one PDF, some pages at a time; a book is never held whole. Null when
-   * the file or the reader is not there: the PDF itself is not at fault.
+   * the file or the reader is not there. When the reader could not run it
+   * throws, which ends the run with the queue as it is: the next look tries
+   * again.
    */
   private async read({ asset_id, sha256 }: Asset): Promise<{
     readonly outcome: PdfTextOutcome;
@@ -190,8 +192,10 @@ export class PdfTextFill {
     } catch (error) {
       if (!(error instanceof PdfTextError)) throw error;
       const { reason } = error;
+      if (reason === "not-run") throw error;
       if (reason === "reader-missing") this.readerMissing = true;
-      if (reason === "file-missing") this.absent.add(asset_id);
+      if (reason === "file-missing")
+        this.absent.set(asset_id, performance.now());
       if (this.readerMissing || this.absent.has(asset_id)) return null;
       if (page_count === null) await this.remove(asset_id);
       logger.info("PDF without usable text", { code: reason, asset_id });

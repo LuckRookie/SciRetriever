@@ -10,12 +10,16 @@ const {
   new URL("./intake-visibility" + suffix, import.meta.url).href
 );
 
-/** The PDF `la` of a paper is found by its own text: it has no parsed one. */
-export const ownTextSql = (la: string) =>
+/** The PDF `la` of a paper, withdrawn or not, has no parsed text. */
+export const unparsedSql = (la: string) =>
   `${la}.role IN ('primary-pdf','supplementary-pdf')
-   AND ${visibleObjectSql("literature-asset", `${la}.literature_asset_id`)}
    AND NOT EXISTS(SELECT 1 FROM document_versions v JOIN document_defaults d ON d.document_version_id=v.document_version_id
      WHERE v.literature_id=${la}.literature_id AND v.source_asset_id=${la}.asset_id)`;
+
+/** It is found by its own text. */
+export const ownTextSql = (la: string) =>
+  `${unparsedSql(la)}
+   AND ${visibleObjectSql("literature-asset", `${la}.literature_asset_id`)}`;
 
 export const PDF_TEXT_SCORE = `bm25(${PDF_TEXT})`;
 /** Entries of the PDFs of given papers, as JSON. */

@@ -8,12 +8,17 @@ import {
 import { resolveMupdfRuntime, type MupdfRuntime } from "./mupdf.js";
 import {
   backgroundTurn,
+  MupdfBusy,
   mupdfChildren,
   MupdfTimeout,
   mupdfTurn,
   onDemandChildren,
 } from "./mupdf-turns.js";
-import { GLYPH_RESTORE_HELPERS, runMupdfScript } from "./mupdf-script.js";
+import {
+  GLYPH_RESTORE_HELPERS,
+  MupdfGaveUp,
+  runMupdfScript,
+} from "./mupdf-script.js";
 
 /** Pages one call reads at most; it also stops once `max_chars` is reached. */
 export const PDF_TEXT_MAX_PAGES = 60;
@@ -145,6 +150,8 @@ export class PdfTextError extends Error {
     readonly reason:
       | "reader-missing"
       | "file-missing"
+      /** The machine had no room for it or no process; the PDF is not at fault. */
+      | "not-run"
       | "timeout"
       | "failed"
       | "locked",
@@ -153,6 +160,11 @@ export class PdfTextError extends Error {
     super(`pdf-text-${reason}`, options);
   }
 }
+/**
+ * In the background a busy machine may leave a reader waiting for minutes:
+ * there its limit of processor time is what ends one that does not finish.
+ */
+const BACKGROUND_MS = 5 * 60_000;
 /** A PDF is hashed once in the life of this process, whoever reads it. */
 const proven = new ProvenFiles();
 /** Reads stored PDFs on demand; it writes nothing and keeps nothing of them. */
@@ -192,7 +204,7 @@ export class PdfTextReader {
           { signal: stop, proven },
         );
       read = await (request.background
-        ? backgroundTurn(work, this.timeoutMs, signal)
+        ? backgroundTurn(work, BACKGROUND_MS, signal)
         : mupdfTurn(
             [onDemandChildren, mupdfChildren],
             work,
@@ -202,11 +214,15 @@ export class PdfTextReader {
     } catch (error) {
       signal?.throwIfAborted();
       throw new PdfTextError(
-        error instanceof MupdfTimeout
-          ? "timeout"
-          : error instanceof VerifiedReaderError
-            ? "file-missing"
-            : "failed",
+        error instanceof MupdfBusy
+          ? "not-run"
+          : error instanceof MupdfTimeout
+            ? "timeout"
+            : error instanceof VerifiedReaderError
+              ? "file-missing"
+              : error instanceof MupdfGaveUp
+                ? "failed"
+                : "not-run",
         { cause: error },
       );
     }

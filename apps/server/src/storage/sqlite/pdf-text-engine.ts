@@ -20,8 +20,13 @@ const {
 }: typeof import("./catalog-backfill.js") = await import(
   new URL("./catalog-backfill" + suffix, import.meta.url).href
 );
-const { bestPdfPages, ownTextSql }: typeof import("./pdf-text-search.js") =
-  await import(new URL("./pdf-text-search" + suffix, import.meta.url).href);
+const {
+  bestPdfPages,
+  ownTextSql,
+  unparsedSql,
+}: typeof import("./pdf-text-search.js") = await import(
+  new URL("./pdf-text-search" + suffix, import.meta.url).href
+);
 const { filterAmong }: typeof import("./library-page.js") = await import(
   new URL("./library-page" + suffix, import.meta.url).href
 );
@@ -64,12 +69,11 @@ export type PdfTextWrite =
         readonly outcome: PdfTextOutcome;
         readonly page_count: number | null;
       } | null;
-    }
-  /** Not to be read now: behind all others. */
-  | { readonly op: "defer"; readonly position: number };
+    };
 
 export type PdfTextAction =
-  | { readonly op: "next" }
+  /** The first of the queue but those of `skip`, by asset. */
+  | { readonly op: "next"; readonly skip: readonly string[] }
   | { readonly op: "unread"; readonly query: LibraryQuery }
   | {
       readonly op: "pages";
@@ -82,17 +86,23 @@ export type PdfTextAction =
 const OUTDATED = `SELECT asset_id FROM pdf_texts t WHERE (rule<>? OR outcome='reading')
   AND NOT EXISTS(SELECT 1 FROM pdf_text_pending p WHERE p.asset_id=t.asset_id)`;
 
-function nextPdfText(db: DatabaseSync): PdfTextTask | null {
+function nextPdfText(
+  db: DatabaseSync,
+  skip: readonly string[],
+): PdfTextTask | null {
   if (catalogBackfillPending(db, PDF_TEXT_ADDITION)) return { todo: "queue" };
+  // Those of a withdrawn batch are read as well: nothing would tell the queue
+  // that it is restored, and search leaves them out itself.
   const next = db
     .prepare(
       `SELECT p.position,p.asset_id,a.sha256,a.media_type,t.outcome,t.rule,
-              EXISTS(SELECT 1 FROM literature_assets la WHERE la.asset_id=p.asset_id AND ${ownTextSql("la")}) AS wanted
+              EXISTS(SELECT 1 FROM literature_assets la WHERE la.asset_id=p.asset_id AND ${unparsedSql("la")}) AS wanted
        FROM pdf_text_pending p LEFT JOIN assets a ON a.asset_id=p.asset_id
        LEFT JOIN pdf_texts t ON t.asset_id=p.asset_id
+       WHERE p.asset_id NOT IN (SELECT value FROM json_each(?))
        ORDER BY p.position DESC LIMIT 1`,
     )
-    .get();
+    .get(JSON.stringify(skip));
   if (!next)
     return db.prepare(`${OUTDATED} LIMIT 1`).get(PDF_TEXT_RULE)
       ? { todo: "queue" }
@@ -204,7 +214,7 @@ export function runPdfText(
 ) {
   switch (action.op) {
     case "next":
-      return nextPdfText(db);
+      return nextPdfText(db, action.skip);
     case "unread":
       return unreadPdfs(db, action.query);
     case "pages":
@@ -223,11 +233,6 @@ function writePdfText(db: DatabaseSync, write: PdfTextWrite): boolean {
       return queue(db);
     case "remove":
       return remove(db, write.asset_id);
-    case "defer":
-      db.prepare(
-        "UPDATE pdf_text_pending SET position=(SELECT min(position) FROM pdf_text_pending)-1 WHERE position=?",
-      ).run(write.position);
-      return false;
     case "write": {
       const { file_id } = db
         .prepare(

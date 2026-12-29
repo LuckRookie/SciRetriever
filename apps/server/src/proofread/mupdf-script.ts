@@ -45,6 +45,14 @@ function restorePage(page){var names=differences(page),A=[],B=[];
   return {text:text,lines:out,restored:restored};}`;
 
 /**
+ * MuPDF ran on the PDF and failed, or went beyond a limit. Any other error is
+ * none of the PDF's: there was no room for the script, or no process.
+ */
+export class MupdfGaveUp extends Error {}
+/** `prlimit` or `nice` found no program to run. */
+const NOT_RUN = [126, 127];
+
+/**
  * Runs one `mutool run` script on an open PDF and returns its JSON. Only the
  * read-only descriptor reaches MuPDF, as the script's first argument; `args`
  * follow. The child has bounded CPU, memory and output, and dies with `signal`.
@@ -85,7 +93,8 @@ export async function runMupdfScript(
       );
       const chunks: Buffer[] = [];
       let size = 0,
-        failed = false;
+        failed = false,
+        fault: Error | undefined;
       const abort = () => {
         failed = true;
         child.kill("SIGKILL");
@@ -98,19 +107,24 @@ export async function runMupdfScript(
         else chunks.push(part);
       });
       child.stderr!.resume();
-      child.once("error", () => {
-        failed = true;
+      child.once("error", (error) => {
+        fault = error;
       });
       child.once("close", (code) => {
         signal.removeEventListener("abort", abort);
-        if (failed || code !== 0) {
-          reject(new Error("pdf-script-failed"));
+        if (NOT_RUN.includes(code ?? 0)) fault ??= new Error("not run");
+        if (fault || failed || code !== 0) {
+          reject(
+            fault
+              ? new Error("pdf-script-not-run", { cause: fault })
+              : new MupdfGaveUp("pdf-script-failed"),
+          );
           return;
         }
         try {
           resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
         } catch (error) {
-          reject(new Error("pdf-script-output", { cause: error }));
+          reject(new MupdfGaveUp("pdf-script-output", { cause: error }));
         }
       });
     });

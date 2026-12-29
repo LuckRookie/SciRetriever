@@ -2410,8 +2410,10 @@ export class SqliteWorker {
   ): Promise<import("./search-evidence.js").SearchEvidenceMatches> {
     return this.searchRead({ kind: "search_evidence", input }, signal);
   }
-  pdfTextNext(): Promise<import("./pdf-text-engine.js").PdfTextTask | null> {
-    return this.run({ kind: "pdf_text", action: { op: "next" } });
+  pdfTextNext(
+    skip: readonly string[],
+  ): Promise<import("./pdf-text-engine.js").PdfTextTask | null> {
+    return this.run({ kind: "pdf_text", action: { op: "next", skip } });
   }
   unreadPdfs(
     query: LibraryPageQuery["query"],
