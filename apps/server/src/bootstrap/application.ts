@@ -22,6 +22,7 @@ import type {
   ConfigurationReadiness,
   BrowserFrameRequest,
 } from "@sciretriever/contracts";
+import { LibraryStateRefresh } from "./state-refresh.js";
 import { recordMapProgress } from "../application/operations.js";
 import { executeMetadataTask } from "../entry/metadata-task-runtime.js";
 import { ArchiveReusePreview } from "../archive/reuse.js";
@@ -890,10 +891,8 @@ async function createApplicationOwned(
   let walDatabase: SqliteWorker | undefined;
   let walTimer: ReturnType<typeof setInterval> | undefined;
   let walCheck: Promise<void> | undefined;
-  let stateTimer: ReturnType<typeof setTimeout> | undefined;
-  let stateCheck: Promise<void> | undefined;
+  let stateRefresh: LibraryStateRefresh | undefined;
   let stateWorker: SqliteWorker | undefined;
-  const stateStop = new AbortController();
   const catalogPath =
     configuration.paths.catalog_path ?? join(home, "catalog.sqlite");
   const readLane = options.readLane ?? new SqliteReadLane();
@@ -967,11 +966,7 @@ async function createApplicationOwned(
           await walCheck;
         },
         () => walDatabase?.close(),
-        async () => {
-          clearTimeout(stateTimer);
-          stateStop.abort();
-          await stateCheck;
-        },
+        () => stateRefresh?.close(),
         () => pdfTextFill?.close(),
         () => stateWorker?.close(),
         () => indexRefresh?.close(),
@@ -2081,33 +2076,11 @@ async function createApplicationOwned(
       configuration.tags.max_per_literature,
       configuration.parsing.archive_profile,
     );
-    const stateDatabase = database;
     const background = () =>
       (stateWorker ??= new SqliteWorker(catalogPath, writes, stateOptions));
     const importing = () => importSessions?.isMetadataImportActive() === true;
-    const scheduleState = (delay: number) => {
-      if (closing) return;
-      stateTimer = setTimeout(() => {
-        stateCheck = (async () => {
-          if (await stateDatabase.libraryStatePending()) {
-            const { signal } = stateStop;
-            await background().refreshLibraryStateInBackground(signal);
-          }
-        })()
-          .catch(() => {
-            if (!stateStop.signal.aborted)
-              logger.warn("Library state refresh failed", {
-                code: "library-state-refresh-failed",
-              });
-          })
-          .finally(() => {
-            stateCheck = undefined;
-            scheduleState(5_000);
-          });
-      }, delay);
-      stateTimer.unref();
-    };
-    scheduleState(25);
+    stateRefresh = new LibraryStateRefresh(database, background);
+    stateRefresh.start();
     if (options.maintainWal) {
       const checkWal = async () => {
         // Catalog and index verification can occupy the index worker for minutes.
