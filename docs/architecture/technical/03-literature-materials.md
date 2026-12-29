@@ -1867,7 +1867,7 @@ IntakeFileStatus                      # 在现有字段上增加或改动
 
   - `files.unpaired`；
   - `path_folders: {created, reused, placed} | null`：按文件夹的层级建文件夹的结果（[6.4.18](#6418-按文件夹的层级建文件夹)）；
-  - `full_text`，即这一批的全文取得情况，定义同[查询 2.1.8](06-retrieval-context.md#218-文献库计数与全文取得情况)，范围是批次成员。
+  - `full_text`，即这一批的全文取得情况，定义同[查询 2.1.8](06-retrieval-context.md#218-文献库计数与全文取得情况)，范围是批次成员；移到“最近删除”的成员仍按它有没有主 PDF 计，随批次撤回的不算已取得。
 
 #### 6.4.11 撤回
 

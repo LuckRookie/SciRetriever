@@ -233,7 +233,7 @@ function probeBatchCatalogFacts(db: DatabaseSync): BatchSummaryPlan {
       EXISTS(SELECT 1 FROM literature_needs_metadata LIMIT 1) AS has_needs_metadata,
       EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions LIMIT 1) AS has_exhaustions,
       EXISTS(SELECT 1 FROM raw_parse_current WHERE raw_parse_id IS NOT NULL LIMIT 1) AS has_documents,
-      (EXISTS(SELECT 1 FROM intake_withdrawn_objects LIMIT 1) OR EXISTS(SELECT 1 FROM library_trash LIMIT 1)) AS has_withdrawals`,
+      EXISTS(SELECT 1 FROM intake_withdrawn_objects LIMIT 1) AS has_withdrawals`,
   ).get(BATCH_SUMMARY_PDF_PROBE_LIMIT)!;
   return {
     sparsePrimaryPdfs: Boolean(facts.sparse_pdf),

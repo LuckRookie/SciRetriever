@@ -21,11 +21,15 @@ const {
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { parseFullTextCounts } from "@sciretriever/contracts";
 
-const paperHasPrimaryPdf = `EXISTS(SELECT 1 FROM literatures l JOIN literature_assets a USING(literature_id)
-  WHERE ${visibleLiteratureSql("l.literature_id")} AND ${visibleObjectSql("literature-asset", "a.literature_asset_id")}
+const paperHasPrimaryPdf = (
+  visibility: (expression: string) => string,
+) => `EXISTS(SELECT 1 FROM literatures l JOIN literature_assets a USING(literature_id)
+  WHERE ${visibility("l.literature_id")} AND ${visibleObjectSql("literature-asset", "a.literature_asset_id")}
     AND l.meta_literature_id=s.meta_literature_id AND a.role='primary-pdf')`;
-const allVisibleVersionsExhausted = `NOT EXISTS(SELECT 1 FROM literatures l
-  WHERE ${visibleLiteratureSql("l.literature_id")} AND l.meta_literature_id=s.meta_literature_id
+const allVersionsExhausted = (
+  visibility: (expression: string) => string,
+) => `NOT EXISTS(SELECT 1 FROM literatures l
+  WHERE ${visibility("l.literature_id")} AND l.meta_literature_id=s.meta_literature_id
     AND NOT EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions e WHERE e.literature_id=l.literature_id))`;
 
 /** Compose with other scope aggregates without scanning the same members again. */
@@ -41,16 +45,8 @@ export function fullTextCountsProjection(
   const visibility = includeDeleted
     ? readableLiteratureSql
     : visibleLiteratureSql;
-  const hasPdf = includeDeleted
-    ? `EXISTS(SELECT 1 FROM literatures l JOIN literature_assets a USING(literature_id)
-  WHERE ${readableLiteratureSql("l.literature_id")} AND ${visibleObjectSql("literature-asset", "a.literature_asset_id")}
-    AND l.meta_literature_id=s.meta_literature_id AND a.role='primary-pdf')`
-    : paperHasPrimaryPdf;
-  const allExhausted = includeDeleted
-    ? `NOT EXISTS(SELECT 1 FROM literatures l
-  WHERE ${readableLiteratureSql("l.literature_id")} AND l.meta_literature_id=s.meta_literature_id
-    AND NOT EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions e WHERE e.literature_id=l.literature_id))`
-    : allVisibleVersionsExhausted;
+  const hasPdf = paperHasPrimaryPdf(visibility);
+  const allExhausted = allVersionsExhausted(visibility);
   return {
     // Keep the selected IDs on the outer loop so a bounded workset does not
     // become a scan of the catalog's covering index for this DISTINCT.
@@ -104,7 +100,7 @@ export function intakeBatchFullTextCounts(
         db,
         `SELECT EXISTS(SELECT 1 FROM literature_assets WHERE role='primary-pdf' LIMIT 1) AS has_pdf,
           EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions LIMIT 1) AS has_ex,
-          (EXISTS(SELECT 1 FROM intake_withdrawn_objects LIMIT 1) OR EXISTS(SELECT 1 FROM library_trash LIMIT 1)) AS has_wd`,
+          EXISTS(SELECT 1 FROM intake_withdrawn_objects LIMIT 1) AS has_wd`,
       ).get()!;
       return {
         hasPrimaryPdfs: Boolean(row.has_pdf),
@@ -113,13 +109,13 @@ export function intakeBatchFullTextCounts(
       };
     })();
   const pdfCheck = probe.hasWithdrawals
-    ? paperHasPrimaryPdf
+    ? paperHasPrimaryPdf(readableLiteratureSql)
     : paperHasPrimaryPdfNoWithdrawals;
   const exCheck = probe.hasWithdrawals
-    ? allVisibleVersionsExhausted
+    ? allVersionsExhausted(readableLiteratureSql)
     : allVersionsExhaustedNoWithdrawals;
   const selectedSql = probe.hasWithdrawals
-    ? `SELECT l.meta_literature_id, max(${visibleLiteratureSql("l.literature_id")}) AS visible
+    ? `SELECT l.meta_literature_id, max(${readableLiteratureSql("l.literature_id")}) AS visible
        FROM intake_batch_members m JOIN literatures l USING(literature_id)
        WHERE m.batch_id=? GROUP BY l.meta_literature_id`
     : `SELECT DISTINCT l.meta_literature_id, 1 AS visible
@@ -133,8 +129,10 @@ export function intakeBatchFullTextCounts(
       ? `count(*) FILTER (WHERE s.visible AND ${exCheck} AND NOT ${pdfCheck})`
       : `count(*) FILTER (WHERE s.visible AND ${exCheck})`
     : "0";
-  // Batch totals retain withdrawn members. Only papers with a visible member
-  // in the batch participate in the two current material outcomes.
+  // Batch totals retain withdrawn members. Only papers with a member not
+  // withdrawn participate in the two current material outcomes. One in
+  // recently deleted keeps its PDF and is counted with it, as in the batch
+  // list: it is not one the batch failed to get.
   const counts = prepared(
     db,
     `WITH selected AS (${selectedSql})

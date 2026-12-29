@@ -267,3 +267,42 @@ it("shares every retained field and cursor with the complete batch reads and sca
     await f.close();
   }
 });
+
+it("counts a paper in recently deleted with the PDF it has, as the batch list does", async () => {
+  const f = await libraryFullTextFixture();
+  const db = new DatabaseSync(join(f.home, "catalog.sqlite"));
+  try {
+    const read = () =>
+      parseIntakeBatch(
+        queryIntakeBatches(db, {
+          operation: "get",
+          request: { batch_id: f.batch },
+        }),
+      );
+    new StoredLibraryState(db, { max_tags: 6, archive_profile: "vlm-engine" });
+    await f.app.writes.run(async () => {
+      db.prepare("DELETE FROM intake_batch_members WHERE batch_id=?").run(
+        f.batch,
+      );
+      const member = db.prepare(
+        "INSERT INTO intake_batch_members VALUES(?,?,?)",
+      );
+      for (const n of [2, 6]) member.run(f.batch, fullTextId(n), "created");
+    });
+    const before = read();
+    expect(before.full_text).toMatchObject({ total: 2, obtained: 2 });
+    await f.app.writes.run(async () => {
+      db.prepare("INSERT INTO library_trash VALUES(?,?,?)").run(
+        fullTextId(6),
+        "2026-12-25T00:00:00Z",
+        "local:web",
+      );
+    });
+    const after = read();
+    expect(after.pdf).toEqual({ has_pdf: 2, unavailable: 0, pending: 0 });
+    expect(after.full_text).toEqual(before.full_text);
+  } finally {
+    db.close();
+    await f.close();
+  }
+});
