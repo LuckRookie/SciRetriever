@@ -491,6 +491,59 @@ it("does not resolve DOI again when existing article evidence already selects th
   }
 });
 
+it.each([
+  ["before the publisher APIs", true, "doi-resolution"],
+  ["as its own page", false, "doi-landing"],
+] as const)(
+  "records that doi.org does not know the DOI when it is asked %s",
+  async (_when, publisherApi, source) => {
+    const test = await fixture();
+    const unknown = {
+      status: 404,
+      headers: [["content-type", "text/html"]] as [string, string][],
+      body: new TextEncoder().encode("<html>DOI Not Found</html>"),
+    };
+    test.transport.mockReturnValue({
+      request: async (url: string) => ({ ...unknown, final_url: url }),
+    });
+    const attempts: AcquisitionAttempt[] = [];
+    try {
+      const service = test.service(
+        [
+          ...(publisherApi
+            ? [
+                {
+                  source_name: "elsevier",
+                  ready: true,
+                  acquisition_stage: "publisher-api" as const,
+                  discover: async () => [],
+                },
+              ]
+            : []),
+          new DoiLandingSource(),
+        ],
+        {
+          resolve_doi_landing: async (_url, _signal, options) => {
+            options.on_response(unknown);
+            return null;
+          },
+        },
+      );
+      await service.acquire({
+        ...(await test.seed(1)),
+        on_attempt: async (attempt) => {
+          attempts.push(attempt);
+        },
+      });
+      expect(
+        attempts.find((attempt) => attempt.source === source),
+      ).toMatchObject({ code: "doi-not-found" });
+    } finally {
+      await test.close();
+    }
+  },
+);
+
 it("does not promote other-version or supplemental site hints into target API evidence", async () => {
   const test = await fixture();
   const resolver = vi.fn(

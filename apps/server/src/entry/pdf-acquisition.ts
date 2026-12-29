@@ -33,6 +33,7 @@ import {
   browserStartUrls,
   createAcquisitionContext,
   doiStartUrl,
+  noteCandidateResponse,
   type AcquisitionContext,
 } from "./acquisition-context.js";
 export { browserStartUrls } from "./acquisition-context.js";
@@ -423,6 +424,7 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
               )(doi, request.signal, {
                 on_response: (response) => {
                   context.doi_response = { url: doi, response };
+                  context.doi_unknown = response.status === 404;
                 },
               }),
           ),
@@ -482,7 +484,10 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
         finished_at: new Date().toISOString(),
         requested,
         result: resolutionResult,
-        code: resolutionCode,
+        code:
+          context.doi_unknown && resolutionResult === "miss"
+            ? "doi-not-found"
+            : resolutionCode,
         egresses: [...egresses],
       });
     }
@@ -779,6 +784,8 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
     value: AcquisitionAttempt,
   ): Promise<void> {
     if (context.attempts.length >= MAX_ACQUISITION_ATTEMPTS) return;
+    if (value.source === "doi-landing" && context.doi_unknown)
+      value = { ...value, code: "doi-not-found" };
     const attempt = parseAcquisitionAttempt(
       value.source === "browser" &&
         value.requested &&
@@ -864,31 +871,9 @@ export class EntryPdfAcquisitionService implements PdfAcquisitionPort {
             on_landing: (origin: string) => {
               context.landing_origins.add(origin);
             },
-            on_response: (response: {
-              readonly requested_url: string;
-              readonly final_url: string;
-              readonly status: number;
-              readonly media_type: string | null;
-            }) => {
-              const target = articleUrl(response.final_url);
-              if (response.status >= 400) {
-                for (const url of [
-                  response.requested_url,
-                  response.final_url,
-                ]) {
-                  const safe = articleUrl(url);
-                  if (safe) context.failed_urls.add(safe);
-                }
-              }
-              if (
-                candidate.source === "doi-landing" &&
-                target &&
-                response.media_type?.includes("html")
-              ) {
-                context.landing_urls.push(target);
-                context.landing_origins.add(new URL(target).origin);
-              }
-            },
+            on_response: (
+              response: Parameters<typeof noteCandidateResponse>[2],
+            ) => noteCandidateResponse(context, candidate.source, response),
             collector: this.ports.transfers,
             transfer_id: transferId,
             signal,

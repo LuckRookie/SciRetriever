@@ -20,6 +20,8 @@ export interface AcquisitionContext {
   readonly attempted_locators: Set<string>;
   readonly failed_urls: Set<string>;
   doi_landing: string | null;
+  /** doi.org answered that it has no such DOI: no source can find the paper by it. */
+  doi_unknown: boolean;
   doi_response: {
     readonly url: string;
     readonly response: HttpResponse;
@@ -34,8 +36,36 @@ export function createAcquisitionContext(): AcquisitionContext {
     attempted_locators: new Set(),
     failed_urls: new Set(),
     doi_landing: null,
+    doi_unknown: false,
     doi_response: null,
   };
+}
+
+/** What an answer to a candidate's address says about the article. */
+export function noteCandidateResponse(
+  context: AcquisitionContext,
+  source: string,
+  response: {
+    readonly requested_url: string;
+    readonly final_url: string;
+    readonly status: number;
+    readonly media_type: string | null;
+  },
+): void {
+  const target = articleUrl(response.final_url);
+  if (response.status >= 400) {
+    for (const url of [response.requested_url, response.final_url]) {
+      const safe = articleUrl(url);
+      if (safe) context.failed_urls.add(safe);
+    }
+  }
+  if (source !== "doi-landing" || !target) return;
+  if (response.status === 404 && new URL(target).origin === "https://doi.org")
+    context.doi_unknown = true;
+  if (response.media_type?.includes("html")) {
+    context.landing_urls.push(target);
+    context.landing_origins.add(new URL(target).origin);
+  }
 }
 
 export function articleUrl(value: string): string | null {
