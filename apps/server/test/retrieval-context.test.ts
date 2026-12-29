@@ -34,17 +34,7 @@ import {
   inspectCatalogWithRetrieval,
   prepareRetrievalVocab,
 } from "../src/storage/sqlite/retrieval-engine.js";
-import {
-  SCHEMA_VERSION,
-  SCHEMA_FINGERPRINT,
-  SCHEMA_MANIFEST,
-} from "../src/storage/sqlite/schema.js";
-import {
-  EXECUTION_SCHEMA_VERSION,
-  EXECUTION_SCHEMA_FINGERPRINT,
-  EXECUTION_RUNTIME_SCHEMA_VERSION,
-  EXECUTION_RUNTIME_SCHEMA_FINGERPRINT,
-} from "../src/storage/sqlite/execution-schema.js";
+import { CURRENT_CATALOG_CONFIG } from "../src/storage/sqlite/catalog-layout.js";
 import {
   FIXTURE_LITERATURE,
   workbenchPdf,
@@ -702,7 +692,7 @@ describe("explicit retrieval projection and bounded Context", () => {
           )
         ).value,
       ).toMatchObject({
-        schema_version: SCHEMA_VERSION,
+        schema_version: CURRENT_CATALOG_CONFIG.schema_version,
         active_generation: null,
       });
       const published = (
@@ -985,16 +975,7 @@ describe("explicit retrieval projection and bounded Context", () => {
         reader.exec("PRAGMA query_only=ON");
         const inspected = inspectCatalogWithRetrieval(
           reader,
-          {
-            schema_version: SCHEMA_VERSION,
-            schema_fingerprint: SCHEMA_FINGERPRINT,
-            schema_manifest: SCHEMA_MANIFEST,
-            execution_schema_version: EXECUTION_SCHEMA_VERSION,
-            execution_schema_fingerprint: EXECUTION_SCHEMA_FINGERPRINT,
-            execution_runtime_schema_version: EXECUTION_RUNTIME_SCHEMA_VERSION,
-            execution_runtime_schema_fingerprint:
-              EXECUTION_RUNTIME_SCHEMA_FINGERPRINT,
-          },
+          CURRENT_CATALOG_CONFIG,
           () => {
             writer.publish(next, revision);
           },

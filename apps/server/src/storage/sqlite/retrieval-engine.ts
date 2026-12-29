@@ -62,7 +62,7 @@ export interface RetrievalSchemaConfig {
   readonly schema_version: typeof SCHEMA_VERSION;
   readonly schema_fingerprint: string;
   readonly schema_manifest: readonly string[];
-  readonly schema_additions?: readonly CatalogAdditionRequirement[];
+  readonly schema_additions: readonly CatalogAdditionRequirement[];
   readonly execution_schema_version: number;
   readonly execution_schema_fingerprint: string;
   readonly execution_runtime_schema_version: number;
@@ -85,41 +85,15 @@ export function inspectRetrievalIdentity(
   db: DatabaseSync,
   config: RetrievalSchemaConfig,
 ): void {
-  if (config.schema_additions) {
-    try {
-      if (!readCatalogLayout(db, config)) fail();
-    } catch (error) {
-      if (
-        !(error instanceof CatalogLayoutError) ||
-        error.reason === "catalog-addition-required"
-      )
-        throw error;
-      fail();
-    }
-    return;
-  }
-  const row = db
-    .prepare(
-      "SELECT product,schema_version,schema_fingerprint FROM schema_identity WHERE singleton=1",
-    )
-    .get();
-  if (
-    row?.product !== "sciretriever" ||
-    row.schema_version !== config.schema_version ||
-    row.schema_fingerprint !== config.schema_fingerprint
-  )
-    fail();
-  for (const sql of config.schema_manifest) {
-    const name =
-      /^CREATE (?:UNIQUE )?(?:VIRTUAL )?(?:TABLE|INDEX|TRIGGER|VIEW) (retrieval_[a-z_]+)/u.exec(
-        sql,
-      )?.[1];
+  try {
+    if (!readCatalogLayout(db, config)) fail();
+  } catch (error) {
     if (
-      name &&
-      db.prepare("SELECT sql FROM sqlite_master WHERE name=?").get(name)
-        ?.sql !== sql
+      !(error instanceof CatalogLayoutError) ||
+      error.reason === "catalog-addition-required"
     )
-      fail();
+      throw error;
+    fail();
   }
 }
 function fail(): never {
@@ -205,12 +179,6 @@ export function inspectCatalogWithRetrieval(
     throw error;
   }
 }
-const RETRIEVAL_FTS_TABLES = [
-  "literature_search_fts",
-  "retrieval_fts",
-  "retrieval_document_fts",
-  "tag_search",
-] as const;
 function inspectCatalogSnapshot(
   db: DatabaseSync,
   config: RetrievalSchemaConfig,
@@ -221,71 +189,15 @@ function inspectCatalogSnapshot(
     hashes: ReturnType<typeof retrievalHashes>,
   ) => void,
 ): RetrievalCatalogInspection {
-  const layout = config.schema_additions
-    ? readCatalogLayout(db, config)
-    : undefined;
-  if (layout === null) fail();
-  const identity = db
-    .prepare(
-      "SELECT product,schema_version,schema_fingerprint FROM schema_identity WHERE singleton=1",
-    )
-    .get() as
-    | {
-        product?: unknown;
-        schema_version?: unknown;
-        schema_fingerprint?: unknown;
-      }
-    | undefined;
-  if (
-    identity?.product !== "sciretriever" ||
-    identity.schema_version !== config.schema_version ||
-    identity.schema_fingerprint !== config.schema_fingerprint
-  )
-    fail();
-  const names = new Set<string>();
-  for (const sql of config.schema_manifest) {
-    const name =
-      /^CREATE (?:UNIQUE )?(?:VIRTUAL )?(?:TABLE|INDEX|TRIGGER|VIEW) ([a-z_][a-z0-9_]*)/.exec(
-        sql,
-      )?.[1];
-    if (!name) fail();
-    names.add(name);
-    if (layout) continue;
-    const actual = db
-      .prepare("SELECT sql FROM sqlite_master WHERE name=?")
-      .get(name) as { sql?: unknown } | undefined;
-    if (
-      actual?.sql !== sql &&
-      !(
-        config.schema_version === SCHEMA_VERSION &&
-        [
-          "processor_record_projection",
-          "processor_projection_state",
-          "processor_result_fts",
-          "processor_collection_fts",
-        ].includes(name)
-      )
-    )
-      fail();
-  }
-  for (const table of RETRIEVAL_FTS_TABLES)
-    for (const suffix of ["data", "idx", "content", "docsize", "config"])
-      names.add(`${table}_${suffix}`);
-  if (config.schema_version === SCHEMA_VERSION)
-    for (const prefix of ["processor_result_fts", "processor_collection_fts"])
-      for (const suffix of ["data", "idx", "content", "docsize", "config"])
-        names.add(`${prefix}_${suffix}`);
-  const actual = db
-    .prepare("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
-    .all() as { name: string }[];
-  if (!layout && actual.some((row) => !names.has(row.name))) fail();
+  const layout = readCatalogLayout(db, config);
+  if (!layout) fail();
   if (sourceOnly || config.schema_version === SCHEMA_VERSION) {
     // The global integrity pragma invokes FTS5's integrity hook. Repair must
     // still be able to read sound source facts when only that index is damaged.
     const tables = config.schema_manifest.map(
       (sql) => /^CREATE (?:VIRTUAL )?TABLE ([a-z_][a-z0-9_]*)/.exec(sql)?.[1],
     );
-    if (layout && !sourceOnly)
+    if (!sourceOnly)
       tables.push(
         ...layout.extra_objects
           .filter((object) => object.type === "table")
@@ -293,8 +205,7 @@ function inspectCatalogSnapshot(
       );
     // A table-specific check of the FTS virtual table invokes the FTS5 hook.
     // Check the shadow table as well to cover its ordinary SQLite index.
-    if (names.has("literature_search_fts_content_owner"))
-      tables.push("literature_search_fts_content");
+    tables.push("literature_search_fts_content");
     for (const table of tables) {
       if (
         !table ||

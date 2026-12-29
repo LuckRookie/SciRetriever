@@ -16,8 +16,13 @@ const {
   ).href
 );
 
-type Config = Omit<RetrievalSchemaConfig, "schema_version"> & {
+/** Layouts from before the additions name none. */
+type Config = Omit<
+  RetrievalSchemaConfig,
+  "schema_version" | "schema_additions"
+> & {
   readonly schema_version: number;
+  readonly schema_additions?: RetrievalSchemaConfig["schema_additions"];
 };
 export class CatalogLayoutError extends Error {
   readonly reason:
