@@ -83,8 +83,11 @@ it("does not refetch material queries on Browser heartbeats or control changes, 
 });
 
 it("parses current view links and fixed sources without mapping retired workspace aliases", () => {
-  for (const section of ["lib", "task", "web", "set"])
+  for (const section of ["lib", "task", "set"])
     expect(parseUrl(`?view=${section}`).section).toBe(section);
+  // Pages of their own once, parts of the task page now.
+  for (const old of ["web", "agent", "archive"])
+    expect(parseUrl(`?view=${old}`).section).toBe("task");
   expect(parseUrl("?workspace=browser").section).toBe("lib");
   const route = parseUrl(
     "?view=lib&literature=00000000-0000-0000-0000-000000000001&reader=doc&document=fixed-version",
