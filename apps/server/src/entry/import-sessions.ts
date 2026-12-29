@@ -478,7 +478,7 @@ export class ImportSessionReadService {
         cursor,
         limit,
         initiated_by: null,
-        ...(filters?.states === undefined ? {} : { states: filters.states }),
+        ...filters,
       });
       return r;
     });

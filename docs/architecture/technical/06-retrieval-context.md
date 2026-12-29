@@ -428,6 +428,8 @@ IntakeBatch
   recognition: {state, recognized, total} | None   # 只有文件的条目在确认前的认篇状态，取值同文献与材料 6.4.6 的预览；没请求过预览为 idle，没有这类条目或已确认为 None
   estimates: {acquire_pdf: int, parse: int}   # 批次页“接着做什么”的两个预估数
   source_failures
+  first_title?: str                    # 名称只说明怎么来的批次（指定文献、没有文件名的导出内容）才有：第一篇的标题，还没有入库时为第一行原文
+  lines?: {total, settled, unmatched}  # 只有 lookup 批次有：行数、已有结果的行数、没有认出因而未入库的行数（不含重复行）
 
 IntakeProgress
   phase: metadata | files | closing    # 书目入库、等待文件、收尾

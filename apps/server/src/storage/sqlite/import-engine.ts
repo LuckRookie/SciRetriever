@@ -144,6 +144,7 @@ export type ImportRead =
       limit: number;
       initiated_by: string | null;
       states?: readonly IntakeBatchState[];
+      kinds?: readonly IntakeBatch["kind"][];
     }
   | { op: "active" }
   | { op: "cleanup" }
@@ -734,12 +735,10 @@ export function readImportStorage(
     )
       fail("intake-batch-missing");
     const rows = selectIntakeBatchIdsPage(db, {
+      ...r,
       after: after
         ? { at: str(after.created_at), id: str(after.batch_id) }
         : null,
-      limit: r.limit,
-      initiated_by: r.initiated_by,
-      ...(r.states === undefined ? {} : { states: r.states }),
     });
     return {
       items: rows

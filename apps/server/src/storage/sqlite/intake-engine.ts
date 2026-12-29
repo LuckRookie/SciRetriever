@@ -48,6 +48,25 @@ const { intakeBatchFullTextCounts }: typeof import("./full-text-counts.js") =
       import.meta.url,
     ).href
   );
+const { batchNaming }: typeof import("./intake-batch-naming.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./intake-batch-naming.ts"
+      : "./intake-batch-naming.js",
+    import.meta.url,
+  ).href
+);
+const {
+  kindCondition,
+  queryStateCandidates,
+}: typeof import("./intake-batch-candidates.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./intake-batch-candidates.ts"
+      : "./intake-batch-candidates.js",
+    import.meta.url,
+  ).href
+);
 const { CURRENT_PARSE_SQL }: typeof import("./library-page.js") = await import(
   new URL(
     import.meta.url.endsWith(".ts") ? "./library-page.ts" : "./library-page.js",
@@ -474,7 +493,7 @@ export function readIntakeBatchFields(
     discovery_run_id: row.discovery_run_id,
     source_failures: row.source_failures,
   };
-  return { fields, parse };
+  return { parse, fields: { ...fields, ...batchNaming(db, row, imported) } };
 }
 export function queryIntakeBatches(
   db: DatabaseSync,
@@ -507,6 +526,7 @@ export interface IntakeBatchPageFilter {
   readonly limit: number;
   readonly initiated_by?: string | null;
   readonly states?: readonly IntakeBatchState[];
+  readonly kinds?: readonly IntakeBatch["kind"][];
 }
 /**
  * Indexed page query for intake batches (newest first by created_at, batch_id).
@@ -522,9 +542,12 @@ export function selectIntakeBatchIdsPage(
   const fetchLimit = filter.limit + 1;
   const states =
     filter.states === undefined ? undefined : [...new Set(filter.states)];
+  if (filter.kinds?.length === 0) return [];
+  const kinds = [...new Set(filter.kinds ?? [])];
   if (states === undefined) {
     const conditions = [
       ...(initiatedBy === null ? [] : ["initiated_by=?"]),
+      ...kindCondition(kinds),
       ...(after ? ["(created_at,batch_id)<(?,?)"] : []),
     ];
     return db
@@ -533,6 +556,7 @@ export function selectIntakeBatchIdsPage(
       )
       .all(
         ...(initiatedBy === null ? [] : [initiatedBy]),
+        ...kinds,
         ...(after ? [after.at, after.id] : []),
         fetchLimit,
       )
@@ -550,6 +574,7 @@ export function selectIntakeBatchIdsPage(
       db,
       states,
       initiatedBy,
+      kinds,
       after,
       fetchLimit,
       false,
@@ -570,6 +595,7 @@ export function selectIntakeBatchIdsPage(
       db,
       dbStates,
       initiatedBy,
+      kinds,
       chunkAfter,
       chunkSize,
       true,
@@ -596,48 +622,6 @@ export function selectIntakeBatchIdsPage(
       id: String(last.batch_id),
     };
   }
-}
-
-function queryStateCandidates(
-  db: DatabaseSync,
-  states: readonly IntakeBatchState[],
-  initiatedBy: string | null,
-  after: { readonly at: string; readonly id: string } | null,
-  limit: number,
-  includeProjectionColumns: boolean,
-) {
-  const columns = includeProjectionColumns
-    ? "batch_id,created_at,state,owner_pid,CASE WHEN kind='import' THEN EXISTS(SELECT 1 FROM import_sessions s WHERE s.batch_id=intake_batches.batch_id) ELSE 0 END AS has_import_session"
-    : "batch_id,created_at";
-  const outerColumns = includeProjectionColumns
-    ? "batch_id,created_at,state,owner_pid,has_import_session"
-    : "batch_id,created_at";
-  const branches: { sql: string; args: SQLInputValue[] }[] = [];
-  for (const state of states) {
-    const conditions = [
-      "state=?",
-      ...(initiatedBy === null ? [] : ["initiated_by=?"]),
-      ...(after ? ["(created_at,batch_id)<(?,?)"] : []),
-    ];
-    branches.push({
-      sql: `SELECT ${columns} FROM intake_batches INDEXED BY intake_batches_state_order WHERE ${conditions.join(" AND ")} ORDER BY created_at DESC,batch_id DESC LIMIT ?`,
-      args: [
-        state,
-        ...(initiatedBy === null ? [] : [initiatedBy]),
-        ...(after ? [after.at, after.id] : []),
-        limit,
-      ],
-    });
-  }
-  if (branches.length === 1) {
-    return db.prepare(branches[0]!.sql).all(...branches[0]!.args);
-  }
-  const sql = `${branches.map((branch) => `SELECT ${outerColumns} FROM (${branch.sql})`).join(" UNION ALL ")} ORDER BY created_at DESC,batch_id DESC LIMIT ?`;
-  const args: SQLInputValue[] = [
-    ...branches.flatMap((branch) => branch.args),
-    limit,
-  ];
-  return db.prepare(sql).all(...args);
 }
 
 /**
@@ -683,7 +667,7 @@ export function sweepOrphanedIntakeBatches(
 }
 function readIntakeBatchPage<T>(
   db: DatabaseSync,
-  { limit, cursor, states }: IntakeBatchSummaryQuery["request"],
+  { limit, cursor, states, kinds }: IntakeBatchSummaryQuery["request"],
   read: (id: string) => T,
 ) {
   let after: { at: string; id: string } | null = null;
@@ -705,6 +689,7 @@ function readIntakeBatchPage<T>(
     after,
     limit,
     ...(states === undefined ? {} : { states }),
+    ...(kinds === undefined ? {} : { kinds }),
   });
   const last = rows[limit - 1];
   return {

@@ -151,10 +151,33 @@ export interface IntakeBatch {
   };
   readonly discovery_run_id: string | null;
   readonly source_failures: number;
+  /**
+   * What to call a batch whose label says only how it came in (named lines,
+   * records without a file): its first paper's title, or its first line until
+   * a paper is in. Absent when the label names the batch.
+   */
+  readonly first_title?: string;
+  /** A `lookup` batch's lines; absent for any other batch. */
+  readonly lines?: IntakeBatchLines;
+}
+/** How far a `lookup` batch's lines are, repeats included in `total` only. */
+export interface IntakeBatchLines {
+  readonly total: number;
+  /** Lines an answer is known for, found or not. */
+  readonly settled: number;
+  /** Refused, unrecognized, or with several possible works: not taken in. */
+  readonly unmatched: number;
 }
 export type IntakeBatchSummary = Omit<IntakeBatch, "full_text" | "estimates">;
+export const INTAKE_BATCH_KINDS = [
+  "topic",
+  "citation",
+  "import",
+  "legacy",
+] as const satisfies readonly IntakeBatch["kind"][];
 export interface IntakeBatchListFilters {
   readonly states?: readonly IntakeBatchState[];
+  readonly kinds?: readonly IntakeBatch["kind"][];
 }
 export interface IntakeBatchListRequest extends IntakeBatchListFilters {
   readonly limit: number;
@@ -256,12 +279,18 @@ export function parseIntakeBatchListFilters(
     if (!Array.isArray(r.states) || r.states.length > 64) fail();
     states = [...new Set(r.states.map((s) => member(s, INTAKE_BATCH_STATES)))];
   }
+  let kinds: readonly IntakeBatch["kind"][] | undefined;
+  if (r.kinds !== undefined) {
+    if (!Array.isArray(r.kinds) || r.kinds.length > 64) fail();
+    kinds = [...new Set(r.kinds.map((k) => member(k, INTAKE_BATCH_KINDS)))];
+  }
   return {
     ...(states === undefined ? {} : { states }),
+    ...(kinds === undefined ? {} : { kinds }),
   };
 }
 function parseIntakeBatchListRequest(value: unknown): IntakeBatchListRequest {
-  const input = tagRecord(value, [], ["limit", "cursor", "states"]);
+  const input = tagRecord(value, [], ["limit", "cursor", "states", "kinds"]);
   const limit = input.limit === undefined ? 50 : tagInteger(input.limit, 1);
   if (limit > 100) fail();
   const cursor =
@@ -398,13 +427,18 @@ const INTAKE_BATCH_SUMMARY_FIELDS = [
   "discovery_run_id",
   "source_failures",
 ] as const satisfies readonly (keyof IntakeBatchSummary)[];
+/** Fields a batch has only when they apply to it. */
+const INTAKE_BATCH_OPTIONAL_FIELDS = [
+  "first_title",
+  "lines",
+] as const satisfies readonly (keyof IntakeBatchSummary)[];
 
 export function parseIntakeBatch(value: unknown): IntakeBatch {
-  const r = tagRecord(value, [
-    ...INTAKE_BATCH_SUMMARY_FIELDS,
-    "full_text",
-    "estimates",
-  ]);
+  const r = tagRecord(
+    value,
+    [...INTAKE_BATCH_SUMMARY_FIELDS, "full_text", "estimates"],
+    INTAKE_BATCH_OPTIONAL_FIELDS,
+  );
   const batch = parseIntakeBatchFields(r);
   const estimates = tagRecord(r.estimates, ["acquire_pdf", "parse"]);
   return {
@@ -417,17 +451,37 @@ export function parseIntakeBatch(value: unknown): IntakeBatch {
   };
 }
 export function parseIntakeBatchSummary(value: unknown): IntakeBatchSummary {
-  return parseIntakeBatchFields(tagRecord(value, INTAKE_BATCH_SUMMARY_FIELDS));
+  return parseIntakeBatchFields(
+    tagRecord(value, INTAKE_BATCH_SUMMARY_FIELDS, INTAKE_BATCH_OPTIONAL_FIELDS),
+  );
+}
+/** The fields only some batches have (`INTAKE_BATCH_OPTIONAL_FIELDS`). */
+function parseBatchNaming(
+  r: Record<string, unknown>,
+  format: unknown,
+): Pick<IntakeBatch, "first_title" | "lines"> {
+  let lines: IntakeBatchLines | undefined;
+  if (r.lines !== undefined) {
+    if (format !== "lookup") fail();
+    const l = tagRecord(r.lines, ["total", "settled", "unmatched"]);
+    lines = {
+      total: tagInteger(l.total),
+      settled: tagInteger(l.settled),
+      unmatched: tagInteger(l.unmatched),
+    };
+    if (lines.settled > lines.total || lines.unmatched > lines.settled) fail();
+  }
+  return {
+    ...(r.first_title === undefined
+      ? {}
+      : { first_title: text(r.first_title) }),
+    ...(lines === undefined ? {} : { lines }),
+  };
 }
 function parseIntakeBatchFields(
   r: Record<string, unknown>,
 ): IntakeBatchSummary {
-  const kind = member(r.kind, [
-    "topic",
-    "citation",
-    "import",
-    "legacy",
-  ] as const);
+  const kind = member(r.kind, INTAKE_BATCH_KINDS);
   const state = member(r.state, INTAKE_BATCH_STATES);
   const result =
     r.result === null
@@ -682,6 +736,7 @@ function parseIntakeBatchFields(
     discovery_run_id:
       r.discovery_run_id === null ? null : parseAssetId(r.discovery_run_id),
     source_failures: tagInteger(r.source_failures),
+    ...parseBatchNaming(r, request.format),
   };
 }
 export function parseIntakeBatchPage(value: unknown): IntakeBatchPage {

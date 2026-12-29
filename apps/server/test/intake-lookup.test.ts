@@ -278,6 +278,40 @@ it("recognizes lookup lines and automatically admits unique/existing hits while 
       { timeout: 20_000, interval: 20 },
     );
     expect(items).toHaveLength(12);
+    // A row of the batch list says how the lines ended and calls the batch by
+    // its first paper, from what is kept once the recognition work is gone:
+    // two possible-work lines, two unrecognized and two refused, no repeat.
+    const [row] = (
+      await f.app.library.intakeBatchSummaries({
+        operation: "list-summary",
+        request: { limit: 5, cursor: null, kinds: ["import"] },
+      })
+    ).items;
+    expect(row).toMatchObject({
+      batch_id: id,
+      first_title: "Nitrogen rich heterocycles by design",
+      lines: { total: 12, settled: 12, unmatched: 6 },
+    });
+    const waiting = await f.app.importSessions.status(limited);
+    // Sent and not asked for yet: its lines are read when recognition starts.
+    expect(waiting.lines).toEqual({ total: 0, settled: 0, unmatched: 0 });
+    expect(waiting).not.toHaveProperty("first_title");
+    // Topic searches in between are left out, or listed alone.
+    const topics = await f.app.library.intakeBatchSummaries({
+      operation: "list-summary",
+      request: { limit: 1, cursor: null, kinds: ["topic", "citation"] },
+    });
+    expect(topics.items.map((batch) => batch.batch_id)).toEqual([later]);
+    expect(topics.items[0]).not.toHaveProperty("lines");
+    expect(topics.next_cursor).not.toBeNull();
+    const finished = await f.app.importSessions.list(null, 10, {
+      states: ["finished"],
+      kinds: ["topic"],
+    });
+    expect(finished.items.map((batch) => batch.batch_id)).toEqual([
+      later,
+      topic,
+    ]);
     const candidateItems = items
       .filter((i) => i.lookup)
       .sort((a, b) => a.lookup!.line - b.lookup!.line);

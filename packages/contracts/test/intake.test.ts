@@ -216,6 +216,22 @@ it("validates summary pages with exactly the shared batch fields and the full li
   const page = { items: [item], next_cursor: "abc_123" };
   expect(parseIntakeBatchSummary(item)).toEqual(item);
   expect(parseIntakeBatchSummaryPage(page)).toEqual(page);
+  // The fields a batch has only when they apply to it.
+  const named = {
+    ...item,
+    kind: "import" as const,
+    request: { format: "lookup" },
+    first_title: "A synthetic title",
+    lines: { total: 4, settled: 3, unmatched: 1 },
+  };
+  expect(parseIntakeBatchSummary(named)).toEqual(named);
+  for (const wrong of [
+    { request: { format: "bibtex" } },
+    { lines: { total: 2, settled: 3, unmatched: 1 } },
+    { lines: { total: 4, settled: 1, unmatched: 2 } },
+    { first_title: "" },
+  ])
+    expect(() => parseIntakeBatchSummary({ ...named, ...wrong })).toThrow();
   expect(() => parseIntakeBatch(item)).toThrow();
   expect(() => parseIntakeBatchPage(page)).toThrow();
   for (const extra of [{ full_text }, { estimates }])
@@ -869,8 +885,12 @@ it("parses folder_ids and batch list states filters while rejecting removed conf
   expect(parseIntakeBatchListFilters({ states: ["running"] })).toEqual({
     states: ["running"],
   });
+  expect(
+    parseIntakeBatchListFilters({ kinds: ["topic", "citation", "topic"] }),
+  ).toEqual({ kinds: ["topic", "citation"] });
   for (const bad of [
     { states: ["unknown"] },
+    { kinds: ["reference"] },
     { states: "running" },
     { needs_decision: true },
     { needs_decision: false },
