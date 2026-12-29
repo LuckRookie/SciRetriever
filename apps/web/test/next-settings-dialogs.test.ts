@@ -268,7 +268,7 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
       .locator(".ui-row-name")
       .allTextContents();
     expect(names[0]).toMatch(/^(有 \d+ 项需要配置|配置与运行中的一致)/u);
-    expect(names).toContain("解析服务（流水线）");
+    expect(names.filter((name) => /解析/u.test(name))).toEqual(["解析服务"]);
     expect(names).toContain("摘要与分析（正文）");
     expect(names.join("\n")).not.toMatch(/mineru|content|reference|catalog/u);
     expect(await state.innerText()).not.toMatch(/mineru|技术详情/u);

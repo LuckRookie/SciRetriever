@@ -1098,6 +1098,8 @@ interface ConfigurationReadiness {
 }
 ```
 
+应用运行时，`status` 另带可选的 `parser: { reachable: boolean }`：已配置的解析服务此刻是否回答。它只读服务的 `GET /health`，不提交解析，答案保留 10 秒，最多等 1 秒，等不到时没有这个字段；`items` 里的 `parsing` 只说明配置是否齐全，不能当作服务在运行。
+
 每个 item 携带 owner、target、state、code、next_action；state 为 configured/ready/blocked/unavailable。owner 的本地投影不验证真实数据库可读性、运行时已经启动或文章 entitlement。工作台另外报告已保存 revision、运行 snapshot 与实际已组装能力，不能用 status 中的 local-ready 替代生产对象图就绪。
 
 下述完整分区是配置中心的技术呈现设计，包含尚未由当前 status 输出的 Runtime/Profile 细项；并非另一套已发布 JSON。实际 CLI/Web 序列化使用上述合同。

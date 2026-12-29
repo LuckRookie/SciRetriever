@@ -1,4 +1,69 @@
+import type {
+  ConfigurationReadiness,
+  ConfigurationReadinessItem,
+} from "@sciretriever/contracts";
 import type { JsonRecord } from "../../data/wire.js";
+
+const NEXT: Readonly<
+  Record<ConfigurationReadinessItem["next_action"], string>
+> = {
+  none: "",
+  configure: "需要配置",
+  "set-credential": "需要填写密钥",
+  "select-model": "需要选择模型",
+  "install-runtime": "需要安装运行环境",
+  "select-profile": "需要选择浏览器资料",
+  "explicit-test": "需要测试一次",
+};
+/** A part's state in words, with the state its colour follows. */
+interface PartState {
+  state: ConfigurationReadinessItem["state"] | "unknown";
+  text: string;
+}
+/**
+ * One part of the running service. The parsing service is a program of its
+ * own: once configured, it is what it answers now, not what is saved.
+ */
+export function partState(
+  item: ConfigurationReadinessItem,
+  readiness: ConfigurationReadiness,
+): PartState {
+  if (item.owner === "parsing" && item.state === "ready")
+    return !readiness.parser
+      ? { state: "unknown", text: "尚未确认" }
+      : readiness.parser.reachable
+        ? { state: "ready", text: "正在运行" }
+        : { state: "unavailable", text: "没有运行" };
+  return {
+    state: item.state,
+    text:
+      item.state === "ready"
+        ? "就绪"
+        : NEXT[item.next_action] ||
+          (item.state === "configured"
+            ? "已配置"
+            : item.state === "blocked"
+              ? "受阻"
+              : "不可用"),
+  };
+}
+/**
+ * The parts people see, a line each. The parsing service's ways of parsing
+ * (`mineru:<profile>`) are one program with one configuration: one line.
+ */
+export const shownParts = (readiness: ConfigurationReadiness) =>
+  readiness.items.filter(
+    (item) => item.owner !== "parsing" || item.target === "mineru",
+  );
+/** The parsing service's state, for its own row in “全文处理”. */
+export function parserState(
+  readiness: ConfigurationReadiness | undefined,
+): PartState | null {
+  const item = readiness?.items.find(
+    (part) => part.owner === "parsing" && part.target === "mineru",
+  );
+  return readiness && item ? partState(item, readiness) : null;
+}
 /**
  * The running service against the saved configuration. `notes` are the
  * sentences a person acts on (a part not started, what to do), shown under

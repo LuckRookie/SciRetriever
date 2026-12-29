@@ -22,7 +22,7 @@ import { copyText } from "../../../browser-platform.js";
 import { errorMessage, retrievalStrings } from "../../strings.js";
 import { sourceName } from "../../data/acquisition-wording.js";
 import { field, text, useSettingsConfiguration } from "./configuration.js";
-import { runtimeStatus } from "./configuration-data.js";
+import { partState, runtimeStatus, shownParts } from "./configuration-data.js";
 import {
   rebuildProgress,
   useIndexStatus,
@@ -34,10 +34,6 @@ import {
  * A status line's name for people (page specs “设置 → 系统”): what it is,
  * never its internal identifier; that is only copied by “复制诊断信息”.
  */
-const PROFILES: Readonly<Record<string, string>> = {
-  pipeline: "流水线",
-  "vlm-engine": "视觉语言模型",
-};
 const ANALYSIS: Readonly<Record<string, string>> = {
   content: "正文",
   reference: "参考文献",
@@ -46,14 +42,8 @@ function itemName(item: ConfigurationReadinessItem): string {
   switch (item.owner) {
     case "storage":
       return "文献库";
-    case "parsing": {
-      const profile = item.target.startsWith("mineru:")
-        ? item.target.slice("mineru:".length)
-        : "";
-      return profile
-        ? `解析服务（${PROFILES[profile] ?? "其他方式"}）`
-        : "解析服务";
-    }
+    case "parsing":
+      return "解析服务";
     case "analyze":
       return ANALYSIS[item.target]
         ? `摘要与分析（${ANALYSIS[item.target]}）`
@@ -72,24 +62,6 @@ function itemName(item: ConfigurationReadinessItem): string {
       return "其他";
   }
 }
-const NEXT: Readonly<
-  Record<ConfigurationReadinessItem["next_action"], string>
-> = {
-  none: "",
-  configure: "需要配置",
-  "set-credential": "需要填写密钥",
-  "select-model": "需要选择模型",
-  "install-runtime": "需要安装运行环境",
-  "select-profile": "需要选择浏览器资料",
-  "explicit-test": "需要测试一次",
-};
-const stateText = (item: ConfigurationReadinessItem) =>
-  item.state === "ready"
-    ? "就绪"
-    : item.state === "configured"
-      ? NEXT[item.next_action] || "已配置"
-      : NEXT[item.next_action] ||
-        (item.state === "blocked" ? "受阻" : "不可用");
 
 /**
  * A library location (page specs “设置 → 系统”): the path in use, one line,
@@ -206,7 +178,8 @@ export function SystemSettings({
   const api = useApi(),
     configuration = useSettingsConfiguration();
   const runtime = runtimeStatus(configuration.runtime);
-  const items = configuration.readiness?.items ?? [];
+  const readiness = configuration.readiness;
+  const items = readiness ? shownParts(readiness) : [];
   // The line above the rows says only the conclusion, then what a person
   // must do about a part not started; the internal names, codes and the
   // configuration's revision only go out by “复制诊断信息” (rule 8).
@@ -222,7 +195,7 @@ export function SystemSettings({
     ]
       .filter(Boolean)
       .join("；") || "运行状态无法确认";
-  const removed = configuration.readiness?.diagnostics?.filter(
+  const removed = readiness?.diagnostics?.filter(
     (d) => d.code === "configuration-option-removed",
   );
   return (
@@ -250,10 +223,11 @@ export function SystemSettings({
                 [
                   `runtime: ${runtime.state}`,
                   `configuration_revision: ${configuration.revision ?? "—"}`,
-                  ...items.map(
+                  ...(readiness?.items ?? []).map(
                     (item) =>
                       `status: ${item.owner}/${item.target} · ${item.state} · ${item.code}`,
                   ),
+                  `parser_reachable: ${readiness?.parser?.reachable ?? "unknown"}`,
                   `message: ${runtime.message}`,
                 ].join("\n")
               }
@@ -293,17 +267,22 @@ export function SystemSettings({
                   name={<span className="settings-runtime-note">{note}</span>}
                 />
               ))}
-              {items.map((item) => (
-                <Row
-                  key={`${item.owner}/${item.target}`}
-                  item={`status:${item.owner}/${item.target}`}
-                  name={itemName(item)}
-                >
-                  <span data-state={item.state} className="settings-status">
-                    {stateText(item)}
-                  </span>
-                </Row>
-              ))}
+              {readiness
+                ? items.map((item) => {
+                    const { state, text } = partState(item, readiness);
+                    return (
+                      <Row
+                        key={`${item.owner}/${item.target}`}
+                        item={`status:${item.owner}/${item.target}`}
+                        name={itemName(item)}
+                      >
+                        <span data-state={state} className="settings-status">
+                          {text}
+                        </span>
+                      </Row>
+                    );
+                  })
+                : null}
             </Rows>
           </>
         )}

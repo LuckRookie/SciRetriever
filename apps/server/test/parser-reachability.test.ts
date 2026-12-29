@@ -81,7 +81,7 @@ it("takes a service that refuses or answers wrongly for one that is there", asyn
   expect(await service.reachable()).toBe(false);
 });
 
-it("keeps an answer for half a minute and never waits long for one", async () => {
+it("keeps an answer for ten seconds and never waits long for one", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   try {
     let up = true;
@@ -89,9 +89,10 @@ it("keeps an answer for half a minute and never waits long for one", async () =>
       ask = latestReachability({ reachable });
     expect(await ask()).toBe(true);
     up = false;
+    vi.advanceTimersByTime(9_000);
     expect(await ask()).toBe(true);
     expect(reachable).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(31_000);
+    vi.advanceTimersByTime(2_000);
     expect(await ask()).toBe(false);
     const slow = latestReachability({
         reachable: () => new Promise(() => undefined),

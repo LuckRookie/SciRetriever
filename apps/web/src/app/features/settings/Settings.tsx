@@ -13,6 +13,7 @@ import {
 import { ErrorNotice, PageHeader, Select } from "../../components/index.js";
 import { ApiError } from "../../data/api.js";
 import { useApi } from "../../data/query.js";
+import { pacedInterval } from "../../data/polling.js";
 import { navigate, useUrlState } from "../../data/url.js";
 import { useSlide } from "../../motion/templates.js";
 import { record, type JsonRecord } from "../../data/wire.js";
@@ -122,6 +123,28 @@ function SettingsNavigation({
 }
 
 /**
+ * The parts of the running service. Where the parsing service's state is
+ * shown it is read again while the page is open: it is the state of now.
+ */
+function useReadiness(section: SettingsSection) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ["configuration", "status"],
+    queryFn: async ({ signal }) =>
+      parseConfigurationReadiness(
+        (await api.read("/api/configuration/status", signal)).status,
+      ),
+    enabled: api.kind === "workspace",
+    retry: false,
+    refetchInterval: (query) =>
+      pacedInterval(
+        query,
+        section === "system" || section === "fulltext" ? 10_000 : false,
+      ),
+  });
+}
+
+/**
  * “设置” (page specs): every setting is saved where it is changed — a menu,
  * switch or number at once, a row's editor with its 保存 — so the page
  * keeps no draft of its own; it holds the saved configuration and what the
@@ -166,15 +189,7 @@ export default function Settings() {
       section !== "agents",
     retry: false,
   });
-  const readiness = useQuery({
-    queryKey: ["configuration", "status"],
-    queryFn: async ({ signal }) =>
-      parseConfigurationReadiness(
-        (await api.read("/api/configuration/status", signal)).status,
-      ),
-    enabled: api.kind === "workspace",
-    retry: false,
-  });
+  const readiness = useReadiness(section);
   const accept = (value: JsonRecord) => {
     setSnapshot(record(value.snapshot, "snapshot"));
     setRuntime(value);

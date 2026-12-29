@@ -103,11 +103,11 @@ export function tellUnreachable(
   };
 }
 
-const ANSWER_KEPT_MS = 30_000;
+const ANSWER_KEPT_MS = 10_000;
 const ANSWER_WAIT_MS = 1_000;
 /**
  * The service's latest answer, for a page that shows it: asked again after
- * half a minute, waited for at most a second. `null` while there is none.
+ * ten seconds, waited for at most a second. `null` while there is none.
  */
 export function latestReachability(
   service: ParserReachability,

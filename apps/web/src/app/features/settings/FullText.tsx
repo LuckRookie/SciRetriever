@@ -23,6 +23,7 @@ import {
   translationLanguageName,
 } from "../../strings.js";
 import { ConfigNumberRow } from "./ConfigRows.js";
+import { parserState } from "./configuration-data.js";
 import { field, text, useSettingsConfiguration } from "./configuration.js";
 import { remoteOnly } from "./models.js";
 import { Probe } from "./Probe.js";
@@ -192,6 +193,16 @@ function ParsingForm({
   );
 }
 
+/** Whether the parsing service in use runs now, as “系统 → 运行状态” says it. */
+function ParserStatus() {
+  const status = parserState(useSettingsConfiguration().readiness);
+  return status ? (
+    <span className="settings-status" data-state={status.state}>
+      {status.text}
+    </span>
+  ) : null;
+}
+
 /**
  * The administrator's parsing service (page specs “设置 → 全文处理”): one
  * row, its name, address and how it connects, and, with members to offer
@@ -215,12 +226,15 @@ function ParsingService() {
       body={<ParsingForm own={false} />}
     >
       {saved.base_url ? (
-        <span className="settings-quiet">
-          {host(saved.base_url)}
-          {saved.connection_mode
-            ? ` · ${MODES[saved.connection_mode] ?? saved.connection_mode}`
-            : ""}
-        </span>
+        <>
+          <span className="settings-quiet">
+            {host(saved.base_url)}
+            {saved.connection_mode
+              ? ` · ${MODES[saved.connection_mode] ?? saved.connection_mode}`
+              : ""}
+          </span>
+          <ParserStatus />
+        </>
       ) : (
         <span className="settings-problem">未配置</span>
       )}
@@ -319,6 +333,7 @@ function MemberParsing() {
                     ? "MinerU · 本机"
                     : "MinerU"}
               </span>
+              {wanted ? null : <ParserStatus />}
             </>
           )}
         </MenuRow>
@@ -350,7 +365,10 @@ function MemberParsing() {
             body={<ParsingForm own onSaved={() => setWanted(null)} />}
           >
             {saved.base_url ? (
-              <span className="settings-quiet">{host(saved.base_url)}</span>
+              <>
+                <span className="settings-quiet">{host(saved.base_url)}</span>
+                {wanted ? null : <ParserStatus />}
+              </>
             ) : (
               <span className="settings-problem">未配置</span>
             )}
