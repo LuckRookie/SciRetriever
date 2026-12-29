@@ -127,20 +127,17 @@ it(
       const job = (await w.env.app.jobs!.listJobs()).find(
         (j) => j.status === "running",
       )!;
-      await w.page.goto(`${w.origin}/?view=agent`);
-      // A page of 任务, with its way back (page specs “任务与 Agent 会话”).
-      await w.page
-        .getByRole("heading", { level: 1, name: "Agent 会话" })
-        .waitFor();
-      const selected = w.page
-        .locator(".agent-session-list")
+      // What the model is told and says, at the end of the paper's process.
+      await w.page.goto(`${w.origin}/?view=task&task=${job.job_id}`);
+      await w.page.getByRole("button", { name: "模型原始记录" }).click();
+      const sessions = w.page.locator(".model-record");
+      await sessions
         .getByRole("button")
         .filter({ hasText: "文献总结" })
-        .first();
-      await selected.waitFor({ timeout: 20_000 });
-      await selected.click();
-      await w.page
-        .getByRole("region", { name: "Agent 过程记录", exact: true })
+        .first()
+        .click({ timeout: 20_000 });
+      await sessions
+        .getByRole("list", { name: "会话记录", exact: true })
         .waitFor();
       expect((await w.env.app.jobs!.getJob(job.job_id))!.status).toBe(
         "running",
@@ -177,26 +174,14 @@ it(
         .last();
       await call.click();
       await record.getByText("Observed result.").last().waitFor();
+      const head = w.page.locator(".task-head");
+      await expect
+        .poll(() => head.innerText(), { timeout: 20_000 })
+        .toContain("已处理 1 项");
+      expect(await head.innerText()).not.toContain("web-session:");
+      // Model usage is one line of the process, without calls.
       await w.page
-        .getByRole("button", { name: "所属任务", exact: true })
-        .click();
-      const run = w.page.getByRole("region", {
-        name: "逐篇运行过程",
-        exact: true,
-      });
-      await run.waitFor();
-      await run.getByText("完成", { exact: true }).first().waitFor();
-      expect(await run.innerText()).toContain("网页登录 · ");
-      expect(await run.innerText()).not.toContain("web-session:");
-      // Model usage is one task-level line, without calls (design core rule 8).
-      expect(await run.innerText()).not.toContain("token");
-      await w.page
-        .getByRole("region", { name: "任务详情", exact: true })
-        .locator(".task-usage")
-        .getByText("模型用量 输入 100 · 输出 50 token", { exact: true })
-        .waitFor();
-      await run
-        .getByRole("button", { name: "打开阅读", exact: true })
+        .locator(".process-note", { hasText: "模型用量 100 输入、50 输出" })
         .waitFor();
       await screenshot("task-run");
       await w.page.goto(`${w.origin}/?view=ext&results=all`);

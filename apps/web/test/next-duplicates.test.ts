@@ -137,7 +137,7 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
       (route) => route.fulfill(ok({ items: [stopped], next_cursor: null })),
     );
     await page.reload();
-    await page.getByRole("tab", { name: "疑似重复", selected: true }).waitFor();
+    await page.getByRole("heading", { level: 1, name: "疑似重复" }).waitFor();
     const list = page.getByRole("list", { name: "疑似重复的文献" });
     await list.getByText("Solid electrolytes — a review").waitFor();
     await page.getByText(/^最近一次扫描 .+ · 共 1 对$/u).waitFor();

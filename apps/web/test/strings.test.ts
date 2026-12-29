@@ -171,7 +171,7 @@ it("gives one meaning one word on screen (page specs “界面用词”)", async
 });
 
 it("names each 需处理 group by the problem, as a short phrase, never the code (plan 25 block 31.5)", () => {
-  expect(archiveReason("parser-unavailable")).toBe("无法连接解析服务");
+  expect(archiveReason("parser-unavailable")).toBe("解析服务没有运行");
   expect(archiveReason("metadata-incomplete")).toBe("书目缺少必填项");
   expect(archiveReason("metadata-missing:publication_form")).toBe(
     "书目缺少出版形式",

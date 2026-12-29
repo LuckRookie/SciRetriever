@@ -70,13 +70,13 @@ it("offers archiving for an unparsed paper, and archiving parses it first", asyn
     });
     await w.env.app.processingTasks!.run(job.job_id);
     await p.goto(`${w.origin}/?view=task&task=${job.job_id}`);
-    const detail = p.locator(".task-detail");
     // Parsing is the first step the task shows.
+    const steps = p.locator('.step-table th[scope="row"]');
     await expect
-      .poll(() => detail.getByLabel("各步用时").innerText(), {
+      .poll(async () => (await steps.allTextContents()).slice(0, 2), {
         timeout: 20_000,
       })
-      .toMatch(/^解析 · 整理/u);
+      .toEqual(["解析", "整理"]);
     expect(w.env.parseCalls).toBe(parses + 1);
     expect((await w.env.app.archive.status(missingId)).status).toBe("READY");
     expect(w.errors).toEqual([]);
@@ -521,17 +521,6 @@ it("locks an edited block, marks its summary stale and locates the fixed PDF reg
     const pdfBox = await p.locator(".reader-surface").boundingBox(),
       editorBox = await editor.boundingBox();
     expect(editorBox!.x).toBeGreaterThanOrEqual(pdfBox!.x + pdfBox!.width);
-    await p.goto(`${w.origin}/?view=archive`);
-    await p
-      .getByRole("tab", { name: "解析待补", exact: true, selected: true })
-      .waitFor();
-    await p.screenshot({
-      path: "/tmp/sciretriever-archive-implementation-yzz1ycub/archive-desktop.png",
-    });
-    await p.setViewportSize({ width: 390, height: 844 });
-    await p.screenshot({
-      path: "/tmp/sciretriever-archive-implementation-yzz1ycub/archive-mobile.png",
-    });
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -596,10 +585,10 @@ it("recovers archive issues and parses a new supplement in the same run, readabl
     // whether the paper reads, with 重做 and 忽略 on it (ADR 0079 §5).
     const group = p.locator(".archive-group").first();
     await group.waitFor();
-    expect(await group.locator("h2").innerText()).toMatch(/^标签生成失败/u);
+    expect(await group.locator("h3").innerText()).toMatch(/^标签生成失败/u);
     const issue = group.locator(".archive-issue").first();
     expect(await issue.locator(".archive-issue-steps").innerText()).toBe(
-      "问题步骤：文献标签",
+      "问题步骤：标签",
     );
     // A failed tags step skips nothing (technical 04 §6.8): no “连带跳过”;
     // the paper still reads, only its arrangement is not complete (2-B3).
@@ -611,7 +600,7 @@ it("recovers archive issues and parses a new supplement in the same run, readabl
         .locator(".archive-issue-actions")
         .getByRole("button")
         .allTextContents(),
-    ).toEqual(["编辑文献标签", "重做", "忽略"]);
+    ).toEqual(["编辑标签", "重做", "忽略"]);
     expect(await p.getByText(/继续|跳过此项|确认已处理/u).count()).toBe(0);
     const shots = process.env.SCIRETRIEVER_WEB_0079_SHOTS;
     if (shots) {
@@ -639,7 +628,7 @@ it("recovers archive issues and parses a new supplement in the same run, readabl
     const copied = await p.evaluate(() => navigator.clipboard.readText());
     expect(copied).toMatch(/^reason: tags-failed$/mu);
     expect(copied).toContain(`literature_id ${id}`);
-    await p.getByRole("button", { name: "编辑文献标签", exact: true }).click();
+    await p.getByRole("button", { name: "编辑标签", exact: true }).click();
     await p
       .getByRole("region", { name: "文献标签编辑", exact: true })
       .waitFor();

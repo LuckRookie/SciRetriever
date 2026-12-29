@@ -430,9 +430,10 @@ it("reads a citation expansion's null limits back as 不限 in the task details 
     await w.page.goto(
       `${w.origin}/?view=task&task=${encodeURIComponent(job.job_id)}`,
     );
-    const scope = w.page
-      .getByRole("region", { name: "任务详情" })
-      .getByLabel("扩展范围");
+    const head = w.page.locator(".task-head");
+    await head.getByRole("button", { name: "更多", exact: true }).click();
+    await w.page.getByRole("menuitem", { name: "范围", exact: true }).click();
+    const scope = w.page.getByRole("dialog").getByLabel("扩展范围");
     await scope.waitFor();
     expect(await scope.locator("dd").allTextContents()).toEqual([
       "2 层",

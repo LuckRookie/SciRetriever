@@ -173,74 +173,30 @@ it("keeps 标签词表 with the library: in its menu, at the foot of the filters
   }
 }, 60000);
 
-it("keeps 全部任务, 解析待补 and 疑似重复 as the task page's tabs, and 浏览器, Agent 会话 and 来源统计 as pages in its “⋯” with a way back; old addresses open them all", async () => {
+it("keeps 任务 the current entry on 疑似重复 and 来源统计, each a page with its way back (page specs “整体信息架构”)", async () => {
   const w = await nextWorkspace();
   try {
     const page = w.page;
     const nav = page.getByRole("complementary", { name: "主导航" });
-    const tasks = nav.getByRole("button", { name: /^任务/u });
-    await tasks.click();
-    const tablist = page.getByRole("tablist", { name: "任务视图" });
-    // The task page loads on first visit.
-    await tablist.waitFor();
-    expect(await tablist.getByRole("tab").allTextContents()).toEqual([
-      "全部任务",
-      "解析待补",
-      "疑似重复",
-    ]);
-    // Underlined tabs, not a segmented control (design core “组件外观”).
-    expect(
-      await page.locator(".ui-tabs").filter({ has: tablist }).count(),
-    ).toBe(1);
-    expect(
-      await page
-        .getByRole("group", { name: "任务状态" })
-        .getByRole("button")
-        .allTextContents(),
-    ).toEqual(["全部", "进行中", "有问题", "已结束"]);
-    const selected = () =>
-      tablist.getByRole("tab", { selected: true }).textContent();
-    const view = () => new URL(page.url()).searchParams.get("view");
     const heading = () =>
       page.getByRole("heading", { level: 1 }).allTextContents();
-    await page.goto(`${w.origin}/?view=archive`);
-    await expect.poll(selected).toBe("解析待补");
-    expect(await heading()).toEqual(["任务"]);
-    expect(await tasks.getAttribute("aria-current")).toBe("page");
-    const more = page.getByRole("button", { name: "更多页面", exact: true });
-    for (const [item, id, name] of [
-      ["浏览器", "web", "浏览器"],
-      ["全部 Agent 会话", "agent", "Agent 会话"],
-      ["来源统计", "stats", "来源统计"],
+    const view = () => new URL(page.url()).searchParams.get("view");
+    for (const [id, name, back] of [
+      ["dups", "疑似重复", "task"],
+      ["stats", "来源统计", "set"],
     ] as const) {
       await page.goto(`${w.origin}/?view=${id}`);
       await expect.poll(heading).toEqual([name]);
-      expect(await tasks.getAttribute("aria-current")).toBe("page");
-      expect(await tablist.count()).toBe(0);
-      await page.getByRole("button", { name: "返回任务", exact: true }).click();
-      await expect.poll(selected).toBe("全部任务");
-      await more.click();
-      expect(await menuContent(page)).toEqual([
-        "浏览器",
-        "全部 Agent 会话",
-        "来源统计",
-      ]);
-      await page.getByRole("menuitem", { name: item, exact: true }).click();
-      await expect.poll(view).toBe(id);
-      await expect.poll(heading).toEqual([name]);
+      await page.locator(".ui-back").click();
+      await expect.poll(view).toBe(back);
     }
-    await page.goBack();
-    await expect.poll(view).toBe("task");
-    await tablist.getByRole("tab", { name: "解析待补" }).click();
-    await expect.poll(view).toBe("archive");
-    await page.goBack();
-    await expect.poll(selected).toBe("全部任务");
-    // “全部 Agent 会话” lists the ended ones too.
-    await more.click();
-    await page.getByRole("menuitem", { name: "全部 Agent 会话" }).click();
-    await expect
-      .poll(() => new URL(page.url()).searchParams.get("agentStatus"))
-      .toBe("all");
+    await page.goto(`${w.origin}/?view=dups`);
+    await expect.poll(heading).toEqual(["疑似重复"]);
+    expect(
+      await nav
+        .getByRole("button", { name: /^任务/u })
+        .getAttribute("aria-current"),
+    ).toBe("page");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -268,23 +224,23 @@ const runningTasks = (page: Page, running: () => number) =>
       : route.continue(),
   );
 
-it("writes “n 进行中 · m 解析待补” beside 任务, leaving out a zero", async () => {
+it("writes “n 进行中 · m 需处理” beside 任务, leaving out a zero", async () => {
   const w = await nextWorkspace();
   try {
     const page = w.page;
     let running = 1,
       issues = 12;
     await runningTasks(page, () => running);
-    // Only the sidebar's count is answered here; the tab's list is left alone.
-    await page.route("**/api/v1/query/archive*", async (route) => {
-      const body = route.request().postDataJSON() as {
-        request?: { operation?: string };
-      };
-      if (body.request?.operation !== "issue-count") return route.continue();
-      await route.fulfill({
-        json: { protocol_version: 1, result: { total_count: issues } },
-      });
-    });
+    await page.route("**/api/task-attention*", (route) =>
+      route.fulfill({
+        json: {
+          count: issues,
+          items: [],
+          incomplete: { count: 0 },
+          truncated: true,
+        },
+      }),
+    );
     await page.reload();
     const navigation = page.getByRole("complementary", { name: "主导航" });
     // While a task runs, the count sits after the turning ring, in the
@@ -297,7 +253,7 @@ it("writes “n 进行中 · m 解析待补” beside 任务, leaving out a zero
     };
     await expect
       .poll(() => tasks.textContent(), { timeout: 20_000 })
-      .toBe("任务1 进行中 · 12 解析待补");
+      .toBe("任务1 进行中 · 12 需处理");
     // The ring turns only for running work, and the count is the tasks'.
     expect(
       await navigation.locator(".navigation-task .progress-ring").count(),
@@ -305,11 +261,11 @@ it("writes “n 进行中 · m 解析待补” beside 任务, leaving out a zero
     running = 0;
     await expect
       .poll(() => tasks.textContent(), { timeout: 20_000 })
-      .toBe("任务12 解析待补");
+      .toBe("任务12 需处理");
     issues = 0;
     await page.reload();
     await page
-      .waitForResponse((r) => r.url().includes("/api/v1/query/archive"))
+      .waitForResponse((r) => r.url().includes("/api/task-attention"))
       .catch(() => undefined);
     await expect
       .poll(() => tasks.textContent(), { timeout: 20_000 })

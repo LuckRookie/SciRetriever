@@ -184,19 +184,10 @@ it("keeps parsing separate from document publication and reads existing verified
     ).toEqual(["vlm-engine"]);
     await page.goto(`${server.origin}/?view=task&task=${parseJob}`);
     await expect
-      .poll(
-        () =>
-          page
-            .getByRole("region", { name: "任务详情", exact: true })
-            .textContent(),
-        { timeout: 20_000 },
-      )
-      .toContain("各种解析方式的结果");
-    expect(
-      await page
-        .getByRole("button", { name: "打开解析 PDF结果", exact: true })
-        .count(),
-    ).toBe(0);
+      .poll(() => page.locator(".task-head .ui-outcome-result").textContent(), {
+        timeout: 20_000,
+      })
+      .toContain("已解析 1 篇");
     // Existing-version reading is independent of the now raw-only parsing boundary.
     const seeded = await env.build(env.parseRequest);
     await page.goto(
@@ -370,18 +361,10 @@ it.each([true, false])(
         // A fresh task page load can outlast the 1 s poll default.
         await expect
           .poll(
-            () =>
-              w.page
-                .getByRole("region", { name: "任务详情", exact: true })
-                .textContent(),
+            () => w.page.locator(".task-head .ui-outcome-result").textContent(),
             { timeout: 20_000 },
           )
-          .toContain("各种解析方式的结果");
-        expect(
-          await w.page
-            .getByRole("button", { name: "打开解析 PDF结果", exact: true })
-            .count(),
-        ).toBe(0);
+          .toContain("已解析 1 篇");
         const raw = (
           await w.env.app.rawParseStorage!.current(w.env.asset.asset_id)
         ).find((s) => s.profile === "vlm-engine")!.result!;
@@ -395,18 +378,10 @@ it.each([true, false])(
         ).toContain("The measured energy was 4.2 eV.");
         expect(w.env.parseCalls).toBe(w.setupCalls.parser);
       } else {
-        await expect
-          .poll(() =>
-            w.page
-              .getByRole("region", { name: "任务详情", exact: true })
-              .textContent(),
-          )
-          .toContain("生效后回到此任务重试");
+        const cause = w.page.getByRole("region", { name: "未成功的原因" });
+        await cause.waitFor();
         // The raw code only through “⋯ → 复制诊断信息” (design core rule 8).
-        const detail = w.page.getByRole("region", {
-          name: "任务详情",
-          exact: true,
-        });
+        const detail = w.page.locator(".task-page");
         expect(await detail.textContent()).not.toContain("agent-configuration");
         await w.page
           .context()
@@ -424,7 +399,7 @@ it.each([true, false])(
           await w.page.evaluate(() => navigator.clipboard.readText()),
         ).toContain("agent-configuration");
         await w.page
-          .getByRole("button", { name: "前往模型设置", exact: true })
+          .getByRole("button", { name: "前往设置", exact: true })
           .click();
         expect(new URL(w.page.url()).searchParams.get("setting")).toBe(
           "models",

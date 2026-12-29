@@ -1,46 +1,15 @@
 import { expect, it } from "vitest";
 import type { Page } from "playwright";
 import { nextWorkspace } from "./next-workspace-fixture.js";
+import { serveTasks, uuid } from "./task-page-fixture.js";
+import { RUNNING, watchedScene } from "./task-page-scenes.js";
 import { missingId } from "./processor-workspace-fixture.js";
 
-const JOB = "00000000-0000-4000-8000-0000000000b1";
 const LIVE = "session-live";
 const OTHER = "00000000-0000-0000-0000-000000009999";
 const TITLE = "A paper the Agent has open";
-/** A running 获取 PDF task over a scope, so only its detail names the paper. */
-const job = {
-  job_id: JOB,
-  status: "running",
-  selector: { goal: "pdf", selector: { kind: "all-pending" } },
-  created_at: "2026-12-23T01:00:00.000Z",
-};
-/** Answers the list, the task and the Browser: one paper of the task open there, one of no task, one still waiting. */
+/** The Browser as the page reads it: a paper of the task open there, one of no task, one still waiting. */
 async function runningInBrowser(page: Page) {
-  await page.route(/\/api\/tasks\?/u, (route) =>
-    route.fulfill({ json: { tasks: [job], next_cursor: null } }),
-  );
-  await page.route(`**/api/tasks/${JOB}*`, (route) =>
-    route.fulfill({
-      json: {
-        task: {
-          job,
-          start_requested: true,
-          targets: [
-            {
-              target_id: "target-1",
-              ordinal: 0,
-              literature_id: missingId,
-              stage: "acquiring",
-            },
-          ],
-          results: [],
-          skipped: [],
-          failures: [],
-          events: [],
-        },
-      },
-    }),
-  );
   // The fixture's own (empty) view is pushed over the event stream; muted,
   // the sessions below stay the only source.
   await page.addInitScript(() => {
@@ -93,37 +62,32 @@ async function runningInBrowser(page: Page) {
   });
 }
 
-/**
- * Page specs “任务与 Agent 会话”: a task that uses the Browser opens its
- * picture from its row and from its detail, and the way back is that task.
- */
-it("opens the picture from the row and the detail of the task that uses the Browser, and comes back to the task", async () => {
+/** Page specs “任务”: the row of a task that uses the Browser leads to its picture. */
+it("opens the paper the Agent has in the Browser from the task's row, and comes back to the row", async () => {
   const w = await nextWorkspace();
   try {
     const page = w.page;
+    await serveTasks(page, watchedScene(missingId));
     await runningInBrowser(page);
     await page.goto(`${w.origin}/?view=task`);
-    const row = page.locator(`[data-task-id="${JOB}"]`);
-    const watch = { name: "观看 Agent", exact: true } as const;
-    await row.getByRole("button", watch).click();
-    const viewer = page.getByRole("dialog", { name: "观看 Agent" });
-    await viewer.waitFor();
+    // One of the task's papers is open: not the waiting one nor another's.
+    const row = page.locator(`[data-outcome="${uuid(RUNNING)}"]`);
+    const watch = row.getByRole("button", { name: /^观看 Agent/u });
+    await watch.waitFor();
+    expect(await row.locator(".ui-outcome-result").textContent()).toBe(
+      "3 / 6 · 浏览器中 1 篇",
+    );
+    expect(
+      await page.getByRole("button", { name: /^观看 Agent/u }).count(),
+    ).toBe(1);
+    await watch.click();
     const address = () => new URL(page.url()).searchParams;
-    expect(address().get("view")).toBe("web");
-    await viewer.getByRole("button", { name: "返回会话列表" }).click();
-    await viewer.waitFor({ state: "detached" });
-    await page.getByRole("button", { name: "返回任务", exact: true }).click();
-    // The task it was opened from, with its papers in the Browser now: one
-    // of them, not the waiting one nor another task's.
-    const open = page
-      .getByRole("region", { name: "任务详情" })
-      .getByRole("region", { name: "正在使用浏览器" });
-    await open.waitFor();
-    expect(address().get("task")).toBe(JOB);
-    expect(await open.getByRole("listitem").count()).toBe(1);
-    expect(await open.innerText()).toContain(TITLE);
-    await open.getByRole("button", watch).click();
-    await viewer.waitFor();
+    await expect.poll(() => address().get("paper")).toBe("target-2");
+    expect(address().get("task")).toBe(uuid(RUNNING));
+    await page.locator(".browser-live").waitFor();
+    await page.locator(".ui-back").click();
+    await watch.waitFor();
+    expect(address().get("task")).toBeNull();
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

@@ -11,7 +11,7 @@ import { FIXTURE_LITERATURE } from "../../server/src/workbench/synthetic-fixture
 
 // Page specs “文献库”: the collected papers, the band over them, search
 // results with only-discovered papers, counts beyond 10,000 and the sorts
-// left there; “获取任务详情”: a citation expansion's rate-limited sources.
+// left there; “任务详情”: a citation expansion's rate-limited sources.
 
 const encode = (value: object) => encodeURIComponent(JSON.stringify(value));
 const query = (page: Page) =>
@@ -769,7 +769,10 @@ it("lists a citation expansion's rate-limited sources under the summary, with th
       },
     );
     await page.goto(new URL(`/?view=task&task=${task}`, page.url()).href);
-    const sources = page.getByRole("region", { name: "来源", exact: true });
+    const sources = page.getByRole("region", {
+      name: "来源状态",
+      exact: true,
+    });
     await sources.waitFor();
     const lines = await sources
       .locator(".citation-source-state")

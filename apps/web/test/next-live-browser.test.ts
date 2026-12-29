@@ -17,6 +17,8 @@ import {
 } from "./next-workspace-fixture.js";
 import { readerToLibrary, readerView } from "./reader-controls.js";
 import { readingAssets } from "./reading-assets-fixture.js";
+import { serveTasks, uuid } from "./task-page-fixture.js";
+import { RUNNING, watchedScene } from "./task-page-scenes.js";
 import { chromium, type Page } from "playwright";
 import { describe, expect, it } from "vitest";
 import { startSyntheticWorkbench } from "../../server/src/bootstrap/workbench.js";
@@ -98,7 +100,7 @@ describe("live workbench on the installed Cloak runtime", () => {
                 .poll(async () => {
                   return Number(
                     await page
-                      .locator(".browser-watch-header")
+                      .locator(".browser-live")
                       .getAttribute("data-observation-revision"),
                   );
                 })
@@ -116,22 +118,24 @@ describe("live workbench on the installed Cloak runtime", () => {
             return;
           }
         };
+        /** The task page of the paper the workbench has open, its tools unfolded. */
         const openWatch = async (page: Page) => {
-          await page
-            .locator("[data-session]")
-            .first()
-            .getByRole("button", { name: "观看 Agent", exact: true })
-            .click();
+          await page.goto(
+            `${workbench.origin}/?view=task&task=${uuid(RUNNING)}`,
+          );
           await page
             .getByRole("button", { name: "更多操作", exact: true })
             .click();
-          await page.getByRole("button", { name: /下载与采用 ·/ }).click();
         };
+        const files = (page: Page) =>
+          page.getByRole("region", { name: "下载的文件" });
+        const offered = (page: Page) => files(page).locator(":scope > div");
+        const scene = watchedScene(workbench.session.articleId);
         await desktop.setViewportSize({ width: 1440, height: 1000 });
         const errors: string[] = [];
         desktop.on("pageerror", (error) => errors.push(error.message));
         await loginWorkbenchPage(desktop, workbench.origin);
-        await desktop.goto(`${workbench.origin}/?view=web`);
+        await serveTasks(desktop, scene);
         await openWatch(desktop);
         // Viewing never observes (ADR 0042); the Agent's observation is what lists the
         // page's links and buttons, so take one here as the Agent would.
@@ -140,8 +144,7 @@ describe("live workbench on the installed Cloak runtime", () => {
           () =>
             // The live picture, and the Agent's first observation of the same page.
             document.querySelector(".browser-frame-wrap[data-painted]") &&
-            document.querySelector(".browser-document-title")?.textContent !==
-              "等待当前页面",
+            document.querySelector(".browser-address")?.textContent,
         );
         await desktop
           .getByRole("button", { name: "暂停 Agent", exact: true })
@@ -153,15 +156,9 @@ describe("live workbench on the installed Cloak runtime", () => {
           .toContain("人工操作中 · Agent 已暂停");
         await clickAcceptedAction(desktop, "Download PDF");
         await expect
-          .poll(
-            () =>
-              desktop.getByRole("button", { name: /下载与采用 ·/ }).innerText(),
-            {
-              timeout: 20_000,
-            },
-          )
-          .toContain("· 1");
-        expect(await desktop.locator(".browser-log").innerText()).toContain(
+          .poll(() => offered(desktop).count(), { timeout: 20_000 })
+          .toBe(1);
+        expect(await files(desktop).innerText()).toContain(
           "文件检查已通过，文章身份未验证",
         );
         const candidate = workbench.session.view().candidates[0]!;
@@ -171,14 +168,11 @@ describe("live workbench on the installed Cloak runtime", () => {
           ),
         ).toMatchObject({ state: "durable-ready", sha256: candidate.sha256 });
         await desktop
-          .getByRole("button", { name: "发布到当前文献", exact: true })
+          .getByRole("button", { name: "采用此文件", exact: true })
           .click();
         await expect
-          .poll(() => desktop.locator(".browser-log").innerText())
+          .poll(() => files(desktop).innerText())
           .toContain("已发布到当前文献");
-        await expect
-          .poll(() => desktop.locator(".browser-log").innerText())
-          .toContain("已获取候选文件");
         const published = workbench.session.view().candidates[0]!.publication!;
         expect(published.sha256).toBe(candidate.sha256);
         expect(
@@ -198,14 +192,8 @@ describe("live workbench on the installed Cloak runtime", () => {
         ).toBe(candidate.size_bytes);
         await clickAcceptedAction(desktop, "Capture response PDF");
         await expect
-          .poll(
-            () =>
-              desktop.getByRole("button", { name: /下载与采用 ·/ }).innerText(),
-            {
-              timeout: 20_000,
-            },
-          )
-          .toContain("· 2");
+          .poll(() => offered(desktop).count(), { timeout: 20_000 })
+          .toBe(2);
         // The desktop keeps working on the page while the second window opens: its
         // moves hold the idle hand-back, so the takeover is taken from an active controller.
         const desktopCanvas = desktop.locator("canvas.browser-frame");
@@ -221,8 +209,8 @@ describe("live workbench on the installed Cloak runtime", () => {
         mobile.setDefaultTimeout(20_000);
         await mobile.setViewportSize({ width: 390, height: 844 });
         mobile.on("pageerror", (error) => errors.push(error.message));
+        await serveTasks(mobile, scene);
         // Both pages share one authenticated browser session; re-login revokes its existing grants.
-        await mobile.goto(`${workbench.origin}/?view=web`);
         await openWatch(mobile);
         await mobile.waitForFunction(() =>
           document.querySelector(".browser-frame-wrap[data-painted]"),
@@ -246,19 +234,11 @@ describe("live workbench on the installed Cloak runtime", () => {
             .getByRole("button", { name: "Download PDF", exact: true })
             .isDisabled(),
         ).toBe(true);
-        await expect
-          .poll(() => mobile.locator(".browser-log").innerText())
-          .toContain("已获取候选文件");
+        await expect.poll(() => offered(mobile).count()).toBe(2);
         await clickAcceptedAction(mobile, "Unverified PDF");
         await expect
-          .poll(
-            () =>
-              mobile.getByRole("button", { name: /下载与采用 ·/ }).innerText(),
-            {
-              timeout: 20_000,
-            },
-          )
-          .toContain("· 3");
+          .poll(() => offered(mobile).count(), { timeout: 20_000 })
+          .toBe(3);
         const unverified = workbench.session.view().candidates.at(-1)!;
         expect(unverified.disposition).toBe("accepted");
         await mobile
@@ -266,25 +246,22 @@ describe("live workbench on the installed Cloak runtime", () => {
           .last()
           .click();
         await expect
-          .poll(() =>
-            mobile.getByRole("button", { name: /下载与采用 ·/ }).innerText(),
-          )
-          .toContain("· 2");
+          .poll(() => offered(mobile).count(), { timeout: 20_000 })
+          .toBe(2);
         expect(
           await workbench.application.execution!.transfers.recover(
             unverified.transfer_id,
           ),
         ).toBeNull();
-        expect(await mobile.getByRole("dialog").isVisible()).toBe(true);
         // A candidate's hash is not on the page (design core rule 8).
-        expect(await mobile.locator(".browser-log").innerText()).not.toContain(
+        expect(await mobile.locator(".browser-live").innerText()).not.toContain(
           candidate.sha256,
         );
 
         await mobile.keyboard.press("Escape");
-        await expect
-          .poll(() => mobile.locator(".browser-watch").count())
-          .toBe(0);
+        // Esc goes back to the list, the page given back first.
+        await mobile.locator(".ui-outcome").first().waitFor();
+        expect(workbench.session.view().control.controller_id).toBeNull();
         await openWatch(mobile);
         await mobile
           .getByRole("button", { name: "暂停 Agent", exact: true })
@@ -297,22 +274,19 @@ describe("live workbench on the installed Cloak runtime", () => {
         await mobile
           .getByRole("button", { name: "暂停会话", exact: true })
           .click();
-        await expect
-          .poll(() => mobile.locator(".browser-log").innerText())
-          .toContain("已暂停");
         await mobile
           .getByRole("button", { name: "继续会话", exact: true })
           .click();
         await mobile
-          .getByRole("button", { name: "取消会话", exact: true })
+          .getByRole("button", { name: "停止此文献", exact: true })
           .click();
         await mobile
-          .getByRole("dialog", { name: "取消当前浏览器会话？", exact: true })
-          .getByRole("button", { name: "取消会话", exact: true })
+          .getByRole("dialog", { name: "停止获取此文献的 PDF？", exact: true })
+          .getByRole("button", { name: "停止", exact: true })
           .click();
         await expect
-          .poll(() => mobile.locator(".browser-log").innerText())
-          .toContain("已取消");
+          .poll(() => mobile.locator(".browser-live").count())
+          .toBe(0);
         expect(workbench.session.view().candidates).toHaveLength(2);
         await workbench.close();
         workbench = await start();
@@ -323,20 +297,16 @@ describe("live workbench on the installed Cloak runtime", () => {
             .candidates.filter((item) => item.publication),
         ).toHaveLength(1);
         await loginWorkbenchPage(desktop, workbench.origin);
-        await desktop.goto(`${workbench.origin}/?view=web`);
         await openWatch(desktop);
         await expect
-          .poll(() =>
-            desktop.getByRole("button", { name: /下载与采用 ·/ }).innerText(),
-          )
-          .toContain("· 2");
+          .poll(() => offered(desktop).count(), { timeout: 20_000 })
+          .toBe(2);
         await desktop
           .getByRole("button", { name: "暂停 Agent", exact: true })
           .click();
-        await desktop
-          .locator(".browser-log .ui-card")
+        await offered(desktop)
           .filter({ hasText: "文件检查已通过，文章身份未验证" })
-          .getByRole("button", { name: "发布到当前文献", exact: true })
+          .getByRole("button", { name: "采用此文件", exact: true })
           .click();
         await expect
           .poll(
@@ -365,12 +335,6 @@ describe("live workbench on the installed Cloak runtime", () => {
               },
             }),
           );
-        await desktop
-          .getByRole("button", { name: "返回会话列表", exact: true })
-          .click();
-        await expect
-          .poll(() => desktop.locator(".browser-watch").count())
-          .toBe(0);
         await desktop
           .getByLabel("主导航", { exact: true })
           .getByRole("button", { name: /^文献库( \d+)?$/u })
@@ -442,11 +406,7 @@ describe("live workbench on the installed Cloak runtime", () => {
           candidate.sha256,
         );
         // Both pages share one authenticated browser session; re-login revokes its existing grants.
-        await mobile.goto(`${workbench.origin}/?view=web`);
         await openWatch(mobile);
-        await mobile
-          .getByRole("button", { name: "返回会话列表", exact: true })
-          .click();
         await mobile
           .getByRole("button", { name: "打开导航", exact: true })
           .click();

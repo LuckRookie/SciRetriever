@@ -14,107 +14,76 @@ import {
   taskBatches,
 } from "../src/app/data/intake-progress.js";
 import { createProgressStore } from "../src/app/data/progress.js";
-import { badgeTones } from "../src/app/components/status.js";
 
-it("keeps active tasks discoverable beyond a full history page and confirms cancellation without starting external work", async () => {
+type Env = Parameters<
+  NonNullable<NonNullable<Parameters<typeof nextWorkspace>[0]>["setup"]>
+>[0];
+const pdfTask = async (env: Env, key: string) =>
+  (
+    await env.app.jobService!.create({
+      target_kind: "selector",
+      goal: "pdf",
+      selector: {
+        kind: "literatures",
+        literature_ids: [env.parseRequest.literature_id],
+      },
+      policy_version: "react-history-fixture",
+      policy: { max_retries: 0 },
+      idempotency_key: key,
+    })
+  ).job_id;
+
+it("keeps a held task in sight above a long history, and starts, pauses and stops it only as asked", async () => {
   let activeId = "";
   const w = await nextWorkspace({
-    path: "/?view=task",
-    ready: ".tasks-page",
     setup: async (env) => {
-      const create = (key: string) =>
-        env.app.jobService!.create({
-          target_kind: "selector",
-          goal: "pdf",
-          selector: {
-            kind: "literatures",
-            literature_ids: [env.parseRequest.literature_id],
-          },
-          policy_version: "react-history-fixture",
-          policy: { max_retries: 0 },
-          idempotency_key: key,
-        });
-      activeId = (await create("old-active-react-task")).job_id;
-      for (let index = 0; index < 102; index++)
+      activeId = await pdfTask(env, "old-active-react-task");
+      for (let index = 0; index < 62; index++)
         await env.app.queue!.cancel(
-          (await create(`ended-react-task-${index}`)).job_id,
+          await pdfTask(env, `ended-react-task-${index}`),
         );
     },
   });
   try {
-    await w.page.getByRole("button", { name: "加载更多任务" }).waitFor();
-    expect(w.env.modelCalls).toBe(0);
-    await w.page.getByRole("button", { name: "加载更多任务" }).click();
-    await expect
-      .poll(() =>
-        w.page
-          .getByRole("status")
-          .filter({ hasText: "已显示 103 个任务" })
-          .count(),
-      )
-      .toBe(1);
-    await w.page.getByRole("button", { name: "进行中", exact: true }).click();
-    await expect
-      .poll(() =>
-        w.page
-          .getByRole("status")
-          .filter({ hasText: "已显示 1 个任务" })
-          .count(),
-      )
-      .toBe(1);
-    await w.page.getByRole("searchbox", { name: "筛选任务" }).fill(activeId);
-    // One paper: the task is named after it (page specs “任务与 Agent 会话”).
-    await w.page
-      .locator(`[data-task-id="${activeId}"] .task-open`)
-      .filter({ hasText: /^获取 PDF · (?!1 篇)/u })
-      .click();
-    const drawer = w.page.getByRole("region", { name: "任务详情" });
-    // Saved, never asked to start: 未启动 offers 启动 and 取消任务 only.
-    await drawer.getByText("未启动", { exact: true }).first().waitFor();
-    expect(
-      await drawer
-        .locator(".task-actions")
-        .first()
-        .getByRole("button")
-        .allTextContents(),
-    ).toEqual(["启动", "取消任务"]);
-    // Asked to start, it waits its turn as 排队中 and can be paused.
+    const page = w.page;
+    const status = async () => (await w.env.app.jobs!.getJob(activeId))?.status;
+    await page.goto(`${w.origin}/?view=task`);
+    const past = page.getByRole("region", { name: "已结束" }),
+      rows = past.locator(".ui-outcome");
+    await rows.first().waitFor();
+    const shown = await rows.count();
+    expect(shown).toBeLessThan(62);
+    await page.getByRole("button", { name: "更早的任务" }).click();
+    await expect.poll(() => rows.count()).toBeGreaterThan(shown);
+    // One paper: the task is named after it.
+    const row = page.locator(`[data-outcome="${activeId}"]`);
+    expect(await row.locator(".ui-outcome-name").textContent()).toMatch(
+      /^获取 PDF · (?!1 篇)/u,
+    );
+    // Saved, never asked to start.
+    expect(await row.locator(".ui-outcome-result").textContent()).toBe(
+      "未启动",
+    );
+    await row.getByRole("link").click();
+    const actions = page.locator(".task-head-actions");
+    await actions.getByRole("button", { name: "启动", exact: true }).waitFor();
+    // Asked to start, it waits its turn and can be paused.
     await w.env.app.jobs!.requestStart(activeId);
-    await drawer
-      .getByText("排队中", { exact: true })
-      .first()
-      .waitFor({ timeout: 20_000 });
-    await drawer.getByRole("button", { name: "暂停", exact: true }).click();
-    // Background work started here can outlast the 1 s poll default under Full load.
-    await expect
-      .poll(async () => (await w.env.app.jobs!.getJob(activeId))?.status, {
-        timeout: 20_000,
-      })
-      .toBe("paused");
-    await drawer.getByRole("button", { name: "继续", exact: true }).waitFor();
-    await drawer.getByText("已暂停", { exact: true }).first().waitFor();
-    await drawer.getByRole("button", { name: "取消任务", exact: true }).click();
-    expect((await w.env.app.jobs!.getJob(activeId))?.status).toBe("paused");
-    await w.page
-      .getByRole("dialog", { name: "取消此任务？" })
-      .getByRole("button", { name: "取消任务", exact: true })
+    await actions
+      .getByRole("button", { name: "暂停", exact: true })
+      .click({ timeout: 20_000 });
+    await expect.poll(status, { timeout: 20_000 }).toBe("paused");
+    await actions.getByRole("button", { name: "继续", exact: true }).waitFor();
+    await actions.getByRole("button", { name: "停止", exact: true }).click();
+    expect(await status()).toBe("paused");
+    await page
+      .getByRole("dialog", { name: "停止此任务？" })
+      .getByRole("button", { name: "停止", exact: true })
       .click();
-    // Background work started here can outlast the 1 s poll default under Full load.
-    await expect
-      .poll(async () => (await w.env.app.jobs!.getJob(activeId))?.status, {
-        timeout: 20_000,
-      })
-      .toBe("cancelled");
-    await expect
-      .poll(() => drawer.getByText("已取消", { exact: true }).count())
-      .toBeGreaterThan(0);
-    await w.page.reload();
-    await w.page
-      .getByRole("region", { name: "任务详情" })
-      .getByText("已取消", { exact: true })
-      .first()
-      .waitFor();
-    expect(new URL(w.page.url()).searchParams.get("task")).toBe(activeId);
+    await expect.poll(status, { timeout: 20_000 }).toBe("cancelled");
+    await page.reload();
+    await page.locator(".task-head").getByText("已取消").waitFor();
+    expect(new URL(page.url()).searchParams.get("task")).toBe(activeId);
     expect(w.env.modelCalls).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {
@@ -154,233 +123,60 @@ it("writes a time by design core rule 6: today the clock, this year the day, ear
   expect(shortTime("not a time", now)).toBe("时间未知");
 });
 
-/** A task as the list gives it; `papers` literature ids name what it works on. */
-const listed = (
-  n: number,
-  status: string,
-  papers: readonly string[],
-  extra: Record<string, unknown> = {},
-) => ({
-  job_id: `00000000-0000-4000-8000-0000000000${String(n).padStart(2, "0")}`,
-  status,
-  start_requested: false,
-  actor_label: "网页登录",
-  selector: {
-    goal: "pdf",
-    selector: { kind: "literatures", literature_ids: papers },
-  },
-  progress: { done: 0, total: papers.length },
-  created_at: new Date().toISOString(),
-  ...extra,
-});
-const others = (count: number) =>
-  Array.from(
-    { length: count },
-    (_, i) => `00000000-0000-4000-8000-00000000a${String(i).padStart(3, "0")}`,
-  );
-
-it("lists each state's word, names tasks after their paper or count, draws progress only for more than one item and hides a uniform 发起方", async () => {
-  let paper = "";
-  const w = await nextWorkspace({
-    path: "/?view=task",
-    ready: ".tasks-page",
-    setup: async (env) => {
-      paper = env.parseRequest.literature_id;
-    },
-  });
-  try {
-    const page = w.page;
-    const ten = others(10);
-    let tasks = [
-      listed(1, "queued", [paper]),
-      listed(2, "queued", ten, { start_requested: true }),
-      listed(3, "running", ten, {
-        progress: { done: 3, total: 10, published: 5 },
-      }),
-      listed(4, "paused", ten),
-      listed(5, "interrupted", ten),
-      listed(6, "failed", ten),
-      listed(7, "completed", ten, {
-        progress: { done: 10, total: 10, published: 10 },
-      }),
-      listed(8, "cancelled", ten),
-    ];
-    await page.route("**/api/tasks?*", (route) =>
-      route.fulfill({ json: { tasks, next_cursor: null } }),
-    );
-    await page.reload();
-    const row = (n: number) =>
-      page.locator(`.task-table [data-task-id="${listed(n, "", []).job_id}"]`);
-    await row(1).waitFor();
-    const words = [
-      "未启动",
-      "排队中",
-      "进行中",
-      "已暂停",
-      "已中断",
-      "失败",
-      "已完成",
-      "已取消",
-    ];
-    for (const [index, word] of words.entries())
-      expect(
-        await row(index + 1)
-          .locator(".ui-badge")
-          .textContent(),
-      ).toBe(word);
-    // One paper: its title once read; several: how many.
-    await expect
-      .poll(() => row(1).locator(".task-open").textContent())
-      .toMatch(/^获取 PDF · (?!1 篇)./u);
-    expect(await row(2).locator(".task-open").textContent()).toBe(
-      "获取 PDF · 10 篇",
-    );
-    // A one-item task has no progress bar; ten items have one.
-    expect(await row(1).locator(".task-progress-track").count()).toBe(0);
-    expect(await row(3).locator(".task-progress-track").count()).toBe(1);
-    expect(await row(3).textContent()).toContain("3/10");
-    // A parse over many papers: the published full texts after the count,
-    // left out when they are the count (page specs “任务”).
-    expect(await row(3).locator(".task-time").first().textContent()).toBe(
-      "3/10 · 全文 5",
-    );
-    expect(await row(7).textContent()).toContain("10/10");
-    expect(await row(7).textContent()).not.toContain("全文");
-    // Everyone was started from the same place: no 发起方 column.
-    const headers = () =>
-      page.locator(".task-table thead th").allTextContents();
-    expect(await headers()).toEqual(["任务", "进度", "状态", "开始"]);
-    // The start time is today's clock, the full time on hover.
-    const time = row(1).locator("time");
-    expect(await time.textContent()).toMatch(/^\d{2}:\d{2}$/u);
-    expect(await time.getAttribute("title")).toMatch(/\d{4}/u);
-    // Two places: the column comes back.
-    tasks = [
-      ...tasks.slice(0, 7),
-      listed(8, "cancelled", ten, { actor_label: "命令行" }),
-    ];
-    await page.getByRole("button", { name: "刷新任务", exact: true }).click();
-    await expect
-      .poll(headers)
-      .toEqual(["任务", "发起方", "进度", "状态", "开始"]);
-    expect(w.errors).toEqual([]);
-    // The detail writes it after its count too (its read carries
-    // progress.published), by the same rule.
-    const three = tasks[2]!;
-    await page.route(
-      (url) => url.pathname === `/api/tasks/${three.job_id}`,
-      (route) =>
-        route.request().method() === "GET"
-          ? route.fulfill({
-              json: {
-                task: {
-                  job: three,
-                  progress: three.progress,
-                  start_requested: true,
-                  targets: ten.map((id, i) => ({
-                    target_id: `target-${i}`,
-                    literature_id: id,
-                    ordinal: i,
-                    stage: i < 3 ? "completed" : "queued",
-                  })),
-                  results: [],
-                  skipped: [],
-                  failures: [],
-                  events: [],
-                },
-              },
-            })
-          : route.fallback(),
-    );
-    await row(3).locator(".task-open").click();
-    await expect
-      .poll(() => page.getByRole("region", { name: "任务详情" }).textContent())
-      .toContain("已处理 3 / 10 篇 · 全文 5");
-  } finally {
-    await w.close();
-  }
-}, 60000);
-
-/** Serve the detail as first read until `thaw`, so the panel goes stale. */
+/** The task's detail as it was, until thawed: another tab has moved it on. */
 async function freezeDetail(page: Page, id: string) {
-  let frozen: string | null = null,
-    on = true;
-  await page.route(`**/api/tasks/${id}`, async (route) => {
-    if (route.request().method() !== "GET" || !on) return route.fallback();
-    if (frozen === null) frozen = await (await route.fetch()).text();
-    return route.fulfill({
-      body: frozen,
-      contentType: "application/json",
-    });
+  const pattern = new RegExp(`/api/tasks/${id}\\?`, "u");
+  const held = new Map<string, string>();
+  await page.route(pattern, async (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.delete("client_id");
+    const known = held.get(url.search);
+    if (known)
+      return route.fulfill({ contentType: "application/json", body: known });
+    const response = await route.fetch();
+    held.set(url.search, await response.text());
+    return route.fulfill({ response });
   });
-  return {
-    thaw: async () => {
-      on = false;
-      await page.unroute(`**/api/tasks/${id}`);
-    },
-  };
+  return { thaw: () => page.unroute(pattern) };
 }
 
 it("says why a control was refused (processing-terminal, processing-resume-required) and reads the task again", async () => {
   let id = "";
   const w = await nextWorkspace({
-    path: "/?view=task",
-    ready: ".tasks-page",
     setup: async (env) => {
-      id = (
-        await env.app.jobService!.create({
-          target_kind: "selector",
-          goal: "pdf",
-          selector: {
-            kind: "literatures",
-            literature_ids: [env.parseRequest.literature_id],
-          },
-          policy_version: "react-conflict-fixture",
-          policy: { max_retries: 0 },
-          idempotency_key: "react-conflict-task",
-        })
-      ).job_id;
+      id = await pdfTask(env, "react-conflict-task");
     },
   });
   try {
     const page = w.page;
-    const drawer = page.getByRole("region", { name: "任务详情" });
-    const actions = () =>
-      drawer.locator(".task-actions").first().getByRole("button");
-    // The panel still shows 未启动 while the task was paused elsewhere.
+    const head = page.locator(".task-head"),
+      actions = () => head.locator(".task-head-actions > .ui-button");
+    // The page still shows 未启动 while the task was paused elsewhere.
     let freeze = await freezeDetail(page, id);
     await page.goto(`${w.origin}/?view=task&task=${id}`);
-    await drawer.getByText("未启动", { exact: true }).first().waitFor();
-    // Nobody started it: no time has been used.
-    expect(await drawer.locator(".task-summary-time").textContent()).toMatch(
-      /^未启动/u,
-    );
+    await head.getByRole("button", { name: "启动", exact: true }).waitFor();
     await w.env.app.queue!.pause(id);
     await freeze.thaw();
-    await drawer.getByRole("button", { name: "启动", exact: true }).click();
-    await drawer
-      .getByRole("status")
-      .filter({ hasText: "该任务需通过“继续”恢复" })
+    await head.getByRole("button", { name: "启动", exact: true }).click();
+    await page
+      .locator(".ui-toast", { hasText: "该任务需通过“继续”恢复" })
       .waitFor();
-    await drawer.getByText("已暂停", { exact: true }).first().waitFor();
-    expect(await actions().allTextContents()).toEqual(["继续", "取消任务"]);
-    // Then it ended elsewhere while the panel still offers 取消任务.
+    await head.getByRole("button", { name: "继续", exact: true }).waitFor();
+    // Then it ended elsewhere while the page still offers 停止.
     freeze = await freezeDetail(page, id);
     await page.reload();
-    await drawer.getByText("已暂停", { exact: true }).first().waitFor();
+    await head.getByRole("button", { name: "停止", exact: true }).waitFor();
     await w.env.app.queue!.cancel(id);
     await freeze.thaw();
-    await drawer.getByRole("button", { name: "取消任务", exact: true }).click();
+    await head.getByRole("button", { name: "停止", exact: true }).click();
     await page
-      .getByRole("dialog", { name: "取消此任务？" })
-      .getByRole("button", { name: "取消任务", exact: true })
+      .getByRole("dialog", { name: "停止此任务？" })
+      .getByRole("button", { name: "停止", exact: true })
       .click();
-    await drawer
-      .getByRole("status")
-      .filter({ hasText: "该任务已结束" })
-      .waitFor();
-    await drawer.getByText("已取消", { exact: true }).first().waitFor();
-    expect(await actions().count()).toBe(0);
+    await page.locator(".ui-toast", { hasText: "该任务已结束" }).waitFor();
+    await head.getByText("已取消", { exact: true }).waitFor();
+    // “更多” alone is left.
+    await expect.poll(() => actions().count()).toBe(1);
     expect(w.env.modelCalls).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {
@@ -448,7 +244,7 @@ const progressOf = (processed: number, total: number) => ({
   files: { uploaded: 0, existing: 0, conflicts: 0, pending: 0 },
 });
 
-it("words an open batch as “进行中” does, and counts all but a stopped sending (page specs “任务与 Agent 会话”)", () => {
+it("words an open batch as “进行中” does, and counts all but a stopped sending (page specs “任务”)", () => {
   const recognizing = openBatch(1, {
       file_items: 12,
       recognition: { state: "running", recognized: 5, total: 12 },
@@ -522,145 +318,3 @@ it("words an open batch as “进行中” does, and counts all but a stopped se
   store.fail(item, "导入失败");
   expect(runningBatchCount(all, store)).toBe(5);
 });
-
-it("lists the open batches on the task page before the tasks, opens a batch's page from its row, puts a stopped sending under 有问题 and counts the rest (Owner 2026-12-07: “列进任务页”)", async () => {
-  const w = await nextWorkspace({ path: "/?view=task", ready: ".tasks-page" });
-  try {
-    const page = w.page;
-    // Taken in for an Agent, discovering by topic, and a stopped sending.
-    const importing = openBatch(3, {
-        label: "我的文库",
-        origin: "mcp",
-        initiated_by: "local:mcp",
-        state: "running",
-        recognition: null,
-        progress: progressOf(120, 3475),
-      }),
-      discovering = openBatch(2, {
-        kind: "topic",
-        request: { query: "solid electrolyte" },
-        label: "固态电解质",
-        origin: "cli",
-        initiated_by: "local:cli",
-        state: "running",
-        file_items: 0,
-        recognition: null,
-      }),
-      stopped = openBatch(1, { label: "PhysRevB 等 3 个文件" });
-    const batches = [stopped, importing, dayBatch(4), discovering];
-    await page.route(
-      (url: URL) => url.pathname === "/api/v1/intake/batches/list",
-      (route) => {
-        const { states } = (
-          route.request().postDataJSON() as { request: { states: string[] } }
-        ).request;
-        return route.fulfill({
-          json: {
-            protocol_version: 1,
-            result: {
-              // The list's rows carry the two counts a summary leaves out.
-              items: batches
-                .filter((b) => states.includes(b.state))
-                .map((b) => ({
-                  ...b,
-                  full_text: {
-                    total: 0,
-                    obtained: 0,
-                    missing: 0,
-                    exhausted: 0,
-                  },
-                  estimates: { acquire_pdf: 0, parse: 0 },
-                })),
-              next_cursor: null,
-            },
-          },
-        });
-      },
-    );
-    await page.route("**/api/tasks?*", (route) =>
-      route.fulfill({ json: { tasks: [], next_cursor: null } }),
-    );
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.reload();
-    const rows = page.locator(".task-table tbody tr");
-    const row = (batch: IntakeBatchSummary) =>
-      page.locator(`.task-table [data-batch-id="${batch.batch_id}"]`);
-    const shown = () =>
-      rows.evaluateAll((list) =>
-        list.map((tr) => [
-          tr.querySelector(".task-open")?.textContent,
-          tr.querySelector(".task-col-progress")?.textContent,
-          tr.querySelector(".ui-badge")?.textContent,
-        ]),
-      );
-    const chip = (name: string) =>
-      page.locator(".tasks-toolbar").getByRole("button", { name, exact: true });
-    const count = page.locator(".tasks-count");
-    // 全部: newest first, named and worded as in “进行中”.
-    await expect.poll(shown).toEqual([
-      ["导入 · 我的文库", "120/3475", "正在入库"],
-      ["导入 · 固态电解质", "—", "正在发现"],
-      ["导入 · PhysRevB 等 3 个文件", "—", "已中断"],
-    ]);
-    expect(await count.textContent()).toBe("已显示 3 个任务");
-    // 已中断 in the failed colour, the rest in the running one.
-    expect(
-      await row(stopped).locator(".ui-badge").getAttribute("data-tone"),
-    ).toBe(badgeTones.failed);
-    expect(
-      await row(importing).locator(".ui-badge").getAttribute("data-tone"),
-    ).toBe(badgeTones.running);
-    // No 发起方 column for batches alone.
-    expect(
-      await page.locator(".task-table thead th").allTextContents(),
-    ).toEqual(["任务", "进度", "状态", "开始"]);
-    // Two in progress, beside 任务 and in the header; the stopped one not.
-    await expect
-      .poll(() =>
-        page
-          .getByRole("complementary", { name: "主导航" })
-          .locator(".navigation-count, .navigation-task-count")
-          .allTextContents(),
-      )
-      .toContain("2 进行中");
-    expect(await page.locator(".task-page .ui-page-count").textContent()).toBe(
-      "2 个进行中",
-    );
-    await chip("进行中").click();
-    await expect
-      .poll(() => shown().then((list) => list.map((r) => r[0])))
-      .toEqual(["导入 · 我的文库", "导入 · 固态电解质"]);
-    expect(await count.textContent()).toBe("已显示 2 个任务");
-    await chip("有问题").click();
-    await expect
-      .poll(() => shown().then((list) => list.map((r) => r[0])))
-      .toEqual(["导入 · PhysRevB 等 3 个文件"]);
-    await chip("已结束").click();
-    await page.getByText("尚无任务", { exact: true }).waitFor();
-    // The search finds a batch by its name.
-    await chip("全部").click();
-    await page.getByRole("searchbox", { name: "筛选任务" }).fill("固态");
-    await expect
-      .poll(() => shown().then((list) => list.map((r) => r[0])))
-      .toEqual(["导入 · 固态电解质"]);
-    expect(await count.textContent()).toBe("已显示 3 个任务，符合筛选 1 个");
-    await page.getByRole("searchbox", { name: "筛选任务" }).fill("");
-    // Narrow: the cards keep the batch rows.
-    await page.setViewportSize({ width: 600, height: 900 });
-    await row(importing).getByText("导入 · 我的文库").waitFor();
-    expect(await row(importing).isVisible()).toBe(true);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    // The row opens the batch's page, not the detail panel.
-    await row(importing).locator("td").nth(2).click();
-    await expect
-      .poll(() => new URL(page.url()).searchParams.get("session"))
-      .toBe(importing.batch_id);
-    expect(new URL(page.url()).searchParams.get("view")).toBe("disc");
-    expect(await page.getByRole("region", { name: "任务详情" }).count()).toBe(
-      0,
-    );
-    expect(w.errors).toEqual([]);
-  } finally {
-    await w.close();
-  }
-}, 60000);

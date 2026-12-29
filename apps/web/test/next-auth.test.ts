@@ -71,7 +71,7 @@ it.each(["no-preference", "reduce"] as const)(
         )
           violations.push(message.text());
       });
-      await page.goto(`${server.origin}/?view=web`);
+      await page.goto(`${server.origin}/?view=task`);
       await page.getByRole("heading", { name: "打开文献库" }).waitFor();
       // A single-library service: one box, no user name (page specs “登录”).
       await page.getByLabel("密码或 API key").waitFor();
@@ -123,10 +123,10 @@ it.each(["no-preference", "reduce"] as const)(
       await input.fill(WORKBENCH_TEST_PASSWORD);
       await page.getByRole("button", { name: "进入文献库" }).click();
       await page
-        .getByRole("heading", { level: 1, name: "浏览器", exact: true })
+        .getByRole("heading", { level: 1, name: "任务", exact: true })
         .waitFor();
       expect(new URL(page.url()).pathname).toBe("/");
-      expect(new URL(page.url()).searchParams.get("view")).toBe("web");
+      expect(new URL(page.url()).searchParams.get("view")).toBe("task");
       expect(
         await page.evaluate(() =>
           Object.values(localStorage).some((value) =>
@@ -149,12 +149,12 @@ it.each(["no-preference", "reduce"] as const)(
           new URL(response.url()).pathname === "/api/clients" &&
           response.status() === 201,
       );
-      await page.getByRole("button", { name: "刷新会话" }).click();
+      // The page's own next read finds that out and takes a new grant.
       await reattached;
       await page
-        .getByRole("heading", { level: 1, name: "浏览器", exact: true })
+        .getByRole("heading", { level: 1, name: "任务", exact: true })
         .waitFor();
-      expect(new URL(page.url()).searchParams.get("view")).toBe("web");
+      expect(new URL(page.url()).searchParams.get("view")).toBe("task");
       expect(errors).toEqual([]);
       expect(violations).toEqual([]);
     } finally {

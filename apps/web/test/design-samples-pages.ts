@@ -20,109 +20,6 @@ const reader = (mode: string) => (ids: DesignSampleIds) =>
   `/?literature=${ids.literature}&reader=${mode}`;
 const query = (value: object) => encodeURIComponent(JSON.stringify(value));
 const stepNames = ["范围", "算子", "规范", "确认"];
-/** Two acquisition tasks: one still running, one finished last night. */
-function sampleSessions(literature: string) {
-  const session = (
-    id: string,
-    operation: string,
-    title: string,
-    phase: string,
-    queued: string,
-    extra: object = {},
-  ) => ({
-    session_id: id,
-    article_id: literature,
-    generation: 1,
-    phase,
-    operation_id: operation,
-    title,
-    queued_at: queued,
-    ...extra,
-  });
-  const now = "2026-10-26T06:02:00.000Z",
-    night = "2026-10-25T13:30:00.000Z";
-  // What ran before the Agent: an API miss and a public-site miss.
-  const tried = (at: string) => [
-    {
-      stage: "publisher-api",
-      source: "elsevier",
-      started_at: at,
-      finished_at: at,
-      requested: true,
-      result: "miss",
-    },
-    {
-      stage: "public-web",
-      source: "doi-landing",
-      started_at: at,
-      finished_at: at,
-      requested: true,
-      result: "miss",
-    },
-  ];
-  return [
-    session(
-      "s-1",
-      "op-now",
-      "[样例] Synthetic spectra under humid storage",
-      "deciding",
-      now,
-      { prior_attempts: tried(now) },
-    ),
-    session(
-      "s-2",
-      "op-now",
-      "[样例] A quiet atlas of synthetic spectra and evidence",
-      "downloading",
-      now,
-    ),
-    session(
-      "s-3",
-      "op-now",
-      "[样例] Interface diffusion in fictional oxide cells",
-      "queued",
-      now,
-    ),
-    session(
-      "s-4",
-      "op-now",
-      "[样例] Thermal recovery of imaginary halide electrolytes",
-      "closed",
-      now,
-      {
-        closed_at: "2026-10-26T06:09:00.000Z",
-        outcome: { kind: "published", code: "published" },
-      },
-    ),
-    session(
-      "s-5",
-      "op-night",
-      "[样例] Moisture-stable argyrodites in a sample world",
-      "closed",
-      night,
-      {
-        closed_at: "2026-10-25T13:41:00.000Z",
-        outcome: { kind: "published", code: "published" },
-      },
-    ),
-    session(
-      "s-6",
-      "op-night",
-      "[样例] Catholyte interfaces for synthetic lithium metal",
-      "closed",
-      night,
-      {
-        closed_at: "2026-10-25T13:44:00.000Z",
-        outcome: { kind: "retained", code: "browser-flow-stopped" },
-        stop: {
-          reason: "blocked",
-          explanation:
-            "页面要求机构登录，当前会话没有可用的访问权限，未获取 PDF。",
-        },
-      },
-    ),
-  ];
-}
 /**
  * Folds “进行中” to its chip: the fixture keeps two archive runs going, and
  * the open area at the bottom right covers the controls a sample presses.
@@ -1003,7 +900,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "tasks",
     name: "任务 · 列表",
     route: route("task"),
-    ready: ".task-table",
+    ready: ".ui-outcome",
   },
   {
     id: "navigation-processing",
@@ -1015,58 +912,31 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "task-detail",
     name: "任务 · 详情",
     route: (ids) => `/?view=task&task=${ids.task}`,
-    ready: '[aria-label="任务详情"]',
+    ready: ".task-head",
   },
   {
     id: "task-detail-archive",
     name: "任务 · 解析全文的步骤",
     route: (ids) => `/?view=task&task=${ids.archiveTask}`,
-    interaction: "滚到解析全文的步骤",
-    prepare: async (p) => {
-      await p.locator(".task-run-steps").first().scrollIntoViewIfNeeded();
-    },
-    ready: ".task-run-steps",
+    ready: ".step-table",
   },
   {
     id: "task-detail-pdf",
-    name: "任务 · 获取 PDF 总结",
+    name: "任务 · 获取 PDF 的过程",
     route: (ids) => `/?view=task&task=${ids.pdfTask}`,
-    ready: ".task-split",
-  },
-  {
-    id: "task-detail-pdf-channels",
-    name: "任务 · 获取 PDF 按渠道",
-    route: (ids) => `/?view=task&task=${ids.pdfTask}`,
-    interaction: "展开渠道表现",
-    prepare: async (p) => {
-      await foldProgress(p);
-      await p.getByRole("button", { name: "渠道表现", exact: true }).click();
-    },
-    ready: ".source-bars",
-  },
-  {
-    id: "task-detail-pdf-table",
-    name: "任务 · 获取 PDF 表格",
-    route: (ids) => `/?view=task&task=${ids.pdfTask}`,
-    interaction: "展开渠道表现并切到表格",
-    prepare: async (p) => {
-      await foldProgress(p);
-      await p.getByRole("button", { name: "渠道表现", exact: true }).click();
-      await p.getByRole("tab", { name: "表格" }).first().click();
-    },
-    ready: ".source-results-table",
+    ready: ".paper-process",
   },
   {
     id: "task-detail-metadata",
     name: "任务 · 主题发现按来源",
     route: (ids) => `/?view=task&task=${ids.metadataTask}`,
-    ready: ".source-results-empty",
+    ready: ".step-table[data-discovery]",
   },
   {
     id: "task-detail-metadata-running",
     name: "任务 · 主题发现进行中",
     route: (ids) => `/?view=task&task=${ids.metadataRunningTask}`,
-    ready: ".source-running",
+    ready: ".task-head",
   },
   {
     id: "task-detail-citation-sources",
@@ -1156,80 +1026,24 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     id: "source-statistics",
     name: "任务 · 来源统计",
     route: route("stats"),
-    ready: ".task-page .source-statistics",
+    ready: ".source-statistics",
   },
   {
-    id: "agents",
-    name: "任务 · Agent 会话",
-    route: route("agent"),
-    ready: ".task-page .agent-session-list",
-  },
-  {
-    id: "agent-detail",
-    name: "任务 · Agent 会话原样记录",
-    route: (ids) => `/?view=agent&agentSession=${ids.agent}`,
+    id: "model-record",
+    name: "任务 · 模型原始记录",
+    route: (ids) => `/?view=task&task=${ids.archiveTask}`,
+    interaction: "展开模型原始记录的第一条",
+    prepare: async (p) => {
+      await p.getByRole("button", { name: "模型原始记录" }).click();
+      await p.locator(".model-record-session").first().click();
+    },
     ready: '[aria-label="会话记录"]',
   },
   {
-    id: "browser",
-    name: "任务 · 浏览器（离线未启动）",
-    route: route("web"),
-    ready: ".task-page.browser-page .task-subpage",
-  },
-  {
-    id: "browser-sessions",
-    name: "任务 · 浏览器会话分组",
-    route: route("web"),
-    interaction: "注入两个获取任务的合成会话",
-    // No real browser runs in the sample library; only the session list in the
-    // view is synthetic, so the card's look can be checked without network use.
-    prepare: async (p, ids) => {
-      await p.route(
-        (url) => url.pathname === "/api/view",
-        async (request) => {
-          const response = await request.fetch();
-          const view = (await response.json()) as Record<string, unknown>;
-          await request.fulfill({
-            response,
-            json: {
-              ...view,
-              sessions: sampleSessions(ids.literature),
-            },
-          });
-        },
-      );
-      // The sample server pushes its real (empty) view over the event stream;
-      // mute those pushes so the synthetic list stays the only source.
-      await p.addInitScript(() => {
-        const add = EventSource.prototype.addEventListener;
-        EventSource.prototype.addEventListener = function (
-          this: EventSource,
-          type: string,
-          ...rest: unknown[]
-        ) {
-          if (type === "view") return;
-          return (add as (...args: unknown[]) => void).call(
-            this,
-            type,
-            ...rest,
-          );
-        } as typeof add;
-      });
-      await p.reload({ waitUntil: "domcontentloaded" });
-      await p.locator(".browser-sessions .ui-card").first().waitFor();
-      await foldProgress(p);
-      for (const trigger of await p
-        .locator('[aria-label="已结束"] .ui-disclosure-trigger')
-        .all())
-        await trigger.click();
-    },
-    ready: ".browser-sessions .ui-card",
-  },
-  {
     id: "archive-issues",
-    name: "任务 · 解析待补",
+    name: "任务 · 整理未完成",
     route: route("archive"),
-    ready: '.task-page.archive-page [aria-label="需处理的问题列表"]',
+    ready: '[aria-label="需处理的问题列表"]',
   },
   ...[
     "账号",

@@ -43,6 +43,13 @@ async function servedTask(
     selector: { kind: "literatures", literature_ids: ids },
   });
   const page = w.page;
+  const summaryOf = (summary: Json): Json => ({
+    ...summary,
+    status: fake.status,
+    ...(fake.status === "completed"
+      ? { finished_at: new Date().toISOString() }
+      : {}),
+  });
   const stand = (job: Json): Json => ({
     ...job,
     status: fake.status,
@@ -53,6 +60,7 @@ async function servedTask(
     },
     ...(fake.status === "paused" ? { pause_reason: "parser-unavailable" } : {}),
     progress: fake.progress,
+    ...(job.summary ? { summary: summaryOf(job.summary as Json) } : {}),
   });
   await page.route(
     (url) => url.pathname === "/api/tasks",
@@ -82,6 +90,9 @@ async function servedTask(
       Object.assign(value.task, {
         job,
         progress: fake.progress,
+        ...(value.task.summary
+          ? { summary: summaryOf(value.task.summary as Json) }
+          : {}),
         ...(job.pause_reason ? { pause_reason: job.pause_reason } : {}),
         targets: fake.targets.map((target, i) => ({
           ...first,
@@ -197,10 +208,9 @@ it("follows one paper from its PDF to its translation in 进行中, 打开 once 
       history.pushState(null, "", `?view=task&task=${task}`);
       dispatchEvent(new PopStateEvent("popstate"));
     }, id);
-    const panel = page.getByRole("region", { name: "任务详情" });
-    await panel
+    const head = page.locator(".task-head");
+    await head
       .getByText("全文可读，正在翻译 12 / 40 段")
-      .first()
       .waitFor({ timeout: 20_000 });
     await shot(page, "task-one-translating");
     await page.goBack();
@@ -247,12 +257,12 @@ it("counts many papers in both lanes, and waits for the parsing service in words
     await page.goto(`${w.origin}/?view=task`);
     const count = "全文 8 · 已译 5 / 20";
     await expect.poll(() => said(page), { timeout: 20_000 }).toContain(count);
-    const row = page.locator("[data-task-id]").first();
+    const row = page.locator("[data-outcome]").first();
     await expect.poll(() => row.innerText()).toContain(count);
     await shot(page, "tasks-many");
-    await row.getByRole("button").first().click();
-    const panel = page.getByRole("region", { name: "任务详情" });
-    await panel.locator(".task-summary-headline").getByText(count).waitFor();
+    await row.getByRole("link").click();
+    const head = page.locator(".task-head");
+    await head.getByText(count).waitFor();
     await shot(page, "task-many-detail");
 
     // The service stops: the task waits, nothing failed.
@@ -260,10 +270,7 @@ it("counts many papers in both lanes, and waits for the parsing service in words
     const note = "解析服务没有运行，恢复后自动继续";
     await expect.poll(() => said(page), { timeout: 20_000 }).toContain(note);
     expect(await said(page)).not.toContain("失败");
-    await panel.getByText(note).waitFor({ timeout: 20_000 });
-    await expect
-      .poll(() => row.innerText(), { timeout: 20_000 })
-      .toContain("等待解析服务");
+    await head.getByText(note).waitFor({ timeout: 20_000 });
     await shot(page, "task-parser-paused");
     await said(page);
     await item(page).getByRole("button", { name: "前往设置" }).click();

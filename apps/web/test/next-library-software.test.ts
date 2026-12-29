@@ -201,13 +201,11 @@ it("marks a software item “代码” on its row and in the table's material co
 }, 90_000);
 
 /**
- * Page specs “获取任务详情”: the software item is one row “跳过 · 代码，不找
- * PDF” with no channel line; the block's sentence adds “跳过 1 篇（代码）”;
- * the split and the reasons count the other paper only. The events are the
- * ones production writes: the paper's attempt and PDF result, and the
- * software item's skip before any channel.
+ * Page specs “任务详情” over the events production writes: a paper's attempt
+ * and PDF result, and a software item's skip before any source. The skipped
+ * item is told apart, and not as one whose PDF was not found.
  */
-it("writes a skipped software item apart in a PDF task's details: its own row, “跳过 1 篇（代码）”, outside the split", async () => {
+it("tells a skipped software item apart in a PDF task", async () => {
   let job = "";
   const w = await nextWorkspace({
     setup: async (env) => {
@@ -268,6 +266,12 @@ it("writes a skipped software item apart in a PDF task's details: its own row, �
           result: "miss",
         },
       });
+      await event("attempt-skipped", {
+        target_id: paper.target_id,
+        attempt_id: randomUUID(),
+        failure: { code: "pdf-unavailable" },
+        skipped_reason: null,
+      });
       await event("pdf-source-result", {
         target_id: paper.target_id,
         result: {
@@ -289,47 +293,22 @@ it("writes a skipped software item apart in a PDF task's details: its own row, �
     const page = w.page;
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(`${w.origin}/?view=task&task=${job}`);
-    const panel = page.getByRole("region", { name: "任务详情" });
-    const papers = panel.getByRole("region", { name: "逐篇结果" });
-    await papers.waitFor({ timeout: 20_000 });
-    expect(await panel.locator(".task-summary-headline").innerText()).toBe(
-      "已获取 0 篇 PDF，未获取 1 篇，跳过 1 篇（代码）",
-    );
-    // The split and its legend count the paper alone.
-    const split = panel.locator(".task-split");
-    expect(await split.getAttribute("aria-label")).toBe("未获取 1 篇");
-    expect(await split.locator("i").count()).toBe(1);
-    expect(
-      await split
-        .locator("i[data-missed]")
-        .evaluate((el) => (el as HTMLElement).style.width),
-    ).toBe("100%");
-    expect(await panel.locator(".task-split-legend").innerText()).toMatch(
-      /^未获取\s*1$/u,
-    );
-    const facts = await panel.locator(".task-summary-facts").innerText();
-    expect(facts).toMatch(/未获取的原因\s*各渠道均未获取 1 篇$/u);
-    // One row each; the software item's has no channel line.
-    const rows = papers.getByRole("listitem");
-    expect(await rows.count()).toBe(2);
-    const software = rows.filter({ hasText: SOFTWARE });
+    const result = page.locator(".task-head .ui-outcome-result");
+    await result.waitFor({ timeout: 20_000 });
     await expect
-      .poll(() => software.locator(".task-paper-outcome").innerText())
-      .toBe("跳过 · 代码，不找 PDF");
-    expect(await software.locator(".task-paper-path").count()).toBe(0);
-    const paper = rows.filter({ hasText: PAPER });
-    expect(await paper.locator(".task-paper-outcome").innerText()).toBe(
-      "未获取 · 各渠道均未获取",
-    );
-    expect(await paper.locator(".task-paper-path").count()).toBe(1);
-    // The skip itself, under “未处理”, in the same words.
-    await panel
-      .getByRole("button", { name: "未处理 1 项", exact: true })
-      .click();
-    await panel
-      .getByText("跳过 · 代码，不找 PDF", { exact: true })
-      .nth(1)
-      .waitFor();
+      .poll(() => result.innerText())
+      .toBe("没找到 PDF 1 篇 · 跳过 1 篇");
+    // The one not found comes first, and its process says who was asked.
+    const papers = page.locator(".paper-list li");
+    await expect.poll(() => papers.count()).toBe(2);
+    expect(await papers.first().innerText()).toContain(PAPER);
+    const process = page.locator(".paper-process");
+    await process.getByText("各来源都没有这篇的 PDF").waitFor();
+    expect(await process.innerText()).toContain("DOI 落地页");
+    const software = papers.filter({ hasText: SOFTWARE });
+    expect(await software.innerText()).toContain("跳过");
+    await software.getByRole("button").click();
+    await process.getByText("代码，不找 PDF").waitFor();
     const shots = await mkdtemp(join(tmpdir(), "sciretriever-software-task-"));
     await page.screenshot({ path: join(shots, "task-detail-software.png") });
     console.info(`Software task screenshot: ${shots}`);

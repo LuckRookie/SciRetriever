@@ -148,10 +148,10 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       const pageErrors: string[] = [];
       ui.on("pageerror", (error) => pageErrors.push(error.message));
       await loginWorkbenchPage(ui, origin);
-      await ui.goto(`${origin}/?view=web`);
+      await ui.goto(`${origin}/?view=task`);
       await expect
         .poll(() => ui.locator("main").textContent())
-        .toContain("尚无使用中的会话");
+        .toContain("尚无任务");
       expect(
         (
           await workbench.application.library.detail(
@@ -393,7 +393,9 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       await ui.locator(".reader-information .reader-fields").first().waitFor();
       await readerToLibrary(ui);
       // The second paper, never given a PDF, is a candidate (ADR 0067 §3, §4).
-      await ui.getByRole("button", { name: "候选 1 篇", exact: true }).click();
+      await ui
+        .getByRole("button", { name: "文献池 1 篇", exact: true })
+        .click();
       await ui
         .locator(
           `[data-literature-id="${SECOND_LITERATURE.literature_id}"] .paper-open`,
@@ -401,12 +403,10 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         .dblclick();
       await readerPanel(ui);
       await ui.locator(".reader-information .reader-fields").first().waitFor();
-      // 浏览器 opens from the task page's “⋯” (page specs “任务与 Agent 会话”).
       await (await readerNavigation(ui))
         .getByRole("button", { name: /^任务/u })
         .click();
-      await ui.getByRole("button", { name: "更多页面", exact: true }).click();
-      await ui.getByRole("menuitem", { name: "浏览器", exact: true }).click();
+      await ui.getByRole("heading", { level: 1, name: "任务" }).waitFor();
       expect(completionRun).not.toHaveBeenCalled();
       completionRun.mockRestore();
       expect(

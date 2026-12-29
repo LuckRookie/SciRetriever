@@ -148,14 +148,15 @@ it(
       const job = (await w.env.app.jobs!.listJobs()).find(
         (job) => job.status === "running",
       )!;
-      await page.goto(`${w.origin}/?view=agent`);
-      const session = page
-        .locator(".agent-session-list")
+      await page.goto(`${w.origin}/?view=task&task=${job.job_id}`);
+      // What the model is told and says, at the end of the paper's process.
+      await page.getByRole("button", { name: "模型原始记录" }).click();
+      await page
+        .locator(".model-record")
         .getByRole("button")
         .filter({ hasText: "文献总结" })
-        .first();
-      await session.waitFor();
-      await session.click();
+        .first()
+        .click({ timeout: 20_000 });
       const conversation = page.getByRole("list", {
         name: "会话记录",
         exact: true,
@@ -179,19 +180,12 @@ it(
       await expect
         .poll(() => conversation.textContent(), { timeout: 20_000 })
         .toContain("A synthetic finding.");
-      await page.getByRole("button", { name: "所属任务", exact: true }).click();
-      const task = page.getByRole("region", {
-        name: "逐篇运行过程",
-        exact: true,
-      });
-      // Each paper's row states its result (1dd29738: “完成”, not the
-      // per-step “新计算完成” of the old activity list).
-      await task
-        .locator(".task-paper-outcome")
-        .getByText("完成", { exact: true })
-        .waitFor();
-      expect(await task.innerText()).toContain("网页登录 · ");
-      expect(await task.innerText()).not.toContain("web-session:");
+      const head = page.locator(".task-head");
+      await expect
+        .poll(() => head.innerText(), { timeout: 20_000 })
+        .toContain("已处理 1 项");
+      expect(await head.innerText()).toContain("本人发起");
+      expect(await head.innerText()).not.toContain("web-session:");
       await capture("task-result");
       await page.goto(`${w.origin}/?view=ext`);
       const runs = page.getByRole("region", {

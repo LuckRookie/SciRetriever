@@ -9,6 +9,8 @@ import {
   parseDurableCandidate,
   parseLiteratureCurrentFacts,
 } from "@sciretriever/contracts";
+import { serveTasks, uuid } from "./task-page-fixture.js";
+import { RUNNING, watchedScene } from "./task-page-scenes.js";
 import { createBrowserArticleFlow } from "../../server/src/browser/article-flow.js";
 import { BrowserCaptureBatch } from "../../server/src/browser/capture-batch.js";
 import { BrowserObservationStore } from "../../server/src/browser/observation.js";
@@ -16,7 +18,7 @@ import { ProductionWorkbenchSession } from "../../server/src/workbench/productio
 import { startWorkbenchHttp } from "../../server/src/workbench/http.js";
 import { FIXTURE_LITERATURE } from "../../server/src/workbench/synthetic-fixture.js";
 
-it("selects the correct live article, explicitly returns control on close, while another article downloads and retains its file", async () => {
+it("shows each paper of a task its own live page, gives control back on changing the paper, and keeps the codes for the diagnostics", async () => {
   const aId = FIXTURE_LITERATURE.literature_id;
   const bId = "00000000-0000-0000-0000-000000000003";
   const metadata = parseLiteratureCurrentFacts({
@@ -121,30 +123,28 @@ it("selects the correct live article, explicitly returns control on close, while
     const page = await context.newPage();
     page.on("pageerror", (error) => failures.push(error.message));
     await loginWorkbenchPage(page, http.origin);
-    await page.goto(`${http.origin}/?view=web`);
-    await expect
-      .poll(
-        () =>
-          page
-            .locator(".browser-sessions [data-session]")
-            .getByRole("button", { name: "观看 Agent", exact: true })
-            .count(),
-        { timeout: 20000 },
-      )
-      .toBe(2);
-    expect(
-      await page
-        .getByRole("button", { name: "暂停 Agent", exact: true })
-        .count(),
-    ).toBe(0);
-    await page
-      .locator('[data-session="web-session-a"]')
-      .getByRole("button", { name: "观看 Agent", exact: true })
-      .click();
-    await expect
-      .poll(() => page.locator(".browser-document-title").textContent())
-      .toBe("Synthetic article A");
-    await page.getByText("更多操作", { exact: true }).click();
+    const scene = watchedScene(aId),
+      papers = scene.details![uuid(RUNNING)]!.papers!;
+    await serveTasks(page, {
+      ...scene,
+      details: {
+        ...scene.details,
+        [uuid(RUNNING)]: {
+          ...scene.details![uuid(RUNNING)]!,
+          papers: papers.map((one, n) =>
+            n === 1 ? { ...one, literature_id: bId } : one,
+          ),
+        },
+      },
+    });
+    await page.goto(`${http.origin}/?view=task&task=${uuid(RUNNING)}`);
+    const shown = (title: string) =>
+      page.locator(`.browser-address[title="${title}"]`).waitFor();
+    const paper = (n: number) => page.locator(".paper-list li").nth(n);
+    await shown("Synthetic article A");
+    expect(await paper(1).textContent()).toContain("Agent 正在操作");
+    const tools = page.getByRole("button", { name: "更多操作", exact: true });
+    await tools.click();
     await page.getByRole("button", { name: "暂停 Agent", exact: true }).click();
     await expect
       .poll(() => page.locator(".browser-control-note").textContent())
@@ -155,37 +155,17 @@ it("selects the correct live article, explicitly returns control on close, while
     await dispatched;
     b.transferStarted("web-transfer-b");
     expect(await step).toMatchObject({ kind: "suspended" });
-    await expect
-      .poll(() => page.locator('[data-session="web-session-b"]').textContent())
-      .toContain("下载中");
     await page
       .getByLabel("对当前文献的指导", { exact: true })
       .fill("This draft only belongs to article A.");
-    await page
-      .getByRole("button", { name: "返回会话列表", exact: true })
-      .click();
-    await expect
-      .poll(() => workbench.view().control.controller_id)
-      .not.toBe(client);
-    await page
-      .locator('[data-session="web-session-b"]')
-      .getByRole("button", { name: "观看 Agent", exact: true })
-      .click();
-    await expect
-      .poll(() => page.locator(".browser-document-title").textContent())
-      .toBe("Synthetic article B");
+    await paper(1).getByRole("button").click();
+    await shown("Synthetic article B");
+    await tools.click();
     expect(
       await page.getByLabel("对当前文献的指导", { exact: true }).inputValue(),
     ).toBe("");
-    await expect
-      .poll(() => page.locator(".browser-log").textContent())
-      .toContain("下载中");
-    expect(
-      await page.locator(".browser-log > .ui-description").textContent(),
-    ).toContain("29 次模型调用");
-    expect(
-      await page.locator(".browser-log > .ui-description").textContent(),
-    ).not.toContain("次动作");
+    const live = page.locator(".browser-live");
+    expect(await live.textContent()).toContain("剩余 29 次模型调用");
     await expect
       .poll(() => workbench.view().control.controller_id)
       .not.toBe(client);
@@ -218,56 +198,32 @@ it("selects the correct live article, explicitly returns control on close, while
     );
     b.candidateReady();
     expect(await b.step()).toMatchObject({ kind: "candidate", candidate });
-    await b.close({ kind: "retained", code: "publication-disk-full" });
-    await page.getByRole("button", { name: /下载与采用 · 1/ }).click();
-    await expect
-      .poll(() => page.locator(".browser-log .ui-card").count())
-      .toBe(1);
-    // A platform failure reads “错误”; its code is not on the page but in
-    // “更多操作 → 复制诊断信息” (design core rule 8).
-    await expect
-      .poll(() => page.locator(".browser-log").textContent())
-      .toContain("流程停止：错误");
-    expect(await page.locator(".browser-log").textContent()).not.toContain(
-      "publication-disk-full",
-    );
-    expect(await page.locator(".browser-log").textContent()).not.toContain(
-      candidate.sha256,
-    );
+    const files = page.getByRole("region", { name: "下载的文件" });
+    await files.waitFor();
+    expect(await files.locator(":scope > div").count()).toBe(1);
+    // Ids and codes are not on the page but in “更多操作 → 复制诊断信息”
+    // (design core rule 8).
+    expect(await live.textContent()).not.toContain(candidate.sha256);
     await page
       .context()
       .grantPermissions(["clipboard-read", "clipboard-write"], {
         origin: new URL(page.url()).origin,
       });
-    await page.getByText("更多操作", { exact: true }).click();
-    await page
-      .getByRole("dialog")
+    await live
       .getByRole("button", { name: "复制诊断信息", exact: true })
       .click();
     await page.locator(".ui-toast", { hasText: "已复制诊断信息" }).waitFor();
     const copied = await page.evaluate(() => navigator.clipboard.readText());
-    expect(copied).toContain("publication-disk-full");
     expect(copied).toMatch(/^session_id: \S+$/mu);
     expect(copied).toContain(`sha256 ${candidate.sha256}`);
-    await page
-      .getByRole("button", { name: "返回会话列表", exact: true })
-      .click();
-    await page
-      .locator('[data-session="web-session-a"]')
-      .getByRole("button", { name: "观看 Agent", exact: true })
-      .click();
-    await expect
-      .poll(() => page.locator(".browser-document-title").textContent())
-      .toBe("Synthetic article A");
-    expect(await page.locator(".browser-log .ui-card").count()).toBe(0);
-    await page.getByText("更多操作", { exact: true }).click();
-    await page.getByRole("button", { name: "暂停 Agent", exact: true }).click();
-    await expect
-      .poll(() => page.locator(".browser-control-note").textContent())
-      .toContain("人工操作中 · Agent 已暂停");
-    expect(
-      await page.locator(".browser-log > .ui-description").textContent(),
-    ).toContain("30 次模型调用");
+    // Its browser closed, what the Agent did is read from the record.
+    await b.close({ kind: "retained", code: "publication-disk-full" });
+    await live.waitFor({ state: "detached" });
+    await paper(0).getByRole("button").click();
+    await shown("Synthetic article A");
+    await tools.click();
+    expect(await files.count()).toBe(0);
+    expect(await live.textContent()).toContain("剩余 30 次模型调用");
     const candidateA = parseDurableCandidate({
       ...candidate,
       transfer_id: "web-transfer-a",
@@ -297,27 +253,7 @@ it("selects the correct live article, explicitly returns control on close, while
       candidate: candidateA,
     });
     await a.close({ kind: "published", receipt_id: "publication-web-a" });
-    workbench.removed(a.session_id, {
-      kind: "retained",
-      code: "browser-network-drain-timeout",
-    });
-    await expect
-      .poll(() => page.locator(".browser-log").textContent())
-      .toContain("PDF 已入库");
-    await expect
-      .poll(() => page.locator(".browser-log").textContent())
-      .toContain("浏览器资源清理未完成");
-    // The cause is not on the page; the viewer's “复制诊断信息” has it.
-    expect(await page.locator(".browser-log").textContent()).not.toContain(
-      "browser-network-drain-timeout",
-    );
-    await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "复制诊断信息", exact: true })
-      .click();
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toContain("browser-network-drain-timeout");
+    await live.waitFor({ state: "detached" });
     expect(workbench.view().session_outcome).toEqual({
       kind: "published",
       receipt_id: "publication-web-a",

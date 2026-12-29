@@ -281,12 +281,12 @@ async function installedBrowserJourney(
     const errors: string[] = [];
     ui.on("pageerror", (error) => errors.push(error.message));
     await loginWorkbenchPage(ui, origin);
-    await ui.goto(`${origin}/?view=web`);
-    // The Browser page is a lazy route chunk; on a loaded machine it can take
+    await ui.goto(`${origin}/?view=task`);
+    // The task page is a lazy route chunk; on a loaded machine it can take
     // longer than the default one-second poll to replace 正在打开….
     await expect
       .poll(() => ui.getByRole("main").textContent(), { timeout: 20_000 })
-      .toContain("尚无使用中的会话");
+      .toContain("尚无任务");
     for (const path of [
       "/reader/pdf.worker.mjs",
       "/reader/katex.css",

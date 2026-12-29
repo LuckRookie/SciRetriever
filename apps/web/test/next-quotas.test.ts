@@ -132,7 +132,7 @@ async function client(origin: string, context: BrowserContext) {
   };
 }
 
-it("shows a member's 本月用量, the 80% line on the task page, a task paused for its quota with 取消任务 only, and lets the administrator raise the quota so it goes on (page specs “设置 → 账号”, “任务与 Agent 会话”)", async () => {
+it("shows a member's 本月用量, the 80% line on the task page, a task paused for its quota with 停止 only, and lets the administrator raise the quota so it goes on (page specs “设置 → 账号”, “任务”)", async () => {
   const model = await fakeModel(6000);
   const portal = await startPortal([
     // 150 a call: one call is 83% of the month, the second uses it up.
@@ -352,7 +352,7 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
     await warning.getByRole("button", { name: "关闭这条提示" }).click();
     await warning.waitFor({ state: "detached" });
     await page.reload();
-    await page.locator(".tasks-page").waitFor();
+    await page.locator(".task-page").waitFor();
     await page.waitForTimeout(1500);
     expect(await page.locator(".task-quota-warning").count()).toBe(0);
 
@@ -369,18 +369,18 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
     const elsewhere = await open();
     await elsewhere.context.addCookies(await alice.context.cookies());
     await elsewhere.page.goto(`${portal.origin}/?view=task&task=${second}`);
-    const detail = elsewhere.page.getByRole("region", { name: "任务详情" });
-    await detail.getByText("额度已用完").first().waitFor();
+    const detail = elsewhere.page.locator(".task-head");
+    await detail
+      .getByText("额度已用完，管理员调高额度或下月初会自动继续")
+      .waitFor();
     expect(
-      await detail.locator(".task-quota-paused").first().getAttribute("title"),
-    ).toBe("管理员调高额度或下月初会自动继续");
-    expect(
-      await detail
-        .locator(".task-actions")
-        .first()
-        .getByRole("button")
-        .allTextContents(),
-    ).toEqual(["取消任务"]);
+      await detail.locator(".task-head-actions > .ui-button").allTextContents(),
+    ).toEqual(["停止", ""]);
+    // The list has the line that says so, and what waits for it.
+    await elsewhere.page.goto(`${portal.origin}/?view=task`);
+    await elsewhere.page
+      .locator(".task-attention", { hasText: "本月 Agents 额度已用完" })
+      .waitFor();
     await elsewhere.page
       .locator(".task-quota-warning", { hasText: "本月 Agents 额度已用完" })
       .waitFor();
@@ -422,12 +422,6 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
     await expect.poll(() => agentsUse.textContent()).toBe("Agents 300 / 1,000");
     // Only the kind changed is set for her; 文件解析 keeps the default.
     await expect.poll(sources).toEqual(["单独设置", "默认"]);
-    await expect
-      .poll(
-        () => detail.locator(".task-detail-header .ui-badge").textContent(),
-        { timeout: 30_000, interval: 250 },
-      )
-      .toBe("进行中");
     await expect
       .poll(async () => (await taskState(second)).job.status, {
         timeout: 60_000,

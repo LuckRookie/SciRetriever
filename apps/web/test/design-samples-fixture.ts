@@ -42,7 +42,6 @@ export interface DesignSampleIds {
   metadataRunningTask: string;
   result: string;
   resultHash: string;
-  agent: string;
   /** Reader samples: a long document, a 100-page PDF without text, a bibliography only. */
   longDocument: string;
   /** Parsed, not archived: its default text is a draft (plan 21). */
@@ -673,17 +672,6 @@ export async function seedDesignSamples(options: { homeParent?: string } = {}) {
     }
     const results = (await app.processorRead!.list()).items;
     const record = results.find((r) => r.processor_id === "records")!;
-    const sessions = await app.database.review<{
-      items: {
-        session_id: string;
-        status: string;
-        subject: { kind?: string };
-      }[];
-    }>("session-list", { limit: 200 });
-    const agent =
-      sessions.items.find(
-        (s) => s.status === "completed" && s.subject.kind === "summary",
-      ) ?? sessions.items[0]!;
     const counts = await app.library.counts({});
     return {
       env: e,
@@ -696,7 +684,6 @@ export async function seedDesignSamples(options: { homeParent?: string } = {}) {
         ...sourceTasks,
         result: String(record.result_id),
         resultHash: String(record.content_sha256),
-        agent: agent.session_id,
         longDocument: papers[LONG_DOCUMENT]!,
         draft: papers[18]!,
         pdfOnly: papers[PDF_ONLY]!,

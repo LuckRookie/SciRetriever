@@ -116,16 +116,9 @@ describe("durable task workbench", () => {
       await loginWorkbenchPage(page, server.origin);
       await page.goto(`${server.origin}/?view=task`);
       await page.getByText("尚无任务", { exact: true }).waitFor();
-      const drawer = page.getByRole("region", {
-        name: "任务详情",
-        exact: true,
-      });
+      const head = page.locator(".task-head");
+      const result = head.locator(".task-head-line");
       const create = async () => {
-        // The task detail is a modal drawer; close it before using the shell.
-        if (await drawer.isVisible()) {
-          await page.keyboard.press("Escape");
-          await drawer.waitFor({ state: "hidden" });
-        }
         await page
           .getByLabel("主导航", { exact: true })
           .getByRole("button", { name: /^文献库( \d+)?$/u })
@@ -158,13 +151,13 @@ describe("durable task workbench", () => {
           .click();
         // The attempt budget is not shown; “复制诊断信息” copies it (design
         // core rule 8, Owner 2026-12-12).
-        await drawer.getByText("未启动", { exact: true }).first().waitFor();
+        await result.getByText("未启动").waitFor();
         await page
           .context()
           .grantPermissions(["clipboard-read", "clipboard-write"], {
             origin: server.origin,
           });
-        await drawer.getByRole("button", { name: "更多", exact: true }).click();
+        await head.getByRole("button", { name: "更多", exact: true }).click();
         await page
           .getByRole("menuitem", { name: "复制诊断信息", exact: true })
           .click();
@@ -178,49 +171,29 @@ describe("durable task workbench", () => {
           .toEqual([0, 12]);
       };
       const control = (name: string) =>
-        drawer
-          .locator(".task-actions")
-          .first()
-          .getByRole("button", { name, exact: true });
+        head.getByRole("button", { name, exact: true });
       await create();
       expect(runCalls).toBe(0);
-      // Saved and never asked to start: 未启动, with only 启动 and 取消任务.
-      await drawer.getByText("未启动", { exact: true }).first().waitFor();
-      expect(
-        await drawer
-          .locator(".task-actions")
-          .first()
-          .getByRole("button")
-          .allTextContents(),
-      ).toEqual(["启动", "取消任务"]);
+      // Saved and never asked to start: only 启动 and 停止, and “更多”.
+      const actions = head.locator(".task-head-actions > .ui-button");
+      expect(await actions.allTextContents()).toEqual(["启动", "停止", ""]);
       // Asked to start, it waits its turn (排队中) and can be paused.
       await application.jobs!.requestStart(
         new URL(page.url()).searchParams.get("task")!,
       );
-      await drawer
-        .getByText("排队中", { exact: true })
-        .first()
-        .waitFor({ timeout: 20_000 });
       await control("暂停").click();
-      await drawer.getByText("已暂停", { exact: true }).first().waitFor();
-      expect(await control("继续").isEnabled()).toBe(true);
-      await control("取消任务").click();
+      await control("继续").waitFor();
+      await control("停止").click();
       await page
-        .getByRole("dialog", { name: "取消此任务？", exact: true })
-        .getByRole("button", { name: "取消任务", exact: true })
+        .getByRole("dialog", { name: "停止此任务？", exact: true })
+        .getByRole("button", { name: "停止", exact: true })
         .click();
-      await drawer.getByText("已取消", { exact: true }).first().waitFor();
-      expect(
-        await drawer
-          .locator(".task-actions")
-          .first()
-          .getByRole("button")
-          .count(),
-      ).toBe(0);
+      await result.getByText("已取消").waitFor();
+      expect(await actions.count()).toBe(1);
       await create();
       await control("启动").click();
       await expect
-        .poll(() => drawer.getByRole("alert").allTextContents())
+        .poll(() => page.getByRole("alert").allTextContents())
         .toContainEqual(expect.stringContaining("任务操作未被接受"));
       expect(await control("启动").isEnabled()).toBe(true);
       runGate = new Promise<void>((resolve) => {
@@ -232,178 +205,34 @@ describe("durable task workbench", () => {
       });
       await expect.poll(() => runCalls).toBe(2);
       releaseRun();
-      await drawer.getByText("已完成", { exact: true }).first().waitFor();
-      expect(
-        await drawer
-          .locator(".task-actions")
-          .first()
-          .getByRole("button")
-          .count(),
-      ).toBe(0);
+      await expect
+        .poll(() => actions.allTextContents(), { timeout: 20_000 })
+        .toEqual(["打开阅读", ""]);
       const completedId = new URL(page.url()).searchParams.get("task")!;
       await page.reload();
-      await drawer.getByText("已完成", { exact: true }).first().waitFor();
+      await head.waitFor();
       expect(new URL(page.url()).searchParams.get("task")).toBe(completedId);
       await page.keyboard.press("Escape");
-      await drawer.waitFor({ state: "hidden" });
-      // No “活动” panel: the task is opened again from its row on the task page.
-      expect(await page.getByRole("button", { name: /^活动/ }).count()).toBe(0);
-      await page
-        .locator(`.task-table [data-task-id="${completedId}"] .task-open`)
-        .click();
-      await drawer
-        .getByRole("button", { name: "打开阅读", exact: true })
-        .click();
-      await page
-        .getByRole("navigation", { name: "阅读标签", exact: true })
-        .getByRole("button", {
-          name: "Synthetic literature workbench",
-          exact: true,
-        })
-        .waitFor();
-      expect(new URL(page.url()).searchParams.get("task")).toBe(completedId);
-      await page.goBack();
-      await drawer.waitFor();
-      let releaseStale!: () => void;
-      const staleGate = new Promise<void>((resolve) => {
-        releaseStale = resolve;
-      });
-      let listCalls = 0;
-      const staleRoute = async (route: import("playwright").Route) => {
-        listCalls++;
-        if (listCalls === 1) {
-          await staleGate;
-          await route.fulfill({ json: { tasks: [] } });
-        } else await route.continue();
-      };
-      const listUrl = (url: URL) =>
-        url.pathname === "/api/tasks" &&
-        url.searchParams.get("limit") === "100" &&
-        !url.searchParams.has("status_group") &&
-        !url.searchParams.has("cursor");
-      await page.route(listUrl, staleRoute);
-      await page.getByRole("button", { name: "刷新任务", exact: true }).click();
-      await expect.poll(() => listCalls).toBe(1);
-      await page.getByRole("button", { name: "已结束", exact: true }).click();
-      await expect
-        .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 20_000,
-        })
-        .toBe(2);
-      releaseStale();
-      await page.getByRole("button", { name: "全部", exact: true }).click();
-      await page.getByRole("button", { name: "刷新任务", exact: true }).click();
-      await expect
-        .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 20_000,
-        })
-        .toBe(2);
-      await page.unroute(listUrl, staleRoute);
-      const failedList = (route: import("playwright").Route) =>
+      const rows = page.locator(".ui-outcome");
+      await expect.poll(() => rows.count(), { timeout: 20_000 }).toBe(2);
+      // A list that cannot be read again keeps what it has.
+      const failed = (route: import("playwright").Route) =>
         route.fulfill({ status: 503, json: { code: "fixture" } });
-      await page.route(listUrl, failedList);
-      await page.getByRole("button", { name: "刷新任务", exact: true }).click();
-      await expect
-        .poll(
-          () =>
-            page.locator(".tasks-page").getByRole("alert").allTextContents(),
-          { timeout: 20_000 },
-        )
-        .toContainEqual(expect.stringContaining("操作未完成"));
-      expect(await page.locator(".task-table [data-task-id]").count()).toBe(2);
-      await page.unroute(listUrl, failedList);
-      await page.getByRole("button", { name: "刷新任务", exact: true }).click();
-      await expect
-        .poll(() => page.locator(".tasks-page").getByRole("alert").count())
-        .toBe(0);
+      const list = (url: URL) =>
+        url.pathname === "/api/tasks" && url.searchParams.has("view");
+      await page.route(list, failed);
+      const refused = page.waitForResponse(
+        (response) => list(new URL(response.url())) && !response.ok(),
+        { timeout: 40_000 },
+      );
+      await refused;
+      expect(await rows.count()).toBe(2);
+      await page.unroute(list, failed);
       expect(
         await application.jobs!.listTargets(
           (await application.jobs!.listJobs())[0]!.job_id,
         ),
       ).toHaveLength(1);
-      const createHistory = (key: string) =>
-        application.jobService!.create({
-          target_kind: "selector",
-          goal: "pdf",
-          selector: {
-            kind: "literatures",
-            literature_ids: [FIXTURE_LITERATURE.literature_id],
-          },
-          policy_version: "history-fixture",
-          policy: { max_retries: 0 },
-          idempotency_key: key,
-        });
-      const olderActive = await createHistory(
-        "history-active-before-completed-history",
-      );
-      for (let index = 0; index < 102; index++)
-        await application.queue!.cancel(
-          (await createHistory(`history-fixture-${index}`)).job_id,
-        );
-      // The task page's “进行中” finds the active task behind 102 newer ones.
-      const quick = (name: RegExp) =>
-        page.locator(".tasks-page").getByRole("button", { name }).first();
-      await quick(/^进行中/u).click();
-      await page
-        .locator(
-          `.task-table [data-task-id="${olderActive.job_id}"] .task-open`,
-        )
-        .click();
-      expect(new URL(page.url()).searchParams.get("task")).toBe(
-        olderActive.job_id,
-      );
-      // Pages of 100 tasks and their re-renders can take longer than the
-      // default one-second poll on a loaded machine.
-      await quick(/^全部/u).click();
-      await page.getByRole("button", { name: "刷新任务", exact: true }).click();
-      await expect
-        .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 20_000,
-        })
-        .toBe(100);
-      await page
-        .getByRole("button", { name: "加载更多任务", exact: true })
-        .click();
-      await expect
-        .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 20_000,
-        })
-        .toBe(105);
-      expect(
-        await page
-          .getByRole("button", { name: "加载更多任务", exact: true })
-          .count(),
-      ).toBe(0);
-      await createHistory("history-new-arrival");
-      await page.getByRole("button", { name: "刷新任务", exact: true }).click();
-      await expect
-        .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 20_000,
-        })
-        .toBe(106);
-      const loaded = await page
-        .locator(".task-table [data-task-id]")
-        .evaluateAll((rows) =>
-          rows.map((row) => (row as HTMLElement).dataset.taskId),
-        );
-      expect(new Set(loaded).size).toBe(106);
-      expect(loaded).toContain(completedId);
-      await page
-        .getByRole("searchbox", { name: "筛选任务", exact: true })
-        .fill(completedId);
-      await expect
-        .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 20_000,
-        })
-        .toBe(1);
-      await page
-        .getByRole("searchbox", { name: "筛选任务", exact: true })
-        .fill("");
-      await expect
-        .poll(() => page.locator(".task-table [data-task-id]").count(), {
-          timeout: 20_000,
-        })
-        .toBe(106);
       expect(errors).toEqual([]);
       await page.setViewportSize({ width: 390, height: 844 });
       expect(
@@ -477,10 +306,8 @@ describe("durable task workbench", () => {
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await loginWorkbenchPage(page, server.origin);
-      const drawer = page.getByRole("region", {
-        name: "任务详情",
-        exact: true,
-      });
+      const head = page.locator(".task-head");
+      const result = head.locator(".task-head-line");
       // The raw request goes in by the application (the Web's raw-request
       // form is gone); the task page takes it from there.
       const submit = async (key: string, count: number) => {
@@ -497,14 +324,11 @@ describe("durable task workbench", () => {
           })),
         });
         await page.goto(`${server.origin}/?view=task&task=${job_id}`);
-        await drawer.getByText("未启动", { exact: true }).first().waitFor();
+        await result.getByText("未启动").waitFor();
         return job_id;
       };
       const control = (name: string) =>
-        drawer
-          .locator(".task-actions")
-          .first()
-          .getByRole("button", { name, exact: true });
+        head.getByRole("button", { name, exact: true });
       const jobId = await submit("web-partial-processing", 2);
       expect(env.parseCalls).toBe(0);
       await control("启动").click();
@@ -515,21 +339,21 @@ describe("durable task workbench", () => {
           { timeout: 20_000 },
         )
         .toBe("failed");
+      const summary = () => result.innerText();
       await expect
-        .poll(() => drawer.innerText(), { timeout: 20_000 })
-        .toMatch(/1 篇完成，1 篇/u);
-      // The failure is said once, on its row of 逐篇结果 (2-B5).
-      await drawer.locator(".task-run-row[data-missed]").waitFor();
-      expect(
-        await drawer.getByRole("button", { name: /^失败 \d+ 项$/u }).count(),
-      ).toBe(0);
+        .poll(summary, { timeout: 20_000 })
+        .toMatch(/^已解析 1 篇 · 失败 1 篇/u);
+      // The one that failed comes first now, and says why above what was
+      // done; the paper that was looked at stayed the chosen one.
+      const failed = page.locator(".paper-list li").first();
+      await expect.poll(() => failed.innerText()).toContain("失败");
+      await failed.getByRole("button").click();
+      await page.getByRole("region", { name: "未成功的原因" }).waitFor();
       const firstResult = (await env.app.processingTasks!.read(jobId))
         .results[0];
       await page.reload();
-      await expect
-        .poll(() => drawer.innerText(), { timeout: 20_000 })
-        .toMatch(/1 篇完成，1 篇/u);
-      await control("重试").click();
+      await expect.poll(summary, { timeout: 20_000 }).toContain("失败 1 篇");
+      await control("重试 1 篇").click();
       // Background work started here can outlast the 1 s poll default under Full load.
       await expect
         .poll(
@@ -537,22 +361,22 @@ describe("durable task workbench", () => {
           { timeout: 20_000 },
         )
         .toBe("completed");
-      await expect
-        .poll(() => drawer.innerText(), { timeout: 20_000 })
-        .toContain("2 篇完成");
-      const result = await env.app.processingTasks!.read(jobId);
-      expect(result.results).toHaveLength(2);
-      expect(result.results[0]).toEqual(firstResult);
+      await expect.poll(summary, { timeout: 20_000 }).toMatch(/^已解析 2 篇/u);
+      const done = await env.app.processingTasks!.read(jobId);
+      expect(done.results).toHaveLength(2);
+      expect(done.results[0]).toEqual(firstResult);
       expect(env.parseCalls).toBe(3);
       // The event log is copied with the diagnostics, never shown (design
       // core rule 8, Owner 2026-12-12).
-      expect(await drawer.innerText()).not.toContain("技术活动记录");
+      expect(await page.locator(".task-page").innerText()).not.toContain(
+        "processing-result",
+      );
       await page
         .context()
         .grantPermissions(["clipboard-read", "clipboard-write"], {
           origin: server.origin,
         });
-      await drawer.getByRole("button", { name: "更多", exact: true }).click();
+      await head.getByRole("button", { name: "更多", exact: true }).click();
       await page
         .getByRole("menuitem", { name: "复制诊断信息", exact: true })
         .click();
@@ -564,12 +388,8 @@ describe("durable task workbench", () => {
       // 未启动 has nothing to pause; once asked to start it is 排队中.
       expect(await control("暂停").count()).toBe(0);
       await env.app.jobs!.requestStart(resumedId);
-      await drawer
-        .getByText("排队中", { exact: true })
-        .first()
-        .waitFor({ timeout: 20_000 });
       await control("暂停").click();
-      await drawer.getByText("已暂停", { exact: true }).first().waitFor();
+      await result.getByText("已暂停").waitFor();
       expect(env.parseCalls).toBe(3);
       await control("继续").click();
       // Background work started here can outlast the 1 s poll default under Full load.
@@ -580,12 +400,9 @@ describe("durable task workbench", () => {
           { timeout: 20_000 },
         )
         .toBe("completed");
-      await drawer.getByText("已完成", { exact: true }).first().waitFor();
+      await expect.poll(summary).toContain("已解析 1 篇");
       expect(env.parseCalls).toBe(4);
       await page.setViewportSize({ width: 390, height: 844 });
-      // The task detail is a modal drawer; close it before using the shell.
-      await page.keyboard.press("Escape");
-      await drawer.waitFor({ state: "hidden" });
       await page.getByRole("button", { name: "打开导航", exact: true }).click();
       await page.keyboard.press("Escape");
       await page

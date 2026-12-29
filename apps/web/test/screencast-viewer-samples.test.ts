@@ -5,6 +5,8 @@ import {
   loginWorkbenchPage,
 } from "../../server/test/workbench-auth-fixture.js";
 import { nextAssets } from "./next-workspace-fixture.js";
+import { serveTasks, uuid } from "./task-page-fixture.js";
+import { RUNNING, watchedScene } from "./task-page-scenes.js";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { startWorkbenchHttp } from "../../server/src/workbench/http.js";
@@ -52,10 +54,10 @@ it.skipIf(!output)(
               reducedMotion: "reduce",
             });
             await loginWorkbenchPage(page, server.origin);
-            await page.goto(`${server.origin}/?view=web`);
-            await page
-              .getByRole("button", { name: "观看 Agent", exact: true })
-              .click();
+            await serveTasks(page, watchedScene(session.view().article_id!));
+            await page.goto(
+              `${server.origin}/?view=task&task=${uuid(RUNNING)}`,
+            );
             const stage = page.locator(".browser-frame-wrap");
             if (scenario === "reconnecting" || scenario === "no-frame")
               await expect

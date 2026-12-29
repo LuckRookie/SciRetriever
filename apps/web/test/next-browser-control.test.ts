@@ -6,6 +6,8 @@ import { nextAssets } from "./next-workspace-fixture.js";
 import { chromium, type Page, type WebSocketRoute } from "playwright";
 import { expect, it, vi } from "vitest";
 import { startWorkbenchHttp } from "../../server/src/workbench/http.js";
+import { serveTasks, uuid } from "./task-page-fixture.js";
+import { RUNNING, watchedScene } from "./task-page-scenes.js";
 import { createSyntheticScreencastSession } from "../../server/src/workbench/synthetic-screencast.js";
 
 /** Pixels actually drawn on the live canvas (0 before the first frame). */
@@ -82,17 +84,19 @@ it.each(["no-preference", "reduce"] as const)(
         });
       });
       await loginWorkbenchPage(page, server.origin);
+      await serveTasks(page, watchedScene(session.view().article_id!));
       await page.goto(`${server.origin}/?view=task`);
-      // 浏览器 opens from the task page's “⋯” (page specs “任务与 Agent 会话”).
-      await page.getByRole("button", { name: "更多页面", exact: true }).click();
-      await page.getByRole("menuitem", { name: "浏览器", exact: true }).click();
-      await page
-        .getByRole("button", { name: "观看 Agent", exact: true })
-        .click();
+      const watch = page
+        .locator(`[data-outcome="${uuid(RUNNING)}"]`)
+        .getByRole("button", { name: /^观看 Agent/u });
+      await watch.click();
       const picture = page.getByRole("img", { name: "浏览器页面实时画面" });
       await expect.poll(() => painted(page)).toBeGreaterThan(0);
       // Watching, even with the pointer over the picture, never takes control.
       await picture.hover({ position: { x: 60, y: 60 } });
+      // Nor does a wheel over it: that scrolls our own page.
+      await page.mouse.wheel(0, 40);
+      await page.waitForTimeout(200);
       expect(session.view().control.controller_id).toBeNull();
       expect(source.inputs).toBe(0);
 
@@ -104,33 +108,28 @@ it.each(["no-preference", "reduce"] as const)(
       const controller = session.view().control.controller_id;
       expect(controller).not.toBeNull();
 
-      // A refused hand-back keeps the dialog, the control and the URL.
+      // A refused hand-back keeps the page, the control and the URL.
       failRelease = true;
-      await page.getByRole("button", { name: "返回会话列表" }).click();
+      const back = page.locator(".task-page-detail > .ui-button").first(),
+        task = () => new URL(page.url()).searchParams.get("task");
+      await back.click();
       await expect
         .poll(() => page.locator(".browser-feedback").textContent())
         .toContain("交还未完成");
       expect(session.view().control.controller_id).toBe(controller);
       await page.goBack();
-      await expect
-        .poll(() => new URL(page.url()).searchParams.get("view"))
-        .toBe("web");
-      expect(
-        await page.getByRole("dialog", { name: "观看 Agent" }).isVisible(),
-      ).toBe(true);
+      await expect.poll(task).toBe(uuid(RUNNING));
+      expect(await picture.isVisible()).toBe(true);
       expect(session.view().control.controller_id).toBe(controller);
 
       failRelease = false;
-      await page.getByRole("button", { name: "返回会话列表" }).click();
-      await expect
-        .poll(() => page.getByRole("dialog", { name: "观看 Agent" }).count())
-        .toBe(0);
+      await back.click();
+      await watch.waitFor();
+      expect(task()).toBeNull();
       expect(session.view().control.controller_id).toBeNull();
 
       // The first press is checked against the document it was aimed at.
-      await page
-        .getByRole("button", { name: "观看 Agent", exact: true })
-        .click();
+      await watch.click();
       await expect.poll(() => painted(page)).toBeGreaterThan(0);
       holdFrames = true;
       source.navigate();
