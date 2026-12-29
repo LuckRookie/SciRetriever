@@ -1,14 +1,13 @@
 import type { ProcessorJson, UnifiedSearchGap } from "@sciretriever/contracts";
 import { DatabaseSync } from "node:sqlite";
-import type { PhraseHit } from "../../literature/phrase-match.js";
 import type { QueryWord } from "../../literature/query-words.js";
+import type { PdfTextPart } from "./pdf-text-schema.js";
 import type { RankedUnifiedRef } from "./unified-search-engine.js";
 
 const suffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const {
-  densest,
-  EXCERPT_LENGTH,
-  withoutDiacritics,
+  needlesOf,
+  weighWords,
 }: typeof import("../../literature/phrase-match.js") = await import(
   new URL("../../literature/phrase-match" + suffix, import.meta.url).href
 );
@@ -21,6 +20,16 @@ const {
   passageMatch,
 }: typeof import("./unified-search-scope.js") = await import(
   new URL("./unified-search-scope" + suffix, import.meta.url).href
+);
+const { ownTextSql }: typeof import("./pdf-text-search.js") = await import(
+  new URL("./pdf-text-search" + suffix, import.meta.url).href
+);
+const {
+  entriesOfFile,
+  partOf,
+  PDF_TEXT,
+}: typeof import("./pdf-text-schema.js") = await import(
+  new URL("./pdf-text-schema" + suffix, import.meta.url).href
 );
 const {
   readShortProjectionStatus,
@@ -38,8 +47,6 @@ const PAPER_PASSAGES = 1_000;
 /** A translation of a passage already found takes none of them, but is read. */
 const PAPER_ENTRIES = 2 * PAPER_PASSAGES;
 const PAPER_RECORDS = 500;
-/** Characters below which a passage explains little. */
-const SHORT = EXCERPT_LENGTH / 2;
 
 export interface SearchEvidenceInput {
   readonly literature_ids: readonly string[];
@@ -56,6 +63,14 @@ export interface PassageMatch extends RankedUnifiedRef {
   readonly held: number;
   readonly relevance: number;
 }
+/** A page of a PDF that is not parsed, or its part in the reference list. */
+export interface PageMatch
+  extends PdfTextPart,
+    Pick<PassageMatch, "held" | "relevance"> {
+  readonly asset_id: string;
+  readonly asset_sha256: string;
+  readonly supplementary: boolean;
+}
 export interface ResultMatch {
   readonly result_id: string;
   readonly record_id: string;
@@ -68,6 +83,9 @@ export interface PaperMatches {
   readonly abstract: string | null;
   /** Without headings, in reading order: the primary PDF, then the supplementary ones. */
   readonly passages: readonly PassageMatch[];
+  /** The same of its PDFs without a parsed text. */
+  readonly pages: readonly PageMatch[];
+  /** There are more of either. */
   readonly passages_truncated: boolean;
   readonly results: {
     readonly total: number;
@@ -80,37 +98,6 @@ export interface SearchEvidenceMatches {
   readonly papers: readonly PaperMatches[];
   readonly passages_available: boolean;
   readonly gaps: readonly UnifiedSearchGap[];
-}
-
-/**
- * How much of a passage is the query: term frequency levelled off as in BM25,
- * without the weight of rare words, which would read every match in the
- * library. Being short earns nothing, and a label of a few words loses to a
- * sentence that says as much.
- */
-function weigh(body: string, words: readonly (readonly string[])[]) {
-  const text = ` ${withoutDiacritics(body)} `;
-  const found: PhraseHit[] = [];
-  let relevance = 0;
-  for (const [phrase, word] of words.entries()) {
-    let times = 0;
-    for (const needle of word)
-      for (
-        let at = text.indexOf(needle);
-        at >= 0;
-        at = text.indexOf(needle, at + needle.length - 1)
-      ) {
-        found.push({ at, phrase });
-        times++;
-      }
-    relevance +=
-      times / (times + 1.2 * Math.max(1, text.length / (2 * EXCERPT_LENGTH)));
-  }
-  found.sort((a, b) => a.at - b.at);
-  return {
-    held: densest(found).held,
-    relevance: relevance * Math.min(1, text.length / SHORT),
-  };
 }
 
 interface DocumentPlace {
@@ -164,9 +151,7 @@ function passageReader(
               (a.place ?? 0) - (b.place ?? 0),
           )
           .map(({ id }) => id);
-  const needles = words.map((word) =>
-    word.map((phrase) => ` ${withoutDiacritics(phrase.join(" "))} `),
-  );
+  const needles = needlesOf(words);
   return (
     id: string,
   ): Pick<PaperMatches, "passages" | "passages_truncated"> => {
@@ -205,7 +190,7 @@ function passageReader(
             document_version_id: document,
             unit_ordinal: unit,
             unit_start_utf8: Number(row.unit_start_utf8),
-            ...weigh(String(row.body), needles),
+            ...weighWords(String(row.body), needles),
           });
         }
       }
@@ -214,6 +199,48 @@ function passageReader(
       );
     }
     return { passages, passages_truncated: truncated };
+  };
+}
+
+/** Reads the matching pages of single papers, each PDF within its own entries. */
+function pageReader(
+  db: DatabaseSync,
+  { ftsQuery, words }: SearchEvidenceInput,
+): (id: string) => { pages: readonly PageMatch[]; truncated: boolean } {
+  const files = db.prepare(
+    `SELECT t.file_id,la.asset_id,a.sha256,la.role<>'primary-pdf' AS supplementary
+     FROM literature_assets la CROSS JOIN pdf_texts t ON t.asset_id=la.asset_id
+     CROSS JOIN assets a ON a.asset_id=la.asset_id
+     WHERE la.literature_id=? AND ${ownTextSql("la")} ORDER BY supplementary,la.rowid`,
+  );
+  const matches = db.prepare(
+    `SELECT f.rowid AS entry,f.text FROM ${PDF_TEXT} f
+     WHERE ${PDF_TEXT} MATCH ? AND sr_query_continue() AND f.rowid BETWEEN ? AND ?
+     ORDER BY f.rowid LIMIT ?`,
+  );
+  const needles = needlesOf(words);
+  return (id) => {
+    const pages = files.all(id).flatMap((file) =>
+      matches
+        .all(
+          ftsQuery,
+          ...entriesOfFile(Number(file.file_id)),
+          PAPER_PASSAGES + 1,
+        )
+        .map(
+          (row): PageMatch => ({
+            ...partOf(Number(row.entry)),
+            ...weighWords(String(row.text), needles),
+            asset_id: String(file.asset_id),
+            asset_sha256: String(file.sha256),
+            supplementary: file.supplementary === 1,
+          }),
+        ),
+    );
+    return {
+      pages: pages.slice(0, PAPER_PASSAGES),
+      truncated: pages.length > PAPER_PASSAGES,
+    };
   };
 }
 
@@ -297,6 +324,9 @@ export function matchSearchEvidence(
       index && input.ftsQuery
         ? passageReader(db, index, input)
         : () => ({ passages: [], passages_truncated: false });
+    const pages = input.ftsQuery
+      ? pageReader(db, input)
+      : () => ({ pages: [], truncated: false });
     const { resultTokens } = input;
     // Records are written with their index, so neither is read when it is behind.
     const behind = resultTokens && readShortProjectionStatus(db).stale;
@@ -307,12 +337,18 @@ export function matchSearchEvidence(
     const abstract = db.prepare(
       "SELECT abstract FROM literature_metadata WHERE literature_id=?",
     );
-    const papers = ids.map((id) => ({
-      literature_id: id,
-      abstract: (abstract.get(id)?.abstract ?? null) as string | null,
-      ...passages(id),
-      results: results(id),
-    }));
+    const papers = ids.map((id) => {
+      const text = passages(id),
+        own = pages(id);
+      return {
+        literature_id: id,
+        abstract: (abstract.get(id)?.abstract ?? null) as string | null,
+        passages: text.passages,
+        pages: own.pages,
+        passages_truncated: text.passages_truncated || own.truncated,
+        results: results(id),
+      };
+    });
     return { papers, passages_available: available, gaps };
   } finally {
     // Nothing was written.

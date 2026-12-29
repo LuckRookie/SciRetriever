@@ -16,7 +16,9 @@ import {
   wordMatches,
   type QueryWord,
 } from "../literature/query-words.js";
+import type { PdfTextReader } from "../proofread/pdf-text.js";
 import type {
+  PageMatch,
   PaperMatches,
   PassageMatch,
   ResultMatch,
@@ -24,6 +26,7 @@ import type {
 } from "../storage/sqlite/search-evidence.js";
 import type { LocatedPassage } from "../storage/sqlite/unified-search-hydrate.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
+import { PdfPageReader } from "./pdf-pages.js";
 import { type OpenSearches, UnifiedSearchError } from "./model.js";
 import {
   fewAtATime,
@@ -42,14 +45,25 @@ const RECENT_DOCUMENTS = 250;
 /** Tried in order when the best one turns out to hold nothing but markup. */
 const BEST_CANDIDATES = 3;
 
+/** A passage of a parsed text, or a page of a PDF without one. */
+type TextMatch = PassageMatch | PageMatch;
 /** A paper's matches; `best` puts the most telling first. */
 interface SortedPassages {
   readonly counts: SearchEvidencePassageCounts;
-  readonly body: readonly PassageMatch[];
-  readonly references: readonly PassageMatch[];
-  readonly best: readonly PassageMatch[];
+  readonly body: readonly TextMatch[];
+  readonly references: readonly TextMatch[];
+  readonly best: readonly TextMatch[];
+}
+/** What is quoted, and the SHA-256 of the text it stands in. */
+interface Quoted {
+  readonly passage: SearchEvidencePassage | null;
+  readonly sha256: string;
 }
 
+const matchKey = (match: TextMatch) =>
+  "stable_key" in match
+    ? match.stable_key
+    : `${match.asset_id}\0${match.page}\0${match.references}`;
 const passageKey = (hit: LocatedPassage) =>
   `${hit.document_version_id}\0${hit.unit_ordinal}`;
 const resultEvidence = (
@@ -77,12 +91,12 @@ const cursorPrefix = (r: SearchEvidencePassagesRequest) =>
 /** How many of `matches` stand before the cursor. */
 function cursorOffset(
   request: SearchEvidencePassagesRequest,
-  matches: readonly PassageMatch[],
+  matches: readonly TextMatch[],
 ): number {
   if (request.cursor === null) return 0;
   const cursor = Buffer.from(request.cursor, "base64url").toString("utf8");
   const prefix = cursorPrefix(request);
-  const at = matches.findIndex((match) => prefix + match.stable_key === cursor);
+  const at = matches.findIndex((match) => prefix + matchKey(match) === cursor);
   // Also when the text it stood in was replaced: a new first page is needed.
   if (at < 0) throw new UnifiedSearchError("unified-search-cursor-invalid");
   return at + 1;
@@ -99,6 +113,7 @@ export class SearchEvidenceService {
   private readonly references = new Recent<ReadonlySet<number>>(
     RECENT_DOCUMENTS,
   );
+  private readonly pages: PdfPageReader;
   /** All matching passages of one paper. */
   readonly passages = {
     search: (
@@ -114,8 +129,11 @@ export class SearchEvidenceService {
       "documentVersion" | "searchEvidence" | "unifiedSearchHydrate"
     >,
     private readonly sources: PassageSources,
+    pdfs: Pick<PdfTextReader, "read">,
     private readonly searches: OpenSearches,
-  ) {}
+  ) {
+    this.pages = new PdfPageReader(pdfs);
+  }
 
   /** The best evidence of each paper on one page of results. */
   search(
@@ -189,12 +207,19 @@ export class SearchEvidenceService {
 
   /** References come second. */
   private async sort(
-    { passages, passages_truncated: truncated }: PaperMatches,
+    { passages, pages, passages_truncated: truncated }: PaperMatches,
     reader: PassageReader,
   ): Promise<SortedPassages> {
-    const body: PassageMatch[] = [];
-    const references: PassageMatch[] = [];
-    const paragraphs = new Set<PassageMatch>();
+    const body: TextMatch[] = [];
+    const references: TextMatch[] = [];
+    // A page has no parts of its own to tell a paragraph from a caption.
+    const paragraphs = new Set<TextMatch>(pages);
+    const add = (supplementary: boolean) => {
+      for (const page of pages)
+        if (page.supplementary === supplementary)
+          (page.references ? references : body).push(page);
+    };
+    add(false);
     for (const id of new Set(passages.map((p) => p.document_version_id))) {
       const [segments, inList] = await Promise.all([
         reader.segments(id),
@@ -209,7 +234,8 @@ export class SearchEvidenceService {
         else body.push(match);
       }
     }
-    const rank = (match: PassageMatch) => Number(paragraphs.has(match));
+    add(true);
+    const rank = (match: TextMatch) => Number(paragraphs.has(match));
     return {
       counts: {
         total: body.length + references.length,
@@ -228,20 +254,29 @@ export class SearchEvidenceService {
     };
   }
 
-  /** By the key the match has. */
-  private async locate(
-    refs: readonly PassageMatch[],
+  /** Quotes any of these matches; null where nothing but markup stands. */
+  private async quoting(
+    matches: readonly TextMatch[],
+    reader: PassageReader,
+    words: readonly QueryWord[],
     signal?: AbortSignal,
-  ): Promise<ReadonlyMap<string, LocatedPassage>> {
-    const hits = await this.repository.unifiedSearchHydrate(
-      { refs, terms: [] },
-      signal,
-    );
-    return new Map(
+  ): Promise<(match: TextMatch) => Promise<Quoted>> {
+    const refs = matches.filter((match) => "stable_key" in match);
+    const hits = refs.length
+      ? await this.repository.unifiedSearchHydrate({ refs, terms: [] }, signal)
+      : [];
+    const located = new Map(
       hits
         .filter((hit) => hit.kind === "passage")
         .map((hit) => [passageKey(hit), hit]),
     );
+    return async (match) => {
+      if (!("stable_key" in match)) return this.pages.quote(match, words);
+      const hit = located.get(match.stable_key);
+      // Gone since it was matched: the index has just been refreshed.
+      if (!hit) throw new Error("passage missing");
+      return { passage: await reader.evidence(hit), sha256: hit.unit_sha256 };
+    };
   }
 
   private reader(
@@ -279,8 +314,10 @@ export class SearchEvidenceService {
         ? Promise.resolve(null)
         : this.sort(paper, reader).catch(() => null),
     );
-    const located = await this.locate(
+    const quote = await this.quoting(
       sorted.flatMap((passages) => passages?.best ?? []),
+      reader,
+      held,
       signal,
     );
     const items = await fewAtATime(
@@ -289,12 +326,10 @@ export class SearchEvidenceService {
         const { literature_id, results } = paper;
         let best: SearchEvidencePassage | null = null;
         try {
-          for (const { stable_key } of passages?.best ?? []) {
-            const hit = located.get(stable_key);
-            // Gone since it was matched: the index has just been refreshed.
-            if (!hit) throw new Error("passage missing");
-            best = await reader.evidence(hit);
-            texts.set(literature_id, hit.unit_sha256);
+          for (const match of passages?.best ?? []) {
+            const quoted = await quote(match);
+            best = quoted.passage;
+            texts.set(literature_id, quoted.sha256);
             if (best) break;
           }
           if (!passages) throw new Error("passages unreadable");
@@ -304,7 +339,7 @@ export class SearchEvidenceService {
         return {
           literature_id,
           passages:
-            passages && found.passages_available
+            passages && (found.passages_available || passages.counts.total)
               ? { ...passages.counts, best }
               : null,
           results: results && {
@@ -336,18 +371,21 @@ export class SearchEvidenceService {
       ...{ items: [], next_cursor: null, counts: null },
     };
     if (!paper) gaps.push({ code: "literature-not-found", literature_id });
-    if (!paper || !found.passages_available) return { ...none, gaps };
+    if (!paper || !(found.passages_available || paper.pages.length))
+      return { ...none, gaps };
     const unreadable = { code: "passage-source-unavailable", literature_id };
     const reader = this.reader(words, signal);
     const passages = await this.sort(paper, reader).catch(() => null);
     if (!passages) return { ...none, gaps: [...gaps, unreadable] };
     const start = cursorOffset(request, passages[group]);
     const shown = passages[group].slice(start, start + limit);
-    const located = await this.locate(shown, signal);
-    const read = await fewAtATime(shown, async ({ stable_key }) => {
-      const hit = located.get(stable_key);
-      return hit ? reader.evidence(hit).catch(() => undefined) : undefined;
-    });
+    const quote = await this.quoting(shown, reader, words, signal);
+    const read = await fewAtATime(shown, (match) =>
+      quote(match).then(
+        ({ passage }) => passage,
+        () => undefined,
+      ),
+    );
     if (read.includes(undefined)) gaps.push(unreadable);
     return {
       literature_id,
@@ -358,7 +396,7 @@ export class SearchEvidenceService {
       next_cursor:
         start + shown.length < passages[group].length
           ? Buffer.from(
-              cursorPrefix(request) + shown.at(-1)!.stable_key,
+              cursorPrefix(request) + matchKey(shown.at(-1)!),
             ).toString("base64url")
           : null,
     };

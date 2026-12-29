@@ -10,6 +10,8 @@
 - [unified-search-passages.ts](unified-search-passages.ts)：统一检索正文命中的原文。`PassageRanking` 在第一次显示某篇时按结构标注把正文排在参考文献之前，并把次序记进缓存的排名；`PassageReader` 按单元的字节区间读原文或已存译文并核对 hash，`excerpt` 截取以命中词为中心的片段并给出命中词的位置，放得进片段的公式不截断；读不到的由服务记缺口并从后面的名次补上。
 - [search-evidence.ts](search-evidence.ts)：给定文献为什么命中（`SearchEvidenceService`，由统一检索服务持有）。分开正文与参考文献，选出每篇最好的一条，或按正文次序列出一篇的全部命中，另给摘要的片段；原文、片段与参考文献判断都用上一项。
 - [references-only.ts](references-only.ts)：`inListOrder` 包住文献库存储：搜索查正文时，按结构标注把只在参考文献里命中的文献排到最后，列表与“取前 N 篇”的取 PDF、解析、补初稿用同一次序；存储层点出还没判断的文献，这里读标注后再问一次。
+- [pdf-text-fill.ts](pdf-text-fill.ts)：后台把没有解析过的 PDF 的自带文字按页分成条目、逐份读进索引，慢慢做，断了接着做；有了解析文字的从索引里去掉。
+- [pdf-pages.ts](pdf-pages.ts)：从 PDF 重新读出命中的那一段；[pdf-references.ts](pdf-references.ts) 认出页里的参考文献部分。
 - [readable-text.ts](readable-text.ts)：文档 Markdown 去掉图片、标题记号与 HTML 标签后的文字，建索引与片段共用；没有词的段不进索引。
 - [units.ts](units.ts)：把固定文档切成索引单元。
 - [storage.ts](storage.ts)：离线检索存储适配。结果检索复用 [storage/processor-results.ts](../storage/processor-results.ts) 的投影、固定字节校验与证据解析，不维护第二份知识索引。

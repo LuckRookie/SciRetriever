@@ -17,7 +17,7 @@ import { compareQuote, type Comparison, type QuoteUnit } from "./compare.js";
 export const CHECK_QUOTE_TOOL: Tool = {
   name: "check_quote",
   description:
-    "Is this sentence in the library word for word, and where? Answers exact, not exact or not found, with paper, page, place and the whole original sentence, so compare and correct the quote yourself. Not exact may be only another way of writing, such as 10³ or a space. Says what was not checked. Name the paper when you know it: one with only a PDF is checked only then.",
+    "Is this sentence in the library word for word, and where? Answers exact, not exact or not found, with paper, page, place and the whole original sentence, so compare and correct the quote yourself. Not exact may be only another way of writing, such as 10³ or a space. Says what was not checked. Name the paper when you know it: it is then read whole.",
   inputSchema: {
     type: "object",
     properties: {
@@ -42,6 +42,7 @@ export const CHECK_QUOTE_TOOL: Tool = {
 const FRAGMENTS = 5;
 const HITS = 20;
 const PAPERS = 8;
+const LIKELY = 3;
 const LIBRARY_MS = 10_000;
 /** Limits of a check in one paper. */
 export const PAGES = 600;
@@ -58,12 +59,18 @@ interface Found extends Comparison {
   readonly level: string;
   readonly place: string | null;
 }
+interface OwnText {
+  readonly source: Source;
+  readonly pages: Map<number, number>;
+}
 /** What was looked at for one quote, and what could not be. */
 class Checker {
   readonly notes = new Set<string>();
   /** The nearest passage so far, or every paper that has the very words. */
   found: readonly Found[] = [];
   private readonly looked = new Set<string>();
+  /** Main PDFs that are not parsed: how many of the fragments each page has. */
+  private readonly own = new Map<string, OwnText>();
   /** How many of those are done with, and how far the PDF was read. */
   private compared = 0;
   private read = "";
@@ -108,7 +115,11 @@ class Checker {
   }
 
   /** The main PDF, by its parsed text or its own, then the abstract. */
-  async inPaper(paper: Paper, main: Source | null): Promise<void> {
+  async inPaper(
+    paper: Paper,
+    main: Source | null,
+    pages?: OwnText["pages"],
+  ): Promise<void> {
     const { signal, notes } = this,
       materials = new Materials(this.q, signal),
       parsed = main && (await materials.parsed(main));
@@ -133,9 +144,11 @@ class Checker {
         ? inBatches(
             parsed.segments.map((s) => ({ ...s, source: parsed.bytes })),
           )
-        : // What the index suggested is a parsed text and nothing else.
+        : // What the index suggested may have an abstract alone.
           main?.asset_id
-          ? this.pdfUnits(materials, main)
+          ? pages
+            ? this.pageUnits(materials, main, pages)
+            : this.pdfUnits(materials, main)
           : []) {
         signal.throwIfAborted();
         const all = [...kept, ...units];
@@ -159,6 +172,23 @@ class Checker {
     this.compare(paper, () => "书目里的摘要", [
       { source, page: null, start: 0, end: source.length },
     ]);
+  }
+  /** The likeliest pages, each with those beside it: a sentence may run over. */
+  private async *pageUnits(
+    materials: Materials,
+    source: Source,
+    pages: OwnText["pages"],
+  ): AsyncGenerator<QuoteUnit[]> {
+    const likeliest = [...pages].sort(([, a], [, b]) => b - a).slice(0, LIKELY);
+    for (const [page] of likeliest)
+      for await (const { sheets } of materials.sheets(
+        source,
+        Math.max(1, page - 1),
+        page + 1,
+      ))
+        yield sheets.flatMap(({ source: bytes, units }) =>
+          units.map((unit) => ({ ...unit, source: bytes })),
+        );
   }
   private async *pdfUnits(
     materials: Materials,
@@ -203,9 +233,11 @@ class Checker {
           text_level: paper.text_level ?? ("draft" as const),
           draft_facts: null,
         };
+        const own = this.own.get(id);
         await this.inPaper(
           paper,
-          text ? { asset_id: "", sha256: "", text } : null,
+          text ? { asset_id: "", sha256: "", text } : (own?.source ?? null),
+          own?.pages,
         );
         this.compared++;
       }
@@ -217,18 +249,37 @@ class Checker {
   private async candidates(round: readonly string[]): Promise<string[]> {
     const held = new Map<string, number>();
     for (const query of round) {
-      const { items, gaps } = await this.q.unifiedSearch!.search(
-        { query, kinds: ["bibliography", "passage"], limit: HITS },
-        this.signal,
-        // Other papers with the plural would crowd out the one quoted.
-        true,
-      );
+      const [{ items, gaps }, pages] = await Promise.all([
+        this.q.unifiedSearch!.search(
+          { query, kinds: ["bibliography", "passage"], limit: HITS },
+          this.signal,
+          // Other papers with the plural would crowd out the one quoted.
+          true,
+        ),
+        this.q.unifiedSearch!.pdfPages(query, HITS, this.signal),
+      ]);
+      for (const { literature_id: id, page, supplementary, ...pdf } of pages) {
+        if (supplementary) continue;
+        const { asset_id, asset_sha256: sha256 } = pdf,
+          source = { asset_id, sha256, text: null },
+          own = this.own.get(id) ?? { source, pages: new Map() };
+        own.pages.set(page, (own.pages.get(page) ?? 0) + 1);
+        this.own.set(id, own);
+      }
       if (gaps.some((g) => g.code.startsWith("passage-index")))
         this.notes.add("正文索引还没建好或没跟上最近的改动，可能有漏。");
-      for (const id of new Set(
-        items.flatMap((hit) =>
+      const parsed = items.flatMap((hit) =>
           hit.kind === "result" ? [] : hit.literature_id,
         ),
+        unparsed = pages.flatMap(({ literature_id: id, supplementary }) =>
+          supplementary ? [] : id,
+        );
+      // Neither index is to take all the places.
+      for (const id of new Set(
+        Array.from(
+          { length: Math.max(parsed.length, unparsed.length) },
+          (_, i) => [unparsed[i], parsed[i]].filter((id) => id !== undefined),
+        ).flat(),
       ))
         if (!this.looked.has(id)) held.set(id, (held.get(id) ?? 0) + 1);
     }
@@ -241,17 +292,20 @@ class Checker {
   }
   /** What a check of the whole library leaves out. */
   private async unchecked(): Promise<void> {
-    const { total, material_levels: has } = await this.q.query!.counts(
-        { collection_scope: "collected" },
-        this.signal,
-      ),
-      only = has ? has.original - has.text : 0;
+    const library = { collection_scope: "collected" },
+      [{ total, material_levels: has }, { waiting, unreadable }] =
+        await Promise.all([
+          this.q.query!.counts(library, this.signal),
+          this.q.query!.unreadPdfs(library, this.signal),
+        ]),
+      left = waiting + unreadable,
+      own = has ? has.original - has.text - left : 0;
     this.notes.add(
-      `先用索引在文献库 ${total} 篇的书目摘要和其中 ${has?.text ?? 0} 篇解析过的全文里找，再逐篇比对了最像的 ${this.looked.size} 篇。文献池没有查。`,
+      `先用索引在文献库 ${total} 篇的书目摘要、其中 ${has?.text ?? 0} 篇解析过的全文和 ${own} 篇 PDF 的自带文字里找，再逐篇比对了最像的 ${this.looked.size} 篇。文献池没有查。`,
     );
-    if (only > 0)
+    if (left > 0)
       this.notes.add(
-        `另有 ${only} 篇只有 PDF、没有解析过，没有核对：写上 paper 就能核对其中一篇。`,
+        `另有 ${left} 篇的 PDF 没有核对：${[waiting && `${waiting} 篇还没有读到`, unreadable && `${unreadable} 篇没有可读的文字`].filter(Boolean).join("，")}。`,
       );
   }
 }

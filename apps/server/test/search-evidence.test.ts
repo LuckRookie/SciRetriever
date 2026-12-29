@@ -6,6 +6,7 @@ import {
   parseSearchEvidenceRequest,
   parseSearchEvidencePassagesRequest,
   type SearchEvidenceItem,
+  type SearchEvidenceTextPassage,
   type SearchExcerpt,
 } from "@sciretriever/contracts";
 import { createQueryApplication } from "../src/bootstrap/application.js";
@@ -91,7 +92,8 @@ describe("why a paper was found", () => {
     expect(gaps).toEqual([]);
     return items[0]!;
   };
-  const best = async (text: string) => (await only(text)).passages!.best!;
+  const best = async (text: string) =>
+    (await only(text)).passages!.best as SearchEvidenceTextPassage;
   const passages = (request: Record<string, unknown>) =>
     query.unifiedSearch!.evidence.passages.search({
       literature_id: e.id,

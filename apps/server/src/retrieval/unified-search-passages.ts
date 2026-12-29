@@ -5,7 +5,7 @@ import {
   type ArtifactRef,
   type DocumentRef,
   type DocumentStructureV2,
-  type SearchEvidencePassage,
+  type SearchEvidenceTextPassage,
   type SearchExcerpt,
   type StructureAnnotation,
   type UnifiedSearchPassageHit,
@@ -399,7 +399,9 @@ export class PassageReader {
     );
   }
   /** The same, with where the matches are and the page. */
-  async evidence(hit: LocatedPassage): Promise<SearchEvidencePassage | null> {
+  async evidence(
+    hit: LocatedPassage,
+  ): Promise<SearchEvidenceTextPassage | null> {
     const document = await this.document(hit.document_version_id);
     if (document.version.representation_sha256 !== hit.representation_sha256)
       throw new Error("passage document changed");

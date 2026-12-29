@@ -3093,6 +3093,7 @@ export async function createQueryApplication(
       options.translating,
     );
     const queryAnnotations = new SqliteAnnotationStorage(database, files);
+    const pdfText = new PdfTextReader(database, files);
     const queryLayers = new DocumentLayersStore(database, files);
     documentRead = new DocumentReadService(
       database,
@@ -3310,7 +3311,7 @@ export async function createQueryApplication(
       literatureArtifacts: new LiteratureArtifactService(database, files),
       documentRead,
       pdfPages: pages,
-      pdfText: new PdfTextReader(database, files),
+      pdfText,
       extractionPreparation,
       extractionRead: (extractionRead = new ExtractionDeliveryService(
         database,
@@ -3318,11 +3319,15 @@ export async function createQueryApplication(
       )),
       context,
       knowledgeContext,
-      unifiedSearch: (unifiedSearch = new UnifiedSearchService(database, {
-        files,
-        annotations: queryAnnotations,
-        translations: queryTranslations,
-      })),
+      unifiedSearch: (unifiedSearch = new UnifiedSearchService(
+        database,
+        {
+          files,
+          annotations: queryAnnotations,
+          translations: queryTranslations,
+        },
+        pdfText,
+      )),
       indexRefreshStatus: () =>
         readIndexRefreshStatus(
           `${catalogPath}.index-refresh.json`,

@@ -38,6 +38,15 @@ const {
 const { evenWays }: typeof import("./library-search-rank.js") = await import(
   new URL("./library-search-rank" + suffix, import.meta.url).href
 );
+const {
+  PAGES_OF_PAPERS,
+  papersOfEntries,
+  PDF_TEXT_SCORE,
+}: typeof import("./pdf-text-search.js") = await import(
+  new URL("./pdf-text-search" + suffix, import.meta.url).href
+);
+const { partOf, PDF_TEXT }: typeof import("./pdf-text-schema.js") =
+  await import(new URL("./pdf-text-schema" + suffix, import.meta.url).href);
 const { invalidWindow }: typeof import("./library-search-window.js") =
   await import(
     new URL("./library-search-window" + suffix, import.meta.url).href
@@ -66,6 +75,8 @@ export interface Route {
   readonly flags: MatchFlags;
   /** Papers whose results here are all out of date. */
   readonly stale?: ReadonlySet<string>;
+  /** Papers whose hits here are all in their reference lists. */
+  readonly last?: ReadonlySet<string>;
   /** Where the entries earlier than its window begin, if there are any. */
   readonly next?: LibraryWindowStart | undefined;
 }
@@ -75,6 +86,8 @@ export interface TextRoutes {
     readonly passages: ReadonlyMap<string, PassageOnlyPaper["passages"]>;
     readonly index?: string;
   };
+  /** Passages as well, in PDFs without a parsed text. */
+  readonly pdf: Route;
   readonly result: Route;
   /** Only the latest of these are asked for, latest first. */
   readonly recent?: readonly string[];
@@ -304,6 +317,40 @@ function passageHits(
 }
 
 /**
+ * Pages of PDFs that are not parsed. Their scores do not compare with those of
+ * passages, so they are ranked apart and fused as a place of their own.
+ */
+function pdfHits(
+  db: DatabaseSync,
+  ftsQuery: string,
+  window: number | undefined,
+  before: string | null | undefined,
+  members: () => string | undefined,
+): Route {
+  if (before === null) return NOTHING;
+  const extent = extentOf(db, PDF_TEXT, ftsQuery, window, before, members);
+  const { match, join, less } = evenly(db, PDF_TEXT, ftsQuery, extent);
+  const rows = db
+    .prepare(
+      `WITH raw AS MATERIALIZED (${hitsSql(PDF_TEXT, PDF_TEXT_SCORE, extent, PAGES_OF_PAPERS)})
+       SELECT raw.doc,${OLDEST} FROM raw${join} ORDER BY score${less},raw.doc`,
+    )
+    .all(
+      match,
+      ...(extent.within ? [extent.within] : []),
+      ...(before ? [before] : []),
+    );
+  const entries = rows.map((row) => Number(row.doc));
+  const papers = papersOfEntries(db, entries);
+  const [body, last] = [new Set<string>(), new Set<string>()];
+  for (const entry of entries)
+    for (const { literature_id } of papers(entry))
+      (partOf(entry).references ? last : body).add(literature_id);
+  for (const id of body) last.delete(id);
+  return { ids: [...body, ...last], last, ...cut(rows, extent) };
+}
+
+/**
  * Results about one paper; what a synthesis says belongs to no single one.
  * Only records count: the index names a result without any by its processor
  * and settings, which are no words about the paper.
@@ -401,16 +448,28 @@ export function textRoutes(
         scope.members,
       )
     : NOTHING;
+  const pdf = wants("passage")
+    ? pdfHits(
+        db,
+        query.ftsQuery,
+        window && LIBRARY_PASSAGE_WINDOW,
+        starts.pdf,
+        scope.members,
+      )
+    : NOTHING;
+  const all = { bibliography, passage, pdf, result };
   const kept = scope.keep([
-    ...new Set([...bibliography.ids, ...passage.ids, ...result.ids]),
+    ...new Set(Object.values(all).flatMap((route) => route.ids)),
   ]);
   const found = new Set(kept);
   const keep = <R extends Route>(route: R): R => ({
     ...route,
     ids: [...new Set(route.ids)].filter((id) => found.has(id)),
   });
-  const places = Object.entries({ bibliography, passage, result })
-    .filter(([at]) => wants(at as LibraryMatchLocation))
+  const places = Object.entries(all)
+    .filter(([at]) =>
+      wants(at === "pdf" ? "passage" : (at as LibraryMatchLocation)),
+    )
     .map(([at, { next = null }]) => [at, next] as const);
   const next: LibraryRouteStarts = {
     ...(Object.fromEntries(places) as LibraryRouteStarts),
@@ -422,11 +481,16 @@ export function textRoutes(
       : {}),
     bibliography: keep(bibliography),
     passage: keep(passage),
+    pdf: keep(pdf),
     result: keep(result),
     ...(scope.recent ? { recent: kept } : {}),
     ...(window ? {} : { unranked: true }),
   };
 }
+
+/** Relevance is negative, so adding 1 puts a paper behind every other row. */
+const behind = (relevance: number, last: boolean) =>
+  last ? relevance + 1 : relevance;
 
 /** One row per paper: each route adds its rank of the paper once (RRF). */
 export function fuseRoutes(
@@ -435,14 +499,20 @@ export function fuseRoutes(
 ): TextMatches {
   const { recent, unranked, window, ...places } = routes;
   const chosen: readonly Route[] =
-    at === "all" ? Object.values(places) : [places[at]];
+    at === "all"
+      ? Object.values(places)
+      : [places[at], ...(at === "passage" ? [places.pdf] : [])];
   const scores = new Map<string, number>();
-  for (const { ids, stale } of chosen)
-    for (const [i, id] of ids.entries())
+  /** Found otherwise than in a reference list that is known already. */
+  const first = new Set<string>();
+  for (const { ids, stale, last } of chosen)
+    for (const [i, id] of ids.entries()) {
       scores.set(
         id,
         unranked ? 0 : (scores.get(id) ?? 0) + rrfScore(i + 1, stale?.has(id)),
       );
+      if (unranked || !last?.has(id)) first.add(id);
+    }
   const latest =
     recent &&
     new Set(recent.filter((id) => scores.has(id)).slice(0, RECENT_PAPERS));
@@ -450,7 +520,10 @@ export function fuseRoutes(
     // Smaller is better, as in every relevance the library orders by.
     rows: [...scores]
       .filter(([id]) => !latest || latest.has(id))
-      .map(([literature_id, score]) => ({ literature_id, relevance: -score }))
+      .map(([literature_id, score]) => ({
+        literature_id,
+        relevance: behind(-score, !first.has(literature_id)),
+      }))
       .sort(
         (a, b) =>
           a.relevance - b.relevance ||
@@ -468,14 +541,17 @@ export function fuseRoutes(
 export const JUDGED_PAPERS_LIMIT = 200;
 
 export function matchRanking(
-  { bibliography, passage, result }: TextRoutes,
+  { bibliography, passage, pdf, result }: TextRoutes,
   { rows, flags, window }: TextMatches,
 ): Ranking {
-  const elsewhere = new Set([...bibliography.ids, ...result.ids]);
+  const elsewhere = new Set([
+    ...[...bibliography.ids, ...result.ids],
+    ...pdf.ids.filter((id) => !pdf.last?.has(id)),
+  ]);
   const ranked = rows.slice(0, RELEVANCE_RESULT_LIMIT);
   const unjudged = ranked
     .map(({ literature_id: id }) => id)
-    .filter((id) => !elsewhere.has(id))
+    .filter((id) => !elsewhere.has(id) && passage.passages.has(id))
     .slice(0, JUDGED_PAPERS_LIMIT)
     .map((literature_id) => ({
       literature_id,
@@ -498,8 +574,7 @@ export function applyJudged(
     if (!unjudged!.delete(literature_id) || !references_only) continue;
     const at = rows.findIndex((row) => row.literature_id === literature_id);
     const [row] = rows.splice(at, 1);
-    // Relevance is negative, so adding 1 keeps it behind every other row.
-    rows.push({ literature_id, relevance: row!.relevance! + 1 });
+    rows.push({ literature_id, relevance: behind(row!.relevance!, true) });
   }
 }
 

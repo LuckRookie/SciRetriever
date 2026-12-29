@@ -1,11 +1,13 @@
 import type { Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { retrievalStrings } from "../src/app/strings.js";
+import { syntheticTextPagesPdf } from "../../server/test/archive-fixture.js";
 import { selectAllLoaded } from "./next-workspace-fixture.js";
 import {
   addAbstracted,
   openPage,
   paper,
+  put,
   query,
   row,
   searchPath,
@@ -551,3 +553,46 @@ it("leaves the first row on screen where it is when evidence arrives, in the lis
       expect(await first(), table ? "table" : "list").toEqual(before);
     });
 }, 60_000);
+
+// Last: its paper would be in the lists of the others.
+describe("a PDF that is not parsed (page specs “行下的证据”)", () => {
+  it("is found by its own text, says so, and opens on that page", async () => {
+    const id = "00000000-0000-0000-0000-000000007015",
+      title = "A paper nobody has parsed";
+    await put(w.env, id, { title, year: 2001 });
+    await w.env.app.maintenance!.ingestPdf({
+      literature_id: id,
+      bytes: syntheticTextPagesPdf([
+        "An opening page.",
+        "Sintered gallium wafers were cut by hand.",
+        "A closing page.",
+      ]),
+    });
+    await w.env.app.pdfTextFill.run();
+    await open(searchPath("gallium wafers"), async (page) => {
+      const why = page
+        .locator(".paper-row", { hasText: title })
+        .locator(".paper-evidence");
+      await why.waitFor();
+      expect(await text(why)).toMatch(
+        /^第 2 页 PDF 自带文字 Sintered gallium wafers were cut by hand\.$/u,
+      );
+      expect(await why.locator("mark").allInnerTexts()).toEqual([
+        "gallium",
+        "wafers",
+      ]);
+      await why.click();
+      await page.waitForURL(/reader=pdf/u);
+      expect(new URL(page.url()).searchParams.get("page")).toBe("2");
+      await page.getByText("Sintered gallium wafers").first().waitFor();
+      await page.goBack();
+      await page.locator(".paper-row", { hasText: title }).click();
+      const hits = page.locator(".paper-hits").first();
+      await expect
+        .poll(() => text(hits))
+        .toMatch(
+          /正文里 1 处 第 2 页 · PDF 自带文字，未校对 Sintered gallium/u,
+        );
+    });
+  });
+});

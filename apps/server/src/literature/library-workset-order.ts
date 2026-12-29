@@ -33,6 +33,7 @@ export interface LibraryRouteStarts {
   readonly passage?: string | null;
   /** The passages' index: a rebuilt one numbers its entries anew. */
   readonly passage_index?: string;
+  readonly pdf?: string | null;
   readonly result?: string | null;
 }
 /** Earlier entries of a `match_in` search are left, from `next` on. */

@@ -40,6 +40,15 @@ const {
   new URL("./processor-projection-dirty" + suffix, import.meta.url).href
 );
 const {
+  PAGES_OF_PAPERS,
+  papersOfEntries,
+  PDF_TEXT_SCORE,
+}: typeof import("./pdf-text-search.js") = await import(
+  new URL("./pdf-text-search" + suffix, import.meta.url).href
+);
+const { partOf, PDF_TEXT }: typeof import("./pdf-text-schema.js") =
+  await import(new URL("./pdf-text-schema" + suffix, import.meta.url).href);
+const {
   bitsOf,
   entriesOf,
   LEAST_SHARE,
@@ -68,11 +77,16 @@ interface Passage extends Entry {
   readonly document_version_id: string;
   readonly unit_ordinal: number;
 }
+interface Page extends Entry {
+  readonly references: boolean;
+}
 /** What one phrasing found in the places looked at. */
 interface Found extends Weighed {
   /** By paper, also what those found elsewhere hold, however little. */
   readonly bibliography: Map<string, Entry>;
   readonly passages: Map<string, Passage[]>;
+  /** The best page of a PDF that is not parsed. */
+  readonly pages: Map<string, Page>;
   readonly results: Map<string, Entry & { readonly stale: boolean }>;
 }
 interface Gathered {
@@ -107,16 +121,22 @@ const bestFirst =
     share(b.mask) - share(a.mask) ||
     a.score - b.score;
 
+/** A page of the reference list tells of the paper only when no other does. */
+const inBodyFirst = (weighed: Pick<Weighed, "share">) => (a: Page, b: Page) =>
+  Number(a.references) - Number(b.references) || bestFirst(weighed)(a, b);
+
 const passageKey = (p: PassageOnlyPaper["passages"][number]) =>
   `${p.document_version_id}\0${p.unit_ordinal}`;
 
-type Places = Partial<Record<LibraryMatchLocation, Place>>;
+/** The own texts of PDFs are passages in an index of their own. */
+const PLACES = ["bibliography", "passage", "pdf", "result"] as const;
+type By<T> = Partial<Record<(typeof PLACES)[number], T>>;
 
 /** Where a phrasing is looked for. */
 function placesOf(
   db: DatabaseSync,
   at: LibraryMatchLocation,
-): { of(phrasing: Phrasing): Places; flags: MatchFlags } {
+): { of(phrasing: Phrasing): By<Place>; flags: MatchFlags } {
   const wants = (place: LibraryMatchLocation) => at === "all" || at === place;
   const text = wants("passage") ? readablePassages(db) : undefined;
   const behind = wants("result") && readShortProjectionStatus(db).stale;
@@ -141,6 +161,12 @@ function placesOf(
           args: [text.index.generationId],
         },
       }),
+      ...(wants("passage") && {
+        pdf: {
+          ...{ table: PDF_TEXT, words, score: PDF_TEXT_SCORE, ...asIs },
+          within: PAGES_OF_PAPERS,
+        },
+      }),
       ...(wants("result") &&
         !behind && {
           result: {
@@ -157,7 +183,7 @@ function placesOf(
 function foundBy(
   db: DatabaseSync,
   weighed: Weighed,
-  { bibliography, passage, result }: Partial<Record<LibraryMatchLocation, Way>>,
+  { bibliography, passage, pdf, result }: By<Way>,
   read: (way: Way) => ReadonlyMap<number, Entry>,
 ): Found {
   /** What `sql` says of each entry. */
@@ -190,6 +216,17 @@ function foundBy(
       };
       passages.set(id, [...(passages.get(id) ?? []), hit]);
     }
+  const pages: Found["pages"] = new Map();
+  if (pdf) {
+    const entries = read(pdf),
+      papers = papersOfEntries(db, entries.keys());
+    for (const [doc, entry] of entries)
+      for (const { literature_id: id } of papers(doc)) {
+        const hit = { ...entry, references: partOf(doc).references },
+          known = pages.get(id);
+        if (!known || inBodyFirst(weighed)(hit, known) < 0) pages.set(id, hit);
+      }
+  }
   const results: Found["results"] = new Map();
   if (result)
     for (const { row, id, entry } of telling(
@@ -217,7 +254,7 @@ function foundBy(
         )
         .all(
           JSON.stringify(
-            [...passages.keys(), ...results.keys()].filter(
+            [...passages.keys(), ...pages.keys(), ...results.keys()].filter(
               (id) => !papers.has(id),
             ),
           ),
@@ -227,7 +264,7 @@ function foundBy(
     for (const [doc, entry] of wordsIn(db, bibliography, [...elsewhere.keys()]))
       if (entry.mask) papers.set(elsewhere.get(doc)!, entry);
   }
-  return { ...weighed, bibliography: papers, passages, results };
+  return { ...weighed, bibliography: papers, passages, pages, results };
 }
 
 /** Reads what a search needs, `limit` entries of an index at most. */
@@ -250,11 +287,11 @@ function gather(
         name,
         wayTo(place, weighed, counts),
       ]),
-    ) as Partial<Record<LibraryMatchLocation, Way>>;
+    ) as By<Way>;
     return { weighed, ways };
   });
   const reads = new Map(
-    (["bibliography", "passage", "result"] as const).flatMap((name) => [
+    PLACES.flatMap((name) => [
       ...readsOf(
         asked.flatMap(({ ways }) => ways[name] ?? []),
         limit,
@@ -277,6 +314,7 @@ function gather(
   const ids = found.flatMap((one) => [
     ...one.bibliography.keys(),
     ...one.passages.keys(),
+    ...one.pages.keys(),
     ...one.results.keys(),
   ]);
   const kept = new Set(scope.keep([...new Set(ids)]));
@@ -298,6 +336,21 @@ interface Holding {
   readonly score: number;
 }
 
+/** The best of a paper's text: a passage, or a page of a PDF that is not parsed. */
+function textOf(
+  passage: Passage | undefined,
+  page: Page | undefined,
+  references: ReadonlySet<string>,
+  share: Weighed["share"],
+): Page | undefined {
+  const parsed = passage && {
+    ...passage,
+    references: references.has(passageKey(passage)),
+  };
+  if (!parsed || !page) return parsed ?? page;
+  return inBodyFirst({ share })(page, parsed) < 0 ? page : parsed;
+}
+
 /**
  * The papers of a phrasing, best first: those with all words, then by the
  * share of the words, which count less outside the title because an abstract
@@ -308,7 +361,7 @@ function rankPhrasing(
   kept: ReadonlySet<string>,
   references: ReadonlySet<string>,
 ): readonly Holding[] {
-  const { bibliography, passages, results, all, share } = found;
+  const { bibliography, passages, pages, results, all, share } = found;
   const order = bestFirst(found);
   const best = new Map<string, Passage>();
   for (const [id, hits] of passages) {
@@ -316,7 +369,7 @@ function rankPhrasing(
     best.set(id, (body.length ? body : hits).sort(order)[0]!);
   }
   const scores = new Map<string, number>();
-  for (const place of [bibliography, best, results] as const)
+  for (const place of [bibliography, best, pages, results] as const)
     [...place]
       .filter(([id]) => kept.has(id))
       .sort(([a, x], [b, y]) => order(x, y) || (a < b ? -1 : 1))
@@ -329,12 +382,15 @@ function rankPhrasing(
       );
   return [...scores]
     .map(([id, score]): Holding => {
-      const passage = best.get(id),
+      const passage = textOf(best.get(id), pages.get(id), references, share),
         result = results.get(id),
         elsewhere = (bibliography.get(id)?.mask ?? 0) | (result?.mask ?? 0),
-        inList = !!passage && references.has(passageKey(passage)),
-        referencesOnly = inList && share(elsewhere) < LEAST_SHARE,
-        read = passage && (!inList || referencesOnly) ? passage : undefined,
+        referencesOnly =
+          !!passage?.references && share(elsewhere) < LEAST_SHARE,
+        read =
+          passage && (!passage.references || referencesOnly)
+            ? passage
+            : undefined,
         mask = elsewhere | (read?.mask ?? 0),
         title = share(bibliography.get(id)?.title ?? 0);
       return {

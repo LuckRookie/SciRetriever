@@ -979,6 +979,7 @@ describe("library search by where the words match", () => {
         flags: {},
         passages: new Map(ids(250).map((id) => [id, []])),
       },
+      pdf: { ids: [], flags: {} },
       result: { ids: ["p009"], flags: {}, stale: new Set(["p009"]) },
     };
     const { rows } = fuseRoutes(routes, "all");

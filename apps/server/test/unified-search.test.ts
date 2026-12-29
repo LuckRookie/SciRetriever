@@ -893,6 +893,7 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
               hydrateUnifiedSearchRefs(directDb, input.refs, input.terms),
             searchEvidence: async (input) =>
               matchSearchEvidence(directDb, input),
+            bestPdfPages: async () => [],
           },
           {
             files: e.app.files,
@@ -906,6 +907,7 @@ describe("unified search contract, RRF fusion, scope overlay, backfill fallback,
               "zh-Hans",
             ),
           },
+          { read: async () => Promise.reject(new Error("no PDF is read")) },
           { limits: { singleBibliographyWindow: 5, singleBranchMax: 3 } },
         );
         const collected: string[] = [];

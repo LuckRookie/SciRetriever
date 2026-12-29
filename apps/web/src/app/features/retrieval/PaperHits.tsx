@@ -13,6 +13,7 @@ import {
   bodyCount,
   EvidenceLink,
   passagePlace,
+  PDF_OWN_TEXT,
   type EvidencePaper,
   type OpenPaper,
 } from "./EvidenceLine.js";
@@ -103,12 +104,15 @@ export function PaperHits({
           const { section, page } = passagePlace(passage, paper.title);
           return (
             <EvidenceLink
-              key={`${passage.document_version_id}:${passage.unit_start_utf8}`}
+              key={`${passage.document_version_id ?? passage.asset_id}:${passage.page}:${passage.unit_start_utf8}`}
               className="paper-hit"
               {...{ paper, passage, onOpen }}
             >
               <small>
-                {[section, page, passage.matched ? "译文" : null]
+                {[
+                  ...[section, page, passage.matched ? "译文" : null],
+                  passage.document_version_id === null ? PDF_OWN_TEXT : null,
+                ]
                   .filter(Boolean)
                   .join(" · ")}
               </small>

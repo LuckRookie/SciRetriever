@@ -55,9 +55,37 @@ export function AddressLink({
     />
   );
 }
+/** The reader, and the place in it, a passage stands at. */
+function placeIn(
+  paper: string,
+  passage: SearchEvidencePassage,
+): readonly ["doc" | "pdf", Record<string, string>] {
+  if (passage.document_version_id === null)
+    return [
+      "pdf",
+      {
+        asset: passage.asset_id,
+        assetHash: passage.asset_sha256,
+        page: String(passage.page),
+      },
+    ];
+  return [
+    "doc",
+    sourceParameters({
+      kind: "document",
+      literature_id: paper,
+      document_version_id: passage.document_version_id,
+      representation_sha256: passage.representation_sha256,
+      asset_id: passage.asset_id,
+      asset_sha256: null,
+      start_utf8: passage.unit_start_utf8,
+      end_utf8: passage.unit_end_utf8,
+    }),
+  ];
+}
 /**
  * A match, as a link to where it stands: a passage in the reader's full text,
- * a result in 加工.
+ * or on its page of a PDF that is not parsed, a result in 加工.
  */
 export function EvidenceLink({
   paper,
@@ -75,34 +103,26 @@ export function EvidenceLink({
   | { result: SearchEvidenceResult; passage?: never }
 )) {
   // `from`: the way back is to these results.
-  const source: Record<string, string> = passage
-    ? {
-        ...sourceParameters({
-          kind: "document",
-          literature_id: paper.id,
-          document_version_id: passage.document_version_id,
-          representation_sha256: passage.representation_sha256,
-          asset_id: passage.asset_id,
-          asset_sha256: null,
-          start_utf8: passage.unit_start_utf8,
-          end_utf8: passage.unit_end_utf8,
-        }),
-        from: "ask",
-      }
-    : { result: result.result_id, from: "ask" };
+  const [reader, place] = passage
+    ? placeIn(paper.id, passage)
+    : (["doc", { result: result.result_id }] as const);
+  const source = { ...place, from: "ask" };
   const parameters = passage
-    ? { literature: paper.id, reader: "doc", layer: null, ...source }
+    ? { literature: paper.id, reader, layer: null, ...source }
     : { view: "ext", literature: null, results: null, tab: null, ...source };
   return (
     <AddressLink
       {...link}
       parameters={parameters}
       {...(passage
-        ? { onGo: () => onOpen(paper.id, "doc", source, paper.title) }
+        ? { onGo: () => onOpen(paper.id, reader, source, paper.title) }
         : {})}
     />
   );
 }
+
+/** The text of a PDF that is not parsed, and what to beware of. */
+export const PDF_OWN_TEXT = "PDF 自带文字，未校对";
 
 /** Where a passage stands: its section and page, what is known of them. */
 export function passagePlace(
@@ -200,6 +220,9 @@ export function EvidenceLine({
             </>
           )}
           {translated ? <span>译文 </span> : null}
+          {passage.document_version_id === null ? (
+            <span title={PDF_OWN_TEXT}>PDF 自带文字 </span>
+          ) : null}
         </span>
         <span
           className="paper-evidence-text"

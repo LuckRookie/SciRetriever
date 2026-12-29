@@ -233,17 +233,21 @@ export class Entries {
       );
     if (best && !(best.in_references && abstract && looks("bibliography"))) {
       // Places are of the main PDF's text.
-      const place =
-        best.document_version_id === item.document_version_id && sha256
-          ? placeOfText(
-              "text",
-              best.page,
-              { start: best.unit_start_utf8, end: best.unit_end_utf8 },
-              sha256,
-            )
-          : null;
+      const own = best.document_version_id === null,
+        main = own
+          ? !best.supplementary
+          : best.document_version_id === item.document_version_id,
+        place =
+          main && sha256
+            ? placeOfText(
+                own ? "pdf" : "text",
+                best.page,
+                { start: best.unit_start_utf8, end: best.unit_end_utf8 },
+                sha256,
+              )
+            : null;
       return quote(
-        `${best.in_references ? "参考文献" : "正文"}${best.page ? `第 ${best.page} 页` : ""}${best.document_version_id === item.document_version_id ? "" : "（在补充材料里，没有位置）"}${best.matched === "translation" ? "，这是机器译文，引用要读原文" : ""}`,
+        `${best.in_references ? "参考文献" : "正文"}${best.page ? `第 ${best.page} 页` : ""}${own ? `（${MATERIAL.original}）` : ""}${main ? "" : "（在补充材料里，没有位置）"}${best.matched === "translation" ? "，这是机器译文，引用要读原文" : ""}`,
         best,
         place,
       );

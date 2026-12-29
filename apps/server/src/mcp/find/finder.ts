@@ -52,7 +52,7 @@ const LOOKED = {
 const NOWHERE = {
   everywhere: "库里哪儿都",
   bibliography: "书目里",
-  text: "解析过的正文里",
+  text: "正文里",
   results: "加工结果里",
 } as const;
 const without = (
@@ -285,19 +285,22 @@ class Finder {
     }
   }
 
-  /** Papers whose words are in a PDF that is not parsed, so not in the index. */
+  /** Papers with a PDF that is not parsed and whose own text no search has. */
   private async unread(
     query: FindQuery,
     look_in: FindList["look_in"],
   ): Promise<string | undefined> {
-    const { material_levels: has, count_truncated } =
-        await this.q.query!.counts(
-          without(query, ["text", "match_in"]),
-          this.signal,
-        ),
-      n = has ? has.original - has.text : 0;
-    return n
-      ? `这个范围里${count_truncated ? "至少" : ""}有 ${n} 篇只有 PDF、没有解析过，正文搜不到，${look_in === "text" ? "这次没有查它们" : "这里只查了它们的书目"}；读可以用 read。`
+    const { waiting, unreadable } = await this.q.query!.unreadPdfs(
+        without(query, ["text", "match_in"]),
+        this.signal,
+      ),
+      why = [
+        waiting && `${waiting} 篇的 PDF 还没有读到，过几分钟再搜就能查到`,
+        unreadable &&
+          `${unreadable} 篇的 PDF 没有可读的文字（扫描件、加了密码或已损坏），要用 read 看图`,
+      ].filter(Boolean);
+    return why.length
+      ? `这个范围里正文搜不到的：${why.join("；")}。${look_in === "text" ? "这次没有查它们" : "这里只查了它们的书目"}。`
       : undefined;
   }
 

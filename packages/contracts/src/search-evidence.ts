@@ -53,7 +53,8 @@ export interface SearchExcerpt {
    */
   readonly matches: readonly (readonly [number, number])[];
 }
-export interface SearchEvidencePassage
+/** A passage of a parsed text. */
+export interface SearchEvidenceTextPassage
   extends SearchExcerpt,
     Pick<
       UnifiedSearchPassageHit,
@@ -72,6 +73,28 @@ export interface SearchEvidencePassage
   /** One-based; null when the text keeps no page regions. */
   readonly page: number | null;
 }
+/**
+ * A passage of a PDF that is not parsed, in the PDF's own text: nobody has
+ * proofread it, and it is no draft either. One page counts as one match.
+ */
+export interface SearchEvidencePdfPassage extends SearchExcerpt {
+  readonly document_version_id: null;
+  readonly asset_id: string;
+  readonly asset_sha256: string;
+  /** One-based; the range counts UTF-8 bytes in that page's own text. */
+  readonly page: number;
+  readonly unit_start_utf8: number;
+  readonly unit_end_utf8: number;
+  readonly section_title: null;
+  readonly in_references?: true;
+  /** It is not the paper's main PDF. */
+  readonly supplementary?: true;
+  readonly matched?: never;
+  readonly language?: never;
+}
+export type SearchEvidencePassage =
+  | SearchEvidenceTextPassage
+  | SearchEvidencePdfPassage;
 export interface SearchEvidenceResult extends SearchExcerpt {
   readonly result_id: string;
   readonly record_id: string;

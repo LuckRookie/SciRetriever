@@ -166,6 +166,7 @@ describe("find and check_quote", () => {
       reason: "Synthetic tag",
     });
     await e.app.maintenance!.rebuildIndex();
+    await e.app.pdfTextFill.run();
     mcp = await connectOfflineMcp(e.home, false);
   }, 180_000);
   afterAll(async () => {
@@ -195,7 +196,16 @@ describe("find and check_quote", () => {
     );
     const title = await find({ query: "nickel growth" });
     expect(title.text).toContain("PDF 自带文字，未校对");
-    expect(title.text).toContain("命中：标题。");
+    expect(title.text).toContain("命中：标题、正文 2 处；引自正文第");
+    const own = await find({ query: "nickel reconstructed argon" });
+    expect(own.text).toMatch(
+      /^▌命中：标题、正文 1 处；引自正文第 2 页（PDF 自带文字，未校对）：\n▌\[p2\.[^\]]+\]\n[^▌].*nickel grains/mu,
+    );
+    const page = /\[(?<place>p2[^\]]+)\]/u.exec(own.text)!.groups!.place;
+    const there = await ask("read", { paper: id.pdf, place: page });
+    expect(there.text.split(`▌[${page}] 所给的位置\n`)[1]).toContain(
+      "nickel grains",
+    );
     const made = await find({ query: "vapour transport" });
     expect(made.text).toContain("加工结果（模型写的，不是原文）");
     const reference = await find({ query: "quasicrystals" });
@@ -216,7 +226,9 @@ describe("find and check_quote", () => {
     expect(await id("results", "vapour transport")).toBe(1);
     expect(await id("text", "intermediate diamond")).toBe(0);
     const none = await find({ look_in: "text", query: "intermediate diamond" });
-    expect(none.text).toContain("正文搜不到，这次没有查它们");
+    expect(none.text).toContain(
+      "1 篇的 PDF 没有可读的文字（扫描件、加了密码或已损坏），要用 read 看图。这次没有查它们",
+    );
   });
 
   it("lists every paper once, whatever the page", async () => {
@@ -257,7 +269,7 @@ describe("find and check_quote", () => {
     for (const [conditions, place] of [
       [{ look_in: "bibliography" }, "书目里"],
       [{ which: "deleted" }, "书目里"],
-      [{ look_in: "text" }, "解析过的正文里"],
+      [{ look_in: "text" }, "正文里"],
     ] as const) {
       const { text } = await find({
         query: "nickel xylophones",
@@ -267,7 +279,9 @@ describe("find and check_quote", () => {
       expect(text).not.toContain("库里哪儿");
     }
     // It has all the words that are anywhere.
-    expect(all.text).toMatch(/Growth of nickel films\n.*\n▌命中：标题。/u);
+    expect(all.text).toMatch(
+      /Growth of nickel films\n.*\n▌命中：标题、正文 2 处；/u,
+    );
     const ordered = await find({
       query: "nickel zeolite growth",
       sort: "newest",
@@ -462,8 +476,8 @@ describe("find and check_quote", () => {
       '\n▌文献池里有 1 篇。接着查：其余照旧，加 which: "pool"；',
     );
     expect(none.text).not.toContain("discover");
-    // The nickel paper and the scan have a PDF whose text is not searched.
-    expect(none.text).toContain("有 2 篇只有 PDF、没有解析过，正文搜不到");
+    // The scan's PDF has no text; the nickel paper's own text is searched.
+    expect(none.text).toContain("正文搜不到的：1 篇的 PDF 没有可读的文字");
     expect(
       idsIn((await find({ query: "perovskite", which: "pool" })).text),
     ).toEqual([id.candidate]);
@@ -725,16 +739,22 @@ describe("find and check_quote", () => {
           /^▌\[t1\.[^\]]+\] 所在的整句：\n(?:The|Annealing) .*\.$/mu,
         );
         expect(answer.text).toMatch(/pages: "1", as: "image"/u);
-        expect(answer.text.includes("没有解析过，没有核对")).toBe(!paper);
+        expect(answer.text.includes("另有 1 篇的 PDF 没有核对")).toBe(!paper);
         expect(answer.text).toContain("附件和补充材料没有查");
       }
   });
 
-  it("checks a paper with only a PDF when it is named", async () => {
+  it("checks a paper with only a PDF, named or not", async () => {
     const quote = "nickel grains were reconstructed at 420 C in dry argon";
     const anywhere = await check(quote);
-    expect(anywhere.text).toContain("这不等于它不是原话");
-    expect(anywhere.text).toContain("另有 2 篇只有 PDF、没有解析过，没有核对");
+    expect(anywhere.text).toMatch(/^▌一字不差。/u);
+    expect(anywhere.text).toMatch(/第 2 页 · PDF 自带文字[^[]+▌\[p2/u);
+    const nowhere = await check("Osmium wires never bend twice");
+    expect(nowhere.text).toContain("这不等于它不是原话");
+    expect(nowhere.text).toContain("和 1 篇 PDF 的自带文字里找");
+    expect(nowhere.text).toContain(
+      "另有 1 篇的 PDF 没有核对：1 篇没有可读的文字",
+    );
     const named = await check(quote, "doi:10.1000/FIND.1");
     expect(named.text).toMatch(/^▌一字不差。/u);
     const { place } =

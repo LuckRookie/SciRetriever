@@ -17,12 +17,14 @@ import {
   wordMatches,
   type QueryWord,
 } from "../literature/query-words.js";
+import type { PdfTextReader } from "../proofread/pdf-text.js";
 import type {
   RankedUnifiedRef,
   UnifiedSearchLimits,
   UnifiedSearchPlanResult,
   UnifiedSearchQueryInput,
 } from "../storage/sqlite/unified-search-engine.js";
+import type { PdfPageFound } from "../storage/sqlite/pdf-text-search.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { HydratedUnifiedHit } from "../storage/sqlite/unified-search-hydrate.js";
 import { OpenSearches, UnifiedSearchError } from "./model.js";
@@ -36,7 +38,10 @@ import {
 } from "./unified-search-passages.js";
 
 interface UnifiedSearchRepository
-  extends Pick<SqliteWorker, "documentVersion" | "searchEvidence"> {
+  extends Pick<
+    SqliteWorker,
+    "bestPdfPages" | "documentVersion" | "searchEvidence"
+  > {
   unifiedSearchPlan(
     input: UnifiedSearchQueryInput,
     signal?: AbortSignal,
@@ -193,11 +198,13 @@ export class UnifiedSearchService {
   constructor(
     private readonly repository: UnifiedSearchRepository,
     private readonly sources: PassageSources,
+    pdfs: Pick<PdfTextReader, "read">,
     private readonly options?: { readonly limits?: UnifiedSearchLimits },
   ) {
     this.evidence = new SearchEvidenceService(
       repository,
       sources,
+      pdfs,
       this.searches,
     );
   }
@@ -260,6 +267,19 @@ export class UnifiedSearchService {
       expiresAt: now + CACHE_TTL_MS,
     });
     return cacheId;
+  }
+
+  /** Pages of the library's PDFs that are not parsed, by the words as they are typed. */
+  pdfPages(
+    query: string,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<readonly PdfPageFound[]> {
+    const words = wordMatches(queryWords(query, true)).join(" AND ");
+    return this.searches.run(
+      () => this.repository.bestPdfPages(words, limit, signal),
+      signal,
+    );
   }
 
   /** `asTyped` does not take the singular and the plural for one word. */
