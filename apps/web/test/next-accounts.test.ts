@@ -391,6 +391,8 @@ it("shows each library's size, its last 12 months' use and disk use with 重新�
       disk_at: "2026-12-09T06:30:00Z",
       measuring: false,
     };
+    // A full row: a display name beside the user name, both kinds in use.
+    let full: Record<string, unknown> = {};
     const member = (id: string, username: string, displayName: string) => ({
       id,
       username,
@@ -414,6 +416,7 @@ it("shows each library's size, its last 12 months' use and disk use with 重新�
           ...body.accounts.map((entry) => ({
             ...entry,
             library_stats: adminStats,
+            ...full,
           })),
           {
             ...member("acct-reader", "reader", "读者"),
@@ -517,6 +520,69 @@ it("shows each library's size, its last 12 months' use and disk use with 重新�
       .evaluate((element) => element.getBoundingClientRect().height);
     expect(height).toBeLessThan(60);
     await shoot(admin, "F28-members-1440");
+    // With more to say than the line holds, the figures wrap; no word is
+    // painted over another, down to a row 600 px wide.
+    full = {
+      display_name: "课题组文献库的管理员",
+      usage: {
+        month: "2026-12",
+        categories: [
+          { category: "agents", used: 123_450_000, limit: null },
+          { category: "parsing", used: 12_345, limit: null },
+        ].map((entry) => ({ ...entry, percent: 0, exhausted: false })),
+        own: { agents: false, parsing: false },
+      },
+    };
+    await admin.reload();
+    for (const [viewport, width] of [
+      [2048, 768],
+      [1280, 708],
+      [1172, 600],
+      [600, 556],
+    ] as const) {
+      await admin.setViewportSize({ width: viewport, height: 900 });
+      await row("admin").getByText("已用").first().waitFor();
+      const laid = await row("admin")
+        .locator(".ui-row")
+        .first()
+        .evaluate((element) => {
+          const words = document.createTreeWalker(
+              element,
+              NodeFilter.SHOW_TEXT,
+            ),
+            boxes: { text: string; box: DOMRect }[] = [];
+          while (words.nextNode()) {
+            const range = document.createRange();
+            range.selectNodeContents(words.currentNode);
+            for (const box of range.getClientRects())
+              boxes.push({ text: words.currentNode.textContent ?? "", box });
+          }
+          const own = element.getBoundingClientRect();
+          return {
+            width: Math.round(own.width),
+            over: boxes.flatMap((a, at) => [
+              ...boxes
+                .slice(at + 1)
+                .filter(
+                  (b) =>
+                    a.box.left < b.box.right - 1 &&
+                    b.box.left < a.box.right - 1 &&
+                    a.box.top < b.box.bottom - 4 &&
+                    b.box.top < a.box.bottom - 4,
+                )
+                .map((b) => `${a.text} × ${b.text}`),
+              ...(a.box.left < own.left || a.box.right > own.right
+                ? [`${a.text} outside`]
+                : []),
+            ]),
+          };
+        });
+      expect(laid).toEqual({ width, over: [] });
+      await shoot(admin, `3-members-${viewport}`);
+    }
+    full = {};
+    await admin.setViewportSize({ width: 1440, height: 900 });
+    await admin.reload();
 
     // Opened: 近 12 个月用量 from the earliest month with use, newest first.
     await people.getByRole("button", { name: "admin", exact: true }).click();
