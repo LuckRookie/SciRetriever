@@ -6,6 +6,7 @@
 
 - [query-operations.ts](query-operations.ts)：CLI/MCP/Web 共用的封闭只读操作与固定输入准备。
 - [task-read.ts](task-read.ts)、[task-operations.ts](task-operations.ts)：共享任务列表、详情、创建与控制投影；只读路径不恢复任务。
+- [task-page.ts](task-page.ts)：任务页的列表、需处理、忽略与逐篇过程，网页专用。
 - [metadata-operations.ts](metadata-operations.ts)：显式发现/引用扩展、书目导入、指定文献（`import-lookup`：`{text}`/`{lines}`（可选 `folder_ids`，重复或缺失目标文件夹整体返回 `intake-folder-target-missing`）或 `{from_reference}`（不接受 `folder_ids`）三选一）与单条参考文献入库（`add-from-reference`）的适配。
 - [maintenance-operations.ts](maintenance-operations.ts)：受控维护与提取交付，复用既有业务 owner。
 - [doctor.ts](doctor.ts)：只读环境检查；`startupParts` 给出 Web 启动必须具备的 MuPDF、`flock`、`prlimit` 及各自取得办法，`doctor` 的这三项用同一结果。

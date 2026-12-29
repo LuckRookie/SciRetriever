@@ -88,6 +88,8 @@
 
 全部文献和文献库的计数在计数器就绪时直接读汇总。计数器回填或核对期间，长请求道在同一只读快照中计算准确数。稳定期的状态筛选页走短请求道，查询直接使用状态索引。回填或核对期间，涉及状态或历史选用的筛选页走长请求道，在读取快照里按篇补算。
 
+任务页的读取（任务技术篇 10.4）由 [task-page-engine.ts](task-page-engine.ts) 分派，在一个读事务里完成：[task-summary-engine.ts](task-summary-engine.ts) 是任务行、进度与一句结果，其他任务列表也用它；[task-list-engine.ts](task-list-engine.ts) 把任务与导入批次排成一列并搜索；[task-attention-engine.ts](task-attention-engine.ts) 是需要人处理的事项；[task-paper-engine.ts](task-paper-engine.ts) 是一篇的过程，来源与原因在 [task-paper-sources.ts](task-paper-sources.ts)，浏览器步骤在 [task-browser-steps.ts](task-browser-steps.ts)。哪些整理问题挡住阅读只在 [archive-issue-rules.ts](archive-issue-rules.ts) 判断，整理问题的列表也用它。
+
 任务详情由 [task-detail-engine.ts](task-detail-engine.ts) 聚合。没有可用缓存时固定事件尾部，按序号每段读最多 1,000 条，然后复核任务身份、尾锚及前缀条数。短线程最多保留 32 个任务的聚合缓存，续读只重放尾部新增事件。
 
 [task-detail-sidecar.ts](task-detail-sidecar.ts) 把重放位置、聚合状态和去重 SQLite 放入同一个带版本和 SHA-256 校验的旁路文件。CLI 与工作台共享 home 下的 `.sciretriever/cache/task-detail/`。成功的全量重放以及累计至少 1,000 条新事件后的读取，在结束 catalog 读事务后以原子改名发布。加载验证库身份、schema、任务创建时间、前缀条数和尾事件。整个目录可删除，缺失或校验失效时全量重放。缓存保留最近写入的文件，最多 32 个、总计 512 MiB、单个 128 MiB。

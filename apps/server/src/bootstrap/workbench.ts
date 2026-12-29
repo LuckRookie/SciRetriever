@@ -347,7 +347,7 @@ export function taskHttpAdapters(
   const repository = app.jobs;
   const runtime = app.processingTasks;
   if (!repository || !runtime || !app.jobService) return {};
-  const tasks = createTaskOperations(app);
+  const tasks = createTaskOperations(app, readTasks?.repository);
   if (!tasks) return {};
   return {
     tasks: readTasks

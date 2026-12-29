@@ -12,6 +12,8 @@ const {
 }: typeof import("./intake-visibility.js") = await import(
   new URL("./intake-visibility" + suffix, import.meta.url).href
 );
+const { archiveIssueSource }: typeof import("./archive-issue-rules.js") =
+  await import(new URL("./archive-issue-rules" + suffix, import.meta.url).href);
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
@@ -142,17 +144,6 @@ function fail(code: string): never {
   throw Object.assign(new Error("archive storage refused"), { code });
 }
 
-function archiveIssueSource(includeResolved: boolean, scoped = false) {
-  // archiveStates starts at metadata and counts an issue once if its asset
-  // is still a PDF part. The default path only visits unresolved issue keys.
-  return `FROM archive_issues i${includeResolved ? "" : " INDEXED BY archive_issues_unresolved"}
-    WHERE ${includeResolved ? "" : "i.resolution IS NULL AND "}${scoped ? "i.literature_id=? AND " : ""}
-    EXISTS(SELECT 1 FROM literature_metadata m WHERE m.literature_id=i.literature_id)
-    AND EXISTS(SELECT 1 FROM literature_assets la JOIN assets a ON a.asset_id=la.asset_id
-      WHERE la.literature_id=i.literature_id AND la.asset_id=i.asset_id
-        AND la.role IN ('primary-pdf','supplementary-pdf') AND a.media_type='application/pdf')`;
-}
-
 function parseIssueDetail(raw: string): {
   readonly detail: Record<string, unknown>;
   readonly skipped_steps: readonly string[];
@@ -281,7 +272,7 @@ function readArchiveIssues(db: DatabaseSync, request: Record<string, unknown>) {
         AND la.asset_id=i.asset_id AND la.role='primary-pdf') THEN 'main' ELSE 'supplementary' END AS part,
       EXISTS(SELECT 1 FROM archive_steps s WHERE s.literature_id=i.literature_id
         AND s.asset_id=i.asset_id AND s.step='arrange') AS arranged
-    ${archiveIssueSource(Boolean(request.include_resolved), scope.length > 0)}
+    ${archiveIssueSource({ ...request, scoped: scope.length > 0 })}
     ORDER BY i.literature_id,i.asset_id,i.step,i.rowid`);
   const groups = new Map<string, number>();
   const items: ArchiveIssue[] = [];
@@ -685,7 +676,9 @@ export function runArchiveStorage(
       };
     if (action === "issue-count") {
       const count = db
-        .prepare(`SELECT count(*) AS total_count ${archiveIssueSource(false)}`)
+        .prepare(
+          `SELECT count(*) AS total_count ${archiveIssueSource({ readable_only: r.readable_only })}`,
+        )
         .get()!;
       return {
         total_count: Number(count.total_count),

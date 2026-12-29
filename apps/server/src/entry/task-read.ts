@@ -12,6 +12,7 @@ import type { Logger } from "../logging/index.js";
 import type { ExecutionRepository } from "../storage/execution/repository.js";
 import type {
   ExecutionEvent,
+  ExecutionJobListItem,
   ExecutionJobStatus,
   ExecutionTarget,
 } from "../storage/sqlite/worker.js";
@@ -306,6 +307,63 @@ function translatingTargets(
     };
   });
 }
+type CursorOrder = "newest" | "finished";
+interface TaskCursor {
+  readonly timestamp: string;
+  readonly job_id: string;
+  readonly order: CursorOrder;
+}
+export const writeCursor = (cursor: TaskCursor): string =>
+  Buffer.from(JSON.stringify(cursor)).toString("base64url");
+export function readCursor(cursor: string, order: CursorOrder) {
+  if (!/^[A-Za-z0-9_-]{1,512}$/u.test(cursor))
+    throw new ContractValidationError();
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+  } catch {
+    throw new ContractValidationError();
+  }
+  const r = inputRecord(decoded, ["timestamp", "job_id", "order"]);
+  if (
+    r.order !== order ||
+    typeof r.timestamp !== "string" ||
+    !r.timestamp ||
+    r.timestamp.length > 64 ||
+    typeof r.job_id !== "string" ||
+    !/^[A-Za-z0-9._:-]{1,128}$/u.test(r.job_id)
+  )
+    throw new ContractValidationError();
+  return { timestamp: r.timestamp, job_id: r.job_id };
+}
+/** A task of a list with its scope, and why it is paused if it is. */
+export async function presentListedTask<T extends ExecutionJobListItem>(
+  repository: ExecutionRepository,
+  task: T,
+  logger?: Logger,
+) {
+  let pauseInfo = null;
+  if (task.status === "paused") {
+    try {
+      pauseInfo = await inspectJobPauseInfo(repository, task.job_id);
+    } catch (error) {
+      logger?.warn("task-pause-info-unavailable", {
+        job_id: task.job_id,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return {
+    ...task,
+    scope: taskScope(task.selector),
+    ...(pauseInfo
+      ? {
+          pause_reason: pauseInfo.reason,
+          ...(pauseInfo.category ? { pause_category: pauseInfo.category } : {}),
+        }
+      : {}),
+  };
+}
 /** Read-only task projections; no recovery or runtime lock is started. */
 export function createTaskReader(
   repository: ExecutionRepository,
@@ -329,6 +387,8 @@ export function createTaskReader(
     };
   };
   return {
+    /** What the page's own reads (task-page.ts) go through. */
+    repository,
     sourceStatistics: (
       value: unknown,
       signal?: AbortSignal,
@@ -356,30 +416,7 @@ export function createTaskReader(
       };
       const statuses = statusGroup === undefined ? [] : groups[statusGroup];
       const order = statusGroup === "ended" ? "finished" : "newest";
-      let before: { timestamp: string; job_id: string } | null = null;
-      if (cursor !== undefined) {
-        if (!/^[A-Za-z0-9_-]{1,512}$/u.test(cursor))
-          throw new ContractValidationError();
-        let decoded: unknown;
-        try {
-          decoded = JSON.parse(
-            Buffer.from(cursor, "base64url").toString("utf8"),
-          );
-        } catch {
-          throw new ContractValidationError();
-        }
-        const r = inputRecord(decoded, ["timestamp", "job_id", "order"]);
-        if (
-          r.order !== order ||
-          typeof r.timestamp !== "string" ||
-          !r.timestamp ||
-          r.timestamp.length > 64 ||
-          typeof r.job_id !== "string" ||
-          !/^[A-Za-z0-9._:-]{1,128}$/u.test(r.job_id)
-        )
-          throw new ContractValidationError();
-        before = { timestamp: r.timestamp, job_id: r.job_id };
-      }
+      const before = cursor === undefined ? null : readCursor(cursor, order);
       const tasks = await repository.listJobs(limit, order, before, statuses);
       const last = tasks.at(-1);
       const next = last
@@ -396,39 +433,11 @@ export function createTaskReader(
         next !== null &&
         (await repository.listJobs(1, order, next, statuses)).length > 0;
       const items = await Promise.all(
-        tasks.map(async (task) => {
-          let pauseInfo = null;
-          if (task.status === "paused") {
-            try {
-              pauseInfo = await inspectJobPauseInfo(repository, task.job_id);
-            } catch (error) {
-              logger?.warn("task-pause-info-unavailable", {
-                job_id: task.job_id,
-                reason: error instanceof Error ? error.message : String(error),
-              });
-            }
-          }
-          return {
-            ...task,
-            scope: taskScope(task.selector),
-            ...(pauseInfo
-              ? {
-                  pause_reason: pauseInfo.reason,
-                  ...(pauseInfo.category
-                    ? { pause_category: pauseInfo.category }
-                    : {}),
-                }
-              : {}),
-          };
-        }),
+        tasks.map((task) => presentListedTask(repository, task, logger)),
       );
       return {
         tasks: items,
-        next_cursor: hasNext
-          ? Buffer.from(JSON.stringify({ ...next, order })).toString(
-              "base64url",
-            )
-          : null,
+        next_cursor: hasNext ? writeCursor({ ...next, order }) : null,
       };
     },
     read,

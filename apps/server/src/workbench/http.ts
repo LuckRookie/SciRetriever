@@ -65,6 +65,13 @@ import { PdfAcceptanceError } from "../acquisition/pdf-acceptance.js";
 import { AgentFailure } from "../agents/protocol.js";
 import { ProcessorError } from "../analysis/processor.js";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
+import {
+  isTaskPath,
+  readTaskRoute,
+  TASK_QUERY_KEYS,
+  writeTaskRoute,
+  type TaskHttpOptions,
+} from "./task-http.js";
 import { QuotaExhaustedError } from "../application/portal-gate.js";
 import type { QueryApplication } from "../bootstrap/application.js";
 import type { BrowserPageInfo } from "../browser/host.js";
@@ -272,22 +279,7 @@ export interface WorkbenchHttpOptions {
   readonly workspace?: WorkbenchWorkspace;
   /** Same catalog read services; shares routes, never creates a second HTTP server. */
   readonly query?: QueryOnlyHttpOptions;
-  readonly tasks?: {
-    list(
-      limit?: number,
-      cursor?: string,
-      statusGroup?: "active" | "attention" | "ended",
-    ): Promise<unknown>;
-    read(taskId: string): Promise<unknown>;
-    create(value: unknown): Promise<unknown>;
-    start(
-      taskId: string,
-    ): Promise<{ readonly started: boolean; readonly task: unknown }>;
-    control(
-      taskId: string,
-      action: "pause" | "cancel" | "resume" | "retry",
-    ): Promise<unknown>;
-  };
+  readonly tasks?: TaskHttpOptions;
   readonly discovery?: (
     value: unknown,
     signal: AbortSignal,
@@ -1686,10 +1678,7 @@ export async function startWorkbenchHttp(
               "limit",
               "after",
             ].includes(key) &&
-            !(
-              pathname === "/api/tasks" &&
-              ["cursor", "status_group"].includes(key)
-            ) &&
+            !(isTaskPath(pathname) && TASK_QUERY_KEYS.has(key)) &&
             !(
               pathname === "/api/translation/fulltext" &&
               ["literature_id", "target_language"].includes(key)
@@ -1759,44 +1748,15 @@ export async function startWorkbenchHttp(
         });
         return;
       }
-      if (
-        request.method === "GET" &&
-        (pathname === "/api/tasks" || pathname.startsWith("/api/tasks/"))
-      ) {
+      if (request.method === "GET" && isTaskPath(pathname)) {
         if (!options.tasks) {
           json(response, 503, { code: "tasks-unavailable" });
           return;
         }
-        const parts = pathname.split("/").filter(Boolean);
-        if (parts.length === 2) {
-          const limit = Number(url.searchParams.get("limit") ?? "100");
-          if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
-            invalidInput();
-          const statusGroup = url.searchParams.get("status_group");
-          if (
-            statusGroup !== null &&
-            !["active", "attention", "ended"].includes(statusGroup)
-          )
-            invalidInput();
-          json(
-            response,
-            200,
-            await options.tasks.list(
-              limit,
-              url.searchParams.get("cursor") ?? undefined,
-              (statusGroup ?? undefined) as
-                | "active"
-                | "attention"
-                | "ended"
-                | undefined,
-            ),
-          );
-        } else if (
-          parts.length === 3 &&
-          /^[A-Za-z0-9._:-]{1,128}$/u.test(parts[2]!)
-        ) {
-          json(response, 200, { task: await options.tasks.read(parts[2]!) });
-        } else json(response, 404, { code: "endpoint-not-found" });
+        const gone = new AbortController();
+        response.once("close", () => gone.abort());
+        const answer = await readTaskRoute(options.tasks, url, gone.signal);
+        json(response, answer.status, answer.body);
         return;
       }
       if (
@@ -2181,33 +2141,17 @@ export async function startWorkbenchHttp(
       }
       if (await handleWebMachineRoute(request, response, url, options.machine))
         return;
-      if (pathname === "/api/tasks" || pathname.startsWith("/api/tasks/")) {
+      if (isTaskPath(pathname)) {
         if (!options.tasks) {
           json(response, 503, { code: "tasks-unavailable" });
           return;
         }
-        const value = await extractionBody(request, 1024 * 1024);
-        const parts = pathname.split("/").filter(Boolean);
-        if (parts.length === 2) {
-          json(response, 201, { task: await options.tasks.create(value) });
-          return;
-        }
-        const id = parts[2] ?? "";
-        if (parts.length !== 4 || !/^[A-Za-z0-9._:-]{1,128}$/u.test(id))
-          invalidInput();
-        object(value, []);
-        if (parts[3] === "start") {
-          json(response, 202, await options.tasks.start(id));
-          return;
-        }
-        if (!["pause", "cancel", "resume", "retry"].includes(parts[3]!))
-          invalidInput();
-        json(response, 200, {
-          task: await options.tasks.control(
-            id,
-            parts[3] as "pause" | "cancel" | "resume" | "retry",
-          ),
-        });
+        const answer = await writeTaskRoute(
+          options.tasks,
+          pathname,
+          await extractionBody(request, 1024 * 1024),
+        );
+        json(response, answer.status, answer.body);
         return;
       }
       if (pathname === "/api/translation/fulltext/page") {

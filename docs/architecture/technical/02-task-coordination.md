@@ -1567,7 +1567,7 @@ HTTP `/api/tasks`、`/api/tasks/:id`、与 CLI `jobs list` / `jobs inspect` 共�
 
 三类元数据请求统一为 `MetadataTaskRequest`：topic 固定查询与年份，citation 固定种子、方向、深度和结果上限，lookup 固定文献 ID。准入时按当前进程对应用途冻结 `{source, scan_limit}`，显式来源列表保留其顺序；之后配置保存不改写已接纳任务。它们以 `acquire-metadata` 加工操作进入现有 job/target/attempt/queue。`POST /api/tasks` 的 `kind: metadata` 只保存，启动仍是单独动作。发现类入口提交后立即返回 `{job_id}`，不等运行结束：MCP `discover`（输入见[产品接口 HTTP 版 MCP](01-product-interface.md#工具)）与 HTTP `/api/discovery` 保存并在服务进程里启动同一任务。进度、来源结果与新增和已在库的篇数用任务读取（10.2）。引用扩展一次接受 1–1,000 篇起点，与网页相同。书目导入保持独立，不冒充来源请求。
 
-`metadata-source` 事件以 schema 1、record_id、target_id、source、purpose、role、unit_id 和 UTC 时间绑定一次逻辑来源调用，阶段为 started、requested、returned、rejected、observed、included、finished。Network 实际派发才写 requested；进入来源、缺配置、未启用、冷却都不能制造请求。returned 按原始 item 累加，在后续分页未结束时即可读取；included 按稳定 MetaLiterature ID 去重。observed 记录已接纳的 created/matched 身份，只在任务层计算新增与合并已有总数，同一任务的新文献后来再次命中不再算合并已有。引用主查询为 primary；解析关系目标所做的补全为 supporting，有独立请求/错误记录，但不增加独立补全或引用命中的分母。
+`metadata-source` 事件以 schema 1、record_id、target_id、source、purpose、role、unit_id 和 UTC 时间绑定一次逻辑来源调用，阶段为 started、requested、returned、rejected、observed、included、finished。Network 实际派发才写 requested；进入来源、缺配置、未启用、冷却都不能制造请求。returned 按原始 item 累加，在后续分页未结束时即可读取；included 按稳定 MetaLiterature ID 去重。observed 记录已接纳的 created/matched 身份，在任务层计算新增与合并已有总数，并按来源计它最先带来的篇数（`new_literatures`；开始计数之前归约的旧任务没有这一项），同一任务的新文献后来再次命中不再算合并已有。引用主查询为 primary；解析关系目标所做的补全为 supporting，有独立请求/错误记录，但不增加独立补全或引用命中的分母。
 
 PDF 保留原 `acquisition-attempt`；Browser 的 escalated 不算实际请求，完成另记来源结果。受准入控制的 Browser 请求继续前由所属文章身份发出无参数派发通知，不能用观看者选择或进入 Browser 代替。Entry 在接纳主 PDF 的 publication receipt 后独立写 `pdf-source-result`，绑定最终 source/stage/receipt_id；最终未获取也写终态。一次任务内一篇只计一个最终渠道，同目标再次确认 publication 时以最后一次为准，后续清理或未获取结果不撤销已记录发布。`doi-resolution` 是证据准备，不是 PDF 渠道。同一 MetaLiterature 目标的多个版本共用该目标计数，不因 fallback 多算篇数；缺 target_id 的历史才按 Literature 归组。旧 HTTP hit 可作为历史交付证据；只有 Browser 升级的旧记录保持 unknown。历史缓存/fake 的无请求 hit 保留拿到事实，并单列 `obtained_without_request`，不伪造尝试，命中率分子只用有请求证据的拿到数。
 
@@ -1576,7 +1576,7 @@ PDF 保留原 `acquisition-attempt`；Browser 的 escalated 不算实际请求�
 所有比例都返回 numerator、denominator、ratio，分母为零时 ratio 为 null：
 
 - PDF attempted 是实际请求过的 `(job, target)` 数（缺目标标识的旧记录用 literature），obtained 是最终发布渠道数；attempt_rate 分母为有来源记录的篇数，hit_rate 分母为本来源 attempted。错误率为 requested 且失败/拒绝的逻辑来源调用数除以 requested 调用数，取消不算请求错误。
-- 元数据任务返回各来源原始 returned、去重 included、本次 merged 和 coverage（included / merged）；新增/合并已有只在任务层。来源按名称唯一，跨用途时 purpose 为 mixed。每篇来源行最多返回 200 条，record_count 与 records_truncated 显式标记；汇总仍覆盖全部事件。
+- 元数据任务返回各来源原始 returned、去重 included、本次 merged 和 coverage（included / merged）；合并已有只在任务层。来源按名称唯一，跨用途时 purpose 为 mixed。每篇来源行最多返回 200 条，record_count 与 records_truncated 显式标记；汇总仍覆盖全部事件。
 - topic_coverage 先算每次非空、实际请求检索的来源 included / 全次 merged，再取算术平均；numerator 是分数和，denominator 是有效检索次数，另附 covered_results/merged_results 供核对，不使用两者之比替代平均。
 - lookup_hit 按被请求输入文献去重，reference_hit 按被请求引用节点去重；引用列表命中依据来源提供关系，后续本地身份解析失败不冒充网络错误。supporting 的错误计入真实来源 error_rate，命中不纳入独立用途分母。不提供的用途为 null，提供但无样本的比例为 null。
 
@@ -1611,6 +1611,30 @@ HTTP 任务详情与 task-run、CLI `jobs inspect` 返回同一 source_results�
 - **问过而没有的不再问**：只对整个文献池，由以前各次这种任务的建立时间和走到的位置判断，不逐篇记录：任务建立前一天就已在库、位置已经走过的，就是那个来源问过的。更晚入库的由下一次任务问，因为发现来的文献可能在找到之后隔一段时间才存进库。后来才得到 DOI 的分辨不出来，点名补即可。点名的不看历史，每次都问。
 - **不挡别人**：网络请求在写入之外；写入每段至少 16 篇、约 100 毫秒就让出，前台写入先走，检索索引照常逐段跟进。
 - **不计入来源统计**：[10.1](#101-获取来源记录与统计)按逐篇查询计命中率，成批的问法不记在里面。
+
+### 10.4 任务页的读取
+
+任务列表与任务详情页（[页面规格](../web/page-specs.md)“任务”“任务详情”）用的读取。返回的形状由 `packages/contracts/src/task-page.ts` 定义；都是结构化的值与代码，句子由页面写。读取经一条短读道命令 `task_page`，都不启动或恢复任务。不带 `view=page` 的列表与详情照旧，Agent 的工具在工作台运行时也读它们，两条路返回的相同。
+
+| 路由                                       | 返回                                                                              |
+| ------------------------------------------ | --------------------------------------------------------------------------------- |
+| `GET /api/tasks?view=page`                 | `{tasks, batches, initiators?, next_cursor}`；每行带 `summary`                    |
+| `GET /api/task-attention`                  | 需要人处理的事项与件数 `TaskAttention`，另带“整理未完成”的条数                    |
+| `POST /api/task-attention/ignore`          | 请求 `{job_ids?, batch_ids?}`，返回 `{ignored}`；有一个不在库里就都不记           |
+| `GET /api/tasks/:job_id?view=page`         | 任务详情另带 `summary` 与 `discovery_sources`（各来源找到、新增、没有查全的原因） |
+| `GET /api/tasks/:job_id/papers`            | `TaskPaperPage`；`limit`（≤200）、`cursor`、`unsuccessful=1`                      |
+| `GET /api/tasks/:job_id/papers/:target_id` | `{process: TaskPaperProcess}`；任务或文献不存在时都是 404 `processing-not-found`  |
+
+- **列表**：`status_group` 为 `current`（进行中，含暂停）或 `past`（已结束，含中断），不带时两部分都有。导入批次与任务按同一时间次序一起分页，页面按 `at` 与任务的结束时间合并两组即可；发现类批次属于各自的任务，不单列；当天一直开着的批次（网页收藏、补充文件）结束后才列。网页导入两分钟没有再送来内容，算已中断（`sending_stopped`）。
+- **筛选与搜索**：`status`、`kind`（逗号分隔）、`initiator`（取自首页返回的 `initiators`）、`q`。`q` 对任务的检索词、名称、编号与其中文献的题名；种类的中文名由页面换成 `name_kind` 传来。一次搜索最多看 80 毫秒，可能给出不满一页甚至空的一页而仍有 `next_cursor`，接着取即可；一个导入批次只看前 20,000 篇的题名。
+- **需要人处理**：最近 200 个失败或中断、没有忽略的任务，按状态、种类与原因合并；服务不通（解析服务只在有任务等它时才问）；密钥被拒；额度用完；断开或失败的导入；库内有 PDF 而没有可读正文的文献。
+  - 密钥只看近 7 天的任务记下的拒绝，最近一次成功之后不再算；不为此发请求。
+  - 同一批文献后来由同类任务做成，或正在重做，就不算。取 PDF 的看现在有没有 PDF；解析与整理的看正文，有正文而缺某一步的归“整理未完成”。
+  - 挡住阅读的问题只列在这里。`archive` 的 `issues` 与 `issue-count` 带 `readable_only: true` 时不含这些，条数与这里的 `incomplete` 相同。
+- **忽略**：写成一条操作记录 `task-ignore`。它不早于任务或批次结束的时间才有效，所以重试后再次失败会重新列出。
+- **一篇的过程**：真正发过请求的来源按时间列为步骤，其余的给没有用到的原因；`doi-resolution` 与等待浏览器不列。浏览器步骤取自会话事件 `browser-step`；会话 7 天后清理，清理后凭任务里浏览器用过的时间答 `expired`。
+- **各步的结果数**：`archive_steps` 只存最近一次运行的结果，任务的运行编号对得上时才给数，否则 `numbers` 为 null。单独解析的任务不记步骤，由执行记录给出一步，没有数。
+- **没有成功的原因**：`cause` 是代码加能做的事。doi.org 答 404 时来源尝试记 `doi-not-found`，原因为 `doi-unknown`；在此之前的任务没有记下，只能答“各来源都没有”。
 
 ## 11. 目标接口（尚未实现）
 

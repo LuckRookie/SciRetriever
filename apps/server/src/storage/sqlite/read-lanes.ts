@@ -152,6 +152,7 @@ export const SQLITE_READ_LANES = {
       "execution_get_job_status",
       "execution_get_job_progress",
       "execution_list_jobs",
+      "task_page",
       "execution_list_targets",
       "execution_list_targets_page",
       "execution_target_stage_counts",

@@ -187,7 +187,7 @@ export type TaskSummary = Infer<typeof taskSummary>;
 export const parseTaskSummary = (value: unknown): TaskSummary =>
   parseSchema(taskSummary, value);
 
-/** A batch among the tasks (`GET /api/tasks?batches=1`), at its place in time. */
+/** A batch among the tasks (`GET /api/tasks?view=page`), at its place in time. */
 export interface TaskListBatch {
   readonly at: string;
   /** Its page closed before every file was sent. */

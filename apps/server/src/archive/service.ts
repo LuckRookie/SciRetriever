@@ -57,9 +57,10 @@ export class ArchiveReader {
       return this.database.archive("stats", {}, signal);
     }
     if (r.operation === "issue-count") {
-      tagRecord(r.request, []);
+      const q = r.request as { readonly readable_only?: unknown } | null;
+      tagRecord(q, q?.readable_only === true ? ["readable_only"] : []);
       return this.database
-        .archive("issue-count", {}, signal)
+        .archive("issue-count", q, signal)
         .then(parseArchiveIssueCount);
     }
     if (r.operation === "issues") {
@@ -77,6 +78,7 @@ export class ArchiveReader {
               "offset",
               "limit",
               "include_resolved",
+              "readable_only",
             ].includes(k),
         )
       )
@@ -87,8 +89,9 @@ export class ArchiveReader {
       )
         throw new ArchiveError("archive-invalid");
       if (
-        q.include_resolved !== undefined &&
-        typeof q.include_resolved !== "boolean"
+        [q.include_resolved, q.readable_only].some(
+          (flag) => flag !== undefined && typeof flag !== "boolean",
+        )
       )
         throw new ArchiveError("archive-invalid");
       const limit = tagInteger(q.limit ?? 50, 1);

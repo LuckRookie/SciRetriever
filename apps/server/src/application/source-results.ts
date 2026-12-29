@@ -167,6 +167,9 @@ export class SourceResultAggregation {
           purpose: purposes.size === 1 ? items[0]!.row.purpose : "mixed",
           returned: items.reduce((n, s) => n + s.row.returned, 0),
           included: ids.size,
+          new_literatures: new Set(
+            items.flatMap((s) => [...s.created].map((id) => s.job + ":" + id)),
+          ).size,
           requests: requested.length,
           attempted_units: units.size,
           hit_units: hits.size,

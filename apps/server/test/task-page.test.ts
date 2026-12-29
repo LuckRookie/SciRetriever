@@ -1,0 +1,684 @@
+import { randomUUID } from "node:crypto";
+import { expect, it } from "vitest";
+import {
+  parseTaskAttention,
+  parseTaskListBatch,
+  parseTaskPaperPage,
+  parseTaskPaperProcess,
+  parseTaskSummary,
+} from "@sciretriever/contracts";
+import {
+  readTaskPage,
+  type TaskPageAnswer,
+  type TaskPageRead,
+} from "../src/storage/sqlite/task-page-engine.js";
+import { runArchiveStorage } from "../src/storage/sqlite/archive-engine.js";
+import { NOW, SELECTORS, at, taskPageCatalog } from "./task-page-fixture.js";
+
+type Catalog = ReturnType<typeof taskPageCatalog>;
+const read = <R extends TaskPageRead>({ db }: Catalog, request: R) =>
+  readTaskPage(db, request) as TaskPageAnswer<R>;
+type List = Extract<TaskPageRead, { op: "list" }>;
+const list = (catalog: Catalog, request: Partial<List> = {}) =>
+  read(catalog, {
+    op: "list",
+    limit: 50,
+    order: "finished",
+    after: null,
+    statuses: [],
+    batches: "all",
+    kinds: null,
+    initiator: null,
+    text: null,
+    named_kinds: [],
+    now: NOW,
+    ...request,
+  });
+const summaries = (catalog: Catalog, ...job_ids: string[]) =>
+  read(catalog, { op: "summaries", job_ids }).map(parseTaskSummary);
+const attention = (catalog: Catalog) => {
+  const { items, incomplete, truncated } = read(catalog, {
+    op: "attention",
+    now: NOW,
+  });
+  return parseTaskAttention({
+    count: items.length,
+    items,
+    incomplete: { count: incomplete },
+    truncated,
+  });
+};
+const id = () => randomUUID();
+
+it("gives each kind of task its own result, and why it failed", () => {
+  const catalog = taskPageCatalog();
+  const [a, b, c, d] = [id(), id(), id(), id()] as const;
+  catalog.paper(a, "First paper");
+  for (const paper of [b, c, d]) catalog.paper(paper, "Another");
+  catalog.job("pdf", {
+    selector: SELECTORS.pdf,
+    created: 0,
+    finished: 5,
+    actor: "device:Antigravity",
+    targets: [
+      { literature: a },
+      { literature: b, disposition: "skipped" },
+      { literature: c, disposition: "skipped" },
+      { literature: d, disposition: "failed", failure: "candidate-invalid" },
+    ],
+  });
+  catalog.event("pdf", "attempt-skipped", {
+    target_id: "pdf-1",
+    failure: { code: "pdf-not-found" },
+    skipped_reason: null,
+  });
+  catalog.event("pdf", "attempt-skipped", {
+    target_id: "pdf-2",
+    failure: null,
+    skipped_reason: "already-satisfied",
+  });
+  catalog.job("topic", {
+    selector: SELECTORS.topic("nitrogen rich rings"),
+    created: 1,
+    finished: 6,
+    targets: [{}],
+  });
+  catalog.batch("batch", { created: 1, finished: 6, papers: [a, b] });
+  catalog.db
+    .prepare(
+      "UPDATE intake_batch_members SET disposition='matched' WHERE literature_id=?",
+    )
+    .run(a);
+  catalog.event("topic", "processing-result", {
+    target_id: "topic:0",
+    result: {
+      intake_batch_id: "batch",
+      source_results: [
+        { provider_name: "crossref", outcome: "EXHAUSTED", problem: null },
+        { provider_name: "openalex", outcome: "FAILED", problem: null },
+      ],
+    },
+  });
+  const [pdf, topic] = summaries(catalog, "pdf", "topic");
+  expect(pdf).toMatchObject({
+    kind: "acquire-pdf",
+    subject: { papers: 4, first_title: "First paper" },
+    result: { type: "pdf", obtained: 1, not_found: 1, skipped: 1, failed: 1 },
+    failure: { code: "candidate-invalid", step: null },
+  });
+  expect(topic).toMatchObject({
+    kind: "topic-discovery",
+    subject: { papers: null, query: "nitrogen rich rings" },
+    initiator: { kind: "person" },
+    result: { type: "discovery", found: 2, new: 1, incomplete_sources: 1 },
+    failure: null,
+  });
+});
+
+it("pages tasks and import batches as one list, neither missing nor repeating any", () => {
+  const catalog = taskPageCatalog();
+  for (let n = 0; n < 7; n++)
+    catalog.job(`job-${n}`, {
+      selector: SELECTORS.pdf,
+      created: n,
+      finished: 10 + n * 2,
+    });
+  // Two end at the same moment as a task: the id decides.
+  for (let n = 0; n < 5; n++)
+    catalog.batch(id(), { created: n, finished: 10 + n * 3 });
+  const whole = list(catalog, { batches: "past" });
+  const order = (page: typeof whole) =>
+    [
+      ...page.tasks.map((task) => [task.finished_at!, task.job_id]),
+      ...page.batches.map(({ at, batch }) => [at, batch.batch_id]),
+    ].sort((x, y) => (x.join() < y.join() ? 1 : -1));
+  whole.batches.forEach((batch) => parseTaskListBatch(batch));
+  expect(whole.tasks).toHaveLength(7);
+  expect(whole.batches).toHaveLength(5);
+  const paged: string[][] = [];
+  let after: List["after"] = null;
+  do {
+    const page = list(catalog, { batches: "past", limit: 2, after });
+    expect(page.tasks.length + page.batches.length).toBeLessThanOrEqual(2);
+    paged.push(...order(page));
+    after = page.after;
+  } while (after);
+  expect(paged).toEqual(order(whole));
+});
+
+it("puts a batch whose sending stopped among what is past, one still being sent under way", () => {
+  const catalog = taskPageCatalog();
+  const [sending, stopped, ended] = [id(), id(), id()] as const;
+  const minutes = 24 * 60;
+  catalog.batch(sending, {
+    created: minutes - 5,
+    state: "collecting",
+    sent: minutes - 1,
+  });
+  catalog.batch(stopped, { created: 0, state: "collecting", sent: 3 });
+  catalog.batch(ended, { created: 0, finished: 4, result: "partial" });
+  const batches = (part: "current" | "past", statuses: List["statuses"] = []) =>
+    list(catalog, { batches: part, statuses }).batches.map(
+      ({ batch, sending_stopped }) => [batch.batch_id, sending_stopped],
+    );
+  expect(batches("current")).toEqual([[sending, false]]);
+  expect(batches("past")).toEqual([
+    [ended, false],
+    [stopped, true],
+  ]);
+  expect(batches("past", ["interrupted"])).toEqual([[stopped, true]]);
+  expect(batches("past", ["completed"])).toEqual([[ended, false]]);
+});
+
+it("finds a task by its name or a paper in it, and filters by kind and initiator", () => {
+  const catalog = taskPageCatalog();
+  const [paper, member, gone] = [id(), id(), id()] as const;
+  catalog.paper(paper, "Tetrazole 100% yield");
+  catalog.paper(member, "Azide salts");
+  catalog.paper(gone, "Tetrazole, deleted");
+  catalog.db
+    .prepare(
+      "INSERT INTO library_trash(literature_id,deleted_at,deleted_by) VALUES(?,?,'local:web')",
+    )
+    .run(gone, at(1));
+  catalog.job("pdf", {
+    selector: SELECTORS.pdf,
+    created: 1,
+    finished: 2,
+    targets: [{ literature: paper }],
+  });
+  catalog.job("hidden", {
+    selector: SELECTORS.pdf,
+    created: 1,
+    finished: 3,
+    targets: [{ literature: gone }],
+  });
+  catalog.job("topic", {
+    selector: SELECTORS.topic("Triazole safety"),
+    created: 2,
+    finished: 4,
+    actor: "local:mcp",
+    targets: [{}],
+  });
+  const batch = id();
+  catalog.batch(batch, {
+    created: 3,
+    finished: 5,
+    label: "Zotero 导入",
+    papers: [member],
+  });
+  const found = (request: Partial<List>) => {
+    const page = list(catalog, request);
+    return [
+      ...page.tasks.map((task) => task.job_id),
+      ...page.batches.map((entry) => entry.batch.batch_id),
+    ];
+  };
+  expect(found({ text: "tetrazole" })).toEqual(["pdf"]);
+  // A sign that means something to SQL is only itself.
+  expect(found({ text: "100%" })).toEqual(["pdf"]);
+  expect(found({ text: "1%y" })).toEqual([]);
+  expect(found({ text: "TRIAZOLE" })).toEqual(["topic"]);
+  expect(found({ text: "azide" })).toEqual([batch]);
+  expect(found({ text: "zotero" })).toEqual([batch]);
+  expect(found({ text: "找 PDF", named_kinds: ["acquire-pdf"] })).toEqual([
+    "hidden",
+    "pdf",
+  ]);
+  expect(found({ kinds: ["topic-discovery"] })).toEqual(["topic"]);
+  expect(found({ kinds: ["import"] })).toEqual([batch]);
+  expect(found({ initiator: "person" })).toEqual(["hidden", "pdf", batch]);
+  expect(read(catalog, { op: "initiators" })).toContain("person");
+});
+
+it("asks a person for a failed PDF task until a later one gets the paper or it is ignored", () => {
+  const catalog = taskPageCatalog();
+  const [a, b] = [id(), id()] as const;
+  catalog.paper(a, "A");
+  catalog.paper(b, "B");
+  const failed = (name: string, paper: string, created: number) =>
+    catalog.job(name, {
+      selector: SELECTORS.pdf,
+      status: "failed",
+      created,
+      finished: created + 1,
+      targets: [
+        { literature: paper, disposition: "failed", failure: "network-failed" },
+      ],
+    });
+  failed("one", a, 0);
+  failed("two", b, 2);
+  // The same cause is one item, however many tasks it stopped.
+  expect(attention(catalog)).toMatchObject({
+    count: 1,
+    items: [
+      {
+        kind: "tasks",
+        status: "failed",
+        failure: { code: "network-failed", step: null },
+        papers: 2,
+        tasks: [{ job_id: "two" }, { job_id: "one" }],
+      },
+    ],
+  });
+  catalog.pdf(a);
+  expect(attention(catalog)).toMatchObject({
+    items: [{ papers: 1, tasks: [{ job_id: "two" }] }],
+  });
+  const ignore = (minute: number) =>
+    catalog.db
+      .prepare(
+        "INSERT INTO operation_records(operation_id,actor,operation,scope_json,status,created_at) VALUES(?,'local:web','task-ignore','{\"job_id\":\"two\"}','completed',?)",
+      )
+      .run(id(), at(minute));
+  ignore(10);
+  expect(attention(catalog).count).toBe(0);
+  // Retried and failed again: what was ignored is not this.
+  catalog.db
+    .prepare("UPDATE execution_jobs SET finished_at=? WHERE job_id='two'")
+    .run(at(20));
+  expect(attention(catalog).count).toBe(1);
+});
+
+it("lists a library paper with a PDF and no text as unreadable, and other open items apart", () => {
+  const catalog = taskPageCatalog();
+  const [unread, partial, pool] = [id(), id(), id()] as const;
+  catalog.paper(unread, "No text");
+  catalog.paper(partial, "Text, no tags");
+  catalog.paper(pool, "Only in the pool", { library: false });
+  for (const paper of [unread, partial, pool]) catalog.pdf(paper);
+  catalog.text(partial);
+  catalog.issue(unread, "parse", "parser-failed", 1);
+  catalog.issue(partial, "tags", "model-failed", 1);
+  catalog.issue(pool, "parse", "parser-failed", 1);
+  // The task that left them is told by its papers, not once more by itself.
+  catalog.job("archive", {
+    selector: SELECTORS.archive,
+    status: "failed",
+    created: 0,
+    finished: 2,
+    targets: [unread, partial].map((literature) => ({
+      literature,
+      disposition: "failed",
+      failure: "archive-failed",
+    })),
+  });
+  expect(attention(catalog)).toMatchObject({
+    count: 1,
+    items: [
+      {
+        kind: "unreadable",
+        count: 1,
+        reasons: [{ reason: "parser-failed", count: 1 }],
+        papers: [{ literature_id: unread, title: "No text" }],
+      },
+    ],
+    incomplete: { count: 2 },
+  });
+  // The list of the page “整理未完成” leaves out the same one.
+  const issues = (request: object) =>
+    (
+      runArchiveStorage(catalog.db, "issues", request) as {
+        items: { literature_id: string }[];
+        total_count: number;
+      }
+    ).items.map((issue) => issue.literature_id);
+  expect(issues({}).sort()).toEqual([unread, partial, pool].sort());
+  expect(issues({ readable_only: true }).sort()).toEqual(
+    [partial, pool].sort(),
+  );
+  expect(
+    runArchiveStorage(catalog.db, "issue-count", { readable_only: true }),
+  ).toEqual({ total_count: 2 });
+  // Being parsed again: nothing for a person to do now.
+  catalog.job("again", {
+    selector: SELECTORS.archive,
+    status: "running",
+    created: 5,
+    targets: [{ literature: unread, disposition: "pending", stage: "parsing" }],
+  });
+  expect(attention(catalog).count).toBe(0);
+});
+
+it("says a key is refused by what tasks recorded, until its service answers again", () => {
+  const catalog = taskPageCatalog();
+  const paper = id();
+  catalog.paper(paper, "A");
+  const problem = {
+    display: "credential-invalid",
+    technical_details: { diagnostics: [] },
+  };
+  catalog.job("find", {
+    selector: SELECTORS.pdf,
+    created: 0,
+    finished: 5,
+    targets: [{ literature: paper }],
+  });
+  catalog.attempt("find", 0, "core", "error", { problem });
+  expect(attention(catalog)).toMatchObject({
+    count: 1,
+    items: [{ kind: "key", service: "core", code: "credential-invalid" }],
+  });
+  catalog.attempt("find", 0, "core", "miss");
+  catalog.db
+    .prepare(
+      "UPDATE execution_events SET created_at=? WHERE sequence=(SELECT max(sequence) FROM execution_events)",
+    )
+    .run(at(2));
+  expect(attention(catalog).count).toBe(0);
+});
+
+it("counts the tasks that wait for quota, for the parser and for a source apart", () => {
+  const catalog = taskPageCatalog();
+  const paper = id();
+  catalog.paper(paper, "A");
+  const paused = (name: string, payload: Record<string, unknown>) => {
+    catalog.job(name, {
+      selector: SELECTORS.archive,
+      status: "paused",
+      created: 0,
+      targets: [{ literature: paper, disposition: "pending" }],
+    });
+    catalog.event(name, "attempt-paused-for-assistance", payload);
+  };
+  paused("quota-1", { failure: { code: "quota-exhausted" } });
+  paused("quota-2", { failure: { code: "quota-exhausted" } });
+  paused("parsing", {
+    failure: { code: "quota-exhausted" },
+    category: "parsing",
+  });
+  paused("down", { failure: { code: "parser-unavailable" } });
+  // A person stopped it: it waits for nothing but him.
+  paused("mine", { failure: { code: "quota-exhausted" } });
+  catalog.event("mine", "task-control-requested", { action: "pause" });
+  const { parser, items } = read(catalog, { op: "attention", now: NOW });
+  expect(parser).toEqual({ tasks: 1, papers: 1, job_ids: ["down"] });
+  expect(items).toEqual([
+    {
+      kind: "quota",
+      category: "agents",
+      source: null,
+      resumes: true,
+      tasks: 2,
+      papers: 2,
+      job_ids: ["quota-1", "quota-2"],
+    },
+    {
+      kind: "quota",
+      category: "parsing",
+      source: null,
+      resumes: true,
+      tasks: 1,
+      papers: 1,
+      job_ids: ["parsing"],
+    },
+  ]);
+});
+
+it("orders a task's papers without success, at work, done, waiting, and pages them so", () => {
+  const catalog = taskPageCatalog();
+  const papers = Array.from({ length: 6 }, id);
+  papers.forEach((paper, n) => catalog.paper(paper, `Paper ${n}`));
+  catalog.job("job", {
+    selector: SELECTORS.pdf,
+    status: "running",
+    created: 0,
+    targets: [
+      { literature: papers[0]!, disposition: "pending" },
+      { literature: papers[1]! },
+      { literature: papers[2]!, disposition: "pending", stage: "acquisition" },
+      { literature: papers[3]!, disposition: "failed", failure: "x-failed" },
+      { literature: papers[4]!, disposition: "skipped" },
+      { literature: papers[5]!, disposition: "skipped" },
+    ],
+  });
+  catalog.event("job", "attempt-skipped", {
+    target_id: "job-5",
+    failure: { code: "pdf-not-found" },
+  });
+  const page = (after: { rank: number; ordinal: number } | null, limit = 50) =>
+    read(catalog, {
+      op: "papers",
+      job_id: "job",
+      limit,
+      after,
+      unsuccessful: false,
+      now: NOW,
+    })!;
+  const all = page(null);
+  parseTaskPaperPage({
+    items: all.items,
+    total: all.total,
+    unsuccessful: all.unsuccessful,
+    next_cursor: null,
+  });
+  expect(all.items.map((item) => [item.title, item.state])).toEqual([
+    ["Paper 3", "unsuccessful"],
+    ["Paper 5", "unsuccessful"],
+    ["Paper 2", "running"],
+    ["Paper 1", "done"],
+    ["Paper 4", "done"],
+    ["Paper 0", "queued"],
+  ]);
+  expect(all).toMatchObject({ total: 6, unsuccessful: 2, after: null });
+  const paged = [];
+  let after: (typeof all)["after"] = null;
+  do {
+    const next = page(after, 2);
+    paged.push(...next.items);
+    after = next.after;
+  } while (after);
+  expect(paged).toEqual(all.items);
+  expect(
+    read(catalog, {
+      op: "papers",
+      job_id: "nobody",
+      limit: 1,
+      after: null,
+      unsuccessful: false,
+      now: NOW,
+    }),
+  ).toBeNull();
+});
+
+const process = (catalog: Catalog, job_id: string, now = NOW) =>
+  parseTaskPaperProcess(
+    read(catalog, { op: "paper", job_id, target_id: `${job_id}-0`, now }),
+  );
+
+it("shows the sources that were asked, the others with their reason, and an unknown DOI as the cause", () => {
+  const catalog = taskPageCatalog();
+  const paper = id();
+  catalog.paper(paper, "A");
+  catalog.db
+    .prepare(
+      "INSERT INTO literature_metadata_identifiers VALUES(?,0,'doi','10.5555/none.s004')",
+    )
+    .run(paper);
+  catalog.job("find", {
+    selector: SELECTORS.pdf,
+    created: 0,
+    finished: 5,
+    targets: [{ literature: paper, disposition: "skipped" }],
+  });
+  catalog.event("find", "attempt-skipped", {
+    target_id: "find-0",
+    failure: { code: "pdf-not-found" },
+  });
+  const idle = { requested: false };
+  catalog.attempt("find", 0, "arxiv", "not-applicable", idle);
+  catalog.attempt("find", 0, "core", "not-enabled", idle);
+  catalog.attempt("find", 0, "elsevier", "cooldown", idle);
+  catalog.attempt("find", 0, "doi-resolution", "miss", {
+    code: "doi-not-found",
+  });
+  catalog.attempt("find", 0, "sci-hub", "miss", {}, 2);
+  catalog.attempt("find", 0, "browser", "escalated", {
+    ...idle,
+    stage: "browser",
+  });
+  const found = process(catalog, "find");
+  expect(found.cause).toEqual({
+    code: "doi-unknown",
+    detail: "doi-not-found",
+    step: null,
+    source: "doi-resolution",
+    doi: "10.5555/none.s004",
+    actions: ["edit-doi", "upload-pdf"],
+  });
+  expect(found.sources).toMatchObject([
+    {
+      source: "sci-hub",
+      result: "miss",
+      started_at: at(2),
+      elapsed_ms: 60_000,
+    },
+  ]);
+  expect(
+    found.unused_sources.map(({ source, reason }) => [source, reason]),
+  ).toEqual([
+    ["arxiv", "not-applicable"],
+    ["core", "not-enabled"],
+    ["elsevier", "cooling-down"],
+  ]);
+  expect(found.browser.record).toBe("none");
+});
+
+it.each([
+  ["login-required", { code: "browser-agent-access-unavailable" }, null],
+  [
+    "subscription-refused",
+    {
+      problem: {
+        display: "no-fulltext-permission",
+        technical_details: { diagnostics: [] },
+      },
+    },
+    null,
+  ],
+  ["file-rejected", { code: "candidate-download-failed" }, null],
+  ["network", { code: "network-failed" }, null],
+  ["not-found", {}, null],
+  ["login-required", {}, "pdf-assistance-skipped"],
+] as const)("names %s as why there is no PDF", (code, answer, failure) => {
+  const catalog = taskPageCatalog();
+  const paper = id();
+  catalog.paper(paper, "A");
+  catalog.job("find", {
+    selector: SELECTORS.pdf,
+    created: 0,
+    finished: 5,
+    targets: [
+      {
+        literature: paper,
+        disposition: "failed",
+        ...(failure ? { failure } : {}),
+      },
+    ],
+  });
+  catalog.attempt("find", 0, "publisher", "failed", answer);
+  expect(process(catalog, "find").cause?.code).toBe(code);
+});
+
+it("gives a browser's steps with their pictures, and says when they were cleaned", () => {
+  const catalog = taskPageCatalog();
+  const paper = id(),
+    frame = "f".repeat(64);
+  catalog.paper(paper, "A");
+  catalog.job("find", {
+    selector: SELECTORS.pdf,
+    created: 0,
+    finished: 5,
+    targets: [{ literature: paper }],
+  });
+  catalog.attempt("find", 0, "browser", "hit", { stage: "browser" });
+  // A day later nothing was recorded; eight days later it may have been.
+  expect(process(catalog, "find").browser.record).toBe("unrecorded");
+  expect(process(catalog, "find", at(8 * 24 * 60)).browser.record).toBe(
+    "expired",
+  );
+  catalog.db
+    .prepare(
+      "INSERT INTO agent_sessions(session_id,role,provider,model,actor,job_id,literature_id,subject_json,status,started_at,finished_at) VALUES('session','browser','p','m','local:web','find',?,'{}','completed',?,?)",
+    )
+    .run(paper, at(0), at(1));
+  const step = (record: object) =>
+    catalog.db
+      .prepare(
+        "INSERT INTO agent_session_events(session_id,kind,payload_json,created_at,truncated) VALUES('session','browser-step',?,?,0)",
+      )
+      .run(JSON.stringify(record), at(0));
+  step({ seq: 1, at: at(0), actor: "agent", kind: "click-point", frame });
+  step({ seq: 2, at: at(0), actor: "human", kind: "go-back" });
+  expect(process(catalog, "find").browser).toMatchObject({
+    record: "recorded",
+    sessions: [{ session_id: "session" }],
+    steps: [
+      {
+        action: { seq: 1, kind: "click-point" },
+        frame_url: `/api/v1/query/browser-frames/session/${frame}`,
+      },
+      { action: { seq: 2, actor: "human" }, frame_url: null },
+    ],
+  });
+});
+
+it("gives a step's numbers only when this task's run wrote them", () => {
+  const catalog = taskPageCatalog();
+  const paper = id();
+  catalog.paper(paper, "A");
+  const asset = catalog.pdf(paper);
+  const run = (name: string, created: number) => {
+    catalog.job(name, {
+      selector: SELECTORS.archive,
+      created,
+      finished: created + 5,
+      targets: [{ literature: paper }],
+    });
+    for (const [phase, minute] of [
+      ["started", created],
+      ["completed", created + 2],
+    ] as const)
+      catalog.event(
+        name,
+        "archive-progress",
+        {
+          run_id: `run-${name}`,
+          literature_id: paper,
+          asset_id: asset,
+          step: "references",
+          phase,
+        },
+        minute,
+      );
+    catalog.db
+      .prepare(
+        "INSERT INTO task_steps VALUES(?,?,?,'references','done',NULL,0,0,0,120000,?)",
+      )
+      .run(name, paper, asset, at(created + 2));
+  };
+  run("first", 0);
+  run("second", 10);
+  catalog.db
+    .prepare(
+      "INSERT INTO archive_steps VALUES(?,?,'references','done',?,?,NULL,0,0,0,0,?)",
+    )
+    .run(
+      paper,
+      asset,
+      "0".repeat(64),
+      JSON.stringify({ run_id: "run-second", total: 77, linked: 12 }),
+      at(12),
+    );
+  expect(process(catalog, "second").steps).toMatchObject([
+    {
+      step: "references",
+      status: "done",
+      reused: false,
+      numbers: { references: 77, linked_references: 12 },
+    },
+  ]);
+  expect(process(catalog, "first").steps).toMatchObject([
+    { step: "references", numbers: null },
+  ]);
+});

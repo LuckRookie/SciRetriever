@@ -6,6 +6,10 @@ import {
   type AbstractFillProgress,
 } from "@sciretriever/contracts";
 import type { JobSourceStatisticsSummary } from "./job-source-statistics.js";
+import type {
+  TaskPageAnswer,
+  TaskPageRead,
+} from "../sqlite/task-page-engine.js";
 import type { JobSourceStatisticsRowInput } from "../sqlite/review-engine.js";
 import {
   SqliteWorker,
@@ -390,6 +394,9 @@ export class ExecutionRepository {
       kind: "abstract_fill",
       request: { op: "progress", job_id: jobId },
     });
+  }
+  taskPage<R extends TaskPageRead>(request: R): Promise<TaskPageAnswer<R>> {
+    return this.database.run({ kind: "task_page", request });
   }
   sourceRecordPage(request: {
     job_id: string | null;

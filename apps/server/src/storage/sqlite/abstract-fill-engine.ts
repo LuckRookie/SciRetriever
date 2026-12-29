@@ -44,6 +44,10 @@ export type AbstractFillRead =
     }
   | { readonly op: "runs" }
   | { readonly op: "progress"; readonly job_id: string };
+export interface AbstractFillCommand {
+  readonly kind: "abstract_fill";
+  readonly request: AbstractFillRead;
+}
 
 /** The latest of a task's saved states; each is whole by itself. */
 export function abstractFillProgress(

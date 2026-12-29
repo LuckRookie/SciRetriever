@@ -340,10 +340,8 @@ export type SqliteCommand =
       readonly kind: "draft_text_write";
       readonly request: import("./draft-text-engine.js").DraftTextWrite;
     }
-  | {
-      readonly kind: "abstract_fill";
-      readonly request: import("./abstract-fill-engine.js").AbstractFillRead;
-    }
+  | import("./abstract-fill-engine.js").AbstractFillCommand
+  | import("./task-page-engine.js").TaskPageCommand
   | {
       readonly kind: "capture_read";
       readonly action: import("./capture-engine.js").CaptureRead;

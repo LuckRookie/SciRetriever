@@ -254,7 +254,7 @@ const INLINE_STATUS_UNREVIEWED_SQL = `COALESCE(
   sr_status(m.literature_id)
 )='UNREVIEWED'`;
 
-function readIntakeBatchFields(
+export function readIntakeBatchFields(
   db: DatabaseSync,
   id: string,
   parseProfile: string | null,

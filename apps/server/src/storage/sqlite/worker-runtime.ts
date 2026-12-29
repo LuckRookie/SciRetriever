@@ -26,9 +26,6 @@ import {
   globalLibraryCountScope,
   LIBRARY_SORT_SCOPE_LIMIT,
   searchesFullText,
-  abstractFillDone,
-  abstractFillOf,
-  projectTaskProgress,
 } from "@sciretriever/contracts";
 import process from "node:process";
 import { existsSync, statSync } from "node:fs";
@@ -173,6 +170,8 @@ const importModule =
 const abstractFillModule = lazyModule<
   typeof import("./abstract-fill-engine.js")
 >("./abstract-fill-engine");
+const taskPageModule =
+  lazyModule<typeof import("./task-page-engine.js")>("./task-page-engine");
 const captureModule =
   lazyModule<typeof import("./capture-engine.js")>("./capture-engine");
 const bibliographyModule = lazyModule<
@@ -3798,153 +3797,6 @@ function getExecutionJobStatus(jobId: Dynamic): Dynamic {
     .get(jobId);
   return row ? row.status : null;
 }
-/** Shared SQL CTE for task list and task detail progress (including lane-1 published count). */
-function executionJobProgressCteSql(jobIdsSql: string): string {
-  return `published_events AS (
-        SELECT job_id, json_extract(payload_json,'$.target_id') AS target_id
-        FROM execution_events
-        WHERE job_id IN (${jobIdsSql})
-          AND kind='archive-lane1-published'
-        GROUP BY job_id, target_id
-      ), progress AS (
-        SELECT t.job_id, count(*) AS total,
-          count(CASE WHEN t.disposition IN ('completed','failed','skipped') THEN 1 END) AS done,
-          count(CASE WHEN t.disposition = 'completed' OR p.target_id IS NOT NULL THEN 1 END) AS published,
-          count(CASE WHEN t.disposition = 'completed' THEN 1 END) AS translated
-        FROM execution_targets t
-        LEFT JOIN published_events p ON p.job_id=t.job_id AND p.target_id=t.target_id
-        WHERE t.job_id IN (${jobIdsSql}) AND (t.literature_id IS NULL OR ${visibilityModule.visibleLiteratureSql("t.literature_id")})
-        GROUP BY t.job_id
-      )`;
-}
-function getExecutionJobProgress(jobId: Dynamic): Dynamic {
-  requireRuntime();
-  const row = db
-    .prepare(
-      `WITH selected_jobs AS MATERIALIZED (
-        SELECT job_id, selector_json FROM execution_jobs WHERE job_id=?
-      ), ${executionJobProgressCteSql("SELECT job_id FROM selected_jobs")}
-      SELECT job.selector_json,
-        COALESCE(progress.total,0) AS progress_total,
-        COALESCE(progress.done,0) AS progress_done,
-        COALESCE(progress.published,0) AS progress_published,
-        COALESCE(progress.translated,0) AS progress_translated
-      FROM selected_jobs job
-      LEFT JOIN progress ON progress.job_id=job.job_id`,
-    )
-    .get(jobId);
-  if (!row) return null;
-  return taskProgress(jobId, JSON.parse(row.selector_json), row);
-}
-/** A task that fills in abstracts has one target; how far it is, it saves itself. */
-function taskProgress(jobId: string, selector: Dynamic, row: Dynamic): Dynamic {
-  const fill = abstractFillOf(selector);
-  if (fill) {
-    const saved = abstractFillModule.get().abstractFillProgress(db, jobId);
-    return abstractFillDone(fill, saved);
-  }
-  return projectTaskProgress(selector, {
-    total: row.progress_total,
-    done: row.progress_done,
-    published: row.progress_published,
-    translated: row.progress_translated,
-  });
-}
-function listExecutionJobs(
-  limit: Dynamic,
-  order: Dynamic,
-  before: Dynamic,
-  statuses: Dynamic,
-): Dynamic {
-  requireRuntime();
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) fail();
-  if (order !== "oldest" && order !== "newest" && order !== "finished") fail();
-  if (
-    before !== null &&
-    (order === "oldest" ||
-      !before ||
-      typeof before.timestamp !== "string" ||
-      !before.timestamp ||
-      before.timestamp.length > 64 ||
-      typeof before.job_id !== "string" ||
-      !before.job_id ||
-      before.job_id.length > 256)
-  )
-    fail();
-  if (
-    !Array.isArray(statuses) ||
-    statuses.length > 7 ||
-    statuses.some(
-      (status: Dynamic) =>
-        ![
-          "queued",
-          "running",
-          "paused",
-          "interrupted",
-          "completed",
-          "cancelled",
-          "failed",
-        ].includes(status),
-    )
-  )
-    fail();
-  const timeColumn =
-    order === "finished" ? "COALESCE(finished_at,created_at)" : "created_at";
-  const filters: string[] = [
-    "COALESCE(json_extract(selector_json,'$.freezing'),0)<>1",
-  ];
-  const args: Dynamic[] = [];
-  if (before !== null) {
-    filters.push(`(${timeColumn} < ? OR (${timeColumn} = ? AND job_id < ?))`);
-    args.push(before.timestamp, before.timestamp, before.job_id);
-  }
-  if (statuses.length) {
-    filters.push(`status IN (${statuses.map(() => "?").join(",")})`);
-    args.push(...statuses);
-  }
-  const sort =
-    order === "oldest" ? "created_at,job_id" : `${timeColumn} DESC,job_id DESC`;
-  // Aggregate only this page's unique target rows through the existing job_id
-  // index. Keep wide job/selector rows out of GROUP BY and attempts out entirely.
-  const rows = db
-    .prepare(
-      `WITH selected_jobs AS MATERIALIZED (
-        SELECT job_id,target_kind,selector_json,policy_version,status,idempotency_key,created_at,finished_at FROM execution_jobs${filters.length ? ` WHERE ${filters.join(" AND ")}` : ""}
-        ORDER BY ${sort} LIMIT ?
-      ), ${executionJobProgressCteSql("SELECT job_id FROM selected_jobs")}, requested_starts AS (
-        SELECT job_id, 1 AS requested
-        FROM execution_events
-        WHERE job_id IN (SELECT job_id FROM selected_jobs) AND kind='task-start-requested'
-        GROUP BY job_id
-      )
-      SELECT job.*, COALESCE(progress.total,0) AS progress_total,
-        COALESCE(progress.done,0) AS progress_done,
-        COALESCE(progress.published,0) AS progress_published,
-        COALESCE(progress.translated,0) AS progress_translated,
-        COALESCE(requested_starts.requested,0) AS start_requested
-      FROM selected_jobs job
-      LEFT JOIN progress ON progress.job_id=job.job_id
-      LEFT JOIN requested_starts ON requested_starts.job_id=job.job_id
-      ORDER BY ${sort.replaceAll("job_id", "job.job_id")}`,
-    )
-    .all(...args, limit);
-  return rows.map((row: Dynamic) => {
-    const selector = JSON.parse(row.selector_json);
-    const progress = taskProgress(row.job_id, selector, row);
-    return {
-      job_id: row.job_id,
-      target_kind: row.target_kind,
-      selector,
-      policy_version: row.policy_version,
-      status: row.status,
-      idempotency_key: row.idempotency_key,
-      created_at: row.created_at,
-      finished_at: row.finished_at,
-      progress,
-      start_requested: Boolean(row.start_requested),
-    };
-  });
-}
 function requestExecutionStart(
   jobId: Dynamic,
   eventId: Dynamic,
@@ -6121,8 +5973,9 @@ const COMMAND_MODULES: Partial<
   Record<SqliteCommand["kind"], readonly LazyModule<unknown>[]>
 > = {
   abstract_fill: [abstractFillModule],
-  execution_get_job_progress: [abstractFillModule],
-  execution_list_jobs: [abstractFillModule],
+  execution_get_job_progress: [taskPageModule],
+  execution_list_jobs: [taskPageModule],
+  task_page: [taskPageModule],
   capture_read: [captureModule],
   capture_write: [captureModule, intakeModule],
   import_read: [importModule],
@@ -6463,6 +6316,14 @@ port.on("message", (message: WorkerMessage) => {
       case "abstract_fill":
         value = readAbstractFill(message.command.request);
         break;
+      case "task_page": {
+        const { request } = message.command;
+        requireRuntime();
+        value = readTransaction(() =>
+          taskPageModule.get().readTaskPage(db, request),
+        );
+        break;
+      }
       case "capture_read":
       case "capture_write":
         try {
@@ -7097,7 +6958,8 @@ port.on("message", (message: WorkerMessage) => {
         value = getExecutionJobStatus(message.command.jobId);
         break;
       case "execution_get_job_progress":
-        value = getExecutionJobProgress(message.command.jobId);
+        requireRuntime();
+        value = taskPageModule.get().readJobProgress(db, message.command.jobId);
         break;
       case "execution_request_start":
         value = requestExecutionStart(
@@ -7111,12 +6973,8 @@ port.on("message", (message: WorkerMessage) => {
         value = listRequestedExecutionJobs();
         break;
       case "execution_list_jobs":
-        value = listExecutionJobs(
-          message.command.limit,
-          message.command.order,
-          message.command.before,
-          message.command.statuses,
-        );
+        requireRuntime();
+        value = taskPageModule.get().readJobList(db, message.command);
         break;
       case "execution_list_targets":
         value = listExecutionTargets(

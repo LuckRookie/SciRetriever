@@ -2,9 +2,13 @@ import { recordOperation } from "../application/operations.js";
 import { prepareMetadataTask } from "./metadata-task.js";
 import { browseQuery } from "../literature/query.js";
 import { createTaskReader } from "./task-read.js";
+import { createTaskPage } from "./task-page.js";
 import type { Application } from "../bootstrap/application.js";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
-import { normalizeExecutionPolicy } from "../storage/execution/repository.js";
+import {
+  normalizeExecutionPolicy,
+  type ExecutionRepository,
+} from "../storage/execution/repository.js";
 import type { LiteratureSelector } from "./selectors.js";
 import {
   ContractValidationError,
@@ -75,7 +79,11 @@ function taskSelector(value: unknown): LiteratureSelector {
 }
 
 /** One task projection and lifecycle shared by machine and human adapters. */
-export function createTaskOperations(app: Application) {
+export function createTaskOperations(
+  app: Application,
+  /** Where the page's reads go, if not to the connection that writes. */
+  reads?: ExecutionRepository,
+) {
   const repository = app.jobs,
     runtime = app.processingTasks;
   if (!repository || !runtime || !app.jobService) return null;
@@ -116,6 +124,11 @@ export function createTaskOperations(app: Application) {
   };
   return {
     ...reader,
+    page: createTaskPage(reads ?? repository, {
+      records: app.database,
+      parserReachable: async (signal) =>
+        (await app.configurationStatus(signal)).parser?.reachable ?? null,
+    }),
     read,
     start,
     control: (id: string, action: "pause" | "cancel" | "resume" | "retry") =>

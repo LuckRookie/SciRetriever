@@ -1176,6 +1176,21 @@ describe("production task workbench composition", () => {
       expect(
         (await env.call("/api/tasks?status_group=ended&limit=1")).value,
       ).toMatchObject({ tasks: [{ job_id: pdfId }] });
+      // The reads of the task page go through the same server.
+      expect(
+        await env.call("/api/tasks?view=page&status_group=past&q=nothing"),
+      ).toMatchObject({ status: 200, value: { tasks: [], batches: [] } });
+      expect(await env.call("/api/task-attention")).toMatchObject({
+        status: 200,
+        value: { count: 0, incomplete: { count: 0 } },
+      });
+      expect(await env.call(`/api/tasks/${pdfId}/papers`)).toMatchObject({
+        status: 200,
+        value: { items: [{ state: expect.any(String) }], total: 1 },
+      });
+      expect(
+        await env.call(`/api/tasks/${pdfId}/papers/unknown`),
+      ).toMatchObject({ status: 404, value: { code: "processing-not-found" } });
       expect(await env.call("/api/tasks?status_group=unknown")).toMatchObject({
         status: 400,
       });

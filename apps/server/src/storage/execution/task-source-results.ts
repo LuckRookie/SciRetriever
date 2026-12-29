@@ -114,6 +114,8 @@ interface MetadataTally {
   readonly problems: SourceProblems;
   returned: number;
   included: number;
+  /** Absent in a tally kept before it was counted. */
+  created?: number;
   requests: number;
   attempted_units: number;
   hit_units: number;
@@ -205,6 +207,7 @@ class MetadataTotals {
       source = {
         returned: 0,
         included: 0,
+        created: 0,
         requests: 0,
         attempted_units: 0,
         hit_units: 0,
@@ -273,6 +276,7 @@ class MetadataTotals {
         this.scratch.mark(seenCreated)
       ) {
         this.created++;
+        if (source.created !== undefined) source.created++;
         if (this.scratch.has(seenMatched)) this.matched--;
       }
       if (
@@ -314,6 +318,9 @@ class MetadataTotals {
             : "mixed",
         returned: tally.returned,
         included: tally.included,
+        ...(tally.created === undefined
+          ? {}
+          : { new_literatures: tally.created }),
         requests: tally.requests,
         attempted_units: tally.attempted_units,
         hit_units: tally.hit_units,

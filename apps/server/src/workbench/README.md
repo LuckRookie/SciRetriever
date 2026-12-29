@@ -91,6 +91,8 @@ HTTP 关闭先取消并排空正在处理的请求；生产组装随后停止 du
 
 `POST /api/v1/intake/folders` 通过 Bearer Web 密钥或原网页登录准入后只读调用文件夹服务的 list，返回完整文件夹树。批次、报告含按论文的 full_text；批次 estimates 对应按批次筛选创建获取 PDF/解析任务的预估。既有 `/api/tasks` 接受 acquire-pdf 与 parse-documents 两种范围任务，创建不启动执行。
 
+[task-http.ts](task-http.ts) 是 `/api/tasks` 与 `/api/task-attention` 的路由，`http.ts` 完成登录与同源检查后交给它。
+
 [capture-http.ts](capture-http.ts) 登记 `/api/v1/intake/pages/preview|save`。保存暂收扩展已解读的书目字段，有标题即可入库；所有扩展每天共用一个 `web-key` 开放批次，重放幂等以 `web-key` 为单位，文件经相同的 batches 文件通道交付。单篇收藏只接受 Bearer Web 密钥，网页登录调用返回 403 `intake-key-required`。扩展、Agent 指南与 skill 下载由 `machine-http.ts` 的显式 intake GET 路由读取固定构建产物，允许登录 Web 与 Web 密钥。
 
 正文时限由 http.ts 统一接收守卫管理：数据分段、批次文件字节、补 PDF、MCP 与原维护 PDF 输入使用 60 秒空闲时限，其他正文为 5 秒总时限，头部为 5 秒。提前响应后的未收完正文最多再排空 5 秒，持续发送不续期；及时收完仍可复用 socket。

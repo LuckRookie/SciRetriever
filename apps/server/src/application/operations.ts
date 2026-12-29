@@ -13,6 +13,7 @@ export function operationScope(value: unknown): Record<string, unknown> {
     "proofread_id",
     "document_version_id",
     "job_id",
+    "batch_id",
     "result_id",
     "collection_id",
     "snapshot_id",
