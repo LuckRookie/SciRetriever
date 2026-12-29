@@ -98,6 +98,14 @@ function seedPaper(
   return metaId;
 }
 
+/**
+ * A title of 50 letters and spaces with its last ones changed: two of them
+ * are 1 − (difference of the counts) / 50 alike.
+ */
+const alike = (changed: number) =>
+  "oxide cathodes that store sodium in layers abcdefg".slice(0, 50 - changed) +
+  "x".repeat(changed);
+
 function seedBatch(db: DatabaseSync, batchId: string) {
   const at = "2026-12-20T00:00:00.000Z";
   db.prepare(
@@ -151,19 +159,19 @@ describe("literature_version_links catalog addition and indexed reads", () => {
       const litC = "00000000-0000-4000-8000-000000000003" as LiteratureId;
       const litSameMeta =
         "00000000-0000-4000-8000-000000000004" as LiteratureId;
-      const metaA = seedPaper(db, litA, "Alpha paper", {
-        author: "Alice",
+      const metaA = seedPaper(db, litA, alike(0), {
+        author: "Ann Alder",
         year: 2024,
       });
-      const metaB = seedPaper(db, litB, "Beta paper", {
-        author: "Bob",
+      const metaB = seedPaper(db, litB, alike(3), {
+        author: "Bea Alder",
         year: 2025,
       });
-      const metaC = seedPaper(db, litC, "Gamma paper", {
-        author: "Carol",
+      const metaC = seedPaper(db, litC, alike(5), {
+        author: "Cy Alder",
         year: 2023,
       });
-      seedPaper(db, litSameMeta, "Alpha sibling", { metaId: metaA });
+      seedPaper(db, litSameMeta, alike(7), { metaId: metaA });
       seedBatch(db, "batch-1");
 
       // Two-step web-capture write: possible_duplicates_json written before literature_id.
@@ -176,7 +184,7 @@ describe("literature_version_links catalog addition and indexed reads", () => {
       ).run(
         JSON.stringify([
           { literature_id: litA, similarity: 0.88 },
-          { literature_id: litSameMeta, similarity: 0.91 },
+          { literature_id: litSameMeta, similarity: 0.92 },
         ]),
         "item-page",
       );
@@ -194,7 +202,7 @@ describe("literature_version_links catalog addition and indexed reads", () => {
         "item-data",
         JSON.stringify([
           { literature_id: litB, similarity: 0.94 },
-          { literature_id: litC, similarity: 0.81 },
+          { literature_id: litC, similarity: 0.9 },
           { literature_id: "missing-id", similarity: 0.99 },
         ]),
         litA,
@@ -217,14 +225,14 @@ describe("literature_version_links catalog addition and indexed reads", () => {
         {
           left_id: litA,
           right_id: litC,
-          similarity: 0.81,
+          similarity: 0.9,
           source: "batch-import",
           intake_item_id: "item-data",
         },
         {
           left_id: litB,
           right_id: litSameMeta,
-          similarity: 0.91,
+          similarity: 0.92,
           source: "web-capture",
           intake_item_id: "item-page",
         },
@@ -236,17 +244,17 @@ describe("literature_version_links catalog addition and indexed reads", () => {
       ).toEqual([
         {
           literature_id: litB,
-          title: "Beta paper",
-          first_author: "Bob",
+          title: alike(3),
+          first_author: "Bea Alder",
           publication_year: 2025,
           similarity: 0.94,
         },
         {
           literature_id: litC,
-          title: "Gamma paper",
-          first_author: "Carol",
+          title: alike(5),
+          first_author: "Cy Alder",
           publication_year: 2023,
-          similarity: 0.81,
+          similarity: 0.9,
         },
       ]);
       expect(
@@ -254,17 +262,17 @@ describe("literature_version_links catalog addition and indexed reads", () => {
       ).toEqual([
         {
           literature_id: litA,
-          title: "Alpha paper",
-          first_author: "Alice",
+          title: alike(0),
+          first_author: "Ann Alder",
           publication_year: 2024,
           similarity: 0.94,
         },
         {
           literature_id: litSameMeta,
-          title: "Alpha sibling",
+          title: alike(7),
           first_author: null,
           publication_year: 2025,
-          similarity: 0.91,
+          similarity: 0.92,
         },
       ]);
       expect(
@@ -272,10 +280,10 @@ describe("literature_version_links catalog addition and indexed reads", () => {
       ).toEqual([
         {
           literature_id: litA,
-          title: "Alpha paper",
-          first_author: "Alice",
+          title: alike(0),
+          first_author: "Ann Alder",
           publication_year: 2024,
-          similarity: 0.81,
+          similarity: 0.9,
         },
       ]);
 
@@ -288,8 +296,8 @@ describe("literature_version_links catalog addition and indexed reads", () => {
       ).toEqual([
         {
           literature_id: litB,
-          title: "Beta paper",
-          first_author: "Bob",
+          title: alike(3),
+          first_author: "Bea Alder",
           publication_year: 2025,
           similarity: 0.94,
         },
@@ -310,10 +318,10 @@ describe("literature_version_links catalog addition and indexed reads", () => {
     const seed = new DatabaseSync(path);
     try {
       seed.exec("PRAGMA foreign_keys=ON");
-      seedPaper(seed, lit1, "One");
-      seedPaper(seed, lit2, "Two");
-      seedPaper(seed, lit3, "Three");
-      seedPaper(seed, lit4, "Four");
+      seedPaper(seed, lit1, alike(0));
+      seedPaper(seed, lit2, alike(1));
+      seedPaper(seed, lit3, alike(2));
+      seedPaper(seed, lit4, alike(3));
       seedBatch(seed, "b-old");
       const insertItem = seed.prepare(
         "INSERT INTO intake_items(item_id,batch_id,origin,possible_duplicates_json,literature_id,disposition,created_at) VALUES(?,'b-old',?,?,?,'created',?)",
@@ -616,10 +624,10 @@ describe("literature_version_links catalog addition and indexed reads", () => {
     const db = new DatabaseSync(path);
     try {
       db.exec("PRAGMA foreign_keys=ON");
-      seedPaper(db, lit1, "Paper One");
-      seedPaper(db, lit2, "Paper Two");
-      seedPaper(db, lit3, "Paper Three");
-      seedPaper(db, lit4, "Paper Four");
+      seedPaper(db, lit1, alike(0));
+      seedPaper(db, lit2, alike(2));
+      seedPaper(db, lit3, alike(5));
+      seedPaper(db, lit4, alike(6));
       seedBatch(db, "b-dup");
 
       // Insert 2 version-link pairs via intake_items trigger: (lit1, lit2) 0.96, (lit2, lit3) 0.89.
@@ -728,6 +736,96 @@ describe("literature_version_links catalog addition and indexed reads", () => {
     } finally {
       await worker.close();
       await admission.close();
+    }
+  });
+
+  it("judges a stored pair by the records of now: a corrected title, author or year takes it off the list", async () => {
+    const path = await makeTempCatalog(true);
+    const db = new DatabaseSync(path);
+    try {
+      db.exec("PRAGMA foreign_keys=ON");
+      const id = (n: number) =>
+        `00000000-0000-4000-8000-0000000004${String(n).padStart(2, "0")}` as LiteratureId;
+      // Two PDFs whose own title field said “标题”, as their maker left it.
+      const metaOne = seedPaper(db, id(1), "标题");
+      seedPaper(db, id(2), "标题");
+      const same = "Layered oxide cathodes for sodium storage";
+      for (const n of [3, 4, 5, 6])
+        seedPaper(db, id(n), same, { author: "Ada Lovelace", year: 2024 });
+      seedBatch(db, "b-now");
+      const at = "2026-12-20T06:00:00.000Z";
+      db.prepare(
+        "INSERT INTO intake_items(item_id,batch_id,origin,possible_duplicates_json,literature_id,disposition,created_at) VALUES(?,'b-now','file',?,?,'created',?)",
+      ).run(
+        "i-now",
+        JSON.stringify([{ literature_id: id(1), similarity: 1 }]),
+        id(2),
+        at,
+      );
+      seedCompletedScan(
+        db,
+        at,
+        [
+          [3, 4],
+          [3, 5],
+          [3, 6],
+          [5, 6],
+        ].map(([a, b]) => ({
+          pair_id: `scan-${a}-${b}`,
+          literature_ids: [id(a!), id(b!)] as const,
+          similarity: 1,
+          reasons: ["title-similarity", "first-author", "year"],
+        })),
+      );
+      const listed = () =>
+        (
+          runDuplicateStorage(db, {
+            kind: "query",
+            cursor: null,
+            limit: 50,
+          }) as {
+            items: readonly {
+              pair_id: string;
+              similarity: number;
+              reasons: readonly string[];
+            }[];
+          }
+        ).items.map((i) => [i.pair_id, i.similarity, i.reasons.join()]);
+      const all = "title-similarity,first-author,year";
+      expect(listed()).toEqual([
+        [formatVersionLinkPairId(id(1), id(2)), 1, "title-similarity"],
+        ["scan-3-4", 1, all],
+        ["scan-3-5", 1, all],
+        ["scan-3-6", 1, all],
+        ["scan-5-6", 1, all],
+      ]);
+      const set = (n: number, sql: string) =>
+        db
+          .prepare(
+            `UPDATE literature_metadata SET ${sql} WHERE literature_id=?`,
+          )
+          .run(id(n));
+      set(1, "title='基于人工智能的描述符预测合金催化材料形成能'");
+      set(2, "title='Novel Neural Network for Pseudoconvex Optimization'");
+      // Still alike, no longer the same: the number follows the titles.
+      set(4, `title='${same}s',publication_year=NULL`);
+      set(5, "publication_year=2020");
+      db.prepare(
+        "UPDATE literature_metadata_authors SET display_name='Grace Hopper' WHERE literature_id=?",
+      ).run(id(6));
+      expect(listed()).toEqual([
+        ["scan-3-4", 1 - 1 / 42, "title-similarity,first-author"],
+      ]);
+      expect(
+        readLiteraturePossibleDuplicates(
+          db,
+          id(1),
+          metaOne,
+          visibleLiteratureSql,
+        ),
+      ).toEqual([]);
+    } finally {
+      db.close();
     }
   });
 

@@ -1,9 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import type {
+  DuplicateReason,
   LiteratureId,
   PossibleDuplicateCandidate,
 } from "@sciretriever/contracts";
-import type { StoredDuplicatePair } from "./duplicates-engine.js";
+import type {
+  DuplicateScanPaperRow,
+  StoredDuplicatePair,
+} from "./duplicates-engine.js";
 
 const sibling = (name: string) =>
   import(
@@ -18,6 +22,19 @@ const {
   LITERATURE_VERSION_LINKS_ADDITION,
 }: typeof import("./literature-version-links-schema.js") = await sibling(
   "literature-version-links-schema",
+);
+
+const {
+  bandedTitleSimilarity,
+  firstAuthorFamily,
+  isExplicitNonDuplicateTitles,
+}: typeof import("../../literature/duplicate-scan-rules.js") = await sibling(
+  "../../literature/duplicate-scan-rules",
+);
+const {
+  normalizeRecognitionTitle,
+}: typeof import("../../literature/import-clues.js") = await sibling(
+  "../../literature/import-clues",
 );
 
 /** True while `literature-version-links` background backfill has not finished yet. */
@@ -60,28 +77,66 @@ export function parseVersionLinkPairId(
   return left < right ? [left, right] : null;
 }
 
-function visibleMetaMap(
+type PairPaper = Omit<DuplicateScanPaperRow, "title" | "has_stable_id"> & {
+  readonly meta_literature_id: string;
+  readonly title: string | null;
+};
+
+/** The visible ones among these papers, as their records are now. */
+function visiblePapers(
   db: DatabaseSync,
   ids: readonly string[],
   visibleSql: (col: string) => string,
-): Map<string, string> {
-  const map = new Map<string, string>();
-  if (!ids.length) return map;
+): Map<string, PairPaper> {
+  if (!ids.length) return new Map();
   const rows = db
     .prepare(
-      `SELECT l.literature_id,l.meta_literature_id
+      `SELECT l.literature_id,l.meta_literature_id,m.title,m.publication_year,
+              a.kind AS author_kind,a.display_name AS author_display_name,
+              a.family_name AS author_family_name
        FROM json_each(?) j
        JOIN literatures l ON l.literature_id=j.value
+       LEFT JOIN literature_metadata m ON m.literature_id=l.literature_id
+       LEFT JOIN literature_metadata_authors a
+         ON a.literature_id=l.literature_id AND a.ordinal=0
        WHERE ${visibleSql("l.literature_id")}`,
     )
-    .all(JSON.stringify([...new Set(ids)])) as {
-    literature_id: string;
-    meta_literature_id: string;
-  }[];
-  for (const row of rows) {
-    map.set(String(row.literature_id), String(row.meta_literature_id));
-  }
-  return map;
+    .all(JSON.stringify([...new Set(ids)])) as unknown as PairPaper[];
+  return new Map(rows.map((row) => [row.literature_id, row]));
+}
+
+/**
+ * A stored pair as the two records stand now, or null when they no longer
+ * look alike. It was stored with the titles of its day, often a PDF's own
+ * title field (“标题”), and those are corrected later: a list must not claim
+ * what the titles beside it contradict (technical 03 6.4.17). Identifiers are
+ * not judged here: two that differ do not make the pair untrue.
+ */
+function pairNow(
+  left: PairPaper,
+  right: PairPaper,
+  reasons: readonly DuplicateReason[],
+): Pick<StoredDuplicatePair, "similarity" | "reasons"> | null {
+  if (!left.title || !right.title) return null;
+  const a = normalizeRecognitionTitle(left.title),
+    b = normalizeRecognitionTitle(right.title);
+  if (isExplicitNonDuplicateTitles(a, b)) return null;
+  const similarity = bandedTitleSimilarity(a, b);
+  if (similarity === null) return null;
+  const families = [firstAuthorFamily(left), firstAuthorFamily(right)],
+    years = [left.publication_year, right.publication_year];
+  const authorsKnown = families.every((family) => family !== null),
+    yearsKnown = years.every((year) => year !== null);
+  if (authorsKnown && families[0] !== families[1]) return null;
+  if (yearsKnown && Math.abs(years[0]! - years[1]!) > 1) return null;
+  return {
+    similarity,
+    reasons: reasons.filter(
+      (reason) =>
+        (reason !== "first-author" || authorsKnown) &&
+        (reason !== "year" || yearsKnown),
+    ),
+  };
 }
 
 /**
@@ -174,7 +229,7 @@ export function selectVisibleDuplicatePairsPage(
             )
       ) as { left_id: string; right_id: string; similarity: number }[];
       if (!rows.length) break;
-      const metaMap = visibleMetaMap(
+      const papers = visiblePapers(
         db,
         rows.flatMap((r) => [String(r.left_id), String(r.right_id)]),
         visibleSql,
@@ -182,21 +237,22 @@ export function selectVisibleDuplicatePairsPage(
       for (const row of rows) {
         const left = String(row.left_id) as LiteratureId;
         const right = String(row.right_id) as LiteratureId;
-        const leftMeta = metaMap.get(left);
-        const rightMeta = metaMap.get(right);
+        const leftPaper = papers.get(left);
+        const rightPaper = papers.get(right);
         if (
-          leftMeta !== undefined &&
-          rightMeta !== undefined &&
-          leftMeta !== rightMeta
-        ) {
-          collected.push({
-            pair_id: formatVersionLinkPairId(left, right),
-            literature_ids: [left, right],
-            similarity: Number(row.similarity),
-            reasons: ["title-similarity"],
-          });
-          if (collected.length > limit) break;
-        }
+          !leftPaper ||
+          !rightPaper ||
+          leftPaper.meta_literature_id === rightPaper.meta_literature_id
+        )
+          continue;
+        const now = pairNow(leftPaper, rightPaper, ["title-similarity"]);
+        if (!now) continue;
+        collected.push({
+          pair_id: formatVersionLinkPairId(left, right),
+          literature_ids: [left, right],
+          ...now,
+        });
+        if (collected.length > limit) break;
       }
       if (rows.length < chunkSize) break;
       const last = rows.at(-1)!;
@@ -224,21 +280,27 @@ export function selectVisibleDuplicatePairsPage(
       pos += chunkSize
     ) {
       const slice = scanPairs.slice(pos, pos + chunkSize);
-      const metaMap = visibleMetaMap(
+      const papers = visiblePapers(
         db,
         slice.flatMap((p) => p.literature_ids),
         visibleSql,
       );
       for (const pair of slice) {
         const [a, b] = pair.literature_ids;
-        const metaA = metaMap.get(a);
-        const metaB = metaMap.get(b);
-        if (metaA === undefined || metaB === undefined) continue;
+        const paperA = papers.get(a);
+        const paperB = papers.get(b);
+        if (!paperA || !paperB) continue;
         const [left, right] = a < b ? [a, b] : [b, a];
         // Only skip a scan pair when the link row was visible in Segment 1
         // (i.e. both sides are visible and belong to different MetaLiteratures).
-        if (metaA !== metaB && hasLinkStmt.get(left, right)) continue;
-        collected.push(pair);
+        if (
+          paperA.meta_literature_id !== paperB.meta_literature_id &&
+          hasLinkStmt.get(left, right)
+        )
+          continue;
+        const now = pairNow(paperA, paperB, pair.reasons);
+        if (!now) continue;
+        collected.push({ ...pair, ...now });
         if (collected.length > limit) break;
       }
     }
@@ -261,50 +323,33 @@ export function readLiteraturePossibleDuplicates(
   metaLiteratureId: string,
   visibleSql: (col: string) => string,
 ): readonly PossibleDuplicateCandidate[] {
-  const best = new Map<string, number>();
-  const record = (otherId: string, similarity: number) => {
-    if (otherId === literatureId) return;
-    const prev = best.get(otherId);
-    if (prev === undefined || similarity > prev) best.set(otherId, similarity);
-  };
-  for (const row of db
-    .prepare(VERSION_LINKS_DETAIL_FORWARD_SQL)
-    .all(literatureId) as { other_id: string; similarity: number }[]) {
-    record(String(row.other_id), Number(row.similarity));
-  }
-  for (const row of db
-    .prepare(VERSION_LINKS_DETAIL_REVERSE_SQL)
-    .all(literatureId) as { other_id: string; similarity: number }[]) {
-    record(String(row.other_id), Number(row.similarity));
-  }
-  if (!best.size) return [];
-  const ids = [...best.keys()];
-  const rows = db
-    .prepare(
-      `SELECT l.literature_id,m.title,a.display_name AS first_author,m.publication_year
-       FROM literatures l
-       JOIN literature_metadata m ON m.literature_id=l.literature_id
-       LEFT JOIN literature_metadata_authors a
-         ON a.literature_id=l.literature_id AND a.ordinal=0
-       WHERE l.literature_id IN (SELECT value FROM json_each(?))
-         AND l.meta_literature_id<>?
-         AND ${visibleSql("l.literature_id")}`,
-    )
-    .all(JSON.stringify(ids), metaLiteratureId) as {
-    literature_id: string;
-    title: string | null;
-    first_author: string | null;
-    publication_year: number | null;
-  }[];
-  return rows
-    .map((r) => ({
-      literature_id: String(r.literature_id) as LiteratureId,
-      title: r.title === null ? null : String(r.title),
-      first_author: r.first_author === null ? null : String(r.first_author),
-      publication_year:
-        r.publication_year === null ? null : Number(r.publication_year),
-      similarity: best.get(String(r.literature_id))!,
-    }))
+  const others = [
+    VERSION_LINKS_DETAIL_FORWARD_SQL,
+    VERSION_LINKS_DETAIL_REVERSE_SQL,
+  ]
+    .flatMap((sql) => db.prepare(sql).all(literatureId))
+    .map((row) => String(row.other_id));
+  if (!others.length) return [];
+  // The paper itself may be in recently deleted and still be read by ID.
+  const own = visiblePapers(db, [literatureId], () => "TRUE").get(literatureId);
+  if (!own) return [];
+  const papers = visiblePapers(db, others, visibleSql);
+  return [...papers.values()]
+    .flatMap((paper): PossibleDuplicateCandidate[] => {
+      if (paper.meta_literature_id === metaLiteratureId) return [];
+      const now = pairNow(own, paper, []);
+      return now
+        ? [
+            {
+              literature_id: paper.literature_id,
+              title: paper.title,
+              first_author: paper.author_display_name,
+              publication_year: paper.publication_year,
+              similarity: now.similarity,
+            },
+          ]
+        : [];
+    })
     .sort(
       (a, b) =>
         b.similarity - a.similarity ||
