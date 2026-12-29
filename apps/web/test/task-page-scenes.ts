@@ -251,6 +251,7 @@ const textResult = (
   parsed,
   translated,
   skipped: 0,
+  unfinished: { papers: 0, steps: [] },
   failed,
 });
 const ME = { kind: "person", name: null } as const,
@@ -299,14 +300,14 @@ const UNREADABLE: TaskAttentionItem = {
   kind: "unreadable",
   count: 2,
   reasons: [
-    { reason: "cancelled", count: 1 },
+    { reason: "parser-cancelled", count: 1 },
     { reason: "parser-unavailable", count: 1 },
   ],
   papers: [
     {
       literature_id: uuid(7601),
       title: "Scalable emulation of protein equilibrium ensembles",
-      reason: "cancelled",
+      reason: "parser-cancelled",
       issue_id: null,
     },
     {

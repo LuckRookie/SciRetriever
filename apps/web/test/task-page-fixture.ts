@@ -55,6 +55,7 @@ export const paper = (
   skipped: false,
   via: null,
   cause: null,
+  unfinished: null,
   started_at: ago(HOUR),
   finished_at: ago(HOUR - 20_000),
   elapsed_ms: 20_000,

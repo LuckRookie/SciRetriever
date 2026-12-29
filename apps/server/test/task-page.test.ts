@@ -49,6 +49,17 @@ const attention = (catalog: Catalog) => {
     truncated,
   });
 };
+const allPapers = (catalog: Catalog, job_id: string) => {
+  const { items, total, unsuccessful } = read(catalog, {
+    op: "papers",
+    job_id,
+    limit: 50,
+    after: null,
+    unsuccessful: false,
+    now: NOW,
+  })!;
+  return { items, total, unsuccessful };
+};
 const id = () => randomUUID();
 
 it("gives each kind of task its own result, and why it failed", () => {
@@ -510,6 +521,114 @@ it("counts the tasks that wait for quota, for the parser and for a source apart"
       job_ids: ["parsing"],
     },
   ]);
+});
+
+it("counts a paper whose text is there as parsed, and names the steps it still lacks", () => {
+  const catalog = taskPageCatalog();
+  const papers = [id(), id(), id(), id()] as const;
+  const [read, bibliography, scan, supplement] = papers;
+  for (const literature of papers) {
+    catalog.paper(literature, "A paper");
+    catalog.pdf(literature);
+  }
+  catalog.job("texts", {
+    selector: SELECTORS.archive,
+    status: "failed",
+    created: 0,
+    finished: 9,
+    targets: [
+      { literature: read },
+      {
+        literature: bibliography,
+        disposition: "failed",
+        failure: "archive-failed",
+      },
+      { literature: scan, disposition: "failed", failure: "archive-failed" },
+      {
+        literature: supplement,
+        disposition: "failed",
+        failure: "archive-failed",
+      },
+    ],
+  });
+  for (const n of [0, 1, 3])
+    catalog.event("texts", "archive-lane1-published", {
+      target_id: `texts-${n}`,
+    });
+  const step = (
+    literature: string,
+    asset: string,
+    name: string,
+    status: string,
+    reason: string,
+    minute: number,
+  ) =>
+    catalog.db
+      .prepare("INSERT INTO task_steps VALUES('texts',?,?,?,?,?,1,0,0,1,?)")
+      .run(literature, asset, name, status, reason, at(minute));
+  step(scan, `pdf-${scan}`, "parse", "failed", "parser-structure", 2);
+  step(
+    bibliography,
+    `pdf-${bibliography}`,
+    "metadata",
+    "failed",
+    "agent-remote",
+    5,
+  );
+  // A supplement that cannot be parsed leaves the paper's own text as it is.
+  catalog.db
+    .prepare("INSERT INTO assets VALUES('extra',?,1,'application/pdf','x')")
+    .run("e".repeat(64));
+  catalog.db
+    .prepare(
+      "INSERT INTO literature_assets VALUES('extra-link',?,'extra','supplementary-pdf','source',NULL)",
+    )
+    .run(supplement);
+  step(supplement, "extra", "parse", "unavailable", "parser-structure", 6);
+
+  const [summary] = summaries(catalog, "texts");
+  expect(summary!.result).toMatchObject({
+    type: "full-text",
+    parsed: 3,
+    failed: 1,
+    unfinished: { papers: 2, steps: ["metadata", "supplementary-pdf"] },
+  });
+  // Why is that of the paper without a text, though another stopped later.
+  expect(summary!.failure).toEqual({ code: "parser-structure", step: "parse" });
+  const page = parseTaskPaperPage({
+    ...allPapers(catalog, "texts"),
+    next_cursor: null,
+  });
+  expect(page.items.map((one) => [one.literature_id, one.unfinished])).toEqual([
+    [bibliography, ["metadata"]],
+    [scan, null],
+    [supplement, ["supplementary-pdf"]],
+    [read, null],
+  ]);
+});
+
+it("says that the translation is missing where a task parses and translates", () => {
+  const catalog = taskPageCatalog();
+  const literature = id();
+  catalog.paper(literature, "A paper");
+  catalog.job("both", {
+    selector: {
+      ...SELECTORS.parse,
+      translate: { target_language: "zh-Hans" },
+    },
+    status: "failed",
+    created: 0,
+    finished: 9,
+    targets: [
+      { literature, disposition: "failed", failure: "translation-incomplete" },
+    ],
+  });
+  catalog.event("both", "archive-lane1-published", { target_id: "both-0" });
+  expect(summaries(catalog, "both")[0]!.result).toMatchObject({
+    parsed: 1,
+    failed: 0,
+    unfinished: { papers: 1, steps: ["translate"] },
+  });
 });
 
 it("orders a task's papers without success, at work, done, waiting, and pages them so", () => {

@@ -25,6 +25,8 @@ const { abstractFillProgress }: typeof import("./abstract-fill-engine.js") =
   await import(
     new URL("./abstract-fill-engine" + suffix, import.meta.url).href
   );
+const { publishedSql, readUnfinished }: typeof import("./task-unfinished.js") =
+  await import(new URL("./task-unfinished" + suffix, import.meta.url).href);
 type Row = Record<string, SQLInputValue>;
 const JOB_COLUMNS =
   "job_id,target_kind,selector_json,policy_version,status,idempotency_key,created_at,finished_at";
@@ -54,8 +56,7 @@ function progressSql(jobsTable: string): string {
           count(CASE WHEN t.disposition IN ('completed','failed','skipped') THEN 1 END) AS done,
           count(CASE WHEN t.disposition = 'completed' OR (
             (instr(s.selector_json,'"build-archive"')>0 OR instr(s.selector_json,'"translate"')>0)
-            AND EXISTS(SELECT 1 FROM execution_events e INDEXED BY task_event_target WHERE e.job_id=t.job_id
-              AND json_extract(e.payload_json,'$.target_id')=+t.target_id AND e.kind='archive-lane1-published')
+            AND ${publishedSql("t")}
           ) THEN 1 END) AS published,
           count(CASE WHEN t.disposition = 'completed' THEN 1 END) AS translated
         FROM ${jobsTable} s CROSS JOIN execution_targets t
@@ -275,11 +276,13 @@ function tally(db: DatabaseSync, jobId: string): Tally {
     failed: Number(row.failed),
   };
 }
+type Lacking = ReturnType<typeof readUnfinished>;
 function taskResult(
   db: DatabaseSync,
   job: ExecutionJobListItem,
   kind: TaskKind,
   ends: Tally,
+  { papers, steps }: Lacking,
 ): TaskResult {
   const targets: TaskResult = { type: "targets", ...ends };
   switch (kind) {
@@ -317,7 +320,8 @@ function taskResult(
         parsed: translateOnly ? null : (published ?? ends.completed),
         translated: translateOnly ? ends.completed : (translated ?? null),
         skipped: ends.skipped,
-        failed: ends.failed,
+        failed: ends.failed - papers,
+        unfinished: { papers, steps },
       };
     }
     case "fill-abstracts": {
@@ -343,6 +347,7 @@ function taskFailure(
   db: DatabaseSync,
   job: ExecutionJobListItem,
   kind: TaskKind,
+  { papers, failed: without }: Lacking,
   failed: number,
 ): TaskFailure | null {
   const ended = job.status === "failed" || job.status === "interrupted";
@@ -352,9 +357,11 @@ function taskFailure(
     kind === "full-text"
       ? db
           .prepare(
-            "SELECT step,reason FROM task_steps WHERE job_id=? AND status IN ('failed','unavailable') AND reason IS NOT NULL ORDER BY updated_at DESC LIMIT 1",
+            // Of papers with a text and papers without: why those have none.
+            `SELECT step,reason FROM task_steps WHERE job_id=? AND status IN ('failed','unavailable') AND reason IS NOT NULL
+             ORDER BY literature_id IN (SELECT value FROM json_each(?)) DESC,updated_at DESC LIMIT 1`,
           )
-          .get(job.job_id)
+          .get(job.job_id, JSON.stringify(papers ? without : []))
       : undefined;
   if (step) return { code: String(step.reason), step: String(step.step) };
   const attempt = db
@@ -453,7 +460,11 @@ export function summarizeTask(
     )
     .get(job.job_id) as Row;
   const kind = rowTaskKind(selected),
-    ends = tally(db, job.job_id);
+    ends = tally(db, job.job_id),
+    lacking =
+      kind === "full-text" && ends.failed
+        ? readUnfinished(db, job.job_id, kind, visibleTargetSql("t"))
+        : { papers: 0, steps: [], failed: [] };
   return {
     job_id: job.job_id,
     kind,
@@ -463,8 +474,8 @@ export function summarizeTask(
     run_started_at: past ? null : runStart(db, job.job_id),
     subject: taskSubject(db, job),
     initiator: taskInitiator(selected.actor as string | null),
-    result: taskResult(db, job, kind, ends),
-    failure: taskFailure(db, job, kind, ends.failed),
+    result: taskResult(db, job, kind, ends, lacking),
+    failure: taskFailure(db, job, kind, lacking, ends.failed),
   };
 }
 /** The named jobs in the order they are named; one that is not there is left out. */

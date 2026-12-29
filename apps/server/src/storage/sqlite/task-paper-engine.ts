@@ -38,6 +38,9 @@ const {
 }: typeof import("./task-paper-sources.js") = await import(
   new URL("./task-paper-sources" + suffix, import.meta.url).href
 );
+const { unfinishedSteps }: typeof import("./task-unfinished.js") = await import(
+  new URL("./task-unfinished" + suffix, import.meta.url).href
+);
 const { readBrowserSteps }: typeof import("./browser-steps-engine.js") =
   await import(
     new URL("./browser-steps-engine" + suffix, import.meta.url).href
@@ -370,6 +373,14 @@ function presentPaper(
         }
       : null,
     cause: cause?.code ?? null,
+    unfinished:
+      row.rank === 0
+        ? unfinishedSteps(db, kind, {
+            job_id: row.job_id!,
+            target_id,
+            literature_id: row.literature_id!,
+          })
+        : null,
     started_at: runs[0]?.started_at ?? null,
     finished_at:
       state === "running" ? null : (runs.at(-1)?.finished_at ?? null),

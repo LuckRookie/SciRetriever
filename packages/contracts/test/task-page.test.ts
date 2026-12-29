@@ -71,6 +71,7 @@ it("reads a browser step as the action record it is", () => {
       skipped: false,
       via: null,
       cause: "doi-unknown",
+      unfinished: null,
       started_at: null,
       finished_at: null,
       elapsed_ms: 0,

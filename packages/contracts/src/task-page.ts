@@ -126,7 +126,14 @@ const taskResult = discriminatedUnion("type", [
     /** Null for a task whose steps do not end with a translation of their own. */
     translated: nullable(count),
     skipped: count,
+    /** Without a text to read. */
     failed: count,
+    /**
+     * Counted under `parsed` too: the text is there, and a later step failed.
+     * `steps` are those of all of them, in their order; “supplementary-pdf”
+     * stands for a supplement that was not parsed.
+     */
+    unfinished: obj({ papers: count, steps: arr(code) }),
   }),
   obj({ type: lit("abstracts"), filled: count, none: count }),
   obj({
@@ -330,6 +337,8 @@ const taskPaper = obj({
   /** The source the PDF came from. */
   via: nullable(obj({ source: code, stage })),
   cause: nullable(enumOf(TASK_PAPER_CAUSES)),
+  /** Of an unsuccessful one whose text is there: the steps it lacks. */
+  unfinished: nullable(arr(code)),
   started_at: nullable(at),
   finished_at: nullable(at),
   /** Time at work: a retry adds to it, the wait before it does not. */
