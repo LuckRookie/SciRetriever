@@ -19,6 +19,7 @@
 - [writing.ts](writing.ts)：写作的合同（ADR 0088）：稿件、文件、引用与编译的请求和返回、路径规则与上限、共享文档的字段名、`sync` 的消息种类与关闭码、错误码。[writing-agent.ts](writing-agent.ts)：`agent/` 各条的请求与返回，经 `writing.ts` 导出。
 - [duplicates.ts](duplicates.ts)：疑似重复扫库与合并的公开合同（`DuplicatePair`、`DuplicateSide`、`DuplicatesScanResult`、`DuplicatesQueryRequest`/`Result`（含可选 `possible_duplicates_updating?: true`）、`DuplicatesMergeRequest`/`Result`、`DuplicateScanOperationRequest`、`PossibleDuplicateCandidate` 及 `LiteratureDetail` 共用的 `possible_duplicates` / `possible_duplicates_updating` 解析器）；同时在 [operations.ts](operations.ts) 纳入单操作 `duplicate-scan` 加工任务类型。
 - [abstract-fill.ts](abstract-fill.ts)：成批补摘要的请求、计数与进度。
+- [task-page.ts](task-page.ts)：任务列表与任务详情的读取：任务种类、一个任务的结果（`TaskSummary`）、与任务同列的入库批次、需要人处理的（`TaskAttention`）与忽略、任务里的文献分页（`TaskPaperPage`）、一篇的过程（`TaskPaperProcess`：来源、浏览器步骤、各步的数、没成功的原因与能做的事）。只有代号和数，句子由页面写。
 - [import-sessions.ts](import-sessions.ts)：供现有纯适配器使用的内部类型别名；实际模型与 parser 归 intake.ts，不提供旧 wire 字段。
 - [capture.ts](capture.ts)：单篇网页入库的原始页面输入、预览（含 `matched_by: "identity" | null` 与可选 `possible_duplicates`，仅严格身份命中时 `found: true`）、请求 UUID 与文件声明、补全/接纳结果（含 `matched_by`、`library_title` 与可选 `possible_duplicates`，不接受 `duplicate_decision`）；PDF 页面在认篇之前返回 literature_id 为 null 的独立待交文件形状，有标题的网页立即保存；空条目由页面适配后的应用边界拒绝。web-capture 的用户 provenance 仍由 index 中的封闭 observation 合同校验。
 - [intake-page.ts](intake-page.ts)：原始 WebPageData 的精确键、URL、meta/JSON-LD 数量与 UTF-8 字节上限；保留原始标签值，不在合同层解读页面；拥有上传文件名、相对路径校验与来源地址脱敏。`index.ts` 导出的 URL 解析复用已有来源地址校验。

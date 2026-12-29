@@ -98,6 +98,7 @@ export * from "./form-drafts.js";
 export * from "./intake.js";
 export * from "./bibliography-formats.js";
 export * from "./abstract-fill.js";
+export * from "./task-page.js";
 export * from "./literature-recognition.js";
 import { parseIntakeBatchId, type IntakeBatchId } from "./intake.js";
 export * from "./capture.js";
