@@ -238,3 +238,91 @@ it("hands the page back before an earlier step is shown, and says when the Agent
     await browser.close();
   }
 }, 60_000);
+
+it("hands the page back by whichever way the live picture is left: folded, another paper, another task, its own row, Esc, 放大", async () => {
+  const browser = await chromium.launch({
+    ...(process.env.SCIRETRIEVER_BROWSER_EXECUTABLE
+      ? { executablePath: process.env.SCIRETRIEVER_BROWSER_EXECUTABLE }
+      : {}),
+    headless: true,
+  });
+  const { session } = createSyntheticScreencastSession();
+  await session.refresh();
+  const server = await startWorkbenchHttp({
+    access: workbenchTestAccess,
+    session,
+    assets: await nextAssets(),
+  });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 1400, height: 1000 },
+    });
+    page.setDefaultTimeout(20_000);
+    await loginWorkbenchPage(page, server.origin);
+    await serveTasks(page, watchedScene(session.view().article_id!));
+    const picture = page.getByRole("img", { name: "浏览器页面实时画面" }),
+      row = page.locator(`[data-outcome="${uuid(RUNNING)}"]`),
+      at = (name: string) => new URL(page.url()).searchParams.get(name);
+    const ways: [string, () => Promise<void>, () => boolean][] = [
+      [
+        "folded",
+        () => page.locator('[data-paper="target-2"]').click(),
+        () => at("task") !== null && at("paper") === null,
+      ],
+      [
+        "another paper",
+        () => page.locator('[data-paper="target-1"]').click(),
+        () => at("paper") === "target-1",
+      ],
+      [
+        "another task",
+        () =>
+          page
+            .locator(".ui-outcome:not([data-current])")
+            .getByRole("link")
+            .first()
+            .click(),
+        () => ![null, uuid(RUNNING)].includes(at("task")),
+      ],
+      [
+        "its own row",
+        () => row.locator(".ui-outcome-name").click(),
+        () => at("task") === null,
+      ],
+      [
+        "Esc",
+        async () => {
+          // On the picture itself the key is the web page's.
+          await page.locator('[data-paper="target-2"]').focus();
+          await page.keyboard.press("Escape");
+        },
+        () => at("task") === null,
+      ],
+      [
+        "放大",
+        () => page.getByRole("button", { name: "放大" }).click(),
+        () => at("wide") === "1",
+      ],
+    ];
+    for (const [name, leave, left] of ways) {
+      await page.goto(
+        `${server.origin}/?view=task&task=${uuid(RUNNING)}&paper=target-2`,
+      );
+      await expect.poll(() => painted(page)).toBeGreaterThan(0);
+      await picture.click({ position: { x: 30, y: 30 } });
+      await expect
+        .poll(() => page.locator(".browser-control-note").textContent())
+        .toContain("人工操作中");
+      expect(session.view().control.controller_id, name).not.toBeNull();
+      await leave();
+      await expect.poll(left, { message: name }).toBe(true);
+      // Given back before it left, not by the ten seconds of standing still.
+      expect(session.view().control.controller_id, name).toBeNull();
+      expect(session.view().state, name).toBe("watching");
+    }
+  } finally {
+    await server.close();
+    await session.close();
+    await browser.close();
+  }
+}, 90_000);
