@@ -7,6 +7,9 @@ Run directly:
 import importlib.util
 import io
 import json
+import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -135,6 +138,33 @@ class McpStdioTests(unittest.TestCase):
         self.assertTrue(all(s[2] == "sid-1" for s in posts[1:]))
         self.assertEqual(self.fake.seen[-1][:3], ("DELETE", "Bearer " + KEY, "sid-1"))
         self.assertNotIn(KEY, text)
+
+    def test_closes_its_session_when_the_client_ends_it_by_a_signal(self):
+        for ending in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(signal=ending.name):
+                self.fake.seen.clear()
+                process = subprocess.Popen(
+                    [sys.executable, "-B", bridge.__file__, str(self.config_dir)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                try:
+                    process.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n')
+                    process.stdin.flush()
+                    self.assertIn(b'"id":1', process.stdout.readline())
+                    process.send_signal(ending)
+                    _, err = process.communicate(timeout=30)
+                finally:
+                    process.kill()
+                self.assertEqual(self.fake.seen[-1][0], "DELETE")
+                self.assertEqual(self.fake.sessions, set())
+                self.assertEqual(err, b"")
+
+    def test_closes_the_session_it_had_when_the_client_initializes_again(self):
+        initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+        self.run_bridge(initialize, {**initialize, "id": 2})
+        self.assertEqual([s[2] for s in self.fake.seen if s[0] == "DELETE"], ["sid-1", "sid-2"])
 
     def test_opens_a_new_session_when_the_library_forgot_the_old_one(self):
         original = bridge.Bridge.handle

@@ -11,13 +11,15 @@ appears in client configuration, a command line, the environment or output.
 
 When the library forgets the session (idle limit, restart), the script opens
 a new one with the client's own initialize message and sends the request
-again, so a long-lived client keeps working.
+again, so a long-lived client keeps working. It closes its session when the
+client ends it, by closing stdin or by a signal.
 
 Usage: mcp_stdio.py [CONFIG_DIR]   (default ~/.config/sciretriever)
 """
 
 import importlib.util
 import json
+import signal
 import sys
 import threading
 from pathlib import Path
@@ -31,6 +33,8 @@ _SPEC.loader.exec_module(connection)
 # Tool calls that do their work before answering (adding papers, imports)
 # may take minutes; the library's own limits end anything longer.
 TIMEOUT_SECONDS = 600
+# A client that ends the script does not wait long for it.
+CLOSE_SECONDS = 5
 _HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
@@ -113,6 +117,7 @@ class Bridge:
                 else:
                     status, headers, data = self.post(message, session)
             if opening and status == 200:
+                self.close()  # a client that starts over leaves nothing behind
                 with self.lock:
                     self.initialize = message
                     self.session = headers.get("mcp-session-id")
@@ -151,6 +156,7 @@ class Bridge:
                 "DELETE",
                 "/mcp",
                 extra_headers={"Mcp-Session-Id": self.session},
+                timeout=CLOSE_SECONDS,
             )
         except connection.ConnectionConfigError:
             pass
@@ -174,28 +180,37 @@ def main(argv=None, in_stream=None, output=None, err_output=None) -> int:
         return 1
     bridge = Bridge(config, key, output)
     running: list[threading.Thread] = []
-    for raw in in_stream:
-        line = raw.decode("utf-8").strip() if isinstance(raw, bytes) else raw.strip()
-        if not line:
-            continue
-        try:
-            message = json.loads(line)
-        except ValueError:
-            bridge.write(
-                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
-            )
-            continue
-        if isinstance(message, dict) and message.get("method") == "initialize":
-            bridge.handle(message)  # the session must exist before the rest
-            continue
-        thread = threading.Thread(target=bridge.handle, args=(message,), daemon=True)
-        thread.start()
-        running = [t for t in running if t.is_alive()] + [thread]
-    for thread in running:
-        thread.join(TIMEOUT_SECONDS)
-    bridge.close()
+    try:
+        for raw in in_stream:
+            line = raw.decode("utf-8").strip() if isinstance(raw, bytes) else raw.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except ValueError:
+                bridge.write(
+                    {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+                )
+                continue
+            if isinstance(message, dict) and message.get("method") == "initialize":
+                bridge.handle(message)  # the session must exist before the rest
+                continue
+            thread = threading.Thread(target=bridge.handle, args=(message,), daemon=True)
+            thread.start()
+            running = [t for t in running if t.is_alive()] + [thread]
+        for thread in running:
+            thread.join(TIMEOUT_SECONDS)
+    finally:
+        bridge.close()
     return 0
 
 
+def _ended(number, _frame):
+    raise SystemExit(128 + number)
+
+
 if __name__ == "__main__":
+    for ending in ("SIGTERM", "SIGHUP", "SIGINT"):
+        if hasattr(signal, ending):  # Windows has no SIGHUP
+            signal.signal(getattr(signal, ending), _ended)
     sys.exit(main())
