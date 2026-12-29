@@ -91,6 +91,9 @@ export async function fewAtATime<T, R>(
 export class Recent<T> {
   private readonly entries = new Map<string, Promise<T>>();
   constructor(private readonly size: number) {}
+  has(key: string): boolean {
+    return this.entries.has(key);
+  }
   get(key: string, load: () => Promise<T>): Promise<T> {
     const value = this.entries.get(key) ?? load();
     this.entries.delete(key);

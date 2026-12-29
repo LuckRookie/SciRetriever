@@ -1067,7 +1067,7 @@ HTTP 继续使用 protocol_version=1 封套和现有维护认证/Origin/CSRF。�
 
 **后台慢慢读**（`retrieval/pdf-text-fill.ts`）：由持有 Application 的服务做，一次一份，新来的先读，约 15 秒看一次队列，读一份就歇同样长的时间；子进程优先级最低，并让人与 Agent 的阅读先走，批量导入书目时停下。队列由触发器填写，旧版本写入的也会进队。一次读 60 页、写约 6 万字符，书再厚也不长占写锁或整本留在内存里；中断的那一份从头再读。读不了的（加密、损坏、超时）与没有文字的记下结果，不再重试，直到文字的写法变了（`PDF_TEXT_RULE`）；文件暂时不在时排到最后，等下次启动。
 
-**命中怎样给。** 命中证据里 `document_version_id` 为 `null`，另有 `asset_id`、`asset_sha256`、`page` 与这一段在该页文字里的字节区间，没有 `text_level`：它不是初稿。索引里只有词，所以片段从 PDF 重新读那一页取得，最近 250 页留在内存里。一页算一处命中。`find` 与 `check_quote` 由此写出的位置串可以直接交给 `read`、`annotate`、`show`；网页打开 PDF 的那一页。
+**命中怎样给。** 命中证据里 `document_version_id` 为 `null`，另有 `asset_id`、`asset_sha256`、`page` 与这一段在该页文字里的字节区间，没有 `text_level`：它不是初稿。索引里只有词，所以片段从 PDF 重新读那一页取得，最近 250 页留在内存里；一次要同一份 PDF 的几页时只打开一次。一页算一处命中。`find` 与 `check_quote` 由此写出的位置串可以直接交给 `read`、`annotate`、`show`；网页打开 PDF 的那一页。
 
 **查不到的写明。** `LiteratureQueryService.unreadPdfs` 数出一组条件里，主 PDF 没有解析、自带的文字又查不到的篇数，分成还没读到与没有可读文字两种，供 `find` 与 `check_quote` 说明。
 

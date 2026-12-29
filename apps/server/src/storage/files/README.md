@@ -7,7 +7,7 @@
 - [store.ts](store.ts)：文件存储入口。
 - [staging.ts](staging.ts)：未发布字节。
 - [publication.ts](publication.ts)：不可变发布。
-- [reader.ts](reader.ts)：受控字节读取，以及沿同一无符号链接路径检查文件指纹。分段读在单个打开的文件上核对大小、读中指纹和收尾路径，按位置流式交付请求区间。
+- [reader.ts](reader.ts)：受控字节读取（`ProvenFiles` 记下本进程核对过哈希的文件，inode、大小、mtime 与 ctime 都没变就不再算），以及沿同一无符号链接路径检查文件指纹。分段读在单个打开的文件上核对大小、读中指纹和收尾路径，按位置流式交付请求区间。
 - [recovery.ts](recovery.ts)：恢复。
 - [reclamation.ts](reclamation.ts)：回收。
 

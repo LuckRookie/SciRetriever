@@ -1,6 +1,7 @@
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { FileStore } from "../storage/files/store.js";
 import {
+  ProvenFiles,
   VerifiedReaderError,
   type ScopedFileReader,
 } from "../storage/files/reader.js";
@@ -24,6 +25,8 @@ export interface PdfTextRequest {
   /** Pages from 1, both included; `to` before `from` only counts the pages. */
   readonly from: number;
   readonly to: number;
+  /** Of these pages only the ones named, in rising order. */
+  readonly only?: readonly number[];
   readonly max_chars?: number;
   readonly outline?: boolean;
   /** Nobody waits for it: everything else goes first. */
@@ -71,7 +74,7 @@ const SHAPELESS = [...Array(0x10000).keys()].filter(
 const SCRIPT =
   String.raw`var doc=Document.openDocument(scriptArgs[0]);doc.disableJS();
 var locked=doc.needsPassword(),N=locked?0:doc.countPages(),from=Number(scriptArgs[1]),to=Math.min(N,Number(scriptArgs[2])),budget=Number(scriptArgs[3]),limit=Number(scriptArgs[4]);
-var pages=[],marks=[],restorePasses=0,total=0,first=Number(scriptArgs[6]),end=Number(scriptArgs[7]),signs;
+var pages=[],marks=[],restorePasses=0,total=0,first=Number(scriptArgs[6]),end=Number(scriptArgs[7]),signs,only=scriptArgs[8]?scriptArgs[8].split(',').map(Number):null;
 // As high as the Web page's own selection is, whatever the font says of itself, but not beyond the page.
 function locate(page){var b=page.getBounds(),text='',boxes=[],box=null,upright;
   function grow(x,y){x=Math.max(0,Math.min(b[2],x)-b[0]);y=Math.max(0,Math.min(b[3],y)-b[1]);box[0]=Math.min(box[0],x);box[1]=Math.min(box[1],y);box[2]=Math.max(box[2],x);box[3]=Math.max(box[3],y);}
@@ -86,9 +89,12 @@ var shapeless=${JSON.stringify(SHAPELESS)};` +
   String.raw`
 function whole(s){var c=s.charCodeAt(s.length-1);return c>=55296&&c<=56319?s.slice(0,-1):s;}
 for(var n=from;n<=to&&pages.length<${String(PDF_TEXT_MAX_PAGES)}&&(total<budget||!pages.length);n++){
+  if(only&&only.indexOf(n)<0)continue;
   var page=doc.loadPage(n-1),blocks=[],size=0,unknown=0,cut=false;
-  function add(s){if(size>=limit){cut=true;return;}if(!blocks.length)blocks.push('');blocks[blocks.length-1]+=s;size+=s.length;}
-  page.toStructuredText().walk({beginTextBlock:function(){blocks.push('');},onChar:function(c){if(c==='\uFFFD')unknown++;add(c);},endLine:function(){add('\n');}});
+  function add(s){if(size>=limit){cut=true;return;}if(size+s.length>limit){cut=true;s=s.slice(0,limit-size);}if(!blocks.length)blocks.push('');blocks[blocks.length-1]+=s;size+=s.length;}
+  // By the line: MuPDF's own JavaScript copies a string whenever something is added to it.
+  var line='';
+  page.toStructuredText().walk({beginTextBlock:function(){blocks.push('');},onChar:function(c){if(c==='\uFFFD')unknown++;line+=c;},endLine:function(){add(line+'\n');line='';}});
   if(unknown>0){var restored=restorePage(page);if(restored.restored>0){
     blocks=[];size=0;var last=0;restored.lines.forEach(function(l){if(l.block!==last){blocks.push('');last=l.block;}add(l.text+'\n');});}}
   if(end&&n===from)signs=locate(page);
@@ -125,6 +131,7 @@ export async function readPdfText(
         request.outline ? "1" : "0",
         String(request.signs?.from ?? 0),
         String(request.signs?.to ?? 0),
+        (request.only ?? []).join(","),
       ],
       descriptor,
       signal,
@@ -146,7 +153,9 @@ export class PdfTextError extends Error {
     super(`pdf-text-${reason}`, options);
   }
 }
-/** Reads stored PDFs on demand; it writes nothing and keeps nothing. */
+/** A PDF is hashed once in the life of this process, whoever reads it. */
+const proven = new ProvenFiles();
+/** Reads stored PDFs on demand; it writes nothing and keeps nothing of them. */
 export class PdfTextReader {
   private runtime: MupdfRuntime | undefined;
   constructor(
@@ -180,7 +189,7 @@ export class PdfTextReader {
             media_type: stored.media_type,
           },
           (file) => readPdfText(runtime, file, request, stop),
-          { signal: stop },
+          { signal: stop, proven },
         );
       read = await (request.background
         ? backgroundTurn(work, this.timeoutMs, signal)

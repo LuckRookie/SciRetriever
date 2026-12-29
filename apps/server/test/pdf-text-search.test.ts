@@ -12,6 +12,9 @@ import {
   type PdfTextReader,
   type PdfTextRequest,
 } from "../src/proofread/pdf-text.js";
+import { queryWords } from "../src/literature/query-words.js";
+import { PdfPageReader } from "../src/retrieval/pdf-pages.js";
+import type { PageMatch } from "../src/storage/sqlite/search-evidence.js";
 import { divideReferences } from "../src/retrieval/pdf-references.js";
 import { PdfTextFill } from "../src/retrieval/pdf-text-fill.js";
 import {
@@ -295,6 +298,11 @@ describe("finding PDFs that are not parsed by their own text", () => {
     expect(listed.counts).toMatchObject({ total: 1, references: 1 });
     expect(listed.items).toMatchObject([{ page: 3, in_references: true }]);
     expect(listed.items[0]!.snippet).toContain("Hafnium diboride plates");
+    // Of several pages only those named, whatever is between them.
+    const some = await query.pdfText!.read(asset, {
+      ...{ from: 1, to: 3, only: [1, 3] },
+    });
+    expect(some.pages.map(({ page }) => page)).toEqual([1, 3]);
   });
 
   it("queues a new PDF by itself, also one an older version attaches", async () => {
@@ -357,6 +365,46 @@ describe("finding PDFs that are not parsed by their own text", () => {
     expect(unmatched()).toBe(1);
     expect(await find(word!)).toContain(own);
   });
+});
+
+it("opens a PDF once for all its pages that are quoted, and keeps them", async () => {
+  const asked: PdfTextRequest[] = [];
+  const reader = new PdfPageReader({
+    read: async (_: unknown, request: PdfTextRequest) => {
+      asked.push(request);
+      // As when the pages are so full that one call reads two of them.
+      const pages = request.only!.slice(0, 2).map((page) => ({
+        page,
+        blocks: [`Page ${page} tells of gallium at some length.\n`],
+        cut: false,
+      }));
+      return { page_count: 9, pages, bookmarks: [], locked: false };
+    },
+  } as Pick<PdfTextReader, "read">);
+  const match = (asset_id: string, page: number) =>
+    ({
+      ...{ asset_id, page, asset_sha256: "a".repeat(64) },
+      ...{ inside: false, references: false, supplementary: false },
+    }) as PageMatch;
+  const matches = [
+    ...[match("a", 7), match("b", 1), match("a", 2)],
+    ...[match("a", 5), match("a", 2)],
+  ];
+  const words = queryWords("gallium");
+  for (let n = 0; n < 2; n++) {
+    reader.load(matches);
+    const quoted = await Promise.all(
+      matches.map((m) => reader.quote(m, words)),
+    );
+    expect(quoted.map(({ passage }) => passage.snippet.slice(0, 6))).toEqual(
+      matches.map(({ page }) => `Page ${page}`),
+    );
+  }
+  expect(asked.map(({ from, to, only }) => [from, to, only])).toEqual([
+    [2, 7, [2, 5, 7]],
+    [1, 1, [1]],
+    [7, 7, [7]],
+  ]);
 });
 
 describe("reading PDFs in the background", () => {

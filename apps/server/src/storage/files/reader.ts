@@ -14,6 +14,8 @@ export class VerifiedReaderError extends Error {
 export interface ArtifactReadOptions {
   readonly maxBytes?: number;
   readonly signal?: AbortSignal;
+  /** Its contents are proven once, for as long as the file stays the same. */
+  readonly proven?: ProvenFiles;
 }
 export interface FileFingerprint {
   readonly dev: bigint;
@@ -42,6 +44,39 @@ function same(a: BigIntStats, b: BigIntStats): boolean {
     a.mtimeNs === b.mtimeNs &&
     a.ctimeNs === b.ctimeNs
   );
+}
+/**
+ * Files whose contents this process has proven. One that is the same file, of
+ * the same size and never written since, is not read again to prove it, neither
+ * before it is used nor after.
+ */
+export class ProvenFiles {
+  private readonly files = new Map<string, BigIntStats>();
+  constructor(private readonly most = 10_000) {}
+  private key(root: string, reference: string, { sha256 }: ArtifactRef) {
+    return `${sha256}\0${root}\0${reference}`;
+  }
+  has(
+    root: string,
+    reference: string,
+    expected: ArtifactRef,
+    now: BigIntStats,
+  ): boolean {
+    const then = this.files.get(this.key(root, reference, expected));
+    return !!then && same(then, now);
+  }
+  add(
+    root: string,
+    reference: string,
+    expected: ArtifactRef,
+    identity: BigIntStats,
+  ): void {
+    const key = this.key(root, reference, expected);
+    this.files.delete(key);
+    this.files.set(key, identity);
+    if (this.files.size > this.most)
+      this.files.delete(this.files.keys().next().value!);
+  }
 }
 interface OpenFile {
   readonly file: FileHandle;
@@ -226,6 +261,21 @@ export async function openFileForRanges(
   return { use: scope.useRanges, close: scope.close };
 }
 
+/** Reads the whole file to prove its contents, unless that was done before. */
+async function prove(
+  file: FileHandle,
+  root: string,
+  reference: string,
+  expected: ArtifactRef,
+  { proven, signal }: ArtifactReadOptions,
+): Promise<BigIntStats> {
+  const found = await sizedFileStat(file, expected.byte_size);
+  if (proven?.has(root, reference, expected, found)) return found;
+  const identity = await scan(file, expected, signal);
+  proven?.add(root, reference, expected, identity);
+  return identity;
+}
+
 async function openArtifactScope(
   root: string,
   reference: string,
@@ -257,7 +307,7 @@ async function openArtifactScope(
   };
   try {
     const identity = verifyContents
-      ? await scan(opened.file, expected, options.signal)
+      ? await prove(opened.file, root, reference, expected, options)
       : await sizedFileStat(opened.file, expected.byte_size);
     await verifyName(root, reference, identity);
     const assertUnchanged = async () => {
@@ -360,7 +410,7 @@ async function openArtifactScope(
     });
     const verify = async () => {
       await assertUnchanged();
-      if (!verifyContents) return;
+      if (!verifyContents || options.proven) return;
       const final = await scan(opened.file, expected, options.signal);
       if (!same(identity, final)) fail();
       await verifyName(root, reference, identity);

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   link as hardlink,
   lstat,
@@ -6,11 +7,15 @@ import {
   rename,
   symlink,
   rm,
+  utimes,
+  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseArtifactRef } from "@sciretriever/contracts";
 import { describe, expect, it } from "vitest";
 
+import { openVerifiedFile, ProvenFiles } from "../src/storage/files/reader.js";
 import {
   FileStagingError,
   createStaging,
@@ -118,6 +123,64 @@ describe("immutable file staging", () => {
       await expect(stage.read()).rejects.toBeInstanceOf(FileStagingError);
       await expect(stage.discard()).rejects.toBeInstanceOf(FileStagingError);
       await expect(lstat(linked)).resolves.toMatchObject({ nlink: 2 });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a file proven once in this process", () => {
+  it("is hashed again only when it is another file or was written since", async () => {
+    const root = await mkdtemp(join(tmpdir(), "sciretriever-proven-"));
+    try {
+      const path = join(root, "paper.pdf"),
+        text = "the contents",
+        ref = (contents: string) =>
+          parseArtifactRef({
+            sha256: createHash("sha256").update(contents).digest("hex"),
+            byte_size: contents.length,
+            media_type: "application/pdf",
+          }),
+        proven = new ProvenFiles(),
+        read = async (contents: string) => {
+          const scope = await openVerifiedFile(
+            root,
+            "paper.pdf",
+            ref(contents),
+            { proven },
+          );
+          return scope.useFile(async (file) =>
+            Buffer.from(await file.readRange(0, file.size)).toString(),
+          );
+        };
+      await writeFile(path, text);
+      expect(await read(text)).toBe(text);
+      // Taken for proven, wrong contents pass: nothing was hashed.
+      const wrong = "other words.";
+      proven.add(
+        root,
+        "paper.pdf",
+        ref(wrong),
+        await lstat(path, { bigint: true }),
+      );
+      expect(await read(wrong)).toBe(text);
+      // As large and as old as before, but written since.
+      const { atime, mtime } = await lstat(path);
+      await new Promise((done) => setTimeout(done, 20));
+      await writeFile(path, "THE CONTENTS");
+      await utimes(path, atime, mtime);
+      await expect(read(text)).rejects.toThrow();
+      await expect(read(wrong)).rejects.toThrow();
+      await writeFile(join(root, "new.pdf"), text);
+      await rename(join(root, "new.pdf"), path);
+      expect(await read(text)).toBe(text);
+      // Also while it is read.
+      const scope = await openVerifiedFile(root, "paper.pdf", ref(text), {
+        proven,
+      });
+      await expect(
+        scope.useFile(() => writeFile(path, "THE CONTENTS")),
+      ).rejects.toThrow();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

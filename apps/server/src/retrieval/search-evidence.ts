@@ -254,6 +254,11 @@ export class SearchEvidenceService {
     };
   }
 
+  /** Begins with those that are pages of PDFs: they take the longest. */
+  private loadPages(matches: readonly (TextMatch | undefined)[]): void {
+    this.pages.load(matches.flatMap((m) => (!m || "stable_key" in m ? [] : m)));
+  }
+
   /** Quotes any of these matches; null where nothing but markup stands. */
   private async quoting(
     matches: readonly TextMatch[],
@@ -314,6 +319,7 @@ export class SearchEvidenceService {
         ? Promise.resolve(null)
         : this.sort(paper, reader).catch(() => null),
     );
+    this.loadPages(sorted.map((passages) => passages?.best[0]));
     const quote = await this.quoting(
       sorted.flatMap((passages) => passages?.best ?? []),
       reader,
@@ -379,6 +385,7 @@ export class SearchEvidenceService {
     if (!passages) return { ...none, gaps: [...gaps, unreadable] };
     const start = cursorOffset(request, passages[group]);
     const shown = passages[group].slice(start, start + limit);
+    this.loadPages(shown);
     const quote = await this.quoting(shown, reader, words, signal);
     const read = await fewAtATime(shown, (match) =>
       quote(match).then(

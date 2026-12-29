@@ -17,6 +17,9 @@ import { readableExcerpt, Recent } from "./unified-search-passages.js";
 /** Pages kept, as many as five long answers quote. */
 const RECENT_PAGES = 250;
 
+type PageText = ReturnType<typeof pdfPageText>;
+const pageKey = ({ asset_id, page }: PageMatch) => `${asset_id}\0${page}`;
+
 /** A passage of a page, and the SHA-256 of its text. */
 interface QuotedPage {
   readonly passage: SearchEvidencePdfPassage;
@@ -29,21 +32,55 @@ interface QuotedPage {
  * passages: the place of one opens there.
  */
 export class PdfPageReader {
-  private readonly recent = new Recent<ReturnType<typeof pdfPageText>>(
-    RECENT_PAGES,
-  );
+  private readonly recent = new Recent<PageText>(RECENT_PAGES);
   constructor(private readonly pdfs: Pick<PdfTextReader, "read">) {}
 
-  /** Not cancelled with a request: another one may be waiting for the page. */
-  private page(asset_id: string, sha256: string, page: number) {
-    return this.recent.get(`${asset_id}\0${page}`, async () => {
-      const { pages } = await this.pdfs.read(
-        { asset_id, sha256 },
-        { from: page, to: page },
+  /** Begins to read the pages of all these, opening each PDF once. */
+  load(matches: readonly PageMatch[]): void {
+    const wanted = new Map<string, PageMatch[]>();
+    for (const match of matches)
+      if (!this.recent.has(pageKey(match)))
+        wanted.set(match.asset_id, [
+          ...(wanted.get(match.asset_id) ?? []),
+          match,
+        ]);
+    for (const of of wanted.values()) {
+      const read = this.read(of[0]!, [...new Set(of.map((m) => m.page))]);
+      for (const match of of) void this.page(match, read);
+    }
+  }
+
+  private page(
+    match: PageMatch,
+    read?: ReturnType<PdfPageReader["read"]>,
+  ): Promise<PageText> {
+    return this.recent.get(pageKey(match), async () => {
+      const page = (await (read ?? this.read(match, [match.page]))).get(
+        match.page,
       );
-      if (!pages[0]) throw new Error("page missing");
-      return pdfPageText(pages[0]);
+      if (!page) throw new Error("page missing");
+      return page;
     });
+  }
+
+  /** Not cancelled with a request: another one may be waiting for the pages. */
+  private async read(
+    { asset_id, asset_sha256: sha256 }: PageMatch,
+    pages: readonly number[],
+  ): Promise<ReadonlyMap<number, PageText>> {
+    const found = new Map<number, PageText>();
+    let only = [...pages].sort((a, b) => a - b);
+    // Of many full pages one call reads only the first.
+    while (only.length) {
+      const answer = await this.pdfs.read(
+        { asset_id, sha256 },
+        { from: only[0]!, to: only.at(-1)!, only },
+      );
+      for (const page of answer.pages) found.set(page.page, pdfPageText(page));
+      const last = answer.pages.at(-1)?.page ?? Infinity;
+      only = only.filter((page) => page > last);
+    }
+    return found;
   }
 
   async quote(
@@ -51,7 +88,7 @@ export class PdfPageReader {
     words: readonly QueryWord[],
   ): Promise<QuotedPage> {
     const { asset_id, asset_sha256, page, references } = match;
-    const { source, units } = await this.page(asset_id, asset_sha256, page);
+    const { source, units } = await this.page(match);
     const needles = needlesOf(words);
     const [best] = this.within(match, source, joinUnits(source, units))
       .map((unit) => {
