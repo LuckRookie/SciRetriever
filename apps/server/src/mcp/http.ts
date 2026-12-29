@@ -38,11 +38,15 @@ export const MCP_HTTP_LIMITS = {
 } as const;
 interface Session {
   readonly id: string;
+  /** Whose key opened it: no key takes the places of the others. */
+  readonly holder: string;
   readonly host: ReturnType<typeof createMcpServer>;
   readonly transport: StreamableHTTPServerTransport;
   readonly responses: Set<ServerResponse>;
   /** The ids of unfinished requests: the SDK keeps one of each. */
   readonly calls: Set<RequestId>;
+  /** Requests not over yet, a write whose client has gone among them; no stream. */
+  working: number;
   touched: number;
   closing?: Promise<void>;
 }
@@ -215,32 +219,26 @@ export class McpHttpService {
         this.retire(session);
   }
   /**
-   * When a session slot frees at the earliest: an idle session is released by
-   * the first request after its idle deadline (every request sweeps); one with
-   * an open stream only after the stream closes and then the full idle time.
-   * Closing a session with DELETE /mcp frees its slot at once.
+   * Closes a session at rest for a new one of `holder`; false when all are at
+   * work. An open stream is no work: many clients never close theirs, and a
+   * client whose session is gone opens another. It is taken from whoever holds
+   * the most, so that one client opening many costs the others none.
    */
-  private sessionLimit(blocking: readonly Session[]) {
-    const now = this.now();
-    const wait = Math.min(
-      ...blocking.map((s) =>
-        s.responses.size
-          ? this.limits.idle_ms
-          : Math.max(0, s.touched + this.limits.idle_ms - now),
-      ),
-    );
-    const retry_after_s = Math.max(1, Math.ceil(wait / 1000));
-    const limit = this.limits.sessions;
-    return {
-      retry_after_s,
-      message: `The library already has ${blocking.length} open MCP sessions (at most ${limit}). Reuse an open session by sending its Mcp-Session-Id, and close sessions you no longer need with DELETE /mcp, which frees them at once; otherwise the earliest idle session is released in ${retry_after_s} s.`,
-      detail: {
-        open_sessions: blocking.length,
-        limit,
-        scope: "library",
-        retry_after_s,
-      },
-    };
+  private makeRoom(holder: string): boolean {
+    const held = new Map([[holder, 1]]);
+    for (const { holder } of this.sessions.values())
+      held.set(holder, (held.get(holder) ?? 0) + 1);
+    const [first] = [...this.sessions.values()]
+      .filter((session) => !session.working)
+      .sort(
+        (a, b) =>
+          held.get(b.holder)! - held.get(a.holder)! ||
+          // What a session at rest still answers is its stream.
+          Math.sign(a.responses.size) - Math.sign(b.responses.size) ||
+          a.touched - b.touched,
+      );
+    if (first) void this.retire(first);
+    return !!first;
   }
   routes(): MachineRoute[] {
     return (["GET", "POST", "DELETE"] as const).map((method) => ({
@@ -257,6 +255,68 @@ export class McpHttpService {
           res,
         ),
     }));
+  }
+  /** A session for the key of this request; none when it was answered with 429. */
+  private async open(
+    auth: AuthInfo,
+    res: ServerResponse,
+  ): Promise<Session | undefined> {
+    const holder = activityContext().actor,
+      limit = this.limits.sessions,
+      open_sessions = this.sessions.size;
+    if (open_sessions >= limit && !this.makeRoom(holder)) {
+      const retry_after_s = 5;
+      failure(res, 429, "mcp-session-limit", -32000, {
+        retry_after_s,
+        message: `The library already has ${open_sessions} open MCP sessions (at most ${limit}), and every one of them is running a call. Try again in ${retry_after_s} s: the first to finish makes room.`,
+        detail: { open_sessions, limit, scope: "library", retry_after_s },
+      });
+      return undefined;
+    }
+    if (!this.timer) {
+      this.timer = setInterval(() => this.sweep(), 60_000);
+      this.timer.unref();
+    }
+    const id = randomUUID();
+    const host = createMcpServer({
+      home: this.app.home,
+      now: this.now,
+      maintenance: true,
+      sharedApplications: true,
+      ...(this.configurationOwner
+        ? { configurationOwner: this.configurationOwner }
+        : {}),
+      ...(this.probeSeams ? { probeSeams: this.probeSeams } : {}),
+      ...this.host,
+      httpAccess: {
+        actor: holder.startsWith("account:") ? holder : "mcp:web-key",
+        key: keyOfRequest,
+      },
+      instructions: keyInstructions(auth, this.skillVersion()),
+      applicationFactory: async () => this.app,
+      queryFactory: () => this.reading(),
+    });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => id,
+      enableJsonResponse: true,
+    });
+    const session: Session = {
+      id,
+      holder,
+      host,
+      transport,
+      responses: new Set(),
+      calls: new Set(),
+      // The request that opens it.
+      working: 1,
+      touched: this.now(),
+    };
+    this.sessions.set(id, session);
+    host.server.onclose = () => {
+      this.retire(session);
+    };
+    await host.connect(new SdkTransportAdapter(transport));
+    return session;
   }
   async handle(
     req: IncomingMessage & { readonly auth: AuthInfo },
@@ -301,60 +361,9 @@ export class McpHttpService {
         failure(res, 400, "mcp-session-required");
         return;
       }
-      if (this.sessions.size >= this.limits.sessions) {
-        failure(
-          res,
-          429,
-          "mcp-session-limit",
-          -32000,
-          this.sessionLimit([...this.sessions.values()]),
-        );
-        return;
-      }
-      if (!this.timer) {
-        this.timer = setInterval(() => this.sweep(), 60_000);
-        this.timer.unref();
-      }
-      const id = randomUUID();
-      const host = createMcpServer({
-        home: this.app.home,
-        now: this.now,
-        maintenance: true,
-        sharedApplications: true,
-        ...(this.configurationOwner
-          ? { configurationOwner: this.configurationOwner }
-          : {}),
-        ...(this.probeSeams ? { probeSeams: this.probeSeams } : {}),
-        ...this.host,
-        httpAccess: {
-          actor: activityContext().actor.startsWith("account:")
-            ? activityContext().actor
-            : "mcp:web-key",
-          key: keyOfRequest,
-        },
-        instructions: keyInstructions(req.auth, this.skillVersion()),
-        applicationFactory: async () => this.app,
-        queryFactory: () => this.reading(),
-      });
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => id,
-        enableJsonResponse: true,
-      });
-      session = {
-        id,
-        host,
-        transport,
-        responses: new Set(),
-        calls: new Set(),
-        touched: this.now(),
-      };
-      this.sessions.set(id, session);
-      const opened = session;
-      host.server.onclose = () => {
-        this.retire(opened);
-      };
-      await host.connect(new SdkTransportAdapter(transport));
-    }
+      session = await this.open(req.auth, res);
+      if (!session) return;
+    } else if (req.method !== "GET") session.working++;
     const current = session;
     if (current.closing || this.closed) {
       failure(res, 503, "mcp-unavailable");
@@ -363,6 +372,7 @@ export class McpHttpService {
     const call = isJSONRPCRequest(payload) ? payload.id : undefined;
     if (call !== undefined) {
       if (current.calls.has(call)) {
+        current.working--;
         failure(res, 409, "mcp-request-id-in-use", -32600);
         return;
       }
@@ -403,6 +413,7 @@ export class McpHttpService {
     } catch {
       failure(res, 503, "mcp-unavailable");
     } finally {
+      if (req.method !== "GET") current.working--;
       if (call !== undefined) current.calls.delete(call);
       if (!current.transport.sessionId) this.retire(current);
       if (req.method === "DELETE") this.retire(current);

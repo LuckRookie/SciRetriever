@@ -28,7 +28,7 @@
 - [agent-arguments.ts](agent-arguments.ts)：这些工具共用的参数检查；`ReadProblem` 的文字就是给 Agent 的说明。
 - [agent-tool.ts](agent-tool.ts)：`read` 以外几个工具共用的返回拼法、错误说明、截短与署名行，以及服务交给工具的写入口、打开着的网页和去写作进程的路（`AgentHost`）。
 - [place.ts](place.ts)：位置串的生成、解析与核对（材料种类、页、UTF-8 范围、文字校验值前 8 位），无状态；查找、核对引文、批注与指给使用者看都用它。
-- [http.ts](http.ts)：Web 密钥认证后的 HTTP 协议会话、全库 64 会话资源上限与关闭；不保存认证原值。
+- [http.ts](http.ts)：Web 密钥认证后的 HTTP 协议会话与关闭；全库最多 64 个会话，满了关掉一个没有未完成请求的（先从会话最多的钥匙里、先选没有打开流的、再选最久没用的），都在干活时才返回 429；不保存认证原值。
 - [transport.ts](transport.ts)：SDK 1.27.1 的 exact-optional 类型适配，透传会话 ID、消息和生命周期，不实现第二套协议。
 - [tools.ts](tools.ts)：唯一工具声明、封闭请求 schema 与 HTTP 核心/按需分类表（`HTTP_CORE_TOOL_NAMES`、`HTTP_ON_DEMAND_TOPICS`、`HTTP_DISCOVERY_TOOLS`），加载时校验与已声明工具集合完全一致；`document_read`（`describe`/`outline`/`layers`/`slice`/`locate`，均支持直接传 `literature_id` 解析默认可读正文）与 `document_inspect`（其余 13 种读法，其中 `reference-texts` 按条分页返回完整 JSON 对象）在 stdio 与 HTTP 均保持同一拆分，读法传错工具时返回 `mcp-input-invalid` 与 `data.hint`。
 - [task-read-schema.ts](task-read-schema.ts)：`inspect_task`/`read_task` 共用的任务分页参数 schema 与参数/合同校验错误文案辅助。
